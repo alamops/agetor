@@ -155,6 +155,7 @@ const SCN = {
   permission: { prompt: "__stub_permission__" },
   elicit: { prompt: "__stub_elicit__" },
   key: { prompt: "__stub_echo_key__" },
+  splitKey: { prompt: "__stub_split_key__" },
 } satisfies Record<string, Scn>;
 
 type ScnName = keyof typeof SCN;
@@ -1112,6 +1113,20 @@ describe.skipIf(WINDOWS_SKIP)("the Antigravity key never reaches a host log", ()
     expect(JSON.stringify(st.kind === "ok" ? st.state : {})).not.toContain(KEY);
   }, 60_000);
 
+  test("S31: a key the model quotes back in two message chunks is redacted once the chunks are joined, in the saved row and what the handler saw", async () => {
+    const run = await startOnHost("splitKey", { cls: "api-key", env: { GEMINI_API_KEY: KEY } });
+    expect(await finish(run)).toBe(0);
+    run.agent.dispose();
+    // Positive control: the host's per-line redaction saw only halves, so the log holds the halves and no line the whole key.
+    const outs = hostRecords(run.dataDir, run.hostId).filter((r) => r.k === "out").map((r) => (r as { line: string }).line);
+    expect(outs.some((l) => l.includes(`the key is ${KEY.slice(0, Math.floor(KEY.length / 2))}`))).toBe(true);
+    expect(outs.some((l) => l.includes(KEY))).toBe(false);
+    const assistant = rowsOf(run.runId).filter((r) => r.stream === "assistant").map((r) => r.data).join("");
+    expect(assistant).toContain("the key is [redacted] and that is all");
+    expect(assistant).not.toContain(KEY);
+    for (const c of run.chunks.emitted) expect(c.data).not.toContain(KEY);
+  }, 60_000);
+
   test("a host launched with no redact list WOULD hold the key (so the list is what hides it)", async () => {
     const env = { GEMINI_API_KEY: KEY };
     const h = await launchRaw(SCN.key, { cls: "api-key", env, redact: [] });
@@ -1292,6 +1307,15 @@ describe.skipIf(WINDOWS_SKIP)("the entry points T60 calls", () => {
     }
     run.agent.dispose();
   }, 60_000);
+
+  test("S12: the host ordinal is frozen with the options (above 1 only); options an earlier build froze read as the first host", () => {
+    const base = { taskId: "t", runId: "r", cwd: "/w", mode: "ask", acpMode: "accept-edits" as const, signInClass: "google-account" as const, modelId: "m-high", baseModel: "m", effort: "high", modelIsDefault: false };
+    const second = agy.freezeAntigravityDriver({ ...base, hostOrdinal: 2 });
+    expect(second.hostOrdinal).toBe(2);
+    expect(agy.parseFrozenAntigravityDriver(JSON.parse(JSON.stringify(second)))?.hostOrdinal).toBe(2);
+    expect("hostOrdinal" in agy.freezeAntigravityDriver(base)).toBe(false);
+    expect(agy.parseFrozenAntigravityDriver(JSON.parse(JSON.stringify(agy.freezeAntigravityDriver(base))))?.hostOrdinal).toBeUndefined();
+  });
 
   test("a launch that fails closed starts no host: a banned flag, or an API-key account with no key", async () => {
     for (const [argvExtra, cls, env, why] of [

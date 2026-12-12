@@ -3,7 +3,7 @@
  * §7.5; docs/specs/session-survival.md). Three notes, each derived from data the core already sends:
  *
  *   legacy note   `Run.legacyNote`: a run an earlier build started that this core still follows from its process
- *                 ("Started before the update. If it looks stuck, press Stop; your next message continues it.").
+ *                 ("Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.").
  *   reconnecting  the run's agent host cannot be told apart from gone: the run keeps going, nothing is failed, and the
  *                 panel says it is reconnecting. The driver writes a `status` line; a line that is the last thing the
  *                 run said, and says "reconnecting", is the state.
@@ -17,10 +17,6 @@ import {
   type Run,
   type RunEvent,
 } from "../../shared/types.ts";
-
-/** The spec's words for the note under a run that started before the update (§7.5). The core sends the same text as `Run.legacyNote`. */
-export const LEGACY_RUN_NOTE =
-  "Started before the update. If it looks stuck, press Stop; your next message continues it.";
 
 /** What the panel shows while the host is unknown. */
 export const RECONNECTING_TEXT = "Reconnecting to the agent host. The task keeps running and nothing is lost.";

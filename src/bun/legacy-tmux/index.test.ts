@@ -83,7 +83,7 @@ describe("followLegacyRun: what T60 gets back", () => {
     const out = await legacy.followLegacyRun(run, deps());
     if (out.kind !== "follow") throw new Error("expected follow");
     expect(out.note).toBe(legacy.LEGACY_STARTED_BEFORE_UPDATE_NOTE);
-    expect(out.note).toBe("Started before the update. If it looks stuck, press Stop; your next message continues it.");
+    expect(out.note).toBe("Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.");
     expect(legacy.legacyNoteFor(run.runId)).toBe(legacy.LEGACY_STARTED_BEFORE_UPDATE_NOTE);
     expect(legacy.legacyBusy(run.taskId)).toBe(true);
     let waited = false;
@@ -183,9 +183,10 @@ describe("followLegacyRun: what T60 gets back", () => {
     }
     expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/endLegacyOnQuit\(opts\)/);
     expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/deps\.endLegacy\(\{ stopTasks \}\)/);
-    for (const file of ["../index.ts", "../headless.ts"]) {
-      expect(readFileSync(path.join(import.meta.dir, file), "utf8")).toMatch(/applyQuitTasks\(/);
-    }
+    // the app applies the choice through `applyQuitTasksStrongest` (which calls `applyQuitTasks`), the headless core through
+    // `endAgentsOnShutdown` (its `applyTasks` dependency is `applyQuitTasks`)
+    expect(readFileSync(path.join(import.meta.dir, "../index.ts"), "utf8")).toMatch(/applyQuitTasksStrongest\(/);
+    expect(readFileSync(path.join(import.meta.dir, "../headless.ts"), "utf8")).toMatch(/applyQuitTasks\(choice\)/);
   });
 
   test("cursor's retired tmux driver: what is left of it is ended by its log, then the run is an orphan", async () => {
@@ -231,6 +232,8 @@ describe("sweepLegacyTmux: the idle sessions, then the idle server", () => {
     expect(out.claude).toEqual({ ended: 0, kept: 1 });
     expect(out.servers).toEqual({ ended: 0, kept: 1 });
     expect(procs.signals).toEqual([]);
+    await legacy.dropLegacyTask("t1"); // it was held (M17): Stop ends it
+    expect(procs.signalled(200)).toBe(true);
   });
 
   test("a Claude this database does not know is left alone, and so is the server it lives under", async () => {
@@ -273,4 +276,100 @@ describe("endLegacyOpencodeServer: the hook opencode-server.ts calls once an ado
     expect(await legacy.endLegacyOpencodeServer({ harnessId: "h2", logPath }, deps())).toBe("gone");
     expect(procs.signals).toEqual([]);
   });
+});
+
+
+describe("M17 §7.5 rows 7, 9 and 10: a busy old Claude the sweep keeps is held, followed and ended", () => {
+  const idleTranscript = () => transcript(user, { type: "assistant", uuid: "a9", timestamp: new Date().toISOString(), message: { id: "m9", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } });
+  const shell = (): void => { procs.add(300, 200, "/bin/zsh -c source /c/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 99'"); };
+
+  test("row 10: a task whose old session is busy is busy (a new message waits), and is released when nothing runs and the session is ended (row 7)", async () => {
+    claudeUp();
+    shell(); // a background dev server the turn left behind
+    idleTranscript();
+    const taskId = "t-kept-7";
+    const out = await legacy.sweepLegacyTmux(deps([], { [SID]: [taskId] }));
+    expect(out.claude).toEqual({ ended: 0, kept: 1 });
+    expect(legacy.legacyBusy(taskId)).toBe(true);
+    let released = false;
+    void legacy.whenLegacyGone(taskId).then(() => { released = true; });
+    await Bun.sleep(200);
+    expect(released).toBe(false);
+    expect(procs.signals).toEqual([]);
+    procs.remove(300); // the server ended: nothing runs and the transcript is at rest
+    await within(legacy.whenLegacyGone(taskId), 6000);
+    expect(procs.signalled(200)).toBe(true);
+    expect(legacy.legacyBusy(taskId)).toBe(false);
+    expect(released).toBe(true);
+  }, 15_000);
+
+  test("row 9: delete, archive or a harness switch (dropLegacyTask) ends it at once, whatever it is doing", async () => {
+    claudeUp();
+    shell();
+    idleTranscript();
+    const taskId = "t-kept-9";
+    await legacy.sweepLegacyTmux(deps([], { [SID]: [taskId] }));
+    expect(legacy.legacyBusy(taskId)).toBe(true);
+    await legacy.dropLegacyTask(taskId);
+    expect(procs.signalled(200)).toBe(true);
+    await within(legacy.whenLegacyGone(taskId));
+    expect(legacy.legacyBusy(taskId)).toBe(false);
+  });
+
+  test("Stop all and quit (endAllLegacy) reaches a kept session too, and a plain quit does not", async () => {
+    claudeUp();
+    shell();
+    idleTranscript();
+    const taskId = "t-kept-all";
+    await legacy.sweepLegacyTmux(deps([], { [SID]: [taskId] }));
+    expect(await legacy.endLegacyOnQuit({ stopTasks: false })).toBe(false);
+    expect(procs.signals).toEqual([]);
+    expect(await legacy.endLegacyOnQuit({ stopTasks: true })).toBe(true);
+    expect(procs.signalled(200)).toBe(true);
+  });
+
+  test("a session that is not in this database is not held", async () => {
+    claudeUp();
+    shell();
+    idleTranscript();
+    await legacy.sweepLegacyTmux(deps());
+    expect(legacy.legacyBusy("t-not-ours")).toBe(false);
+    expect(procs.signals).toEqual([]);
+  });
+});
+
+describe("S17: a transcript this core cannot find does not end a live old turn", () => {
+  test("the run is an orphan, claude is never signalled, and the task stays busy until it is gone", async () => {
+    claudeUp();
+    const run = claudeRun({ cwd: path.join(ROOT, "elsewhere") }); // the transcript is not where this core computes it
+    const out = await legacy.followLegacyRun(run, deps());
+    expect(out).toEqual({ kind: "orphan", reason: "no-transcript" });
+    expect(procs.signals).toEqual([]);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true); // no second host starts beside it
+    await legacy.dropLegacyTask(run.taskId); // the user's Stop
+    expect(procs.signalled(200)).toBe(true);
+  });
+});
+
+describe("S16: a one-shot run is not gone until its process is confirmed gone", () => {
+  test("a Stop whose end is left alone resolves the run but keeps the task busy until the process goes", async () => {
+    const run = { ...ids(), kind: "codex" as const, harnessId: "h1", cwd: CWD, mode: null, onChunk, seenLineUuids: new Set<string>() };
+    const p = oneShotPaths("codex", DATA, run.runId);
+    mkdirSync(path.dirname(p.log), { recursive: true });
+    writeFileSync(p.log, JSON.stringify({ type: "item.completed", item: { id: "i1", type: "agent_message", text: "hi" } }) + "\n");
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c codex");
+    procs.add(200, 100, "codex exec --json -");
+    const out = await legacy.followLegacyRun(run, deps([200]));
+    if (out.kind !== "follow") throw new Error("expected follow");
+    void out.agent.done.catch(() => undefined);
+    // The table cannot be read at the end: the identity check fails, so the process is left alone.
+    procs.listFails = true;
+    await legacy.dropLegacyTask(run.taskId);
+    expect(procs.signals).toEqual([]);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    procs.listFails = false;
+    procs.remove(200);
+    await within(legacy.whenLegacyGone(run.taskId), 6000);
+    expect(legacy.legacyBusy(run.taskId)).toBe(false);
+  }, 15_000);
 });

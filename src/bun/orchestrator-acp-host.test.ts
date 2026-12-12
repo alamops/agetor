@@ -22,7 +22,7 @@ const restoreEnv = snapshotTestEnv([
   "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR",
   "AGETOR_CURSOR_BIN", "AGETOR_FX_BIN", "AGETOR_ANTIGRAVITY_BIN",
   "AGETOR_CURSOR_DRIVER", "AGETOR_FX_DRIVER", "AGETOR_ANTIGRAVITY_DRIVER",
-  "CURSOR_FAKE_SCENARIO", "CURSOR_FAKE_CAPTURE", "FX_FAKE_SCENARIO", "FX_FAKE_CAPTURE_FILE", "AGY_STUB_LOG", "AGY_STUB_SCENARIO", "AGY_STUB_VERSION",
+  "CURSOR_FAKE_SCENARIO", "CURSOR_FAKE_CAPTURE", "FX_FAKE_SCENARIO", "FX_FAKE_CAPTURE_FILE", "FX_FAKE_GATE_FILE", "AGY_STUB_LOG", "AGY_STUB_SCENARIO", "AGY_STUB_VERSION",
   "AGETOR_HOST_STATE_CHECK_MS",
 ]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-"));
@@ -41,11 +41,11 @@ const toolDir = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-bin-"));
 const WORK = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-work-"));
 
 /** A CLI shim: answers the version and help probes, runs the ACP stub for `acp`, and fails anything else. */
-function writeShim(name: string, stub: string, help: string): string {
+function writeShim(name: string, stub: string, help: string, version = "2026.05.01"): string {
   const file = path.join(toolDir, name);
   writeFileSync(
     file,
-    `#!/bin/sh\ncase "$1" in\n  --version) echo "2026.05.01"; exit 0;;\n  --help) echo "${help}"; exit 0;;\nesac\nfor a in "$@"; do\n  if [ "$a" = "acp" ]; then exec "${process.execPath}" "${stub}" "$@"; fi\ndone\nexit 1\n`,
+    `#!/bin/sh\ncase "$1" in\n  --version) echo "${version}"; exit 0;;\n  --help) echo "${help}"; exit 0;;\nesac\nfor a in "$@"; do\n  if [ "$a" = "acp" ]; then exec "${process.execPath}" "${stub}" "$@"; fi\ndone\nexit 1\n`,
   );
   chmodSync(file, 0o755);
   return file;
@@ -96,7 +96,7 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const orch = await import("./orchestrator.ts");
-  await orch.stopOneshotHostsOnQuit(2000).catch(() => undefined);
+  await orch.stopAllOnQuit({ waitMs: 2000 }).catch(() => undefined);
   restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
@@ -384,6 +384,115 @@ for (const k of KINDS) {
       await waitHostGone(hostId);
     });
 
+    test("boot (review M8): a Stop pressed while boot still follows a host that cannot be attached yet is applied: the host is ended, the run is cancelled, nothing is started again", async () => {
+      const { reconcileOrphans, detachOneshotHostsOnQuit, cancelRun, __testing } = await import("./orchestrator.ts");
+      const { readHostState } = await import("./host/registry.ts");
+      const { hostPaths } = await import("./host/paths.ts");
+      const { dataDir } = await import("./db-path.ts");
+      const { db } = await import("./db.ts");
+      const { runId, taskId, hostId } = await startHeld(k);
+      const st = readHostState(dataDir, hostId);
+      if (st.kind !== "ok") throw new Error("no host state");
+      const hostPid = st.state.host.pid;
+      detachOneshotHostsOnQuit();
+      __testing.dropActiveRunForTest(runId);
+      const p = hostPaths(dataDir, hostId);
+      renameSync(p.state, `${p.state}.held`);
+      writeFileSync(p.launch, JSON.stringify({ runId, taskId }), { mode: 0o600 });
+      db.query("UPDATE runs SET host_id = NULL WHERE id = ?").run(runId);
+      const promptsBefore = promptsSeen().length;
+      try {
+        await reconcileOrphans();
+        expect((await runOf(runId)).status).toBe("running");
+        // The user presses Stop while the card says "reconnecting": no handle exists, so the Stop is only recorded.
+        expect(await cancelRun(runId)).toBe(true);
+        expect((await settledRun(runId, 30_000)).status).toBe("cancelled");
+        expect(promptsSeen()).toHaveLength(promptsBefore); // never started again
+        expect((await statusLinesOf(runId)).filter((l) => l.includes("starting it again"))).toEqual([]);
+      } finally {
+        try {
+          renameSync(`${p.state}.held`, p.state);
+        } catch {
+          /* the Stop removed it */
+        }
+      }
+      // The launch was taken away (its cancel marker is placed and the launch file is gone), so a host still starting starts no agent.
+      expect(existsSync(p.cancel)).toBe(true);
+      expect(existsSync(p.launch)).toBe(false);
+      // The stub host of this test did write its state (the test hid it), so it is ended by hand.
+      const { stopHost } = await import("./host/registry.ts");
+      await stopHost(dataDir, hostId, { force: true }).catch(() => undefined);
+      expect(() => process.kill(hostPid, 0)).toThrow();
+    });
+
+    test.skipIf(k.kind !== "cursor")("boot second pass (review N8): a host that cannot be verified and whose task is gone is ended by force, as a Claude host is", async () => {
+      const { reconcileOrphans, detachOneshotHostsOnQuit, __testing } = await import("./orchestrator.ts");
+      const { readHostState, hostLiveness } = await import("./host/registry.ts");
+      const { hostPaths } = await import("./host/paths.ts");
+      const { dataDir } = await import("./db-path.ts");
+      const { db } = await import("./db.ts");
+      const { runId, taskId, hostId } = await startHeld(k);
+      const st = readHostState(dataDir, hostId);
+      if (st.kind !== "ok") throw new Error("no host state");
+      const hostPid = st.state.host.pid;
+      detachOneshotHostsOnQuit();
+      __testing.dropActiveRunForTest(runId);
+      // Its socket cannot be reached any more, while its process is exactly the one the state file names: unknown, not dead.
+      const p = hostPaths(dataDir, hostId);
+      writeFileSync(p.state, JSON.stringify({ ...st.state, endpoint: `unix:${path.join(dataDir, "no-such.sock")}` }), { mode: 0o600 });
+      expect((await hostLiveness(dataDir, hostId)).kind).toBe("unknown");
+      // The task is gone (a crash in the middle of its delete) and its run is over.
+      db.query("UPDATE runs SET status = 'cancelled', ended_at = ? WHERE id = ?").run(Date.now(), runId);
+      db.query("DELETE FROM queued_inputs WHERE task_id = ?").run(taskId);
+      db.query("DELETE FROM tasks WHERE id = ?").run(taskId);
+      try {
+        await reconcileOrphans();
+        await waitFor(() => {
+          try {
+            process.kill(hostPid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        }, 30_000, "the host of the deleted task to be ended");
+      } finally {
+        const { stopHost } = await import("./host/registry.ts");
+        await stopHost(dataDir, hostId, { force: true }).catch(() => undefined);
+      }
+    });
+
+    test.skipIf(k.kind !== "cursor")("boot second pass (review S5): a read of the run or task that fails is not 'gone': the live host is left alone", async () => {
+      const { reconcileOrphans, detachOneshotHostsOnQuit, __testing } = await import("./orchestrator.ts");
+      const { dataDir } = await import("./db-path.ts");
+      const { db } = await import("./db.ts");
+      const { getDbRpc } = await import("./db-rpc.ts");
+      const { hostLiveness, stopHost } = await import("./host/registry.ts");
+      const { runId, hostId } = await startHeld(k);
+      detachOneshotHostsOnQuit();
+      __testing.dropActiveRunForTest(runId);
+      db.query("UPDATE runs SET status = 'cancelled', ended_at = ? WHERE id = ?").run(Date.now(), runId);
+      let reads = 0;
+      const rpc = getDbRpc();
+      const realCall = rpc.call.bind(rpc);
+      // The database does not answer a read of a run or a task (it is restarting): the read throws, as a failed call does.
+      rpc.call = ((module: string, method: string, args: readonly unknown[]) => {
+        if ((module === "runs" || module === "tasks") && method === "get") {
+          reads += 1;
+          return Promise.reject(new Error("database busy (test)"));
+        }
+        return realCall(module, method, args);
+      }) as typeof rpc.call;
+      try {
+        await reconcileOrphans().catch(() => undefined);
+        await Bun.sleep(500);
+        expect(reads).toBeGreaterThan(0);
+        expect((await hostLiveness(dataDir, hostId)).kind).toBe("alive"); // not stopped as if its task were gone
+      } finally {
+        rpc.call = realCall as typeof rpc.call;
+        await stopHost(dataDir, hostId, { force: true }).catch(() => undefined);
+      }
+    });
+
     test("boot (T60 review M2): a live host whose frozen options this version cannot read keeps its run: not started over, not stopped, followed once the options read", async () => {
       const { reconcileOrphans, detachOneshotHostsOnQuit, cancelRun, __testing } = await import("./orchestrator.ts");
       const { readHostState } = await import("./host/registry.ts");
@@ -449,19 +558,19 @@ for (const k of KINDS) {
       await waitFor(async () => (await hostFilesOf(hostId)).length === 0, 20_000, "the dead host's files to be removed");
     });
 
-    test("quit: stopping the hosts ends the live turn (Stop all), and detaching keeps it", async () => {
-      const { stopOneshotHostsOnQuit, detachOneshotHostsOnQuit, __testing } = await import("./orchestrator.ts");
+    test("quit: Stop all (`stopAllOnQuit`, what POST /app/force-quit {tasks: stop} calls) ends the live turn and its host, and detaching keeps it", async () => {
+      const { stopAllOnQuit, detachOneshotHostsOnQuit, reconcileOrphans, __testing } = await import("./orchestrator.ts");
       const { runId, hostId } = await startHeld(k);
       expect(detachOneshotHostsOnQuit()).toBeGreaterThanOrEqual(1);
-      expect(await hostIsDead(hostId)).toBe(false);
+      expect(await hostIsDead(hostId)).toBe(false); // the quit that keeps the tasks leaves the host and its turn alone
+      expect((await runOf(runId)).status).toBe("running");
       __testing.dropActiveRunForTest(runId);
       // A core that follows the run again (boot) is what Stop all stops.
-      const { reconcileOrphans } = await import("./orchestrator.ts");
       await reconcileOrphans();
-      const result = await stopOneshotHostsOnQuit(10_000);
-      expect(result.stopped).toBeGreaterThanOrEqual(1);
+      const result = await stopAllOnQuit({ waitMs: 10_000 });
+      expect(result.tasksStopped).toBeGreaterThanOrEqual(1); // the live run was stopped the way the Stop button does it
       await waitHostGone(hostId);
-      expect((await settledRun(runId)).status).not.toBe("running");
+      expect((await settledRun(runId)).status).toBe("cancelled"); // a user's end, never `succeeded` or `orphaned`
     });
   });
 }
@@ -488,6 +597,84 @@ async function seedRunOfMessage(agent: string, raw: string): Promise<{ taskId: s
   expect(started.started).toBe(true);
   return { taskId, runId, messageId: msg.id };
 }
+
+// Review M15: an fx turn that pauses while Agetor is closed. The host's log holds the pause and the end; the core that opens
+// next replays it, and must record the pause (badge, auto-resume) as the core that watched it would have.
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fx: a pause that happened while Agetor was closed (review M15)", () => {
+  test("boot replays a log that ends in a resumable pause: the run fails and the pause is recorded", async () => {
+    const { reconcileOrphans, detachOneshotHostsOnQuit, releaseBootLimitSettlements, __testing } = await import("./orchestrator.ts");
+    const { tasks } = await import("./db.ts");
+    const fxk = KINDS.find((x) => x.kind === "fx")!;
+    const gate = path.join(toolDir, `gate-${crypto.randomUUID()}`);
+    const previousBin = process.env.AGETOR_FX_BIN;
+    // An fx that can still continue a pause (0.0.15 and later cannot: nothing is recorded for it).
+    process.env.AGETOR_FX_BIN = writeShim("fx-continuable", path.resolve(import.meta.dir, "fixtures/fx/acp-stub.ts"), "coding agent", "0.0.14");
+    try {
+      arm(fxk, { FX_FAKE_SCENARIO: "recovery", FX_FAKE_GATE_FILE: gate });
+      const taskId = await newTask("fx", "fx-pause-marker");
+      const runId = await startTaskRun(taskId);
+      await waitFor(async () => (await runOf(runId)).hostId != null, 20_000, "the host id on the run row");
+      await waitFor(() => promptsSeen().length > 0, 20_000, "the stub to receive the prompt");
+      const hostId = (await runOf(runId)).hostId!;
+      // Agetor closes (the quit that keeps tasks) before the agent pauses.
+      detachOneshotHostsOnQuit();
+      __testing.dropActiveRunForTest(runId);
+      writeFileSync(gate, "go");
+      const { forEachLogFromAsync } = await import("./host/client.ts");
+      const { dataDir: dd } = await import("./db-path.ts");
+      await waitFor(async () => {
+        let ended = false;
+        await forEachLogFromAsync(dd, hostId, 0, (rec) => {
+          if (rec.k === "out" && rec.line.includes('"stopReason":"refused"')) ended = true;
+        }).catch(() => undefined);
+        return ended;
+      }, 30_000, "the refused turn's reply in the host log");
+      expect((await runOf(runId)).status).toBe("running"); // nobody settled it
+      expect(tasks.get(taskId)?.fxRecovery ?? null).toBeNull();
+
+      await reconcileOrphans();
+      // Review S4: the routes open when this returns, so the replay of the dead host's log is settled by now, not a moment later.
+      expect((await runOf(runId)).status).toBe("failed");
+      expect(tasks.get(taskId)?.fxRecovery?.state).toBe("paused");
+      // A limit that replay found would wait for the account switch that follows `markBootReady()`, as a Claude run's does.
+      expect(__testing.bootLimitHeldForTest(runId)).toBe(true);
+      releaseBootLimitSettlements();
+      const settled = await settledRun(runId);
+      expect(settled.status).toBe("failed");
+      expect(tasks.get(taskId)?.fxRecovery?.runId).toBe(runId);
+    } finally {
+      if (previousBin !== undefined) process.env.AGETOR_FX_BIN = previousBin;
+    }
+  });
+});
+
+// Review S2: delete, archive and Stop while the task's host is still starting (only its `.launch` file exists).
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a host that is still starting is told not to start its agent (review S2)", () => {
+  test("delete: the launch is taken away and the cancel marker placed before the worktree goes", async () => {
+    const { deleteTask } = await import("./orchestrator.ts");
+    const { hostPaths } = await import("./host/paths.ts");
+    const { dataDir } = await import("./db-path.ts");
+    const { tasks } = await import("./db.ts");
+    const taskId = await newTask("cursor", "starting-host-marker");
+    const hostId = "5d2a00000001";
+    const p = hostPaths(dataDir, hostId);
+    mkdirSync(p.dir, { recursive: true });
+    writeFileSync(p.launch, JSON.stringify({ runId: crypto.randomUUID(), taskId }), { mode: 0o600 });
+    try {
+      await deleteTask(taskId);
+      expect(tasks.get(taskId)).toBeFalsy();
+      // Not left as it was: a host that reads it would have started the agent in a directory that is gone.
+      expect(existsSync(p.launch)).toBe(false);
+      // A host that is still starting (a young launch) also got the cancel marker; with the test clocks of this file a
+      // launch with no process behind it is already dead, and nothing needs cancelling.
+      const { hostLiveness } = await import("./host/registry.ts");
+      if ((await hostLiveness(dataDir, hostId)).kind === "unknown") expect(existsSync(p.cancel)).toBe(true);
+    } finally {
+      const { rmSync } = await import("node:fs");
+      for (const f of [p.launch, p.cancel, p.state, p.log, p.sock]) rmSync(f, { force: true });
+    }
+  });
+});
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("cards: stable ids that survive a restart", () => {
   test("fx `auto` makes a permission card and `yolo` is answered by the host; the card keeps its id when the core restarts, and its answer reaches the agent", async () => {

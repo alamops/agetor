@@ -561,6 +561,22 @@ describe("host exit rules", () => {
     expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
   });
 
+  test("S8: the launched record does not write <id>.json again when the core has deleted it, and the host then ends itself", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "oneshot", argv: fakeAgentArgv("sleep") }));
+    const modes = {
+      oneshot: async (ctx: Parameters<typeof HOST_MODES.oneshot & Function>[0]) => {
+        rmSync(hostPaths(dd, id).state); // the core's forced end lands before the agent is launched
+        return HOST_MODES.oneshot!(ctx);
+      },
+    };
+    const host = await startHost({ dataDir: dd, id, config: { ...FAST, stateCheckMs: 100 }, modes });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "launched"), 10_000, "launched");
+    await host.done; // it saw the file gone and left; had `launched` re-created it, this would wait for good
+    expect(existsSync(hostPaths(dd, id).state)).toBe(false);
+  });
+
   test("rule 5: idle for idleMs with nothing busy exits; a busy mode keeps the host alive", async () => {
     const dd = dataDir();
     const id = newId();
@@ -772,7 +788,7 @@ describe.skipIf(process.platform === "win32")("oneshot stop: the agent's process
       await waitUntil(() => readRecords(dd, id).some((r) => r.k === "exit"), 10_000, "the agent's exit");
       await host.done;
       expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", signal: null, code: 0 }); // SIGINT to the process alone
-      expect(pidAlive(bgPid)).toBe(true); // what it started is the user's Stop to end
+      expect(pidAlive(bgPid)).toBe(true); // what it started stays: the host has left, and nothing of Agetor's ends it later
       c.close();
     } finally {
       if (bgPid > 1) {

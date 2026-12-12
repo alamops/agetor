@@ -5,6 +5,7 @@ import { childEnv, coreSpawn } from "../core-spawn.ts";
 import {
   classifyProcess,
   descendantsOf,
+  endOwnChild,
   endVerified,
   lstartToIso,
   parseCimOutput,
@@ -326,6 +327,126 @@ describe("endVerified (§3.5)", () => {
     const f = fake([P(100, 1, { cmd: "other" })]);
     expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "still-there", reason: "cmd-differs" });
     expect(f.signals).toEqual([]);
+  });
+});
+
+describe("endVerified alone (M13) and the Windows kill (S32)", () => {
+  test("alone: only the recorded pid is signalled, none of its descendants or group members", async () => {
+    const f = fake([P(100, 1, { pgid: 100 }), P(101, 100, { pgid: 100 }), P(102, 101, { pgid: 102 }), P(103, 1, { pgid: 100 })]);
+    expect(await endVerified(AGENT, { ...f.opts, alone: true })).toEqual({ kind: "ended", descendants: 0, killed: 0 });
+    expect(f.signals).toEqual([[100, "SIGTERM"]]);
+    expect([...f.table.keys()].sort()).toEqual([101, 102, 103]);
+  });
+
+  test("alone: the SIGKILL step leaves the descendants alone too", async () => {
+    const f = fake([P(100, 1, { ignoresTerm: true }), P(101, 100)]);
+    expect(await endVerified(AGENT, { ...f.opts, alone: true })).toEqual({ kind: "ended", descendants: 0, killed: 1 });
+    expect(f.signals).toEqual([[100, "SIGTERM"], [100, "SIGKILL"]]);
+    expect(f.table.has(101)).toBe(true);
+  });
+
+  test("without alone the same tree is ended whole (hosts keep their behaviour)", async () => {
+    const f = fake([P(100, 1), P(101, 100)]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 1, killed: 0 });
+    expect(f.signals.map(([p]) => p).sort()).toEqual([100, 101]);
+  });
+
+  async function onWindows<T>(fn: () => Promise<T>): Promise<T> {
+    const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      return await fn();
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
+  }
+
+  test("Windows: each verified pid is ended on its own with its start time, never as a tree", async () => {
+    const f = fake([P(100, 1), P(101, 100), P(102, 101), P(200, 1)], undefined, { syncList: false });
+    const calls: Array<[number, string | undefined]> = [];
+    const table: ProcessTable = {
+      ...f.opts.table,
+      async killTree(pid, o) {
+        calls.push([pid, o?.expectStart]);
+        f.table.delete(pid); // a single pid only: what `taskkill /F /PID` does
+      },
+    };
+    await onWindows(() => endVerified(AGENT, { ...f.opts, table }));
+    expect(calls).toEqual([[102, "2026-12-08T09:00:00Z"], [101, "2026-12-08T09:00:00Z"], [100, "2026-12-08T09:00:00Z"]]);
+    expect(f.table.has(200)).toBe(true);
+  });
+
+  test("Windows, alone: only the supervisor pid is killed", async () => {
+    const f = fake([P(100, 1), P(101, 100), P(102, 101)], undefined, { syncList: false });
+    const calls: number[] = [];
+    const table: ProcessTable = {
+      ...f.opts.table,
+      async killTree(pid) {
+        calls.push(pid);
+        f.table.delete(pid);
+      },
+    };
+    await onWindows(() => endVerified(AGENT, { ...f.opts, table, alone: true }));
+    expect(calls).toEqual([100]);
+    expect(f.table.has(101) && f.table.has(102)).toBe(true);
+  });
+
+  test("Windows: a descendant that appears after the listing is not killed by a tree kill", async () => {
+    const f = fake([P(100, 1), P(101, 100)], undefined, { syncList: false });
+    const calls: number[] = [];
+    const table: ProcessTable = {
+      ...f.opts.table,
+      async killTree(pid) {
+        calls.push(pid);
+        f.table.delete(pid);
+        if (pid === 101) f.table.set(150, { ...P(150, 100) }); // started under the agent after the listing
+      },
+    };
+    await onWindows(() => endVerified(AGENT, { ...f.opts, table }));
+    expect(calls.includes(150)).toBe(false);
+  });
+});
+
+describe("endOwnChild (S6)", () => {
+  function child(ignoresTerm = false) {
+    const signals: string[] = [];
+    let resolveExited!: () => void;
+    const exited = new Promise<void>((r) => (resolveExited = r));
+    return {
+      signals,
+      exited,
+      kill(sig?: number | NodeJS.Signals) {
+        signals.push(String(sig));
+        if (sig === "SIGKILL" || !ignoresTerm) resolveExited();
+      },
+    };
+  }
+
+  test("a process list that cannot be read: the child is ended by its handle and the call returns (it used to wait and then hang)", async () => {
+    const f = fake([P(100, 1)]);
+    f.setFail(true);
+    const c = child();
+    const res = await endOwnChild(c, AGENT, f.opts);
+    expect(res).toEqual({ kind: "still-there", reason: "lookup-failed" });
+    expect(c.signals).toEqual(["SIGTERM"]);
+    expect(f.signals).toEqual([]); // nothing was signalled by pid
+    await c.exited;
+  });
+
+  test("a child that ignores SIGTERM is killed after the term wait", async () => {
+    const f = fake([P(100, 1)]);
+    f.setFail(true);
+    const c = child(true);
+    await endOwnChild(c, AGENT, f.opts);
+    expect(c.signals).toEqual(["SIGTERM", "SIGKILL"]);
+  });
+
+  test("when the list can be read it is the verified path: the tree is ended and the handle is not touched", async () => {
+    const f = fake([P(100, 1), P(101, 100)]);
+    const c = child();
+    expect(await endOwnChild(c, AGENT, f.opts)).toEqual({ kind: "ended", descendants: 1, killed: 0 });
+    expect(c.signals).toEqual([]);
+    expect(f.signals.map(([p]) => p).sort()).toEqual([100, 101]);
   });
 });
 

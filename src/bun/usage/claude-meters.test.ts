@@ -249,8 +249,17 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("usageFromRateLimitEvent", () => {
     expect(usageFromRateLimitEvent(event({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_796_749_200 }))?.meter.usedPercent).toBe(100);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a value above 1 is read as a percentage, and the bare rate_limit_info is accepted", () => {
-    expect(usageFromRateLimitEvent({ status: "allowed", rateLimitType: "five_hour", utilization: 37 })?.meter.usedPercent).toBe(37);
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Q9: utilization is always a fraction: 0.01 is 1 %, and a value past 1 is a full window, never a percentage", () => {
+    const used = (utilization: number) => usageFromRateLimitEvent(event({ status: "allowed", rateLimitType: "five_hour", utilization }))?.meter.usedPercent;
+    expect(used(0.01)).toBe(1);
+    expect(used(1)).toBe(100);
+    expect(used(1.2)).toBe(100); // 120 % of the cap, not 1.2 %
+    expect(used(1.05)).toBe(100);
+    expect(used(0)).toBe(0);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the bare rate_limit_info is accepted", () => {
+    expect(usageFromRateLimitEvent({ status: "allowed", rateLimitType: "five_hour", utilization: 0.37 })?.meter.usedPercent).toBe(37);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("anything that is not a usable rate-limit event is null", () => {

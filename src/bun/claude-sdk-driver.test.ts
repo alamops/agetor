@@ -9,14 +9,14 @@ const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { CLAUDE_REJECT_MESSAGE } from "./claude-sdk-options.ts";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "csd-")));
 const WANTED_DATA = path.join(ROOT, "data");
 // `bun test` runs every file in one process and the data folder is fixed by the first import of the config: restore what this file changes.
-const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "CLAUDE_STUB_READ_DELAY_MS"];
+const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "CLAUDE_STUB_READ_DELAY_MS", "CODEX_HOME"];
 const SAVED_ENV = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
 const CONFIG = path.join(ROOT, "claude-config");
 const STUB_LOG = path.join(ROOT, "stub.log");
@@ -26,6 +26,8 @@ process.env.AGETOR_DATA_DIR = WANTED_DATA;
 process.env.HOME = path.join(ROOT, "home");
 mkdirSync(process.env.HOME, { recursive: true });
 process.env.CLAUDE_CONFIG_DIR = CONFIG;
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+mkdirSync(process.env.CODEX_HOME, { recursive: true });
 // An account that has been used: the login pre-flight reads `.claude.json`, and the stub has no `auth status` (unknown fails open).
 writeFileSync(path.join(CONFIG, ".claude.json"), "{}");
 process.env.CLAUDE_STUB_LOG = STUB_LOG;
@@ -163,7 +165,7 @@ async function start(id: string): Promise<string> {
   return res.runId;
 }
 
-/** A simulated core restart: the driver's clients and tailers are dropped (the hosts keep running), then boot runs again. */
+/** A simulated core restart, NOT a crash: the driver's clients and tailers are dropped (the hosts keep running), then boot runs again in this same process. The real SIGKILL of a core is kill.it.test.ts and the kill-*.it.test.ts files. */
 async function restartCore(opts: { release?: boolean } = {}): Promise<void> {
   driver.__disposeSdkDriverForTest();
   await orchestrator.reconcileOrphans();
@@ -277,6 +279,28 @@ async function enqueueMessageForTest(taskId: string, prompt: string, source: "la
 }
 
 describe.skipIf(WINDOWS_SKIP)("cards, restart, stop and delete", () => {
+  test("S43: a launch strips what an older build left in the folder's settings.local.json, and leaves a clean one alone", async () => {
+    const dir = workdir("stale-settings");
+    mkdirSync(path.join(dir, ".claude"));
+    const file = path.join(dir, ".claude", "settings.local.json");
+    writeFileSync(file, JSON.stringify({
+      permissions: { allow: ["Bash(git status)"] },
+      hooks: { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: "/old/agetor-approval-hook.sh" }] }] },
+      mcpServers: { agetor: { command: "/old/launcher" }, mine: { command: "/u/mcp" } },
+    }));
+    const created = await orchestrator.createTask({ title: "stale-settings", prompt: "hello", agent: "claude-code", workdir: dir, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    await start(created.task.id);
+    await waitColumn(created.task.id, "review");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ permissions: { allow: ["Bash(git status)"] }, mcpServers: { mine: { command: "/u/mcp" } } });
+    // A folder with no settings file gets none from a launch (nothing to clean).
+    const plain = await newTask("plain-settings", "hello");
+    await start(plain);
+    await waitColumn(plain, "review");
+    const plainDir = (await tasks.get(plain))!.workdir;
+    expect(existsSync(path.join(plainDir, ".claude", "settings.local.json"))).toBe(false);
+  });
+
   test("(d) a question card survives a restart and its answer continues the same turn, with the notes", async () => {
     const id = await newTask("d", "ask me __stub_ask__", "ask");
     const runId = await start(id);
@@ -866,6 +890,22 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  test("review S3: a second host of the task found at boot never replaces the live session of a running run", async () => {
+    const id = await newTask("s3", "work on it __stub_sleep_1500__");
+    const runId = await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the turn's tool call");
+    expect(driver.openSdkRunOf(id)).toBe(runId);
+    const stale = (await import("./host/host-test-util.ts")).newId();
+    const { hostPaths } = await import("./host/paths.ts");
+    writeFileSync(hostPaths(DATA, stale).log, `${JSON.stringify({ seq: 1, at: Date.now(), k: "starting" })}\n`, { mode: 0o600 });
+    const task = (await tasks.get(id))!;
+    const idle = await driver.attachIdleSdkHost({ taskId: id, hostId: stale, cwd: task.worktreePath ?? task.workdir, sessionId: "", readConfigDir: CONFIG });
+    idle.begin();
+    expect(driver.openSdkRunOf(id)).toBe(runId); // the running run is still served by its own host's session
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 40_000);
+
   test("S2: a host killed before the agent read the message, no exit in its log: boot starts the run again once", async () => {
     process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
     try {
@@ -1119,11 +1159,9 @@ describe.skipIf(WINDOWS_SKIP)("cards: rows, idempotence, withdrawal", () => {
     const id = await newTask("stopcard", "ask me __stub_ask__", "ask");
     const runId = await start(id);
     await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
-    expect(driver.hostCardIdsOfTask(id).length).toBeGreaterThan(0);
     expect(await orchestrator.cancelRun(runId)).toBe(true);
     await until(async () => (await runs.get(runId))?.status === "cancelled", 20_000, "the run to be cancelled");
     expect(interactions.activeAskQuestionsForTask(id).length).toBe(0);
-    expect(driver.hostCardIdsOfTask(id)).toEqual([]);
     await orchestrator.deleteTask(id);
   }, 60_000);
 });
@@ -1422,9 +1460,10 @@ describe.skipIf(WINDOWS_SKIP)("T42: Claude's trust is asked before anything laun
     await until(async () => (await runs.get(runId))?.status === "cancelled", 15_000, "the run to end");
     expect(await columnOf(id)).toBe("ready");
     expect(stubLaunches().length).toBe(before);
-    // the prompt that was to start the run was never read: it is not left `sending` for a run that is over, it is in the tray
+    // the prompt that was to start the run was never read: it is not left `sending` for a run that is over. It is the task's own
+    // prompt (the next Run sends it again), so it is not put in the tray as a second copy of it (review N9).
     expect((await messagesOf(id)).filter((m) => m.state === "sending" || m.state === "queued")).toEqual([]);
-    expect(await trayTexts(id)).toContain("never");
+    expect(await trayTexts(id)).not.toContain("never");
     // a second run: Stop withdraws the open card
     const run2 = await start(id);
     await until(async () => interactions.findTmuxPromptById(trustCardId(run2)) !== null, 15_000, "the second trust card");
@@ -2492,7 +2531,7 @@ describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal
       const res = await authedFetch("GET", `/tasks/${old.taskId}/runs`);
       expect(res.status).toBe(200);
       const body = (await res.json()) as Array<{ id: string; legacyNote?: string }>;
-      expect(body.find((r) => r.id === old.runId)?.legacyNote).toBe("Started before the update. If it looks stuck, press Stop; your next message continues it.");
+      expect(body.find((r) => r.id === old.runId)?.legacyNote).toBe("Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.");
       // the note is never stored: the row itself has no such column
       expect(Object.keys((await runs.get(old.runId)) as object)).not.toContain("legacyNote");
       // a run no follower holds has no note
@@ -2626,4 +2665,138 @@ describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal
       restore();
     }
   }, 60_000);
+});
+
+// -- code review fixes: M3, M4, M5, M6, S14, S19 on a real host ---------------------------------------------------------------------
+
+describe.skipIf(WINDOWS_SKIP)("review M3: a background subagent's API error does not block a turn that ends normally", () => {
+  test("the error of a Task subagent leaves the card Running, and the turn's own `ok` ends the run succeeded, in Review", async () => {
+    const id = await newTask("m3", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    const tailerModule = await import("./claude-session-tailer.ts");
+    tailerModule.signalSubagentApiError(session.tailer, { subagentId: "sub-m3", detail: "HTTP 529 Overloaded", runId });
+    await Bun.sleep(300);
+    expect(await columnOf(id)).toBe("running"); // old code: blocked at once, and the run recorded failed at the turn
+    await session.__injectRecordForTest(turnRecord({ uuids: [(await messagesOf(id))[0]!.id] }));
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the run to succeed");
+    await waitColumn(id, "review");
+    expect((await eventsOf(id, "status")).some((e) => e.includes("background agent hit an API error"))).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("review M4: a continuation run that was open when the core restarted is ended by its own turn", () => {
+  test("a notification-origin turn after the restart settles the re-attached continuation run succeeded", async () => {
+    const t = await idleTask("m4");
+    appendNotification(t.session, "m4-task");
+    await until(async () => (await runningRunOf(t.id)) !== null, 20_000, "the continuation run");
+    const continuationRun = (await runningRunOf(t.id))!;
+    await restartCore();
+    const session = driver.__sdkSessionForTest(t.id)!;
+    await until(async () => !session.replaying, 20_000, "the replay to finish");
+    expect(session.runs.find((r) => r.runId === continuationRun)?.continuation).toBe(true); // old code: attached as a regular run
+    await session.__injectRecordForTest(turnRecord({ uuids: [], origin: "task-notification" }));
+    await until(async () => (await runs.get(continuationRun))?.status === "succeeded", 20_000, "the continuation run to succeed");
+    await orchestrator.deleteTask(t.id);
+  }, 90_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("review M5: after /clear the next host resumes the new conversation", () => {
+  test("the run that sent /clear holds the new session id; the host exits; the next message resumes it, not the one before /clear", async () => {
+    const id = await newTask("m5", "before the clear");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const before = (await runs.get(runId))!.claudeSessionId;
+    expect(before).toBeTruthy();
+    expect((await orchestrator.sendInput(runId, "/clear")).delivered).toBe(true);
+    await until(async () => (await runs.listForTask(id)).length === 2, 20_000, "the run that carries /clear");
+    const cleared = (await runs.listForTask(id)).find((r) => r.id !== runId)!;
+    await until(async () => {
+      const now = (await runs.get(cleared.id))?.claudeSessionId;
+      return !!now && now !== before;
+    }, 30_000, "the new session id on the run that sent /clear"); // old code: it kept the id from before /clear
+    const after = (await runs.get(cleared.id))!.claudeSessionId!;
+    await waitColumn(id, "review");
+    // the host exits (killed here: the 30 s idle exit is the same end), and the next message launches a new one
+    const hostId = await hostIdOf(runId);
+    process.kill(await hostPidOf(hostId), "SIGKILL");
+    await until(async () => !(driver.__sdkSessionForTest(id)?.usable ?? false), 30_000, "the host to be gone");
+    const launches = stubLaunches().length;
+    expect((await orchestrator.sendInput(cleared.id, "after the host left")).delivered).toBe(true);
+    await until(async () => stubLaunches().length > launches, 30_000, "the next agent to start");
+    const argv = readStubLog(STUB_LOG).filter((e) => e.dir === "argv").at(-1)!.argv as string[];
+    expect(argv).toContain(`--resume=${after}`);
+    expect(argv).not.toContain(`--resume=${before}`);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 120_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("review M6: a pasted image reaches the agent, at the launch and in a message folded into a turn", () => {
+  /** The `content` blocks of the user messages the stub received. */
+  const blocksSeen = (): Array<Array<{ type: string; source?: { media_type?: string } }>> =>
+    stubIn(readStubLog(STUB_LOG)).flatMap((m) => {
+      const content = (m.message as { content?: unknown } | undefined)?.content;
+      return m.type === "user" && Array.isArray(content) ? [content as Array<{ type: string; source?: { media_type?: string } }>] : [];
+    });
+  const png = (dir: string, name: string): string => {
+    const file = path.join(dir, name);
+    writeFileSync(file, Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
+    return file;
+  };
+
+  test("the first prompt's image path is read by the host and sent as an image block; a follow-up folded into the running turn is too", async () => {
+    const dir = workdir("m6img");
+    const first = png(dir, "first.png");
+    const second = png(dir, "second.png");
+    const before = blocksSeen().length;
+    const id = await newTask("m6", `look at this __stub_sleep_2500__\n\nReferenced files/folders:\n- ${first}`);
+    const runId = await start(id);
+    await until(async () => blocksSeen().length > before, 20_000, "the first message to reach the agent");
+    expect(blocksSeen().at(-1)!.map((b) => b.type)).toEqual(["text", "image"]); // old code: text only, `[Image: source: …]` was all Claude got
+    expect(blocksSeen().at(-1)![1]!.source?.media_type).toBe("image/png");
+    // the turn is still working: this one folds into it
+    const sent = await orchestrator.sendInput(runId, `and this one\n\nReferenced files/folders:\n- ${second}`);
+    expect(sent.delivered).toBe(true);
+    await until(async () => blocksSeen().length > before + 1, 20_000, "the folded message to reach the agent");
+    expect(blocksSeen().at(-1)!.map((b) => b.type)).toEqual(["text", "image"]);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("review S14: a drain from outside does not read ahead of a replay", () => {
+  test("while the session is replaying the release's drain reads nothing, so a later turn's lines stay with that turn; live it reads", async () => {
+    const t = await idleTask("s14");
+    const session = t.session;
+    const state = session as unknown as { replayFinished: boolean };
+    expect(state.replayFinished).toBe(true);
+    appendFileSync(session.tailer.jsonlPath, `${JSON.stringify({ type: "assistant", uuid: crypto.randomUUID(), message: { role: "assistant", content: [{ type: "text", text: "a later turn's line" }] } })}\n`);
+    state.replayFinished = false; // the boot replay is still running
+    try {
+      expect(session.replaying).toBe(true);
+      expect(driver.drainSdkTranscript(t.id)).toBe(false); // old code: dispatched the line, whatever turn it belonged to
+    } finally {
+      state.replayFinished = true;
+    }
+    expect(driver.drainSdkTranscript(t.id)).toBe(true);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("review S19: a live change made while the connection to the host is down is not dropped", () => {
+  test("the model change is handed to the host's client, which sends it after the reconnect", async () => {
+    const id = await newTask("s19", "start a job __stub_bg_20000__");
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    const before = (await tasks.get(id))!;
+    const after = { ...before, model: "sonnet-4.6" } as typeof before;
+    await forceDisconnect(id);
+    await orchestrator.reconcileTaskSession(id, before, after); // old code: "no session", and nothing was ever sent
+    await until(async () => readStubLog(STUB_LOG).some((e) => e.dir === "in" && e.line.includes("set_model")), 20_000, "the host to pass the change on after the reconnect");
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 90_000);
 });

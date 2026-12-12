@@ -67,7 +67,7 @@ const readCapture = readCursorAcpCapture;
 
 function launch(
   scenario: string,
-  extra: { mode?: string | null; model?: string; resumeSessionId?: string; killOnTool?: boolean } = {},
+  extra: { mode?: string | null; model?: string; resumeSessionId?: string; killOnTool?: boolean; hostOrdinal?: number } = {},
 ) {
   __testing.reset();
   const taskId = `task-${randomUUID()}`;
@@ -90,6 +90,7 @@ function launch(
     mode: extra.mode ?? "auto",
     model: extra.model ?? "composer-1",
     resumeSessionId: extra.resumeSessionId,
+    ...(extra.hostOrdinal !== undefined ? { hostOrdinal: extra.hostOrdinal } : {}),
     onChunk: (stream, data, lineUuid) => {
       chunks.push({ stream, data, lineUuid });
       // The tool_use and the ask request share one stdout chunk. Killing
@@ -604,6 +605,29 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the ask card is registered with an id every re
   expect(await agent.done).toBe(0);
   expect(cardIds).toHaveLength(1);
   expect(cardIds[0]).toMatch(new RegExp(`^cursor-ask:${runId}:number:\\d+$`));
+});
+
+// S12: a second host of a run (§3.3 row 6) numbers its records from 1 again; its rows carry the ordinal so they are not dropped as the first host's.
+test.skipIf(AGETOR_WINDOWS_SKIP)("the rows of the second host of a run carry its ordinal; the first host's ids are the ones an earlier build wrote", async () => {
+  const first = launch("thinking");
+  expect(await first.agent.done).toBe(0);
+  for (const c of first.chunks.filter((x) => x.stream === "thinking" || x.stream === "assistant")) expect(c.lineUuid).toMatch(new RegExp(`^(thinking|assistant):${first.runId}:\\d+:0$`));
+  const second = launch("thinking", { hostOrdinal: 2 });
+  expect(await second.agent.done).toBe(0);
+  const rows = second.chunks.filter((x) => x.stream === "thinking" || x.stream === "assistant");
+  expect(rows.length).toBeGreaterThan(0);
+  for (const c of rows) expect(c.lineUuid).toMatch(new RegExp(`^(thinking|assistant):${second.runId}:h2:\\d+:0$`));
+});
+
+test("the ordinal is frozen with the host's driver options (above 1 only), and options an earlier build froze read as the first host", async () => {
+  const { freezeCursorDriver, parseFrozenCursorDriver } = await import("./cursor-acp.ts");
+  const base = { taskId: "t", runId: "r", cwd: "/w", mode: "plan", model: "m" };
+  const second = freezeCursorDriver({ ...base, hostOrdinal: 2 });
+  expect(second.hostOrdinal).toBe(2);
+  expect(parseFrozenCursorDriver(JSON.parse(JSON.stringify(second)))?.hostOrdinal).toBe(2);
+  expect("hostOrdinal" in freezeCursorDriver(base)).toBe(false);
+  expect("hostOrdinal" in freezeCursorDriver({ ...base, hostOrdinal: 1 })).toBe(false);
+  expect(parseFrozenCursorDriver({ version: 1, ...base, resumeSessionId: null })?.hostOrdinal).toBeUndefined();
 });
 
 test("a launch with neither a transport nor an argv and env is refused", () => {

@@ -138,6 +138,26 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a message typed while a turn runs is a que
   }
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("S42: a message typed behind a turn is one transcript line, not two", () => {
+  for (const kind of ["codex", "gemini", "cursor"] as const) {
+    test(`${kind}: the bubble written when it was typed is the only user row of the message, across the first run and the one it starts`, async () => {
+      const taskId = await newTask(kind, `echo ${kind}`);
+      const started = await orch.startTask(taskId);
+      if ("error" in started) throw new Error(started.error);
+      const text = `typed behind the ${kind} turn`;
+      expect((await orch.sendInput(started.runId, text)).delivered).toBe(true);
+      // The row records where its bubble is while it waits (the turn that starts from it reads this).
+      const waiting = (await allRows(taskId)).find((r) => r.raw === text)!;
+      expect(waiting.state).toBe("queued");
+      expect(waiting.echoedRunId).toBe(started.runId);
+      await settled(taskId, 2);
+      const userRows = (await dbm.runs.eventsForTask(taskId)).filter((e) => e.stream === "user" && e.data === text);
+      expect(userRows).toHaveLength(1);
+      expect(userRows[0]!.runId).toBe(started.runId);
+    }, 20_000);
+  }
+});
+
 describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop, archive and the queue agree", () => {
   test("a Stop on the running turn leaves the queued message delivered by exactly one new run, never twice", async () => {
     const { taskId, runId } = await startHeldCodex("pump stop");
@@ -257,6 +277,26 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the queue routes", () => {
     const row = (await allRows(taskId)).find((r) => r.id === unsure!.id)!;
     expect(row.state).toBe("delivered");
     expect((await dbm.runs.listForTask(taskId)).length).toBe(2);
+  }, 30_000);
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("S24: Send again on an uncertain first prompt", () => {
+  test("starts the task with that same message instead of waiting for a turn the pump never starts", async () => {
+    const taskId = await newTask("gemini", "pump uncertain launch");
+    const first = await orch.startTask(taskId);
+    if ("error" in first) throw new Error(first.error);
+    await settled(taskId, 1);
+    const task = (await dbm.tasks.get(taskId))!;
+    // A first prompt a one-shot host may have read: `launch` source, marked uncertain.
+    const unsure = await qm.enqueueMessage({ taskId, harnessId: "gemini", source: "launch", raw: task.prompt, expanded: task.prompt });
+    await dbm.queuedInputs.markSending(unsure!.id, first.runId);
+    await qm.markUncertain(unsure!.id, "gemini");
+    expect(await orch.sendQueuedInputAgain(taskId, unsure!.id)).toMatchObject({ ok: true });
+    await settled(taskId, 2);
+    const row = (await allRows(taskId)).find((r) => r.id === unsure!.id)!;
+    expect(row.state).toBe("delivered");
+    expect((await dbm.runs.listForTask(taskId)).length).toBe(2);
+    expect((await orch.queuedInputViews(taskId)).filter((v) => v.state === "queued")).toEqual([]);
   }, 30_000);
 });
 

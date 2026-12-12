@@ -27,13 +27,14 @@ import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
 import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
-import { claudeProjectDirName, jsonlPathFor } from "./claude-session-path.ts";
+import { claudeProjectDirName, jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexOnHost } from "./codex-exec.ts";
 import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-events.ts";
 import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorOnHost, spawnFakeCursorAsk } from "./cursor-acp.ts";
-import { dataDir, queuedInputs, subagents as subagentsDb, tasks } from "./db-async.ts";
+import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
+import { markSending } from "./queued-inputs.ts";
 import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxOnHost, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
 import { spawnGeminiOnHost } from "./gemini-exec.ts";
 import {
@@ -2773,6 +2774,7 @@ async function makeFakeAgent(
     const sessionId = fakeOpts.resumeSessionId ?? `fake-swap-${taskId}`;
     if (fakeOpts.kind !== "codex") {
       try {
+        await rememberClaudeCwd(fakeOpts.cwd ?? process.cwd());
         writeFakeSwapTranscript({
           cwd: fakeOpts.cwd ?? process.cwd(),
           configDir: fakeOpts.configDir ?? null,
@@ -4294,9 +4296,10 @@ export interface SpawnAgentArgs {
    * `thread.started` event, fx from the ACP `session/new` response's
    * `sessionId` (both have no pre-generation flag/mechanism). Not invoked at
    * all pre-gemini for codex-shaped "no comparable session id" cases — every
-   * kind now has one.
+   * kind now has one. The OpenCode 2.x server driver waits for the returned promise before it posts the prompt, so the id is on the run
+   * before the server can start executing (a crash in between must not leave a running session no run row names).
    */
-  onSessionId?: (sessionId: string) => void;
+  onSessionId?: (sessionId: string) => unknown;
   /**
    * fx-only: called with the text of a mid-turn steer (`SpawnedAgent.steer`)
    * fx didn't take before the turn ended, so the caller can send it as the
@@ -4387,7 +4390,7 @@ interface OpencodeServerAgentBase {
   model: string | null | undefined;
   effort: string | null | undefined;
   onChunk: ChunkHandler;
-  onSessionId?: (sessionId: string) => void;
+  onSessionId?: (sessionId: string) => unknown;
   hooks: NonNullable<SpawnAgentArgs["opencodeTurnHooks"]>;
 }
 
@@ -4409,7 +4412,9 @@ function opencodeServerBaseArgs(a: OpencodeServerAgentBase) {
     onChunk: a.onChunk,
     onReplace: a.hooks.onReplace,
     onUserStop: a.hooks.onUserStop,
-    onSessionId: (sessionId: string) => a.onSessionId?.(sessionId),
+    onSessionId: async (sessionId: string) => {
+      await a.onSessionId?.(sessionId);
+    },
   };
 }
 
@@ -4612,7 +4617,7 @@ async function spawnOneshotOnHost(
     ...(saved && o.restartable !== false
       ? {
           restart: async (): Promise<OneshotHandle | null> => {
-            const sent = await queuedInputs.markSending(messageId, runId);
+            const sent = await markSending(messageId, runId);
             if (!sent || sent.attempts > 2) return null;
             onChunk("status", "the agent host ended before it took the message — starting it again");
             return await begin();
@@ -4688,7 +4693,7 @@ async function spawnAcpOnHost(
     ...(saved
       ? {
           restart: async (): Promise<AcpHandle | null> => {
-            const sent = await queuedInputs.markSending(messageId, runId);
+            const sent = await markSending(messageId, runId);
             if (!sent || sent.attempts > 2) return null;
             onChunk("status", "the agent host ended before it took the message — starting it again");
             const next = await begin();
@@ -4723,6 +4728,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       // Build the command anyway so the fake records the prompt going by;
       // the fake's behaviour doesn't depend on the argv shape.
       buildCommand(harness, prompt, opts);
+      // Test hook: a launch that fails (the host could not be started), after the run's row and its message exist.
+      if (process.env.AGETOR_FAKE_CLAUDE_SPAWN_FAILS === "1") throw new Error("the agent host could not be started (fake)");
       // Test hook: delay the SPAWN itself — i.e. the promise `spawnAgent`
       // returns — rather than anything the fake agent emits afterward. This
       // is distinct from `AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS` above, which
@@ -4754,6 +4761,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // of an id whose JSONL does not exist (a boot that never wrote it, a row
     // stamped by an older build) would make claude print "No conversation
     // found" and exit 1, so it starts fresh under the SAME id instead.
+    await rememberClaudeCwd(cwd); // the transcript folder is named after the real path, resolved disclaimed
     const resume = resolveClaudeResume({
       resumeSessionId: opts.resumeSessionId ?? null,
       jsonlExists: (id) => existsSync(jsonlPathFor(cwd, id, claudeConfigDirFor(harness))),

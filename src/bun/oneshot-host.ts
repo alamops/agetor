@@ -39,7 +39,7 @@ export const HOST_EXIT_WAIT_MS = 3_000;
 /** The wait for the host process to go starts with a short pause and doubles up to this one: a host that
  *  leaves at once costs one lookup, one that takes seconds costs a few. */
 /** After the terminal event, how long the agent has to exit by itself before the driver sends `stop` for the agent's
- *  own process (`leaderOnly`: what it started stays running until the user's Stop). A clean exit follows within
+ *  own process (`leaderOnly`: what it started stays running, and nothing of Agetor's ends it after the host leaves). A clean exit follows within
  *  moments, and a stop at that instant would turn its exit code into a signal. */
 export const LINGER_STOP_GRACE_MS = 1_000;
 const HOST_EXIT_POLL_MIN_MS = 40;
@@ -75,6 +75,9 @@ export interface OneshotParser {
   /** The code of the event that ended the turn, once one was seen. A run whose host is lost after it still
    *  settles with it; without it a lost host is an error for the caller to judge. */
   finished?(): number | null;
+  /** The host is gone and the log holds no `exit`, but the turn did end in the stream (the adapter has no `finished` because it settles
+   *  at the exit, where more is read). Emit what the exit would have and return the code to settle with; null when the turn did not end. */
+  lost?(emit: OneshotEmit): number | Promise<number> | null;
   /** The agent never started. Default: a stderr chunk `failed to start <kind>: <message>` and code 1. */
   fail?(message: string, emit: OneshotEmit): number;
 }
@@ -158,6 +161,7 @@ export function createOneshotRun(opts: OneshotRunOptions): OneshotRun {
   let sawLaunched = false;
   let stopped = false;
   let lastSession: string | null = null;
+  let lastSeq = 0;
 
   const emitFor = (seq: number): OneshotEmit => {
     let index = 0;
@@ -177,6 +181,7 @@ export function createOneshotRun(opts: OneshotRunOptions): OneshotRun {
   };
 
   const onLine = (rec: HostRecord & { k: "out" | "err" }): void => {
+    lastSeq = Math.max(lastSeq, rec.seq);
     const emit = emitFor(rec.seq);
     let result: OneshotLineResult | void;
     try {
@@ -281,6 +286,20 @@ export function createOneshotRun(opts: OneshotRunOptions): OneshotRun {
         settle(finishedCode);
         return;
       }
+      if (parser.lost) {
+        // An adapter that settles at the exit: the same answer, finished here with what the exit would have read.
+        let lostCode: number | Promise<number> | null = null;
+        try {
+          lostCode = parser.lost(emitFor(lastSeq + 1));
+        } catch {
+          lostCode = null;
+        }
+        if (lostCode !== null) {
+          settled = true;
+          void Promise.resolve(lostCode).then(resolveDone, (e: unknown) => rejectDone(e instanceof Error ? e : new Error(String(e))));
+          return;
+        }
+      }
       settled = true;
       rejectDone(new OneshotHostLostError(hostId, reason, sawStarting, sawLaunched));
     },
@@ -295,6 +314,9 @@ export interface OneshotHostAgent extends SpawnedAgent {
   /** Send `stop` and wait for the agent's `exit` record. True when it was seen (or the run was over), false
    *  when `timeoutMs` passed first (the host may be unreachable: the stop stays queued and is sent on reconnect). */
   stop(timeoutMs?: number): Promise<boolean>;
+  /** Ask the host to end the agent's own process and nothing it started (`leaderOnly`): the stop of a lingering agent, whose background
+   *  commands are the user's to end. A no-op once the run has ended. */
+  stopLeader(): void;
   /** Close the connection and nothing else: the run goes on in its host (a core that quits and keeps its agents). */
   detach(): void;
 }
@@ -365,11 +387,12 @@ function wire(dataDir: string, hostId: string, client: HostClient | null, run: O
   // The turn ended in the stream (the run settled). An agent that has not exited a moment later lingers: ask the
   // host to end that process (and only it: a background command the agent started is the user's to stop, §7.8).
   // A host that cannot be reached keeps the command queued for the reconnect.
+  const stopLeader = (): void => {
+    if (!client || run.hasEnd) return;
+    client.send({ id: `${stopId}-linger`, type: "stop", leaderOnly: true }).catch(() => {});
+  };
   finished.fire = () => {
-    const timer = setTimeout(() => {
-      if (!client || run.hasEnd) return;
-      client.send({ id: `${stopId}-linger`, type: "stop", leaderOnly: true }).catch(() => {});
-    }, finished.graceMs);
+    const timer = setTimeout(stopLeader, finished.graceMs);
     timer.unref?.();
   };
   if (client) {
@@ -403,6 +426,7 @@ function wire(dataDir: string, hostId: string, client: HostClient | null, run: O
     kill: () => {
       void stop();
     },
+    stopLeader,
     // `codex exec` and its kin take no input mid-turn: a follow-up is a fresh run with its own host.
     done,
     stop,

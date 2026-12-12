@@ -44,15 +44,17 @@ export function deriveLegacySocketName(dataDirPath: string): string {
   return sanitized || "agetor";
 }
 
-/** The socket an earlier Agetor of this data folder used: the precedence the old build's `tmuxSocketName()` had
- *  (`agetor-test` under `bun test`, then the name derived from the data folder). The old build's `AGETOR_TMUX_SOCKET`
+/** The socket an earlier Agetor of this data folder used: the name derived from the data folder. Under `bun test`
+ *  (`NODE_ENV=test`) it is `agetor-test-` plus that name: the old build shared one `agetor-test` socket across every
+ *  test run, and a core a test boots must never sweep (or end the idle server of) a socket that is not private to its
+ *  own temp data folder (T54: a real tmux is only ever the one a test starts itself). The old build's `AGETOR_TMUX_SOCKET`
  *  override is not read: that seam is retired, and a name taken from the environment would let it aim the ending of a
  *  server at a socket the data folder never used. */
 export function legacySocketIdentity(
   dataDirPath: string,
   env: Record<string, string | undefined> = process.env,
 ): SocketIdentity {
-  if (env.NODE_ENV === "test") return { name: "agetor-test", path: null };
+  if (env.NODE_ENV === "test") return { name: `agetor-test-${deriveLegacySocketName(dataDirPath)}`, path: null };
   return { name: deriveLegacySocketName(dataDirPath), path: null };
 }
 
@@ -222,12 +224,15 @@ const SESSION_FLAGS: ReadonlySet<string> = new Set(["--session-id", "--resume", 
  *  types in a terminal and what the new SDK host's own claude runs, so on its own it proves nothing. */
 const START_FLAGS: ReadonlySet<string> = new Set(["--session-id"]);
 
-/** True when `cmd` carries `id` as the value of one of `flags` (`--session-id <id>` or `--session-id=<id>`). */
+/** True when `cmd` carries `id` as the value of one of `flags` (`--session-id <id>` or `--session-id=<id>`), before any `--`. */
 export function cmdHasSessionId(cmd: string, id: string, flags: ReadonlySet<string> = SESSION_FLAGS): boolean {
   if (id.length < 8) return false;
   const tokens = tokenizeCommand(cmd);
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i]!;
+    // `--` ends the options: what follows is the old build's prompt argument. `ps` shows it as plain words, so another
+    // task's prompt that mentions `--resume <id>` would otherwise make this claude match (S18).
+    if (t === "--") return false;
     if (flags.has(t) && tokens[i + 1] === id) return true;
     const eq = t.indexOf("=");
     if (eq > 0 && flags.has(t.slice(0, eq)) && t.slice(eq + 1) === id) return true;
@@ -306,6 +311,7 @@ export function findClaudeSessions(
     if (exe !== "claude") continue;
     let sessionId: string | null = null;
     for (let i = 1; i < tokens.length - 1; i += 1) {
+      if (tokens[i] === "--") break; // the prompt argument of the old build follows (S18)
       if ((tokens[i] === "--session-id" || tokens[i] === "--resume") && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tokens[i + 1]!)) {
         sessionId = tokens[i + 1]!;
         break;
@@ -522,7 +528,7 @@ export async function endIdleLegacyServers(deps: ProcessDeps): Promise<EndServer
       list: async () => gate(await deps.table.list()),
       ...(deps.table.listSync ? { listSync: () => gate(deps.table.listSync!()) } : {}),
       signal: (pid, sig) => deps.table.signal(pid, sig),
-      killTree: (pid) => deps.table.killTree(pid),
+      killTree: (pid, o) => deps.table.killTree(pid, o),
     };
     const outcome = await endLegacyProcess(server, { ...deps, table: gated });
     if (outcome === "left-alone") kept += 1;

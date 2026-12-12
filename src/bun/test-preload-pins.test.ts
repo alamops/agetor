@@ -38,6 +38,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("src/test-preload.ts pins", () => {
     });
   }
 
+  test("the Claude stub's own EOF linger is the 20 to 60 s of a real claude (plan F10), and only the preload makes it 0 for the other tests", () => {
+    const stub = readFileSync(path.resolve(import.meta.dir, "fixtures/claude/claude-stub.ts"), "utf8");
+    const m = /const eofLingerMs = Number\(process\.env\.CLAUDE_STUB_EOF_LINGER_MS \?\? ([0-9_]+)\);/.exec(stub);
+    expect(m, "the stub's default linger").not.toBeNull();
+    const ms = Number(m![1]!.replaceAll("_", ""));
+    expect(ms).toBeGreaterThanOrEqual(20_000);
+    expect(ms).toBeLessThanOrEqual(60_000);
+    expect(/^process\.env\.CLAUDE_STUB_EOF_LINGER_MS \?\?= "0";$/m.test(PRELOAD)).toBe(true);
+  });
+
   // A test file that sets the variable in a `beforeEach` (or at its top) for
   // the whole file undoes the pin for every spawn test beside it. (OpenCode is
   // left out: `agents.test.ts` sets its name on purpose and restores the pin.) A file that

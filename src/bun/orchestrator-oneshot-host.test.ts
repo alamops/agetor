@@ -23,9 +23,14 @@ const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
 const restoreEnv = snapshotTestEnv([
   "AGETOR_CODEX_BIN", "AGETOR_GEMINI_BIN", "AGETOR_COPILOT_BIN", "AGETOR_OPENCODE_BIN",
   "AGETOR_CODEX_DRIVER", "AGETOR_GEMINI_DRIVER", "AGETOR_COPILOT_DRIVER", "AGETOR_OPENCODE_DRIVER",
-  "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR", "COPILOT_HOME",
+  "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR", "COPILOT_HOME", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
 ]);
 for (const k of ["CODEX", "GEMINI", "COPILOT", "OPENCODE"]) delete process.env[`AGETOR_${k}_DRIVER`];
+// S40: a real host and a real core read the login files of whoever runs them: every one of them is a folder of this file's.
+for (const [k, d] of [["HOME", "home"], ["CLAUDE_CONFIG_DIR", "claude"], ["CODEX_HOME", "codex"]] as const) {
+  process.env[k] = path.join(DATA_DIR, "pinned-" + d);
+  mkdirSync(process.env[k]!, { recursive: true });
+}
 
 const toolDir = mkdtempSync(path.join(tmpdir(), "agetor-oneshot-host-bin-"));
 const STUB_LOG = path.join(toolDir, "stub.log");
@@ -54,7 +59,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const orch = await import("./orchestrator.ts");
-  await orch.stopOneshotHostsOnQuit(2000).catch(() => undefined);
+  await orch.stopAllOnQuit({ waitMs: 2000 }).catch(() => undefined);
   restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
@@ -350,11 +355,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot: a host that logged `starting` and is gon
   await reconcileOrphans();
   await waitFor(async () => (await runOf(runId)).status !== "running", 30_000, "the run to be orphaned");
   expect((await runOf(runId)).status).toBe("orphaned");
-  // The message was marked `uncertain` (the agent may have read it), then handed back to the user's tray (the run
-  // is orphaned): it is not sent again by itself.
-  await waitFor(async () => !(await messagesOf(taskId)).some((m) => m.id === messageId), 20_000, "the message to leave the queue");
-  const { tasks } = await import("./db.ts");
-  expect(JSON.stringify((await tasks.get(taskId))?.backlog ?? [])).toContain("uncertain-marker");
+  // The message was marked `uncertain` (the agent may have read it) and stays so, for the "May not have been delivered" row
+  // with Send again and Dismiss (S24): orphaning the run does not move it to the tray, and nothing sends it by itself.
+  const { tasks, runs } = await import("./db.ts");
+  const message = (await messagesOf(taskId)).find((m) => m.id === messageId)!;
+  expect(message.state).toBe("uncertain");
+  expect(JSON.stringify((await tasks.get(taskId))?.backlog ?? [])).not.toContain("uncertain-marker");
+  expect((await runs.events(runId)).some((e) => e.stream === "status" && e.data.includes("may not have been delivered"))).toBe(true);
   expect(promptsSeen().filter((p) => p.includes("uncertain-marker"))).toHaveLength(0);
 });
 

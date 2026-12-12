@@ -31,6 +31,28 @@ describe("scripts/test-ci sharding & planning", () => {
     }
   });
 
+  test("every real-host test file that starts hosts from this process is exclusive and pins HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and the data folder (S40)", () => {
+    const realHostFiles = [
+      "src/bun/claude-sdk-driver.test.ts",
+      "src/bun/orchestrator-acp-host.test.ts",
+      "src/bun/orchestrator-oneshot-host.test.ts",
+      "src/bun/orchestrator-stop-all.test.ts",
+      "src/bun/subagent-stop-route.test.ts",
+      "src/bun/fx-acp-host.test.ts",
+      "src/bun/antigravity-acp-host.test.ts",
+      "src/bun/codex-exec.test.ts",
+      "src/bun/acp-host-transport.test.ts",
+    ];
+    for (const f of realHostFiles) {
+      expect(EXCLUSIVE_FILES.has(f), `${f} is not in EXCLUSIVE_FILES`).toBe(true);
+      const src = readFileSync(path.resolve(import.meta.dir, "..", f), "utf8");
+      for (const key of ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]) {
+        // either `process.env.KEY = <a folder of this file's>` or the tuple loop `for (const [k, d] of [["KEY", "folder"], ...]) process.env[k] = ...`
+        expect(new RegExp(`process\\.env\\.${key}\\s*=|\\["${key}",\\s*"[a-z]+"\\]`).test(src), `${f} does not pin ${key}`).toBe(true);
+      }
+    }
+  });
+
   test("planUnits keeps every file, isolates slow/exclusive files, and respects batch limits", () => {
     const all = discoverTestFiles();
     const shard = partitionShards(all, 4)[0]!;

@@ -558,7 +558,7 @@ describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
     await waitUntil(hostGone, 15_000, "the host to leave");
   });
 
-  test("a lingering agent is ended alone: a command it started in the background keeps running (only the user's Stop ends that)", async () => {
+  test("a lingering agent is ended alone: a command it started in the background keeps running (Agetor never ends it afterwards)", async () => {
     const dd = dataDir();
     const pidFile = path.join(dd, "bg.pid");
     // `sh` leads the agent's group and becomes the stub; the `sleep` it started first stays in that group.

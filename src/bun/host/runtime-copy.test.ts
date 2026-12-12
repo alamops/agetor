@@ -7,7 +7,7 @@ import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { HOST_RUNTIME_EXE, HostRuntimeCopyError, hostRuntimePath, hostRuntimeRoot, pruneHostRuntimes, prepareHostRuntime, runtimeDiscriminator, type RuntimeCopyFs } from "./runtime-copy.ts";
+import { HOST_RUNTIME_EXE, HostRuntimeCopyError, hostRuntimePath, hostRuntimeRoot, pruneHostRuntimes, prepareHostRuntime, prepareHostScript, runtimeDiscriminator, type RuntimeCopyFs } from "./runtime-copy.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "rc-"));
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -90,6 +90,27 @@ describe("prepareHostRuntime", () => {
     expect(sawPending).toBe(true);
     const source = readFileSync(path.join(import.meta.dir, "runtime-copy.ts"), "utf8");
     expect(source).not.toMatch(/\b(copyFileSync|renameSync|rmSync|statSync|readdirSync|mkdirSync|existsSync)\b/);
+  });
+
+  test("N6: another core made the same copy while this one did, and a host holds it open (the rename is refused): the good copy is used", async () => {
+    const { dataDir, runtime } = setup(1500);
+    const target = hostRuntimePath(dataDir, "b1", runtimeDiscriminator(statSync(runtime)));
+    const fs = fsWith({
+      rename: async () => {
+        // the other core's copy lands first; this rename then fails as Windows does over an open file
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, Buffer.alloc(1500, 7));
+        throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      },
+    });
+    expect(await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win })).toBe(target);
+    expect(readdirSync(path.dirname(target))).toEqual([HOST_RUNTIME_EXE]); // this launch's temporary file is gone
+  });
+
+  test("N6: a failed rename with no good copy there is still the copy's error", async () => {
+    const { dataDir, runtime } = setup(1500);
+    const fs = fsWith({ rename: async () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); } });
+    await expect(prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win })).rejects.toBeInstanceOf(HostRuntimeCopyError);
   });
 
   test("a copy of this runtime with its size is reused: nothing is copied again", async () => {
@@ -340,5 +361,58 @@ describe("pruneHostRuntimes", () => {
     const old = makeCopy(dataDir, "old-66666666");
     expect(await pruneHostRuntimes(dataDir, "now-44444444", { platform: "darwin" })).toEqual({ removed: [], kept: [] });
     expect(existsSync(old)).toBe(true);
+  });
+});
+
+describe("prepareHostScript (the host script beside the copied runtime, Q8)", () => {
+  function withScript(bytes = 777): { dataDir: string; runtime: string; script: string } {
+    const { dataDir, runtime } = setup();
+    const script = path.join(path.dirname(path.dirname(runtime)), "daemon-agent-host.js");
+    writeFileSync(script, Buffer.alloc(bytes, 9));
+    return { dataDir, runtime, script };
+  }
+
+  test("on Windows the script is copied into the runtime copy's folder, and the app folder's file is not the one to run", async () => {
+    const { dataDir, runtime, script } = withScript();
+    const copy = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    const out = await prepareHostScript({ runtimeCopy: copy, scriptPath: script, ...win });
+    expect(out).toBe(path.join(path.dirname(copy), path.basename(script)));
+    expect(out).not.toBe(script);
+    expect(readFileSync(out).equals(readFileSync(script))).toBe(true);
+    expect(readdirSync(path.dirname(copy)).sort()).toEqual([HOST_RUNTIME_EXE, path.basename(script)].sort()); // no temporary file left
+  });
+
+  test("a copy of the script with its size is reused, and two launches at once make it once", async () => {
+    const { dataDir, runtime, script } = withScript();
+    const copy = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    const fs = fsWith();
+    const [a, b] = await Promise.all([prepareHostScript({ runtimeCopy: copy, scriptPath: script, fs, ...win }), prepareHostScript({ runtimeCopy: copy, scriptPath: script, fs, ...win })]);
+    expect(a).toBe(b);
+    expect(fs.calls.filter((c) => c === "copyFile")).toHaveLength(1);
+    const again = fsWith();
+    expect(await prepareHostScript({ runtimeCopy: copy, scriptPath: script, fs: again, ...win })).toBe(a);
+    expect(again.calls).not.toContain("copyFile");
+  });
+
+  test("off Windows the script is returned unchanged and nothing is touched", async () => {
+    const { dataDir, runtime, script } = withScript();
+    const fs = fsWith();
+    expect(await prepareHostScript({ runtimeCopy: runtime, scriptPath: script, platform: "darwin", fs })).toBe(script);
+    expect(fs.calls).toEqual([]);
+    expect(existsSync(hostRuntimeRoot(dataDir))).toBe(false);
+  });
+
+  test("a script that cannot be read or copied is a HostRuntimeCopyError, and the copy that is already there is used when a rename loses a race", async () => {
+    const { dataDir, runtime, script } = withScript(300);
+    const copy = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    await expect(prepareHostScript({ runtimeCopy: copy, scriptPath: path.join(path.dirname(script), "missing.js"), ...win })).rejects.toBeInstanceOf(HostRuntimeCopyError);
+    const target = path.join(path.dirname(copy), path.basename(script));
+    const fs = fsWith({
+      rename: async () => {
+        writeFileSync(target, Buffer.alloc(300, 9));
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      },
+    });
+    expect(await prepareHostScript({ runtimeCopy: copy, scriptPath: script, fs, ...win })).toBe(target);
   });
 });

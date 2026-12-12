@@ -223,7 +223,9 @@ export interface OpencodeServerTurnArgs {
   onChunk: (stream: RunEventStream, data: string, lineUuid?: string) => void;
   /** A `replace: true` chunk: overwrite the persisted event with this line uuid and re-broadcast. */
   onReplace: (lineUuid: string, data: string) => void;
-  onSessionId: (sessionId: string) => void;
+  /** The session id of the turn. The driver waits for the promise (when there is one) before it posts the prompt: a crash between
+   *  the two must not leave a running session the run row does not name. A rejection is logged and does not end the turn. */
+  onSessionId: (sessionId: string) => unknown;
   /** Called once, when the server has accepted the turn's prompt: the message that carried it is delivered (P20). */
   onPromptAccepted?: () => void;
   /** The client id the launch prompt is sent with (`launchMessageIdFor`); a random one when absent. */
@@ -2426,10 +2428,11 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     if (inactive()) return;
     sessionId = sid;
     try {
-      a.onSessionId(sid);
+      await a.onSessionId(sid);
     } catch (e) {
       console.error("[opencode-driver] onSessionId failed:", e);
     }
+    if (inactive()) return;
     try {
       await subscribe(ref, sid);
     } catch (e) {

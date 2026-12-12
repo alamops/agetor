@@ -121,6 +121,48 @@ export async function hasRunningWork(): Promise<boolean> {
   }
 }
 
+/** What `endAgentsOnShutdown` calls: the quit choice, the OpenCode detach and the close of the agent sessions. */
+export interface ShutdownAgentsDeps {
+  applyTasks(choice: "stop" | "keep"): Promise<unknown>;
+  detachOpencode(): void;
+  disposeSessions(): void;
+  log(msg: string): void;
+}
+
+const realShutdownAgentsDeps: ShutdownAgentsDeps = {
+  applyTasks: (choice) => applyQuitTasks(choice),
+  detachOpencode: () => stopOpencodeServerDriver(),
+  disposeSessions: () => disposeSdkSessions(),
+  log: (msg) => daemonLog(msg),
+};
+
+/**
+ * The agents' part of the shutdown. A keep detaches the OpenCode driver at once (the servers and their turns live on for the
+ * next core), applies "keep" and closes the sessions. `--stop-tasks` applies "stop" FIRST and detaches the driver after it:
+ * a server run stopped while its driver is detached cannot settle, and Stop all would wait out its whole window for it.
+ * Never rejects; the sessions are closed last either way, so the stop still has its connections.
+ */
+export function endAgentsOnShutdown(stopTasks: boolean, deps: ShutdownAgentsDeps = realShutdownAgentsDeps): Promise<void> {
+  const detach = (): void => {
+    try {
+      deps.detachOpencode();
+    } catch (err) {
+      deps.log(`detaching the OpenCode driver failed: ${String(err)}`);
+    }
+  };
+  if (!stopTasks) detach();
+  return deps
+    .applyTasks(stopTasks ? "stop" : "keep")
+    .then(
+      () => undefined,
+      (err: unknown) => deps.log(`applying the choice about the tasks failed: ${String(err)}`),
+    )
+    .finally(() => {
+      if (stopTasks) detach();
+      deps.disposeSessions();
+    });
+}
+
 let shuttingDown = false;
 let handingOff = false;
 /** Upper bound on waiting for `freezeLaunches`' backlog writes at shutdown. */
@@ -161,9 +203,25 @@ async function handOffPort(reason: string, code: number): Promise<void> {
 let ownsCreds = false;
 /** The Companion gateway of this core (null until started, and with the Companion compiled out it is a no-op object). */
 let remoteGateway: RemoteGateway | null = null;
+/** Set while a shutdown that keeps the tasks is running and a later `--stop-tasks` request asked for the stronger choice (S46). */
+let upgradeToStopTasks: Promise<void> | null = null;
+/** True once the running shutdown decided to stop the tasks. */
+let shutdownStopsTasks = false;
 function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTasks?: boolean } = {}): void {
-  if (shuttingDown) return;
+  if (shuttingDown) {
+    // A second request while a shutdown that keeps the tasks is running: the stronger choice wins, as in the app's quit
+    // (`applyQuitTasksStrongest`). The first sequence waits for it before the process exits.
+    if (opts.stopTasks === true && !shutdownStopsTasks && !upgradeToStopTasks) {
+      shutdownStopsTasks = true;
+      daemonLog(`shutdown already running (${reason}): the request to stop the tasks is applied too`);
+      upgradeToStopTasks = realShutdownAgentsDeps
+        .applyTasks("stop")
+        .then(() => undefined, (err: unknown) => daemonLog(`applying the choice about the tasks failed: ${String(err)}`));
+    }
+    return;
+  }
   shuttingDown = true;
+  shutdownStopsTasks = opts.stopTasks === true;
   daemonLog(`shutting down (${reason})`);
   // Take no new work, and keep the follow-ups queued in memory (they would die
   // with the process) in their tasks' backlog trays. Idempotent: a handoff
@@ -211,17 +269,13 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
       daemonLog(`stopping idle OpenCode servers failed: ${String(err)}`);
     }
   }
-  // OpenCode: detach the turns and close the hub streams. The servers and their
-  // turns live on in their own processes for the next core (a handoff is not a quit).
-  stopOpencodeServerDriver();
+  // OpenCode: the turns detach and the hub streams close inside `endAgentsOnShutdown` below (the servers and their turns live
+  // on in their own processes for the next core; a handoff is not a quit).
   // The agents. A stop keeps them by default: only the connections to the agent hosts close, every agent goes on in its host,
   // and what an earlier version left in terminal sessions is kept for the next core to follow (§7.5). `agetor daemon stop
   // --stop-tasks` also stops the tasks: every task is stopped, `stop` goes to every host of this data folder (2 s) and the old
   // sessions are ended (verified, never by name). The sessions are closed after, so the stop still has its connections.
-  const endingTasks = applyQuitTasks(opts.stopTasks === true ? "stop" : "keep").then(
-    () => undefined,
-    (err: unknown) => daemonLog(`applying the choice about the tasks failed: ${String(err)}`),
-  ).finally(() => disposeSdkSessions());
+  const endingTasks = endAgentsOnShutdown(opts.stopTasks === true);
   // Voice dictation: model downloads stop (their `.partial` files stay), then the helper closes. Awaited with the agents' choice
   // above, inside the same bound, before the process exits.
   const closingDictation = closeDictation().catch(() => undefined);
@@ -241,6 +295,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
     Promise.all([freezing, endingTasks, closingDictation]),
     Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
+    .then(() => Promise.race([upgradeToStopTasks ?? Promise.resolve(), Bun.sleep(SHUTDOWN_STOP_TASKS_WAIT_MS)]))
     .then(() => drainCoreForQuit())
     .finally(() => process.exit(code));
 }

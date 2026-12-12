@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { forEachHostRecord, forEachHostRecordAsync, openHostLog, readHostLog, seqOfLine } from "./log.ts";
@@ -24,6 +24,28 @@ describe("host log writer", () => {
     expect(JSON.parse(text.split("\n")[1]!)).toEqual({ seq: 2, at: 1002, k: "out", line: 'two "quoted"\nlines' });
     if (process.platform !== "win32") expect(statSync(p).mode & 0o777).toBe(0o600);
     expect(readHostLog(p).records.map((r) => r.k)).toEqual(["starting", "out"]);
+  });
+
+  test("N5: a line only partly written (a full disk) is cut off, so the next record is not glued to it", () => {
+    const p = file();
+    let failNext = false;
+    const log = openHostLog(p, {
+      write: (fd, buf, off, len) => {
+        if (!failNext) return writeSync(fd, buf, off, len);
+        failNext = false;
+        writeSync(fd, buf, off, Math.min(7, len)); // a few bytes land, then the disk is full
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      },
+    });
+    log.append({ k: "starting" });
+    failNext = true;
+    expect(() => log.append({ k: "out", line: "this one is torn" })).toThrow("ENOSPC");
+    const exit = log.append({ k: "exit", code: 0, signal: null });
+    log.close();
+    expect(exit.seq).toBe(2); // the failed append took no sequence number
+    expect(readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).k)).toEqual(["starting", "exit"]);
+    expect(readHostLog(p).records.map((r) => r.k)).toEqual(["starting", "exit"]);
+    expect(log.size).toBe(statSync(p).size);
   });
 
   test("a record is saved before it is sent: when a listener runs, its line is already in the file", () => {

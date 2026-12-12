@@ -456,6 +456,27 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a turn on the stub-hosted server", () => {
     expect(order).toEqual(["session", "accepted"]);
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S10: the prompt is not posted until the session id has been recorded (the write is awaited)", async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const run = mk({ prompt: "after the id", onPromptAccepted: () => order.push("accepted") });
+    run.args.onSessionId = async (id) => {
+      run.sessionIds.push(id);
+      order.push("session");
+      await gate;
+      order.push("session-recorded");
+    };
+    const t = start(run);
+    await waitFor(() => order.includes("session"), 15_000, "the session id");
+    await sleep(500); // long enough for a driver that does not wait to have posted the prompt and heard back
+    expect(order).toEqual(["session"]);
+    expect(run.chunks.filter((c) => c.stream === "assistant")).toEqual([]);
+    release();
+    expect(await doneWithin(t)).toBe(0);
+    expect(order).toEqual(["session", "session-recorded", "accepted"]);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("the session is created with the title (100 code points), directory, model, variant and agent", async () => {
     const title = "😀".repeat(150);
     const run = mk({ prompt: "x", title, model: "opencode-go/deepseek-v4.1-flash", effort: "high", mode: "plan" });

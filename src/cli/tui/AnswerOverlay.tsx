@@ -78,6 +78,8 @@ export function AnswerOverlay({
   // no reason.
   const [reason, setReason] = useState<string | null>(null);
   const [reasonFor, setReasonFor] = useState<"reject" | "skip">("reject");
+  // A Claude host card's text can be longer than the screen: the first row of the window onto it (PgUp / PgDn).
+  const [paneTop, setPaneTop] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -232,6 +234,16 @@ export function AnswerOverlay({
     (input, key) => {
       if (loading || submitting || !req) {
         if (key.escape) return onCancel();
+        return;
+      }
+
+      // A card text taller than its window scrolls by pages; the options below stay where they are.
+      if (req.kind === "tmux_prompt" && (key.pageDown || key.pageUp)) {
+        const count = optionLabels(req, qIndex).length;
+        setPaneTop((top) => {
+          const view = paneView(req.paneText, count, top);
+          return key.pageDown ? Math.min(view.max, view.top + view.size) : Math.max(0, view.top - view.size);
+        });
         return;
       }
 
@@ -433,10 +445,9 @@ export function AnswerOverlay({
           ) + `  (${req.mode})`}
         </Text>
       ) : (
-        // The pane is third-party text: escaped like every other stored string.
-        <Text dimColor wrap="truncate-end">
-          {escapeFreeText(req.paneText.split("\n").filter(Boolean).slice(-2).join("  "))}
-        </Text>
+        // The whole card text, wrapped: for the folder-trust card it is the list of folders the user is trusting. A text taller
+        // than the window scrolls (PgUp / PgDn). It is third-party text, escaped like every other stored string.
+        <PaneText req={req} optionCount={labels.length} top={paneTop} />
       )}
       {reason !== null ? (
         <Box flexDirection="column" marginTop={1} width={width}>
@@ -477,6 +488,42 @@ export function AnswerOverlay({
         </Box>
       )}
       {hint ? <Text color="yellow">{hint}</Text> : null}
+    </Box>
+  );
+}
+
+/** A Claude host card's text as terminal rows: each line escaped (no control character reaches the terminal) and cut to the width. */
+function paneRows(paneText: string, width: number): string[] {
+  const rows: string[] = [];
+  for (const raw of paneText.split("\n")) {
+    const chars = Array.from(escapeFreeText(raw));
+    if (chars.join("").trim() === "") continue;
+    for (let i = 0; i < chars.length; i += width) rows.push(chars.slice(i, i + width).join(""));
+  }
+  return rows;
+}
+
+/** The window onto a card's text: the rows, how many fit above `optionCount` option rows on this terminal, and the clamped first row. */
+function paneView(paneText: string, optionCount: number, requestedTop: number): { rows: string[]; size: number; top: number; max: number } {
+  const rows = paneRows(paneText, Math.max(20, (process.stdout.columns || 80) - 6));
+  const size = Math.max(4, (process.stdout.rows || 24) - optionCount - 8);
+  const max = Math.max(0, rows.length - size);
+  return { rows, size, top: Math.min(Math.max(0, requestedTop), max), max };
+}
+
+function PaneText({ req, optionCount, top }: { req: Extract<AnyRequest, { kind: "tmux_prompt" }>; optionCount: number; top: number }) {
+  const view = paneView(req.paneText, optionCount, top);
+  const shownRows = view.rows.slice(view.top, view.top + view.size);
+  return (
+    <Box flexDirection="column">
+      {shownRows.map((row, i) => (
+        <Text key={i} dimColor wrap="truncate-end">{row}</Text>
+      ))}
+      {view.max > 0 ? (
+        <Text color="yellow">
+          {`lines ${view.top + 1}-${view.top + shownRows.length} of ${view.rows.length} · PgUp/PgDn to scroll`}
+        </Text>
+      ) : null}
     </Box>
   );
 }

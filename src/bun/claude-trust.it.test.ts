@@ -189,6 +189,33 @@ describe("the key of a folder is the real path of its main checkout (a git child
     }
   });
 
+  test("a folder whose own .git file points at another repository does not take that repository's key (S30)", async () => {
+    const trusted = makeRepo();
+    const parent = tmp("pointer");
+    const inherit = path.join(parent, "inherit");
+    mkdirSync(inherit);
+    // The folder is not a worktree of `trusted`: its `.git` file only names that repository's directory.
+    writeFileSync(path.join(inherit, ".git"), `gitdir: ${path.join(trusted.dir, ".git")}\n`);
+    // Positive control: a real linked worktree of `trusted` and a subfolder of it still resolve to its main checkout.
+    const wt = addWorktree(trusted.dir, "control");
+    mkdirSync(path.join(wt, "sub"));
+    expect(await ct.resolveTrustKey(wt)).toBe(trusted.key);
+    expect(await ct.resolveTrustKey(path.join(wt, "sub"))).toBe(trusted.key);
+    const key = await ct.resolveTrustKey(inherit);
+    expect(key).not.toBe(trusted.key);
+    expect(key).toBe(real(inherit));
+    // A relative pointer to a sibling repository, the shape in the review (`gitdir: ../trusted/.git`).
+    const sibling = path.join(parent, "trusted");
+    mkdirSync(sibling);
+    git(["init"], sibling);
+    git(["commit", "--allow-empty", "-m", "init"], sibling);
+    const relative = path.join(parent, "relative");
+    mkdirSync(relative);
+    writeFileSync(path.join(relative, ".git"), "gitdir: ../trusted/.git\n");
+    expect(await ct.resolveTrustKey(sibling)).toBe(real(sibling));
+    expect(await ct.resolveTrustKey(relative)).toBe(real(relative));
+  });
+
   test("a folder that is not there has no key", async () => {
     expect(await ct.resolveTrustKey(path.join(tmp("gone"), "missing"))).toBeNull();
   });
@@ -248,7 +275,7 @@ describe("section 7.3, row by row", () => {
     expect(r.paths).toEqual([repo.key]);
     expect(awaiting(h.runId)).toBe(true);
     expect(trust.has(repo.key)).toBe(false);
-    expect(ct.listWaitingClaudeTrust()).toEqual([{ taskId: h.taskId, runId: h.runId, paths: [repo.key] }]);
+    expect(ct.__testing.listWaiting()).toEqual([{ taskId: h.taskId, runId: h.runId, paths: [repo.key] }]);
     // The wait has not resolved.
     expect(await Promise.race([r.wait.then(() => "resolved"), tick().then(() => "pending")])).toBe("pending");
   });
@@ -305,7 +332,7 @@ describe("section 7.3, row by row", () => {
     expect(card.kind).toBe("needs-card");
     if (card.kind !== "needs-card") return;
     expect(card.paths).toEqual([new1.key, new2.key]);
-    expect(ct.listWaitingClaudeTrust()).toHaveLength(1);
+    expect(ct.__testing.listWaiting()).toHaveLength(1);
     await ct.answerClaudeTrust(h.runId, "trust");
     const result = await card.wait;
     expect(result.kind).toBe("granted");
@@ -325,7 +352,7 @@ describe("section 7.3, row by row", () => {
     if (r.kind === "needs-card") expect(r.paths).toEqual([b.key]);
   });
 
-  test("row 7: the core restarts while the card is open: the same run comes back with the same card, and the answer then continues it", async () => {
+  test("row 7: the core restarts (in this process: its waiters are reset, the host and its card stay) while the card is open: the same run comes back with the same card, and the answer then continues it", async () => {
     const repo = makeRepo();
     const h = mkRun();
     const before = await needCard(h, [repo.dir]);
@@ -369,7 +396,7 @@ describe("section 7.3, row by row", () => {
     expect((await cardA.wait).kind).toBe("granted");
     expect((await cardB.wait).kind).toBe("granted");
     expect(awaiting(a.runId) || awaiting(b.runId)).toBe(false);
-    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+    expect(ct.__testing.listWaiting()).toEqual([]);
   });
 
   test("row 8: a run that is no longer waiting (its row stopped, or its flag was cleared) is not released by the other's Trust", async () => {
@@ -415,7 +442,7 @@ describe("section 7.3, row by row", () => {
     const answered = await ct.answerClaudeTrust(a.runId, "trust");
     expect(answered.kind === "answered" && answered.released).toEqual([a.runId]);
     expect(awaiting(b.runId)).toBe(true);
-    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([b.runId]);
+    expect(ct.__testing.listWaiting().map((w) => w.runId)).toEqual([b.runId]);
   });
 
   test("row 9: Stop, delete, archive or a harness switch while the card is open clears the flag and withdraws the card; a later Trust elsewhere does not start that run", async () => {
@@ -462,14 +489,14 @@ describe("section 7.3, row by row", () => {
     // Withdraw as soon as the waiter exists, which is before ensure has returned.
     let withdrawn = false;
     for (let i = 0; i < 200 && !withdrawn; i++) {
-      if (ct.listWaitingClaudeTrust().length > 0) withdrawn = await ct.withdrawClaudeTrust(h.runId);
+      if (ct.__testing.listWaiting().length > 0) withdrawn = await ct.withdrawClaudeTrust(h.runId);
       else await new Promise<void>((r) => setTimeout(r, 1));
     }
     expect(withdrawn).toBe(true);
     const r = await pending;
     if (r.kind === "needs-card") expect((await r.wait).kind).toBe("withdrawn");
     expect(awaiting(h.runId)).toBe(false);
-    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+    expect(ct.__testing.listWaiting()).toEqual([]);
   });
 
   test("row 10: a pipeline step's card waits with no timer, and its answer continues the step", async () => {
@@ -552,7 +579,7 @@ describe("the waiting state", () => {
     runs.insert(ended);
     expect((await ct.ensureClaudeTrust({ taskId: task.id, runId: ended.id, repositories: [], workdir: repo.dir })).kind).toBe("no-run");
     expect(awaiting(ended.id)).toBe(false);
-    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+    expect(ct.__testing.listWaiting()).toEqual([]);
   });
 
   test("answering twice: the second finds nothing waiting and changes nothing", async () => {
@@ -594,7 +621,7 @@ describe("the waiting state", () => {
     }
     // The trust itself was stored, the run still waits, and the card is still answerable.
     expect(trust.has(repo.key)).toBe(true);
-    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([h.runId]);
+    expect(ct.__testing.listWaiting().map((w) => w.runId)).toEqual([h.runId]);
     expect(await Promise.race([card.wait.then(() => "resolved"), tick().then(() => "pending")])).toBe("pending");
     expect(await ct.answerClaudeTrust(h.runId, "trust")).toEqual({ kind: "answered", outcome: "trusted", released: [h.runId] });
     expect((await card.wait).kind).toBe("granted");
@@ -614,14 +641,14 @@ describe("the waiting state", () => {
     }
     // A was released before the error; B was not stranded in a half-released state.
     expect((await cardA.wait).kind).toBe("granted");
-    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([b.runId]);
+    expect(ct.__testing.listWaiting().map((w) => w.runId)).toEqual([b.runId]);
     restore = breakSetAwaitingTrust(() => true, "busy again");
     try {
       await expect(ct.answerClaudeTrust(b.runId, "dont-trust")).rejects.toThrow("busy again");
     } finally {
       restore();
     }
-    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([b.runId]);
+    expect(ct.__testing.listWaiting().map((w) => w.runId)).toEqual([b.runId]);
     expect((await ct.answerClaudeTrust(b.runId, "trust")).kind).toBe("answered");
     expect((await cardB.wait).kind).toBe("granted");
   });
@@ -776,7 +803,7 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
     expect(runs.get(runId!)?.status).toBe("cancelled");
     expect(tasks.get(taskId)?.column).toBe("ready");
     expect(interactions.findTmuxPromptById(trustCardId(runId!))).toBeNull();
-    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+    expect(ct.__testing.listWaiting()).toEqual([]);
     expect(awaiting(runId!)).toBe(false);
     expect(await asyncDb.trust.missing([real(folder)])).toEqual([real(folder)]); // nothing was trusted
     expect(launches()).toBe(before);
@@ -804,6 +831,24 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
     await orch.deleteTask(taskId);
   });
 
+  for (const how of ["stop", "dont-trust"] as const) {
+    test(`review N9: ${how} while the card is open leaves the task's own launch prompt out of the tray (it is the task's prompt, not a draft)`, async () => {
+      const folder = tmp(`n9-${how}`);
+      const taskId = await newTask(folder, "the prompt of the task");
+      const { listAllForTask } = await import("./queued-inputs.ts");
+      const res = await orch.startTask(taskId);
+      if ("error" in res) throw new Error(res.error);
+      await until(() => interactions.findTmuxPromptById(trustCardId(res.runId)) !== null, 20_000, "the trust card");
+      if (how === "stop") await orch.cancelRun(res.runId);
+      else await ct.answerClaudeTrust(res.runId, "dont-trust");
+      await until(() => runs.get(res.runId)?.status === "cancelled", 20_000, "the run to be cancelled");
+      await until(() => tasks.get(taskId)?.column === "ready", 20_000, "the card to go back to Ready");
+      expect(tasks.get(taskId)?.backlog).toEqual([]);
+      expect((await listAllForTask(taskId)).filter((m) => m.source === "launch" && m.state === "sending")).toEqual([]);
+      await orch.deleteTask(taskId);
+    });
+  }
+
   for (const how of ["delete", "archive"] as const) {
     test(`${how} of a task whose harness row is gone still withdraws its trust card and ends its agent host`, async () => {
       const vanish = (taskId: string): void => {
@@ -821,7 +866,7 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
       vanish(card.taskId);
       await end(card.taskId);
       await until(() => interactions.findTmuxPromptById(trustCardId(card.runId)) === null, 20_000, "the card to be withdrawn");
-      expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).not.toContain(card.runId);
+      expect(ct.__testing.listWaiting().map((w) => w.runId)).not.toContain(card.runId);
       const cardRun = runs.get(card.runId);
       if (cardRun) expect(awaiting(card.runId)).toBe(false);
       // 2. An idle agent host (the run's turn is over): it is ended, not left running.
@@ -847,7 +892,7 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
       if (runs.get(first.runId)) expect(awaiting(first.runId)).toBe(false);
       m.check(first);
       expect(launches()).toBe(before); // the card went before Claude was ever started
-      expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([other.runId]); // the other run still waits, and only it
+      expect(ct.__testing.listWaiting().map((w) => w.runId)).toEqual([other.runId]); // the other run still waits, and only it
 
       // "Trust" at the other task's card: that task runs; the one that was ended does not.
       expect(await orch.answerTrustCard(trustCardId(other.runId), { key: "1" })).toEqual({ ok: true });
@@ -857,7 +902,7 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
       expect(launches()).toBe(before + 1); // exactly one, and it is the other task's
       const firstRun = runs.get(first.runId);
       if (firstRun) expect(firstRun.status).not.toBe("succeeded");
-      expect(ct.listWaitingClaudeTrust()).toEqual([]);
+      expect(ct.__testing.listWaiting()).toEqual([]);
       await orch.deleteTask(other.taskId);
       if (tasks.get(first.taskId)) await orch.deleteTask(first.taskId);
     });

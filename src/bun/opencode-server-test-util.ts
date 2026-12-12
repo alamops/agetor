@@ -766,6 +766,27 @@ function suite(host: "direct" | "host", skip: boolean): void {
       });
 
 
+      test.skipIf(host !== "host")("S9: a server whose host was released (its .json gone) is never adopted by the next core, while it is still answering", async () => {
+        const id = newId();
+        setEnv("AGETOR_HOST_STATE_CHECK_MS", "2500"); // this host must not see the release before the adoption below does
+        let h: Awaited<ReturnType<typeof ensureOpencodeServer>>;
+        try {
+          h = await ensureOpencodeServer(spec(id));
+        } finally {
+          setEnv("AGETOR_HOST_STATE_CHECK_MS", "300");
+        }
+        const pid = await pidOf(h);
+        const stateBefore = readFileSync(__forTest.statePath(id), "utf8");
+        unlinkSync(hostPaths(liveDataDir, h.hostId!).state); // the release a quit makes: the host leaves by itself within 30 s
+        __forTest.forget(); // the core went away and a new one starts
+        expect(alive(pid)).toBe(true);
+        expect(await adoptOpencodeServers()).toEqual([]); // adopted, it would die under the first turn given to it
+        expect(getOpencodeServer(id)).toBeNull();
+        expect(alive(pid)).toBe(true); // nothing was signalled
+        expect(readFileSync(__forTest.statePath(id), "utf8")).toBe(stateBefore); // and nothing deleted on a guess
+        await waitFor(() => !alive(pid), 20_000); // the released host ends its server by itself, as designed
+      });
+
       test("a server that outlives its kill is not reported stopped: it stays registered and keeps its state until it really is gone", async () => {
         const id = newId();
         const h = await ensureOpencodeServer(spec(id, { STUB_MODE: "stubborn" }));

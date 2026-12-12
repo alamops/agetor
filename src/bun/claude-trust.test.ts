@@ -122,6 +122,12 @@ describe("parseMainWorktree (git worktree list --porcelain -z)", () => {
     expect(ct.parseMainWorktree(z("worktree /trusted/repo\n/inside", "HEAD abc", ""))).toBe("/trusted/repo\n/inside");
   });
 
+  test("parseWorktreeList lists every block, main first, and a path with a newline stays one entry", () => {
+    expect(ct.parseWorktreeList(z("worktree /r/main", "HEAD a", "branch refs/heads/main", "", "worktree /r/wt\nx", "HEAD b", "detached", "", "worktree /r/wt2", "bare", ""))).toEqual(["/r/main", "/r/wt\nx", "/r/wt2"]);
+    expect(ct.parseWorktreeList(z("worktree /r/main", "HEAD a", "", "garbage", "", "worktree relative", ""))).toEqual(["/r/main"]);
+    expect(ct.parseWorktreeList(z("garbage", "", "worktree /r/main", ""))).toBeNull();
+  });
+
   test("anything that is not that shape is no answer", () => {
     expect(ct.parseMainWorktree("")).toBeNull();
     expect(ct.parseMainWorktree("fatal: not a git repository")).toBeNull();

@@ -181,7 +181,14 @@ export function createCopilotParser(opts: CopilotParserOptions): OneshotParser {
       }
       return res.sessionId ? { sessionId: res.sessionId } : undefined;
     },
-    // No `finished`: the run settles at the agent's exit, where the usage file is (see the header).
+    // No `finished`: the run settles at the agent's exit, where the usage file is (see the header). `lost` is the exit of a host that
+    // died after `result` and before it wrote one: the same final rows and the same code, so the turn is not orphaned (S11).
+    lost(emit) {
+      if (resultCode === null) return null;
+      opts.onEnd?.();
+      const code = resultCode; // `result`'s own code, as `exit` takes it when there is no exit code to turn it into a failure
+      return finalize(code, emit).then(() => code);
+    },
     async exit({ code, signal, stopped }, emit) {
       opts.onEnd?.();
       // A Stop before any `result` ends the turn on purpose: the orchestrator decides cancelled from its own flag,
@@ -329,7 +336,7 @@ function lingerGuard(graceMs: number): { onResult: () => void; onEnd: () => void
       timer = undefined;
       if (ended) return;
       if (!agent) return arm(); // the replay finished before the agent was handed back
-      agent.kill();
+      agent.stopLeader(); // the agent alone: a dev server it started in the background is the user's to stop
     }, graceMs);
     timer.unref?.();
   };

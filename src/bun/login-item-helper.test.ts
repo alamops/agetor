@@ -557,6 +557,24 @@ describe("endRecordedSupervisor", () => {
     expect(t.signals.some(([pid]) => pid === supPid)).toBe(true);
   });
 
+  // M13: on Windows the supervisor's core, every agent host that core launched and every agent are its descendants. Turning the
+  // background setting off ends the supervisor and nothing under it.
+  test("the supervisor is ended alone: its core, the hosts and the agents under it are never signalled", async () => {
+    const dir = fresh();
+    state(dir, { procStart: SUP_START, procCmd: SUP_CMD });
+    const start = "2026-01-02T03:00:00Z";
+    const t = table([
+      { pid: supPid, ppid: 1, pgid: supPid, start: SUP_START, cmd: SUP_CMD },
+      { pid: 910_001, ppid: supPid, pgid: supPid, start, cmd: "core" },
+      { pid: 910_002, ppid: 910_001, pgid: 910_002, start, cmd: "agetor-host" },
+      { pid: 910_003, ppid: 910_002, pgid: 910_003, start, cmd: "agent" },
+    ]);
+    const res = await endRecordedSupervisor(dir, t);
+    expect(res).toMatchObject({ kind: "ended", descendants: 0 });
+    expect(t.signals.every(([pid]) => pid === supPid)).toBe(true);
+    expect(t.signals.length).toBeGreaterThan(0);
+  });
+
   test("a recycled pid (another start time) is not signalled", async () => {
     const dir = fresh();
     state(dir, { procStart: SUP_START, procCmd: SUP_CMD });

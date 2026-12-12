@@ -163,6 +163,16 @@ export interface QueueOps {
   startRunForMessage(messageId: string, write: RunStartWrite): Promise<StartWithMessageResult>;
   /** sending or uncertain to `delivered`. Null when the message is not this task's or the move is not allowed. */
   markDelivered(id: string, runId?: string | null): Promise<QueuedInput | null>;
+  /** The message goes to `sending` for `runId` (a run starts again with it: the launch count goes up). Null when it is not this task's. */
+  markSending(id: string, runId: string): Promise<QueuedInput | null>;
+  /**
+   * Save a message and hand it to `runId` as `sending` in ONE hold of the lock, from `queued` only: a steer is saved before it is sent
+   * (P20), and no pump may take the row between the two writes (it would start the same message as a turn of its own while the
+   * agent also gets it as a steer). Null when the task is gone or the message was not moved.
+   */
+  enqueueSending(input: EnqueueInput, runId: string): Promise<QueuedInput | null>;
+  /** A waiting message's `user` bubble is on `runId`: the turn that starts from it writes none (S42). Null unless it is still `queued`. */
+  noteEcho(id: string, runId: string): Promise<QueuedInput | null>;
   /** sending to `uncertain`. Throws unless `agentKind` is a KNOWN agent kind other than Claude (P10): a Claude message, or one whose kind can't be told, is never marked. */
   markUncertain(id: string, agentKind: string | null): Promise<QueuedInput | null>;
   /** sending or uncertain back to `queued`, keeping its place (or ahead of every waiting message with `front`). `keepEcho`: the
@@ -231,6 +241,24 @@ function queueOps(taskId: string): QueueOps {
     async markDelivered(id, runId) {
       if (!(await ownRow(taskId, id))) return null;
       return queuedInputs.markDelivered(id, runId);
+    },
+
+    async markSending(id, runId) {
+      if (!(await ownRow(taskId, id))) return null;
+      return queuedInputs.markSending(id, runId);
+    },
+
+    async enqueueSending(input, runId) {
+      if (input.taskId !== taskId) throw new Error("queuedInputs.enqueueSending: the message belongs to another task's queue");
+      const row = await queuedInputs.enqueue(input);
+      if (!row) return null;
+      // Compare-and-set from `queued`: a row that is already `sending` was taken by someone else and is not ours to send.
+      return queuedInputs.setState(row.id, "sending", { runId, from: ["queued"] });
+    },
+
+    async noteEcho(id, runId) {
+      if (!(await ownRow(taskId, id))) return null;
+      return queuedInputs.noteEcho(id, runId);
     },
 
     async markUncertain(id, agentKind) {
@@ -335,6 +363,34 @@ async function byMessage<T>(id: string, none: T, fn: (q: QueueOps, row: QueuedIn
 /** The agent has the message. */
 export function markDelivered(id: string, runId?: string | null): Promise<QueuedInput | null> {
   return byMessage<QueuedInput | null>(id, null, (q) => q.markDelivered(id, runId));
+}
+
+/** A run starts (again) with the message: it is `sending` for `runId`. Null when there is no such message. */
+export function markSending(id: string, runId: string): Promise<QueuedInput | null> {
+  return byMessage<QueuedInput | null>(id, null, (q) => q.markSending(id, runId));
+}
+
+/** Save a message that joins a live turn as a steer and hand it to `runId` as `sending`, as one step of the task's lock (see `QueueOps.enqueueSending`). */
+export function enqueueSending(input: EnqueueInput, runId: string): Promise<QueuedInput | null> {
+  return withTaskQueue(input.taskId, (q) => q.enqueueSending(input, runId));
+}
+
+/**
+ * Save a follow-up typed behind a running turn together with the run its `user` bubble goes on, as one step of the task's lock:
+ * a pump that took the row between the two writes would start the turn from it with no echo recorded, and the turn would write
+ * the bubble again (S42).
+ */
+export function enqueueEchoed(input: EnqueueInput, runId: string): Promise<QueuedInput | null> {
+  return withTaskQueue(input.taskId, async (q) => {
+    const row = await q.enqueue(input);
+    if (!row) return null;
+    return (await q.noteEcho(row.id, runId)) ?? row;
+  });
+}
+
+/** The `user` bubble of a waiting message was written on `runId`: its turn writes no second one. */
+export function noteEcho(id: string, runId: string): Promise<QueuedInput | null> {
+  return byMessage<QueuedInput | null>(id, null, (q) => q.noteEcho(id, runId));
 }
 
 /** The agent may or may not have the message. Throws for a Claude one and for an unknown kind (P10). */

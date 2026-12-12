@@ -43,7 +43,7 @@ import {
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
-import { applyQuitTasks } from "./quit-tasks.ts";
+import { applyQuitTasksStrongest } from "./quit-tasks.ts";
 import { QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
 import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
@@ -765,8 +765,9 @@ let quitDecision: { completely: boolean; stopSupervisor: boolean; backgroundArme
   tasks: "keep",
 };
 const quitSequencer = createQuitSequencer({
-  run: () => {
-    // The sequence acts on the decision of the pass that started it: a later pass (a second Cmd+Q) must not change it.
+  run: (wanted) => {
+    // The sequence acts on the decision of the pass that started it; a later pass (a second Cmd+Q) does not change it, except
+    // that a "Stop all" it asks for is never lost: the sequencer keeps the strongest tasks choice (S46).
     const decision = { ...quitDecision };
     return runQuitSequence({
       // Every effect is synchronous today; the sequence awaits whatever one
@@ -808,7 +809,7 @@ const quitSequencer = createQuitSequencer({
         // The agents. "keep": only the connections to the agent hosts close, every agent goes on in its host, and what an earlier
         // version left in terminal sessions is kept for the next core to follow (§7.5). "stop" is "Stop all and quit": every
         // task is stopped, `stop` goes to every host of this data folder (2 s), the old sessions are ended (verified).
-        await applyQuitTasks(decision.tasks);
+        await applyQuitTasksStrongest(() => wanted.tasks());
         removeCoreCreds(dataDir);
       },
     });
@@ -871,7 +872,7 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
     backgroundArmed,
     tasks: decision.tasks,
   };
-  event.response = { allow: quitSequencer.allowQuit(decision.completely) };
+  event.response = { allow: quitSequencer.allowQuit(decision.completely, decision.tasks) };
 });
 
 // Stop the fx auto-resume engine's in-memory timers on the way out (Phase 8

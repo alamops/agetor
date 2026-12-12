@@ -9,7 +9,7 @@
 //
 //   K1  mid-turn kill: host and agent keep running, the new core reattaches the same run, one settle, one notification
 //   K2  the turn finishes while no core runs: the new core settles it with the real result, once (app core and background core)
-//   K4  kill as the host comes up (no session id yet): one run, one delivery, one agent
+//   K4  kill while the agent is being started (held, no session id yet): one run, one delivery, one agent
 //   K5  kill between a message's send and its acknowledgement: each message reaches the agent once
 //   K10 the host is killed (core alive / core closed): the agent is ended, one terminal run, the next message resumes the conversation
 //   K11 quit with "keep", reopen: the turn survives the quit and finishes under the new core
@@ -23,6 +23,8 @@
 const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { createKill1Harness, type Kill1Harness } from "./kill1-test-util.ts";
 
 export type ClaudeKillCase = "K1" | "K2-app" | "K2-background" | "K4" | "K5" | "K10-alive" | "K10-closed" | "K11";
@@ -156,47 +158,55 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
   }
 
   only("K4")(
-    "K4: kill as the host comes up, before the agent has a session id: one launch, one run, one delivery, same rows as an uninterrupted run",
+    "K4: kill while the agent is being started and has no session id: one launch, one run, one delivery, same rows as an uninterrupted run",
     async () => {
-      const first = await H.startCore();
+      // The window is held, not raced: with the gate file absent the stub reads its stdin and answers nothing, so no session id reaches the
+      // host. The baseline runs with the gate open from the start.
+      const gate = path.join(H.ROOT, "start-gate-k4");
+      writeFileSync(gate, "open\n");
+      const env = { CLAUDE_STUB_START_GATE_FILE: gate };
+      const first = await H.startCore(env);
       const base = await baselineOf("plain", "start of the world");
+      rmSync(gate, { force: true });
       const launches = H.claudeAgentLaunches();
       const id = await newTask("k4", "start of the world");
-      // The kill lands the moment the host's state file appears: the host is up and the agent is being started, with no session id saved yet.
-      const seen = new Promise<void>((resolve) => {
-        const timer = setInterval(() => {
-          try {
-            if (H.readdirSync(H.hostsDirPath).some((n) => n.endsWith(".json"))) {
-              clearInterval(timer);
-              resolve();
-            }
-          } catch {
-            /* no hosts folder yet */
-          }
-        }, 2);
-      });
-      const starting = H.startTask(id).catch(() => undefined); // the core dies under this request
-      await seen;
-      await H.killCore(first);
-      await starting;
+      await H.startTask(id);
+      // The host is up and has spawned the agent (`launched` is in its log); the agent has told it no session id, and the run row has none.
+      await H.until(() => {
+        const rid = H.runsOf(id)[0]?.id;
+        const h = rid ? H.hostOfRun(rid) : null;
+        return h !== null && h.agentPid !== null && H.hostRecords(h.id).some((r) => r.k === "launched");
+      }, 40_000, "the host with its agent launched");
+      const runId = H.runsOf(id)[0]!.id;
+      const host = H.hostOfRun(runId)!;
+      expect(H.hostRecords(host.id).some((r) => r.k === "session")).toBe(false);
+      expect(H.sessionIdOf("claude", runId)).toBeNull();
+      expect(H.claudeAgentLaunches()).toBe(launches + 1);
 
-      await H.startCore();
+      await H.killCore(first);
+      H.expectRunningWithoutCore({ hostPid: host.hostPid, agentPid: host.agentPid! });
+      await H.startCore(env);
+      await Bun.sleep(1_500);
+      expect(H.runsOf(id).map((r) => [r.id, r.status])).toEqual([[runId, "running"]]); // found, not failed or orphaned
+      expect(H.hostRecords(host.id).some((r) => r.k === "session")).toBe(false); // still inside the window
+      expect(H.claudeAgentLaunches()).toBe(launches + 1);
+      writeFileSync(gate, "open\n");
+
       await H.untilReview(id, 90_000);
-      const host = H.hostOfRun(H.runsOf(id)[0]!.id);
-      expect(host).not.toBeNull();
-      await expectSettledOnce(id, base.first, host!, launches, true);
+      await expectSettledOnce(id, base.first, host, launches);
       await deleteTask(id);
     },
     170_000,
   );
 
   only("K5")(
-    "K5: kill between a message's send and its acknowledgement: each message reaches the agent once, same rows as an uninterrupted run",
+    "K5: kill between a message's send and its acknowledgement (it is `sending` at the kill): each message reaches the agent once, same rows as an uninterrupted run",
     async () => {
-      // The agent keeps a message "read, not yet queued" for 2.5 s: the window between the host's send and the proof of delivery.
-      const env = { CLAUDE_STUB_READ_DELAY_MS: "2500" };
+      // The window is held, not timed: while the hold file exists the agent keeps a message "read, not yet queued". The baseline has no hold.
+      const hold = path.join(H.ROOT, "read-hold-k5");
+      const env = { CLAUDE_STUB_READ_HOLD_FILE: hold };
       const first = await H.startCore(env);
-      const prompt = "long work __stub_sleep_5000__";
+      const prompt = "long work __stub_sleep_12000__"; // long enough that the turn is still running when the held message is read
       const baseId = await newTask("base k5", prompt);
       await H.startTask(baseId);
       await H.until(() => H.eventsOfTask(baseId).some((e) => e.data.includes("stub sleep")), 40_000, "the baseline's tool call");
@@ -211,15 +221,20 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
       await H.until(() => H.eventsOfTask(id).some((e) => e.data.includes("stub sleep")), 40_000, "the turn's tool call");
       const host = await H.untilHostWithAgent(id);
       const runId = H.runsOf(id)[0]!.id;
+      writeFileSync(hold, "held\n"); // the first prompt was read long ago; the next message is held from here on
       const sent = await H.api<{ delivered?: boolean }>("POST", `/runs/${runId}/input`, { line: "and also this one" });
       expect(sent.status).toBe(200);
       await H.waitUntil(() => H.hostRecords(host.id).some((r) => r.k === "cmd" && "msg" in r && r.msg !== undefined && r.msg !== ""), 30_000, "the host to log the sent message");
       const second = H.messagesOf(id).find((m) => m.raw === "and also this one");
       expect(second).toBeDefined();
+      expect(second!.state, "sent to the agent, not yet proved read: the window K5 names").toBe("sending");
 
       await H.killCore(first);
       H.expectRunningWithoutCore(host);
       await H.startCore(env);
+      // The new core found the same message in the same state and did not send it again.
+      expect(H.messagesOf(id).find((m) => m.id === second!.id)).toMatchObject({ state: "sending", attempts: 1 });
+      rmSync(hold, { force: true }); // the agent reads it now
       await H.untilReview(id, 90_000);
       expect(H.messagesOf(id)).toHaveLength(2);
       expect(H.messagesOf(id).find((m) => m.id === second!.id)!.attempts).toBe(1); // sent once; boot did not send it again
@@ -229,14 +244,19 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
     170_000,
   );
 
+  // F10: a real `claude` whose host was SIGKILLed lives 20 to 60 s on its own. The stub does the same (60 s here), so the agent can only be gone
+  // quickly because the core ended it (section 3.5: SIGTERM, verified), never because the stub left by itself. Its SIGTERM takes 1.5 s, a window in
+  // which the next message can race the old claude: rule 5, "a resume of that conversation waits for this to finish".
+  const LEFTOVER = { CLAUDE_STUB_EOF_LINGER_MS: "60000", CLAUDE_STUB_TERM_DELAY_MS: "1500" };
+
   for (const [key, label, coreAlive] of [
     ["K10-alive", "the core is alive", true],
     ["K10-closed", "the core is closed", false],
   ] as const) {
     only(key)(
-      `K10: the host is killed mid-turn (${label}): the agent is ended, one terminal run, no duplicate, and the next message resumes the conversation`,
+      `K10: the host is killed mid-turn (${label}): the agent is ended by the core, one terminal run (${coreAlive ? "failed, card Blocked" : "orphaned, card Ready"}), no duplicate, and the next message resumes the conversation once the old agent is gone`,
       async () => {
-        const first = await H.startCore();
+        const first = await H.startCore(LEFTOVER);
         // The conversation's own first turn, then a second turn, uninterrupted: what the resumed turn must look like.
         const base = await baselineOf("resume", "first part", "second part");
         const launches = H.claudeAgentLaunches();
@@ -250,14 +270,18 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
 
         if (!coreAlive) await H.killCore(first);
         await H.killHost(host.id); // SIGKILL: no record, no `turn`, no `exit`; the agent is left behind
-        if (!coreAlive) await H.startCore();
+        expect(H.pidAlive(host.agentPid), "the agent outlives its host (F10): nothing but the core's cleanup may end it now").toBe(true);
+        if (!coreAlive) await H.startCore(LEFTOVER);
 
         await H.until(() => H.runsOf(id)[0]!.status !== "running", 90_000, "the run to leave running");
-        const run = H.runsOf(id)[0]!;
-        expect(run.status).not.toBe("succeeded"); // never a success for a turn that did not finish
-        expect(["failed", "orphaned"]).toContain(run.status);
-        expect(["blocked", "ready"]).toContain(await H.columnOf(id));
+        // Exactly one outcome per variant (plan section 7.2 "Host crash, core alive" and section 3.3 row 8): never a success for a turn that did not finish.
+        expect(H.runsOf(id)[0]!.status).toBe(coreAlive ? "failed" : "orphaned");
+        expect(await H.columnOf(id)).toBe(coreAlive ? "blocked" : "ready");
         await H.until(() => !H.pidAlive(host.agentPid), 40_000, "the agent left behind to be ended (plan section 3.5)");
+        // The stub's linger is 60 s: it was ended by the core's SIGTERM, not by its own end of stdin.
+        const agentExit = H.claudeStubLog().find((e) => e.dir === "exit" && e.pid === host.agentPid);
+        expect(agentExit, "the old agent's exit line").toBeDefined();
+        expect(agentExit!.reason).toBe("SIGTERM");
         // The dying agent writes "[Request interrupted by user]" to the transcript when its pipe to the dead host closes, whenever it gets to
         // it (before or after the run settled): that line ends a turn, it never opens one, so no "Claude continued on its own" run opens
         // on the dead host's id (claude-sdk-driver `cannotStartTurn`). The line is awaited as a positive signal, not slept on.
@@ -270,13 +294,17 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
         expect(kinds.length).toBeGreaterThan(0);
         expect(kinds).not.toContain("succeeded");
 
-        // The next message resumes the same conversation on a new host.
+        // The next message resumes the same conversation on a new host, and (rule 5) only after the old claude has gone.
         await sendFollowUp(id, 0, "second part");
         await H.untilReview(id, 90_000);
         const runs = H.runsOf(id);
         expect(runs).toHaveLength(2);
         expect(runs[1]!.status).toBe("succeeded");
         expect(H.sessionIdOf("claude", runs[1]!.id)).toBe(session);
+        const log = H.claudeStubLog();
+        const resumedLaunch = log.filter((e) => e.dir === "argv" && e.argv.includes("--input-format") && !e.argv.includes("-p") && e.argv.includes(`--resume=${session}`)).at(-1);
+        expect(resumedLaunch, `the resumed agent's start (--resume=${session}); the launches: ${JSON.stringify(log.filter((e) => e.dir === "argv").map((e) => e.argv.filter((a: string) => a.startsWith("--resume") || a.startsWith("--session-id"))))}`).toBeDefined();
+        expect(resumedLaunch!.t, "the resumed agent started only after the old one had exited").toBeGreaterThanOrEqual(agentExit!.t);
         // The resumed turn goes through a NEW host with `--resume`, which the uninterrupted second turn (served by the idle host of the
         // first) does not: so the rows are not the same list, but the turn's own rows are: the message, the reply, one settle, one turn record.
         const rows = H.eventsOfRun(runs[1]!.id);

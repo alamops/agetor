@@ -662,7 +662,10 @@ describe("POST /daemon/shutdown mode", () => {
     expect((await req(NATIVE, "POST", "/daemon/shutdown", { token: cli, body: { mode: "stop" } })).status).toBe(200);
     await waitFor(() => nativeQuits > before);
     expect(consumeQuitStopTasks()).toBe(false);
-    expect((await req(NATIVE, "POST", "/daemon/shutdown", { token: cli, body: { mode: "stop", stopTasks: true } })).status).toBe(200);
+    const asked = await req(NATIVE, "POST", "/daemon/shutdown", { token: cli, body: { mode: "stop", stopTasks: true } });
+    expect(asked.status).toBe(200);
+    // S44: the app does not say it took the request (its dialog decides), so the CLI cannot report the tasks as stopping.
+    expect(await asked.json()).toEqual({ ok: true, tasksDecidedBy: "app" });
     await waitFor(() => nativeQuits > before + 1);
     expect(consumeQuitStopTasks()).toBe(true);
     expect(consumeQuitStopTasks()).toBe(false); // one-shot

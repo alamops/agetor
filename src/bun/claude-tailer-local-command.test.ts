@@ -23,7 +23,9 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tailer-local-cmd-"));
 const { __forTest } = await import("./claude-tailer-test-util.ts");
 const { rebuildEventsFromJsonl, setLocalSettingChangedHandler } = await import("./claude-session-tailer.ts");
-const { isLocalCommandStdoutEvent, localCommandNameOf, parseLocalCommandLine } = await import("./claude-transcript.ts");
+const { isLocalCommandStdoutEvent, parseLocalCommandLine } = await import("./claude-transcript.ts");
+/** The command token alone (the name half of `parseLocalCommandLine`). */
+const localCommandNameOf = (evt: Parameters<typeof parseLocalCommandLine>[0]): string | null => parseLocalCommandLine(evt)?.name ?? null;
 const { dispatchLine, flush } = __forTest;
 
 
@@ -262,8 +264,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("localCommandNameOf — truth table", () =>
 
 /* ────────────────────────────────────────────────────────────────────────── *
  * parseLocalCommandLine — truth table (wave 4: BOTH the command token AND
- * its raw <command-args> payload — localCommandNameOf is a thin wrapper
- * over this, per its own doc comment).
+ * its raw <command-args> payload).
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("parseLocalCommandLine — truth table", () => {
@@ -296,12 +297,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseLocalCommandLine — truth table", ()
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("isMeta <local-command-caveat> breadcrumb → null", () => {
     expect(parseLocalCommandLine(JSON.parse(caveatLine))).toBeNull();
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("localCommandNameOf is still just the name half of this (thin wrapper)", () => {
-    const parsed = parseLocalCommandLine(JSON.parse(commandNameLine));
-    expect(parsed).not.toBeNull();
-    expect(localCommandNameOf(JSON.parse(commandNameLine))).toBe(parsed!.name);
   });
 });
 

@@ -132,6 +132,19 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore reports stopTasks as accepted onl
   expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore reports that the app's own dialog decides about the tasks (S44), and never as an acceptance", async () => {
+  startStubCore();
+  const client = new AgetorClient({ port: STUB_PORT, token: STUB_TOKEN });
+  void stub?.stop(true);
+  stub = Bun.serve({
+    port: STUB_PORT,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({ ok: true, tasksDecidedBy: "app" }),
+  });
+  expect(await client.shutdownCore("stop", { stopTasks: true })).toEqual({ stopTasksAccepted: false, appDecidesTasks: true });
+  expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("stopCore reports a login-item core and sends no body", async () => {
   const seen = startStubCore();
   stubDir = mkdtempSync(path.join(tmpdir(), "agetor-cli-stopcore-"));

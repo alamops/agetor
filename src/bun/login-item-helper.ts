@@ -386,7 +386,8 @@ export function startWindowsSupervisor(dataDir: string): boolean {
  * supervisor read of itself); the pid, start time and command line must all still match. A state file without
  * them (an earlier build wrote it), a recycled pid, or a lookup that fails signals nothing: the stop request the
  * caller wrote is then the only thing that ends the supervisor, at its next tick. Never waits for an
- * unverified process: it is checked once.
+ * unverified process: it is checked once. The supervisor is ended ALONE (`alone`): its core and the agent hosts that core
+ * launched are its descendants on Windows, and turning the background setting off must not end work an agent is doing.
  */
 export async function endRecordedSupervisor(
   dataDir: string,
@@ -397,7 +398,7 @@ export async function endRecordedSupervisor(
   if (sup.procStart === undefined || sup.procCmd === undefined) return "no-identity";
   return endVerified(
     { pid: sup.pid, start: sup.procStart, cmd: sup.procCmd },
-    { ...(table ? { table } : {}), unverifiedWaitMs: 0 },
+    { ...(table ? { table } : {}), unverifiedWaitMs: 0, alone: true },
   );
 }
 

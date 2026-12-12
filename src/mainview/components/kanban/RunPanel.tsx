@@ -236,6 +236,15 @@ function harnessKindOf(harnessId: string, harnesses: Harness[]): AgentKind {
   return harnesses.find((h) => h.id === harnessId)?.kind ?? "claude-code";
 }
 
+/**
+ * Whether an open card keeps the composer from sending. Claude's host holds a message typed while a question, permission or
+ * plan card is open in its queue and sends it once the card is answered (plan §7.4, owner decision 9), so Claude is never
+ * blocked; every other kind has nowhere to hold it (fx parks the turn on the card), so the draft can only be stashed.
+ */
+export function cardBlocksSend(kind: AgentKind, openCards: number): boolean {
+  return openCards > 0 && kind !== "claude-code";
+}
+
 /** Stable empty-array reference for `RunEventList`'s `plans` prop on a task
  *  whose agent never produces plan records (codex, gemini — see
  *  docs/plans/cursor-plan-approval.md §3 for cursor's `createPlanToolCall`
@@ -2718,17 +2727,17 @@ function RunPanelBody({
   const importedSession = importedSessionOf(task);
   const canSend = !!resumableRunId && (!importedSession || importedSession.status === "ready");
   // While a native modal (question / plan / permission prompt) is pending,
-  // the agent is blocked on it — a typed message would go astray instead of
-  // reaching the agent (and the run would hang "working"). This gate is
-  // kind-agnostic over the `interactions` array: for claude, a typed message
-  // would be lost behind the open modal instead of reaching claude; for fx,
-  // the turn is parked awaiting the ACP permission reply, so a follow-up
-  // would only sit in `fxTurnQueue` behind an unanswered card. Either way the
-  // gate keeps the UX consistent across kinds: answer via the card above, or
-  // press Stop to cancel cleanly first. AskUserQuestion's own card carries a
-  // per-question text box (a note with an option, or your own answer), so typed
-  // input isn't lost.
-  const modalPending = interactions.length > 0;
+  // the agent is blocked on it. For fx the turn is parked awaiting the ACP
+  // permission reply, so a follow-up would only sit in `fxTurnQueue` behind an
+  // unanswered card; the other kinds have no queue for it either. The gate is
+  // kind-agnostic over the `interactions` array for them: answer via the card
+  // above, or press Stop to cancel cleanly first, and Enter stashes the draft.
+  // Claude is the exception (plan §7.4, owner decision 9): its host keeps a
+  // message typed while a card is open in the queue, shows it as queued and
+  // sends it once the card is answered (`sdkSendGate` → "card"), so Send stays
+  // open for it and `claudeCardOpen` only changes the placeholder.
+  const claudeCardOpen = interactions.length > 0 && kind === "claude-code";
+  const modalPending = cardBlocksSend(kind, interactions.length);
 
   const [input, setInput] = useState("");
   const [sendRefs, setSendRefs] = useState<TaskReference[]>([]);
@@ -5570,6 +5579,8 @@ function RunPanelBody({
             placeholder={
               modalPending
                 ? "Answer the prompt above — or type a message and Save it for later."
+                : claudeCardOpen
+                ? "Answer the prompt above — a message you send now waits in the queue until you do."
                 : importedSession?.kind === "opencode" && importedSession.status === "importing"
                 ? "OpenCode history is still importing — type a message and Save it for later."
                 : importedSession?.kind === "opencode" && importedSession.status === "failed"

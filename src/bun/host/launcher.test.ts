@@ -348,6 +348,33 @@ describe("what launchHost reports", () => {
     expect(readdirSync(path.join(dd, "hosts"))).toEqual([]);
   });
 
+  test("Q8: a Windows launch of the bundled host runs both the runtime and the script from the copy folder, never from the app folder", async () => {
+    const dd = makeDataDir("lq8-");
+    dirs.push(dd);
+    const app = path.join(dd, "app");
+    mkdirSync(app, { recursive: true });
+    writeFileSync(path.join(app, "bun.exe"), Buffer.alloc(500, 1));
+    writeFileSync(path.join(app, "agent-host.js"), "// the host bundle\n");
+    const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
+    const r = await launchHost(
+      baseOptions(dd, {
+        spawn: s.fn,
+        hostCommand: undefined,
+        platform: "win32",
+        buildId: "b-q8",
+        hostCommandOptions: { execPath: path.join(app, "bun.exe"), mainPath: "/x/main.js", moduleDir: app },
+      }),
+    );
+    expect(r.outcome).toBe("launched");
+    const argv = s.calls[0]!.argv;
+    const runtimeRoot = path.join(dd, "host-runtime");
+    expect(argv[0]!.startsWith(runtimeRoot)).toBe(true);
+    expect(argv[1]!.startsWith(runtimeRoot)).toBe(true);
+    expect(path.dirname(argv[1]!)).toBe(path.dirname(argv[0]!));
+    expect(path.basename(argv[1]!)).toBe("agent-host.js");
+    expect(readFileSync(argv[1]!, "utf8")).toBe("// the host bundle\n");
+  });
+
   test("a missing host program throws before anything is written or spawned, and the task is released", async () => {
     const dd = makeDataDir("lm2-");
     dirs.push(dd);

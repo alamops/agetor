@@ -147,14 +147,99 @@ describe("superviseOneshot", () => {
         return second;
       },
     });
-    expect(turn.liveOneshotRunIds()).toContain(run.id);
+    expect(turn.__liveOneshotRunIdsForTest()).toContain(run.id);
     first.reject(lost("aaaaaaaaaaa1", false, false));
     expect(await Promise.race([agent.done, never()])).toBe("pending");
     expect(restarts).toBe(1);
     expect(agent.hostId).toBe("aaaaaaaaaaa2");
     second.resolve(0);
     expect(await agent.done).toBe(0);
-    expect(turn.liveOneshotRunIds()).not.toContain(run.id);
+    expect(turn.__liveOneshotRunIdsForTest()).not.toContain(run.id);
+  });
+
+  test("N11: the files of the host that never started are removed once the new host took over, so a later reattach finds one host for the run", async () => {
+    const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+    const { hostPaths } = await import("./host/paths.ts");
+    const { findHostsOfRun } = await import("./oneshot-host.ts");
+    const { run } = await sendingMessage();
+    const deadId = "bbbbbbbbbbb1";
+    const newId = "bbbbbbbbbbb2";
+    const stateOf = (id: string) => ({
+      v: 1, id, key: `key-${"k".repeat(24)}`, mode: "oneshot", endpoint: `unix:${hostPaths(dd(), id).sock}`, taskId: run.taskId, runId: run.id,
+      host: { pid: 2_000_000_000, start: "1", cmd: `bun main.ts --id ${id}` }, agent: null, driver: { v: 1 },
+    });
+    mkdirSync(hostPaths(dd(), deadId).dir, { recursive: true });
+    for (const id of [deadId, newId]) writeFileSync(hostPaths(dd(), id).state, JSON.stringify(stateOf(id)), { mode: 0o600 });
+    expect((await findHostsOfRun(dd(), run.id)).sort()).toEqual([deadId, newId]);
+    const first = fakeHandle(deadId);
+    const second = fakeHandle(newId);
+    const agent = turn.superviseOneshot({
+      kind: "opencode", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: null, first, onChunk: chunks().onChunk,
+      restart: async () => second,
+    });
+    first.reject(lost(deadId, false, false));
+    for (let i = 0; i < 100 && existsSync(hostPaths(dd(), deadId).state); i++) await Bun.sleep(20);
+    expect(existsSync(hostPaths(dd(), deadId).state)).toBe(false);
+    expect(await findHostsOfRun(dd(), run.id)).toEqual([newId]);
+    second.resolve(0);
+    await agent.done;
+  });
+
+  test("S1: a Stop with the host unknown ends it by force and settles the run (and stop() returns)", async () => {
+    const { run } = await sendingMessage();
+    const first = fakeHandle("aaaaaaaaaa21");
+    first.stop = () => new Promise<boolean>(() => undefined); // the host does not answer
+    const forced: string[] = [];
+    const agent = turn.superviseOneshot({
+      kind: "codex", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: null, first, onChunk: chunks().onChunk,
+      forceEnd: async (id) => {
+        forced.push(id);
+        return true;
+      },
+    });
+    expect(await Promise.race([agent.stop?.(), never(500)])).toBe(true);
+    expect(await Promise.race([agent.done, never(300)])).toBe(1);
+    expect(forced[0]).toBe("aaaaaaaaaa21");
+  });
+
+  test("S1: a host that could not be ended is not settled by the Stop", async () => {
+    const { run } = await sendingMessage();
+    const first = fakeHandle("aaaaaaaaaa22");
+    const agent = turn.superviseOneshot({
+      kind: "codex", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: null, first, onChunk: chunks().onChunk,
+      forceEnd: async () => false,
+    });
+    agent.kill();
+    expect(await Promise.race([agent.done, never(150)])).toBe("pending");
+    first.resolve(0);
+    expect(await agent.done).toBe(0);
+  });
+
+  test("S5: a read of the run that fails does not count as 'settled': the host files stay until a read says so", async () => {
+    const { getDbRpc } = await import("./db-rpc.ts");
+    const { run } = await sendingMessage();
+    const rpc = getDbRpc();
+    const realCall = rpc.call.bind(rpc);
+    let failing = true;
+    rpc.call = ((module: string, method: string, args: readonly unknown[]) => {
+      if (failing && module === "runs" && method === "get") return Promise.reject(new Error("database busy (test)"));
+      return realCall(module, method, args);
+    }) as typeof rpc.call;
+    let looked = 0;
+    try {
+      turn.scheduleSettledHostCleanup(dd(), run.id, async () => {
+        looked += 1;
+        return [];
+      });
+      await Bun.sleep(700);
+      expect(looked).toBe(0); // nothing was removed on the strength of a failed read
+      dbm.db.query("UPDATE runs SET status = 'succeeded', ended_at = ? WHERE id = ?").run(Date.now(), run.id);
+      failing = false;
+      for (let i = 0; i < 100 && looked === 0; i++) await Bun.sleep(50);
+      expect(looked).toBe(1);
+    } finally {
+      rpc.call = realCall as typeof rpc.call;
+    }
   });
 
   test("a Stop that comes while the first host is lost starts nothing", async () => {
@@ -206,7 +291,7 @@ describe("superviseOneshot", () => {
     expect(restarts).toBe(0);
     expect((await qm.listAllForTask(run.taskId)).find((m) => m.id === msg.id)?.state).toBe("uncertain");
     // An orphaned run is nothing this core serves: a later Stop-all or held-task pass must not see it.
-    expect(turn.liveOneshotRunIds()).not.toContain(run.id);
+    expect(turn.__liveOneshotRunIdsForTest()).not.toContain(run.id);
   });
 
   test("a host lost after the agent was launched is orphaned with its message left as it was (the log decided it was delivered)", async () => {
@@ -273,7 +358,7 @@ describe("superviseOneshot", () => {
 });
 
 describe("the registry the quit paths and the held-task pass read", () => {
-  test("stop-all asks every live host to stop, detach-all only closes connections, and a settled run leaves the registry", async () => {
+  test("detach-all only closes connections, and a settled run leaves the registry", async () => {
     const a = await sendingMessage();
     const b = await sendingMessage();
     const ha = fakeHandle("aaaaaaaaaaaa");
@@ -281,8 +366,6 @@ describe("the registry the quit paths and the held-task pass read", () => {
     const aa = turn.superviseOneshot({ kind: "codex", dataDir: dd(), taskId: a.run.taskId, runId: a.run.id, messageId: null, first: ha, onChunk: chunks().onChunk });
     const ab = turn.superviseOneshot({ kind: "codex", dataDir: dd(), taskId: b.run.taskId, runId: b.run.id, messageId: null, first: hb, onChunk: chunks().onChunk });
     expect(turn.oneshotTaskActive(a.run.taskId)).toBe(true);
-    expect(await turn.stopLiveOneshotHosts(50)).toEqual({ stopped: 2, unconfirmed: 0 });
-    expect([ha.stopped, hb.stopped]).toEqual([1, 1]);
     expect(turn.detachLiveOneshotHosts()).toBe(2);
     expect([ha.detached, hb.detached]).toEqual([1, 1]);
     ha.resolve(0);
@@ -290,7 +373,7 @@ describe("the registry the quit paths and the held-task pass read", () => {
     await aa.done;
     await ab.done;
     expect(turn.oneshotTaskActive(a.run.taskId)).toBe(false);
-    expect(turn.liveOneshotRunIds()).not.toContain(b.run.id);
+    expect(turn.__liveOneshotRunIdsForTest()).not.toContain(b.run.id);
   });
 
   test("the host of one task is stopped without touching another task's", async () => {

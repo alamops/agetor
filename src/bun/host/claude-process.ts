@@ -19,7 +19,7 @@ import { coreSpawn } from "../core-spawn.ts";
 import type { HostConfig } from "./host-config.ts";
 import type { HostLog } from "./log.ts";
 import { applyDisclaim, errText, readLines } from "./pipe-mode.ts";
-import { endVerified, killOwnChild, readProcId, readProcIdRetry } from "./process-tree.ts";
+import { endOwnChild, killOwnChild, readProcId, readProcIdRetry } from "./process-tree.ts";
 import type { HostLaunch, ProcId } from "./protocol.ts";
 
 /** A stderr line is cut to this many characters before it is kept. */
@@ -159,7 +159,7 @@ export function createClaudeProcess(opts: ClaudeProcessOptions): ClaudeProcess {
         // `null`: it left before we looked. The records that follow tell the rest.
         procId = found ?? { pid: proc.pid, start: "", cmd: [options.command, ...options.args].join(" ") };
         try {
-          log.append({ k: "launched", agent: procId });
+          log.append({ k: "launched", agent: procId, ...(launch.claude?.transcriptStart ? { transcriptStart: launch.claude.transcriptStart } : {}) });
         } catch {
           /* the log is gone */
         }
@@ -203,7 +203,7 @@ export function createClaudeProcess(opts: ClaudeProcessOptions): ClaudeProcess {
       // rewrite its title) and end it through the one verified path.
       const fresh = procId.start === "" ? null : await readProcId(procId.pid);
       const expected = fresh && fresh !== "lookup-failed" && fresh.start === procId.start ? fresh : procId;
-      await endVerified(expected, { termWaitMs: config.termWaitMs, unverifiedWaitMs: config.unverifiedWaitMs });
+      await endOwnChild(proc, expected, { termWaitMs: config.termWaitMs, unverifiedWaitMs: config.unverifiedWaitMs });
     };
     ender = endChild;
     options.signal.addEventListener("abort", () => void endChild().catch(() => {}), { once: true });

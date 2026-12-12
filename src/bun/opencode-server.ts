@@ -1225,6 +1225,10 @@ async function adoptState(file: string, only?: string, ctx: AdoptCtx = {}): Prom
     removeGuarded(file, path.join(serverDir(), `${stem}.env`));
     return null;
   }
+  // A host whose `<id>.json` is gone was released (a quit, `stopIdleOpencodeServersSync`) or forced to end: it leaves within about 30 s and ends
+  // its server with it. Adopting that server would hand a run a server that dies under it, so it is not adopted. Nothing is signalled and the
+  // files stay for a later boot or `ensure` to judge once the host has gone (the next `ensure` starts a server of its own).
+  if (state.hostId !== undefined && kindOfState(state) === "host" && readHostState(dataDir, state.hostId).kind === "missing") return null;
   const target: TerminateTarget = {
     harnessId: state.harnessId,
     hostId: state.hostId,

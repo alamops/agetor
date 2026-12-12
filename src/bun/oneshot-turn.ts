@@ -9,8 +9,8 @@
 //     orphaned at boot, failed while the core is alive (row 8);
 //   - settles a run whose host died while the agent ran as the same "session ended" failure the old driver gave, so
 //     the card goes to Blocked and the next message continues the conversation;
-//   - is known to `stopLiveOneshotHosts` and `detachLiveOneshotHosts` (the quit paths), so a Stop-all ends every host
-//     and a quit that keeps agents only closes the connections.
+//   - is known to `detachLiveOneshotHosts` (the quit that keeps agents only closes the connections) and to
+//     `stopOneshotHostOfTask`; a Stop-all ends each host through `stopHost`.
 //
 // A launch that is refused because the previous turn's host has not quite left yet (`HostLaunchRefusedError`, right
 // after a one-shot's `done`, or a host that cannot be told dead) is tried again (`launchWhenFree`) until it has left or the
@@ -20,7 +20,7 @@ import { SESSION_DIED_STATUS_PREFIX, type AgentKind } from "../shared/types.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { runs } from "./db-async.ts";
 import { launchWhenFree, LaunchCancelledError, LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_FREE_STEP_MS, LAUNCH_FREE_WAIT_MS } from "./launch-wait.ts";
-import { endHostLeftovers } from "./host/registry.ts";
+import { cleanupHostFiles, endHostLeftovers, hostLiveness, stopHost } from "./host/registry.ts";
 import { cleanupHostFilesWhenDead } from "./claude-sdk-driver.ts";
 import { findHostsOfRun, OneshotHostLostError } from "./oneshot-host.ts";
 import { markDelivered, markUncertain } from "./queued-inputs.ts";
@@ -67,14 +67,6 @@ export async function stopOneshotHostOfTask(taskId: string, timeoutMs: number): 
   return true;
 }
 
-/** Ask every live one-shot host of this core to stop and wait at most `timeoutMs` for the agents' `exit` records (Stop all). */
-export async function stopLiveOneshotHosts(timeoutMs: number): Promise<{ stopped: number; unconfirmed: number }> {
-  const all = [...liveRuns.values()];
-  const results = await Promise.all(all.map((a) => a.stop(timeoutMs).catch(() => false)));
-  const stopped = results.filter(Boolean).length;
-  return { stopped, unconfirmed: results.length - stopped };
-}
-
 /** Close every connection to a live one-shot host and nothing else: the agents go on in their hosts (a quit that keeps tasks). */
 export function detachLiveOneshotHosts(): number {
   const all = [...liveRuns.values()];
@@ -82,9 +74,24 @@ export function detachLiveOneshotHosts(): number {
   return all.length;
 }
 
-/** The runs a live one-shot host serves in this core (tests, diagnostics). */
-export function liveOneshotRunIds(): string[] {
+/** Test seam: the runs a live one-shot host serves in this core. */
+export function __liveOneshotRunIdsForTest(): string[] {
   return [...liveRuns.keys()];
+}
+
+/**
+ * §7.2 "Host unknown: forced end". A Stop on a host that cannot be verified (its connection is down, its state is not
+ * readable) sends `stop` into a client nobody reads, and would wait for an answer that never comes. The host is asked
+ * once more through its own socket (2 s), then, when its pid, start time and command line match, it and its agent's tree
+ * are ended (`stopHost` with `force`). A host verified alive or dead is left to the normal stop. Returns whether the host
+ * is gone after it (so the run can settle); false when it could not be ended or was not unknown.
+ */
+export async function forceEndUnknownHost(dataDir: string, hostId: string): Promise<boolean> {
+  if (hostId === "") return false;
+  const live = await hostLiveness(dataDir, hostId).catch(() => null);
+  if (live === null || live.kind !== "unknown") return false;
+  const ended = await stopHost(dataDir, hostId, { force: true }).catch(() => null);
+  return ended !== null && (ended.kind === "ended" || ended.kind === "stopped" || ended.kind === "not-running");
 }
 
 export interface SuperviseOptions {
@@ -103,6 +110,20 @@ export interface SuperviseOptions {
   /** §3.3 row 8 at boot: the run is orphaned (card to Ready) instead of failed. The run's `done` then never settles. */
   onOrphan?: () => void;
   onChunk: ChunkHandler;
+  /** How a Stop ends a host that cannot be verified (§7.2); the default is `forceEndUnknownHost` on `dataDir`. A test passes its own. */
+  forceEnd?: (hostId: string) => Promise<boolean>;
+}
+
+/**
+ * Remove the files of a host that was lost before it started its agent, once its process is gone (`cleanupHostFiles` refuses
+ * while it may be alive, so it is asked again, a bounded number of times). Never throws.
+ */
+async function removeLostHostFiles(dataDir: string, hostId: string): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    const r = await cleanupHostFiles(dataDir, hostId, { allRunsSettled: true }).catch(() => null);
+    if (r === null || r.kind === "deleted") return;
+    await new Promise((res) => setTimeout(res, 100));
+  }
 }
 
 /** Wrap the driver's handle of one run. */
@@ -111,7 +132,19 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
   let killed = false;
   let detached = false;
   const forgetRun = (): void => forgetHostedRun(o.runId, agent);
-  const done = (async (): Promise<number> => {
+  // A Stop on a host that cannot be verified ends it by force (S1); the run then settles stopped, as for a Stop that was answered.
+  let settleForced!: (code: number) => void;
+  const forced = new Promise<number>((resolve) => {
+    settleForced = resolve;
+  });
+  const forceIfUnknown = (): void => {
+    void (o.forceEnd ?? ((id: string) => forceEndUnknownHost(o.dataDir, id)))(current.hostId ?? "")
+      .then((gone) => {
+        if (gone) settleForced(1);
+      })
+      .catch(() => undefined);
+  };
+  const loop = (async (): Promise<number> => {
     for (;;) {
       try {
         return await current.done;
@@ -128,6 +161,10 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
           if (next) {
             current = next;
             if (killed) next.kill();
+            // The lost host never started its agent, so its files hold nothing of the run. Removed now, not at the run's
+            // end: a core that restarts before then would list two hosts for the run and read the dead one as the first
+            // attempt of a resume relaunch (the attempt numbers and a "resume failed" line of an OpenCode reattach).
+            void removeLostHostFiles(o.dataDir, err.hostId);
             continue;
           }
         }
@@ -145,6 +182,8 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
       }
     }
   })();
+  loop.catch(() => undefined);
+  const done = Promise.race([loop, forced]);
   done.catch(() => undefined);
   const agent: SupervisedOneshot = {
     oneshotHost: true,
@@ -155,11 +194,14 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
     kill: () => {
       killed = true;
       current.kill();
+      forceIfUnknown();
     },
     done,
     stop: (timeoutMs) => {
       killed = true;
-      return current.stop ? current.stop(timeoutMs) : Promise.resolve(true);
+      forceIfUnknown();
+      const stopped = current.stop ? current.stop(timeoutMs) : Promise.resolve(true);
+      return Promise.race([stopped, forced.then(() => true)]);
     },
     detach: () => {
       detached = true;
@@ -172,7 +214,7 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
 
 /**
  * Make a run's supervised handle known to the quit and teardown paths (`stopOneshotHostOfTask`,
- * `stopLiveOneshotHosts`, `detachLiveOneshotHosts`, `oneshotTaskActive`) until its `done` settles, and remove the host's
+ * `detachLiveOneshotHosts`, `oneshotTaskActive`) until its `done` settles, and remove the host's
  * files once it did and the run is saved as settled (P18). Every kind that runs on a host, one-shot or ACP, is tracked here.
  */
 export function trackHostedRun(
@@ -211,8 +253,9 @@ export function scheduleSettledHostCleanup(dataDir: string, runId: string, findH
   void (async () => {
     const end = Date.now() + SETTLED_CLEANUP_WAIT_MS;
     for (;;) {
-      const row = await runs.get(runId).catch(() => null);
-      if (row === null || row.status !== "running") break;
+      // Only a successful read that says the run is settled (or gone) lets the files go: a read that failed is asked again (S5).
+      const row = await runs.get(runId).then((r) => ({ read: true as const, row: r ?? null }), () => ({ read: false as const, row: null }));
+      if (row.read && (row.row === null || row.row.status !== "running")) break;
       if (Date.now() >= end) return;
       await new Promise((r) => setTimeout(r, 250).unref?.());
     }

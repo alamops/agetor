@@ -203,6 +203,28 @@ describe("runQuitSequence", () => {
   });
 });
 
+describe("quit sequencer: a second Stop all (review S46)", () => {
+  test("a stop asked for while a keeping sequence runs is what the agents' part reads; a later keep does not take it back", async () => {
+    const seen: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const requeued = Promise.withResolvers<{ completely: boolean }>();
+    const sequencer = createQuitSequencer({
+      run: async (wanted) => {
+        seen.push(`start:${wanted.tasks()}`);
+        await gate.promise; // the effects before the agents are still running
+        seen.push(`agents:${wanted.tasks()}`);
+      },
+      requeue: (opts) => requeued.resolve(opts),
+    });
+    expect(sequencer.allowQuit(false, "keep")).toBe(false);
+    expect(sequencer.allowQuit(false, "stop")).toBe(false); // the second Stop all, absorbed but not ignored
+    expect(sequencer.allowQuit(false, "keep")).toBe(false);
+    gate.resolve();
+    await requeued.promise;
+    expect(seen).toEqual(["start:keep", "agents:stop"]);
+  });
+});
+
 describe("drainCoreForQuit", () => {
   test("flushes the log first, then closes the worker with the 3 s bound", async () => {
     const order: string[] = [];

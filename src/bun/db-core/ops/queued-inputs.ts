@@ -319,6 +319,21 @@ export const queuedInputOps = {
     },
   }),
 
+  /**
+   * A `queued` message whose `user` bubble was written on `runId` (a follow-up typed behind a running turn) records that
+   * run as its echo, without leaving `queued`, so the turn that later starts from it writes no second bubble (S42).
+   * Null unless the message is still `queued`.
+   */
+  "queuedInputs.noteEcho": defineOp({
+    tx: true,
+    run: (ctx, id: string, runId: string): QueuedInput | null => {
+      const row = readRow(ctx, id);
+      if (!row || row.state !== "queued") return null;
+      ctx.conn.run(`UPDATE queued_inputs SET echoed_run_id = ?2 WHERE id = ?1`, [id, runId]);
+      return readRow(ctx, id);
+    },
+  }),
+
   /** sending or uncertain to `delivered`; `runId` (default: the echoing run)
    *  is recorded as the run that confirmed it. */
   "queuedInputs.markDelivered": defineOp({
@@ -531,6 +546,7 @@ export function makeQueuedInputsApi<M extends "sync" | "async">(call: QueuedInpu
     setState: (id: string, to: QueuedInputState, opts?: TransitionOptions) => call("queuedInputs.setState", [id, to, opts]),
     markSending: (id: string, runId?: string | null) => call("queuedInputs.markSending", [id, runId]),
     claimNext: (taskId: string, runId?: string | null) => call("queuedInputs.claimNext", [taskId, runId]),
+    noteEcho: (id: string, runId: string) => call("queuedInputs.noteEcho", [id, runId]),
     markDelivered: (id: string, runId?: string | null) => call("queuedInputs.markDelivered", [id, runId]),
     markUncertain: (id: string) => call("queuedInputs.markUncertain", [id]),
     requeue: (id: string, opts?: { front?: boolean; keepEcho?: boolean }) => call("queuedInputs.requeue", [id, opts]),

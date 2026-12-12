@@ -26,11 +26,12 @@ import type { ChunkHandler, SpawnedAgent } from "../agent-types.ts";
 import { dataDir } from "../db-path.ts";
 import { harnesses, runs, subagents, tasks } from "../db-async.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
-import { jsonlPathFor } from "../claude-session-path.ts";
+import { jsonlPathFor, rememberClaudeCwd } from "../claude-session-path.ts";
 import type { AgentKind } from "../../shared/types.ts";
 import {
   LEGACY_STARTED_BEFORE_UPDATE_NOTE,
   followClaudeRun,
+  followKeptClaude,
   sweepIdleClaude,
   type IdleSweepResult,
   type LegacyClaudeSession,
@@ -50,6 +51,7 @@ import {
   type EndServersResult,
   type ProcessDeps,
 } from "./processes.ts";
+import type { ProcInfo } from "../host/process-tree.ts";
 
 export { LEGACY_STARTED_BEFORE_UPDATE_NOTE } from "./claude.ts";
 
@@ -78,7 +80,9 @@ export function defaultLegacyDeps(): LegacyDeps {
         const task = await tasks.get(id);
         if (!task) continue;
         const harness = await harnesses.getByIdOrKind(task.agent);
-        files.add(jsonlPathFor(task.worktreePath ?? task.workdir, sessionId, harness ? claudeConfigDirFor(harness) : null));
+        const cwd = task.worktreePath ?? task.workdir;
+        await rememberClaudeCwd(cwd); // the folder is named after the real path (resolved disclaimed)
+        files.add(jsonlPathFor(cwd, sessionId, harness ? claudeConfigDirFor(harness) : null));
       }
       return [...files];
     },
@@ -145,6 +149,36 @@ function hold(taskId: string, held: Held): void {
     cur?.delete(held);
     if (cur && cur.size === 0) heldByTask.delete(taskId);
   });
+}
+
+/**
+ * An old Claude session with no run to follow that is still working (or that could not be ended): held for every task that
+ * has its session id, so a new message waits for it (`legacyBusy`), Stop, delete and archive end it (`dropLegacyTask`), and it is
+ * ended by itself once nothing runs (§7.5 rows 7, 9 and 10; M17).
+ */
+function adoptKeptClaude(
+  deps: LegacyDeps,
+  found: { proc: ProcInfo; sessionId: string; server: ProcInfo | null },
+  taskIds: string[],
+  o: { watchOnly: boolean },
+): void {
+  if (followedSessions.has(found.sessionId)) return;
+  const kept = followKeptClaude({
+    deps: deps.process,
+    proc: found.proc,
+    server: found.server,
+    sessionId: found.sessionId,
+    taskIds,
+    hasRunningSubagents: deps.hasRunningSubagents,
+    transcriptsOf: () => deps.transcriptsOf(found.sessionId, taskIds),
+    watchOnly: o.watchOnly,
+    afterSettle: async () => { await endIdleLegacyServers(deps.process); },
+  });
+  followedSessions.add(found.sessionId);
+  void kept.whenGone.then(() => { followedSessions.delete(found.sessionId); });
+  for (const taskId of taskIds) {
+    hold(taskId, { runId: `kept:${found.sessionId}`, endNow: () => kept.endNow(), alive: () => kept.alive(), whenGone: kept.whenGone });
+  }
 }
 
 /** True while an old session of this task is still followed or still has its process: queue a new message. */
@@ -217,7 +251,14 @@ export async function followLegacyRun(run: LegacyRun, deps: LegacyDeps = default
       hasRunningSubagents: deps.hasRunningSubagents,
       afterSettle,
     });
-    if (out.kind === "orphan") return out;
+    if (out.kind === "orphan") {
+      // The transcript is not where this core looks but the process is there: it was left alone (S17), and is held so that
+      // nothing starts beside it.
+      if (out.leftRunning && out.leftRunning.length > 0) {
+        adoptKeptClaude(deps, { proc: out.leftRunning[0]!.proc, sessionId: run.claudeSessionId, server: out.leftRunning[0]!.server }, [run.taskId], { watchOnly: false });
+      }
+      return { kind: "orphan", reason: out.reason };
+    }
     notes.add(run.runId);
     const session: LegacyClaudeSession = out.session;
     followedSessions.add(session.sessionId);
@@ -241,11 +282,13 @@ export async function followLegacyRun(run: LegacyRun, deps: LegacyDeps = default
       afterSettle,
     });
     if (out.kind === "orphan") return out;
+    // Busy until the processes are confirmed gone, which can be after the run's `done` (an end that could not be confirmed
+    // leaves the process in the table: S16). Stop waits for the run's own end only, never for that.
     let alive = true;
-    const whenGone = out.done.then(() => undefined, () => undefined).then(() => { alive = false; });
+    const whenGone = Promise.all([out.done.then(() => undefined, () => undefined), out.whenGone]).then(() => { alive = false; });
     hold(run.taskId, {
       runId: run.runId,
-      endNow: async () => { out.kill(); await whenGone; },
+      endNow: async () => { out.kill(); await out.done.then(() => undefined, () => undefined); },
       alive: () => alive,
       whenGone,
     });
@@ -281,6 +324,7 @@ export async function sweepLegacyTmux(
     taskIdsForSession: deps.taskIdsForSession,
     hasRunningSubagents: deps.hasRunningSubagents,
     transcriptsOf: deps.transcriptsOf,
+    adopt: (found, taskIds, o) => adoptKeptClaude(deps, found, taskIds, o),
   });
   const servers = await endIdleLegacyServers(deps.process);
   return { claude, servers };

@@ -154,8 +154,12 @@ const RATE_LIMIT_WINDOWS: Record<string, { id: string; label: string; scope?: st
  * The numbers a `rate_limit_event` carries during a turn
  * (`{type:"rate_limit_event", rate_limit_info:{status, resetsAt, rateLimitType,
  * utilization}}`, sdk.d.ts `SDKRateLimitInfo`), as one meter. Also accepts the
- * bare `rate_limit_info`. `utilization` is a 0..1 fraction (a value above 1 is
- * read as a percentage); with none, a `rejected` event still means 100 %.
+ * bare `rate_limit_info`. `utilization` is a FRACTION of the window, always: the
+ * CLI documents it as "the fraction of the window used (usually 0-1 ... values
+ * above 1 occur when usage legitimately runs past a window's cap)", read from the
+ * `anthropic-ratelimit-unified-*` headers (unlike the usage call's 0..100
+ * percentage). So 0.01 is 1 %, 1.2 is 120 % (shown as 100 %); a value is never
+ * guessed to be a percentage. With none, a `rejected` event still means 100 %.
  * `resetsAt` is epoch seconds. `null` for any other message, a window with no
  * meter here (`seven_day_overage_included`) or an event with no number.
  */
@@ -171,7 +175,7 @@ export function usageFromRateLimitEvent(ev: unknown): RateLimitUpdate | null {
 
   let usedPercent: number | null = null;
   if (typeof info.utilization === "number" && Number.isFinite(info.utilization)) {
-    usedPercent = clampPercent(info.utilization <= 1 ? info.utilization * 100 : info.utilization);
+    usedPercent = clampPercent(info.utilization * 100); // always a fraction, even past 1 (see the doc above)
   } else if (status === "rejected") {
     usedPercent = 100;
   }

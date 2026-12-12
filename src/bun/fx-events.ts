@@ -17,9 +17,10 @@ export type FxRowKind = "assistant" | "thinking" | "status" | "tool_use";
 
 export type FxToolPhase = "use" | "result" | "sent-files:use" | "sent-files:result";
 
-/** `<kind>:<run>:<record seq>:<index>`. */
-export function fxRowLineUuid(kind: FxRowKind, runId: string, seq: number, index: number): string {
-  return `${kind}:${runId}:${seq}:${index}`;
+/** `<kind>:<run>:<record seq>:<index>`, and `<kind>:<run>:h<n>:<record seq>:<index>` for the nth host of the run, n above 1: a second host's
+ *  log numbers its records from 1 again, and the first host's rows already hold those ids. The first host's ids are unchanged. */
+export function fxRowLineUuid(kind: FxRowKind, runId: string, seq: number, index: number, hostOrdinal = 1): string {
+  return `${kind}:${runId}:${Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? `h${hostOrdinal}:` : ""}${seq}:${index}`;
 }
 
 /** `fx:tool:<run>:<tool call id>:<phase>`. */
@@ -34,13 +35,13 @@ export function fxToolLineUuid(runId: string, toolCallId: string, phase: FxToolP
 export class FxRowIds {
   private readonly issued = new Map<string, number>();
 
-  constructor(readonly runId: string) {}
+  constructor(readonly runId: string, readonly hostOrdinal = 1) {}
 
   next(kind: FxRowKind, seq: number): string {
     const key = `${kind}:${seq}`;
     const index = this.issued.get(key) ?? 0;
     this.issued.set(key, index + 1);
-    return fxRowLineUuid(kind, this.runId, seq, index);
+    return fxRowLineUuid(kind, this.runId, seq, index, this.hostOrdinal);
   }
 
   tool(toolCallId: string, phase: FxToolPhase): string {

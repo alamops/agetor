@@ -367,3 +367,56 @@ test("ensureInstalledMerged: does NOT strip a user repo's own permission entries
   const settings = readSettings(cwd) as { permissions: { allow: string[] } };
   expect(settings.permissions.allow).toEqual(["Bash(git status)", "Bash(echo $((1+1)))"]);
 });
+
+// S43: `repairClaudeSettings` is what a Claude launch calls (claude-sdk-driver.ts `spawnClaudeSdk`).
+test("repairClaudeSettings: a folder with no settings file gets none, and a clean file is not rewritten", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  expect(await repairClaudeSettings(cwd)).not.toBeNull();
+  expect(existsSync(path.join(cwd, ".claude"))).toBe(false);
+
+  const dir = path.join(cwd, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  const raw = '{"permissions":{"allow":["Bash(git status)"]},\n   "model":"x"}'; // not the formatting JSON.stringify writes
+  writeFileSync(path.join(dir, "settings.local.json"), raw);
+  await repairClaudeSettings(cwd);
+  expect(readFileSync(path.join(dir, "settings.local.json"), "utf8")).toBe(raw);
+});
+
+test("repairClaudeSettings: strips a stale hook and a stale mcpServers.agetor from the user's repository, and keeps its permission rules", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  const dir = path.join(cwd, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "settings.local.json"), JSON.stringify({
+    permissions: { allow: ["Bash()", "Bash(git status)"] },
+    hooks: { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: "/old/agetor-approval-hook.sh" }] }] },
+    mcpServers: { agetor: { command: "/old" } },
+  }));
+  await repairClaudeSettings(cwd);
+  // A user's repository keeps its own rules, even a bad one: only Agetor's leftovers go.
+  expect(readSettings(cwd)).toEqual({ permissions: { allow: ["Bash()", "Bash(git status)"] } });
+});
+
+test("repairClaudeSettings: inside Agetor's own worktrees it also drops the permission rules Claude would reject", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  // `bun test` runs every file in one process: the data folder is the one db-path settled on, not necessarily this file's env value.
+  const { dataDir } = await import("./db-path.ts");
+  const owned = path.join(dataDir, "worktrees", `t-${Date.now()}`);
+  const dir = path.join(owned, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash()", "Bash(git status)"] } }));
+  await repairClaudeSettings(owned);
+  expect(readSettings(owned)).toEqual({ permissions: { allow: ["Bash(git status)"] } });
+});
+
+test("repairClaudeSettings: a malformed file in the user's repository is left as it is, and nothing throws", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  const dir = path.join(cwd, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "settings.local.json"), "{ not json");
+  expect(await repairClaudeSettings(cwd)).toBeNull();
+  expect(readFileSync(path.join(dir, "settings.local.json"), "utf8")).toBe("{ not json");
+  expect(await repairClaudeSettings(path.join(cwd, "missing"))).toBeNull();
+});

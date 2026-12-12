@@ -641,6 +641,25 @@ function runFxAcpStub(): void {
       return;
     }
     if (scenario === "recovery") {
+      // `FX_FAKE_GATE_FILE`: the whole storm waits until that file exists (a test that closes the core meanwhile).
+      const gate = process.env.FX_FAKE_GATE_FILE;
+      if (gate) {
+        const waitForGate = function () {
+          try {
+            readFileSync(gate);
+          } catch {
+            setTimeout(waitForGate, 20);
+            return;
+          }
+          pauseStorm(id);
+        };
+        waitForGate();
+        return;
+      }
+      pauseStorm(id);
+      return;
+    }
+    function pauseStorm(id) {
       // TT3 scenario 1: 429 storm — two updates for attempt 1 (with/without
       // delaySeconds, mirroring fx's real per-attempt double-send), attempt
       // 2, then a terminal paused update, then a refused stopReason with an
@@ -650,7 +669,6 @@ function runFxAcpStub(): void {
       notify("session/update", { update: { sessionUpdate: "session_info_update", _meta: { fx: { modelResponseRecovery: { state: "active", kind: "auto_retry", cause: "rate_limited", action: "retrying_request", attempt: 2, attemptLimit: 10, durable: true, message: "⚠ Rate limited · HTTP 429 · rate_limit_exceeded: too many requests · retrying request · attempt 2/10" } } } } });
       notify("session/update", { update: { sessionUpdate: "session_info_update", _meta: { fx: { modelResponseRecovery: { state: "paused", kind: "terminal_provider_error", cause: "rate_limited", action: "paused", requiredAction: "continue_later", attempt: 10, attemptLimit: 10, durable: true, message: "⚠ Rate limited · HTTP 429 · rate_limit_exceeded: too many requests · recovery paused after 10/10 attempts" } } } } });
       endTurnWithUsage(id, 15, "refused", {});
-      return;
     }
     if (scenario === "continue") {
       // TT3 scenario 2: continueRecovery turn — fx resumes the paused

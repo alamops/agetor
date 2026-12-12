@@ -121,7 +121,7 @@ import type { UpdaterSnapshot } from "./updater.ts";
 import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
 import { rebuildEventsFromJsonl } from "./claude-session-tailer.ts";
 import { questionAnswer } from "./claude-cards.ts";
-import { jsonlPathFor } from "./claude-session-path.ts";
+import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
   MULTI_REPO_CONCURRENCY,
@@ -9460,6 +9460,7 @@ export function startApiServer(
           // built-in's `~/.claude`); an unknown agent falls back to the
           // `configDir: null` branch inside jsonlPathFor.
           const harness = await harnesses.getByIdOrKind(task.agent);
+          await rememberClaudeCwd(cwd); // the transcript folder is named after the real path (resolved disclaimed)
           const jsonlPath = jsonlPathFor(
             cwd,
             run.claudeSessionId,
@@ -10047,8 +10048,11 @@ export function startApiServer(
               process.exit(0);
             }
           }, 0);
-          // `stopTasks: true` in the answer is the core saying it took the request (an older core answers `{ok: true}` and
+          // `stopTasks: true` in the answer is a headless core saying it took the request (an older core answers `{ok: true}` and
           // ignores the field), which is what `agetor daemon stop --stop-tasks` reports; the tasks are stopped as the core exits.
+          // The app does not take it: with tasks running its own quit dialog asks and the answer there decides, so the request
+          // is answered `tasksDecidedBy: "app"` and the CLI tells the user to look at the app (S44).
+          if (stopTasks && native) return json({ ok: true, tasksDecidedBy: "app" }, { headers: corsHeaders(req) });
           return json({ ok: true, ...(stopTasks ? { stopTasks: true } : {}) }, { headers: corsHeaders(req) });
         }),
       },

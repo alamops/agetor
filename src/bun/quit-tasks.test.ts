@@ -7,7 +7,7 @@ import path from "node:path";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-quit-tasks-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const { rmTestDataDir } = await import("./test-data-dir.ts");
-const { applyQuitTasks, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } = await import("./quit-tasks.ts");
+const { applyQuitTasks, applyQuitTasksStrongest, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } = await import("./quit-tasks.ts");
 type QuitTasksDeps = import("./quit-tasks.ts").QuitTasksDeps;
 
 afterAll(() => {
@@ -88,5 +88,25 @@ describe("applyQuitTasks", () => {
     const took = Date.now() - started;
     expect(took).toBeGreaterThanOrEqual(QUIT_LEGACY_MAX_MS - 50);
     expect(took).toBeLessThan(QUIT_LEGACY_MAX_MS + 1_500);
+  });
+});
+
+describe("applyQuitTasksStrongest (review S46)", () => {
+  test("a stop asked for while the keep was being applied is applied after it; a stop alone is applied once", async () => {
+    const a = harness();
+    let choice: "keep" | "stop" = "keep";
+    const deps = {
+      ...a.deps,
+      detach: () => {
+        a.calls.push("detach");
+        choice = "stop"; // the second Stop all arrives while the connections close
+      },
+    };
+    await applyQuitTasksStrongest(() => choice, deps);
+    expect(a.calls).toEqual(["detach", "endLegacy:false", "stopAll", "detach", "endLegacy:true"]);
+
+    const b = harness();
+    await applyQuitTasksStrongest(() => "stop", b.deps);
+    expect(b.calls).toEqual(["stopAll", "detach", "endLegacy:true"]);
   });
 });

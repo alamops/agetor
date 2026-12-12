@@ -65,7 +65,8 @@ export type Kill1Harness = Awaited<ReturnType<typeof createKill1Harness>>;
 
 export async function createKill1Harness(o: Kill1Options) {
   const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), o.prefix)));
-  const DATA = path.join(ROOT, "data");
+  // Named for this run: a real core derives the socket its legacy follower reads from the data folder's name (S40), and a name nobody else uses is a private one.
+  const DATA = path.join(ROOT, `${path.basename(ROOT)}-data`);
   const HOME_DIR = path.join(ROOT, "home");
   const CLAUDE_CONFIG = path.join(ROOT, "claude-config");
   const CODEX_HOME_DIR = path.join(ROOT, "codex-home");
@@ -139,7 +140,6 @@ export async function createKill1Harness(o: Kill1Options) {
       AGETOR_API_TOKEN: TOKEN,
       AGETOR_DAEMON_IDLE_MS: "0", // never idle-exit while a test thinks
       AGETOR_E2E_HARNESS_SEAMS: "1", // lets the host take its short clocks from the environment
-      AGETOR_CLAUDE_DRIVER: "sdk",
       AGETOR_CLAUDE_BIN: claudeStubPath(),
       AGETOR_CLAUDE_ARGS: "",
       AGETOR_CODEX_BIN: shimPaths.codex,
@@ -460,6 +460,11 @@ export async function createKill1Harness(o: Kill1Options) {
     return readStubLog(CLAUDE_LOG).filter((e) => e.dir === "argv" && e.argv.includes("--input-format") && !e.argv.includes("-p")).length;
   }
 
+  /** Every line the Claude stub logged (`argv` on a start, `exit` with its pid and reason on an end), each with its `t`. */
+  function claudeStubLog(): Array<Record<string, any>> {
+    return readStubLog(CLAUDE_LOG);
+  }
+
   function claudeLaunchesOfSession(): number {
     return readStubLog(CLAUDE_LOG).filter((e) => e.dir === "argv" && e.argv.includes("--input-format") && e.argv.some((a: string) => a.startsWith("--session-id") || a === "--resume")).length;
   }
@@ -606,6 +611,7 @@ export async function createKill1Harness(o: Kill1Options) {
     oneshotInvocations,
     oneshotLaunchesOf,
     claudeAgentLaunches,
+    claudeStubLog,
     claudeLaunchesOfSession,
     claudeTimesReceived,
     notifierPosts,

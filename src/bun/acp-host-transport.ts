@@ -57,7 +57,7 @@ import type { HostLivenessReason } from "./host/registry.ts";
 export const REPLAY_STALL_MS = 10_000;
 /** `CLAUDE.md`: long work on the main thread runs in slices of about this many milliseconds. */
 export const REPLAY_SLICE_MS = 20;
-/** A line longer than this is not parsed by the transport to classify it (a request or a prompt reply is small). */
+/** A line longer than this is not `JSON.parse`d by the transport to classify it: `scanTopLevel` reads its id and method without building it. */
 export const MAX_CLASSIFY_LINE_CHARS = 256 * 1024;
 /** Replay reads the log in pages of at most this many records... */
 export const REPLAY_PAGE_RECORDS = 2_000;
@@ -96,8 +96,10 @@ export interface AcpWriteMeta {
 
 /** What the transport calls on the driver while it replays. */
 export interface AcpReplayHooks {
-  /** The log holds a `session/cancel`: do what a user's Stop does. */
-  cancel(): void;
+  /** The log holds a `session/cancel`: do what a user's Stop does. `cancelledAnswersBefore` is how many answers with the outcome
+   *  `cancelled` the log holds before it: a driver that writes a cancel of its own after a cancelled card (Cursor) tells that cancel
+   *  (written after the answer) from a Stop (written before the answer, while the card was still open). */
+  cancel(cancelledAnswersBefore?: number): void;
   /** The log holds a steer (a `session/prompt` carrying another message than the first): do what `steer` does. */
   steer?(msg: string, text: string): void;
   /** Log-only: abandon the handshake, map lines from here on. */
@@ -434,8 +436,105 @@ function rpcKey(id: AcpRpcId): string {
   return `${typeof id}:${id}`;
 }
 
+/** A key or id longer than this in a large line is not read (a real one is a few dozen characters). */
+const SCAN_MAX_TOKEN_CHARS = 1024;
+
+/**
+ * The same classification for a line too big to parse: a walk over its top-level members that skips every nested value without
+ * building it, and reads only `id`, `method` and the presence of `result` / `error`. A large reply (a session's history, a big tool
+ * result) must still be known for what it is: a prompt reply that is not recognised leaves the turn waiting for a reply that
+ * already came. Null when the line is not an object this walk understands.
+ */
+function scanTopLevel(line: string): Classified | null {
+  const n = line.length;
+  let i = 1; // after `{`
+  const skipWs = (): void => {
+    while (i < n && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 10 || line.charCodeAt(i) === 13 || line.charCodeAt(i) === 9)) i += 1;
+  };
+  /** The string starting at `i` (a quote), `i` left after its closing quote. Content only when it is short. */
+  const readString = (): string | null | undefined => {
+    const start = i;
+    i += 1;
+    while (i < n) {
+      const c = line.charCodeAt(i);
+      if (c === 92) i += 2; // a backslash and the character it escapes
+      else if (c === 34) {
+        i += 1;
+        if (i - start > SCAN_MAX_TOKEN_CHARS) return null;
+        try {
+          return JSON.parse(line.slice(start, i)) as string;
+        } catch {
+          return null;
+        }
+      } else i += 1;
+    }
+    return undefined; // unterminated
+  };
+  /** Skip an object or array starting at `i`; false when it is not closed. */
+  const skipContainer = (): boolean => {
+    let depth = 0;
+    while (i < n) {
+      const c = line.charCodeAt(i);
+      if (c === 34) {
+        if (readString() === undefined) return false;
+        continue;
+      }
+      if (c === 123 || c === 91) depth += 1;
+      else if (c === 125 || c === 93) {
+        depth -= 1;
+        if (depth === 0) {
+          i += 1;
+          return true;
+        }
+      }
+      i += 1;
+    }
+    return false;
+  };
+  const out: Classified = { isReply: false };
+  let hasResultOrError = false;
+  for (;;) {
+    skipWs();
+    if (i >= n) return null;
+    if (line.charCodeAt(i) === 125) break; // `}`
+    if (line.charCodeAt(i) === 44) {
+      i += 1;
+      continue;
+    }
+    if (line.charCodeAt(i) !== 34) return null;
+    const key = readString();
+    if (key === undefined) return null;
+    skipWs();
+    if (line.charCodeAt(i) !== 58) return null;
+    i += 1;
+    skipWs();
+    if (i >= n) return null;
+    const c = line.charCodeAt(i);
+    if (c === 34) {
+      const v = readString();
+      if (v === undefined) return null;
+      if (key === "id" && typeof v === "string") out.id = v;
+      else if (key === "method" && typeof v === "string") out.method = v;
+    } else if (c === 123 || c === 91) {
+      if (!skipContainer()) return null;
+      if (key === "result" || key === "error") hasResultOrError = true;
+    } else {
+      const start = i;
+      while (i < n && line.charCodeAt(i) !== 44 && line.charCodeAt(i) !== 125) i += 1;
+      const raw = line.slice(start, i).trim();
+      if (key === "id") {
+        const num = Number(raw);
+        if (raw !== "" && Number.isFinite(num)) out.id = num;
+      } else if (key === "result" || key === "error") hasResultOrError = true;
+    }
+  }
+  out.isReply = out.id !== undefined && out.method === undefined && hasResultOrError;
+  return out;
+}
+
 function classify(line: string): Classified | null {
-  if (line.length > MAX_CLASSIFY_LINE_CHARS || !line.startsWith("{")) return null;
+  if (!line.startsWith("{")) return null;
+  if (line.length > MAX_CLASSIFY_LINE_CHARS) return scanTopLevel(line);
   let v: unknown;
   try {
     v = JSON.parse(line);
@@ -450,6 +549,9 @@ function classify(line: string): Classified | null {
   out.isReply = out.id !== undefined && out.method === undefined && ("result" in o || "error" in o);
   return out;
 }
+
+/** For the tests: what the transport reads of a line. */
+export const __testing = { classify };
 
 function writeKey(c: Classified | null): { key: string; kind: WriteKind } {
   if (!c) return { key: "", kind: "other" };
@@ -520,6 +622,8 @@ export class AcpHostTransport implements AcpTransport {
   private goneReason: HostLivenessReason | null = null;
 
   private answeredIn = new Map<string, string>();
+  /** The answers with the outcome `cancelled` the replay has walked past. */
+  private cancelledAnswers = 0;
   private prompts = new Set<string>();
   private promptReplies = new Set<string>();
   private promptsInWindow = 0;
@@ -850,9 +954,13 @@ export class AcpHostTransport implements AcpTransport {
     if (rec.method === "session/prompt" && rec.rpc !== undefined) this.prompts.add(rpcKey(rec.rpc));
     if ((rec.method === "session/new" || rec.method === "session/load" || rec.method === "session/resume") && rec.rpc !== undefined) this.sessionRpcs.add(rpcKey(rec.rpc));
     if (!this.replayingFlag || this.logOnlyFlag) return; // live: our own write, echoed. Log-only: history only
-    if (rec.outcome !== undefined && rec.method === undefined) return; // an answer: handed over with its request (meta.answered)
+    if (rec.outcome !== undefined && rec.method === undefined) {
+      if (rec.outcome === "cancelled") this.cancelledAnswers += 1;
+      return; // an answer: handed over with its request (meta.answered)
+    }
     if (rec.method === "session/cancel") {
-      this.deliver(() => this.hooks?.cancel());
+      const cancelledBefore = this.cancelledAnswers;
+      this.deliver(() => this.hooks?.cancel(cancelledBefore));
       this.takeHeld(recordKey(rec)); // the cancel the driver wrote is the one the log holds; nothing waits for it
       return;
     }

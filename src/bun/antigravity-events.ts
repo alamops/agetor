@@ -17,9 +17,10 @@
 
 export type AntigravityRowKind = "assistant" | "thinking" | "status" | "stderr" | "plan";
 
-/** `<kind>:<run>:<record seq>:<index>`. */
-export function antigravityRowLineUuid(kind: AntigravityRowKind, runId: string, seq: number, index: number): string {
-  return `${kind}:${runId}:${seq}:${index}`;
+/** `<kind>:<run>:<record seq>:<index>`, and `<kind>:<run>:h<n>:<record seq>:<index>` for the nth host of the run, n above 1: a second host's
+ *  log numbers its records from 1 again, and the first host's rows already hold those ids. The first host's ids are unchanged. */
+export function antigravityRowLineUuid(kind: AntigravityRowKind, runId: string, seq: number, index: number, hostOrdinal = 1): string {
+  return `${kind}:${runId}:${Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? `h${hostOrdinal}:` : ""}${seq}:${index}`;
 }
 
 /** `tool_call:<run>:<tool call id>:started|completed`. */
@@ -34,13 +35,13 @@ export function antigravityToolLineUuid(runId: string, toolCallId: string, phase
 export class AntigravityRowIds {
   private readonly issued = new Map<string, number>();
 
-  constructor(private readonly runId: string) {}
+  constructor(private readonly runId: string, private readonly hostOrdinal = 1) {}
 
   next(kind: AntigravityRowKind, seq: number): string {
     const key = `${kind}:${seq}`;
     const index = this.issued.get(key) ?? 0;
     this.issued.set(key, index + 1);
-    return antigravityRowLineUuid(kind, this.runId, seq, index);
+    return antigravityRowLineUuid(kind, this.runId, seq, index, this.hostOrdinal);
   }
 
   tool(toolCallId: string, phase: "started" | "completed"): string {

@@ -2,7 +2,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -568,6 +568,68 @@ describe("F31: the stub ends when its parent goes away", () => {
     expect(stub.of("control_cancel_request")[0]?.request_id).toBe(req.request_id);
     expect(stub.results()[0]).toMatchObject({ subtype: "error_during_execution" });
     expect(stub.log().at(-1)).toMatchObject({ dir: "exit", code: 0, reason: "stdin-eof" });
+  });
+
+  t("F10: after its stdin closes the stub lives CLAUDE_STUB_EOF_LINGER_MS before it exits 0 (a real claude: 20 to 60 s); SIGTERM still ends it at once", async () => {
+    const d = dirs();
+    const stub = new StubProc(d, { extraEnv: { CLAUDE_STUB_EOF_LINGER_MS: "1500" } });
+    stub.user("hi");
+    await stub.result();
+    const closedAt = Date.now();
+    stub.closeStdin();
+    expect(await quiet(stub, 700)).toBe(true);
+    expect(Bun.spawnSync(["/bin/kill", "-0", String(stub.pid)]).exitCode, "still alive 700 ms after EOF").toBe(0);
+    expect(await stub.exited).toBe(0);
+    expect(Date.now() - closedAt).toBeGreaterThanOrEqual(1400);
+    expect(stub.log().at(-1)).toMatchObject({ dir: "exit", code: 0, reason: "stdin-eof", pid: stub.pid });
+
+    const other = new StubProc(dirs(), { extraEnv: { CLAUDE_STUB_EOF_LINGER_MS: "60000" } });
+    other.user("hi");
+    await other.result();
+    other.closeStdin();
+    await Bun.sleep(200);
+    process.kill(other.pid, "SIGTERM");
+    expect(await other.exited).toBe(143);
+    expect(other.log().at(-1)).toMatchObject({ dir: "exit", code: 143, reason: "SIGTERM" });
+  });
+
+  t("CLAUDE_STUB_TERM_DELAY_MS: SIGTERM takes that long to end it (a leftover that is still winding down)", async () => {
+    const stub = new StubProc(dirs(), { extraEnv: { CLAUDE_STUB_TERM_DELAY_MS: "900" } });
+    stub.user("hi");
+    await stub.result();
+    const sentAt = Date.now();
+    process.kill(stub.pid, "SIGTERM");
+    await Bun.sleep(300);
+    expect(Bun.spawnSync(["/bin/kill", "-0", String(stub.pid)]).exitCode, "alive 300 ms after SIGTERM").toBe(0);
+    expect(await stub.exited).toBe(143);
+    expect(Date.now() - sentAt).toBeGreaterThanOrEqual(800);
+  });
+
+  t("CLAUDE_STUB_READ_HOLD_FILE: a message stays read-but-not-queued for as long as the file exists, with no timer", async () => {
+    const d = dirs();
+    const hold = path.join(d.cwd, "..", `read-hold-${counter}`);
+    writeFileSync(hold, "held\n");
+    const stub = new StubProc(d, { extraEnv: { CLAUDE_STUB_READ_HOLD_FILE: hold } });
+    stub.user("held words");
+    expect(await quiet(stub, 800), "nothing runs while the hold file exists").toBe(true);
+    expect(stub.results()).toHaveLength(0);
+    rmSync(hold);
+    await stub.result();
+    expect(stub.results()).toHaveLength(1);
+    expect(await stub.finish()).toBe(0);
+  });
+
+  t("CLAUDE_STUB_START_GATE_FILE: the stub answers nothing it reads (no init, so no session id) until the file exists", async () => {
+    const d = dirs();
+    const gate = path.join(d.cwd, "..", `start-gate-${counter}`);
+    const stub = new StubProc(d, { extraEnv: { CLAUDE_STUB_START_GATE_FILE: gate } });
+    stub.user("held at the start");
+    expect(await quiet(stub, 800), "no output, no session id").toBe(true);
+    expect(stub.out.some((m) => m.type === "system" && m.subtype === "init")).toBe(false);
+    writeFileSync(gate, "open\n");
+    await stub.result();
+    expect(stub.out.some((m) => m.type === "system" && m.subtype === "init")).toBe(true);
+    expect(await stub.finish()).toBe(0);
   });
 
   t("an exit code 0 in the middle of a turn ends the stream with no result and no error", async () => {

@@ -92,7 +92,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/host-runtimes.test.ts": 8,
   "src/bun/host/client.test.ts": 2,
   // T31: a real second core killed with SIGKILL (five cases, each boots two cores), and real leaked hosts.
-  "src/bun/host/kill.it.test.ts": 34,
+  "src/bun/host/kill.it.test.ts": 60,
   // T80a: real cores killed with SIGKILL, one-shot kinds (four tasks per case) and Claude (one task per case).
   "src/bun/host/kill-oneshot.it.test.ts": 85,
   "src/bun/host/kill-claude.it.test.ts": 60,
@@ -108,6 +108,17 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/kill-opencode-server-start.it.test.ts": 45,
   "src/bun/host/kill-opencode-server-host-gone.it.test.ts": 140,
   "src/test-host-sweep.test.ts": 13,
+  // S40: real hosts started by an in-process orchestrator or driver, measured alone on a dev machine (macOS CI runners are slower: the
+  // `--unit-timeout-ms` of ci.yml is 240 s so the two longest keep a margin).
+  "src/bun/claude-sdk-driver.test.ts": 190,
+  "src/bun/orchestrator-acp-host.test.ts": 130,
+  "src/bun/orchestrator-oneshot-host.test.ts": 42,
+  "src/bun/orchestrator-stop-all.test.ts": 8,
+  "src/bun/subagent-stop-route.test.ts": 8,
+  "src/bun/fx-acp-host.test.ts": 34,
+  "src/bun/antigravity-acp-host.test.ts": 22,
+  "src/bun/codex-exec.test.ts": 10,
+  "src/bun/acp-host-transport.test.ts": 28,
 };
 
 /** Timing/event-loop-gap tests that should run with no sibling workers active
@@ -150,6 +161,17 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/orchestrator-k13-mid-turn.test.ts",
   "src/bun/claude-trust.it.test.ts",
   "src/test-host-sweep.test.ts",
+  // S40: an in-process orchestrator or driver that starts real host processes (and, for the ACP and one-shot kinds, real stubs) of its own:
+  // they pin HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and the data folder, and none may share the machine with a worker that is starting hosts too.
+  "src/bun/claude-sdk-driver.test.ts",
+  "src/bun/orchestrator-acp-host.test.ts",
+  "src/bun/orchestrator-oneshot-host.test.ts",
+  "src/bun/orchestrator-stop-all.test.ts",
+  "src/bun/subagent-stop-route.test.ts",
+  "src/bun/fx-acp-host.test.ts",
+  "src/bun/antigravity-acp-host.test.ts",
+  "src/bun/codex-exec.test.ts",
+  "src/bun/acp-host-transport.test.ts",
 ]);
 
 export const DEFAULT_FILE_WEIGHT_S = 0.4;

@@ -14,7 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { harnesses, op, opencodeWatchTombstones, runs, subagents, tasks, type AppendedEvent } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
-import type { AgentKind, ColumnId, GlobalEvent, Harness, Run, RunEvent, Task } from "../shared/types.ts";
+import type { AgentKind, ColumnId, GlobalEvent, Harness, Run, RunEvent, Subagent, Task } from "../shared/types.ts";
 import type { OpencodeTransport } from "../shared/opencode.ts";
 import {
   attachOpencodeServerAgent,
@@ -126,14 +126,14 @@ export function initOpencodeServerOrchestrator(d: OpencodeServerOrchestratorDeps
 
 /**
  * Why a task can't take the next turn for messages a Stop handed back, or null
- * when it can: archived, being torn down, the process exiting, or the run that
- * held them was on another harness than the task's now (a switch). A deleted
+ * when it can: archived, being torn down, or the run that held them was on
+ * another harness than the task's now (a switch). A process that is exiting is
+ * not a blocker: the messages are queued and left for the next owner's boot pump. A deleted
  * task is dropped before this is asked.
  */
 async function opencodeRequeueBlocker(task: Task, runId: string): Promise<string | null> {
   if (task.archivedAt != null) return "the task was archived";
   if (deps.isTaskTearingDown(task.id)) return "the task is being archived";
-  if (deps.launchesFrozen()) return "Agetor stopped before it could run";
   const run = await runs.get(runId);
   if (run && run.agent !== task.agent) return "the task switched harness";
   return null;
@@ -168,7 +168,7 @@ async function stashOpencodeTextsInBacklog(taskId: string, runId: string | null,
  *
  * A deleted task (or one being deleted) keeps nothing: it is gone. A task that
  * can't take a turn for them ({@link opencodeRequeueBlocker}: archived, being
- * torn down, the process exiting, switched to another harness) gets all of
+ * torn down, switched to another harness) gets all of
  * them in its backlog tray. Otherwise the proven ones go to the FRONT of the
  * task's follow-up queue, in order, and become the next turn the way a message
  * typed during a Stop does: the stopped run's done handler drains the queue.
@@ -211,6 +211,8 @@ async function requeueUndeliveredOpencodeSteersAsync(a: { taskId: string; runId:
     if (proven.length === 0) return;
     // Each goes in front of the one saved before it, so the first of them ends up first.
     for (const text of [...proven].reverse()) await deps.queueFollowUp(a.taskId, text, { front: true });
+    // The process is exiting (`freezeLaunches`): the queued rows wait for the next owner's boot pump, no turn starts here.
+    if (deps.launchesFrozen()) return;
     if (deps.active.has(a.runId) || deps.startingTaskIds.has(a.taskId) || hasHandleOfTask(a.taskId)) return;
     if (await deps.isPipelineStepTaskId(a.taskId) && (await runs.get(a.runId))?.status === "cancelled") {
       await deps.stashQueuedFollowUpsOfStoppedStep(a.taskId, a.runId);
@@ -1085,6 +1087,41 @@ export async function interruptOpencodeSessionsOfDroppedTask(taskId: string): Pr
   } catch (err) {
     console.warn(`[agetor] opencode: couldn't interrupt the sessions of task ${taskId}:`, err);
   }
+}
+
+/** The answer of `stopOpencodeSubagent`: the route's own shape (`stopSubagent` in orchestrator.ts returns it as is). */
+export type OpencodeSubagentStopResult = { ok: true } | { ok: false; status: 404 | 409 | 502 | 503; error: string };
+
+/**
+ * Stop one OpenCode 2.x subagent tab (`POST /tasks/:id/subagents/:subId/stop`, docs/specs/session-survival.md, "Stop"): its
+ * child session is interrupted through the agetor-owned server of the run's harness, and the main turn goes on. The child is
+ * noted as stopped by agetor BEFORE the interrupt goes out, so the parent's "subagent cancelled" wake that follows is read as
+ * the tail of this Stop (decision R4), not as a new turn. 409: the row is not running, is not a child session of the server
+ * (an `opencode run` 1.x subagent has no session to interrupt), or the server holds nothing executing there; 503: this
+ * core has no running server for the harness (it is reconnecting); 502: the server did not answer the interrupt.
+ */
+export async function stopOpencodeSubagent(taskId: string, row: Pick<Subagent, "runId" | "sourcePath" | "status">): Promise<OpencodeSubagentStopResult> {
+  if (row.status !== "running") return { ok: false, status: 409, error: "that subagent is not running" };
+  const child = opencodeChildSessionOf(row);
+  if (!child) return { ok: false, status: 409, error: "this OpenCode run cannot stop one subagent on its own" };
+  const task = await tasks.get(taskId);
+  if (!task) return { ok: false, status: 404, error: "task not found" };
+  const run = row.runId ? await runs.get(row.runId) : null;
+  const harness = await deps.resolveHarness(run?.agent ?? task.agent);
+  if (!harness || harness.kind !== "opencode") return { ok: false, status: 409, error: "this OpenCode run cannot stop one subagent on its own" };
+  const server = getOpencodeServer(harness.id);
+  if (!server) return { ok: false, status: 503, error: "the OpenCode server is being reconnected — try again in a moment" };
+  const client = createOpencodeClient(server, { timeoutMs: OPENCODE_DROP_CALL_MS });
+  await noteOpencodeChildStoppedByAgetor({ taskId, childSessionId: child });
+  let interrupted: boolean;
+  try {
+    interrupted = await client.interrupt(child);
+  } catch (err) {
+    console.warn(`[agetor] opencode: couldn't interrupt subagent session ${child} of task ${taskId}:`, err);
+    return { ok: false, status: 502, error: "the OpenCode server did not take the stop" };
+  }
+  if (!interrupted) return { ok: false, status: 409, error: "that subagent is not running" };
+  return { ok: true };
 }
 
 type OpencodeWakeDecision =

@@ -660,50 +660,6 @@ function agentForState(state: TailerState, done: Promise<number>): SpawnedAgent 
  * ────────────────────────────────────────────────────────────────────────── */
 
 /**
- * Wait until the JSONL at `target` exists. We pre-generate the session uuid
- * and hand it to claude via `--session-id`, so we know the exact filename
- * before claude has even booted — no mtime races, no freshest-file picking.
- *
- * Two-pronged wake-up: `fs.watch` on the parent directory fires whenever a
- * file is created (instant), and a low-frequency polling fallback catches
- * fs.watch misses on network-mounted homes / sandboxed FS layers where the
- * `rename` notification can be unreliable.
- */
-export async function waitForJsonlAt(
-  target: string,
-  timeoutMs: number,
-): Promise<boolean> {
-  if (existsSync(target)) return true;
-  const parent = path.dirname(target);
-  // Claude lazily creates the parent dir on first event. fs.watch refuses
-  // to attach to a non-existent path, so spin until the dir is there.
-  const deadline = Date.now() + timeoutMs;
-  while (!existsSync(parent)) {
-    if (Date.now() >= deadline) return false;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  if (existsSync(target)) return true;
-  return await new Promise<boolean>((resolve) => {
-    let settled = false;
-    const settle = (v: boolean) => {
-      if (settled) return;
-      settled = true;
-      try { watcher.close(); } catch { /* already closed */ }
-      clearInterval(pollTimer);
-      clearTimeout(deadlineTimer);
-      resolve(v);
-    };
-    const watcher = fsWatch(parent, { persistent: false }, () => {
-      if (existsSync(target)) settle(true);
-    });
-    const pollTimer = setInterval(() => {
-      if (existsSync(target)) settle(true);
-    }, 250);
-    const deadlineTimer = setTimeout(() => settle(false), timeoutMs);
-  });
-}
-
-/**
  * Tail-cursor position for a pre-existing JSONL — used by the resume path
  * of the SDK driver to park the cursor past everything claude already
  * wrote, so historical `end_turn` markers can't pop the new turn slot and
@@ -1745,6 +1701,22 @@ export async function switchFile(
   return { jsonlPath: next, drained };
 }
 
+/**
+ * Replay only: point a tailer that has read nothing yet at the file the host's conversation started in, from `offset`. The row
+ * of a run holds the id of the LATEST file (`/clear` moved the conversation on), but a replay starts at record 1, whose first
+ * `session` names the first file: the lines of it are the ones the first process read untagged, so this is not a `switchFile`
+ * (which tags every line of the file it moves to). False when the tailer has already moved or read.
+ */
+export function rebaseFile(state: TailerState, sessionId: string, jsonlPath: string, offset: number): boolean {
+  if (!SESSION_ID_RE.test(sessionId)) return false;
+  if (state.fileTag !== null || state.priorJsonlPaths.length > 0 || state.offset > offset) return false;
+  state.fileEpoch++;
+  state.jsonlPath = jsonlPath;
+  state.sessionId = sessionId;
+  state.offset = offset;
+  return true;
+}
+
 /** Tag a line's uuid with the file it came from (see `TailerState.fileTag`).
  *  A line with no uuid of its own keeps none, except a background-task
  *  notification, whose stand-in uuid is derived from its text and would
@@ -1775,15 +1747,24 @@ interface ReadMarkerLine {
 }
 
 /**
- * Whether one parsed transcript line shows that Claude read the message with
- * this id: it is the `uuid` of a `user` line (the message started a turn), or
- * the `source_uuid` of a `queued_command` attachment (the message was sent
- * during a turn and Claude folded it into that turn, F5).
+ * What counts as "Claude read this message" in a transcript line.
+ *
+ *   - `any` (the default): the `uuid` of a `user` line (the message started a turn), or the `source_uuid` of a
+ *     `queued_command` attachment (the message was sent during a turn and Claude folded it into that turn, F5). The
+ *     answer to "did Claude ever see this message?" (rule 7, a message sent again after a restart, a run that ended
+ *     with no `turn`).
+ *   - `folded`: only the `queued_command` attachment. §3.4 rule 4 asks whether a message folded into a run was read
+ *     BY THAT TURN. A `user` line is the start of a new turn, never a fold, so it is not an answer there (a follow-up
+ *     typed while Claude wrote its last answer starts the next turn: counting its user line as read ended the run
+ *     early and left the next turn with no run).
  */
-export function lineReadsMessage(evt: unknown, messageUuid: string): boolean {
+export type ReadMarker = "any" | "folded";
+
+/** Whether one parsed transcript line shows that Claude read the message with this id, as `marker` says. */
+export function lineReadsMessage(evt: unknown, messageUuid: string, marker: ReadMarker = "any"): boolean {
   if (!messageUuid || !evt || typeof evt !== "object") return false;
   const line = evt as ReadMarkerLine;
-  if (line.type === "user" && line.uuid === messageUuid) return true;
+  if (marker === "any" && line.type === "user" && line.uuid === messageUuid) return true;
   return line.type === "attachment"
     && line.attachment?.type === "queued_command"
     && line.attachment.source_uuid === messageUuid;
@@ -1792,13 +1773,13 @@ export function lineReadsMessage(evt: unknown, messageUuid: string): boolean {
 /** `lineReadsMessage` over raw transcript lines. A line that does not contain
  *  the id is skipped without being parsed, and one that is not JSON is
  *  ignored. */
-export function transcriptLinesReadMessage(lines: Iterable<string>, messageUuid: string): boolean {
+export function transcriptLinesReadMessage(lines: Iterable<string>, messageUuid: string, marker: ReadMarker = "any"): boolean {
   if (!messageUuid) return false;
   for (const line of lines) {
     if (!line || !line.includes(messageUuid)) continue;
     let evt: unknown;
     try { evt = JSON.parse(line); } catch { continue; }
-    if (lineReadsMessage(evt, messageUuid)) return true;
+    if (lineReadsMessage(evt, messageUuid, marker)) return true;
   }
   return false;
 }
@@ -1808,10 +1789,13 @@ export function transcriptLinesReadMessage(lines: Iterable<string>, messageUuid:
  * message with this id. Opens the file with no-follow (the transcript is a
  * file an agent could replace), reads it in chunks and yields to the event
  * loop every `DRAIN_SLICE_MS`, so a large session does not hold the main
- * thread. A missing or unreadable file answers false.
+ * thread. A missing or unreadable file answers false. `opts.upTo` reads only
+ * the first that many bytes (a replay looks no further than the turn it is
+ * settling, §3.4 rule 1).
  */
-export async function transcriptHasRead(jsonlPath: string, messageUuid: string): Promise<boolean> {
+export async function transcriptHasRead(jsonlPath: string, messageUuid: string, opts: { marker?: ReadMarker; upTo?: number } = {}): Promise<boolean> {
   if (!messageUuid) return false;
+  const marker = opts.marker ?? "any";
   let handle;
   try {
     handle = await open(jsonlPath, READ_NOFOLLOW);
@@ -1821,11 +1805,12 @@ export async function transcriptHasRead(jsonlPath: string, messageUuid: string):
   try {
     const st = await handle.stat();
     if (!st.isFile()) return false;
+    const end = opts.upTo === undefined ? st.size : Math.min(st.size, Math.max(0, opts.upTo));
     let position = 0;
     let carry = Buffer.alloc(0);
     let sliceStart = Date.now();
-    while (position < st.size) {
-      const want = Math.min(DRAIN_CHUNK_BYTES, st.size - position);
+    while (position < end) {
+      const want = Math.min(DRAIN_CHUNK_BYTES, end - position);
       const buf = Buffer.alloc(want);
       const { bytesRead } = await handle.read(buf, 0, want, position);
       if (bytesRead === 0) break;
@@ -1834,25 +1819,30 @@ export async function transcriptHasRead(jsonlPath: string, messageUuid: string):
       const lastNewline = joined.lastIndexOf(0x0a);
       if (lastNewline < 0) { carry = joined; continue; }
       carry = Buffer.from(joined.subarray(lastNewline + 1));
-      if (transcriptLinesReadMessage(joined.subarray(0, lastNewline).toString("utf8").split("\n"), messageUuid)) return true;
+      if (transcriptLinesReadMessage(joined.subarray(0, lastNewline).toString("utf8").split("\n"), messageUuid, marker)) return true;
       if (Date.now() - sliceStart >= DRAIN_SLICE_MS) {
         await new Promise((r) => setImmediate(r));
         sliceStart = Date.now();
       }
     }
     // A last line with no newline yet is a line too.
-    return carry.length > 0 && transcriptLinesReadMessage([carry.toString("utf8")], messageUuid);
+    return carry.length > 0 && transcriptLinesReadMessage([carry.toString("utf8")], messageUuid, marker);
   } finally {
     await handle.close();
   }
 }
 
-/** `transcriptHasRead` for the file a state is tailing, and the files it was
- *  tailing before a `switchFile` (a message read before `/clear` was read). */
-export async function hasRead(state: TailerState, messageUuid: string): Promise<boolean> {
-  if (await transcriptHasRead(state.jsonlPath, messageUuid)) return true;
+/**
+ * `transcriptHasRead` for the file a state is tailing, and the files it was
+ * tailing before a `switchFile` (a message read before `/clear` was read).
+ * `opts.replay`: look in the current file only as far as the cursor has been
+ * read (what a replay dispatched up to the `turn` record's time).
+ */
+export async function hasRead(state: TailerState, messageUuid: string, opts: { marker?: ReadMarker; replay?: boolean } = {}): Promise<boolean> {
+  const here = { ...(opts.marker ? { marker: opts.marker } : {}), ...(opts.replay ? { upTo: state.offset } : {}) };
+  if (await transcriptHasRead(state.jsonlPath, messageUuid, here)) return true;
   for (const prior of [...state.priorJsonlPaths].reverse()) {
-    if (await transcriptHasRead(prior, messageUuid)) return true;
+    if (await transcriptHasRead(prior, messageUuid, opts.marker ? { marker: opts.marker } : {})) return true;
   }
   return false;
 }
@@ -2129,6 +2119,16 @@ export function signalSubagentApiError(
   state: TailerState,
   info: { subagentId: string; detail: string; runId: string },
 ): void {
+  if (state.backend.kind === "sdk-host") {
+    // On an agent host the SDK's `result` decides how the turn ended (§3.4 rule 5, P9): a Task subagent that hit an API
+    // error after its retries is its own failure (its row is settled `failed` by the subagent watcher), and Claude may
+    // retry the work itself and finish. Settling the parent turn here would move the card to Blocked mid-turn and
+    // record the run failed at a `turn ok`. Only the subagent's own line is left; its id is per subagent, so a replay
+    // saves it once.
+    const onChunk = state.turnQueue[0]?.onChunk ?? state.lastChunk;
+    onChunk?.("status", `background agent hit an API error (${info.detail}) — it stopped; the turn goes on`, `subagent-api-error:${info.subagentId}`);
+    return;
+  }
   if (!turnInFlight(state)) {
     // No active turn to abort — the tailer already settled the subagent's
     // own row and already called `fireSettle`, which is what lets a held
@@ -2211,6 +2211,10 @@ export function signalSubagentApiError(
  *  for an unexpected death). */
 export function startDeathWatch(state: TailerState): void {
   if (state.deathTimer) return;
+  // An agent host is never watched from here: its end is the host's own `exit`, `fail` or "dead" (the driver settles or
+  // sends the run again, rule 7). This watch would emit the session-died sentinel and flip the card to Blocked at the
+  // moment the driver is sending the run's message again to a new host (S13).
+  if (state.backend.kind === "sdk-host") return;
   // Only a definitive `gone` probe (the host answered, this session absent)
   // counts toward death; an `unreachable` answer (a busy host, a probe that
   // failed) resets the counter. Require DEATH_MISS_THRESHOLD consecutive `gone`

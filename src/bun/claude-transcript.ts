@@ -319,16 +319,6 @@ export function parseLocalCommandLine(evt: ParsedJsonlEvent): { name: string; ar
   return { name, args };
 }
 
-/** Test-only convenience wrapper over `parseLocalCommandLine` — no runtime
- *  call site needs just the token without the args (`dispatchLine` calls
- *  `parseLocalCommandLine` directly since it needs `args` too, for
- *  `lastLocalCommandArgs` / `LocalSettingInfo`). Kept around, and exposed via
- *  `__forTest`, purely so existing tests that only care about the token can
- *  assert against it without also matching on args. */
-export function localCommandNameOf(evt: ParsedJsonlEvent): string | null {
-  return parseLocalCommandLine(evt)?.name ?? null;
-}
-
 /**
  * True when `next` proves that a staged end_turn was spurious — i.e. the
  * turn is still in progress. Two cases:

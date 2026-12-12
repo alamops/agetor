@@ -33,6 +33,16 @@ const realDeps: QuitTasksDeps = {
   log: (msg) => console.warn(msg),
 };
 
+/**
+ * The agents' part of a quit sequence, reading the choice again when it is done: a "Stop all" asked for while a keeping quit
+ * was already closing the connections still stops every task (S46). A choice that is already "stop" is applied once.
+ */
+export async function applyQuitTasksStrongest(current: () => QuitTasksChoice, deps?: QuitTasksDeps): Promise<void> {
+  const first = current();
+  await applyQuitTasks(first, deps);
+  if (first !== "stop" && current() === "stop") await applyQuitTasks("stop", deps);
+}
+
 function bounded(p: Promise<unknown>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {

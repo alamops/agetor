@@ -18,7 +18,7 @@ import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import type { ChunkHandler, SpawnedAgent } from "../agent-types.ts";
 import { toClaudeModeString } from "../claude-modes.ts";
-import { jsonlPathFor } from "../claude-session-path.ts";
+import { jsonlPathFor, rememberClaudeCwd } from "../claude-session-path.ts";
 import {
   DETACHED_BACKEND,
   attachTailer,
@@ -33,6 +33,7 @@ import {
 } from "../claude-session-tailer.ts";
 import { orphanRunningSubagents } from "../claude-subagents.ts";
 import { isToolShellCommand } from "../claude-tool-shells.ts";
+import type { ProcInfo } from "../host/process-tree.ts";
 import { READ_NOFOLLOW } from "../no-follow.ts";
 import { LineSplitter } from "./lines.ts";
 import {
@@ -50,7 +51,7 @@ import {
 /** What the run keeps showing while an old Claude turn runs: a permission prompt was only on the screen and looks
  *  the same as a long tool call, so nothing here can tell them apart (plan §7.5). T63 renders it. */
 export const LEGACY_STARTED_BEFORE_UPDATE_NOTE =
-  "Started before the update. If it looks stuck, press Stop; your next message continues it.";
+  "Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.";
 
 export interface ClaudeFollowOptions {
   deps: ProcessDeps;
@@ -87,7 +88,12 @@ export interface LegacyClaudeSession {
 }
 
 export type ClaudeFollow =
-  | { kind: "orphan"; reason: "gone-no-end" | "no-transcript" | "unreadable" }
+  | {
+      kind: "orphan";
+      reason: "gone-no-end" | "no-transcript" | "unreadable";
+      /** `no-transcript` with the process still there: it is left alone (S17), and the caller keeps holding it (`followKeptClaude`) so no new host starts beside it. */
+      leftRunning?: AgentMatch[];
+    }
   | {
       kind: "follow";
       agent: Pick<SpawnedAgent, "kill" | "done">;
@@ -237,6 +243,37 @@ export function toolShellsOf(claudePid: number, procs: ReadonlyArray<{ pid: numb
   return procs.filter((p) => p.ppid === claudePid && isToolShellCommand(p.cmd)).map((p) => p.pid);
 }
 
+/**
+ * After an end that could not be confirmed: look at the process table every `pollMs` until the processes are not there
+ * (pid AND start time) and nothing else matches, then `onGone`. The only timer here is this poll, and it stops when the
+ * process is gone; nothing in it ends anything.
+ */
+async function watchUntilGone(
+  watched: readonly AgentMatch[],
+  deps: ProcessDeps,
+  pollMs: number,
+  onGone: () => void,
+  refind: () => Promise<{ matches: AgentMatch[]; certain: boolean }>,
+): Promise<void> {
+  let current = watched;
+  for (;;) {
+    await sleep(pollMs);
+    try {
+      if (current.length > 0) {
+        const there = await stillThere(current, deps);
+        if (there !== false) continue; // still there, or the table could not say
+      }
+      const again = await refind();
+      if (again.matches.length > 0) { current = again.matches; continue; }
+      if (!again.certain) continue;
+      onGone();
+      return;
+    } catch (err) {
+      noteFollowerFailure("watching an old Claude session", err);
+    }
+  }
+}
+
 // -- following ----------------------------------------------------------------------------------------------------------------
 
 /**
@@ -246,6 +283,7 @@ export function toolShellsOf(claudePid: number, procs: ReadonlyArray<{ pid: numb
 export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<ClaudeFollow> {
   const { deps } = opts;
   const pollMs = opts.pollMs ?? 1_000;
+  await rememberClaudeCwd(opts.cwd); // the folder is named after the real path (resolved disclaimed)
   const jsonlPath = jsonlPathFor(opts.cwd, opts.sessionId, opts.configDir);
   const found = await findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] });
   let matches = found.matches;
@@ -253,10 +291,11 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
   const processGone = matches.length === 0 && found.certain;
 
   if (!existsSync(jsonlPath)) {
-    // Without its transcript there is nothing to follow: end what is running (verified) and orphan the run.
-    for (const m of matches) await endLegacyProcess(m.proc, deps);
+    // Without its transcript there is nothing to follow, but that is not proof the turn is over: the file may simply not be
+    // where THIS core looks (a `CLAUDE_CONFIG_DIR` that differs between the old core and this one). A process that is there
+    // is never ended for it (S17); the run is orphaned and the caller holds the process so nothing starts beside it.
     await orphanRunningSubagents(opts.taskId);
-    return { kind: "orphan", reason: "no-transcript" };
+    return { kind: "orphan", reason: "no-transcript", ...(matches.length > 0 ? { leftRunning: matches } : {}) };
   }
 
   const baseState = (backend: SessionBackend, onEndOfTurn: () => void): TailerState =>
@@ -305,8 +344,15 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     resolveDone(code);
   };
   let ended = false;
+  /** Claude's process is confirmed gone (ended, or not in the table any more): only then does the task stop waiting for it. */
+  let gone = false;
   let resolveGone: () => void = () => undefined;
   const whenGone = new Promise<void>((r) => { resolveGone = r; });
+  const confirmGone = (): void => {
+    gone = true;
+    resolveGone();
+  };
+  let watching = false;
 
   const state = baseState(processBackend(() => matches, () => lookupCertain, deps), () => settle(0));
   const scanner = new QuestionScanner(jsonlPath);
@@ -321,9 +367,18 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     endPromise = (async () => {
       ended = true;
       disposeTailerState(state, true);
-      const again = matches.length > 0 ? matches : (await findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] })).matches;
-      for (const m of again) await endLegacyProcess(m.proc, deps);
-      resolveGone();
+      const found = matches.length > 0 ? { matches, certain: true } : await findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] });
+      const again = found.matches;
+      const left: AgentMatch[] = [];
+      for (const m of again) if ((await endLegacyProcess(m.proc, deps)) === "left-alone") left.push(m);
+      // A process that could not be ended (its identity could not be confirmed) or that could not be looked for is not
+      // gone: the task keeps waiting for it, and a later `endNow` tries again (S16).
+      if (left.length === 0 && found.certain) confirmGone();
+      else {
+        endPromise = null;
+        if (!watching) void watchUntilGone(left.length > 0 ? left : again, deps, pollMs, confirmGone, () => findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] }));
+        watching = true;
+      }
       try { await opts.afterSettle?.(); } catch { /* the sweep is best effort */ }
     })();
     return endPromise;
@@ -333,7 +388,7 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     taskId: opts.taskId,
     runId: opts.runId,
     sessionId: opts.sessionId,
-    alive: () => !ended,
+    alive: () => !gone,
     whenGone,
     async endNow() {
       if (!settled) {
@@ -435,6 +490,12 @@ export interface IdleSweepOptions {
   hasRunningSubagents: (taskId: string) => Promise<boolean>;
   /** Where the session's transcript is, for each task that has it (none: nothing proves it is at rest). */
   transcriptsOf: (sessionId: string, taskIds: string[]) => Promise<string[]>;
+  /**
+   * A session of this database that is NOT idle (a tool shell, a running subagent, a transcript not at rest), or one
+   * that could not be ended: the caller turns it into a held follower (`followKeptClaude`), so the tasks wait for it
+   * (§7.5 rows 7, 9 and 10) instead of a new host starting beside it (M17). Without it the session is only left alone.
+   */
+  adopt?: (session: { proc: ProcInfo; sessionId: string; server: ProcInfo | null }, taskIds: string[], o: { watchOnly: boolean }) => void;
 }
 
 export interface IdleSweepResult {
@@ -462,17 +523,126 @@ export async function sweepIdleClaude(opts: IdleSweepOptions): Promise<IdleSweep
     if (ancestorsOf(found.proc.pid, snap).some((a) => claudePids.has(a.pid))) continue;
     const tasks = await opts.taskIdsForSession(found.sessionId);
     if (tasks.length === 0) { kept += 1; continue; }
-    if (toolShellsOf(found.proc.pid, listed).length > 0) { kept += 1; continue; }
+    // Ours, but at work: held and followed until nothing runs, never ended while it works.
+    const keep = (watchOnly: boolean): void => {
+      kept += 1;
+      opts.adopt?.(found, tasks, { watchOnly });
+    };
+    if (toolShellsOf(found.proc.pid, listed).length > 0) { keep(false); continue; }
     let busy = false;
     for (const t of tasks) if (await opts.hasRunningSubagents(t)) busy = true;
-    if (busy) { kept += 1; continue; }
+    if (busy) { keep(false); continue; }
     const files = await opts.transcriptsOf(found.sessionId, tasks);
     let atRest = files.length > 0;
     for (const f of files) if (!(await transcriptIsAtRest(f))) atRest = false;
-    if (!atRest) { kept += 1; continue; }
+    if (!atRest) { keep(false); continue; }
     const outcome = await endLegacyProcess(found.proc, opts.deps);
-    if (outcome === "left-alone") kept += 1;
+    if (outcome === "left-alone") keep(true);
     else ended += 1;
   }
   return { ended, kept };
+}
+
+// -- a session that is kept ---------------------------------------------------------------------------------------------------
+
+export interface KeptSessionOptions {
+  deps: ProcessDeps;
+  proc: ProcInfo;
+  server: ProcInfo | null;
+  sessionId: string;
+  taskIds: string[];
+  hasRunningSubagents: (taskId: string) => Promise<boolean>;
+  /** Where the session's transcript is now (read again at every look: the folder may appear late). */
+  transcriptsOf: () => Promise<string[]>;
+  /** Only wait for the process to go: ending it already failed its identity check once, so it is not tried again by itself. */
+  watchOnly?: boolean;
+  afterSettle?: () => Promise<void>;
+  pollMs?: number;
+}
+
+/** One kept old Claude session: what the orchestrator's queue (`legacyBusy`, `whenLegacyGone`) and Stop, delete and archive (`endNow`) reach. */
+export interface KeptClaudeSession {
+  sessionId: string;
+  alive(): boolean;
+  whenGone: Promise<void>;
+  endNow(): Promise<void>;
+}
+
+/**
+ * Hold on to an old Claude session that has no run to follow but is still working (a background server or subagent left
+ * running at the end of its turn, §7.5 row 7): look at the process table and the files until nothing runs any more, then
+ * end it (verified). Idle means no tool shell below it, no running subagent row, and a transcript that shows its last
+ * turn ended; a session whose transcript cannot be found is never ended by this, only by the user's Stop or delete, or
+ * when it exits by itself. Meanwhile the task's new messages wait. No clock decides anything: the poll stops when the process
+ * is gone, and a failed look is simply repeated.
+ */
+export function followKeptClaude(opts: KeptSessionOptions): KeptClaudeSession {
+  const { deps } = opts;
+  const pollMs = opts.pollMs ?? 1_000;
+  const watched: AgentMatch[] = [{ proc: opts.proc, how: "session-id", server: opts.server }];
+  let gone = false;
+  let stopped = false;
+  let resolveGone: () => void = () => undefined;
+  const whenGone = new Promise<void>((r) => { resolveGone = r; });
+  const confirmGone = (): void => {
+    if (gone) return;
+    gone = true;
+    stopped = true;
+    resolveGone();
+  };
+  const refind = (): Promise<{ matches: AgentMatch[]; certain: boolean }> =>
+    findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] });
+
+  let ending: Promise<void> | null = null;
+  const endIt = (): Promise<void> => {
+    if (ending) return ending;
+    ending = (async () => {
+      const found = await refind();
+      const targets = found.matches.length > 0 ? found.matches : watched;
+      let left = false;
+      for (const m of targets) if ((await endLegacyProcess(m.proc, deps)) === "left-alone") left = true;
+      if (!left && found.certain) confirmGone();
+      else opts.watchOnly = true; // not confirmed: wait for it to go, never signal it again by itself
+      try { await opts.afterSettle?.(); } catch { /* the sweep is best effort */ }
+    })().finally(() => { ending = null; });
+    return ending;
+  };
+
+  const look = async (): Promise<void> => {
+    const listed = await deps.table.list();
+    if (listed === "lookup-failed") return;
+    if ((await stillThere(watched, deps)) === false) {
+      const again = await refind();
+      if (again.matches.length > 0 || !again.certain) return;
+      confirmGone(); // it went by itself
+      return;
+    }
+    if (opts.watchOnly) return;
+    if (toolShellsOf(opts.proc.pid, listed).length > 0) return;
+    for (const t of opts.taskIds) if (await opts.hasRunningSubagents(t)) return;
+    const files = await opts.transcriptsOf();
+    if (files.length === 0) return; // nothing proves it is at rest
+    for (const f of files) if (!(await transcriptIsAtRest(f))) return;
+    await endIt();
+  };
+
+  void (async () => {
+    while (!stopped) {
+      await sleep(pollMs);
+      if (stopped) return;
+      try {
+        await look();
+      } catch (err) {
+        noteFollowerFailure("following an old Claude session that is kept", err);
+      }
+    }
+  })();
+
+  return {
+    sessionId: opts.sessionId,
+    alive: () => !gone,
+    whenGone,
+    // Stop, delete, archive, a harness switch, Stop all: ended (verified) whatever it is doing.
+    endNow: () => endIt(),
+  };
 }

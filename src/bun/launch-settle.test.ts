@@ -113,7 +113,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a slow spawn counts as in flight until it regi
   if ("runId" in result && result.runId) await cancelRun(result.runId);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("freezeLaunches: new starts, sends and fx resumes are refused; queued follow-ups move to the backlog and never drain", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("freezeLaunches: new starts, sends and fx resumes are refused; queued follow-ups stay queued for the next owner and never drain", async () => {
   const {
     createTask,
     startTask,
@@ -148,12 +148,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("freezeLaunches: new starts, sends and fx resum
   expect(launchesFrozen()).toBe(true);
   await freezeLaunches(); // idempotent
 
-  // The queued line is in the tray now, with a status line on the run.
-  expect((tasks.get(taskId)?.backlog ?? []).map((b) => b.text)).toEqual(["queued before the freeze"]);
+  // The queued line stays a `queued` row for the next owner's boot pump (spec goal 4: only Stop all moves it to the
+  // tray). Nothing is in the tray and no "not sent" line is written (M11).
+  expect((tasks.get(taskId)?.backlog ?? []).map((b) => b.text)).toEqual([]);
   const statusLines = runs.eventsForTask(taskId).filter((e) => e.stream === "status").map((e) => e.data);
-  expect(statusLines.some((d) => d.includes("queued message not sent — Agetor stopped before it could run"))).toBe(
-    true,
-  );
+  expect(statusLines.some((d) => d.includes("queued message not sent"))).toBe(false);
+  const { listAllForTask } = await import("./queued-inputs.ts");
+  expect((await listAllForTask(taskId)).filter((m) => m.state === "queued").map((m) => m.raw)).toEqual(["queued before the freeze"]);
 
   // Every new launch path refuses.
   const other = await createTask({
@@ -181,5 +182,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("freezeLaunches: new starts, sends and fx resum
   await waitFor(() => runs.listForTask(taskId)[0]?.status !== "running");
   await Bun.sleep(150);
   expect(runs.listForTask(taskId)).toHaveLength(1);
-  expect((tasks.get(taskId)?.backlog ?? []).map((b) => b.text)).toEqual(["queued before the freeze"]);
+  expect((tasks.get(taskId)?.backlog ?? []).map((b) => b.text)).toEqual([]);
+  expect((await listAllForTask(taskId)).filter((m) => m.state === "queued").map((m) => m.raw)).toEqual(["queued before the freeze"]);
 });

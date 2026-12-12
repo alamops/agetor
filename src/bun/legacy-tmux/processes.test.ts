@@ -54,10 +54,13 @@ describe("our socket", () => {
     // the retired AGETOR_TMUX_SOCKET override is not read, whatever it holds
     expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom" }).name).toBe("agetor");
     expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "default" })).toEqual({ name: "agetor", path: null });
-    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom", NODE_ENV: "test" }).name).toBe("agetor-test");
-    expect(legacySocketIdentity("/h/.agetor", { NODE_ENV: "test" }).name).toBe("agetor-test");
-    // under `bun test` (NODE_ENV=test) the isolated test socket is picked
-    expect(legacySocketIdentity("/h/.agetor").name).toBe("agetor-test");
+    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom", NODE_ENV: "test" }).name).toBe("agetor-test-agetor");
+    // under `bun test` (NODE_ENV=test) the socket is private to the data folder: never the shared `agetor-test` an old test run
+    // left on a developer's machine, and never another test's folder (a core a test boots sweeps only its own)
+    expect(legacySocketIdentity("/h/.agetor", { NODE_ENV: "test" }).name).toBe("agetor-test-agetor");
+    expect(legacySocketIdentity("/tmp/agt-run-1/data", { NODE_ENV: "test" }).name).toBe("agetor-test-data");
+    expect(legacySocketIdentity("/tmp/agt-run-1/data", { NODE_ENV: "test" }).name).not.toBe("agetor-test");
+    expect(legacySocketIdentity("/h/.agetor").name).toBe("agetor-test-agetor");
   });
 
   test("a command line names our socket by -L, by -S, or as a server's title; the default socket is never ours", () => {
@@ -85,6 +88,7 @@ describe("our socket", () => {
     expect(cmdHasSessionId(`claude --resume=${SID}`, SID)).toBe(true);
     expect(cmdHasSessionId(`claude -p ${SID}`, SID)).toBe(false); // not the value of a session flag
     expect(cmdHasSessionId(`claude --session-id ${SID}x`, SID)).toBe(false);
+    expect(cmdHasSessionId(`claude --session-id ${SID} -- fix it`, SID)).toBe(true); // the id comes before the prompt
     expect(cmdNamesPath("bun run-capture.js --stdout /d/a.jsonl -- codex", "/d/a.jsonl")).toBe(true);
     expect(cmdNamesPath("cat /d/a.jsonl.bak", "/d/a.jsonl")).toBe(false);
     expect(cmdNamesPath("cat /x/d/a.jsonl", "/d/a.jsonl")).toBe(false);
@@ -156,6 +160,18 @@ describe("matching the agent of a run (§7.5: below our server, plus a session i
     f.add(14, 100, `claude --resume ${SID}`);
     f.add(15, 1, `claude --resume ${SID}`); // not below it
     expect(matchAgentProcesses(f.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "win32").map((x) => x.proc.pid)).toEqual([14]);
+  });
+
+  test("S18: a prompt argument that mentions another session's `--resume <id>` is not a flag of that claude", () => {
+    const OTHER = "22222222-2222-4222-8222-222222222222";
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    // The old build put the prompt after `--`; `ps` shows it as plain words, quotes gone.
+    f.add(201, 100, `claude --session-id ${OTHER} --model opus -- please run claude --resume ${SID} and then --session-id ${SID} again`);
+    expect(cmdHasSessionId(f.procs[1]!.cmd, SID)).toBe(false);
+    expect(matchAgentProcesses(f.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "darwin")).toEqual([]);
+    expect(matchAgentProcesses(f.procs, OUR_SOCKET, { sessionId: OTHER, logPaths: [] }, "darwin").map((x) => x.proc.pid)).toEqual([201]);
+    expect(findClaudeSessions(f.procs, OUR_SOCKET).map((x) => x.sessionId)).toEqual([OTHER]);
   });
 
   test("the idle sweep's list needs a server of ours above the claude on every platform (Windows too)", () => {
@@ -375,6 +391,9 @@ describe("the tmux server (§7.5: ended only when it owns our socket and only _a
 
 const REAL_TMUX = Bun.which("tmux");
 const realSkip = WINDOWS || !REAL_TMUX;
+// Plan §5: a missing dependency fails in CI, it never skips silently (the convention of scripts/build-keyhelper.test.ts).
+// ci.yml installs tmux on the one shard that runs this file; `CI=true` and no tmux is a broken runner, not a skip.
+const MISSING_TMUX_IN_CI = !WINDOWS && !REAL_TMUX && process.env.CI === "true";
 const SOCKET = `agt-t54-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 const TMUX_TMP = mkdtempSync(path.join(tmpdir(), "agt-t54-tmux-"));
 const mySocket = { name: SOCKET, path: null };
@@ -403,6 +422,12 @@ async function waitFor(what: () => boolean | Promise<boolean>, ms = 8000): Promi
 
 describe(`real tmux on a private socket${realSkip ? " (SKIPPED: " + (WINDOWS ? "tmux server processes differ on Windows; psmux is covered by the fake table" : "tmux is not installed") + ")" : ""}`, () => {
   const deps = () => ({ ...systemProcessDeps("/unused"), identity: mySocket, termWaitMs: 3000 });
+
+  if (MISSING_TMUX_IN_CI) {
+    test("tmux is required under CI", () => {
+      throw new Error("tmux not found on PATH but CI=true: .github/workflows/ci.yml installs it on the shard that runs this file");
+    });
+  }
 
   test.skipIf(realSkip)("the agent below the server is found by its session id and ended; then the tmux server goes, once only the control session is left", async () => {
     // an "agent" whose command line carries a session id, below a real server

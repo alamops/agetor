@@ -1320,6 +1320,27 @@ describe.skipIf(WINDOWS_SKIP)("a cancelled card cancels the turn at the agent, s
   }, 60_000);
 });
 
+describe.skipIf(WINDOWS_SKIP)("a Stop made while a card is open (N7)", () => {
+  test("its session/cancel is written before the card's cancelled answer, and the replay of the log ends the run as a Stop, not as a card's cancel", async () => {
+    const run = await startOnHost("ask", { mode: "plan" });
+    await waitUntil(() => run.cards.length === 1, 10_000, "the card");
+    run.agent.kill(); // the user's Stop writes the turn's cancel first...
+    run.cards[0]!.answer({ outcome: "cancelled" }); // ...and `cancelPendingForTask` then draws the cancelled answer out of the open card
+    expect(await finish(run)).toBe(1);
+    const recs = hostRecords(run.dataDir, run.hostId);
+    const sent = recs.filter((r) => r.k === "sent");
+    const answerAt = sent.findIndex((r) => r.k === "sent" && r.outcome === "cancelled");
+    const cancelAt = sent.findIndex((r) => r.k === "sent" && r.method === "session/cancel");
+    expect(cancelAt).toBeGreaterThanOrEqual(0);
+    expect(answerAt === -1 || cancelAt < answerAt).toBe(true); // a card's own cancel is the other way round (the test above)
+    // The log cut after the card's cancelled answer: the agent is still working on the host. The cancel before the answer is the
+    // user's Stop again, so the driver ends the run now; as a card's own cancel it would wait for the agent's reply (the old behaviour).
+    const answer = recs.find((r) => r.k === "sent" && r.outcome === "cancelled")!;
+    const d = drive(recs, newRun(), { upTo: answer.seq });
+    expect(await Promise.race([d.agent.done, sleep(8_000).then(() => "still running" as const)])).toBe(1);
+  }, 60_000);
+});
+
 // ======================================================================================================================
 // the history is read in pages
 // ======================================================================================================================
@@ -1373,4 +1394,26 @@ describe.skipIf(WINDOWS_SKIP)("the history is replayed in pages of bounded size"
     raw.close();
     expect(await b.agent.done).toBe(1); // the agent's own cancelled reply, from the tail
   }, 60_000);
+});
+
+// S28: a line over MAX_CLASSIFY_LINE_CHARS is classified from its top-level members, wherever they sit in it.
+describe("classifying a line too big to parse (S28)", () => {
+  const { __testing, MAX_CLASSIFY_LINE_CHARS } = acp;
+  const pad = "a".repeat(MAX_CLASSIFY_LINE_CHARS + 10);
+  test("a prompt reply whose id comes after a huge result is still a reply", () => {
+    expect(__testing.classify(`{"jsonrpc":"2.0","result":{"history":"${pad}","nested":[{"x":"}]\\"{"}]},"id":7}`)).toEqual({ id: 7, isReply: true });
+    expect(__testing.classify(`{"jsonrpc":"2.0","id":"abc","result":{"text":"${pad}"}}`)).toEqual({ id: "abc", isReply: true });
+  });
+  test("an error reply is a reply; a request is a request with its method and id", () => {
+    expect(__testing.classify(`{"jsonrpc":"2.0","error":{"message":"${pad}"},"id":3}`)).toEqual({ id: 3, isReply: true });
+    expect(__testing.classify(`{"jsonrpc":"2.0","params":{"blob":"${pad}"},"method":"session/update","id":9}`)).toEqual({ id: 9, method: "session/update", isReply: false });
+    expect(__testing.classify(`{"jsonrpc":"2.0","method":"session/update","params":{"blob":"${pad}"}}`)).toEqual({ method: "session/update", isReply: false });
+  });
+  test("a big line that is not an object this walk understands is not classified", () => {
+    expect(__testing.classify(`{"id":1,"result":{"blob":"${pad}"`)).toBeNull(); // not closed
+    expect(__testing.classify(`[${pad}]`)).toBeNull();
+  });
+  test("a small line is classified exactly as before", () => {
+    expect(__testing.classify(`{"jsonrpc":"2.0","id":1,"result":{}}`)).toEqual({ id: 1, isReply: true });
+  });
 });

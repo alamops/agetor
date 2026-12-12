@@ -1307,3 +1307,68 @@ test("a note over the length limit stays in the box on its own question; shorten
     unmount();
   }
 });
+
+// S33: a folder-trust card lists every folder the user is trusting; the overlay used to show the last two lines of it.
+const trustText = [
+  "Agetor wants Claude to work in these folders. Trust them?",
+  "",
+  "/Users/me/projects/alpha",
+  "/Users/me/projects/beta",
+  "/Users/me/projects/gamma",
+  "/Users/me/projects/delta",
+  "",
+  "Claude can read, edit and run commands in a folder you trust.",
+].join("\n");
+
+test("claude host card: the whole card text is shown, not its last two lines", async () => {
+  const req = {
+    kind: "tmux_prompt", id: "trust1", taskId: "t1", runId: "r1", paneText: trustText,
+    choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+  } as unknown as AnyRequest;
+  const { lastFrame } = render(
+    <AnswerOverlay client={fakeClient(req, () => {})} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  const frame = lastFrame() ?? "";
+  for (const line of trustText.split("\n").filter(Boolean)) expect(frame).toContain(line);
+  expect(frame).not.toContain("PgUp/PgDn"); // it fits: nothing to scroll
+});
+
+test("claude host card: a card text taller than the window scrolls with PgDn and PgUp, and the options stay answerable", async () => {
+  const folders = Array.from({ length: 60 }, (_, i) => `/Users/me/projects/folder-${String(i).padStart(2, "0")}`);
+  let captured: unknown = null;
+  const req = {
+    kind: "tmux_prompt", id: "trust2", taskId: "t1", runId: "r1", paneText: folders.join("\n"),
+    choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+  } as unknown as AnyRequest;
+  const { stdin, lastFrame } = render(
+    <AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  expect(lastFrame()).toContain("folder-00");
+  expect(lastFrame()).not.toContain("folder-59");
+  expect(lastFrame()).toContain("PgUp/PgDn to scroll");
+  for (let i = 0; i < 20; i++) stdin.write(ESC + "[6~"); // PgDn, well past the end
+  await wait();
+  expect(lastFrame()).toContain("folder-59");
+  expect(lastFrame()).not.toContain("folder-00");
+  stdin.write(ESC + "[5~"); // PgUp
+  await wait();
+  expect(lastFrame()).not.toContain("folder-59");
+  stdin.write(ENTER); // the cursor is still on "Trust"
+  await wait();
+  expect(captured).toEqual({ id: "trust2", body: { key: "1" } });
+});
+
+test("claude host card: control characters in the card text are escaped", async () => {
+  const req = {
+    kind: "tmux_prompt", id: "trust3", taskId: "t1", runId: "r1", paneText: "/tmp/evil\u001b[31mred\n/tmp/ok",
+    choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+  } as unknown as AnyRequest;
+  const { lastFrame } = render(
+    <AnswerOverlay client={fakeClient(req, () => {})} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  expect(lastFrame()).not.toContain("\u001b[31m");
+  expect(lastFrame()).toContain("/tmp/ok");
+});

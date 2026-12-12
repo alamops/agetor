@@ -92,10 +92,13 @@ const RETIRED_SEAMS = /AGETOR_TMUX_[A-Z_]+/;
 const HISTORY_MARKERS =
   /\b(legacy|earlier (build|version|release|agetor)|older (build|version)|old (build|version|tmux)|tmux-based|used to|no longer|was removed|were removed|removed|before the update|until the update)\b/i;
 
+/** The two terminal multiplexers Agetor never starts: `tmux`, and `psmux`, its Windows counterpart. Both are held to every rule below. */
+const MULTIPLEXER_WORD = /tmux|psmux/i;
+
 /** `Bun.spawn(["tmux"`, `coreSpawn([bin, "new-session"` style launches, whatever the surrounding words are. */
 const SPAWN_OF_TMUX =
-  /(Bun\.spawn(Sync)?|coreSpawn(Sync)?|spawnSync|execFile(Sync)?)\s*\(\s*(\[\s*)?[^)\n]*tmux/i;
-const IMPORT_OF_TMUX = /(from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*tmux[^"']*["']/i;
+  /(Bun\.spawn(Sync)?|coreSpawn(Sync)?|spawnSync|execFile(Sync)?)\s*\(\s*(\[\s*)?[^)\n]*(tmux|psmux)/i;
+const IMPORT_OF_TMUX = /(from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*(tmux|psmux)[^"']*["']/i;
 
 function listFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(path.join(ROOT, dir))) {
@@ -143,13 +146,13 @@ export interface Violation {
 /** Scan one file's text. `file` is the repo-relative path. Exported so the guard's own rules are tested below. */
 export function scanText(file: string, text: string): Violation[] {
   const out: Violation[] = [];
-  if (!/tmux/i.test(text)) return out;
+  if (!MULTIPLEXER_WORD.test(text)) return out;
   const lines = text.split(/\r?\n/);
   lines.forEach((raw, idx) => {
-    if (!/tmux/i.test(raw)) return;
+    if (!MULTIPLEXER_WORD.test(raw)) return;
     const add = (why: string): void => { out.push({ file, line: idx + 1, text: raw.trim().slice(0, 200), why }); };
     const rest = withoutKeptNames(raw);
-    if (!/tmux/i.test(rest)) return;
+    if (!MULTIPLEXER_WORD.test(rest)) return;
     const comment = isCommentLine(raw);
     if (SPAWN_OF_TMUX.test(raw) && !comment) { add("spawns tmux"); return; }
     if (IMPORT_OF_TMUX.test(raw) && !comment) { add("imports a tmux module"); return; }
@@ -163,7 +166,7 @@ export function scanText(file: string, text: string): Violation[] {
     if (RETIRED_SURFACE_FILES.has(file)) return;
     const tail = trailingComment(raw);
     const code = tail ? raw.slice(0, raw.length - tail.length) : raw;
-    if (!/tmux/i.test(withoutKeptNames(code))) {
+    if (!MULTIPLEXER_WORD.test(withoutKeptNames(code))) {
       if (!HISTORY_MARKERS.test(tail)) add("a trailing comment that names tmux without telling history");
       return;
     }
@@ -212,7 +215,7 @@ describe("no tmux outside legacy-tmux/", () => {
 
   test("no file is named for tmux outside legacy-tmux/ except the kept card files and the old migration", () => {
     const named = [...SCAN_DIRS.flatMap((d) => listFiles(d)), ...SCAN_FILES, ...listMigrations()]
-      .filter((f) => /tmux/i.test(path.basename(f)))
+      .filter((f) => MULTIPLEXER_WORD.test(path.basename(f)))
       .filter((f) => !KEPT_FILES.has(f) && f !== THIS_FILE)
       .filter((f) => f !== "src/bun/migrations/008_tmux_session.sql");
     expect(named).toEqual([]);
@@ -247,6 +250,15 @@ describe("the guard's own rules", () => {
     expect(scan('const p = Bun.spawn(["tmux", "new-session"]);')).toEqual(["spawns tmux"]);
     expect(scan('await coreSpawn(["/usr/bin/tmux", "-L", "x"], { env });')).toEqual(["spawns tmux"]);
     expect(scan("coreSpawnSync([tmuxBin, 'has-session'])")).toEqual(["spawns tmux"]);
+  });
+
+  test("psmux is held to the same rules as tmux", () => {
+    expect(scan('const p = Bun.spawn(["psmux", "new-session"]);')).toEqual(["spawns tmux"]);
+    expect(scan('import { x } from "./psmux-control.ts";')).toEqual(["imports a tmux module"]);
+    expect(scan("// psmux does not quote a command path")).toEqual(["a comment that names tmux without telling history"]);
+    expect(scan("// an earlier build ran psmux on Windows")).toEqual([]);
+    expect(scan("const bin = psmuxBin();")).toEqual(["code names tmux without telling history"]);
+    expect(scanText("src/bun/psmux-x.ts", "const a = 1;")).toEqual([]);
   });
 
   test("an import of a tmux module fails", () => {

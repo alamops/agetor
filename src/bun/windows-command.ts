@@ -4,9 +4,10 @@
  * Agent CLIs installed by npm (`claude`, `codex`, `gemini`, `opencode`, …) are
  * `.cmd` batch shims on Windows, not PE executables. Bun 1.4 refuses to pass
  * an argument containing a cmd.exe metacharacter to a `.cmd`/`.bat` (a
- * deliberate injection guard), and psmux's `new-session` does not quote a
- * command path containing spaces. Both are fatal for a real prompt, which can
- * contain `"`, `%`, `&`, `|`, `<`, `>` and `^`.
+ * deliberate injection guard). That is fatal for a real prompt, which can
+ * contain `"`, `%`, `&`, `|`, `<`, `>` and `^`. (An earlier build's psmux
+ * launch had a second problem here: its `new-session` did not quote a command
+ * path containing spaces; psmux is no longer started.)
  *
  * This module reads the shim (a small, stable npm-generated file), finds the
  * real tool it launches — an adjacent `.exe`, or `node <package>/cli.js` — and

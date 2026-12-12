@@ -54,10 +54,13 @@
 //                                  that is starting" is a clock in quit-guard/quit-launch-gate: quit-launch-gate.test.ts.
 //   Row Stop all and quit       A B C D E F   this file: "Stop all and quit x <state>"; ten tasks of every kind at once:
 //                                  orchestrator-k13-mid-turn.test.ts "K12"
-//   Row Core crash, reopen      A B C D E F   host/kill.it.test.ts (a separate real core, SIGKILLed): K1 (A), K3 (B), K2 (A, over);
-//                                  claude-sdk-driver.test.ts "(m)" and "(g)" (C), "second pass: an idle host that is alive stays
-//                                  connected" (D), "a fresh .launch naming the run: the run is kept (row 5)" (E), "the state file unreadable
-//                                  at boot: the card stays in Running" (F).
+//   Row Core crash, reopen      A B C D E F   a REAL core process killed with SIGKILL is host/kill.it.test.ts (K1 A, K3 B, K2 A over,
+//                                  K4 and K4b E, K5, K11, and the cells C, D and F "Core crash x <state>" there). The tests that
+//                                  restart the core INSIDE one process (claude-sdk-driver.test.ts "(m)" and "(g)" for C, "second pass:
+//                                  an idle host that is alive stays connected" for D, "a fresh .launch naming the run: the run is kept
+//                                  (row 5)" for E, "the state file unreadable at boot: the card stays in Running" for F) simulate the
+//                                  restart with `restartCore()` (the driver's clients are dropped and boot runs again): they prove
+//                                  boot's decision for the rows the files describe, not that a killed core leaves those files.
 //   Row Host crash, core alive  A B C D   this file: "Host crash x <state>"; E: claude-sdk-driver.test.ts "S2: a host killed before the
 //                                  agent read the message"; F: "a host that does not answer" (S1) there.
 //   Row Agent dies, host alive  A B C D   this file: "Agent dies x <state>"; E: claude-sdk-driver.test.ts "(n) the agent exits before it
@@ -214,7 +217,8 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Delete, archive", () => {
         const took = Date.now() - t0;
         // "never waits more than 5 s" for a host nobody can ask: the 5 s answer wait of the stop, the forced end after it.
         if (state === "F") expect(took).toBeLessThan(20_000);
-        void waitedForStart; // either order is allowed in E: the same end state is the claim
+        // "wait for the start, then stop": with the host held before it reads its launch, delete and archive do not finish until the host is let go.
+        expect(waitedForStart).toBe(state === "E");
         if (how === "Delete") {
           expect(dbm.tasks.get(c.taskId)).toBeNull();
           expect(dbm.runs.get(c.runId)).toBeNull();
@@ -225,8 +229,8 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Delete, archive", () => {
           expect(dbm.runs.get(c.runId)?.status).toBe(state === "C" || state === "D" ? "succeeded" : "cancelled");
         }
         expect(interactions.listPendingForTask(c.taskId)).toEqual([]);
-        // No agent was started by the wait: E's agent never ran (the launch was cancelled or the host found no work).
-        if (state === "E") expect(stubLaunches().length).toBeLessThanOrEqual(launches + 1);
+        // The wait started no agent: E's host came up, was stopped, and the agent never ran. Every other state started none either.
+        expect(stubLaunches().length).toBe(launches);
         await expectHostGone(c, { lazyFiles: state === "F" && !(how === "Delete") });
         // The notifications of delete, archive and a switch are pinned in orchestrator-k13-mid-turn.test.ts (F-K13-1, F-K13-2).
       });

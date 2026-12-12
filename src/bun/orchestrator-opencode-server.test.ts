@@ -115,7 +115,7 @@ const HARNESS_IDS = [
   "opencode-cold2", "opencode-cold3", "opencode-slow", "opencode-crash", "opencode-s1",
   "opencode-r4", "opencode-r4b", "opencode-r4c", "opencode-sf1", "opencode-sf3", "opencode-sf5", "opencode-stuck", "opencode-crash2", "opencode-gone",
   "opencode-k3", "opencode-k3b", "opencode-k3c", "opencode-k3d", "opencode-k3e", "opencode-k3f", "opencode-blind", "opencode-stuck2",
-  "opencode-ts1", "opencode-ts2", "opencode-ts3", "opencode-ts4", "opencode-mint",
+  "opencode-ts1", "opencode-ts2", "opencode-ts3", "opencode-ts4", "opencode-mint", "opencode-m16",
 ];
 /** A fake running at this speed answers slowly enough that an interrupt sent at an execution's start always lands before it ends. */
 const R4_SPEED = "50";
@@ -563,6 +563,50 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a live turn with a background subagent
     expect(runsOf(task.id).some((r) => r.origin === "agent")).toBe(false);
   } finally {
     await serverMod.stopOpencodeServer("opencode-r4");
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("M16: POST /tasks/:id/subagents/:subId/stop interrupts the OpenCode child session; the main turn goes on and the child's notice is the Stop's tail", async () => {
+  addSlowHarness("opencode-m16");
+  const port = 4469;
+  const savedPort = process.env.AGETOR_API_PORT;
+  process.env.AGETOR_API_PORT = String(port);
+  const { startApiServer, API_TOKEN } = await import("./server.ts");
+  const api = startApiServer() as unknown as { stop: () => void };
+  const post = (p: string) => fetch(`http://127.0.0.1:${port}${p}`, { method: "POST", headers: { authorization: `Bearer ${API_TOKEN}` } });
+  try {
+    const task = await newTask({ prompt: `launch ${fakeMarkers.bgslow}`, agent: "opencode-m16" });
+    const first = await start(task);
+    await waitFor(() => eventsOf(first, "tool_use").length >= 2, 60_000, "the parent's own shell step");
+    await waitFor(() => db.subagents.listForTask(task.id).some((x) => x.status === "running"), 30_000, "the background child");
+    const sid = sessionOf(task.id)!;
+    const row = db.subagents.listForTask(task.id).find((x) => x.status === "running")!;
+    expect(row.parentKind).toBe("opencode_subagent");
+    const [child] = await subagentsMod.listOpenOpencodeChildSessions(task.id);
+    expect(child).toBeDefined();
+    expect(child! in (await serverClient("opencode-m16").activeSessions())).toBe(true);
+
+    expect((await post(`/tasks/${task.id}/subagents/no-such-row/stop`)).status).toBe(404);
+    const res = await post(`/tasks/${task.id}/subagents/${row.id}/stop`);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(res.status).toBe(200);
+    // The child's session was interrupted through the server, after it was noted as agetor's own Stop (R4).
+    await expectInterrupted(child!, "opencode-m16");
+    expect(await subagentsMod.wasOpencodeChildStoppedByAgetor(child!)).toBe(true);
+    await waitFor(() => db.subagents.listForTask(task.id).every((x) => x.status !== "running"), 20_000, "the child row");
+    // The main turn goes on: the run is not cancelled, and the child's "cancelled" notice is read as the Stop's tail.
+    expect(db.runs.get(first)!.status).not.toBe("cancelled");
+    const notices = await cancelledNotices(sid, "opencode-m16");
+    expect(notices.delivered.length + notices.parked).toBe(1);
+    expect(wakesOf(sid)).not.toContain("minted");
+    // Stopped already: not running any more.
+    expect((await post(`/tasks/${task.id}/subagents/${row.id}/stop`)).status).toBe(409);
+    await orch.cancelRun(first);
+  } finally {
+    api.stop();
+    if (savedPort === undefined) delete process.env.AGETOR_API_PORT;
+    else process.env.AGETOR_API_PORT = savedPort;
+    await serverMod.stopOpencodeServer("opencode-m16");
   }
 });
 
@@ -1154,7 +1198,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
       await held;
     }
 
-    // The process is exiting: the tray, never a turn that would be cut off.
+    // The process is exiting: no turn that would be cut off, and no tray either (M11): the message stays queued for the next owner's boot pump.
     const frozen = await finishedTask("opencode-k3");
     await orch.freezeLaunches();
     try {
@@ -1163,7 +1207,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
       orch.__resetLaunchFreezeForTest();
     }
     expect(runsOf(frozen.task.id)).toHaveLength(1);
-    expect(backlogTexts(frozen.task.id)).toEqual(["FROZEN-P"]);
+    expect(backlogTexts(frozen.task.id)).toEqual([]);
+    expect(await orch.__opencodeServerForTest.queuedFollowUps(frozen.task.id)).toBe(1);
 
     // Switched to another OpenCode harness since the stopped run: the tray, not a turn on the new harness.
     const switched = await finishedTask("opencode-k3");

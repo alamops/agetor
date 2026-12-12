@@ -14,7 +14,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 const CONFIG = path.join(ROOT, "config");
 const CWD = path.join(ROOT, "work");
 
-const { followClaudeRun, sweepIdleClaude, QuestionScanner, toolShellsOf, transcriptIsAtRest } = await import("./claude.ts");
+const { followClaudeRun, followKeptClaude, sweepIdleClaude, QuestionScanner, toolShellsOf, transcriptIsAtRest } = await import("./claude.ts");
 const { jsonlPathFor } = await import("../claude-session-path.ts");
 const { FakeProcs } = await import("./test-table.ts");
 const { rmTestRoot } = await import("../test-data-dir.ts");
@@ -301,11 +301,20 @@ describe("§7.5 Claude gone at the start", () => {
     expect(chunks).toEqual([]);
   });
 
-  test("no transcript at all, claude alive: it is ended (verified) and the run is an orphan", async () => {
+  test("S17: no transcript where this core looks, claude alive: the run is an orphan and the process is left alone, never signalled", async () => {
     rmSync(file, { force: true });
     claudeUp();
+    const out = await follow();
+    expect(out).toMatchObject({ kind: "orphan", reason: "no-transcript" });
+    // The caller keeps the process held (`leftRunning`), so nothing starts a second host beside it.
+    expect((out as { leftRunning?: Array<{ proc: { pid: number } }> }).leftRunning?.map((m) => m.proc.pid)).toEqual([200]);
+    expect(procs.signals).toEqual([]);
+  });
+
+  test("no transcript at all and no claude: an orphan with nothing to hold", async () => {
+    rmSync(file, { force: true });
     expect(await follow()).toEqual({ kind: "orphan", reason: "no-transcript" });
-    expect(procs.signalled(200)).toBe(true);
+    expect(procs.signals).toEqual([]);
   });
 });
 
@@ -501,4 +510,112 @@ describe("a follower that fails, a lookup that fails", () => {
     await expect(within(out.agent.done)).rejects.toThrow("cancelled");
     expect(procs.signalled(200)).toBe(true);
   }, 15_000);
+});
+
+
+describe("S16: a session is not gone until its process is confirmed gone", () => {
+  test("an end that is left alone (the process stays in the table) keeps the task waiting; it is released when the process goes", async () => {
+    writeTranscript([user("go"), working("bg")]);
+    claudeUp();
+    const out = must(await follow());
+    out.agent.done.catch(() => undefined); // a Stop cancels the run
+    procs.listFails = true; // the table can't be read at the end: its identity can't be confirmed, so it is left alone
+    await out.session.endNow();
+    expect(procs.signals).toEqual([]);
+    expect(out.session.alive()).toBe(true); // legacyBusy stays true: a new message must not start a host beside it
+    let gone = false;
+    void out.session.whenGone.then(() => { gone = true; });
+    await Bun.sleep(80);
+    expect(gone).toBe(false);
+    procs.listFails = false;
+    procs.remove(200);
+    await within(out.session.whenGone);
+    expect(out.session.alive()).toBe(false);
+  });
+
+  test("an end that works releases the task at once", async () => {
+    writeTranscript([user("go"), working("bg")]);
+    claudeUp();
+    const out = must(await follow());
+    out.agent.done.catch(() => undefined); // a Stop cancels the run
+    await out.session.endNow();
+    expect(procs.signalled(200)).toBe(true);
+    await within(out.session.whenGone);
+    expect(out.session.alive()).toBe(false);
+  });
+});
+
+describe("M17: a kept session is followed until nothing runs, then ended", () => {
+  const known = { hasRunningSubagents: async () => running, transcriptsOf: async () => [file] };
+
+  test("a tool shell keeps it; when the shell is gone and the transcript is at rest it is ended (verified), and only then is the task free", async () => {
+    writeTranscript([user("go"), end("done")]);
+    claudeUp();
+    toolShell();
+    const kept = followKeptClaude({ deps: procs.deps(), proc: procs.procs.find((p) => p.pid === 200)!, server: null, sessionId: SID, taskIds: ["t"], pollMs: 20, ...known });
+    await Bun.sleep(120);
+    expect(kept.alive()).toBe(true);
+    expect(procs.signals).toEqual([]);
+    procs.remove(300); // the background server ended
+    await within(kept.whenGone);
+    expect(procs.signalled(200)).toBe(true);
+    expect(kept.alive()).toBe(false);
+  });
+
+  test("a running subagent row, or a transcript that is not at rest, keeps it; no transcript at all keeps it for good", async () => {
+    writeTranscript([user("go"), end("done")]);
+    claudeUp();
+    running = true;
+    const kept = followKeptClaude({ deps: procs.deps(), proc: procs.procs.find((p) => p.pid === 200)!, server: null, sessionId: SID, taskIds: ["t"], pollMs: 20, ...known });
+    await Bun.sleep(120);
+    expect(procs.signals).toEqual([]);
+    running = false;
+    append(user("again", "u7")); // a turn runs again
+    await Bun.sleep(120);
+    expect(procs.signals).toEqual([]);
+    await kept.endNow(); // the user's Stop
+    expect(procs.signalled(200)).toBe(true);
+    await within(kept.whenGone);
+
+    procs = new FakeProcs();
+    claudeUp();
+    rmSync(file, { force: true });
+    const lost = followKeptClaude({ deps: procs.deps(), proc: procs.procs.find((p) => p.pid === 200)!, server: null, sessionId: SID, taskIds: ["t"], pollMs: 20, ...known });
+    await Bun.sleep(120);
+    expect(procs.signals).toEqual([]);
+    expect(lost.alive()).toBe(true);
+    procs.remove(200); // it exits by itself
+    await within(lost.whenGone);
+  });
+
+  test("a process whose identity cannot be confirmed is left alone, watched until it goes, and not signalled again by the follower", async () => {
+    writeTranscript([user("go"), end("done")]);
+    claudeUp();
+    const base = procs.table();
+    // The command line read back is not the one that was matched: `endVerified` leaves the process alone.
+    const table = { ...base, read: async (pid: number) => { const p = await base.read(pid); return p && p !== "lookup-failed" ? { ...p, cmd: `${p.cmd} (different)` } : p; } };
+    const kept = followKeptClaude({ deps: { ...procs.deps(), table }, proc: procs.procs.find((p) => p.pid === 200)!, server: null, sessionId: SID, taskIds: ["t"], pollMs: 20, ...known });
+    await Bun.sleep(250);
+    expect(procs.signals).toEqual([]); // never signalled: the identity check failed
+    expect(kept.alive()).toBe(true); // so the task keeps waiting
+    procs.remove(200);
+    await within(kept.whenGone);
+    expect(kept.alive()).toBe(false);
+  });
+});
+
+describe("the idle sweep hands a busy session to the caller instead of only leaving it", () => {
+  test("a tool shell, a subagent or a transcript not at rest is adopted; an idle one is ended; one that is not ours is neither", async () => {
+    claudeUp();
+    toolShell();
+    writeTranscript([user("go"), end("done")]);
+    const adopted: string[] = [];
+    const result = await sweepIdleClaude({
+      deps: procs.deps(), followed: new Set(), taskIdsForSession: async () => ["t"], hasRunningSubagents: async () => false, transcriptsOf: async () => [file],
+      adopt: (s, tasks, o) => { adopted.push(`${s.sessionId}:${tasks.join(",")}:${o.watchOnly}`); },
+    });
+    expect(result).toEqual({ ended: 0, kept: 1 });
+    expect(adopted).toEqual([`${SID}:t:false`]);
+    expect(procs.signals).toEqual([]);
+  });
 });

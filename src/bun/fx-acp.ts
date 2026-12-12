@@ -2629,11 +2629,14 @@ function fxSteeringCapable(initResult: unknown): boolean {
  * down that in-process turn. The model may see a few seconds of duplicate
  * work; the message is never lost.
  */
-function steerFx(state: FxSessionState, line: string, msg?: string): boolean {
+function steerFx(state: FxSessionState, line: string, msg?: string, fromLog = false): boolean {
   if (state.resolved || state.detached || state.killRequested || state.cancelRequested) return false;
   if (!state.steeringSupported || !state.promptInFlight || !state.sessionId) return false;
   if (line.length === 0 || Buffer.byteLength(line, "utf8") > STEER_MAX_BYTES) return false;
-  if (state.transport.kind === "host" && msg === undefined) return false;
+  // During a replay the request ids are those of the steers already recorded in the log: a steer the user sends then would
+  // take one of them (the user's message lost, the old steer reaching fx twice). It waits in the queue, like Antigravity's
+  // (S27). The steer the replay itself makes from the log (`fromLog`) is the one that owns its id.
+  if (state.transport.kind === "host" && (msg === undefined || (state.transport.replaying && !fromLog))) return false;
   const id = writeRequest(
     state,
     "session/prompt",
@@ -3617,6 +3620,9 @@ export interface FxLaunchOptions {
   driverVersion?: number;
   /** The request order of each driver version. Tests give another table; production uses `FX_HANDSHAKE_ORDERS`. */
   handshakeOrders?: FxHandshakeOrders;
+  /** Which launch of the run's message this host is (1 for the first; a restart is 2): in every row id of a host above the first, so its
+   *  records, which number from 1 again, do not collide with the first host's rows. Default 1 (an earlier build's ids). */
+  hostOrdinal?: number;
 }
 
 /** The bearer tokens of the MCP servers: what fx's errors and stderr may echo (it echoes the params it was sent). */
@@ -3689,7 +3695,7 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     onChunk: redactMcpSecrets(opts.onChunk, opts.mcpServers),
     onSessionId: opts.onSessionId,
     registerPermission: opts.registerPermission ?? defaultRegisterPermission,
-    ids: new FxRowIds(opts.runId),
+    ids: new FxRowIds(opts.runId, opts.hostOrdinal),
     curSeq: 0,
     rowSeq: 0,
     nextRpcId: 1,
@@ -3790,7 +3796,7 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     },
     // A recorded steer is the steer again, with the text of its queued message.
     steer: (msg, text) => {
-      steerFx(state, text, msg);
+      steerFx(state, text, msg, true);
     },
     logOnly: () => {
       // The session gate stays as it is: a handshake cut off before the session reply must not let the history of
@@ -3843,6 +3849,8 @@ export interface FxFrozenDriver extends AcpFrozenDriver {
   profileMcpServers: boolean | null;
   /** The pipeline step whose MCP server the session registers, when it does. */
   pipelineStepTaskId: string | null;
+  /** The host's launch ordinal (see `FxLaunchOptions.hostOrdinal`); absent in options an earlier build froze, which read as 1. */
+  hostOrdinal?: number;
 }
 
 /**
@@ -3859,7 +3867,7 @@ export function fxHostAutoReply(mode: string): AcpAutoReply {
 }
 
 export function freezeFxDriver(
-  o: Pick<FxLaunchOptions, "taskId" | "runId" | "cwd" | "mode" | "resumeSessionId" | "continueRecovery" | "effort" | "speed" | "profileMcpServers"> & {
+  o: Pick<FxLaunchOptions, "taskId" | "runId" | "cwd" | "mode" | "resumeSessionId" | "continueRecovery" | "effort" | "speed" | "profileMcpServers" | "hostOrdinal"> & {
     model?: string;
     pipelineStepTaskId?: string;
   },
@@ -3877,6 +3885,7 @@ export function freezeFxDriver(
     speed: o.speed ?? null,
     profileMcpServers: o.profileMcpServers ?? null,
     pipelineStepTaskId: o.pipelineStepTaskId ?? null,
+    ...(o.hostOrdinal !== undefined && o.hostOrdinal > 1 ? { hostOrdinal: o.hostOrdinal } : {}),
   };
 }
 
@@ -3887,7 +3896,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 /** The frozen options a host holds, or null when they are not ours. */
 export function parseFrozenFxDriver(v: unknown): FxFrozenDriver | null {
   if (!isRecord(v)) return null;
-  const { version, taskId, runId, cwd, mode, model, resumeSessionId, continueRecovery, effort, speed, profileMcpServers, pipelineStepTaskId } = v;
+  const { version, taskId, runId, cwd, mode, model, resumeSessionId, continueRecovery, effort, speed, profileMcpServers, pipelineStepTaskId, hostOrdinal } = v;
   if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
   if (typeof taskId !== "string" || typeof runId !== "string" || typeof cwd !== "string" || typeof mode !== "string") return null;
   if (model !== null && typeof model !== "string") return null;
@@ -3897,7 +3906,10 @@ export function parseFrozenFxDriver(v: unknown): FxFrozenDriver | null {
   if (speed !== null && speed !== "fast" && speed !== "ultrafast") return null;
   if (profileMcpServers !== null && typeof profileMcpServers !== "boolean") return null;
   if (pipelineStepTaskId !== null && typeof pipelineStepTaskId !== "string") return null;
-  return { version, taskId, runId, cwd, mode, model, resumeSessionId, continueRecovery, effort, speed, profileMcpServers, pipelineStepTaskId };
+  return {
+    version, taskId, runId, cwd, mode, model, resumeSessionId, continueRecovery, effort, speed, profileMcpServers, pipelineStepTaskId,
+    ...(typeof hostOrdinal === "number" && Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? { hostOrdinal } : {}),
+  };
 }
 
 /** What a driver on a host adds to the plain handle. */
@@ -3950,6 +3962,12 @@ async function defaultSteerText(msg: string): Promise<string | null> {
   return (await queuedInputs.get(msg))?.expanded ?? null;
 }
 
+/** How many times the message was launched (`queued_inputs.attempts`), or null when the row cannot be read. */
+async function storedLaunchCount(msg: string): Promise<number | null> {
+  const { queuedInputs } = await import("./db-async.ts");
+  return (await queuedInputs.get(msg).catch(() => null))?.attempts ?? null;
+}
+
 /**
  * Start an fx turn on a new host and drive it. T60 calls this from `spawnAgent`: the host starts fx (`acp` mode,
  * `fxHostAutoReply(mode)`, the pipeline step token in `acp.redact` so it never reaches the log), and this process
@@ -3960,12 +3978,14 @@ export async function spawnFxOnHost(opts: FxHostLaunch & FxHostSeams): Promise<F
   if (!opts.argv || !opts.env) throw new TypeError("spawnFxOnHost: the agent's argv and env are required");
   ensureLogDirForArgv(opts.argv);
   const model = opts.model ?? argvValueAfter(opts.argv, "--model");
+  // The message's stored launch count: 2 for the host a restart (§3.3 row 6) starts after a first one that never read the prompt.
+  const hostOrdinal = opts.hostOrdinal ?? Math.max(1, (await storedLaunchCount(opts.firstMsg)) ?? 1);
   const made = await createAcpHostTransport({
     dataDir: opts.dataDir,
     taskId: opts.taskId,
     runId: opts.runId,
     currentDriverVersion: FX_ACP_DRIVER_VERSION,
-    driver: freezeFxDriver({ ...opts, ...(model !== undefined ? { model } : {}) }),
+    driver: freezeFxDriver({ ...opts, hostOrdinal, ...(model !== undefined ? { model } : {}) }),
     how: {
       launch: {
         argv: opts.argv,
@@ -3986,6 +4006,7 @@ export async function spawnFxOnHost(opts: FxHostLaunch & FxHostSeams): Promise<F
   void _dataDir; void _firstMsg; void _step; void _hostOptions;
   const agent = spawnFxViaAcp({
     ...launch,
+    hostOrdinal,
     ...(model !== undefined ? { model } : {}),
     transport: made.transport,
     ...(opts.registerPermission ? { registerPermission: opts.registerPermission } : {}),
@@ -4084,6 +4105,7 @@ export async function reattachFxOnHost(opts: FxReattach): Promise<FxReattachResu
     ...(frozen.model !== null ? { model: frozen.model } : {}),
     speed: frozen.speed,
     ...(frozen.profileMcpServers !== null ? { profileMcpServers: frozen.profileMcpServers } : {}),
+    ...(frozen.hostOrdinal !== undefined ? { hostOrdinal: frozen.hostOrdinal } : {}),
     ...(mcpServers ? { mcpServers } : {}),
     onChunk: opts.onChunk,
     ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),

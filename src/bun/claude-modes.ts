@@ -26,35 +26,3 @@ export function toClaudeModeString(agetorMode: string): string {
     default: return agetorMode;
   }
 }
-
-/**
- * The Shift+Tab cycle order claude implements. The 3 base modes are always
- * present; `bypassPermissions` only appears when claude was launched with one
- * of `--permission-mode bypassPermissions`, `--dangerously-skip-permissions`,
- * or `--allow-dangerously-skip-permissions`. `auto` appears when the account
- * is eligible — we can't probe that programmatically, so we optimistically
- * include it; if the user's account isn't eligible the press will land
- * somewhere unexpected (and the JSONL event tells us where).
- *
- * Order documented at https://code.claude.com/docs/en/permission-modes —
- * optional modes slot in after `plan`, bypass first then auto.
- */
-export function cycleOrderFor(bypassEnabled: boolean): string[] {
-  const cycle = [CLAUDE_MODE_DEFAULT, CLAUDE_MODE_ACCEPT_EDITS, CLAUDE_MODE_PLAN];
-  if (bypassEnabled) cycle.push(CLAUDE_MODE_BYPASS);
-  cycle.push(CLAUDE_MODE_AUTO);
-  return cycle;
-}
-
-/**
- * Compute the number of Shift+Tab presses to step from `current` to `target`
- * within `cycle`. Returns null when either mode isn't in the cycle (caller
- * should treat as "unreachable — needs a respawn"). Returns 0 when already
- * at the target — caller can skip the keystrokes.
- */
-export function cycleDistance(cycle: string[], current: string, target: string): number | null {
-  const curIdx = cycle.indexOf(current);
-  const tgtIdx = cycle.indexOf(target);
-  if (curIdx < 0 || tgtIdx < 0) return null;
-  return (tgtIdx - curIdx + cycle.length) % cycle.length;
-}

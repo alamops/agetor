@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "sas-")));
-const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN"];
+const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "CODEX_HOME"];
 const SAVED_ENV = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
 const CONFIG = path.join(ROOT, "claude-config");
 mkdirSync(path.join(ROOT, "data"), { recursive: true });
@@ -20,6 +20,8 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 process.env.HOME = path.join(ROOT, "home");
 mkdirSync(process.env.HOME, { recursive: true });
 process.env.CLAUDE_CONFIG_DIR = CONFIG;
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+mkdirSync(process.env.CODEX_HOME, { recursive: true });
 writeFileSync(path.join(CONFIG, ".claude.json"), "{}");
 process.env.CLAUDE_STUB_LOG = path.join(ROOT, "stub.log");
 process.env.CLAUDE_STUB_STEP_MS = "60";

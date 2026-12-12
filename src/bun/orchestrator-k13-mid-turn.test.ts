@@ -165,7 +165,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const id of await registry.listHosts(DATA).then((l) => l.map((h) => h.id)).catch(() => [] as string[])) {
     await registry.stopHost(DATA, id, { force: true }).catch(() => undefined);
   }
-  await orch.stopOneshotHostsOnQuit(2000).catch(() => undefined);
+  await orch.stopAllOnQuit({ waitMs: 2000 }).catch(() => undefined);
   for (const id of oc2Harnesses.splice(0)) await serverMod.stopOpencodeServer(id).catch(() => undefined);
   serverMod.__forTest.reapDirect();
   serverMod.__forTest.forget();

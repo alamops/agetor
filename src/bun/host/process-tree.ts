@@ -5,7 +5,7 @@
 // table of processes.
 //
 //   macOS, Linux   `ps -axww -o pid=,ppid=,pgid=,lstart=,command=`, signals through process.kill
-//   Windows        PowerShell `Get-CimInstance Win32_Process`, `taskkill /T /F` on a checked pid
+//   Windows        PowerShell `Get-CimInstance Win32_Process`, one checked pid at a time (never `taskkill /T`)
 //
 // `start` is the start time as UTC `YYYY-MM-DDTHH:MM:SSZ` (ps runs with TZ=UTC), so a
 // daylight-saving change can't make a running process look like a different one.
@@ -32,8 +32,11 @@ export interface ProcessTable {
   listSync?(): ProcInfo[] | "lookup-failed";
   /** Send `signal` to the process with this pid. The caller has checked it. */
   signal(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
-  /** Windows: end this pid and its tree at once (`taskkill /T /F`). Other platforms: not used. */
-  killTree(pid: number): Promise<void>;
+  /** Windows: end this one pid (`taskkill /F /PID`, never `/T`: that follows the parent links of whatever hangs off the pid at kill time,
+   *  which is not the set `endVerified` checked). `expectStart` is the start time the caller verified: the kill then runs only if the pid
+   *  still has it, decided in the same PowerShell command that kills, so a pid reused after the listing is not touched.
+   *  Other platforms: not used. */
+  killTree(pid: number, opts?: { expectStart?: string }): Promise<void>;
 }
 
 /** What a recorded `ProcId` is, compared with what the table says now (plan §3.2, §3.5). */
@@ -268,8 +271,18 @@ function windowsTable(): ProcessTable {
         /* gone already */
       }
     },
-    async killTree(pid) {
-      await runCapture(["taskkill", "/T", "/F", "/PID", String(Math.trunc(pid))]);
+    async killTree(pid, opts) {
+      const n = Math.trunc(pid);
+      const start = opts?.expectStart;
+      if (start !== undefined && /^[0-9T:Z-]+$/.test(start) && Number.isInteger(n)) {
+        // Check and kill in one command: the window between them is the length of one PowerShell statement, not an await in the core.
+        const script =
+          `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${n}'; ` +
+          `if ($p -and $p.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -eq '${start}') { Stop-Process -Id ${n} -Force }`;
+        await runCapture(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
+        return;
+      }
+      await runCapture(["taskkill", "/F", "/PID", String(n)]);
     },
   };
 }
@@ -377,6 +390,11 @@ export interface EndVerifiedOptions {
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * End this pid and nothing else: no descendants, no process group. For a recorded process whose children are not ours to end
+   * (the login-item supervisor, whose core and agent hosts must outlive it). The three checks are the same. Hosts do not use it.
+   */
+  alone?: boolean;
 }
 
 export type EndVerifiedResult =
@@ -406,7 +424,9 @@ function classifyIn(expected: ProcId, snap: readonly ProcInfo[]): ProcClass {
  *  - gone: nothing to do.
  *  - pid, start time and command line all match: list its descendants with their start times,
  *    send SIGTERM, wait up to 5 seconds, then SIGKILL whatever still matches its own pid and
- *    start time. On Windows `taskkill /T /F` on the verified pid.
+ *    start time. On Windows each verified pid is ended on its own, its start time re-checked in the
+ *    kill command itself (never `taskkill /T`).
+ *  - `alone`: only the pid, none of its descendants or group.
  *  - any check fails or can't be read: signal nothing; wait up to 90 seconds for the pid to go.
  *
  * The check and the signals use one snapshot of the process table and no await sits between them
@@ -461,9 +481,12 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
     const verdict = classifyIn(expected, snap);
     if (verdict === "gone" || verdict === "reused") return { kind: "gone" };
     if (verdict !== "match") return waitUnverified(verdict);
-    const tree = treeOf(expected.pid, snap);
+    const tree = opts.alone ? [] : treeOf(expected.pid, snap);
     if (process.platform === "win32") {
-      await table.killTree(expected.pid); // taskkill takes the pid only; the snapshot above is the check
+      // One pid at a time, leaves first, never `taskkill /T`: a tree kill would end whatever hangs off a pid at kill time, not the
+      // processes the snapshot above verified. Each kill re-checks the start time itself (`expectStart`).
+      for (const p of [...tree].reverse()) await table.killTree(p.pid, { expectStart: p.start });
+      await table.killTree(expected.pid, { expectStart: expected.start });
     } else {
       for (const p of [...tree].reverse()) table.signal(p.pid, "SIGTERM"); // leaves first
       table.signal(expected.pid, "SIGTERM");
@@ -493,10 +516,10 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
         const cur = snap2.find((x) => x.pid === s.pid);
         if (!cur || cur.start !== s.start) continue;
         targets.set(cur.pid, cur);
-        for (const d of treeOf(cur.pid, snap2)) targets.set(d.pid, d);
+        if (!opts.alone) for (const d of treeOf(cur.pid, snap2)) targets.set(d.pid, d);
       }
       if (process.platform === "win32") {
-        for (const p of targets.values()) await table.killTree(p.pid);
+        for (const p of [...targets.values()].reverse()) await table.killTree(p.pid, { expectStart: p.start });
       } else {
         for (const p of [...targets.values()].reverse()) table.signal(p.pid, "SIGKILL");
       }
@@ -513,4 +536,37 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
     return { kind: "ended", descendants: tree.length, killed };
   }
   return endMatched();
+}
+
+/** How long a host that is ending its own child keeps retrying a process list that cannot be read, before it ends the child by its handle. */
+export const OWN_CHILD_LOOKUP_WAIT_MS = 5_000;
+
+/**
+ * End a child this process started and still holds the handle of, and what is under it: through `endVerified` when the process list
+ * can be read. When it cannot (the list failed, or the identity no longer reads as the child's), the child is still ours and its pid
+ * cannot have been reused while we hold the unreaped handle, so it is ended by the handle: SIGTERM, then SIGKILL after `termWaitMs`.
+ * `endVerified` alone would wait for a process that never goes (CLAUDE.md: a stop that hangs forever is worse than one that
+ * cannot see the children). Never for a pid read from a file.
+ */
+export async function endOwnChild(
+  child: { kill(signal?: number | NodeJS.Signals): void; readonly exited: Promise<unknown> },
+  expected: ProcId,
+  opts: EndVerifiedOptions = {},
+): Promise<EndVerifiedResult> {
+  const result = await endVerified(expected, {
+    ...opts,
+    unverifiedWaitMs: Math.min(opts.unverifiedWaitMs ?? UNVERIFIED_WAIT_MS, OWN_CHILD_LOOKUP_WAIT_MS),
+  });
+  if (result.kind !== "still-there") return result;
+  let exited = false;
+  void child.exited.then(() => {
+    exited = true;
+  });
+  signalOwnChild(child, "SIGTERM");
+  const sleep = opts.sleep ?? sleepMs;
+  const now = opts.now ?? Date.now;
+  const deadline = now() + (opts.termWaitMs ?? TERM_WAIT_MS);
+  while (!exited && now() < deadline) await sleep(Math.min(opts.pollMs ?? END_POLL_MS, 50));
+  if (!exited) killOwnChild(child);
+  return result;
 }

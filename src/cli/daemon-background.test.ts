@@ -473,6 +473,37 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop --stop-tasks against a core that d
   }
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop --stop-tasks against the app says its quit dialog decides, not that the tasks are stopping (S44)", async () => {
+  const APP_PORT = 4491;
+  const appDir = mkdtempSync(path.join(tmpdir(), "agetor-cli-app-core-"));
+  const app = Bun.serve({
+    port: APP_PORT,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/health") return Response.json({ app: "agetor" });
+      if (pathname === "/info") return Response.json({ version: "0.0.0-app" });
+      if (pathname === "/daemon/shutdown") return Response.json({ ok: true, tasksDecidedBy: "app" }); // what the app answers
+      return new Response("not found", { status: 404 });
+    },
+  });
+  try {
+    writeCoreCreds({ port: APP_PORT, token: CLI_TOKEN, pid: process.pid, kind: "app", version: "0.0.0-app", startedAt: Date.now() }, appDir);
+    const res = await agetor(["daemon", "stop", "--stop-tasks"], appDir, { AGETOR_API_PORT: String(APP_PORT) });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("shutdown requested");
+    expect(res.stdout).toContain("the app is quitting and --stop-tasks does not stop tasks there");
+    expect(res.stdout).toContain("its own window");
+    expect(res.stdout).not.toContain("took the request");
+    expect(res.stdout).not.toContain("did not confirm");
+    const json = await agetor(["daemon", "stop", "--stop-tasks", "--json"], appDir, { AGETOR_API_PORT: String(APP_PORT) });
+    expect(JSON.parse(json.stdout)).toMatchObject({ stopped: true, stopTasks: true, stopTasksConfirmed: false, tasksDecidedBy: "app" });
+  } finally {
+    void app.stop(true);
+    rmTestDataDir(appDir);
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("--stop-tasks belongs to `daemon stop` only; any other extra argument is still refused", async () => {
   const onStart = await agetor(["daemon", "status", "--stop-tasks"], SERVER_DIR);
   expect(onStart.code).not.toBe(0);

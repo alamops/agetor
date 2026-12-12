@@ -25,7 +25,7 @@ import { existsSync } from "node:fs";
 import { coreSpawn } from "../core-spawn.ts";
 import { setDisclaimSwitch } from "../disclaim.ts";
 import type { HostModeContext, HostModeFactory, HostModeHandle } from "./mode.ts";
-import { endVerified, killOwnChild, ownGroupExists, readProcId, readProcIdRetry, signalOwnChild, signalOwnGroup } from "./process-tree.ts";
+import { endOwnChild, killOwnChild, ownGroupExists, readProcId, readProcIdRetry, signalOwnChild, signalOwnGroup } from "./process-tree.ts";
 import { MAX_RECORD_BYTES, type HostLog } from "./log.ts";
 import type { HostCommand, HostLaunch, ProcId } from "./protocol.ts";
 
@@ -412,7 +412,7 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
       // (a program may rewrite its title) and end it through the one verified path.
       const fresh = await readProcId(procId.pid);
       const expected = fresh && fresh !== "lookup-failed" && fresh.start === procId.start ? fresh : procId;
-      await endVerified(expected, { termWaitMs: config.termWaitMs, unverifiedWaitMs: config.unverifiedWaitMs });
+      await endOwnChild(proc, expected, { termWaitMs: config.termWaitMs, unverifiedWaitMs: config.unverifiedWaitMs });
     }
     await exited;
   };

@@ -132,6 +132,9 @@ export interface CursorAcpLaunch {
   driverVersion?: number;
   /** The request order of each driver version. Tests give another table; production uses `CURSOR_HANDSHAKE_ORDERS`. */
   handshakeOrders?: CursorHandshakeOrders;
+  /** Which launch of the run's message this host is (1 for the first; a restart is 2): in every row id of a host above the first, so its
+   *  records, which number from 1 again, do not collide with the first host's rows. Default 1 (an earlier build's ids). */
+  hostOrdinal?: number;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -437,7 +440,7 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   /** Rewrites of started rows waiting for the end of a replay, by line uuid (the last body wins). */
   const deferredRewrites = new Map<string, string>();
   let nextId = 1;
-  const ids = new CursorRowIds(opts.runId);
+  const ids = new CursorRowIds(opts.runId, opts.hostOrdinal);
   const text = new TurnText(ids, opts.onChunk);
 
   function writeMsg(msg: unknown): void {
@@ -966,10 +969,14 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   })();
 
   transport.start({
-    cancel: () => {
+    cancel: (cancelledAnswersBefore) => {
       // A cancel the driver itself wrote when a user cancelled a question card is that, not a Stop: it is written
-      // again (the log's own is matched) and the run goes on to the agent's reply, as it did when it was live.
-      if (cancelsReplayed++ < cardCancelsSeen) {
+      // again (the log's own is matched) and the run goes on to the agent's reply, as it did when it was live. It is
+      // written AFTER the cancelled answer; a Stop's is written while the card is still open, before the answer
+      // `kill` draws out of it, so a cancel with no cancelled answer ahead of it in the log is the user's Stop.
+      const cardOwn = cancelledAnswersBefore === undefined ? cancelsReplayed < cardCancelsSeen : cancelsReplayed < Math.min(cardCancelsSeen, cancelledAnswersBefore);
+      if (cardOwn) {
+        cancelsReplayed += 1;
         cancelTurnForCard();
         return;
       }
@@ -1028,6 +1035,8 @@ export interface CursorFrozenDriver extends AcpFrozenDriver {
   mode: string | null;
   model: string;
   resumeSessionId: string | null;
+  /** The host's launch ordinal (see `CursorAcpLaunch.hostOrdinal`); absent in options an earlier build froze, which read as 1. */
+  hostOrdinal?: number;
 }
 
 /** P7, F35: the host answers `session/request_permission` with `allow-once` (or `cancelled` once a Stop was
@@ -1038,7 +1047,7 @@ export const CURSOR_HOST_ACP_POLICY: { autoReply: AcpAutoReply; redact: string[]
 };
 
 export function freezeCursorDriver(
-  o: Pick<CursorAcpLaunch, "taskId" | "runId" | "cwd" | "mode" | "model" | "resumeSessionId">,
+  o: Pick<CursorAcpLaunch, "taskId" | "runId" | "cwd" | "mode" | "model" | "resumeSessionId" | "hostOrdinal">,
 ): CursorFrozenDriver {
   return {
     version: CURSOR_ACP_DRIVER_VERSION,
@@ -1048,18 +1057,19 @@ export function freezeCursorDriver(
     mode: o.mode,
     model: o.model,
     resumeSessionId: o.resumeSessionId ?? null,
+    ...(o.hostOrdinal !== undefined && o.hostOrdinal > 1 ? { hostOrdinal: o.hostOrdinal } : {}),
   };
 }
 
 /** The frozen options a host holds, or null when they are not ours. */
 export function parseFrozenCursorDriver(v: unknown): CursorFrozenDriver | null {
   if (!isRecord(v)) return null;
-  const { version, taskId, runId, cwd, mode, model, resumeSessionId } = v;
+  const { version, taskId, runId, cwd, mode, model, resumeSessionId, hostOrdinal } = v;
   if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
   if (typeof taskId !== "string" || typeof runId !== "string" || typeof cwd !== "string" || typeof model !== "string") return null;
   if (mode !== null && typeof mode !== "string") return null;
   if (resumeSessionId !== null && typeof resumeSessionId !== "string") return null;
-  return { version, taskId, runId, cwd, mode, model, resumeSessionId };
+  return { version, taskId, runId, cwd, mode, model, resumeSessionId, ...(typeof hostOrdinal === "number" && Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? { hostOrdinal } : {}) };
 }
 
 /** What a driver on a host adds to the plain handle. */
@@ -1115,12 +1125,15 @@ async function defaultSteerText(msg: string): Promise<string | null> {
  */
 export async function spawnCursorOnHost(opts: CursorHostLaunch & CursorHostSeams): Promise<CursorHostResult> {
   if (!opts.argv || !opts.env) throw new TypeError("spawnCursorOnHost: the agent's argv and env are required");
+  // The message's stored launch count: 2 for the host a restart (§3.3 row 6) starts after a first one that never read the prompt.
+  const hostOrdinal = opts.hostOrdinal ?? Math.max(1, (await queuedInputs.get(opts.firstMsg).catch(() => null))?.attempts ?? 1);
+  const launch = { ...opts, hostOrdinal };
   const made = await createAcpHostTransport({
     dataDir: opts.dataDir,
     taskId: opts.taskId,
     runId: opts.runId,
     currentDriverVersion: CURSOR_ACP_DRIVER_VERSION,
-    driver: freezeCursorDriver(opts),
+    driver: freezeCursorDriver(launch),
     how: {
       launch: {
         argv: opts.argv,
@@ -1137,7 +1150,7 @@ export async function spawnCursorOnHost(opts: CursorHostLaunch & CursorHostSeams
     ...(opts.pageBytes !== undefined ? { pageBytes: opts.pageBytes } : {}),
   });
   if (made.outcome === "failed") return made;
-  const agent = spawnCursorViaAcp({ ...opts, transport: made.transport });
+  const agent = spawnCursorViaAcp({ ...launch, transport: made.transport });
   return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, hostId: made.hostId, launchPending: made.launchPending };
 }
 
@@ -1214,6 +1227,7 @@ export async function reattachCursorOnHost(opts: CursorReattach): Promise<Cursor
     mode: frozen.mode,
     model: frozen.model,
     ...(frozen.resumeSessionId !== null ? { resumeSessionId: frozen.resumeSessionId } : {}),
+    ...(frozen.hostOrdinal !== undefined ? { hostOrdinal: frozen.hostOrdinal } : {}),
     onChunk: opts.onChunk,
     ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
     transport: made.transport,

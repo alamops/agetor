@@ -284,16 +284,16 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an fx steer dropped after the freeze goes to t
   expect(tasks.get(taskId)!.backlog).toEqual([]);
 
   await waitFor(() => runs.get(started.runId)?.status !== "running", 5000);
-  await waitFor(() => tasks.get(taskId)?.backlog.length === 1);
+  const { listAllForTask } = await import("./queued-inputs.ts");
+  await waitFor(async () => (await listAllForTask(taskId)).some((m) => m.state === "queued" && m.raw === "steer typed before the freeze"));
   await tick(300); // a drained turn would have spawned by now
 
-  expect(tasks.get(taskId)!.backlog.map((b) => b.text)).toEqual(["steer typed before the freeze"]);
+  // The dropped steer is a `queued` row again, in the place it was sent, for the next owner's boot pump (M11): not in the tray.
+  expect(tasks.get(taskId)!.backlog).toEqual([]);
   expect(runs.listForTask(taskId).map((r) => r.id)).toEqual([started.runId]);
   const statusLines = runs.events(started.runId).filter((e) => e.stream === "status").map((e) => e.data);
   expect(statusLines).not.toContain(FX_STEER_DROPPED_STATUS);
-  expect(statusLines.some((d) => d.startsWith("queued message not sent — Agetor stopped before it could run"))).toBe(
-    true,
-  );
+  expect(statusLines.some((d) => d.includes("queued message not sent"))).toBe(false);
 });
 
 // A freeze is checked on entry, but the calls below await before they claim

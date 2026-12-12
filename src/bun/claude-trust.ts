@@ -212,23 +212,35 @@ async function lookupChild(argv: string[], cwd: string): Promise<string | null> 
 const WORKTREE_BLOCK_FIELD = /^(?:HEAD [0-9a-f]+|branch .+|detached|bare|locked.*|prunable.*)$/;
 
 /**
- * The main worktree out of `git worktree list --porcelain -z`: fields are
+ * The worktrees out of `git worktree list --porcelain -z`, main one first: fields are
  * NUL-separated and a block ends at an empty field, so a path with a newline in
  * it (or any other byte but NUL) stays inside its own field and cannot inject
- * one. The first block's `worktree` field is the answer. Null for anything that
- * is not exactly that shape.
+ * one. The first block must be exactly the shape of a worktree entry (null
+ * otherwise); a later block that is not is left out.
  */
-export function parseMainWorktree(output: string): string | null {
-  const block: string[] = [];
+export function parseWorktreeList(output: string): string[] | null {
+  const blocks: string[][] = [[]];
   for (const field of output.split("\0")) {
-    if (field === "") break;
-    block.push(field);
+    if (field === "") {
+      if (blocks[blocks.length - 1]!.length > 0) blocks.push([]);
+      continue;
+    }
+    blocks[blocks.length - 1]!.push(field);
   }
-  const first = block[0];
-  if (!first?.startsWith("worktree ")) return null;
-  if (!block.slice(1).every((f) => WORKTREE_BLOCK_FIELD.test(f))) return null;
-  const p = first.slice("worktree ".length);
-  return p && path.isAbsolute(p) ? path.resolve(p) : null;
+  const paths: string[] = [];
+  for (const [i, block] of blocks.entries()) {
+    const first = block[0];
+    const valid = first?.startsWith("worktree ") === true && block.slice(1).every((f) => WORKTREE_BLOCK_FIELD.test(f));
+    const p = valid ? first!.slice("worktree ".length) : "";
+    if (valid && p && path.isAbsolute(p)) paths.push(path.resolve(p));
+    else if (i === 0) return null;
+  }
+  return paths.length > 0 ? paths : null;
+}
+
+/** The main worktree: the first block's `worktree` path, or null for anything that is not exactly that shape. */
+export function parseMainWorktree(output: string): string | null {
+  return parseWorktreeList(output)?.[0] ?? null;
 }
 
 /** `dir` as the filesystem names it (symlinks resolved), by a child that `cd`s there. Windows has no protected folders: resolved in-process. */
@@ -249,18 +261,25 @@ async function folderRealPath(dir: string): Promise<string | null> {
 /**
  * The trust key of `dir`: the main checkout of its repository (a linked
  * worktree, a subfolder: the repository's own main folder), else the folder's
- * real path outside git. Null when neither could be told (a missing folder, git
+ * real path outside git, or when its `.git` points at a repository it is not a worktree of. Null when neither could be told (a missing folder, git
  * or the shell failing, a timeout). Never throws, never reads the folder
  * in-process.
  */
 export async function resolveTrustKey(dir: string): Promise<string | null> {
   const given = path.resolve(dir);
-  const listed = await lookupChild(["git", "worktree", "list", "--porcelain", "-z"], given);
-  if (listed !== null) {
-    const main = parseMainWorktree(listed);
-    if (main) return main;
+  const [listed, top] = await Promise.all([
+    lookupChild(["git", "worktree", "list", "--porcelain", "-z"], given),
+    lookupChild(["git", "rev-parse", "--show-toplevel"], given),
+  ]);
+  const worktrees = listed === null ? null : parseWorktreeList(listed);
+  if (worktrees && top !== null) {
+    // `git worktree list` is the answer of the repository the folder's own `.git` points to, and a `.git` file can point at
+    // any repository (`gitdir: ../trusted/.git`). The folder takes that repository's key only when it really is part of it:
+    // its own top level is the main checkout or one of the listed worktrees. A subfolder shares its top level's answer.
+    const toplevel = path.resolve(top.endsWith("\n") ? top.slice(0, -1) : top);
+    if (worktrees.includes(toplevel)) return worktrees[0]!;
   }
-  // Not a repository, or git could not say: the folder itself, if it can be reached.
+  // Not a repository, a bare one, a folder that only points at another repository, or git could not say: the folder itself, if it can be reached.
   return folderRealPath(given);
 }
 
@@ -358,13 +377,6 @@ const waiters = new Map<string, Waiter>();
 
 function needsCard(w: Waiter): EnsureTrustResult {
   return { kind: "needs-card", taskId: w.taskId, runId: w.runId, paths: [...w.paths], wait: w.wait };
-}
-
-/** The runs waiting for an answer now (a window that opens after boot lists them). */
-export function listWaitingClaudeTrust(): Array<{ taskId: string; runId: string; paths: string[] }> {
-  return [...waiters.values()]
-    .filter((w) => w.state !== "done")
-    .map((w) => ({ taskId: w.taskId, runId: w.runId, paths: [...w.paths] }));
 }
 
 /** The run row with its host columns (the shared `Run` type does not carry them yet; `toRun` always sets them). */
@@ -566,8 +578,13 @@ export async function withdrawClaudeTrustForTask(taskId: string): Promise<string
   return ids;
 }
 
-/** Test seam: forget every waiter without touching the database. */
+/** Test seam: the runs waiting for an answer now (production reads the cards from the interactions registry, never from here), and forget every waiter without touching the database. */
 export const __testing = {
+  listWaiting(): Array<{ taskId: string; runId: string; paths: string[] }> {
+    return [...waiters.values()]
+      .filter((w) => w.state !== "done")
+      .map((w) => ({ taskId: w.taskId, runId: w.runId, paths: [...w.paths] }));
+  },
   resetWaiters(): void {
     for (const w of waiters.values()) w.settle({ kind: "withdrawn" });
     waiters.clear();

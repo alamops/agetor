@@ -7,7 +7,6 @@ import type { PendingTmuxPrompt } from "@/lib/api";
 import { queueRows } from "@/lib/queue-view";
 import { backgroundCommandRows } from "@/lib/background-commands";
 import { trustCardView, CLAUDE_TRUST_CARD_TITLE } from "@/lib/trust-card";
-import { LEGACY_RUN_NOTE } from "@/lib/run-notes";
 import { CLAUDE_SIGN_IN_STATUS_PREFIX, type QueuedInputView, type Run, type Subagent } from "../../../shared/types.ts";
 import { TrustCard } from "./TrustCard.tsx";
 import { QueuedMessagesView } from "./QueuedMessages.tsx";
@@ -99,8 +98,9 @@ describe("RunNotes", () => {
   const ev = (stream: "status" | "assistant", data: string) => ({ runId: "r1", stream, data }) as const;
 
   test("a run that started before the update carries the spec's note", () => {
-    const markup = renderToStaticMarkup(<RunNotes runs={[run({ legacyNote: LEGACY_RUN_NOTE })]} events={[]} />);
-    expect(markup).toContain("Started before the update. If it looks stuck, press Stop; your next message continues it.");
+    const note = "Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.";
+    const markup = renderToStaticMarkup(<RunNotes runs={[run({ legacyNote: note })]} events={[]} />);
+    expect(markup).toContain(note);
   });
 
   test("a reconnecting run says so", () => {

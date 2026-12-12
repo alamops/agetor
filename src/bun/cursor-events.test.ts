@@ -47,6 +47,15 @@ describe("row ids", () => {
     expect(ids.tool("t", "started")).toBe("tool_call:run-1:t:started");
   });
 
+  test("the nth host of a run (n above 1) puts h<n> after the run id; the first host's ids are unchanged (S12)", () => {
+    expect(events.cursorRowLineUuid("status", "run-1", 5, 0, 1)).toBe("status:run-1:5:0");
+    expect(events.cursorRowLineUuid("status", "run-1", 5, 0, 2)).toBe("status:run-1:h2:5:0");
+    const second = new events.CursorRowIds("run-1", 2);
+    expect(second.next("stderr", 5)).toBe("stderr:run-1:h2:5:0");
+    expect(second.next("stderr", 5)).toBe("stderr:run-1:h2:5:1");
+    expect(second.next("stderr", 5)).not.toBe(new events.CursorRowIds("run-1").next("stderr", 5));
+  });
+
   test("two drivers of the same run walking the same records issue the same ids; no counter is shared between runs", () => {
     const walk = (run: string) => {
       const ids = new events.CursorRowIds(run);

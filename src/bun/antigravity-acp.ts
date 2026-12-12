@@ -95,6 +95,7 @@ import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { dataDir } from "./db-path.ts";
 import { queuedInputs, runs } from "./db-async.ts";
 import type { AcpAutoReply } from "./host/protocol.ts";
+import { makeRedactor } from "./host/pipe-mode.ts";
 import { readHostState } from "./host/registry.ts";
 import {
   cancelPendingForTask,
@@ -260,6 +261,12 @@ export interface AntigravityAcpLaunch {
    *  that doesn't offer it runs its own current model. A picked model fails
    *  closed instead. */
   modelIsDefault?: boolean;
+  /** Which launch of the run's message this host is (1 for the first; a restart is 2): in every row id of a host above the first, so its
+   *  records, which number from 1 again, do not collide with the first host's rows. Default 1 (an earlier build's ids). */
+  hostOrdinal?: number;
+  /** Strings replaced with `[redacted]` in a block of text once its deltas are joined, on top of the key values of `env`: a reattach
+   *  has no `env` (nothing secret is frozen with the host), so the caller that holds the harness's environment passes them. */
+  redactStrings?: string[];
   resumeSessionId?: string;
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
@@ -399,6 +406,9 @@ class TurnText {
   constructor(
     private readonly ids: AntigravityRowIds,
     private readonly emit: ChunkHandler,
+    /** Applied to a block once its deltas are joined: a key the model quotes back arrives split across `agent_message_chunk` lines, and the
+     *  host's per-line redaction (and the log) never sees it whole. */
+    private readonly redact: (text: string) => string = (t) => t,
   ) {}
 
   assistantDelta(text: string, seq: number): void {
@@ -430,14 +440,14 @@ class TurnText {
     if (!this.assistant) return;
     const data = this.assistant;
     this.assistant = "";
-    this.emit("assistant", data, this.ids.next("assistant", this.assistantSeq));
+    this.emit("assistant", this.redact(data), this.ids.next("assistant", this.assistantSeq));
   }
 
   private flushThinking(): void {
     if (!this.thinking) return;
     const data = this.thinking;
     this.thinking = "";
-    this.emit("thinking", data, this.ids.next("thinking", this.thinkingSeq));
+    this.emit("thinking", this.redact(data), this.ids.next("thinking", this.thinkingSeq));
   }
 }
 
@@ -690,8 +700,8 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
   const done = new Promise<number>((resolve) => {
     resolveDone = resolve;
   });
-  const ids = new AntigravityRowIds(opts.runId);
-  const text = new TurnText(ids, opts.onChunk);
+  const ids = new AntigravityRowIds(opts.runId, opts.hostOrdinal);
+  const text = new TurnText(ids, opts.onChunk, makeRedactor([...antigravityRedactStrings(opts.env ?? {}), ...(opts.redactStrings ?? [])]));
   let settled = false;
   let killed = false;
   let userCancelled = false;
@@ -1916,10 +1926,12 @@ export interface AntigravityFrozenDriver extends AcpFrozenDriver {
   resumeSessionId: string | null;
   /** `initialize` advertised form elicitation: a replay or a continuation asks the agent for the same things. */
   elicitation: boolean;
+  /** The host's launch ordinal (see `AntigravityAcpLaunch.hostOrdinal`); absent in options an earlier build froze, which read as 1. */
+  hostOrdinal?: number;
 }
 
 export function freezeAntigravityDriver(
-  o: Pick<AntigravityAcpLaunch, "taskId" | "runId" | "cwd" | "mode" | "acpMode" | "signInClass" | "modelId" | "baseModel" | "effort" | "modelIsDefault" | "resumeSessionId" | "onQuestion">,
+  o: Pick<AntigravityAcpLaunch, "taskId" | "runId" | "cwd" | "mode" | "acpMode" | "signInClass" | "modelId" | "baseModel" | "effort" | "modelIsDefault" | "resumeSessionId" | "onQuestion" | "hostOrdinal">,
 ): AntigravityFrozenDriver {
   return {
     version: ANTIGRAVITY_ACP_DRIVER_VERSION,
@@ -1935,6 +1947,7 @@ export function freezeAntigravityDriver(
     modelIsDefault: o.modelIsDefault === true,
     resumeSessionId: o.resumeSessionId ?? null,
     elicitation: o.onQuestion !== undefined,
+    ...(o.hostOrdinal !== undefined && o.hostOrdinal > 1 ? { hostOrdinal: o.hostOrdinal } : {}),
   };
 }
 
@@ -1944,7 +1957,7 @@ const SIGN_IN_CLASSES: ReadonlySet<string> = new Set(["google-account", "api-key
 /** The frozen options a host holds, or null when they are not ours. */
 export function parseFrozenAntigravityDriver(v: unknown): AntigravityFrozenDriver | null {
   if (!isRecord(v)) return null;
-  const { version, taskId, runId, cwd, mode, acpMode, signInClass, modelId, baseModel, effort, modelIsDefault, resumeSessionId, elicitation } = v;
+  const { version, taskId, runId, cwd, mode, acpMode, signInClass, modelId, baseModel, effort, modelIsDefault, resumeSessionId, elicitation, hostOrdinal } = v;
   if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
   if (typeof taskId !== "string" || typeof runId !== "string" || typeof cwd !== "string" || typeof mode !== "string") return null;
   if (typeof modelId !== "string" || typeof baseModel !== "string") return null;
@@ -1967,6 +1980,7 @@ export function parseFrozenAntigravityDriver(v: unknown): AntigravityFrozenDrive
     modelIsDefault,
     resumeSessionId,
     elicitation,
+    ...(typeof hostOrdinal === "number" && Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? { hostOrdinal } : {}),
   };
 }
 
@@ -2029,10 +2043,13 @@ async function defaultSteerText(msg: string): Promise<string | null> {
  * Over a host nothing is lost when the core goes: `reattachAntigravityOnHost` builds the same driver again and
  * replays the log. A launch that fails closed (a banned flag, an API-key account with no key) starts no host.
  */
-export async function spawnAntigravityOnHost(opts: AntigravityHostLaunch & AntigravityHostSeams): Promise<AntigravityHostResult> {
+export async function spawnAntigravityOnHost(given: AntigravityHostLaunch & AntigravityHostSeams): Promise<AntigravityHostResult> {
+  // The message's stored launch count: 2 for the host a restart (§3.3 row 6) starts after a first one that never read the prompt.
+  const hostOrdinal = given.hostOrdinal ?? Math.max(1, (await queuedInputs.get(given.firstMsg).catch(() => null))?.attempts ?? 1);
+  const opts = { ...given, hostOrdinal };
   const refusal = internalFlagRefusal(opts.argv) ?? (antigravityApiKeyMissing(opts.signInClass, opts.env) ? API_KEY_MISSING_MESSAGE : null);
   if (refusal) {
-    const ids = new AntigravityRowIds(opts.runId);
+    const ids = new AntigravityRowIds(opts.runId, hostOrdinal);
     try {
       opts.onChunk("status", refusal, ids.next("status", 0));
       opts.onChunk("stderr", refusal, ids.next("stderr", 0));
@@ -2077,6 +2094,8 @@ export interface AntigravityReattach extends AntigravityHostSeams {
   hostId: string;
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
+  /** The key values of the harness's environment (`antigravityRedactStrings`), for the redaction of joined text (S31). */
+  redactStrings?: string[];
   /** The same hooks a launch gets: a card, the tier, a subagent tab, a steer lost with the turn. */
   onQuestion?: AntigravityAcpLaunch["onQuestion"];
   onTier?: AntigravityAcpLaunch["onTier"];
@@ -2150,6 +2169,8 @@ export async function reattachAntigravityOnHost(opts: AntigravityReattach): Prom
     modelId: frozen.modelId,
     baseModel: frozen.baseModel,
     effort: frozen.effort,
+    ...(frozen.hostOrdinal !== undefined ? { hostOrdinal: frozen.hostOrdinal } : {}),
+    ...(opts.redactStrings ? { redactStrings: opts.redactStrings } : {}),
     ...(frozen.modelIsDefault ? { modelIsDefault: true } : {}),
     ...(frozen.resumeSessionId !== null ? { resumeSessionId: frozen.resumeSessionId } : {}),
     onChunk: opts.onChunk,

@@ -10,7 +10,7 @@
 //     (the card goes to Blocked), or, at boot, hands it to `onOrphan` (the card goes to Ready);
 //   - lets an `exit`/`fail` record in the log settle the run through the driver (the log is the truth, P3), never here;
 //   - saves each message as delivered once the host's log shows the agent was sent it (the first prompt and every steer);
-//   - is known to `stopLiveOneshotHosts` and `detachLiveOneshotHosts` (the quit paths) and to `stopOneshotHostOfTask`.
+//   - is known to `detachLiveOneshotHosts` (the quit path that keeps agents) and to `stopOneshotHostOfTask`.
 //
 // A liveness of "unknown" is never an end: `onGone` fires only for a host verified dead.
 
@@ -19,7 +19,7 @@ import type { ChunkHandler } from "./agent-types.ts";
 import type { AcpHostTransport } from "./acp-host-transport.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
 import { endHostLeftovers, listHosts, readHostState } from "./host/registry.ts";
-import { forgetHostedRun, scheduleSettledHostCleanup, trackHostedRun, type SupervisedOneshot } from "./oneshot-turn.ts";
+import { forceEndUnknownHost, forgetHostedRun, scheduleSettledHostCleanup, trackHostedRun, type SupervisedOneshot } from "./oneshot-turn.ts";
 import { markDelivered, requeue } from "./queued-inputs.ts";
 
 /** What each ACP driver's agent offers (its `steer` differs: fx's is synchronous, Antigravity's answers once `agy` took the text). */
@@ -93,6 +93,8 @@ export interface AcpSuperviseOptions {
   /** §3.3 row 8 at boot: the run is orphaned (card to Ready) instead of failed. The run's `done` then never settles. */
   onOrphan?: () => void;
   onChunk: ChunkHandler;
+  /** How a Stop ends a host that cannot be verified (§7.2); the default is `forceEndUnknownHost` on `dataDir`. A test passes its own. */
+  forceEnd?: (hostId: string) => Promise<boolean>;
   /** `"sync"` for fx's `steer`, `"acked"` for Antigravity's; null for a kind that cannot steer. */
   steerShape: "sync" | "acked" | null;
   /** Messages already `sending` for this run (a replayed run's steers): saved as delivered once the log shows them sent. */
@@ -238,6 +240,16 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
     resolveDone(code);
   };
 
+  // §7.2 "Host unknown": a Stop on a host that cannot be verified ends it by force, and the run settles stopped (S1).
+  const forceIfUnknown = (): void => {
+    const hostId = current.hostId;
+    void (o.forceEnd ?? ((id: string) => forceEndUnknownHost(o.dataDir, id)))(hostId)
+      .then((gone) => {
+        if (gone && current.hostId === hostId) settle(1);
+      })
+      .catch(() => undefined);
+  };
+
   /** Give the run up: orphaned at boot, failed while the core lives. */
   const giveUp = async (h: AcpHandle): Promise<void> => {
     // Whatever the agent left running is ended first (§3.5).
@@ -266,8 +278,18 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
         })
       : null;
     const next = started === null ? null : "transport" in started ? started : acpHandleOf(started as SupervisedAcp);
-    if (settled || killed || detached || current !== h) {
+    if (settled || detached || current !== h) {
       next?.agent.dispose();
+      return;
+    }
+    if (killed) {
+      // A Stop landed while the new host started: that host is already on the run's row and running the prompt, so it is
+      // ended here (never left unobserved), and the run settles stopped.
+      if (next) {
+        current = next;
+        await (next.stop ? next.stop() : Promise.resolve(next.agent.kill())).catch(() => undefined);
+      }
+      settle(1);
       return;
     }
     if (!next) {
@@ -327,11 +349,13 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
     kill: () => {
       killed = true;
       current.agent.kill();
+      forceIfUnknown();
     },
     done,
     stop: async (timeoutMs) => {
       if (settled) return true;
       killed = true;
+      forceIfUnknown();
       const h = current;
       if (h.stop) return await h.stop(timeoutMs);
       h.agent.kill();

@@ -33,7 +33,7 @@ import { scrubHostEnv } from "./host-env.ts";
 import { ensureHostsDir, hostPaths, hostsDir, newHostId } from "./paths.ts";
 import { type ProcessTable } from "./process-tree.ts";
 import type { AcpAutoReply, ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";
-import { HostRuntimeCopyError, hostRuntimeDirName, pruneHostRuntimes, prepareHostRuntime, runtimeDiscriminator, type PruneResult, type RuntimeCopyFs } from "./runtime-copy.ts";
+import { HostRuntimeCopyError, hostRuntimeDirName, pruneHostRuntimes, prepareHostRuntime, prepareHostScript, runtimeDiscriminator, type PruneResult, type RuntimeCopyFs } from "./runtime-copy.ts";
 import { endHostLeftovers, findHostsOfTask, hostLiveness } from "./registry.ts";
 
 export { HostCommandNotFoundError };
@@ -220,6 +220,8 @@ export async function launchHost(opts: LaunchHostOptions): Promise<LaunchHostRes
       try {
         // The returned path is used as it is: its folder name carries a discriminator beyond the build id.
         argv[0] = await prepareHostRuntime({ dataDir: opts.dataDir, runtimePath: argv[0]!, buildId: opts.buildId ?? BUILD_ID, platform: opts.platform });
+        // The bundled script is copied beside the copied runtime: nothing the host runs stays open in the app folder (Q8).
+        if (command.source === "bundled") argv[1] = await prepareHostScript({ runtimeCopy: argv[0], scriptPath: argv[1]!, platform: opts.platform });
       } catch (e) {
         if (!(e instanceof HostRuntimeCopyError)) throw e;
         // Nothing was written or spawned: the launch fails with the copy's own message (what to check).

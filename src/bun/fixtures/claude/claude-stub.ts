@@ -39,7 +39,8 @@
  *        `still_queued`; `interrupt` with `cancel_queued: true` cancels them
  *        and lists them in `cancelled`. Closing stdin with no interrupt
  *        drops every unread and queued message and ends the running command
- *        at once (the real one within 2 s), then exits 0.
+ *        at once (the real one within 2 s), then exits 0 after
+ *        `CLAUDE_STUB_EOF_LINGER_MS` (F10: 20 to 60 s for the real one).
  *   F14  a foreground Bash command (`__stub_fg_<ms>__`) emits `task_started`
  *        with `task_type: "local_bash"`, `is_backgrounded: false` and the
  *        real `tool_use_id`; its `tool_progress` carries a DIFFERENT id.
@@ -91,6 +92,18 @@
  *                          line sent, {dir:"exit", code, reason} last
  *   CLAUDE_STUB_READ_DELAY_MS  how long a user message stays "read, not yet
  *                          queued" (default 0): the window of F13
+ *   CLAUDE_STUB_READ_HOLD_FILE  a path: a user message stays "read, not yet queued" for as long as that file exists
+ *                          (no timer: a test creates the file, sends the message, and the window of F13 is open until
+ *                          it removes the file). Combines with CLAUDE_STUB_READ_DELAY_MS (both must have let go).
+ *   CLAUDE_STUB_START_GATE_FILE  a path: the stub answers nothing it reads on stdin (no `initialize`, so no session id
+ *                          reaches the host) until that file exists: "the agent is being started and has no session id"
+ *   CLAUDE_STUB_EOF_LINGER_MS  how long the stub lives after its stdin closes (default 25000, F10: a real `claude` whose
+ *                          host was SIGKILLed lives 20 to 60 s, then exits by itself). The running command still ends
+ *                          at once (F13). A test that needs speed sets it small; a test of section 3.5 (a resume waits
+ *                          for the old claude) leaves the default or sets it to the window it needs.
+ *   CLAUDE_STUB_TERM_DELAY_MS  how long the stub takes to wind down after SIGTERM (default 0: at once, 143). A real
+ *                          `claude` flushes its transcript first; a test of section 3.5 rule 5 (a resume waits for the
+ *                          old claude to be gone) gives the leftover a window in which the next message could race it.
  *   CLAUDE_STUB_STEP_MS    how long a plain tool call takes (default 40)
  *   CLAUDE_STUB_MODEL      the model named in init (default claude-haiku-stub)
  *   CLAUDE_STUB_VERSION    the version `--version`, `init` and `initialize` report
@@ -148,7 +161,7 @@ function log(entry: Record<string, unknown>): void {
 }
 
 function exitNow(code: number, reason: string): never {
-  log({ dir: "exit", code, reason });
+  log({ dir: "exit", pid: process.pid, code, reason });
   process.exit(code);
 }
 
@@ -190,6 +203,10 @@ if (process.env.CLAUDE_STUB_STRICT_ARGV === "1") {
 const emitStates = process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS === "1";
 const readDelayMs = Number(process.env.CLAUDE_STUB_READ_DELAY_MS ?? 0);
 const newFileDelayMs = Number(process.env.CLAUDE_STUB_NEWFILE_DELAY_MS ?? 0);
+const readHoldFile = process.env.CLAUDE_STUB_READ_HOLD_FILE ?? "";
+const startGateFile = process.env.CLAUDE_STUB_START_GATE_FILE ?? "";
+/** F10: after its stdin closes (the host died, or closed it) a real `claude` lives 20 to 60 s before it exits by itself. */
+const eofLingerMs = Number(process.env.CLAUDE_STUB_EOF_LINGER_MS ?? 25_000);
 const stepMs = Number(process.env.CLAUDE_STUB_STEP_MS ?? 40);
 const stdioPermissions = argv.includes("--permission-prompt-tool=stdio") || opt("--permission-prompt-tool") === "stdio";
 
@@ -348,23 +365,35 @@ function handleUser(msg: P.StdinUserMessage): void {
     origin: msg.origin ? { kind: msg.origin.kind } : undefined,
     ours: msg.uuid !== undefined,
   };
-  if (readDelayMs > 0) {
+  if (readDelayMs > 0 || readHoldFile !== "") {
     inbox.push(entry);
-    setTimeout(() => {
+    const letGo = (): void => {
       if (!inbox.includes(entry)) return; // cancelled while unread
+      if (readHoldFile !== "" && existsSync(readHoldFile)) {
+        setTimeout(letGo, 20);
+        return;
+      }
       inbox = inbox.filter((m) => m !== entry);
       enqueue(entry);
-    }, readDelayMs);
+    };
+    setTimeout(letGo, readDelayMs);
   } else {
     enqueue(entry);
   }
+}
+
+let eofTimer: ReturnType<typeof setTimeout> | undefined;
+function exitAfterEof(): void {
+  if (eofTimer !== undefined) return;
+  log({ dir: "eof", lingerMs: eofLingerMs });
+  eofTimer = setTimeout(() => exitNow(0, "stdin-eof"), eofLingerMs);
 }
 
 function pump(): void {
   if (turn) return;
   const next = queue.shift();
   if (!next) {
-    if (closing && inbox.length === 0) exitNow(0, "stdin-eof");
+    if (closing && inbox.length === 0) exitAfterEof();
     return;
   }
   void runTurn(next);
@@ -917,8 +946,30 @@ function handleControl(msg: P.StdinControlRequest): void {
 // stdin
 // ---------------------------------------------------------------------------
 
+/** Lines read while the start gate is shut, in order; handled the moment the gate file exists. */
+let gated: string[] | null = startGateFile !== "" && !existsSync(startGateFile) ? [] : null;
+function openGateWhenFileExists(): void {
+  if (gated === null) return;
+  if (!existsSync(startGateFile)) {
+    setTimeout(openGateWhenFileExists, 20);
+    return;
+  }
+  const held = gated;
+  gated = null;
+  for (const l of held) handleLine(l);
+}
+if (gated !== null) openGateWhenFileExists();
+
 function onLine(line: string): void {
   log({ dir: "in", line });
+  if (gated !== null) {
+    gated.push(line);
+    return;
+  }
+  handleLine(line);
+}
+
+function handleLine(line: string): void {
   let msg: P.StdinMessage;
   try {
     msg = JSON.parse(line) as P.StdinMessage;
@@ -974,6 +1025,10 @@ process.stdin.on("end", () => {
   pump();
 });
 
-process.on("SIGTERM", () => exitNow(143, "SIGTERM"));
+const termDelayMs = Number(process.env.CLAUDE_STUB_TERM_DELAY_MS ?? 0);
+process.on("SIGTERM", () => {
+  if (termDelayMs > 0) setTimeout(() => exitNow(143, "SIGTERM"), termDelayMs);
+  else exitNow(143, "SIGTERM");
+});
 process.on("SIGINT", () => exitNow(130, "SIGINT"));
 process.on("SIGHUP", () => exitNow(129, "SIGHUP"));

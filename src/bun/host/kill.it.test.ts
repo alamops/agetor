@@ -1,7 +1,7 @@
 // T31 (docs/plans/agent-host-claude-sdk.md §3.3, §3.4, §5 ledger K1-K5): a core is killed for real.
 //
 // Integration with a SEPARATE core process, not a simulated restart: `bun src/bun/headless.ts` is started as a child
-// (AGETOR_CLAUDE_DRIVER=sdk, the T24 `claude` stub as `claude`, a temp data folder, never ~/.agetor), a Claude task
+// (the T24 `claude` stub as `claude`, a temp data folder, never ~/.agetor), a Claude task
 // runs on a real detached host, the core gets SIGKILL, and a second core boots on the same folder, port and token.
 // The host and the agent are not children of the core's address space and must keep running; the new core reattaches
 // the run (live) or settles it from the host's log (the turn ended meanwhile), once.
@@ -11,6 +11,7 @@
 //   K3  an open question: the new core re-creates the card (same id), the answer continues the same turn
 //   K4  kill as the host comes up (before the agent has a session id): one launch, one run, one delivery
 //   K5  kill between a message's send and its acknowledgement: delivered once, never twice
+//   Core crash x C, D, F (section 7.2): a turn over with a background command, an idle host, a frozen host (E is K4b)
 //   K10-shaped leak check: after every case the task is deleted and no host or agent of the data folder remains
 //
 // Windows is skipped: the host tests, the stub (a `#!/usr/bin/env bun` script the SDK executes) and the signals this
@@ -20,14 +21,15 @@ const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 
 // The test process itself touches no data folder; the pins keep anything it imports away from the machine's own.
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "kit-")));
-const DATA = path.join(ROOT, "data");
+// Named for this run: a real core derives the socket its legacy follower reads from the data folder's name (S40), and a name nobody else uses is a private one.
+const DATA = path.join(ROOT, `${path.basename(ROOT)}-data`);
 const HOME_DIR = path.join(ROOT, "home");
 const CLAUDE_CONFIG = path.join(ROOT, "claude-config");
 const CODEX_HOME_DIR = path.join(ROOT, "codex-home");
@@ -83,7 +85,6 @@ function coreEnv(extra: Record<string, string> = {}): Record<string, string> {
     AGETOR_API_TOKEN: TOKEN,
     AGETOR_DAEMON_IDLE_MS: "0", // never idle-exit while a test thinks
     AGETOR_E2E_HARNESS_SEAMS: "1", // lets the host take its short clocks from the environment
-    AGETOR_CLAUDE_DRIVER: "sdk",
     AGETOR_CLAUDE_BIN: claudeStubPath(),
     AGETOR_CLAUDE_ARGS: "",
     AGETOR_HARNESS_AUTO_ENABLE: "0",
@@ -281,6 +282,26 @@ async function untilHost(taskId: string): Promise<{ id: string; hostPid: number;
   return found as unknown as { id: string; hostPid: number; agentPid: number };
 }
 
+/** Like `untilHost`, but for the moment the agent has been spawned (`launched` is in the host's log): its pid is known, its session id may not be. */
+async function untilHostLaunched(taskId: string): Promise<{ id: string; hostPid: number; agentPid: number }> {
+  let found: { id: string; hostPid: number; agentPid: number | null } | null = null;
+  await until(() => {
+    found = hostOfTask(taskId);
+    return found !== null && found.agentPid !== null && readRecords(DATA, found.id).some((r) => r.k === "launched");
+  }, 30_000, `the host of ${taskId} with its agent launched`);
+  return found as unknown as { id: string; hostPid: number; agentPid: number };
+}
+
+/** The conversation id a run row holds, or null while none was saved (read-only, so a live core is not disturbed). */
+function runSessionId(runId: string): string | null {
+  const db = new Database(path.join(DATA, "agetor.sqlite"), { readonly: true });
+  try {
+    return db.query<{ sid: string | null }, [string]>("SELECT claude_session_id AS sid FROM runs WHERE id = ?").get(runId)?.sid ?? null;
+  } finally {
+    db.close();
+  }
+}
+
 /** Agent launches the stub saw: a stream session of the SDK. `auth status`, `--version` and the core's model-discovery
  *  probe (`claude -p --input-format stream-json`, once per boot) are not launches of a task's agent. */
 function agentLaunches(): number {
@@ -464,38 +485,35 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
   );
 
   test(
-    "K4: kill right after the host is up, before the agent has a session id: one launch, one run, one delivery",
+    "K4: kill while the agent is being started and has no session id: one launch, one run, one delivery",
     async () => {
-      const first = await startCore();
+      // The window is held, not raced: the stub reads its stdin but answers nothing (no `initialize`, so no session id reaches the host) until
+      // the gate file exists. The host is up and has spawned the agent (`launched` is in its log), the run row names no session, and
+      // the core dies there. The new core finds the host and the agent exactly in that state; opening the gate lets the handshake go on.
+      const gate = path.join(ROOT, `start-gate-${crypto.randomUUID()}`);
+      const first = await startCore({ CLAUDE_STUB_START_GATE_FILE: gate });
       const id = await createTask("k4", "start of the world");
       const launchesBefore = agentLaunches();
-      // The kill lands the moment the host's state file appears: the host is up and listening, the agent is being
-      // started (its pid is not in the state file yet) and has no session id. The host runs the turn alone; the new
-      // core finds it, and whether the `session` record was already written when the kill landed is up to the race:
-      // both ends are the same, and that is what is asserted. (The window BEFORE the host exists is a different
-      // crash, covered in-process by claude-sdk-driver.test.ts k and k2.)
-      const hostsDir = path.join(DATA, "hosts");
-      const seen = new Promise<void>((resolve) => {
-        const timer = setInterval(() => {
-          try {
-            if (readdirSync(hostsDir).some((n) => n.endsWith(".json"))) {
-              clearInterval(timer);
-              resolve();
-            }
-          } catch {
-            /* no hosts folder yet */
-          }
-        }, 2);
-      });
-      const starting = startTask(id).catch(() => undefined); // the core dies under this request
-      await seen;
-      await killCore(first);
-      await starting;
+      await startTask(id);
+      const host = await untilHostLaunched(id);
+      const runId = (await runsOf(id))[0]!.id;
+      expect(readRecords(DATA, host.id).some((r) => r.k === "session"), "the agent has told the host no session id yet").toBe(false);
+      expect(runSessionId(runId), "no session id on the run row").toBeNull();
+      expect(agentLaunches()).toBe(launchesBefore + 1); // the agent is up and silent
 
-      await startCore();
+      await killCore(first);
+      expectRunningWithoutCore({ hostPid: host.hostPid, agentPid: host.agentPid! });
+      await startCore({ CLAUDE_STUB_START_GATE_FILE: gate });
+      await Bun.sleep(1_500);
+      expect((await runsOf(id)).map((r) => [r.id, r.status])).toEqual([[runId, "running"]]); // found, not failed or orphaned
+      expect(readRecords(DATA, host.id).some((r) => r.k === "session")).toBe(false); // still inside the window
+      expect(agentLaunches()).toBe(launchesBefore + 1); // nothing started a second agent over it
+      writeFileSync(gate, "open\n");
+
       await untilSettled(id, 60_000);
       const runs = await runsOf(id);
       expect(runs.length).toBe(1); // never two runs for one start
+      expect(runs[0]!.id).toBe(runId);
       expect(runs[0]!.status).toBe("succeeded");
       const messages = messagesOf(id);
       expect(messages.length).toBe(1);
@@ -505,46 +523,51 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
       expect((await eventsOf(id)).map((e) => e.data).join("\n")).toContain("stub reply: start of the world");
       expect(await exitEvents(id)).toHaveLength(1);
       expect((await settledPosts(id)).length).toBe(1);
-      const host = hostOfTask(id);
-      if (host) await removeTask(id, host);
-      else expect([200, 204]).toContain((await api("DELETE", `/tasks/${id}`)).status);
+      await removeTask(id, host);
     },
     120_000,
   );
 
   test(
-    "K4b: kill the moment the host's .launch is written, before it can be up: one run, kept while the host is unknown, one delivery",
+    "K4b: kill while the host's .launch is written and the host is not up: one run, kept while the host is unknown, one delivery",
     async () => {
-      const first = await startCore();
+      // The window is held, not raced: the host process is started and waits (a Bun preload that only holds a process started with
+      // `--data-dir`, i.e. a host) before it reads its launch file. `hosts/<id>.launch` exists, `hosts/<id>.json` does not, and the core dies.
+      const hold = path.join(ROOT, `hold-host-${crypto.randomUUID()}`);
+      const preload = path.join(ROOT, `hold-preload-${crypto.randomUUID()}.ts`);
+      writeFileSync(hold, "");
+      writeFileSync(preload, `import { existsSync } from "node:fs";\nif (process.argv.includes("--data-dir")) while (existsSync(${JSON.stringify(hold)})) await Bun.sleep(20);\n`);
+      const env = { BUN_OPTIONS: `--preload ${preload}` };
+      const first = await startCore(env);
       const id = await createTask("k4b", "start of the world");
       // Only a session's agent counts: the model-catalog probe a core runs now and then also starts the stub, without a session id.
       const sessionLaunches = (): number => readStubLog(STUB_LOG).filter((e) => e.dir === "argv" && e.argv.includes("--input-format") && e.argv.some((a) => a.startsWith("--session-id"))).length;
       const launchesBefore = sessionLaunches();
-      // The kill lands as soon as `hosts/<id>.launch` exists. Depending on the race the host was already spawned (it
-      // comes up and the new core finds it, as in K4) or never started: then there is only a fresh `.launch`, the host
-      // is "unknown (starting)" for 30 s, the run stays `running` (never `failed`), and when the registry says dead the
-      // same run starts again once. Both ends are one run, one delivery, one agent for the one start.
       const hostsDir = path.join(DATA, "hosts");
-      const seen = new Promise<void>((resolve) => {
-        const timer = setInterval(() => {
-          try {
-            if (readdirSync(hostsDir).some((n) => n.endsWith(".launch") || n.endsWith(".json"))) {
-              clearInterval(timer);
-              resolve();
-            }
-          } catch {
-            /* no hosts folder yet */
-          }
-        }, 1);
-      });
-      const starting = startTask(id).catch(() => undefined); // the core dies under this request
-      await seen;
-      await killCore(first);
-      await starting;
+      const launchFiles = (): string[] => {
+        try {
+          return readdirSync(hostsDir).filter((n) => n.endsWith(".launch"));
+        } catch {
+          return [];
+        }
+      };
+      try {
+        const starting = startTask(id).catch(() => undefined); // the core dies under this request
+        await until(() => launchFiles().length > 0, 30_000, "the host's launch file");
+        // The window itself: a launch file, no state file, no agent.
+        expect(readdirSync(hostsDir).filter((n) => n.endsWith(".json"))).toEqual([]);
+        expect(sessionLaunches()).toBe(launchesBefore);
+        await killCore(first);
+        await starting;
 
-      await startCore();
-      await Bun.sleep(1_500);
-      expect((await runsOf(id)).map((r) => r.status)).not.toContain("failed"); // an unknown host never fails a run
+        await startCore(env);
+        await Bun.sleep(1_500);
+        // The host is "unknown (starting)" for as long as it is held: never `failed`, never orphaned, and no second launch.
+        expect((await runsOf(id)).map((r) => r.status)).toEqual(["running"]);
+        expect(readdirSync(hostsDir).filter((n) => n.endsWith(".json"))).toEqual([]);
+      } finally {
+        rmSync(hold, { force: true }); // the held host reads its launch file now, whatever happened above
+      }
       await untilSettled(id, 100_000);
       const runs = await runsOf(id);
       expect(runs.length).toBe(1);
@@ -565,28 +588,33 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
   );
 
   test(
-    "K5: kill between a message's send and its acknowledgement: it is delivered once, never twice",
+    "K5: kill between a message's send and its acknowledgement: it is `sending` at the kill, and is delivered once, never twice",
     async () => {
-      // The agent keeps a message "read, not yet queued" for 2.5 s: the window between the host's send and the proof
-      // of delivery. The core dies inside it.
+      // The window is held, not timed: while the hold file exists the agent keeps a message "read, not yet queued" (the window between the
+      // host's send and the proof of delivery). The core dies inside it, and the state at the kill is exactly `sending`.
+      const hold = path.join(ROOT, `read-hold-${crypto.randomUUID()}`);
       const launchesBefore = agentLaunches();
-      const first = await startCore({ CLAUDE_STUB_READ_DELAY_MS: "2500" });
-      const id = await createTask("k5", "long work __stub_sleep_6000__");
+      const first = await startCore({ CLAUDE_STUB_READ_HOLD_FILE: hold });
+      const id = await createTask("k5", "long work __stub_sleep_12000__");
       await startTask(id);
       await until(async () => (await eventsOf(id)).some((e) => e.data.includes("stub sleep")), 30_000, "the turn's tool call");
       const host = await untilHost(id);
       const runId = (await runsOf(id))[0]!.id;
+      writeFileSync(hold, "held\n"); // the first prompt was read long ago; the next message is held from here on
       const sent = await api<{ delivered?: boolean }>("POST", `/runs/${runId}/input`, { line: "and also this one" });
       expect(sent.status).toBe(200);
       await waitUntil(() => readRecords(DATA, host.id).some((r) => r.k === "cmd" && "msg" in r && r.msg !== undefined && r.msg !== ""), 20_000, "the host to log the sent message");
       const second = messagesOf(id).find((m) => m.raw === "and also this one");
       expect(second).toBeDefined();
-      const stateAtKill = second!.state; // `sending`, or already `delivered` if the stub read it first: both are legal here
+      expect(second!.state, "sent to the agent, not yet proved read: the window K5 names").toBe("sending");
 
       await killCore(first);
       expectRunningWithoutCore(host);
 
-      await startCore({ CLAUDE_STUB_READ_DELAY_MS: "2500" });
+      await startCore({ CLAUDE_STUB_READ_HOLD_FILE: hold });
+      // The new core found the same message in the same state and did not send it again.
+      expect(messagesOf(id).find((m) => m.id === second!.id)).toMatchObject({ state: "sending", attempts: 1 });
+      rmSync(hold, { force: true }); // the agent reads it now
       await untilSettled(id, 60_000);
       const done = await runsOf(id);
       expect(done.length).toBe(1);
@@ -596,12 +624,110 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
       expect(messages.every((m) => m.state === "delivered")).toBe(true);
       for (const m of messages) expect(timesStubReceived(m.id)).toBe(1); // each reached the agent exactly once
       expect(messages.find((m) => m.id === second!.id)!.attempts).toBe(1); // sent once; boot did not send it again
-      expect(["sending", "delivered"]).toContain(stateAtKill);
       expect(await exitEvents(id)).toHaveLength(1);
       expect(agentLaunches()).toBe(launchesBefore + 1);
       expect((await settledPosts(id)).length).toBe(1);
       await removeTask(id, host);
     },
     120_000,
+  );
+
+  // The cells of docs/plans/agent-host-claude-sdk.md section 7.2, row "Core crash, reopen", that need a real kill and are not K1 to K5:
+  // C (the turn is over and a background command runs), D (an idle host) and F (the host is frozen, so the new core cannot ask it).
+  // E is K4b. The same cells restarted inside one process (`restartCore()`) are claude-sdk-driver.test.ts and say so.
+  test(
+    "Core crash x C: the turn is over, a background command runs: the new core keeps the card in Running, the same run, no second agent",
+    async () => {
+      const first = await startCore();
+      const id = await createTask("c-bg", "__stub_bg_300000__");
+      await startTask(id);
+      await until(async () => (await runsOf(id)).some((r) => r.status === "succeeded"), 30_000, "the turn to end");
+      const host = await untilHost(id);
+      await until(async () => (await columnOf(id)) === "running", 10_000, "the card to be held in Running");
+      const runId = (await runsOf(id))[0]!.id;
+      const launches = agentLaunches();
+
+      await killCore(first);
+      expectRunningWithoutCore(host); // the command is the host's, not the core's
+      await startCore();
+      await Bun.sleep(2_000); // long enough for a core that forgot the command to release the card to Review
+      expect((await runsOf(id)).map((r) => [r.id, r.status])).toEqual([[runId, "succeeded"]]);
+      expect(await columnOf(id)).toBe("running"); // still held: the command is running
+      expectRunningWithoutCore(host);
+      expect(agentLaunches()).toBe(launches);
+      expect(await exitEvents(id)).toHaveLength(1); // settled once, by the first core, and not again by the second
+      await removeTask(id, host);
+    },
+    120_000,
+  );
+
+  test(
+    "Core crash x D: an idle host: the new core reconnects to the same host, and the next message starts a run on it with no second agent",
+    async () => {
+      const first = await startCore();
+      const id = await createTask("d-idle", "say hello");
+      await startTask(id);
+      await untilSettled(id);
+      const host = await untilHost(id);
+      const firstRun = (await runsOf(id))[0]!;
+      const launches = agentLaunches();
+
+      await killCore(first);
+      expectRunningWithoutCore(host);
+      await startCore();
+      expect((await runsOf(id)).map((r) => [r.id, r.status])).toEqual([[firstRun.id, "succeeded"]]); // a restart over an idle host opens no run
+      expect(await columnOf(id)).toBe("review");
+      expectRunningWithoutCore(host);
+
+      const sent = await api<{ delivered?: boolean }>("POST", `/runs/${firstRun.id}/input`, { line: "and again" });
+      expect(sent.status).toBe(200);
+      await until(async () => (await runsOf(id)).length === 2, 30_000, "the second run");
+      await untilSettled(id);
+      const runs = await runsOf(id);
+      expect(runs.map((r) => r.status)).toEqual(["succeeded", "succeeded"]);
+      expect(runs[1]!.hostId).toBe(host.id); // the same host served it
+      expect(agentLaunches()).toBe(launches); // the same agent: the new core reattached, it did not start another
+      expect((await eventsOf(id)).map((e) => e.data).join("\n")).toContain("stub reply: and again");
+      await removeTask(id, host);
+    },
+    120_000,
+  );
+
+  test(
+    "Core crash x F: the host is frozen when the new core boots (alive, and nobody answers): the run stays running, never failed or orphaned, and is followed once the host answers",
+    async () => {
+      const first = await startCore();
+      const id = await createTask("f-frozen", "hold here __stub_hang__");
+      await startTask(id);
+      await until(async () => (await eventsOf(id)).some((e) => e.stream === "tool_use"), 30_000, "the turn's tool call");
+      const host = await untilHost(id);
+      const runId = (await runsOf(id))[0]!.id;
+      const launches = agentLaunches();
+
+      await killCore(first);
+      // The host's pid is the one this core's own state file names, and only a process whose command line still names this data folder and host is signalled.
+      const cmd = Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(host.hostPid)]).stdout.toString();
+      expect(cmd).toContain(`--id ${host.id}`);
+      expect(cmd).toContain(DATA);
+      process.kill(host.hostPid, "SIGSTOP");
+      try {
+        await startCore();
+        await Bun.sleep(3_000); // the registry says unknown (the process is the recorded one and nothing answers) for as long as it is frozen
+        expect(pidAlive(host.hostPid)).toBe(true);
+        expect((await runsOf(id)).map((r) => [r.id, r.status])).toEqual([[runId, "running"]]); // an unknown host never fails or orphans a run
+        expect(await columnOf(id)).toBe("running");
+        expect(agentLaunches()).toBe(launches); // and nothing was started over it
+      } finally {
+        process.kill(host.hostPid, "SIGCONT");
+      }
+      // The host answers again: the same run is followed by this core. Proof that the connection is made: Stop, a command only a core attached to
+      // the host can carry out, ends the turn on the host and settles the same run as cancelled.
+      await until(async () => (await api("POST", `/runs/${runId}/cancel`)).status === 200, 60_000, "the thawed host to take the Stop");
+      await until(async () => (await runsOf(id))[0]!.status !== "running", 60_000, "the stopped run to settle");
+      expect((await runsOf(id)).map((r) => [r.id, r.status])).toEqual([[runId, "cancelled"]]);
+      expect(agentLaunches()).toBe(launches);
+      await removeTask(id, host);
+    },
+    150_000,
   );
 });

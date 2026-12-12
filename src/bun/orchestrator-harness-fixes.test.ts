@@ -1639,17 +1639,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("held messages go behind the turn's queued 
           firstRunId = (started as { runId: string }).runId;
           expect((await orch.sendInput(firstRunId, "queued before the move")).delivered).toBe(true);
           expect((await orch.switchTaskAccountNow(task.id)).status).toBe("scheduled");
-          await waitFor(() => userTurnRuns().length >= 2, 15_000);
+          await waitFor(() => sortedRuns(task.id).length >= 3, 15_000);
           await waitFor(settledRuns(task.id, 3), 15_000);
         },
       );
     } finally {
       db.harnessSessionHandoffs.upsert = originalUpsert;
     }
-    function userTurnRuns() {
-      return sortedRuns(task.id).slice(1).filter((r) => userRows(r.id).length > 0);
-    }
-    const order = userTurnRuns().flatMap((r) => userRows(r.id));
+    // A queued message's bubble is saved when it is queued (S42: on the run it was sent to), so the order they ran in is the
+    // order of the runs that took them, not of the bubbles.
+    const { listAllForTask } = await import("./queued-inputs.ts");
+    const startedAt = (runId: string | null) => sortedRuns(task.id).find((r) => r.id === runId)?.startedAt ?? Number.POSITIVE_INFINITY;
+    const order = (await listAllForTask(task.id))
+      .filter((m) => m.state === "delivered" && m.deliveredRunId !== null)
+      .sort((x, y) => startedAt(x.deliveredRunId) - startedAt(y.deliveredRunId))
+      .map((m) => m.raw);
     expect(heldSent).toBe(true);
     expect(order.indexOf("queued before the move")).toBeGreaterThanOrEqual(0);
     expect(order.indexOf("held during the move")).toBeGreaterThan(order.indexOf("queued before the move"));

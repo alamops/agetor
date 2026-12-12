@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  LEGACY_RUN_NOTE,
   isReconnectingMessage,
   isReconnectingStatus,
   legacyRunNote,
@@ -9,13 +8,13 @@ import {
 } from "./run-notes.ts";
 import { CLAUDE_SIGN_IN_STATUS_PREFIX } from "../../shared/types.ts";
 
+/** The sentence the core sends as `Run.legacyNote` (`LEGACY_STARTED_BEFORE_UPDATE_NOTE`, legacy-tmux/claude.ts, pinned there); the panel shows the run's own text. */
+const LEGACY_RUN_NOTE = "Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.";
+
 const ev = (runId: string, stream: "status" | "assistant" | "stdout", data: string) => ({ runId, stream, data }) as const;
 const run = (id: string, status: "running" | "failed", legacyNote?: string) => ({ id, status, ...(legacyNote ? { legacyNote } : {}) });
 
 describe("legacyRunNote", () => {
-  test("the spec's sentence is the one the note carries", () => {
-    expect(LEGACY_RUN_NOTE).toBe("Started before the update. If it looks stuck, press Stop; your next message continues it.");
-  });
   test("the newest running run with a note is shown, with the core's own text", () => {
     expect(legacyRunNote([run("r2", "running"), run("r1", "running", LEGACY_RUN_NOTE)])).toEqual({ runId: "r1", text: LEGACY_RUN_NOTE });
   });

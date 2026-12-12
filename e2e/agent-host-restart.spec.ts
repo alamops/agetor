@@ -1,6 +1,9 @@
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp, putPreference } from "./helpers";
 import { alive, auth, column, createAndStart, deleteTask, hostsOf, openTask, plant, runPanel as runPanelOf, runs, taskCard, untilAgentRunning, untilBooted, untilGone } from "./host-e2e-util";
@@ -26,6 +29,104 @@ import { alive, auth, column, createAndStart, deleteTask, hostsOf, openTask, pla
 test.skip(process.platform === "win32", "agent hosts run on the packaged-app Windows path (T86); the stub and signals here are POSIX");
 test.describe.configure({ mode: "serial", timeout: 120_000 });
 test.use({ backendEnv: { AGETOR_E2E_AGENT_HOST: "1" } });
+
+const LEGACY_NOTE = "Started before the update. If it looks stuck, press Stop; a message you send waits until it ends.";
+
+/**
+ * The two names the core derives, asked of the core's own code (Playwright runs under Node, which cannot load `src/bun`, and a copy of the
+ * rules here would drift): where Claude keeps the conversation file of a directory, and the socket name of this data folder's old server.
+ */
+function derivedNames(dir: string, sid: string, configDir: string, dataDir: string): { transcript: string; socket: string } {
+  const code = [
+    'const { jsonlPathFor } = await import("./src/bun/claude-session-path.ts");',
+    'const { deriveLegacySocketName } = await import("./src/bun/legacy-tmux/processes.ts");',
+    "const [dir, sid, configDir, dataDir] = process.argv.slice(1);",
+    "console.log(JSON.stringify({ transcript: jsonlPathFor(dir, sid, configDir), socket: deriveLegacySocketName(dataDir) }));",
+  ].join("\n");
+  const res = spawnSync("bun", ["-e", code, dir, sid, configDir, dataDir], { cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), encoding: "utf8" });
+  if (res.status !== 0) throw new Error(`asking the core for its derived names failed: ${res.stderr}`);
+  return JSON.parse(res.stdout.trim().split("\n").at(-1)!) as { transcript: string; socket: string };
+}
+
+/**
+ * An earlier build's Claude run, for real. The earlier build ran `claude` in a tmux pane, so the process table held
+ * `tmux -L <socket> new-session ...` with `claude --session-id <id>` below it (legacy). Nothing here starts tmux (it need not be
+ * installed, legacy): a copy of one small compiled program, named `tmux`, sleeps with that command line and starts a second copy,
+ * named `claude`, with the session id; the legacy follower only reads the process table (`ps`, `lsof`), never runs tmux. The socket
+ * name is the one the core derives from this backend's data folder.
+ */
+async function startLegacyRun(request: APIRequestContext, backend: E2EBackend): Promise<{ taskId: string; runId: string; agentPid: number; cleanup(): void }> {
+  const { id: taskId, dir } = await createAndStart(request, backend, `host-legacy ${randomUUID()}`, "hold here", { start: false });
+  const sid = randomUUID();
+  const runId = randomUUID();
+  const configDir = path.join(backend.dataDir, "claude-config");
+  const now = Date.now();
+  // The transcript of a turn that has not ended (a tool call is open): what the follower reads and settles at its end.
+  const { transcript, socket } = derivedNames(dir, sid, configDir, backend.dataDir);
+  mkdirSync(path.dirname(transcript), { recursive: true });
+  const stamp = new Date(now).toISOString();
+  writeFileSync(
+    transcript,
+    [
+      { type: "user", uuid: randomUUID(), timestamp: stamp, sessionId: sid, cwd: dir, message: { role: "user", content: "hold here" } },
+      { type: "assistant", uuid: randomUUID(), timestamp: stamp, sessionId: sid, cwd: dir, message: { id: "msg_legacy", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "working on it" }] } },
+    ].map((l) => `${JSON.stringify(l)}\n`).join(""),
+  );
+  plant(backend, (db) => {
+    db.run("INSERT INTO runs (id, task_id, agent, status, started_at, tmux_session, claude_session_id) VALUES (?, ?, 'claude-code', 'running', ?, 'agetor-legacy1', ?)", [runId, taskId, now, sid]);
+    db.run('UPDATE tasks SET "column" = \'running\', run_id = ? WHERE id = ?', [runId, taskId]);
+  });
+
+  const bin = mkdtempSync(path.join(tmpdir(), "agetor-e2e-legacy-"));
+  writeFileSync(
+    path.join(bin, "sleeper.ts"),
+    [
+      'import { spawn } from "node:child_process";',
+      "const child = process.env.FAKE_LEGACY_CHILD;",
+      "if (child) {",
+      "  const env = { ...process.env };",
+      "  delete env.FAKE_LEGACY_CHILD;",
+      '  spawn(child, JSON.parse(process.env.FAKE_LEGACY_ARGS ?? "[]"), { stdio: "ignore", env });',
+      "}",
+      "setInterval(() => {}, 60_000);",
+    ].join("\n"),
+  );
+  const SERVER_NAME = "tm" + "ux"; // legacy server name
+  const built = spawnSync("bun", ["build", "--compile", path.join(bin, "sleeper.ts"), "--outfile", path.join(bin, SERVER_NAME)], { encoding: "utf8" });
+  expect(built.status, `bun build --compile: ${built.stderr}`).toBe(0);
+  copyFileSync(path.join(bin, SERVER_NAME), path.join(bin, "claude"));
+  const server = spawn(path.join(bin, SERVER_NAME), ["-L", socket, "new-session", "-d", "-s", "agetor-legacy1", "sh", "-c", "claude"], {
+    stdio: "ignore",
+    env: { ...process.env, FAKE_LEGACY_CHILD: path.join(bin, "claude"), FAKE_LEGACY_ARGS: JSON.stringify(["--session-id", sid]) },
+  });
+  const serverPid = server.pid!;
+  let agentPid = 0;
+  await expect
+    .poll(
+      () => {
+        const ps = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n");
+        for (const line of ps) {
+          const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+          if (m && Number(m[2]) === serverPid && m[3]!.includes(`--session-id ${sid}`)) agentPid = Number(m[1]);
+        }
+        return agentPid;
+      },
+      { timeout: 15_000, message: "the old session's process below its server" },
+    )
+    .toBeGreaterThan(0);
+  return {
+    taskId,
+    runId,
+    agentPid,
+    // Only the two processes this test started, by pid.
+    cleanup: () => {
+      for (const pid of [agentPid, serverPid]) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* already ended by Stop */ }
+      }
+      rmSync(bin, { recursive: true, force: true });
+    },
+  };
+}
 
 const startId = async (request: APIRequestContext, backend: E2EBackend, title: string, prompt: string, mode?: string): Promise<string> =>
   (await createAndStart(request, backend, title, prompt, mode ? { mode } : {})).id;
@@ -320,24 +421,31 @@ test.describe("agent host: what the run panel says about the run", () => {
   test(`a run an earlier version started shows the note, and Stop ends it — ${theme}`, async ({ page, request, freshBackend: backend }) => {
     await untilBooted(request, backend);
     await putPreference(request, backend, "theme", theme);
-    const id = await startId(request, backend, `host-legacy ${randomUUID()}`, "hold here __stub_hang__");
-    const host = await untilAgentRunning(backend);
-    // The core sends `legacyNote` only for a session an earlier build left in a terminal (its in-memory list); the page adds it
-    // to the answer of the real `GET /tasks/:id/runs`, so the note is drawn from the field the core's wire shape carries.
-    await page.route(`**/tasks/${id}/runs`, async (route) => {
-      const res = await route.fetch();
-      const list = (await res.json()) as Array<Record<string, unknown>>;
-      if (list[0]) list[0].legacyNote = "Started before the update. If it looks stuck, press Stop; your next message continues it.";
-      await route.fulfill({ response: res, json: list });
-    });
-    await gotoApp(page, backend.bootBase);
-    const panel = await openTask(page, id);
-    await expect(panel.getByTestId("run-legacy-note")).toHaveText("Started before the update. If it looks stuck, press Stop; your next message continues it.", { timeout: 20_000 });
-    await panel.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect.poll(async () => (await runs(request, backend, id))[0]?.status, { timeout: 60_000 }).toBe("cancelled");
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-    await deleteTask(request, backend, id);
-    await untilGone(host);
+    // A GENUINE run of the earlier, tmux-based build, made the way that build left it: a `running` run row that names a terminal
+    // session and no host, its transcript on disk with the turn still open, and a process (below a legacy "tmux server" of this data
+    // folder's own socket) that carries the run's session id. The new core's boot follows it (`legacy-tmux/`, row 9): nothing in
+    // the page or the answers of the API is faked; Stop has to reach the process through the same path a real old run takes.
+    const legacy = await startLegacyRun(request, backend);
+    try {
+      await backend.stop("SIGKILL");
+      await backend.start();
+      await expect.poll(async () => (await runs(request, backend, legacy.taskId))[0]?.legacyNote ?? null, { timeout: 60_000, message: "the core to follow the old run" }).toBe(LEGACY_NOTE);
+      expect(alive(legacy.agentPid)).toBe(true); // followed, not ended: boot only reads it
+      expect((await runs(request, backend, legacy.taskId))[0]?.status).toBe("running");
+
+      await gotoApp(page, backend.bootBase);
+      const panel = await openTask(page, legacy.taskId);
+      await expect(panel.getByTestId("run-legacy-note")).toHaveText(LEGACY_NOTE, { timeout: 20_000 });
+      await panel.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect.poll(async () => (await runs(request, backend, legacy.taskId))[0]?.status, { timeout: 60_000 }).toBe("cancelled");
+      // Stop reached the old process: it is gone (ended through the verified path), and the note went with the run.
+      await expect.poll(() => alive(legacy.agentPid), { timeout: 30_000, message: "the old session's process to be ended by Stop" }).toBe(false);
+      await expect(panel.getByTestId("run-legacy-note")).toHaveCount(0, { timeout: 20_000 });
+      expect((await runs(request, backend, legacy.taskId))[0]?.legacyNote ?? null).toBeNull();
+    } finally {
+      legacy.cleanup();
+    }
+    await deleteTask(request, backend, legacy.taskId);
   });
   }
 });

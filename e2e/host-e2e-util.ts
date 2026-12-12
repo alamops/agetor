@@ -20,6 +20,8 @@ export interface RunRow {
   id: string;
   status: string;
   agent?: string;
+  /** Set while the core follows a run an earlier build started (`GET /tasks/:id/runs`). */
+  legacyNote?: string | null;
 }
 
 /** A real path (macOS `/var` is a link to `/private/var`): Claude's transcript folder and the trust key are named after the real one. */

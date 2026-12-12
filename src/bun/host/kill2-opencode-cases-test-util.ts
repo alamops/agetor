@@ -461,6 +461,20 @@ export async function defineOpencodeKillCases(o: { prefix: string; port: number;
         expect(await k.columnOf(id)).toBe("ready");
         expect(k.eventsRawOf(id).some((e) => e.stream === "status" && e.data.startsWith("OpenCode server connection lost"))).toBe(true);
         expect(sid).toMatch(/^ses_/);
+
+        // The title's second half: the next message starts a new server and resumes THE SAME session (the run row's id, and the id the
+        // new server holds), it does not open a fresh conversation.
+        const firstRunId = (await k.runsOf(id))[0]!.id;
+        const sent = await k.api<{ delivered?: boolean }>("POST", `/runs/${firstRunId}/input`, { line: "go on" });
+        expect(sent.status).toBe(200);
+        await k.until(async () => (await k.runsOf(id)).length === 2, 90_000, "the second run");
+        await k.untilSettled(id, 150_000);
+        const rows = k.runRowsOf(id);
+        expect(rows.map((r) => r.status)).toEqual(["failed", "succeeded"]);
+        expect(rows[1]!.opencode_session_id).toBe(sid);
+        const [fresh] = k.hostsOfServers();
+        expect(fresh, "a new server host").toBeDefined();
+        expect(fresh!.hostPid).not.toBe(host!.hostPid);
         await k.api("DELETE", `/tasks/${id}`);
       },
       178_000,

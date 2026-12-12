@@ -225,7 +225,8 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
   let leaderStopPromise: Promise<void> | null = null;
   const requestStop = (stopOpts?: { leaderOnly?: boolean }): Promise<void> => {
     if (stopOpts?.leaderOnly === true && stopPromise === null) {
-      // A lingering one-shot agent: its own process only. A later full stop (the user's) still ends the rest.
+      // A lingering one-shot agent: its own process only. What it started stays running: a full stop that reaches this host before it leaves
+      // ends the rest, but the host leaves a moment after the agent, so after that nothing of Agetor's ends that group (docs/architecture/agent-host.md).
       leaderStopPromise ??= (async () => {
         try {
           await (await modeReady)?.stop({ leaderOnly: true });
@@ -354,6 +355,9 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
     // The agent's identity goes into the state file as soon as `launched` is written.
     log.onAppend((rec) => {
       if (rec.k === "launched") {
+        // A core that deleted `<id>.json` (a forced end of a host it could not check) is waiting for this host to see that and leave:
+        // writing the file again would hide it, and the host would then stay for good.
+        if (stateFileGone(paths.state, opts.lstat)) return;
         try {
           writeStateAtomic(paths.state, { ...state, agent: rec.agent });
         } catch (e) {

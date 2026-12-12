@@ -65,7 +65,14 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
     answer(card: { id: string; kind: string }): Promise<void>;
     /** The methods the stub received, in order (its own capture format). */
     methods(capture: string): string[];
+    /** The `session/*` calls the stub received, in order, with the session id each one named (`new` names none). */
+    sessionCalls(capture: string): Array<{ method: string; sessionId: string | null }>;
   }
+
+  const sessionIdIn = (params: unknown): string | null => {
+    const id = (params as { sessionId?: unknown } | null | undefined)?.sessionId;
+    return typeof id === "string" ? id : null;
+  };
 
   const answerQuestion = async (card: { id: string }, pick: string): Promise<void> => {
     const res = await k.api("POST", `/ask-questions/${card.id}/answer`, { answers: [{ selected: [pick] }] });
@@ -82,6 +89,7 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
       cardKind: () => "ask_questions",
       answer: (card) => answerQuestion(card, "Alpha"),
       methods: (cap) => k.readJsonl(cap).filter((e) => e.label === "in").map((e) => String(e.msg?.method ?? "")).filter(Boolean),
+      sessionCalls: (cap) => k.readJsonl(cap).filter((e) => e.label === "in" && String(e.msg?.method ?? "").startsWith("session/")).map((e) => ({ method: String(e.msg.method), sessionId: sessionIdIn(e.msg.params) })),
     },
     {
       kind: "fx",
@@ -95,6 +103,7 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
         expect(res.status).toBe(200);
       },
       methods: (cap) => k.readJsonl(cap).map((e) => String(e.label)).filter((l) => l.startsWith("initialize") || l.startsWith("session/")),
+      sessionCalls: (cap) => k.readJsonl(cap).filter((e) => String(e.label).startsWith("session/")).map((e) => ({ method: String(e.label), sessionId: sessionIdIn(e.msg) })),
     },
     {
       kind: "antigravity",
@@ -105,6 +114,7 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
       cardKind: () => "ask_questions",
       answer: (card) => answerQuestion(card, "Blue"),
       methods: (cap) => k.readJsonl(cap).map((e) => String(e.method ?? "")).filter((m) => m === "initialize" || m.startsWith("session/")),
+      sessionCalls: (cap) => k.readJsonl(cap).filter((e) => String(e.method ?? "").startsWith("session/")).map((e) => ({ method: String(e.method), sessionId: sessionIdIn(e.params) })),
     },
   ];
 
@@ -483,6 +493,9 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
             await k.startTask(id);
             const host = await k.untilHost(id);
             await waitTurnOpen(spec, a, id);
+            const sessionCol = `${spec.kind}_session_id` as const;
+            await k.until(() => (k.runRowsOf(id)[0]![sessionCol] ?? "") !== "", 30_000, "the conversation id on the run row");
+            const session = k.runRowsOf(id)[0]![sessionCol]!;
 
             killHost(host);
             await k.until(() => (k.runRowsOf(id)[0]!.status !== "running"), 90_000, "the run to settle after its host died");
@@ -500,6 +513,16 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
             await k.until(async () => (await k.runsOf(id)).length === 2, 60_000, "the second run");
             await k.untilSettled(id);
             expect((await k.runsOf(id)).map((r) => r.status).sort()).toEqual(["failed", "succeeded"]);
+            // "Resumes the conversation" is the SAME session id, not a fresh conversation: the second run holds the id of the first, and the
+            // agent was asked to load or resume exactly that id (one `session/new` in all, for the first launch only).
+            const rows = k.runRowsOf(id);
+            expect(rows).toHaveLength(2);
+            expect(rows[1]![sessionCol]).toBe(session);
+            const calls = spec.sessionCalls(a.capture);
+            expect(calls.filter((c) => c.method === "session/new"), `the session calls: ${JSON.stringify(calls)}`).toHaveLength(1);
+            const resumed = calls.filter((c) => c.method === "session/load" || c.method === "session/resume");
+            expect(resumed.length, `the session calls: ${JSON.stringify(calls)}`).toBeGreaterThan(0);
+            expect(resumed.every((c) => c.sessionId === session)).toBe(true);
             const live = k.hostsOfTask(id);
             await k.removeTask(id, live.map((h) => ({ hostPid: h.hostPid, agentPid: h.agentPid })));
           },

@@ -394,24 +394,35 @@ export const orchestratorOps = {
   }),
 
   /**
-   * Boot reconcile's orphan write, all or nothing: each run `orphaned` with
-   * its status line, its task back to `ready` when it still sits in
-   * `running`, and a copilot run's still-running subagent rows settled.
+   * The orphan write, all or nothing: each run `orphaned` with its status line, its task back to `ready` when it still
+   * sits in `running` on THIS run, and a copilot run's still-running subagent rows settled.
    * `statusText` replaces the status line: a run whose agent host ended while Agetor was closed was not
    * interrupted by the restart, so it says what happened to the host.
+   *
+   * It also runs from the boot's background loops, after the routes are open, so both writes are guarded: a run that is
+   * no longer `running` (a Stop settled it, or its own end did) is left as it is and gets no status line, and a task whose
+   * `run_id` names another run (a newer run of the task is live) keeps its column and run. Each row of the result says
+   * whether the run was orphaned and whether the card was moved, so the caller emits and moves messages only for those.
    */
   "orchestrator.orphanRuns": defineOp({
     tx: true,
-    run: (ctx, rows: { id: string; task_id: string; copilot: boolean }[], now: number, statusText?: string): void => {
+    run: (ctx, rows: { id: string; task_id: string; copilot: boolean }[], now: number, statusText?: string): { id: string; orphaned: boolean; taskReset: boolean }[] => {
+      const result: { id: string; orphaned: boolean; taskReset: boolean }[] = [];
       for (const row of rows) {
-        ctx.conn.run(`UPDATE runs SET status = 'orphaned', ended_at = ?, exit_code = -1 WHERE id = ?`, [now, row.id]);
+        const flipped = ctx.conn.run(`UPDATE runs SET status = 'orphaned', ended_at = ?, exit_code = -1 WHERE id = ? AND status = 'running'`, [now, row.id]);
+        if (flipped.changes === 0) {
+          result.push({ id: row.id, orphaned: false, taskReset: false });
+          continue;
+        }
         ctx.conn.run(
           `INSERT INTO run_events (run_id, stream, data, ts) VALUES (?, ?, ?, ?)`,
           [row.id, "status", statusText ?? "orphaned — agetor restarted while this run was active", now],
         );
-        ctx.conn.run(`UPDATE tasks SET "column" = 'ready', run_id = NULL WHERE id = ? AND "column" = 'running'`, [row.task_id]);
+        const moved = ctx.conn.run(`UPDATE tasks SET "column" = 'ready', run_id = NULL WHERE id = ? AND "column" = 'running' AND run_id = ?`, [row.task_id, row.id]);
         if (row.copilot) ctx.modules.subagents.settleRunningForRun(row.id, "orphaned", now);
+        result.push({ id: row.id, orphaned: true, taskReset: moved.changes > 0 });
       }
+      return result;
     },
   }),
 

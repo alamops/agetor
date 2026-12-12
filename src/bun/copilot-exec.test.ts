@@ -404,6 +404,37 @@ describe("the parser", () => {
     expect(out).toEqual(["answer"]);
     expect(await p.exit({ code: 0, signal: null, stopped: true }, () => {})).toBe(0);
   });
+
+  // S11: Copilot settles at the agent's exit, so a host that dies between `result` and `exit` must not turn a finished turn into a lost one.
+  test("a host lost after `result` and before `exit` settles with result's code and the turn's closing rows (S11)", async () => {
+    const runId = uid("run");
+    const usage = path.join(ROOT, `${runId}-usage.json`);
+    writeFileSync(usage, JSON.stringify({ sessionDurationMs: 5, totalApiDurationMs: 4, modelMetrics: { m: { requests: { count: 1, cost: 1 }, usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 } } } }));
+    const rows: string[] = [];
+    const sink = recordingSink();
+    const run = createOneshotRun({
+      adapter: createCopilotAdapter({ model: "m", mode: "auto", sessionId: SESSION, copilotHome: COPILOT_HOME, turnStartedAt: Date.now(), usagePath: usage, sink: sink.sink }),
+      runId,
+      onChunk: (stream, data) => rows.push(`${stream}:${data}`),
+    });
+    run.feed({ seq: 1, at: 1, k: "out", line: ev("assistant.message", { messageId: "m", content: "answer" }) });
+    run.feed({ seq: 2, at: 2, k: "out", line: RESULT(0) });
+    run.lose("host-1", "the host's process is gone");
+    expect(await run.done).toBe(0);
+    expect(rows[0]).toBe("assistant:answer");
+    expect(sink.calls.map((c) => `${c.m}:${String(c.args[0])}`)).toEqual(["settleAll:completed"]);
+  });
+
+  test("a host lost before any `result` is still a loss, not a settle", async () => {
+    const run = createOneshotRun({
+      adapter: createCopilotAdapter({ model: "m", mode: "auto", sessionId: SESSION, copilotHome: COPILOT_HOME, turnStartedAt: Date.now() }),
+      runId: uid("run"),
+      onChunk: () => {},
+    });
+    run.feed({ seq: 1, at: 1, k: "out", line: ev("assistant.message", { messageId: "m", content: "partway" }) });
+    run.lose("host-1", "gone");
+    expect(await run.done.then(() => null, (e: unknown) => e)).toBeInstanceOf(OneshotHostLostError);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------
@@ -775,6 +806,33 @@ describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
         return true; // the state file is removed as the host leaves
       }
     }, 15_000, "the host to leave");
+  });
+
+  test("a lingering copilot is ended alone: a command it started in the background keeps running (Agetor never ends it afterwards) (M14)", async () => {
+    const dd = dataDir();
+    const pidFile = path.join(dd, "bg.pid");
+    const runId = uid("run");
+    // `sh` leads the agent's group and becomes the stub; the `sleep` it started first stays in that group.
+    const argv = ["/bin/sh", "-c", `sleep 300 >/dev/null 2>&1 </dev/null & echo $! > '${pidFile}'; exec "$@"`, "sh", ...stubArgv(runId)];
+    const t = await startTurn(dd, { argv, runId, prompt: "say hi __stub_linger__", lingerGraceMs: 300 });
+    let bg = 0;
+    try {
+      bg = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() || null : null), 15_000, "the background command's pid"));
+      expect(await Promise.race([t.agent.done, new Promise<"hung">((r) => setTimeout(() => r("hung"), 20_000))])).toBe(0);
+      await waitUntil(() => readLogFrom(dd, t.agent.hostId).records.some((r) => r.k === "exit"), 15_000, "the agent's exit");
+      expect(readLogFrom(dd, t.agent.hostId).records.at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" }); // the lingering agent was stopped
+      expect(readLogFrom(dd, t.agent.hostId).records.filter((r) => r.k === "cmd" && r.type === "stop")).toMatchObject([{ id: expect.stringMatching(/-linger$/) }]);
+      await new Promise((r) => setTimeout(r, 400)); // a group sweep would have landed by now
+      expect(pidAlive(bg)).toBe(true);
+    } finally {
+      if (bg > 1) {
+        try {
+          process.kill(bg, "SIGKILL"); // started by this test's agent: ended by the pid it wrote down
+        } catch {
+          /* gone */
+        }
+      }
+    }
   });
 
   test("a turn whose agent exits by itself is never stopped: its exit code is its own", async () => {

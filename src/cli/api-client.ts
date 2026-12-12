@@ -552,13 +552,19 @@ export class AgetorClient {
    *  only when true, so an older core, which ignores the field, behaves as a plain stop. The core usually
    *  exits before answering, so a dropped connection surfaces as an `ApiError` with status 0 — callers
    *  that mean "stop it and move on" swallow it. `stopTasksAccepted` is true only when the core's answer says it took
-   *  `stopTasks` (an older core answers `{ok: true}` and ignores the field). */
-  async shutdownCore(mode?: "stop" | "handoff", opts: { stopTasks?: boolean } = {}): Promise<{ stopTasksAccepted: boolean }> {
+   *  `stopTasks` (an older core answers `{ok: true}` and ignores the field); `appDecidesTasks` is true when the desktop app
+   *  answered that its quit dialog decides (it never takes `stopTasks` as an answer). */
+  async shutdownCore(mode?: "stop" | "handoff", opts: { stopTasks?: boolean } = {}): Promise<{ stopTasksAccepted: boolean; appDecidesTasks?: true }> {
     const body: { mode?: "stop" | "handoff"; stopTasks?: true } = {};
     if (mode) body.mode = mode;
     if (opts.stopTasks === true) body.stopTasks = true;
     const answer = await this.req<unknown>("POST", "/daemon/shutdown", Object.keys(body).length > 0 ? body : undefined);
-    return { stopTasksAccepted: opts.stopTasks === true && typeof answer === "object" && answer !== null && (answer as { stopTasks?: unknown }).stopTasks === true };
+    const said = typeof answer === "object" && answer !== null ? (answer as { stopTasks?: unknown; tasksDecidedBy?: unknown }) : {};
+    return {
+      stopTasksAccepted: opts.stopTasks === true && said.stopTasks === true,
+      // The desktop app answers that its own quit dialog decides about the tasks: the request stops nothing by itself.
+      ...(opts.stopTasks === true && said.tasksDecidedBy === "app" ? { appDecidesTasks: true as const } : {}),
+    };
   }
 
   // ── database maintenance (docs/plans/non-blocking-session-restore.md §2.4) ─

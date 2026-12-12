@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readTaskDirFile, taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
 import { isValidPermissionEntry } from "../shared/claude-permissions.ts";
+import { dataDir } from "./db-path.ts";
 
 /**
  * Keeps a per-task `<cwd>/.claude/settings.local.json` clean for claude's
@@ -8,7 +9,8 @@ import { isValidPermissionEntry } from "../shared/claude-permissions.ts";
  * hook, NO MCP server, and NO CLAUDE.md addendum. AskUserQuestion /
  * ExitPlanMode / tool-permission prompts are left to claude itself.
  *
- * What this module still does on every spawn:
+ * What this module still does on every Claude launch (`repairClaudeSettings`, called by `spawnClaudeSdk` before the host
+ * starts; Claude reads this file through the SDK's `local` setting source):
  *  - STRIPS any stale agetor PreToolUse hook entry a previous build wrote
  *    (recognised by the `agetor-approval-hook.sh` command suffix), so an
  *    upgrading install stops POSTing to the long-removed /approvals
@@ -52,6 +54,28 @@ export async function ensureInstalled(cwd: string): Promise<InstalledPaths | nul
     refuseOnMalformed: false,
     sanitizeAllow: true,
   });
+}
+
+/**
+ * What a Claude launch calls for its cwd: `ensureInstalled` for a folder inside Agetor's own worktrees directory, the
+ * refuse-on-malformed `ensureInstalledMerged` for anything else (the user's own repository), and in both cases only when
+ * there is something to clean: a settings file that is absent or already clean is left alone, so a launch never creates a
+ * file in the user's repository or reformats one. Never throws: a settings file that cannot be cleaned is no reason to
+ * refuse the launch (Claude shows its own notice for a bad rule).
+ */
+export async function repairClaudeSettings(cwd: string): Promise<InstalledPaths | null> {
+  try {
+    const owned = path.resolve(dataDir, "worktrees") + path.sep;
+    const isOwned = (path.resolve(cwd) + path.sep).startsWith(owned);
+    return await applyAgetorSettings(cwd, {
+      refuseOnMalformed: !isOwned,
+      sanitizeAllow: isOwned,
+      onlyIfChanged: true,
+    });
+  } catch (e) {
+    console.warn(`[agetor:hook-installer] cleaning ${cwd}/.claude/settings.local.json failed: ${(e as Error).message}`);
+    return null;
+  }
 }
 
 /** Filename suffix every materialised agetor hook script used. Recognising
@@ -119,6 +143,9 @@ interface ApplyOpts {
    *  claude's own startup dialog already surfaces a bad rule, and deleting
    *  the user's data on every session start would be a surprise mutation. */
   sanitizeAllow: boolean;
+  /** Write only when the cleaned settings differ from what the file held (or the file was malformed and is being replaced):
+   *  an absent or already clean file is not touched. */
+  onlyIfChanged?: boolean;
 }
 
 /**
@@ -144,6 +171,7 @@ async function applyAgetorSettings(
   // final write (`mkdirParent`); the only early returns below are for a file
   // that already exists, so the directory exists after every non-null result.
   let settings: Record<string, unknown> = {};
+  let replacingMalformed = false;
   const read = await readTaskDirFile(settingsFile, SETTINGS_MAX_BYTES);
   if (read.kind === "error") {
     console.error(
@@ -169,6 +197,7 @@ async function applyAgetorSettings(
           console.warn(
             `[agetor:hook-installer] ${settingsFile} is not a JSON object — overwriting (owned worktree).`,
           );
+          replacingMalformed = true;
         }
       } catch (e) {
         if (opts.refuseOnMalformed) {
@@ -181,9 +210,12 @@ async function applyAgetorSettings(
         console.warn(
           `[agetor:hook-installer] overwriting malformed ${settingsFile}: ${(e as Error).message}`,
         );
+        replacingMalformed = true;
       }
     }
   }
+
+  const before = JSON.stringify(settings);
 
   // Hooks: agetor never installs a PreToolUse hook. The two modal-deadlock
   // tools (AskUserQuestion / ExitPlanMode) run natively now, and tool-call
@@ -239,6 +271,8 @@ async function applyAgetorSettings(
       }
     }
   }
+
+  if (opts.onlyIfChanged && !replacingMalformed && JSON.stringify(settings) === before) return { settingsFile };
 
   // Atomic write (temp file + rename, done inside task-dir-fs): a partial write
   // can never leave settings.local.json corrupted, which matters because this

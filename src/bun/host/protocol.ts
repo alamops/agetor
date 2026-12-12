@@ -59,7 +59,7 @@ export type HostRecord = { seq: number; at: number } & (
   /** Written the moment the agent has been spawned, before its identity is read (up to 400 ms): a host killed in
    *  that window leaves an agent whose pid only this record names. `cmd` is the argv joined; `at` of the record is the time. */
   | { k: "spawned"; pid: number; cmd: string }
-  | { k: "launched"; agent: ProcId }
+  | { k: "launched"; agent: ProcId; /** claude-sdk: the byte where the conversation file ended when this host was launched (`ClaudeLaunch.transcriptStart`); a replay reads the file from there. */ transcriptStart?: number }
   /** `msg` on an `err`: the `queued_inputs` id of a command whose run failed after it was logged and acked (no `sent` follows it):
    *  the message was not given to the agent, and the core puts it back in the queue. */
   | { k: "out" | "err"; line: string; msg?: string }
@@ -134,6 +134,8 @@ export interface ClaudeLaunch {
   unsetEnv: string[];
   /** Pasted image paths of the first prompt (`HostLaunch.first` holds only its text). */
   firstImages?: string[];
+  /** A resumed conversation: the size of its file right before this host was started. The host writes it in its `launched` record. */
+  transcriptStart?: number;
 }
 
 /** What the SDK mode reports in an `sdk` record: everything about the session that

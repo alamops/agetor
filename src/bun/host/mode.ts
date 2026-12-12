@@ -27,7 +27,7 @@ export interface HostModeHandle {
    *  idle exit (`launch.idleMs`) counts only while this is false. */
   isBusy(): boolean;
   /** End the agent, gracefully where its mode knows how, and resolve when it has gone. `leaderOnly` (a one-shot agent
-   *  that lingers after its turn): signal the agent's own process only and leave what it started to the user's Stop. */
+   *  that lingers after its turn): signal the agent's own process only and leave what it started running (nothing of Agetor's ends it once the host has left). */
   stop(opts?: { leaderOnly?: boolean }): Promise<void>;
   /** Resolves once the agent has exited and its `exit` record is written, or after a `fail`
    *  record when it never started. */

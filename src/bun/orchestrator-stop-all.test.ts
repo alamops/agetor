@@ -2,7 +2,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { test, expect, beforeAll, afterAll, setDefaultTimeout } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Run } from "../shared/types.ts";
@@ -16,8 +16,13 @@ setDefaultTimeout(90_000);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-stopall-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
-const restoreEnv = snapshotTestEnv(["AGETOR_CODEX_BIN", "AGETOR_CODEX_DRIVER", "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_CODEX_BIN", "AGETOR_CODEX_DRIVER", "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 delete process.env.AGETOR_CODEX_DRIVER;
+// S40: a real host and a real core read the login files of whoever runs them: every one of them is a folder of this file's.
+for (const [k, d] of [["HOME", "home"], ["CLAUDE_CONFIG_DIR", "claude"], ["CODEX_HOME", "codex"]] as const) {
+  process.env[k] = path.join(DATA_DIR, "pinned-" + d);
+  mkdirSync(process.env[k]!, { recursive: true });
+}
 
 const toolDir = mkdtempSync(path.join(tmpdir(), "agetor-stopall-bin-"));
 writeFileSync(path.join(toolDir, "stub.log"), "");

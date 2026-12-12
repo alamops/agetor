@@ -29,6 +29,15 @@ process.env.AGETOR_OPENCODE_BIN ??= "/nonexistent/agetor-test-opencode";
 process.env.AGETOR_ANTIGRAVITY_BIN ??= "/nonexistent/agetor-test-agy";
 
 /**
+ * The Claude stub (`src/bun/fixtures/claude/claude-stub.ts`) lives 25 s after its stdin closes, as a real `claude` whose host was
+ * killed does (plan F10: 20 to 60 s). That is its own default, so a case that proves the cleanup of a leftover agent (K10,
+ * plan section 3.5) cannot pass because the stub left by itself. Almost every other test only closes the stdin to stop the
+ * stub and waits for it, so under `bun test` the linger is 0 unless a test (or a core it starts) sets
+ * `CLAUDE_STUB_EOF_LINGER_MS` itself. Pinned by `src/bun/test-preload-pins.test.ts`.
+ */
+process.env.CLAUDE_STUB_EOF_LINGER_MS ??= "0";
+
+/**
  * Keep test scratch space off macOS's TCC-guarded `$TMPDIR`.
  *
  * On macOS `os.tmpdir()` resolves into `/private/var/folders/…`, and the OS

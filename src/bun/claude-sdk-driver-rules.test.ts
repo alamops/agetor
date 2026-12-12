@@ -16,7 +16,7 @@ import path from "node:path";
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "csdr-")));
 const WANTED_DATA = path.join(ROOT, "data");
 // `bun test` runs every file in one process and the data folder is fixed by the first import of the config: restore what this file changes.
-const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN"];
+const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "CODEX_HOME"];
 const SAVED_ENV = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
 const CONFIG = path.join(ROOT, "claude-config");
 const STUB_LOG = path.join(ROOT, "stub.log");
@@ -26,6 +26,8 @@ process.env.AGETOR_DATA_DIR = WANTED_DATA;
 process.env.HOME = path.join(ROOT, "home");
 mkdirSync(process.env.HOME, { recursive: true });
 process.env.CLAUDE_CONFIG_DIR = CONFIG;
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+mkdirSync(process.env.CODEX_HOME, { recursive: true });
 // An account that has been used: the login pre-flight reads `.claude.json`, and the stub has no `auth status` (unknown fails open).
 writeFileSync(path.join(CONFIG, ".claude.json"), "{}");
 process.env.CLAUDE_STUB_LOG = STUB_LOG;

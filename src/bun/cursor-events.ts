@@ -305,9 +305,14 @@ export function cursorToolLineUuid(runId: string, toolCallId: string, phase: "st
   return `tool_call:${runId}:${toolCallId}:${phase}`;
 }
 
-/** `<kind>:<run>:<record seq>:<index>`. */
-export function cursorRowLineUuid(kind: CursorAcpRowKind, runId: string, seq: number, index: number): string {
-  return `${kind}:${runId}:${seq}:${index}`;
+/**
+ * `<kind>:<run>:<record seq>:<index>`, and `<kind>:<run>:h<n>:<record seq>:<index>` for the nth host of the run, n above 1 (§3.3 row 6
+ * started the run again): a second host's log numbers its records from 1 again, so without the ordinal its rows would carry ids the
+ * first host's rows already hold and be dropped. The first host's ids are unchanged, so a log replayed from before the ordinal existed
+ * still dedupes.
+ */
+export function cursorRowLineUuid(kind: CursorAcpRowKind, runId: string, seq: number, index: number, hostOrdinal = 1): string {
+  return `${kind}:${runId}:${Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? `h${hostOrdinal}:` : ""}${seq}:${index}`;
 }
 
 /**
@@ -318,13 +323,13 @@ export function cursorRowLineUuid(kind: CursorAcpRowKind, runId: string, seq: nu
 export class CursorRowIds {
   private readonly issued = new Map<string, number>();
 
-  constructor(private readonly runId: string) {}
+  constructor(private readonly runId: string, private readonly hostOrdinal = 1) {}
 
   next(kind: CursorAcpRowKind, seq: number): string {
     const key = `${kind}:${seq}`;
     const index = this.issued.get(key) ?? 0;
     this.issued.set(key, index + 1);
-    return cursorRowLineUuid(kind, this.runId, seq, index);
+    return cursorRowLineUuid(kind, this.runId, seq, index, this.hostOrdinal);
   }
 
   tool(toolCallId: string, phase: "started" | "completed"): string {

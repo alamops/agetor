@@ -196,6 +196,7 @@ interface StartOpts {
   mcpServers?: Parameters<typeof fx.spawnFxOnHost>[0]["mcpServers"];
   pipelineStepTaskId?: string;
   resumeSessionId?: string;
+  hostOrdinal?: number;
 }
 
 /** `spawnFxOnHost`: the entry point T60 calls. */
@@ -225,6 +226,7 @@ async function startOnHost(scenario: string, o: StartOpts = {}): Promise<HostRun
     ...(o.mcpServers ? { mcpServers: o.mcpServers } : {}),
     ...(o.pipelineStepTaskId ? { pipelineStepTaskId: o.pipelineStepTaskId } : {}),
     ...(o.resumeSessionId ? { resumeSessionId: o.resumeSessionId } : {}),
+    ...(o.hostOrdinal !== undefined ? { hostOrdinal: o.hostOrdinal } : {}),
     ...(o.stallMs !== undefined ? { stallMs: o.stallMs } : {}),
     hostOptions: { hostEnv: { ...HOST_FAST_ENV, AGETOR_HOST_TMP_BASE: dataDir } },
   });
@@ -421,7 +423,7 @@ interface Scripted {
   sent: HostCommand[];
 }
 
-function scriptedSource(records: HostRecord[], o: { upTo?: number } = {}): Scripted {
+function scriptedSource(records: HostRecord[], o: { upTo?: number; fullWindow?: boolean } = {}): Scripted {
   const sent: HostCommand[] = [];
   return {
     source: {
@@ -429,7 +431,8 @@ function scriptedSource(records: HostRecord[], o: { upTo?: number } = {}): Scrip
         setImmediate(() => {
           const slice = records.slice(0, o.upTo ?? records.length);
           const scan = new acp.AcpWindowScanner();
-          for (const r of slice) scan.add(r);
+          // `fullWindow`: the window reaches the log's last record but only `upTo` of them arrive yet (a replay still under way).
+          for (const r of o.fullWindow ? records : slice) scan.add(r);
           h.window(scan.info());
           for (const r of slice) h.record(r);
         });
@@ -452,9 +455,9 @@ interface Driven {
 }
 
 /** The fx driver over a scripted log (`upTo` records of it), with the options the live run had. */
-function drive(h: Raw, records: HostRecord[], run: { taskId: string; runId: string }, o: { upTo?: number; mode?: FxMode } = {}): Driven {
+function drive(h: Raw, records: HostRecord[], run: { taskId: string; runId: string }, o: { upTo?: number; mode?: FxMode; fullWindow?: boolean } = {}): Driven {
   const mode = o.mode ?? h.mode;
-  const script = scriptedSource(records, o.upTo !== undefined ? { upTo: o.upTo } : {});
+  const script = scriptedSource(records, { ...(o.upTo !== undefined ? { upTo: o.upTo } : {}), ...(o.fullWindow ? { fullWindow: true } : {}) });
   const transport = new acp.AcpHostTransport({
     source: script.source,
     runId: run.runId,
@@ -575,6 +578,23 @@ describe.skipIf(WINDOWS_SKIP)("rule 2: a steer and a Stop in the log", () => {
     await sleep(150);
     expect(stubReceived(h.capture, "steer")).toHaveLength(1);
     expect(stubMethod(h.capture, "session/prompt")).toHaveLength(1);
+  }, 60_000);
+
+  test("S27: a steer sent while the log is replayed is declined (it would take the request id of a recorded steer); the caller queues it", async () => {
+    const h = await launchRaw("steer-absorbed");
+    const a = await attach(h);
+    await waitUntil(() => sentOf(hostRecords(h.dataDir, h.hostId), "session/prompt").length === 1, 10_000, "the prompt");
+    expect(a.agent.steer(STEER_TEXT, STEER_MSG)).toBe(true);
+    expect(await finish(a)).toBe(0);
+    a.transport.dispose();
+    // A core that replays the log up to the first prompt: the steer's record is still ahead, so the turn is in flight and replaying.
+    const records = hostRecords(h.dataDir, h.hostId);
+    const prompt = records.find((r) => r.k === "sent" && r.method === "session/prompt")!;
+    const d = drive(h, records, newRun(), { upTo: prompt.seq, fullWindow: true });
+    await sleep(300);
+    expect(d.transport.replaying).toBe(true);
+    expect(d.agent.steer("a second steer", "msg-second")).toBe(false);
+    d.transport.dispose();
   }, 60_000);
 
   test("a steer over a host needs the id of its queued message: without one it is declined and the caller queues it", async () => {
@@ -1345,6 +1365,25 @@ describe.skipIf(WINDOWS_SKIP)("the entry points T60 calls", () => {
     expect(await finish({ agent: r.agent, transport: r.transport, chunks })).toBe(0);
     expect(normalized(b1.runId)).toEqual(expected);
   }, 60_000);
+
+  test("S12: the rows of the second host of a run carry its ordinal, and it is frozen with the host's options (above 1 only)", async () => {
+    const first = await startOnHost("happy", { mode: "auto" });
+    expect(await finish(first)).toBe(0);
+    for (const r of rowsOf(first.runId).filter((x) => x.stream === "assistant" || x.stream === "thinking")) expect(r.lineUuid).toMatch(new RegExp(`^[a-z_]+:${first.runId}:\\d+:\\d+$`));
+    const second = await startOnHost("happy", { mode: "auto", hostOrdinal: 2 });
+    expect(await finish(second)).toBe(0);
+    const rows = rowsOf(second.runId).filter((x) => x.stream === "assistant" || x.stream === "thinking");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) expect(r.lineUuid).toMatch(new RegExp(`^[a-z_]+:${second.runId}:h2:\\d+:\\d+$`));
+    const st = readHostState(second.dataDir, second.hostId);
+    expect(fx.parseFrozenFxDriver(st.kind === "ok" ? st.state.driver : null)?.hostOrdinal).toBe(2);
+    const base = { taskId: "t", runId: "r", cwd: "/w", mode: "yolo" as const };
+    expect("hostOrdinal" in fx.freezeFxDriver(base)).toBe(false);
+    expect("hostOrdinal" in fx.freezeFxDriver({ ...base, hostOrdinal: 1 })).toBe(false);
+    expect(fx.parseFrozenFxDriver(JSON.parse(JSON.stringify(fx.freezeFxDriver(base))))?.hostOrdinal).toBeUndefined();
+    first.agent.dispose();
+    second.agent.dispose();
+  }, 90_000);
 
   test("spawnFxOnHost launches the host, runs the turn and ends it; the frozen options carry the driver version", async () => {
     const run = await startOnHost("happy", { mode: "auto" });

@@ -48,6 +48,8 @@ const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 export interface OpenHostLogOptions {
   /** The clock for `at`; tests pin it. */
   now?: () => number;
+  /** How bytes are written to the file (a test makes a write fail half way). Default `writeSync`. */
+  write?: (fd: number, buf: Buffer, offset: number, length: number) => number;
 }
 
 export type AppendListener = (rec: HostRecord, line: string, endOffset: number) => void;
@@ -96,9 +98,11 @@ export function seqOfLine(line: Buffer, start = 0): number {
   return digits === 0 ? -1 : n;
 }
 
-function writeAll(fd: number, buf: Buffer): void {
+type WriteSome = (fd: number, buf: Buffer, offset: number, length: number) => number;
+
+function writeAll(fd: number, buf: Buffer, write: WriteSome = writeSync): void {
   let off = 0;
-  while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
+  while (off < buf.length) off += write(fd, buf, off, buf.length - off);
 }
 
 /**
@@ -149,8 +153,18 @@ export function openHostLog(logPath: string, opts: OpenHostLogOptions = {}): Hos
         throw new RecordTooLargeError(Buffer.byteLength(line) + 1);
       }
       const buf = Buffer.from(`${line}\n`);
-      // Written before anything is sent: a failure here throws and nothing else happens.
-      writeAll(fd, buf);
+      // Written before anything is sent: a failure here throws and nothing else happens. A line that was only partly written (a full
+      // disk) is cut off at the end of the last whole record: the next record, or the host's `exit`, must not be glued to it.
+      try {
+        writeAll(fd, buf, opts.write);
+      } catch (e) {
+        try {
+          ftruncateSync(fd, size);
+        } catch {
+          /* the next open of this log cuts a torn last line off (`scanLog`) */
+        }
+        throw e;
+      }
       if ((seq - 1) % INDEX_STEP === 0) index[(seq - 1) / INDEX_STEP] = size;
       size += buf.length;
       lastSeq = seq;

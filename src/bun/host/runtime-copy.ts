@@ -155,7 +155,72 @@ async function copyRuntime(opts: PrepareHostRuntimeOptions, fs: RuntimeCopyFs, s
     } catch {
       // a temporary file that cannot be removed now goes with this build's folder, when a later build prunes it
     }
+    // Another core made the same copy while this one did, and a host already runs from it: Windows refuses to rename over an open
+    // file. A good copy is there (the size is the runtime's), so it is the one to use; failing the launch would help nobody.
+    try {
+      if ((await fs.stat(target)).size === size) return target;
+    } catch {
+      // not there: the copy really failed
+    }
     throw new HostRuntimeCopyError(opts.runtimePath, target, errReason(e), e);
+  }
+  return target;
+}
+
+export interface PrepareHostScriptOptions extends RuntimeCopyOptions {
+  /** The runtime copy `prepareHostRuntime` returned: the script goes in its folder. */
+  runtimeCopy: string;
+  /** The bundled host script (`agent-host.js`) the host would run from the app folder. */
+  scriptPath: string;
+}
+
+/**
+ * The script the copied runtime runs. Bun may keep the entry script open without delete sharing, and the updater's `rmdir` of the app
+ * folder would then leave a broken app, so on Windows the host script is copied beside the copied runtime and run from there (the
+ * bundle is one file: `host-runtimes.test.ts` runs it from an empty folder). A copy of this size already there is used as it is.
+ * Everywhere else, and for a runtime that was not copied, `scriptPath` is returned unchanged. Rejects with `HostRuntimeCopyError`.
+ */
+export async function prepareHostScript(opts: PrepareHostScriptOptions): Promise<string> {
+  if ((opts.platform ?? process.platform) !== "win32") return opts.scriptPath;
+  const fs = opts.fs ?? realFs;
+  const target = path.join(path.dirname(opts.runtimeCopy), path.basename(opts.scriptPath));
+  let size: number;
+  try {
+    size = (await fs.stat(opts.scriptPath)).size;
+  } catch (e) {
+    throw new HostRuntimeCopyError(opts.scriptPath, target, `the host script cannot be read: ${errReason(e)}`, e);
+  }
+  const pending = inFlight.get(target);
+  if (pending) return pending;
+  const work = copyScript(opts, fs, size, target).finally(() => inFlight.delete(target));
+  inFlight.set(target, work);
+  return work;
+}
+
+async function copyScript(opts: PrepareHostScriptOptions, fs: RuntimeCopyFs, size: number, target: string): Promise<string> {
+  try {
+    if ((await fs.stat(target)).size === size) return target;
+  } catch {
+    // not there: make it
+  }
+  const temp = path.join(path.dirname(target), `${TEMP_PREFIX}${process.pid}-${Math.random().toString(36).slice(2, 10)}${TEMP_SUFFIX}`);
+  try {
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(opts.scriptPath, temp);
+    if ((await fs.stat(temp)).size !== size) throw new Error("the copy has a different size than the script");
+    await fs.rename(temp, target);
+  } catch (e) {
+    try {
+      await fs.rm(temp, { force: true });
+    } catch {
+      // goes with this build's folder when a later build prunes it
+    }
+    try {
+      if ((await fs.stat(target)).size === size) return target; // another core made it first
+    } catch {
+      // really failed
+    }
+    throw new HostRuntimeCopyError(opts.scriptPath, target, errReason(e), e);
   }
   return target;
 }

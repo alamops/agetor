@@ -153,6 +153,61 @@ describe("superviseAcp", () => {
     expect(await sup.done).toBe(0);
   });
 
+  test("M9: a Stop while the new host starts ends that host and settles the run (it is never left running unobserved)", async () => {
+    const { run, msg } = await sendingMessage();
+    const first = fakeAgent();
+    const t = fakeTransport();
+    const inner = fakeAgent();
+    const innerT = fakeTransport();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const sup = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent: first, transport: t.transport as never, hostId: "bbbbbbbbbb11" }, onChunk: chunks().onChunk, steerShape: null,
+      restart: async () => {
+        await gate; // the new host is still starting when the user presses Stop
+        return { agent: inner, transport: innerT.transport as never, hostId: "bbbbbbbbbb12" };
+      },
+    });
+    t.restart();
+    await Bun.sleep(40);
+    sup.kill();
+    release();
+    inner.resolve(1);
+    expect(await Promise.race([sup.done, never(300)])).toBe(1);
+    expect(inner.killed).toBe(1);
+    expect(inner.disposed).toBe(0);
+  });
+
+  test("S1: a Stop with the host unknown ends it by force and settles the run; a host that cannot be ended leaves the run to its own end", async () => {
+    const { run, msg } = await sendingMessage();
+    const agent = fakeAgent();
+    const t = fakeTransport();
+    const forced: string[] = [];
+    const sup = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId: "bbbbbbbbbb21" }, onChunk: chunks().onChunk, steerShape: null,
+      forceEnd: async (id) => {
+        forced.push(id);
+        return true;
+      },
+    });
+    sup.kill();
+    expect(await Promise.race([sup.done, never(300)])).toBe(1);
+    expect(forced).toEqual(["bbbbbbbbbb21"]);
+
+    const b = await sendingMessage();
+    const stuck = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: b.run.taskId, runId: b.run.id, messageId: b.msg.id,
+      first: { agent: fakeAgent(), transport: fakeTransport().transport as never, hostId: "bbbbbbbbbb22" }, onChunk: chunks().onChunk, steerShape: null,
+      forceEnd: async () => false,
+    });
+    stuck.kill();
+    expect(await Promise.race([stuck.done, never(150)])).toBe("pending");
+  });
+
   test("a host verified dead with no end in its log, and a prompt never sent, is started again; one that was sent is not, and a run at boot is orphaned instead of failed", async () => {
     // Sent: the log holds no `sent` record in these tests (no host files), so a message the log never shows is "not read".
     const a = await sendingMessage();

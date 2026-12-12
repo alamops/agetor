@@ -72,7 +72,8 @@ const HOST_CLOCKS = {
 
 export async function setupKill2(o: Kill2Options) {
   const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), o.prefix)));
-  const DATA = path.join(ROOT, "data");
+  // Named for this run: a real core derives the socket its legacy follower reads from the data folder's name (S40), and a name nobody else uses is a private one.
+  const DATA = path.join(ROOT, `${path.basename(ROOT)}-data`);
   const HOME_DIR = path.join(ROOT, "home");
   const CLAUDE_CONFIG = path.join(ROOT, "claude-config");
   const CODEX_HOME_DIR = path.join(ROOT, "codex-home");

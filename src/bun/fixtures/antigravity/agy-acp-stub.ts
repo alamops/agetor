@@ -412,6 +412,13 @@ async function runPrompt(running: Turn, text: string): Promise<void> {
     update({ sessionUpdate: "tool_call_update", toolCallId: "tc-key", status: "completed", rawOutput: { stdout: `GEMINI_API_KEY=${key}` } });
     process.stderr.write(`warning: using the key ${key}\n`);
   }
+  if (text.includes("__stub_split_key__")) {
+    // A key the model quotes back, streamed in two message chunks: no single line holds it whole.
+    const key = process.env.GEMINI_API_KEY ?? "";
+    const half = Math.floor(key.length / 2);
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `the key is ${key.slice(0, half)}` } });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${key.slice(half)} and that is all` } });
+  }
   if (text.includes("__stub_request__")) {
     const reply = await askAgentToClient("fs/read_text_file", { sessionId, path: "/etc/hosts" });
     log("client-reply:fs/read_text_file", reply);

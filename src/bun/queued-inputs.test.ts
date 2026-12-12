@@ -600,3 +600,82 @@ describe("T61: the queue as the one place a message waits", () => {
     expect(await texts(taskId)).toEqual(["never read"]);
   });
 });
+
+describe("S23: a steer and the queue pump never both take one message", () => {
+  test("a steer saved as sending is never claimable by a pump running at the same time", async () => {
+    for (let i = 0; i < 20; i++) {
+      const taskId = mkTask().id;
+      // The pump polls the queue the whole time the steer is being saved.
+      let stop = false;
+      const claimed: string[] = [];
+      const pump = (async () => {
+        while (!stop) {
+          const got = await qm.claimForRun(taskId, "run-pump", { sources: ["turn", "steer"] });
+          if (got) claimed.push(got.id);
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      })();
+      const steer = await qm.enqueueSending({ taskId, harnessId: "h-fx", source: "steer", raw: "steer me" }, "run-live");
+      stop = true;
+      await pump;
+      expect(steer).toMatchObject({ state: "sending", echoedRunId: "run-live", attempts: 1 });
+      expect(claimed).toEqual([]); // the steer was never in the queue for the pump
+    }
+  });
+
+  test("enqueueSending moves the row from queued only, and a task that is gone gets nothing", async () => {
+    const taskId = mkTask().id;
+    const steer = await qm.enqueueSending({ id: "fixed-steer-id", taskId, harnessId: "h-fx", source: "steer", raw: "again" }, "run-1");
+    expect(steer!.state).toBe("sending");
+    // The same id saved again is the stored row, which is already sending: not taken a second time.
+    expect(await qm.enqueueSending({ id: "fixed-steer-id", taskId, harnessId: "h-fx", source: "steer", raw: "again" }, "run-2")).toBeNull();
+    expect((await dbm.queuedInputs.get("fixed-steer-id"))).toMatchObject({ echoedRunId: "run-1", attempts: 1 });
+    expect(await qm.enqueueSending({ taskId: "no-such-task", harnessId: null, source: "steer", raw: "x" }, "run-1")).toBeNull();
+  });
+
+  test("markSending goes through the task's lock and refuses another task's message", async () => {
+    const a = mkTask().id;
+    const b = mkTask().id;
+    const m = await put(a, "mine");
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const holder = qm.withTaskQueue(a, async () => {
+      order.push("holder-start");
+      await gate;
+      order.push("holder-end");
+    });
+    const marking = qm.markSending(m.id, "run-x").then(() => order.push("marked"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order).toEqual(["holder-start"]); // waits for the lock
+    release();
+    await holder;
+    await marking;
+    expect(order).toEqual(["holder-start", "holder-end", "marked"]);
+    expect(await qm.withTaskQueue(b, (q) => q.markSending(m.id, "run-y"))).toBeNull();
+  });
+});
+
+describe("S23: every queue write goes through the per-task lock", () => {
+  test("no production file but queued-inputs.ts writes a queued_inputs row directly", async () => {
+    const { readdirSync, readFileSync, statSync } = await import("node:fs");
+    const root = path.join(import.meta.dir, "..");
+    const writes = /\bqueuedInputs\s*\.\s*(enqueue|markSending|setState|claimNext|markDelivered|markUncertain|requeue|remove|moveToBacklog|releaseHold|deleteForTask|reorder|revokeDelivery|sweepAfterCrash|startRunWithMessage)\s*\(/;
+    const offenders: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const full = path.join(dir, name);
+        if (statSync(full).isDirectory()) {
+          if (name === "node_modules" || name === "db-core") continue;
+          walk(full);
+        } else if (/\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== "queued-inputs.ts") {
+          readFileSync(full, "utf8").split("\n").forEach((line, i) => {
+            if (writes.test(line) && !line.trimStart().startsWith("//")) offenders.push(`${path.relative(root, full)}:${i + 1}`);
+          });
+        }
+      }
+    };
+    walk(root);
+    expect(offenders).toEqual([]);
+  });
+});

@@ -177,6 +177,30 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
   });
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("orphanRuns after the routes opened (review M10)", () => {
+  test("an orphan write for an older run leaves the task alone while a newer run of it is live, and says so", async () => {
+    const task = await insertTask({ column: "running" });
+    const older = await insertRun(task.id);
+    const newer = await insertRun(task.id);
+    await rpc.call("tasks", "update", [task.id, { runId: newer.id }]);
+    const result = await rpc.op("orchestrator.orphanRuns", [[{ id: older.id, task_id: task.id, copilot: false }], Date.now()]);
+    expect(result).toEqual([{ id: older.id, orphaned: true, taskReset: false }]);
+    expect((await getRun(older.id))?.status).toBe("orphaned");
+    expect((await getRun(newer.id))?.status).toBe("running");
+    expect((await getTask(task.id))?.column).toBe("running");
+    expect((await getTask(task.id))?.runId).toBe(newer.id);
+  });
+
+  test("a run that is no longer running (a Stop settled it) is not rewritten to orphaned and gets no status line", async () => {
+    const task = await insertTask({ column: "ready" });
+    const stopped = await insertRun(task.id, { status: "cancelled" });
+    const result = await rpc.op("orchestrator.orphanRuns", [[{ id: stopped.id, task_id: task.id, copilot: false }], Date.now()]);
+    expect(result).toEqual([{ id: stopped.id, orphaned: false, taskReset: false }]);
+    expect((await getRun(stopped.id))?.status).toBe("cancelled");
+    expect(((await rpc.call("runs", "events", [stopped.id])) as unknown[]).length).toBe(0);
+  });
+});
+
 describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshot and stamp reads", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("taskSnapshot reads the task, its harness and its hold in one hop", async () => {
     const task = await insertTask({ column: "running" });

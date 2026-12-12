@@ -115,7 +115,7 @@ multiplexer on Windows any more. What differs on Windows:
   source runtime's size and modification time, so the app's `bun.exe` and the compiled `agetor.exe` of one
   build get different folders and a copy a running host holds open is never written over). The copy is
   asynchronous (about 100 MB, scanned by Defender as it is written), goes to a temporary name and is
-  renamed, and a copy that already has the right size is reused. A failure is a
+  renamed, and a copy that already has the right size is reused; when the rename is refused because another core made the same copy first (a host holds it open) and a copy of the right size is there, that copy is used. The bundled host script (`agent-host.js`) is copied the same way (`prepareHostScript`) into the same folder and run from there, so nothing the host runs stays open in the app folder. A failure is a
   `HostRuntimeCopyError` and the agent is not started. The host's working directory is the data folder.
   On other platforms nothing is copied. Boot reconciliation (`reconcileOrphans`) calls `pruneStaleHostRuntimes` (`host/launcher.ts`,
   not awaited) after the hosts are reconciled: it removes the copies this core would not launch from, and a

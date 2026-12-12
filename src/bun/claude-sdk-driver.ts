@@ -20,9 +20,12 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
+import { readAccountFileText } from "./no-follow.ts";
+import { isImagePath } from "../shared/attachments.ts";
+import { REFS_HEADING } from "../shared/refs.ts";
 import { queuedInputs, runs } from "./db-async.ts";
 import { buildClaudeLaunch, CLAUDE_REJECT_MESSAGE, claudeLimits, type BuildClaudeLaunchInput } from "./claude-sdk-options.ts";
-import { jsonlPathFor } from "./claude-session-path.ts";
+import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import {
   attachTailer,
   clearContinuationWatchdog,
@@ -34,6 +37,7 @@ import {
   hasRead,
   makeTailerState,
   openTurnSlot,
+  rebaseFile,
   transcriptHasRead,
   resumeJsonlOffset,
   switchFile,
@@ -44,6 +48,7 @@ import {
 } from "./claude-session-tailer.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX, userLineHasHumanContent, type ParsedJsonlEvent } from "./claude-transcript.ts";
 import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGrant } from "./claude-trust.ts";
+import { repairClaudeSettings } from "./hook-installer.ts";
 import { HostClient, HostGoneError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
 import { launchWhenFree } from "./launch-wait.ts";
@@ -101,9 +106,14 @@ export interface SdkDriverHooks {
   holdChanged(taskId: string, holding: boolean): void;
   /** A `rate_limit_event` the host reported (any status), as Claude wrote it: the usage meter takes its numbers. Never throws into the driver. */
   rateLimit(taskId: string, event: { type: "rate_limit_event"; rate_limit_info: Record<string, unknown> }): void;
+  /**
+   * The conversation moved to a new session id (`/clear`, F8) and its file exists, with no open run of the host's session to
+   * save it on: the task's latest run keeps it, so the next host resumes the new conversation. Fire and forget.
+   */
+  sessionIdChanged(taskId: string, sessionId: string): void;
 }
 
-let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {} };
+let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} };
 export function setSdkDriverHooks(h: SdkDriverHooks): void {
   hooks = h;
 }
@@ -175,6 +185,12 @@ interface RunEntry {
   onChunk: ChunkHandler;
   /** Messages this run carries: its first one and every one folded into it. */
   msgIds: Set<string>;
+  /** The message that started the run (null for a continuation): only the ones folded into it are asked about at a turn's end (rule 4). */
+  firstMsg: string | null;
+  /** Folded messages whose own `user` line was seen at an earlier turn's end: they started a turn of their own, and the next turn that ends the run is theirs. */
+  ownTurn: Set<string>;
+  /** Where this run's session id is saved (`/clear` gives the conversation a new one). */
+  onSessionId: ((id: string) => void) | null;
   slot: TurnSlot | null;
   resolve: (code: number) => void;
   reject: (err: Error) => void;
@@ -244,7 +260,6 @@ interface SessionInit {
   cwd: string;
   sessionId: string;
   readConfigDir: string;
-  onSessionId?: (id: string) => void;
   /** True for a core restart: records older than `beginAt` are a replay. */
   replay: boolean;
   /**
@@ -310,8 +325,14 @@ export class SdkSession {
    * Each waits here, keyed by the request id, until a run is open; the host's `answered` or `ask-gone` takes it out.
    */
   private readonly parkedAsks = new Map<string, Extract<HostRecord, { k: "ask" }>>();
-  /** A replayed `turn` that no open run could take yet: kept so a run the transcript opens later can take it. */
-  private readonly onSessionId?: (id: string) => void;
+  private readonly readConfigDir: string;
+  /** The `cmd` records of prompts seen so far: a turn with no ids matches only a run whose message was already sent (§3.4 rule 2, "at that point in the log"). */
+  private readonly cmdMsgs = new Set<string>();
+  /** A `turn` of this host carried ids of ours: every later turn with none belongs to a continuation (rule 6). */
+  private hostSentIds = false;
+  /** Where the transcript cursor of this host's first conversation file starts (`launched.transcriptStart`), applied once the first `session` record names the file. */
+  private transcriptStart = 0;
+  private sawSession = false;
   private fileWait: ReturnType<typeof setTimeout> | null = null;
   /** The tailer is attached to the transcript file: it can be read on demand (an ask that waits for a run). */
   private tailerAttached = false;
@@ -331,7 +352,7 @@ export class SdkSession {
       this.resolveReplayDone = r;
     });
     if (this.replayFinished) this.resolveReplayDone();
-    this.onSessionId = init.onSessionId;
+    this.readConfigDir = init.readConfigDir;
     this.exited = new Promise<void>((r) => {
       this.resolveExited = r;
     });
@@ -522,6 +543,26 @@ export class SdkSession {
     return this.wakeupCount > 0 || this.tasksNow.some((t) => t.ambient !== true);
   }
 
+  /** The host's first `session` record was handled: Claude Code has started the session (`init`). */
+  get initialised(): boolean {
+    return this.sawSession;
+  }
+
+  private initWaiters: Array<() => void> = [];
+  /** Run `fn` once the session has seen `init` (now, when it has). A failure of `fn` is its own. */
+  afterInit(fn: () => unknown): void {
+    if (this.sawSession) {
+      void Promise.resolve().then(fn).catch((e: unknown) => console.warn(`[claude-sdk-driver] a setting that waited for init failed:`, e));
+      return;
+    }
+    this.initWaiters.push(() => void Promise.resolve().then(fn).catch((e: unknown) => console.warn(`[claude-sdk-driver] a setting that waited for init failed:`, e)));
+  }
+
+  /** The log is still being replayed after a restart (records older than the connection are being handled). */
+  get replaying(): boolean {
+    return !this.replayFinished;
+  }
+
   /** False while the log is still being replayed after a restart: the list `holdsWork` reads is not the host's last yet. */
   get holdKnown(): boolean {
     return this.ended || this.replayFinished;
@@ -583,7 +624,16 @@ export class SdkSession {
   // -- runs ------------------------------------------------------------------------------------------------------------------
 
   /** Add a run to this session and give it a slot in the tailer. */
-  addRun(a: { runId: string; onChunk: ChunkHandler; msgId: string | null; msgIds?: readonly string[]; continuation?: boolean; bootReplay?: boolean; onOrphan?: () => void }): { entry: RunEntry; agent: SdkAgent } {
+  addRun(a: {
+    runId: string;
+    onChunk: ChunkHandler;
+    msgId: string | null;
+    msgIds?: readonly string[];
+    continuation?: boolean;
+    bootReplay?: boolean;
+    onOrphan?: () => void;
+    onSessionId?: (id: string) => void;
+  }): { entry: RunEntry; agent: SdkAgent } {
     let resolve!: (code: number) => void;
     let reject!: (err: Error) => void;
     const done = new Promise<number>((res, rej) => {
@@ -595,6 +645,9 @@ export class SdkSession {
       runId: a.runId,
       onChunk: a.onChunk,
       msgIds: new Set([...(a.msgId ? [a.msgId] : []), ...(a.msgIds ?? [])]),
+      firstMsg: a.msgId ?? a.msgIds?.[0] ?? null,
+      ownTurn: new Set(),
+      onSessionId: a.onSessionId ?? null,
       slot: null,
       resolve,
       reject,
@@ -686,7 +739,10 @@ export class SdkSession {
    */
   async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[] }): Promise<{ acked: boolean; settled: Promise<void> }> {
     this.ownMessageIds.add(a.msg);
-    const sending = this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(a.images ? { images: a.images } : {}) }, `prompt-${a.msg}`);
+    // The images of a message are the image files its references block names; the host reads each without following links and the
+    // path stays in the text, so a file it cannot attach changes nothing (§3.6).
+    const images = a.images ?? imagePathsOf(a.text);
+    const sending = this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(images.length > 0 ? { images } : {}) }, `prompt-${a.msg}`);
     sending.catch(() => {}); // the caller may stop waiting: a later rejection is its `settled` to handle, not an unhandled one
     let timer: ReturnType<typeof setTimeout> | undefined;
     const waited = new Promise<"waiting">((resolve) => {
@@ -703,6 +759,9 @@ export class SdkSession {
   /** Stop (P19): `stop` asks the host to interrupt, stop the background tasks and end the session; unread ids come back in the `sdk stop` event. */
   async stopRun(entry: RunEntry): Promise<void> {
     entry.stopRequested = true;
+    // `stop` ends the host's session: nothing the transcript says from here on opens a run (a notification the stop produced
+    // is not a continuation; it would fail Blocked when the host exits).
+    this.stopping = true;
     if (this.ended) {
       await this.finishStopped(entry);
       return;
@@ -767,11 +826,18 @@ export class SdkSession {
       case "launched":
         this.sawLaunch = true;
         this.agentPid = r.agent.pid;
+        // A replay reads the first conversation file from where this host's launch found its end, as the live run did (S15).
+        if (this.replayMode && typeof r.transcriptStart === "number" && r.transcriptStart > 0) {
+          this.transcriptStart = r.transcriptStart;
+          if (!this.sawSession && this.tailer.offset === 0) this.tailer.offset = r.transcriptStart;
+        }
         return;
       case "out":
       case "err":
       case "sent":
+        return;
       case "cmd":
+        if (r.type === "prompt" && r.msg) this.cmdMsgs.add(r.msg);
         return;
       case "session":
         await this.onSession(r.id);
@@ -821,16 +887,43 @@ export class SdkSession {
   }
 
   private async onSession(id: string): Promise<void> {
-    try {
-      this.onSessionId?.(id);
-    } catch {
-      /* a stamp failure never fails the run */
+    const first = !this.sawSession;
+    this.sawSession = true;
+    if (first) for (const w of this.initWaiters.splice(0)) w();
+    if (this.tailer.sessionId === id) {
+      if (first && this.replayMode && this.transcriptStart > 0 && this.tailer.offset === 0) this.tailer.offset = this.transcriptStart;
+      this.stampSessionId(id);
+      return;
     }
-    if (this.tailer.sessionId !== id) {
-      // `/clear` (F8): the conversation moved to a new session file.
-      await switchFile(this.tailer, id, { jsonlPath: jsonlPathFor(this.cwd, id, path.dirname(path.dirname(path.dirname(this.tailer.jsonlPath)))) }).catch((e: unknown) =>
-        console.warn(`[claude-sdk-driver] following the new session file failed:`, e),
-      );
+    const jsonlPath = jsonlPathFor(this.cwd, id, this.readConfigDir);
+    // A replay's first `session` is the file the host's conversation STARTED in, which is not the file the run row holds once
+    // `/clear` has moved the conversation on: the replay starts there, untagged, as the first process read it, and follows the
+    // later records as the switches they were (a switch tags every line, so lines saved before it would be saved again).
+    if (first && this.replayMode && rebaseFile(this.tailer, id, jsonlPath, this.transcriptStart)) return;
+    // `/clear` (F8): the conversation moved to a new session file. Its id is saved once the file exists.
+    await switchFile(this.tailer, id, { jsonlPath, onSessionFileReady: (sid) => this.stampSessionId(sid) }).catch((e: unknown) =>
+      console.warn(`[claude-sdk-driver] following the new session file failed:`, e),
+    );
+  }
+
+  /**
+   * Save the conversation's session id on the runs that carry it (§7.4: "`/clear`: new session id saved on the run"): every open
+   * run of this host, which includes the one that sent `/clear`, and the task's latest run, so that the next host resumes the
+   * conversation as it is now and not as it was before `/clear`.
+   */
+  private stampSessionId(id: string): void {
+    for (const run of this.runs) {
+      if (run.settled || !run.onSessionId) continue;
+      try {
+        run.onSessionId(id);
+      } catch {
+        /* a stamp failure never fails the run */
+      }
+    }
+    try {
+      hooks.sessionIdChanged(this.taskId, id);
+    } catch {
+      /* the orchestrator's own failures are its own */
     }
   }
 
@@ -957,6 +1050,9 @@ export class SdkSession {
       if (replay) await drainUntil(this.tailer, r.at).catch(() => undefined);
       else await drainForTurnEnd(this.tailer).catch(() => undefined);
     };
+    // Rule 6: once a turn of this host has carried ids of ours, a turn with none is a wake-up or a task answer, never one of our runs.
+    const sentIdsBefore = this.hostSentIds;
+    if (r.uuids.length > 0) this.hostSentIds = true;
     // 1. The run this turn belongs to (§3.4 rules 1 and 2): by the ids it read.
     const rows = (await Promise.all(r.uuids.map((u) => queuedInputs.get(u).catch(() => null)))).filter((x) => x !== null && x !== undefined);
     let run = this.runs.find((x) => !x.settled && r.uuids.some((u) => x.msgIds.has(u)));
@@ -968,13 +1064,15 @@ export class SdkSession {
     }
     if (!run) {
       await drain();
-      if (r.uuids.length === 0 && r.origin !== "task-notification") {
-        // Rule 2: a turn that read none of our messages and did not come from a finished background task ends the
-        // OLDEST open run of ours; only a notification-origin turn (or ids that are not ours) belongs to a run the
-        // transcript opened.
-        run = this.runs.find((x) => !x.settled && !x.continuation) ?? this.runs.find((x) => !x.settled && x.continuation);
+      if (r.uuids.length === 0 && r.origin !== "task-notification" && !sentIdsBefore) {
+        // Rule 2: a turn that read none of our messages and did not come from a finished background task ends the OLDEST open
+        // run of ours, among the runs whose message the log already shows sent AT THIS POINT (a replay must not hand a turn that
+        // came before a run's message to that run). Only a notification-origin turn (or ids that are not ours) belongs to a run
+        // the transcript opened.
+        const sent = (x: RunEntry): boolean => x.msgIds.size === 0 || [...x.msgIds].some((m) => this.cmdMsgs.has(m));
+        run = this.runs.find((x) => !x.settled && !x.continuation && sent(x)) ?? this.runs.find((x) => !x.settled && x.continuation);
       } else {
-        // A finished background task, a wake-up: the continuation run the transcript opened (reading its lines opens it).
+        // A finished background task, a wake-up (rule 6): the continuation run the transcript opened (reading its lines opens it).
         run = this.runs.find((x) => !x.settled && x.continuation);
       }
       if (!run) return;
@@ -987,13 +1085,18 @@ export class SdkSession {
       await this.finishStopped(run);
       return;
     }
-    // 3. A message folded into the run that Claude has not read keeps the run open (rule 4): it starts its own turn.
+    // 3. A message folded into the run that THIS turn has not read keeps the run open (rule 4): it starts a turn of its own. It is
+    // read in this turn only when the turn's record lists it, or (a `claude` that sends no ids) a `queued_command` attachment
+    // carries it. Its own `user` line is never a read: that line starts the NEXT turn. A replay looks no further than this turn.
     for (const m of run.msgIds) {
-      if (r.uuids.includes(m)) continue;
-      if (!(await hasRead(this.tailer, m).catch(() => false))) {
-        for (const u of r.uuids) await markDelivered(u, run.runId).catch(() => undefined);
-        return;
-      }
+      if (m === run.firstMsg || r.uuids.includes(m)) continue;
+      if (await hasRead(this.tailer, m, { marker: "folded", replay }).catch(() => false)) continue;
+      // Its `user` line is on disk already: it began a turn that is still to end. That turn's record is its read, also for a
+      // `claude` that lists no ids.
+      if (run.ownTurn.has(m)) continue;
+      if (await hasRead(this.tailer, m).catch(() => false)) run.ownTurn.add(m);
+      for (const u of r.uuids) await markDelivered(u, run.runId).catch(() => undefined);
+      return;
     }
     for (const m of new Set([...r.uuids, ...run.msgIds])) await markDelivered(m, run.runId).catch(() => undefined);
     if (!r.ok) {
@@ -1004,19 +1107,21 @@ export class SdkSession {
         run.onChunk(
           "status",
           `${HARNESS_LIMIT_STATUS_PREFIX}${JSON.stringify({ reason: "quota", resetAtMs: l?.resetAtMs ?? null, message: text.slice(0, 300), source: "claude-sdk" })}`,
+          `sdklimit:${this.hostId}:${r.seq}`,
         );
       } else if (this.authError && !text.includes(this.authError)) {
         text = r.error ? `${text} — ${this.authError}` : this.authError;
       }
-      if (this.authState && !this.limitRejected) {
-        // The typed result the "Sign in" action is shown for; the turn's own error line follows.
-        const signIn: ClaudeSignInStatus = { state: this.authState, message: (this.authError ?? text).slice(0, 500) };
-        run.onChunk("status", `${CLAUDE_SIGN_IN_STATUS_PREFIX}${JSON.stringify(signIn)}`);
-        this.authState = null;
+      if (!this.limitRejected) {
+        const signIn = this.signInStatus(text);
+        if (signIn) {
+          run.onChunk("status", signIn, `sdksignin:${this.hostId}:${r.seq}`);
+          this.authState = null;
+        }
       }
       this.limitRejected = null;
       this.limitSignal = null;
-      run.onChunk("status", `${CLAUDE_API_ERROR_STATUS_PREFIX}${text}`);
+      run.onChunk("status", `${CLAUDE_API_ERROR_STATUS_PREFIX}${text}`, `sdkerror:${this.hostId}:${r.seq}`);
       await this.settleRun(run, 1);
       return;
     }
@@ -1025,6 +1130,13 @@ export class SdkSession {
     this.limitSignal = null;
     run.onChunk("status", "turn complete", `sdkturn:${this.hostId}:${r.seq}`);
     await this.settleRun(run, 0);
+  }
+
+  /** The typed result the "Sign in" action is shown for (T42), or null when the host reported no sign-in problem. The turn's own error line follows it. */
+  private signInStatus(text: string): string | null {
+    if (!this.authState) return null;
+    const signIn: ClaudeSignInStatus = { state: this.authState, message: (this.authError ?? text).slice(0, 500) };
+    return `${CLAUDE_SIGN_IN_STATUS_PREFIX}${JSON.stringify(signIn)}`;
   }
 
   /** The one place a run ends: its `done` resolves and `attachDoneHandler` does the rest. */
@@ -1056,7 +1168,9 @@ export class SdkSession {
    */
   private async settleMessages(runId: string, ids: readonly string[]): Promise<void> {
     for (const id of ids) {
-      if (await hasRead(this.tailer, id).catch(() => false)) await markDelivered(id, runId).catch(() => undefined);
+      // What Stop cancelled before Claude took it (`sdk stop`'s `unread`: the ones it listed and the ones the interrupt cancelled) was
+      // not read, whatever the transcript's line for it shows: a message cancelled mid-fold is not delivered, it goes to the tray.
+      if (!this.stopUnread.includes(id) && (await hasRead(this.tailer, id).catch(() => false))) await markDelivered(id, runId).catch(() => undefined);
       else await requeue(id).catch(() => undefined); // not read: waiting again, so it can go to the tray
     }
     // While the host is alive it may still read the queue: only what waits moves (every unread message was put back
@@ -1086,8 +1200,12 @@ export class SdkSession {
       }
       if (await this.resendIfUnread(run)) continue;
       const reason = `the agent ended before its turn did${r.code !== null ? ` (exit ${r.code})` : r.signal ? ` (${r.signal})` : ""}${detail ? `: ${detail}` : ""}`;
+      // A sign-in failure the host recorded at its exit (an `auth` event before `exit`) is shown as "Sign in" (T42), as at a `turn`.
+      const signIn = this.signInStatus(reason);
+      if (signIn) run.onChunk("status", signIn, `sdksignin:${this.hostId}:${r.seq}:${run.runId}`);
       await this.failRun(run, reason);
     }
+    this.authState = null;
     await this.afterEnd();
   }
 
@@ -1100,8 +1218,11 @@ export class SdkSession {
         await this.finishStopped(run);
         continue;
       }
+      const signIn = this.signInStatus(detail);
+      if (signIn) run.onChunk("status", signIn, `sdksignin:${this.hostId}:${r.seq}:${run.runId}`);
       await this.failRun(run, `the agent did not start: ${detail}`);
     }
+    this.authState = null;
     await this.afterEnd();
   }
 
@@ -1130,9 +1251,12 @@ export class SdkSession {
     const hadEnd = this.sawEnd;
     this.markEnded();
     this.finishReplay();
-    if (!hadEnd && this.runs.length > 0) {
-      // No `exit` record: the host was killed. Its agent may have outlived it (§3.5): end what is left.
+    if (!hadEnd) {
+      // No `exit` record: the host was killed. Its agent may have outlived it (§3.5): end what is left, with a run open or not
+      // (a host that died idle, or after the turn ended, leaves an agent too). Rule 5: the next message's new agent starts after it.
       await endHostLeftovers(dataDir, this.hostId).catch(() => undefined);
+    }
+    if (!hadEnd && this.runs.length > 0) {
       for (const run of [...this.runs]) {
         if (run.stopRequested) {
           await this.finishStopped(run);
@@ -1267,8 +1391,61 @@ async function seenFor(taskId: string): Promise<Set<string>> {
   }
 }
 
+/**
+ * The image files a message carries: the absolute image paths its references block lists (`Referenced files/folders:` and one
+ * `- <path>` bullet per file, the last paragraph of the text, as `appendReferences` writes it). A relative path is not an image
+ * of the task's: the host would read it from its own folder.
+ */
+export function imagePathsOf(text: string): string[] {
+  const paragraphs = text.split(/\n\s*\n/);
+  const lines = (paragraphs[paragraphs.length - 1] ?? "").split(/\r\n|\r|\n/);
+  if (lines[0]?.trim() !== REFS_HEADING) return [];
+  const found: string[] = [];
+  for (const line of lines.slice(1)) {
+    const m = /^- (.+)$/.exec(line);
+    if (m && path.isAbsolute(m[1]!) && isImagePath(m[1]!) && !found.includes(m[1]!)) found.push(m[1]!);
+  }
+  return found;
+}
+
+/** What the user's own Claude settings say about background commands: `BASH_DEFAULT_TIMEOUT_MS` and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`. */
+export interface UserCommandSettings {
+  userBashDefaultTimeoutMs: number | null;
+  backgroundTasksDisabled: boolean;
+}
+
+const TRUTHY = /^(1|true|yes|on)$/i;
+
+/**
+ * The user's own command settings (plan §3.6): the agent's environment, and the `env` block of the user-level `settings.json` in the
+ * config folder the agent runs with, which Claude applies on top of the environment. The project's own settings files are inside the
+ * task's folder and are not read here (the core never reads in a task's directory); the launch's own layer wins over every
+ * settings file anyway, so the only thing a file changes is when a foreground command moves to the background.
+ */
+export function userCommandSettings(env: Record<string, string | undefined>, configDir: string): UserCommandSettings {
+  let fileEnv: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(readAccountFileText(path.join(configDir, "settings.json"), 1_000_000));
+    const e = parsed && typeof parsed === "object" ? (parsed as { env?: unknown }).env : undefined;
+    if (e && typeof e === "object" && !Array.isArray(e)) fileEnv = e as Record<string, unknown>;
+  } catch {
+    /* no file, or one that is not readable JSON: the environment alone decides */
+  }
+  const pick = (key: string): string | undefined => {
+    const v = fileEnv[key] ?? env[key];
+    return typeof v === "string" || typeof v === "number" ? String(v).trim() : undefined;
+  };
+  const timeout = Number(pick("BASH_DEFAULT_TIMEOUT_MS"));
+  return {
+    userBashDefaultTimeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : null,
+    backgroundTasksDisabled: TRUTHY.test(pick("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") ?? ""),
+  };
+}
+
 /** The launch of a host for one run: the options the SDK mode takes, from what the spawn path built. */
 function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
+  const user = userCommandSettings(a.env, a.readConfigDir);
+  const firstImages = imagePathsOf(a.prompt);
   const claude = buildClaudeLaunch({
     mode: a.mode,
     model: a.model,
@@ -1281,6 +1458,9 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     configDir: a.envConfigDir,
     claudeBin: a.claudeBin,
     claudeVersion: a.claudeVersion ?? null,
+    userBashDefaultTimeoutMs: user.userBashDefaultTimeoutMs,
+    backgroundTasksDisabled: user.backgroundTasksDisabled,
+    firstImages,
   });
   return {
     dataDir,
@@ -1304,7 +1484,7 @@ function hostErrLine(r: HostRecord): string | null {
 }
 
 /** What the host said of a command claude was given: it took it, refused it (with the reason), or said nothing in time. */
-export type CommandResult = { state: "applied" } | { state: "refused"; reason: string } | { state: "unconfirmed" };
+export type CommandResult = { state: "applied" } | { state: "refused"; reason: string } | { state: "unconfirmed" } | { state: "queued" };
 
 /**
  * A start never fails because another host of the task is between its `.launch` and its `.json`, is alive, or is not yet
@@ -1344,10 +1524,13 @@ export async function launchHostParked(
   launch: typeof launchHost = launchHost,
   wait?: Parameters<typeof launchWhenFree>[1],
 ): Promise<{ launched: Awaited<ReturnType<typeof launchHost>>; parkAt: number }> {
+  // The transcript folder is named after the directory's real path: resolve it once, disclaimed (CLAUDE.md, disclaim rule).
+  await rememberClaudeCwd(a.cwd);
   let parkAt = 0;
   const launched = await launchHostWhenFree(a, (options) => {
     parkAt = a.session.resume ? resumeJsonlOffset(jsonlPathFor(a.cwd, a.session.id, a.readConfigDir)) : 0;
-    return launch(options);
+    // The host logs it in `launched`: a replay starts its transcript cursor where the live run's started (S15).
+    return launch(options.claude && parkAt > 0 ? { ...options, claude: { ...options.claude, transcriptStart: parkAt } } : options);
   }, wait);
   return { launched, parkAt };
 }
@@ -1359,6 +1542,22 @@ export async function launchHostParked(
  */
 export async function spawnClaudeSdk(a: SdkSpawnArgs): Promise<SdkAgent> {
   assertClaudeTrustGrant(a.trustGrant, { taskId: a.taskId, runId: a.runId });
+  launching.set(a.taskId, (launching.get(a.taskId) ?? 0) + 1);
+  try {
+    // Claude reads `<cwd>/.claude/settings.local.json` (the SDK's `local` source): strip what an older build left in it (a dead
+    // approval hook, an `mcpServers.agetor` registration) and, in Agetor's own worktrees, the permission rules Claude would reject.
+    await repairClaudeSettings(a.cwd);
+    return await spawnClaudeSdkLaunched(a);
+  } finally {
+    const left = (launching.get(a.taskId) ?? 1) - 1;
+    if (left <= 0) {
+      launching.delete(a.taskId);
+      pendingSettings.delete(a.taskId); // a launch that never produced a session leaves no change behind
+    } else launching.set(a.taskId, left);
+  }
+}
+
+async function spawnClaudeSdkLaunched(a: SdkSpawnArgs): Promise<SdkAgent> {
   const { launched, parkAt } = await launchHostParked(a);
   if (launched.outcome === "failed") {
     await cleanupHostFiles(dataDir, launched.id, { allRunsSettled: true }).catch(() => undefined);
@@ -1371,14 +1570,14 @@ export async function spawnClaudeSdk(a: SdkSpawnArgs): Promise<SdkAgent> {
     cwd: a.cwd,
     sessionId: a.session.id,
     readConfigDir: a.readConfigDir,
-    onSessionId: a.onSessionId,
     replay: false,
     parkAt,
     seen: await seenFor(a.taskId),
   });
   sessions.get(a.taskId)?.disposeWithoutStopping();
   sessions.set(a.taskId, session);
-  const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.messageId });
+  const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.messageId, ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}) });
+  flushPendingSettings(a.taskId, session);
   if (launched.outcome === "unknown") a.onChunk("status", "the agent host is still starting — reconnecting");
   return agent;
 }
@@ -1441,13 +1640,13 @@ export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: str
  */
 export function startRunOnLiveHost(
   taskId: string,
-  a: { runId: string; msg: string; text: string; onChunk: ChunkHandler; images?: string[] },
+  a: { runId: string; msg: string; text: string; onChunk: ChunkHandler; images?: string[]; onSessionId?: (id: string) => void },
 ): { agent: SdkAgent; hostId: string; deliver: () => Promise<{ acked: boolean; settled: Promise<void> }>; abandon: () => Promise<void>; isOpen: () => boolean } | null {
   const s = liveSdkSession(taskId);
   // A continuation run the transcript opened is no reason to start another host: this run waits behind it on the same host
   // (the host's `turn` for the continuation carries the task-notification origin, which settles the continuation, not this run).
   if (!s || s.hasRegularOpenRun()) return null;
-  const { agent, entry } = s.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.msg });
+  const { agent, entry } = s.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.msg, ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}) });
   return {
     agent,
     hostId: s.hostId,
@@ -1475,7 +1674,9 @@ export function sdkHoldOf(taskId: string): { holding: boolean; count: number; kn
 /** Read what the task's transcript holds on disk now, without waiting (the release of a hold looks for a continuation first). */
 export function drainSdkTranscript(taskId: string): boolean {
   const s = sessions.get(taskId);
-  return s && !s.disposed ? drainSessionFileSync(s.tailer) : false;
+  // Not during a replay: it reads the transcript only as far as each `turn` record's time says (rule 1), and a drain from outside
+  // would hand the next turn's lines to the turn before it.
+  return s && !s.disposed && !s.replaying ? drainSessionFileSync(s.tailer) : false;
 }
 
 /** What a task's host reports as running in the background: its `tasks` list (ambient items marked) and the wake-ups Claude scheduled. */
@@ -1539,18 +1740,40 @@ export async function stopSdkHeldWork(taskId: string): Promise<boolean> {
 
 // -- live changes of mode, model and effort (§7.4) ---------------------------------------------------------------------------
 
-/** Apply a change of mode, model or effort to the task's live host: Claude Code keeps its conversation and takes the new value from its next step. */
-export async function applySdkSettings(
-  taskId: string,
-  change: { mode?: string; model?: string; effort?: string },
-): Promise<"no-session" | { mode?: CommandResult; model?: CommandResult; effort?: CommandResult }> {
-  const s = liveSdkSession(taskId);
-  if (!s) return "no-session";
+/** What a change of mode, model and effort asks for. */
+export type SdkSettingsChange = { mode?: string; model?: string; effort?: string };
+type SdkSettingsResult = { mode?: CommandResult; model?: CommandResult; effort?: CommandResult };
+
+/** Changes asked for while the task's host was being started (no session to send them to yet): sent once the session has seen `init`. */
+const pendingSettings = new Map<string, SdkSettingsChange>();
+/** Tasks whose host is being started right now (`spawnClaudeSdk` between its call and the session it registers). */
+const launching = new Map<string, number>();
+
+/** Whether a host of the task is being started: a live change made now is kept for it, not dropped (S19). */
+export function sdkLaunchInProgress(taskId: string): boolean {
+  return launching.has(taskId);
+}
+
+/** The session's own `init`, as the host's first `session` record: the settings that waited for it go now. */
+function flushPendingSettings(taskId: string, session: SdkSession): void {
+  const change = pendingSettings.get(taskId);
+  if (!change) return;
+  pendingSettings.delete(taskId);
+  session.afterInit(() => sendSettingsNow(session, change, false));
+}
+
+/** Send each setting to the host. With `await` true the host's own result for each is waited for; otherwise the commands are only handed over (the client keeps them through a lost connection and sends them again after the reconnect, and the host dedupes on the id). */
+async function sendSettingsNow(s: SdkSession, change: SdkSettingsChange, wait: boolean): Promise<SdkSettingsResult> {
   const tag = Date.now().toString(36);
-  const out: { mode?: CommandResult; model?: CommandResult; effort?: CommandResult } = {};
+  const out: SdkSettingsResult = {};
   // One at a time: the host's refusals carry the command's name, not its id, so two in flight could not be told apart.
   const one = async (which: "mode" | "model" | "effort", value: string): Promise<CommandResult> => {
     const type = `set-${which}`;
+    const id = `${type}-${value}-${tag}`;
+    if (!wait) {
+      s.send(type, { value }, id).catch((e: unknown) => console.warn(`[claude-sdk-driver] ${type} was not taken by host ${s.hostId}:`, e));
+      return { state: "queued" };
+    }
     const watch = s.watchResult((r) => {
       const line = hostErrLine(r);
       if (line !== null && (line.startsWith(type) || (which === "mode" && line.startsWith("bypass applies")))) return { state: "refused", reason: line };
@@ -1558,7 +1781,7 @@ export async function applySdkSettings(
       return null;
     });
     try {
-      await s.send(type, { value }, `${type}-${value}-${tag}`);
+      await s.send(type, { value }, id);
     } catch (e) {
       watch.cancel();
       return { state: "refused", reason: e instanceof Error ? e.message : String(e) };
@@ -1569,6 +1792,35 @@ export async function applySdkSettings(
   if (change.model) out.model = await one("model", change.model);
   if (change.effort) out.effort = await one("effort", change.effort);
   return out;
+}
+
+/**
+ * Apply a change of mode, model or effort to the task's live host: Claude Code keeps its conversation and takes the new value from
+ * its next step. A host that is still starting (no `init` yet) or whose connection is down is not "no session": the change waits
+ * for `init` or is handed to the client, which sends it again after the reconnect (§7.4), and the answer says it is queued.
+ */
+export async function applySdkSettings(taskId: string, change: SdkSettingsChange): Promise<"no-session" | SdkSettingsResult> {
+  const s = sessions.get(taskId);
+  if (!s || s.ended || s.disposed) {
+    if (!launching.has(taskId)) return "no-session";
+    // The host is being started: the session does not exist yet. The change is sent once it has seen `init`.
+    pendingSettings.set(taskId, { ...pendingSettings.get(taskId), ...change });
+    return queuedAll(change);
+  }
+  if (!s.initialised) {
+    s.afterInit(() => sendSettingsNow(s, change, false));
+    return queuedAll(change);
+  }
+  if (!s.client.connected) return sendSettingsNow(s, change, false);
+  return sendSettingsNow(s, change, true);
+}
+
+function queuedAll(change: SdkSettingsChange): SdkSettingsResult {
+  return {
+    ...(change.mode ? { mode: { state: "queued" as const } } : {}),
+    ...(change.model ? { model: { state: "queued" as const } } : {}),
+    ...(change.effort ? { effort: { state: "queued" as const } } : {}),
+  };
 }
 
 // -- boot (§3.3) -----------------------------------------------------------------------------------------------------------
@@ -1586,6 +1838,8 @@ export interface SdkAttachArgs {
   msgIds: readonly string[];
   /** The host is dead and replay found no end for the run: §3.3 row 8. */
   onOrphan: () => void;
+  /** The run was a continuation the transcript opened (a finished task, a wake-up): its `turn` has no ids and is matched as one (rule 6). */
+  continuation?: boolean;
 }
 
 export type SdkAttachResult =
@@ -1603,13 +1857,13 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
   let session = sessions.get(a.taskId);
   if (!session || session.hostId !== a.hostId) {
     session?.disposeWithoutStopping();
+    await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
     session = new SdkSession({
       taskId: a.taskId,
       hostId: a.hostId,
       cwd: a.cwd,
       sessionId: a.sessionId,
       readConfigDir: a.readConfigDir,
-      onSessionId: a.onSessionId,
       replay: true,
       parkAt: 0,
       seen: await seenFor(a.taskId),
@@ -1617,7 +1871,16 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
     await session.loadOwnMessageIds();
     sessions.set(a.taskId, session);
   }
-  const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: null, msgIds: a.msgIds, bootReplay: true, onOrphan: a.onOrphan });
+  const { agent } = session.addRun({
+    runId: a.runId,
+    onChunk: a.onChunk,
+    msgId: null,
+    msgIds: a.msgIds,
+    bootReplay: true,
+    onOrphan: a.onOrphan,
+    ...(a.continuation ? { continuation: true } : {}),
+    ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}),
+  });
   if (liveness.kind === "dead") deadHostReplays.add(session);
   if (liveness.kind === "unknown") a.onChunk("status", "reconnecting to the agent host");
   return { kind: "attached", agent, liveness };
@@ -1639,8 +1902,14 @@ export interface SdkIdleAttachArgs {
 export async function attachIdleSdkHost(a: SdkIdleAttachArgs): Promise<{ begin: () => void; liveness: HostLiveness }> {
   const liveness = await hostLiveness(dataDir, a.hostId);
   let session = sessions.get(a.taskId);
+  // A host of the task that is not the one this core serves a running run on (a stale one the second boot pass found) never
+  // replaces that session: disposing it would strand the run on a connection nobody reads (S3).
+  if (session && session.hostId !== a.hostId && !session.ended && !session.disposed && session.currentRun()) {
+    return { begin: () => undefined, liveness };
+  }
   if (!session || session.hostId !== a.hostId) {
     session?.disposeWithoutStopping();
+    await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
     session = new SdkSession({
       taskId: a.taskId,
       hostId: a.hostId,
@@ -1705,6 +1974,7 @@ export async function awaitDeadHostReplays(): Promise<string[]> {
  */
 export async function messageReadInTranscript(a: { cwd: string; sessionId: string; readConfigDir: string; messageId: string }): Promise<boolean> {
   if (!a.sessionId) return false;
+  await rememberClaudeCwd(a.cwd);
   return await transcriptHasRead(jsonlPathFor(a.cwd, a.sessionId, a.readConfigDir), a.messageId).catch(() => false);
 }
 
@@ -1832,11 +2102,6 @@ export async function answerHostQuestions(cardId: string, body: { answers?: AskQ
   const made = info.form && info.payload ? formAnswer(info.form, info.payload, body) : questionAnswer(info.questions ?? [], body);
   if (!made.ok) return { ok: false, status: 400, error: made.error };
   return sendAnswer(info, made.answer);
-}
-
-/** The ask cards a task has now (a restart re-creates them from the log; this is for a test). */
-export function hostCardIdsOfTask(taskId: string): string[] {
-  return [...hostCards.values()].filter((c) => c.taskId === taskId).map((c) => c.cardId).concat(activeAskQuestionsForTask(taskId).filter((q) => q.source === "claude-host").map((q) => q.id));
 }
 
 /** Test seam: the live session of a task. */

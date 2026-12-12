@@ -3,9 +3,10 @@
  * from a working directory and the path of the session's JSONL file.
  */
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { effectiveClaudeConfigDir } from "./harness-discovery.ts";
+import { taskDirRealpath } from "./task-dir-fs.ts";
 
 /**
  * Encode an absolute filesystem path the way Claude Code does for its project
@@ -32,20 +33,45 @@ export function encodeProjectPath(cwd: string): string {
 }
 
 /**
- * The project directory name Claude uses for a working directory that may be a symlink (macOS `/tmp` is
- * `/private/tmp`, a project folder linked into another place). Claude runs with the resolved directory as its cwd, so
- * its transcript lands under the resolved path's name; a name taken from the link would look where nothing is written
- * and every reply of the run would go unsaved. A path that cannot be resolved (it is gone, or never existed) keeps its
- * own name.
+ * The real path of each task directory this process has asked about, by the path as the task row spells it. Claude runs
+ * with the resolved directory as its cwd (macOS `/tmp` is `/private/tmp`, a project folder can be linked into another
+ * place), so its transcript lands under the resolved path's name. The core never touches a task's directory itself while
+ * the disclaim switch is on, so the answer comes from {@link rememberClaudeCwd} (a disclaimed `realpath` through
+ * `task-dir-fs`), asked once per launch, attach, rebuild or import, and everything after reads it from here.
+ */
+const resolvedCwds = new Map<string, string>();
+/** More task directories than this in one process is not a real workload: drop the oldest answer, ask again when needed. */
+const RESOLVED_CWDS_MAX = 4096;
+
+/**
+ * Resolve a task's directory once and remember it, so that {@link claudeProjectDirName} and {@link jsonlPathFor} (which
+ * touch no filesystem) name the folder Claude writes under. Call it, awaited, before the first transcript path of a launch,
+ * an attach after a restart, a rebuild or a session import. A directory that cannot be resolved (gone, never existed)
+ * keeps its own name. Returns the path the folder name is derived from.
+ */
+export async function rememberClaudeCwd(cwd: string): Promise<string> {
+  const real = (await taskDirRealpath(cwd)) ?? cwd;
+  resolvedCwds.delete(cwd); // re-insert last: the map's order is the age order
+  resolvedCwds.set(cwd, real);
+  if (resolvedCwds.size > RESOLVED_CWDS_MAX) {
+    const oldest = resolvedCwds.keys().next();
+    if (!oldest.done) resolvedCwds.delete(oldest.value);
+  }
+  return real;
+}
+
+/** Test seam: forget what {@link rememberClaudeCwd} stored. */
+export function __forgetClaudeCwdsForTest(): void {
+  resolvedCwds.clear();
+}
+
+/**
+ * The project directory name Claude uses for a working directory: the name of the path {@link rememberClaudeCwd} resolved
+ * it to, else of the path as given (a directory nobody resolved, a legacy or imported session whose cwd Claude itself
+ * recorded). A pure string derivation: it never reads, stats or resolves anything.
  */
 export function claudeProjectDirName(cwd: string): string {
-  let resolved = cwd;
-  try {
-    resolved = realpathSync.native(cwd);
-  } catch {
-    // keep the name of the path as given
-  }
-  return encodeProjectPath(resolved);
+  return encodeProjectPath(resolvedCwds.get(cwd) ?? cwd);
 }
 
 /** Absolute filesystem path to the JSONL claude writes for this session.
