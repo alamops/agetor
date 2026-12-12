@@ -15,6 +15,7 @@ import {
   GitPullRequest,
   Mail,
   MailOpen,
+  Pencil,
   Play,
   PlayCircle,
   Square,
@@ -31,6 +32,7 @@ import { parseIssueUrl } from "../shared/issue-task.ts";
 import { Column } from "@/components/kanban/Column";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
 import { DiffDialog } from "@/components/kanban/DiffDialog";
+import { EditTaskDialog } from "@/components/kanban/EditTaskDialog";
 import { GitHubDialog, type GitHubItemDetailPrefill, type GitHubPullPrefill } from "@/components/kanban/GitHubDialog";
 import { AppBar } from "@/components/app-bar/AppBar";
 import { isAppMenuAction, isSettingsShortcut, MENU_ACTION_BLOCKING_LAYERS } from "@/lib/app-menu";
@@ -186,6 +188,7 @@ const EMPTY_COLUMN_HINT: Partial<Record<ColumnId, string>> = {
  *  as a type error here instead of rendering an icon-less menu item. */
 const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
   open: FolderOpen,
+  edit: Pencil,
   "open-pipeline": Workflow,
   "review-pipeline": UserCheck,
   start: Play,
@@ -295,6 +298,10 @@ function AppInner() {
   // Full-page view — see `AppView`'s doc comment above.
   const [view, setView] = useState<AppView>({ kind: "board" });
   const [diffTask, setDiffTask] = useState<Task | null>(null);
+  // Task opening in the Edit details dialog (title / prompt / type). Kept as
+  // a snapshot like `diffTask`: the dialog seeds once, and a poll updating the
+  // row underneath must not overwrite an in-progress edit.
+  const [editTask, setEditTask] = useState<Task | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [textQuery, setTextQuery] = useState("");
@@ -2689,6 +2696,7 @@ function AppInner() {
     selected?.id,
     view.kind === "pipeline-run" ? view.taskId : undefined,
     diffTask?.id,
+    editTask?.id,
     taskMenu?.task.id,
   ].filter((id): id is string => !!id);
   const keepTaskIdsKey = keepTaskIds.join(",");
@@ -2724,6 +2732,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     switch (action) {
       case "open":
         setSelected(t);
+        break;
+      case "edit":
+        setEditTask(t);
         break;
       case "open-pipeline":
         openPipelineRun(t.id, { fromBoardCard: true });
@@ -3234,6 +3245,22 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           open
           task={tasks.find((t) => t.id === diffTask.id) ?? diffTask}
           onClose={handleCloseDiffDialog}
+        />
+      )}
+      {editTask && (
+        <EditTaskDialog
+          task={tasks.find((t) => t.id === editTask.id) ?? editTask}
+          onClose={() => setEditTask(null)}
+          onSaved={(updated) => {
+            // Merge only the fields this dialog owns, so a concurrent
+            // optimistic patch elsewhere (column, unread, profiles…) survives.
+            mergeTaskFields(updated.id, {
+              title: updated.title,
+              prompt: updated.prompt,
+              taskType: updated.taskType,
+              updatedAt: updated.updatedAt,
+            });
+          }}
         />
       )}
       <ContextMenu

@@ -54,6 +54,7 @@ const EXPECTED_DICTATE_SITES: Record<string, SiteCounts> = {
   "kanban/AgentProfileFormDialog.tsx": { prose: 1 },
   "kanban/CreatePrsDialog.tsx": { title: 1 },
   "kanban/DiffDialog.tsx": { "object:prose": 1 },
+  "kanban/EditTaskDialog.tsx": { prose: 1, title: 1 },
   "kanban/GitHubDialog.tsx": { search: 1, title: 12, prose: 12, conditional: 1 },
   "kanban/KanbanFilters.tsx": { search: 1 },
   "kanban/NewTaskForm.tsx": { forwarded: 1 },
@@ -675,7 +676,9 @@ function listTsx(dir: string): string[] {
 
 function loadComponents(): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const abs of listTsx(ROOT)) out[path.relative(ROOT, abs).split(path.sep).join("/")] = readFileSync(abs, "utf8");
+  // CRLF checkouts (Windows) would otherwise miss every multi-line needle in
+  // the mutation tests below, which are written with `\n`.
+  for (const abs of listTsx(ROOT)) out[path.relative(ROOT, abs).split(path.sep).join("/")] = readFileSync(abs, "utf8").replace(/\r\n/g, "\n");
   return out;
 }
 
@@ -1018,6 +1021,7 @@ const TRACKED_SUBMITS: readonly TrackedSubmit[] = [
   { file: "pipelines/PipelineEditor.tsx", head: /^ {2}const handleSave = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save writes the normalized name, description and graph back after the request, over a box dictated into meanwhile" },
   { file: "settings/SavedPromptsSection.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save closes the form (and its Content box) after the request" },
   { file: "kanban/AgentProfileFormDialog.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save pops the form (and its Instructions box) after the request" },
+  { file: "kanban/EditTaskDialog.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save closes the dialog (and its title/prompt fields) after the request" },
   { file: "kanban/ResolveConflictsDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
   { file: "kanban/CreateTaskFromIssueDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
 ];

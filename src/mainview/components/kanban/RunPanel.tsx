@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
   AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
-  Play, Sparkles, Square, Terminal, Trash2, Workflow, Wrench, X,
+  Play, Pencil, Sparkles, Square, Terminal, Trash2, Workflow, Wrench, X,
 } from "lucide-react";
 import { api, ApiError, commitPushPrompt, type AgentModelMap, type PendingInteraction } from "@/lib/api";
 import { resolveTaskProfileDisplay, type TaskProfileDisplay } from "@/lib/agent-profiles";
@@ -30,6 +30,8 @@ import {
 import { headerPr, livePr, taskPrsOf } from "../../../shared/task-prs.ts";
 import { ContextMenu } from "@/components/ui/context-menu";
 import { CreatePrsDialog } from "./CreatePrsDialog";
+import { EditTaskDialog } from "./EditTaskDialog";
+import { canEditTaskDetails } from "@/lib/task-card-actions";
 import {
   isPrBatchRunning,
   openFolderUnavailableReason,
@@ -8854,6 +8856,19 @@ function TaskDetails({
   const runningLock = task.column === "running" || task.column === "blocked";
   const profileLock = task.agentProfileId != null;
   const editable = !runningLock && !profileLock;
+  // Title / prompt / type editor (the same dialog the board's context menu
+  // opens). Keyed by task id so a switch can never render the new task's
+  // fields under the old dialog; reset on a task switch because RunPanel —
+  // and this component — stay mounted across one. Also close it if the task
+  // becomes live or archived while it is open.
+  const detailsEditable = canEditTaskDetails(task);
+  const [detailsEditorTaskId, setDetailsEditorTaskId] = useState<string | null>(null);
+  useEffect(() => {
+    setDetailsEditorTaskId(null);
+  }, [task.id]);
+  useEffect(() => {
+    if (!detailsEditable) setDetailsEditorTaskId(null);
+  }, [detailsEditable]);
   const [detaching, setDetaching] = useState(false);
   // "Remove from task" for one repository of a multi-repository task (issue
   // #291). The busy marker is stamped with the task id, so a switch to
@@ -9221,7 +9236,21 @@ function TaskDetails({
         </summary>
         <div data-testid="task-details-body" className="mt-2 space-y-2">
           <div>
-            <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Prompt</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Prompt</div>
+              {detailsEditable && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 gap-1 px-2 text-[10px]"
+                  data-testid="task-details-edit"
+                  aria-label="Edit task details"
+                  onClick={() => setDetailsEditorTaskId(task.id)}
+                >
+                  <Pencil className="size-3" /> Edit
+                </Button>
+              )}
+            </div>
             <p className="max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-snug">{task.prompt}</p>
           </div>
 
@@ -9625,6 +9654,22 @@ function TaskDetails({
         harnesses={harnesses}
         onOpenSettingsAgents={onOpenSettingsAgents}
       />
+      {detailsEditorTaskId === task.id && (
+        <EditTaskDialog
+          task={task}
+          onClose={() => setDetailsEditorTaskId((cur) => (cur === task.id ? null : cur))}
+          onSaved={(updated) => {
+            // Merge only the fields the editor owns; the parent's 2 s poll
+            // brings the rest of the row along as usual.
+            onTaskFieldsChanged?.(updated.id, {
+              title: updated.title,
+              prompt: updated.prompt,
+              taskType: updated.taskType,
+              updatedAt: updated.updatedAt,
+            });
+          }}
+        />
+      )}
     </>
   );
 }

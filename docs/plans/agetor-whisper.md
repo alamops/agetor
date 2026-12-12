@@ -400,8 +400,8 @@ Task deleted meanwhile → a notice with a Copy button. Every append shows "Dict
 
 | Kind | Where |
 |---|---|
-| Prose | `PromptComposer` (New Task, run panel, issue dialog, resolve conflicts). Run panel: backlog edit, custom answer, skip reason, reject reason. `PlanDialog`, `DiffDialog`, agent instructions, pipeline step instructions, human step comment, `PipelineRunView` ×2, saved prompt text, and every multi-line box in `GitHubDialog` except code suggestions |
-| Title | New Task title, `CreatePrsDialog` titles, `GitHubDialog` titles. One-line descriptions in `GitHubDialog` and `PipelineEditor` (assumption A5) |
+| Prose | `PromptComposer` (New Task, run panel, issue dialog, resolve conflicts). Run panel: backlog edit, custom answer, skip reason, reject reason. `PlanDialog`, `DiffDialog`, the task details editor's prompt (`EditTaskDialog`), agent instructions, pipeline step instructions, human step comment, `PipelineRunView` ×2, saved prompt text, and every multi-line box in `GitHubDialog` except code suggestions |
+| Title | New Task title, `CreatePrsDialog` titles, the task details editor's title (`EditTaskDialog`), `GitHubDialog` titles. One-line descriptions in `GitHubDialog` and `PipelineEditor` (assumption A5) |
 | Search | Board, run panel messages, Worktrees, GitHub, Agents, Select projects |
 | No mic | Harness environment, bundle JSON, OAuth codes, tokens, branches, paths, numbers, dates, names and labels, picker filters, terminal tabs |
 
