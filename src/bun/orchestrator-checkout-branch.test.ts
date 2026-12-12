@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,7 +77,7 @@ function statusLines(taskId: string, runs: typeof import("./db.ts").runs): strin
   return runs.eventsForTask(taskId).filter((e) => e.stream === "status").map((e) => e.data);
 }
 
-test("run start records the checkout; a re-run on a drifted worktree runs there and logs the drift line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("run start records the checkout; a re-run on a drifted worktree runs there and logs the drift line", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { taskId, wt, taskBranch } = await startedWorktreeTask({ title: "drift rerun" });
@@ -94,7 +99,7 @@ test("run start records the checkout; a re-run on a drifted worktree runs there 
   tasks.delete(taskId);
 });
 
-test("a PR-head task gets the stronger drift warning", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a PR-head task gets the stronger drift warning", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { taskId, wt, taskBranch } = await startedWorktreeTask({ title: "pr head drift" });
@@ -112,7 +117,7 @@ test("a PR-head task gets the stronger drift warning", async () => {
   tasks.delete(taskId);
 });
 
-test("run settle refreshes the checkout when the branch moved during the turn", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("run settle refreshes the checkout when the branch moved during the turn", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   // The fake driver's handoff scenario honours AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS
@@ -141,7 +146,7 @@ test("run settle refreshes the checkout when the branch moved during the turn", 
   tasks.delete(taskId);
 });
 
-test("archive records the live branch; unarchive re-attaches onto it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archive records the live branch; unarchive re-attaches onto it", async () => {
   const { archiveTask, unarchiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { taskId, wt, taskBranch } = await startedWorktreeTask({ title: "archive record" });
@@ -164,7 +169,7 @@ test("archive records the live branch; unarchive re-attaches onto it", async () 
   tasks.delete(taskId);
 });
 
-test("unarchive after the recorded branch was deleted falls back to the task branch with a status line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unarchive after the recorded branch was deleted falls back to the task branch with a status line", async () => {
   const { archiveTask, unarchiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { repo, taskId, wt, taskBranch } = await startedWorktreeTask({ title: "archive fallback" });
@@ -183,7 +188,7 @@ test("unarchive after the recorded branch was deleted falls back to the task bra
   tasks.delete(taskId);
 });
 
-test("teardownBranchesForTask: live, last-seen (archived) and no drift", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("teardownBranchesForTask: live, last-seen (archived) and no drift", async () => {
   const { teardownBranchesForTask, archiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { taskId, wt, taskBranch } = await startedWorktreeTask({ title: "preview" });
@@ -207,7 +212,7 @@ test("teardownBranchesForTask: live, last-seen (archived) and no drift", async (
   tasks.delete(taskId);
 });
 
-test("teardownBranchesForTask and deleteTask keep the last-seen branch when the live HEAD is detached", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("teardownBranchesForTask and deleteTask keep the last-seen branch when the live HEAD is detached", async () => {
   const { teardownBranchesForTask, deleteTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { repo, taskId, wt, taskBranch } = await startedWorktreeTask({ title: "detached at delete" });
@@ -229,7 +234,7 @@ test("teardownBranchesForTask and deleteTask keep the last-seen branch when the 
   expect(await branchExists(repo, "implement/x")).toBe(true);
 });
 
-test("teardownBranchesForTask never names the default branch and is empty for isolation none", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("teardownBranchesForTask never names the default branch and is empty for isolation none", async () => {
   const { teardownBranchesForTask, createTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { taskId, wt, taskBranch } = await startedWorktreeTask({ title: "default excluded" });
@@ -250,7 +255,7 @@ test("teardownBranchesForTask never names the default branch and is empty for is
   tasks.delete(plain.task.id);
 });
 
-test("deleteTask removes both branches but skips one another task holds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask removes both branches but skips one another task holds", async () => {
   const { deleteTask, createTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { repo, taskId, wt, taskBranch } = await startedWorktreeTask({ title: "delete both" });

@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -56,18 +57,14 @@ import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scop
 import {
   emptyOpencodeDrafts,
   opencodeAnswerBody,
-  opencodeAnswerSummary,
-  opencodeCanSubmit,
   opencodeOptionValue,
   OPENCODE_REASON_ALLOW_HINT,
   OPENCODE_REJECT_REASON_HELP,
   opencodePermissionBody,
   opencodePermissionOptionBlocked,
-  opencodeSetCustom,
-  opencodeTogglePick,
 } from "@/lib/opencode-interactions";
-import { cursorAskCanAdvance, cursorAskCardHeading, cursorAskFromToolUse, cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues, cursorAskToolFooter, cursorAskWireCustom } from "../../../shared/cursor-ask.ts";
-import { CURSOR_ASK_FREEFORM } from "../../../shared/cursor-ask-verdict.ts";
+import { cursorAskCardHeading, cursorAskFromToolUse, cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues, cursorAskToolFooter } from "../../../shared/cursor-ask.ts";
+import { askDraftAnswered, askTextPlaceholder, toggleAskPick, type AskDraft } from "../../../shared/ask-draft.ts";
 import { foldToolUseRevisions, supersededToolUseIndexes } from "../../../shared/tool-use-revisions.ts";
 import { isMacPlatform } from "@/lib/platform";
 import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
@@ -177,9 +174,12 @@ import { modelDisplayName } from "../../../shared/model-display.ts";
 import { parseIssueUrl } from "../../../shared/issue-task.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
+import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation/controller";
+import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
 import { collapseRepeatedStatusChips } from "@/lib/status-collapse";
 import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
+import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
 import { createInteractionRefetchTracker, mergeRefetchedInteractions } from "@/lib/interaction-refetch";
 import {
@@ -201,7 +201,7 @@ import {
   ReferencesPicker,
   captureDroppedOrPastedItems,
 } from "./ReferencesPicker";
-import { PromptComposer, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
+import { PromptComposer, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
 import { MessageHistoryPicker } from "./MessageHistoryPicker";
 import { TerminalView } from "./TerminalView";
 import { deriveTodoProgress } from "@/lib/todo-progress";
@@ -680,6 +680,9 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
       />
       <aside
         style={{ width }}
+        // Only while open: the aside stays mounted for the exit slide. Dictation reads it to tell that the panel is the layer
+        // above a field that is not inside it (an Escape then closes the panel, not the recording: lib/dictation/escape-layer.ts).
+        data-run-panel-open={open ? "" : undefined}
         className={cn(
           "fixed right-0 top-0 z-40 flex h-full max-w-[90vw] flex-col border-l border-border/60 bg-card shadow-2xl transition-transform duration-300 ease-out",
           open ? "translate-x-0" : "translate-x-full",
@@ -741,6 +744,194 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
     </>
   );
 });
+
+/**
+ * Voice dictation delivery into the send box (docs/plans/agetor-whisper.md
+ * §7.4). The pure rules live here so they can be exercised without rendering
+ * the panel.
+ *
+ * `joinDictatedText` is the server's `drafts.append` rule (`backlog-ops.ts`):
+ * a draft with text gets a blank line and the transcript after it, an empty
+ * one takes the transcript as it is.
+ */
+export function joinDictatedText(existing: string, text: string): string {
+  return existing.trim() ? `${existing}\n\n${text}` : text;
+}
+
+/** What `adoptDictatedDraft` decided for the composer. */
+export type DictationAdoption =
+  | { kind: "server"; draft: TaskDraft | null }
+  | { kind: "local"; text: string };
+
+/**
+ * The run panel opened a task while the server was appending a transcript to
+ * its draft (§7.4 rule 4). An untouched composer takes the server's draft; one
+ * the user has edited keeps its own text, with the transcript added unless it
+ * is already there.
+ */
+export function adoptDictatedDraft(
+  pristine: boolean,
+  currentText: string,
+  text: string,
+  serverDraft: TaskDraft | null,
+): DictationAdoption {
+  if (pristine) return { kind: "server", draft: serverDraft };
+  if (!text.trim() || draftEndsWithDictation(currentText, text)) return { kind: "local", text: currentText };
+  return { kind: "local", text: joinDictatedText(currentText, text) };
+}
+
+/**
+ * Is `text` already the last thing in the composer? The panel's own append and
+ * the server's `drafts.append` both join with a blank line, so the dictated
+ * words are the last paragraph (or the whole draft). A plain `includes` took
+ * a short transcript ("yes", "ok") for one the draft merely mentioned and
+ * dropped it (R-S5); a bare `endsWith` would do the same for "I said ok" +
+ * "ok", so the join is part of the test.
+ */
+function draftEndsWithDictation(currentText: string, text: string): boolean {
+  const cur = currentText.trimEnd();
+  const words = text.trim();
+  return cur === words || cur.endsWith(`\n\n${words}`);
+}
+
+/**
+ * Run a send or a save-for-later of the composer so a transcript that lands
+ * meanwhile is not wiped by its clear (R-M2). The WHOLE flow is registered
+ * under the task id and the composer's element from its first line: the
+ * send's own request, the `setInput("")` after it and the draft DELETE it
+ * starts (pushed onto `clears`, awaited here, never earlier than the send
+ * itself). `deliver()` holds the words until it settles, then places them in
+ * the emptied box, or behind the task's draft when the panel left the task. A
+ * failed send settles too (its handler catches), so the words join the text
+ * that is still there. Nothing is delayed: `run` starts at once and the
+ * caller gets its result as soon as the DELETE has answered.
+ */
+export function trackComposerSubmit(
+  taskId: string,
+  composer: Element | null,
+  run: (clears: Promise<unknown>[]) => Promise<void>,
+): Promise<void> {
+  return trackSubmit([taskId, composer], async () => {
+    const clears: Promise<unknown>[] = [];
+    try {
+      await run(clears);
+    } finally {
+      await Promise.allSettled(clears);
+    }
+  });
+}
+
+export type AutosaveVerdict = "seeding" | "unchanged" | "edited";
+
+/**
+ * What one pass of the composer's autosave effect sees. The effect runs in
+ * the same commit as the seed effect of a task switch, when `next` is still
+ * the OUTGOING task's text and `lastSaved` is already the new task's baseline:
+ * judging that as an edit flipped an untouched composer to "edited", so a
+ * dictated transcript the server had appended to the new task's draft was
+ * overwritten by the local copy (R-S5). A pass for a task the effect has not
+ * seen yet is a `seeding` pass: it judges nothing.
+ */
+export function autosaveVerdict(args: {
+  /** The task the previous pass ran for, or null before the first pass. */
+  passTaskId: string | null;
+  taskId: string;
+  next: TaskDraft | null;
+  lastSaved: TaskDraft | null;
+}): AutosaveVerdict {
+  if (args.passTaskId !== args.taskId) return "seeding";
+  return draftsEqual(args.next, args.lastSaved) ? "unchanged" : "edited";
+}
+
+/**
+ * May a finished draft write move the panel's baseline? Only when it is for
+ * the task on screen and no newer write superseded it. The generation counter
+ * is shared by every task, so the outgoing task's flush, answering after a
+ * switch, used to overwrite the new task's baseline with the old task's draft
+ * (R-S5).
+ */
+export function draftWriteStillCurrent(args: {
+  writeTaskId: string;
+  currentTaskId: string;
+  gen: number;
+  currentGen: number;
+}): boolean {
+  return args.writeTaskId === args.currentTaskId && args.gen === args.currentGen;
+}
+
+/** The refs the composer's draft baseline lives in (RunPanel's own refs; plain `{ current }` objects in a test). */
+export interface DraftBaselineRefs {
+  taskId: { current: string };
+  seededTaskId: { current: string | null };
+  lastSaved: { current: TaskDraft | null };
+  input: { current: string };
+  sendRefs: { current: TaskReference[] };
+  /** The write generation `writeDraft` stamps its writes with. */
+  gen: { current: number };
+  pristine: { current: boolean };
+}
+
+/**
+ * The refs half of the seed effect: flush the OUTGOING task's unsaved draft, then make `nextTaskId` the task on screen
+ * with `seeded` as its baseline. The component's state setters (`setInput`, `setSendRefs`) stay in the effect.
+ *
+ * The write generation is bumped AFTER the flush (R2-S10): the counter is shared by every task and a write only moves
+ * the baseline while its generation is still the newest. Switching A -> B -> A while A's save was in flight left that
+ * save the newest, and it passed the "is this the task on screen" test again on the way back, so its answer moved the
+ * baseline of the reseeded composer to the text the composer no longer shows. The next autosave pass read the empty
+ * composer against that baseline as an edit and deleted the draft. A reseed is a new baseline: every write issued
+ * before it, the flush included, is stale.
+ */
+export function reseedDraftBaseline(args: {
+  nextTaskId: string;
+  seeded: TaskDraft | null;
+  refs: DraftBaselineRefs;
+  writeDraft: (taskId: string, draft: TaskDraft | null) => void;
+  cancelTimer: () => void;
+}): void {
+  const { refs, nextTaskId, seeded } = args;
+  const prevTaskId = refs.taskId.current;
+  if (refs.seededTaskId.current !== null && refs.seededTaskId.current !== nextTaskId) {
+    const pending = normalizeDraft(refs.input.current, refs.sendRefs.current);
+    if (!draftsEqual(pending, refs.lastSaved.current)) {
+      args.writeDraft(prevTaskId, pending);
+    }
+  }
+  args.cancelTimer();
+  refs.gen.current++;
+  refs.taskId.current = nextTaskId;
+  refs.input.current = seeded?.text ?? "";
+  refs.sendRefs.current = seeded?.references ?? [];
+  refs.lastSaved.current = seeded;
+  refs.seededTaskId.current = nextTaskId;
+  refs.pristine.current = true;
+}
+
+/**
+ * A worktree branch is `agetor/<short-id>-<slug>`: only the slug words are
+ * worth priming the speech model with. Any other branch name passes through.
+ */
+export function worktreeBranchSlug(branch: string | null | undefined): string | null | undefined {
+  if (!branch) return branch;
+  return /^agetor\/[0-9a-f]{4,}-(.+)$/i.exec(branch)?.[1] ?? branch;
+}
+
+/**
+ * The names the speech model is primed with for this task: its repository
+ * folder, branches and attached files. The composer adds the scope's own
+ * repository and branch and the `@` tokens in the text on top of these.
+ */
+export function runPanelProjectWords(
+  task: Pick<Task, "workdir" | "branch" | "baseBranch">,
+  refs: readonly TaskReference[],
+): string[] {
+  return dictationProjectWords([
+    projectNameOf(task.workdir),
+    worktreeBranchSlug(task.branch),
+    task.baseBranch,
+    ...refs.map((ref) => projectNameOf(ref.path)),
+  ]);
+}
 
 /**
  * Inner content of the slide-over. Split out so the wrapper can manage mount /
@@ -2530,7 +2721,8 @@ function RunPanelBody({
   // would only sit in `fxTurnQueue` behind an unanswered card. Either way the
   // gate keeps the UX consistent across kinds: answer via the card above, or
   // press Stop to cancel cleanly first. AskUserQuestion's own card carries a
-  // per-question "Custom answer" field, so custom input isn't lost.
+  // per-question text box (a note with an option, or your own answer), so typed
+  // input isn't lost.
   const modalPending = interactions.length > 0;
 
   const [input, setInput] = useState("");
@@ -2555,6 +2747,9 @@ function RunPanelBody({
   const lastSavedDraftRef = useRef<TaskDraft | null>(null);
   // Pending debounce timer for the autosave effect below.
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The task the autosave effect last ran for (see `autosaveVerdict`): the
+  // pass for a task it has not seen yet is a seeding pass.
+  const autosavePassTaskIdRef = useRef<string | null>(null);
   // Ref mirrors of the latest composer state + task id, read by the mount-
   // scoped flush effect's cleanup (a cleanup closes over the values from the
   // render that registered it, not the latest ones) and by the seed effect
@@ -2597,26 +2792,43 @@ function RunPanelBody({
   const writeDraft = (targetTaskId: string, next: TaskDraft | null) => {
     const gen = ++draftGenRef.current;
     const p = next ? api.setTaskDraft(targetTaskId, next) : api.clearTaskDraft(targetTaskId);
+    // A dictated transcript for this task waits for the write (a late whole-
+    // draft PUT would overwrite the server append — §7.4 rule 3).
+    trackDraftWrite(targetTaskId, p);
     void p
       .then(() => {
-        if (gen === draftGenRef.current) lastSavedDraftRef.current = next;
+        // The generation counter is shared by every task, so a write for the
+        // task the panel just left (the flush on a switch) must not move the
+        // baseline of the task now on screen (R-S5).
+        if (
+          draftWriteStillCurrent({
+            writeTaskId: targetTaskId,
+            currentTaskId: taskIdRef.current,
+            gen,
+            currentGen: draftGenRef.current,
+          })
+        ) {
+          lastSavedDraftRef.current = next;
+        }
       })
       .catch(() => {});
+  };
+
+  // A draft clear (send / save for later) is a whole-draft write too: a
+  // dictated transcript for that task waits for it, like for `writeDraft`.
+  // Returns the write so `trackComposerSubmit` can keep the whole send open
+  // until the DELETE has answered.
+  const clearDraftTracked = (targetTaskId: string): Promise<unknown> => {
+    const p = api.clearTaskDraft(targetTaskId);
+    trackDraftWrite(targetTaskId, p);
+    void p.catch(() => {});
+    return p;
   };
 
   // Seed (or reseed on task switch) the composer from the server-persisted
   // draft. Flushes the OUTGOING task's unsaved draft first, using the id
   // still held in `taskIdRef` from before this run updates it.
   useEffect(() => {
-    const prevTaskId = taskIdRef.current;
-    if (seededTaskIdRef.current !== null && seededTaskIdRef.current !== task.id) {
-      const pending = normalizeDraft(inputRef.current, sendRefsRef.current);
-      if (!draftsEqual(pending, lastSavedDraftRef.current)) {
-        writeDraft(prevTaskId, pending);
-      }
-    }
-    cancelDraftSaveTimer();
-    taskIdRef.current = task.id;
     const seeded = task.draft ?? null;
     // StrictMode double-invoke lockstep (code review finding #1): the app
     // runs under <StrictMode>, which invokes effect setup → cleanup → setup
@@ -2631,11 +2843,21 @@ function RunPanelBody({
     // and the baseline, closes that window.
     setInput(seeded?.text ?? "");
     setSendRefs(seeded?.references ?? []);
-    inputRef.current = seeded?.text ?? "";
-    sendRefsRef.current = seeded?.references ?? [];
-    lastSavedDraftRef.current = seeded;
-    seededTaskIdRef.current = task.id;
-    draftPristineRef.current = true;
+    reseedDraftBaseline({
+      nextTaskId: task.id,
+      seeded,
+      refs: {
+        taskId: taskIdRef,
+        seededTaskId: seededTaskIdRef,
+        lastSaved: lastSavedDraftRef,
+        input: inputRef,
+        sendRefs: sendRefsRef,
+        gen: draftGenRef,
+        pristine: draftPristineRef,
+      },
+      writeDraft,
+      cancelTimer: cancelDraftSaveTimer,
+    });
 
     // Stale-poll seed fix (code review finding #2): `task` here is whatever
     // the last 2s board poll handed us — reopening the panel within that
@@ -2691,12 +2913,28 @@ function RunPanelBody({
   useEffect(() => {
     if (seededTaskIdRef.current !== task.id) return; // not seeded for this task yet
     const next = normalizeDraft(input, sendRefs);
+    // The pass that runs in the render of a task switch sees the OUTGOING
+    // task's `input` against the new task's baseline: it is not an edit and
+    // must not flip an untouched composer to "edited" (R-S5), or a transcript
+    // the server appended to this draft is overwritten by the local copy. The
+    // seed effect's own state updates re-run this effect with the real values.
+    const verdict = autosaveVerdict({
+      passTaskId: autosavePassTaskIdRef.current,
+      taskId: task.id,
+      next,
+      lastSaved: lastSavedDraftRef.current,
+    });
+    autosavePassTaskIdRef.current = task.id;
+    if (verdict === "seeding") {
+      cancelDraftSaveTimer();
+      return;
+    }
     // The composer has diverged from the last known-saved/seeded baseline —
     // this is a genuine user edit (typing, or a ref attached/removed), not
     // an effect re-run caused by our own seed/adopt paths (those set
     // `lastSavedDraftRef` in lockstep, so `next` already matches there).
     // Once tripped, stays false until the next task switch reseeds it.
-    if (!draftsEqual(next, lastSavedDraftRef.current)) {
+    if (verdict === "edited") {
       draftPristineRef.current = false;
     }
     cancelDraftSaveTimer();
@@ -2730,6 +2968,75 @@ function RunPanelBody({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ── Voice dictation into the send box (docs/plans/agetor-whisper.md §7.4) ─
+  // While this body shows a task it is that task's dictation sink (even with
+  // the composer hidden): a transcript that finishes after the user left the
+  // field (a task switch, the composer swapped for a read-only footer) lands
+  // here when this task is showing, and otherwise goes through the
+  // server's atomic draft append, which waits for the draft writes tracked in
+  // `writeDraft` / `clearDraftTracked`. Both functions below are refreshed
+  // every render and read through refs, so the registered sink never holds a
+  // stale closure. Nothing here is per-task state: the sink is re-registered
+  // for every `task.id`, and the refs it reads are re-seeded by the effect
+  // above.
+  const dictationAppendRef = useRef<(text: string) => void>(() => {});
+  const dictationAdoptRef = useRef<(fresh: Task, text: string) => void>(() => {});
+  dictationAppendRef.current = (text: string) => {
+    if (!text.trim()) return;
+    const next = joinDictatedText(inputRef.current, text);
+    // Written synchronously, like typing: a poll that lands before the next
+    // render must not see an untouched composer and overwrite the text.
+    draftPristineRef.current = false;
+    inputRef.current = next;
+    setInput(next);
+  };
+  dictationAdoptRef.current = (fresh: Task, text: string) => {
+    const outcome = adoptDictatedDraft(
+      draftPristineRef.current,
+      inputRef.current,
+      text,
+      fresh.draft ?? null,
+    );
+    if (outcome.kind === "server") {
+      // The seed path: an untouched composer takes the server's draft and
+      // treats it as saved, so nothing is written back.
+      const draft = outcome.draft;
+      setInput(draft?.text ?? "");
+      setSendRefs(draft?.references ?? []);
+      inputRef.current = draft?.text ?? "";
+      sendRefsRef.current = draft?.references ?? [];
+      lastSavedDraftRef.current = draft;
+      return;
+    }
+    if (outcome.text === inputRef.current) return;
+    draftPristineRef.current = false;
+    inputRef.current = outcome.text;
+    setInput(outcome.text);
+  };
+  // Registered for the whole life of the body, not only while the composer is
+  // mounted: with it hidden (a background-agent tab, an archived task, a
+  // pipeline footer) the body still owns `input` and the debounced autosave
+  // below, so an append through the server would be overwritten by that
+  // autosave. `append` touches only refs and state, never the field's DOM node.
+  useEffect(() => {
+    return registerTaskSink(task.id, {
+      append: (text) => dictationAppendRef.current(text),
+      adopt: (fresh, text) => dictationAdoptRef.current(fresh, text),
+    });
+  }, [task.id]);
+  const dictationTaskTitleRef = useRef(task.title);
+  dictationTaskTitleRef.current = task.title;
+  const dictationTaskTitle = useCallback(() => dictationTaskTitleRef.current, []);
+  const sendProjectWords = useMemo(
+    () => runPanelProjectWords(task, sendRefs),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [task.workdir, task.branch, task.baseBranch, sendRefs],
+  );
+  const sendDictation = useMemo(
+    () => ({ taskId: task.id, taskTitle: dictationTaskTitle, projectWords: sendProjectWords }),
+    [task.id, dictationTaskTitle, sendProjectWords],
+  );
 
   const [sending, setSending] = useState(false);
   const [sendHint, setSendHint] = useState<string | null>(null);
@@ -2955,6 +3262,16 @@ function RunPanelBody({
   // Guards concurrent backlog mutations (and shares the send lock so a
   // "Send now" from the tray can't race a composer send).
   const [backlogBusy, setBacklogBusy] = useState(false);
+  // Read by the ask card's unsaved-answer recovery, which runs after an await: a
+  // send or Save for later in flight clears the composer when it lands, and an
+  // unmounted body has no composer at all.
+  const composerBusyRef = useRef(false);
+  composerBusyRef.current = sending || backlogBusy;
+  const bodyMountedRef = useRef(true);
+  useEffect(() => {
+    bodyMountedRef.current = true;
+    return () => { bodyMountedRef.current = false; };
+  }, []);
   useEffect(() => { setBacklogItems(task.backlog); }, [task.backlog]);
   // Cursor plans — same local-mirror-resynced-from-prop pattern as
   // `backlogItems` above: seeded from `task.plans`, kept in sync as the 2s
@@ -3435,7 +3752,12 @@ function RunPanelBody({
     fetchPrStatus(prStatusPath, parsedPrUrl.number);
   };
 
-  const send = async () => {
+  // The whole send, from the request to the draft DELETE, is one tracked
+  // submit: a transcript that lands meanwhile waits for it and is placed after
+  // the clear instead of being wiped by it (R-M2). With nothing dictated this
+  // costs nothing: `sendNow` starts at once.
+  const send = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
+  const sendNow = async (clears: Promise<unknown>[]) => {
     const line = input.trim();
     if (!line && !sendRefs.length) return;
     if (!resumableRunId) return;
@@ -3486,7 +3808,7 @@ function RunPanelBody({
         // has since switched away — the message was sent, so A's stashed
         // draft should go either way. `sentTaskId` (not the possibly-stale
         // `task.id` closure) is what was actually sent to.
-        void api.clearTaskDraft(sentTaskId).catch(() => {});
+        clears.push(clearDraftTracked(sentTaskId));
         // Drop the frozen JSONL snapshot — the auto-rebuild effect set
         // it from the last finished run, and the live SSE stream now
         // carries the new turn's events. Without this, the display
@@ -3533,7 +3855,7 @@ function RunPanelBody({
           lastSavedDraftRef.current = null;
           draftPristineRef.current = false;
         }
-        void api.clearTaskDraft(sentTaskId).catch(() => {});
+        clears.push(clearDraftTracked(sentTaskId));
         void api.getTask(sentTaskId).then((fresh) => {
           if (currentTaskIdRef.current !== sentTaskId) return;
           setBacklogItems(fresh.backlog);
@@ -3568,7 +3890,10 @@ function RunPanelBody({
   // the task's first run and while a prompt is pending. Those are exactly the
   // moments you can't send but most want to jot something down, so the textarea
   // stays typable there and only *sending* is gated (see `send()`).
-  const saveForLater = async () => {
+  // Tracked like `send` (R-M2): the stash, the clear and the draft DELETE are
+  // one submit a dictated transcript waits for.
+  const saveForLater = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, saveForLaterNow);
+  const saveForLaterNow = async (clears: Promise<unknown>[]) => {
     const text = input.trim();
     if (!text && !sendRefs.length) return;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
@@ -3592,7 +3917,7 @@ function RunPanelBody({
         lastSavedDraftRef.current = null;
         draftPristineRef.current = false;
       }
-      void api.clearTaskDraft(sentTaskId).catch(() => {});
+      clears.push(clearDraftTracked(sentTaskId));
     } catch (e) {
       if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(e instanceof Error ? e.message : String(e));
@@ -4712,6 +5037,7 @@ function RunPanelBody({
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
+                  if (isImeKey(e)) return;
                   e.preventDefault();
                   stepSearch(e.shiftKey ? -1 : 1);
                 } else if (e.key === "Escape") {
@@ -4722,6 +5048,7 @@ function RunPanelBody({
               }}
               placeholder="Search messages…"
               className="h-8 pl-8 text-xs"
+              dictate="search"
             />
           </div>
           <span aria-live="polite" className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
@@ -4969,10 +5296,11 @@ function RunPanelBody({
                   onAskAnswerWithheld={(reason) => {
                     // Same informational framing as `send()`'s withheld branch
                     // above: claude was showing some OTHER blocking modal when
-                    // the free-text ask-card answer tried to land as a
-                    // follow-up turn, so the server re-stashed it into the
-                    // backlog tray instead of losing it. Refresh the tray right
-                    // away and toast (not toast.error — nothing failed).
+                    // the ask-card answer tried to land as a follow-up turn, or
+                    // its notes field couldn't be confirmed, so the server
+                    // re-stashed the answer into the backlog tray instead of
+                    // losing it. Refresh the tray right away and toast (not
+                    // toast.error — nothing failed).
                     toast(reason);
                     // Captured before the async gap — see `currentTaskIdRef`'s
                     // doc comment: this panel may have switched to a different
@@ -4982,6 +5310,18 @@ function RunPanelBody({
                       if (currentTaskIdRef.current !== sentTaskId) return;
                       setBacklogItems(fresh.backlog);
                     }).catch(() => {});
+                  }}
+                  onAskAnswerUnsaved={(reason, text) => {
+                    // The answer is not in the tray and the card is gone, so the words go
+                    // to this task's composer. With another task open by now, the panel
+                    // closed, or a send or Save for later about to clear the composer,
+                    // they stay in a toast that waits to be dismissed.
+                    if (bodyMountedRef.current && currentTaskIdRef.current === task.id && !composerBusyRef.current) {
+                      toast.error(`${reason}. It is in the message box.`);
+                      setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text));
+                    } else {
+                      toast.error(reason, { description: text, duration: Infinity, closeButton: true });
+                    }
                   }}
                 />
               </HandoffViewContext.Provider>
@@ -5292,6 +5632,10 @@ function RunPanelBody({
               </Tooltip>
             }
             textareaAriaLabel="Message"
+            // The mic sits bottom-right of the box and the history trigger top-
+            // right (`inputAdornment`): a 64 px box fits both, and the
+            // dictated textarea's own `pr-10` clears them for the text.
+            dictation={sendDictation}
             rows={2}
             textareaClassName="h-16 min-h-0 w-full resize-none pr-8 text-sm"
             textareaTestId="send-textarea"
@@ -5335,7 +5679,8 @@ function RunPanelBody({
               // synthetic handler even when the native default was
               // prevented; `defaultPrevented` is the discriminator.
               if (e.defaultPrevented) return;
-              if (e.key === "Enter" && !e.shiftKey) {
+              // The Enter that confirms an input-method word is the method's: it must not send the words held at its compositionend (R7-S4).
+              if (e.key === "Enter" && !e.shiftKey && !isImeKey(e)) {
                 e.preventDefault();
                 // The field is typable in states we can't send from (before
                 // the first run, or while a prompt is pending). Swallowing
@@ -5630,7 +5975,7 @@ function BacklogItemRow({
   startingFolder: string;
   onStartEdit: () => void;
   onCancelEdit: () => void;
-  onSaveEdit: (patch: { text: string; references: TaskReference[] }) => void;
+  onSaveEdit: (patch: { text: string; references: TaskReference[] }) => Promise<void> | void;
   onSend: () => void;
   onDelete: () => void;
   onMove: (dir: -1 | 1) => void;
@@ -5675,13 +6020,33 @@ function BacklogItemRow({
     }
   }, [editing]);
 
+  // A dictated transcript for this editor: the sink keeps the text when the
+  // editor element is swapped out while it is being transcribed. Registered
+  // only while the editor is open — once it is closed there is nowhere to put
+  // the text and the controller says so (docs/plans/agetor-whisper.md §7.2).
+  const dictationSinkId = `backlog-edit:${item.id}`;
+  useEffect(() => {
+    if (!editing || readOnly) return;
+    return registerSink(dictationSinkId, (text) => {
+      if (text.trim()) setDraft((cur) => cur + formatTranscript(text, "prose", cur));
+    });
+  }, [editing, readOnly, dictationSinkId]);
+  // Save writes the edit and closes the editor after an await: words dictated
+  // meanwhile would be inserted and then thrown away with the editor, so the
+  // whole save is a tracked submit and they wait for it (R-M2). Once the editor
+  // has closed they go behind a Copy button instead of vanishing.
+  const submitScope = useSubmitScope();
+  const saveEdit = () => submitScope.track(async () => {
+    await onSaveEdit({ text: draft.trim(), references: draftRefs });
+  }, [dictationSinkId]);
+
   // `readOnly` wins over `editing` — an archived task can never open the editor
   // (the Edit button is hidden), but guard here too so a stale `editingId` from
   // just before an archive can't strand the row in an uncommittable form.
   if (editing && !readOnly) {
     const canSave = draft.trim().length > 0 || draftRefs.length > 0;
     return (
-      <div className="space-y-1.5 rounded-md border border-border/60 bg-background/50 p-2">
+      <div ref={submitScope.ref} className="space-y-1.5 rounded-md border border-border/60 bg-background/50 p-2">
         {/* Backdrop first, `relative` on the textarea — DOM order decides the
             paint, see AtHighlightBackdrop's doc. Popover anchors above (the
             tray sits at the panel's bottom edge). */}
@@ -5696,6 +6061,7 @@ function BacklogItemRow({
             rows={2}
             autoFocus
             className="relative min-h-0 w-full resize-none text-xs"
+            dictate={{ kind: "prose", sinkId: dictationSinkId }}
           />
           {hasFileScope && (
             <AtFileAutocomplete
@@ -5724,7 +6090,7 @@ function BacklogItemRow({
           <Button
             size="sm"
             disabled={!canSave || busy}
-            onClick={() => onSaveEdit({ text: draft.trim(), references: draftRefs })}
+            onClick={() => void saveEdit()}
           >
             <Check className="mr-1 size-3" /> Save
           </Button>
@@ -6310,6 +6676,7 @@ const RunEventList = memo(function RunEventList({
   onOpenPlan,
   agentKind,
   onAskAnswerWithheld,
+  onAskAnswerUnsaved,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -6376,12 +6743,17 @@ const RunEventList = memo(function RunEventList({
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
    *  per-tool_use JSON-parse cost for a value nothing consumes). */
   agentKind?: AgentKind;
-  /** Forwarded to `AskQuestionsCard` — fires when a free-text ask-card answer
-   *  came back `{ ok: false, withheld: true, savedToBacklog: true, reason }`
-   *  (some OTHER blocking modal was up when the answer tried to land as a
-   *  follow-up turn), so the caller can toast the outcome and refresh the
-   *  backlog tray exactly like the composer's own withheld branch. */
+  /** Forwarded to `AskQuestionsCard` — fires when an ask-card answer came back
+   *  `{ ok: false, withheld: true, savedToBacklog: true, reason }`: some OTHER
+   *  blocking modal was up when the answer tried to land as a follow-up turn, or
+   *  the Claude drive couldn't confirm a note in Claude's notes field and saved
+   *  the answer to the Messages tray instead of sending it. The caller toasts the
+   *  outcome and refreshes the backlog tray exactly like the composer's own
+   *  withheld branch. */
   onAskAnswerWithheld?: (reason: string) => void;
+  /** Forwarded to `AskQuestionsCard` — the answer was neither sent nor saved to the
+   *  Messages tray (the write failed); `text` is the answer, for the caller to keep. */
+  onAskAnswerUnsaved?: (reason: string, text: string) => void;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -6724,6 +7096,7 @@ const RunEventList = memo(function RunEventList({
               req={it}
               onResolved={onResolved}
               onWithheld={onAskAnswerWithheld}
+              onUnsaved={onAskAnswerUnsaved}
             />
           );
         case "tmux_prompt":
@@ -7859,7 +8232,7 @@ const ToolUseBlock = memo(function ToolUseBlock({
           data-testid={cursorAsk ? "cursor-ask-waiting" : undefined}
         >
           {call.name === "AskUserQuestion"
-            ? "Claude is asking — answer it in the card above (it has a custom-answer field for anything not listed)."
+            ? "Claude is asking — answer it in the card above (its text box takes a note with an option, or your own answer)."
             : cursorAsk
               ? cursorFooter
               : "Claude is waiting for plan approval — use the card above. To reject or request changes, press Stop, then send a message."}
@@ -9386,7 +9759,8 @@ function summarizeToolInput(toolName: string, input: unknown): string {
 }
 
 type AskCardRequest = Extract<PendingInteraction, { kind: "ask_questions" }>;
-type AskCardDraft = { selected: string[]; custom: string };
+type AskCardDraft = AskDraft;
+const EMPTY_ASK_DRAFT: AskCardDraft = { selected: [], custom: "" };
 
 /** Cards that are a form: option ids and/or typed text per field, validated by
  *  the server against the fields it registered. */
@@ -9394,7 +9768,26 @@ function isFormAsk(source: AskCardRequest["source"]): boolean {
   return source === "opencode" || source === "antigravity";
 }
 
-/** The body the card posts to `POST /ask-questions/:id/answer`. */
+/** Whether question `q` of a `source` card takes typed text. A form card (OpenCode,
+ *  Antigravity) says so per field; Claude's and Cursor's questions always do: the
+ *  text is a note beside a pick, or a custom answer when nothing is picked. A
+ *  question that takes none shows no text box. */
+export function askTakesText(source: AskCardRequest["source"], q: { allowCustom?: boolean }): boolean {
+  return isFormAsk(source) ? q.allowCustom === true : true;
+}
+
+/** Every question needs a pick, or non-blank text where it takes text. This is the
+ *  gate for both Review and Submit, whatever the source. */
+export function askCardCanSubmit(
+  req: Pick<AskCardRequest, "source" | "questions">,
+  answers: readonly AskCardDraft[],
+): boolean {
+  return req.questions.every((q, qi) => askDraftAnswered(answers[qi] ?? EMPTY_ASK_DRAFT, askTakesText(req.source, q)));
+}
+
+/** The body the card posts to `POST /ask-questions/:id/answer`. A pick and text
+ *  travel together for every source and both question kinds: the receiving side
+ *  decides what a note beside a single choice becomes. */
 export function askCardAnswerBody(
   req: Pick<AskCardRequest, "source" | "questions">,
   answers: readonly AskCardDraft[],
@@ -9403,10 +9796,7 @@ export function askCardAnswerBody(
   const cursor = req.source === "cursor";
   return {
     answers: answers.map((a, qi) => {
-      const multi = req.questions[qi]?.multiSelect === true;
-      const custom = cursor
-        ? cursorAskWireCustom(multi, a.custom)
-        : (a.custom.trim() || undefined);
+      const custom = a.custom.trim() || undefined;
       if (!cursor) return { selected: a.selected, custom };
       const picks = cursorAskPicksFromValues(req.questions[qi]?.options ?? [], a.selected);
       return { ...picks, custom };
@@ -9414,12 +9804,102 @@ export function askCardAnswerBody(
   };
 }
 
+/** The answer lines of one question on the review step: `→ Red`, then a `Note:`
+ *  line below it when there is a note. Line breaks in either are kept. */
+export function AskReviewAnswer({ review, qi }: { review: AskAnswerReview; qi: number }) {
+  return (
+    <>
+      <div className="mt-0.5 whitespace-pre-wrap text-[12px] text-primary" data-testid={`ask-questions-review-answer-${qi}`}>
+        → {review.lead}
+      </div>
+      {review.note !== undefined && (
+        <div className="mt-0.5 whitespace-pre-wrap text-[12px] text-muted-foreground" data-testid={`ask-questions-review-note-${qi}`}>
+          Note: {review.note}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The extra handlers of a single-choice radio: picked, it unselects. `picked` is
+ *  the render's value, so on the click that picks an option it is still false and
+ *  only `onChange` acts, and the browser sends no change for a checked radio.
+ *  Space on a checked radio sends no click either (measured in Chromium and
+ *  WebKit), so the keyboard route is handled on `keydown`. A fast double-click
+ *  is two clicks: on an unpicked option it ends unpicked. */
+export function askRadioHandlers(
+  picked: boolean,
+  unselect: () => void,
+): { onClick: () => void; onKeyDown: (e: { key: string; preventDefault: () => void }) => void } {
+  return {
+    onClick: () => {
+      if (picked) unselect();
+    },
+    onKeyDown: (e) => {
+      if (picked && (e.key === " " || e.key === "Spacebar")) {
+        e.preventDefault();
+        unselect();
+      }
+    },
+  };
+}
+
+/** One question's answer as the review step shows it: the lead line (`→ Red`, or
+ *  `→ text` when text is the whole answer) and, for a single choice with both a
+ *  pick and text, the text as a separate note line below it. */
+export interface AskAnswerReview {
+  lead: string;
+  note?: string;
+}
+
+/** The label the review shows for a picked value. The value is what the radio
+ *  carries: an option id for Cursor, the form's option value
+ *  (`opencodeOptionValue`: the id, else the label) for OpenCode and Antigravity,
+ *  and the label for Claude. An unknown value is shown as it is. */
+export function askPickLabel(
+  source: AskCardRequest["source"],
+  options: ReadonlyArray<{ id?: string; label: string }>,
+  key: string,
+): string {
+  if (source === "cursor") {
+    const opt = options.find((option) => option.id === key);
+    return opt ? cursorAskOptionChoiceLabel(opt, options) : key;
+  }
+  const opt = isFormAsk(source)
+    ? options.find((option) => opencodeOptionValue(option) === key)
+    : options.find((option) => option.label === key);
+  return opt ? opt.label : key;
+}
+
+/** What the review step shows for one question. `pickLabel` turns a picked value
+ *  (a label, or an option id) into what the card shows for it. Multiple choice
+ *  keeps one line: the picks and the text as one more item. Text the question
+ *  doesn't take is not shown, as it isn't sent. */
+export function askAnswerReview(
+  q: { multiSelect?: boolean; allowCustom?: boolean },
+  source: AskCardRequest["source"],
+  d: AskCardDraft,
+  pickLabel: (value: string) => string,
+): AskAnswerReview {
+  const text = askTakesText(source, q) ? d.custom.trim() : "";
+  const picks = d.selected.map(pickLabel);
+  if (q.multiSelect === true) {
+    const pieces = text ? [...picks, text] : picks;
+    return { lead: pieces.length > 0 ? pieces.join(", ") : "(no answer)" };
+  }
+  if (picks.length > 0) return text ? { lead: picks.join(", "), note: text } : { lead: picks.join(", ") };
+  return { lead: text || "(no answer)" };
+}
+
 /**
  * Card for claude's built-in AskUserQuestion (scraper-sourced from the tmux
  * pane), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
  * One claude tool call can carry multiple sub-questions; we render each with
- * its own radio/checkbox group + free-text "Custom answer" field. A single
- * Send button at the bottom commits all of them.
+ * its own radio/checkbox group + a text box that takes a note next to a pick,
+ * or your own answer when nothing is picked. A single Send button at the
+ * bottom commits all of them. Every source draws its draft through
+ * `src/shared/ask-draft.ts`: picking never touches the text, and clicking the
+ * picked radio again (or pressing Space on it) unselects it.
  *
  * The wire format includes rich `options` with descriptions, and the answer
  * round-trip goes through `/ask-questions/:id/answer` — the server plans the
@@ -9431,18 +9911,22 @@ export function AskQuestionsCard({
   req,
   onResolved,
   onWithheld,
+  onUnsaved,
 }: {
   req: Extract<PendingInteraction, { kind: "ask_questions" }>;
   onResolved: (id: string) => void;
-  /** Fires when the free-text answer path came back withheld-and-saved (see
-   *  `RunEventList`'s `onAskAnswerWithheld` doc). Undefined for the
-   *  drive-a-numbered-modal path, which can't withhold. */
+  /** Fires when the answer came back withheld-and-saved (see `RunEventList`'s
+   *  `onAskAnswerWithheld` doc): either the message fallback was held by some
+   *  other blocking modal, or the Claude drive couldn't confirm a note in
+   *  Claude's own notes field and saved the answer to the Messages tray instead
+   *  of sending it. */
   onWithheld?: (reason: string) => void;
+  /** See `RunEventList`'s `onAskAnswerUnsaved` doc. */
+  onUnsaved?: (reason: string, text: string) => void;
 }) {
-  // One entry per question. selected = picked option labels; custom = optional free-text.
-  const [answers, setAnswers] = useState<Array<{ selected: string[]; custom: string }>>(
-    () => emptyOpencodeDrafts(req.questions),
-  );
+  // One entry per question. selected = picked option values; custom = the text
+  // box (a note beside a pick, or a custom answer when nothing is picked).
+  const [answers, setAnswers] = useState<AskDraft[]>(() => emptyOpencodeDrafts(req.questions));
   const [submitting, setSubmitting] = useState(false);
   // Two-phase flow mirroring claude's native modal: answer every question,
   // then a review screen ("✔ Submit" tab) before the final submit.
@@ -9455,48 +9939,67 @@ export function AskQuestionsCard({
   // starts empty for every new card.
   const [skipReason, setSkipReason] = useState("");
 
-  const togglePick = (qi: number, label: string, multi: boolean) => {
-    setAnswers((cur) =>
-      cur.map((a, i) => {
-        if (i !== qi) return a;
-        // Form cards: choosing a single-select option clears typed text.
-        if (form) return opencodeTogglePick(a, label, multi);
-        if (multi) {
-          return a.selected.includes(label)
-            ? { ...a, selected: a.selected.filter((s) => s !== label) }
-            : { ...a, selected: [...a.selected, label] };
-        }
-        return { ...a, selected: [label] };
-      }),
-    );
+  // Changing a pick never touches the text; a single choice's picked option
+  // is unselected by clicking it again (`toggleAskPick`, shared by every card).
+  const togglePick = (qi: number, value: string, multi: boolean) => {
+    setAnswers((cur) => cur.map((a, i) => (i === qi ? toggleAskPick(a, value, multi) : a)));
   };
 
   const setCustom = (qi: number, value: string) =>
-    setAnswers((cur) =>
-      cur.map((a, i) => {
-        if (i !== qi) return a;
-        // Form cards: typing into a single-select clears the picked option.
-        if (form) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
-        return { ...a, custom: value };
-      }),
-    );
+    setAnswers((cur) => cur.map((a, i) => (i === qi ? { ...a, custom: value } : a)));
+  const askCustomSinkId = (qi: number) => `ask-custom:${req.id}:${qi}`;
+  const askSkipReasonSinkId = `ask-skip-reason:${req.id}`;
+  // Dictated text for the text boxes and the skip reason. Registered for as long
+  // as the card exists, so a transcript that finishes after the box left the
+  // screen (the review step) still lands in the answer. Like typing, it never
+  // touches the pick.
+  const dictationAppendRef = useRef<{ custom: (qi: number, text: string) => void; skip: (text: string) => void }>({
+    custom: () => {},
+    skip: () => {},
+  });
+  dictationAppendRef.current = {
+    custom: (qi, text) => {
+      if (!text.trim()) return;
+      setAnswers((cur) => cur.map((a, i) => (i === qi ? { ...a, custom: a.custom + formatTranscript(text, "prose", a.custom) } : a)));
+    },
+    skip: (text) => {
+      if (text.trim()) setSkipReason((cur) => cur + formatTranscript(text, "prose", cur));
+    },
+  };
+  useEffect(() => {
+    const undo: Array<() => void> = [];
+    req.questions.forEach((q, qi) => {
+      if (askTakesText(req.source, q)) {
+        undo.push(registerSink(`ask-custom:${req.id}:${qi}`, (text) => dictationAppendRef.current.custom(qi, text)));
+      }
+    });
+    if (opencode && req.allowReason === true) {
+      undo.push(registerSink(`ask-skip-reason:${req.id}`, (text) => dictationAppendRef.current.skip(text)));
+    }
+    return () => undo.forEach((f) => f());
+  }, [req.id, req.questions, req.source, req.allowReason, opencode]);
 
   const cursor = req.source === "cursor";
-  /** Cursor cannot deliver typed text. A selected option is the answer;
-   *  leftover custom text must not hide that pick, replace it, or count
-   *  as an answer by itself. */
-  const cursorIgnoresCustom = cursor && CURSOR_ASK_FREEFORM === "unsupported";
+  const agentName = form ? formAgent : cursor ? "Cursor" : "Claude";
 
-  // Every question needs a real answer before Review or submit. Claude
-  // accepts the custom field. Cursor with unsupported freeform does not
-  // accept typed text alone, or typed text added to a multi-select.
-  const canSubmit = form
-    ? opencodeCanSubmit(req.questions, answers)
-    : cursor
-    ? cursorAskCanAdvance(req.questions, answers)
-    : answers.every((a) => a.selected.length > 0 || a.custom.trim().length > 0);
+  // Every question needs a pick, or text where the question takes text, before
+  // Review or submit.
+  const canSubmit = askCardCanSubmit(req, answers);
 
-  const submit = async () => {
+  // Answering or skipping resolves the card, which takes its answer boxes
+  // (and their sinks) with it. A transcript that lands while the answer is in
+  // flight is held until it settles, so it ends behind a Copy button instead
+  // of vanishing with the card (R-M2); a failed answer keeps the card, and the
+  // words go into its box.
+  const submitScope = useSubmitScope();
+  const answerSinkIds = (): string[] => [
+    ...req.questions.map((_q, qi) => askCustomSinkId(qi)),
+    askSkipReasonSinkId,
+  ];
+  const submit = (): Promise<void> => submitScope.track(submitNow, answerSinkIds());
+  const skip = (): Promise<void> => submitScope.track(skipNow, answerSinkIds());
+
+  const submitNow = async () => {
     if (!canSubmit || submitting) return;
     setSubmitting(true);
     try {
@@ -9505,12 +10008,17 @@ export function AskQuestionsCard({
       // doc), so keeping it up wouldn't let the user retry: on the drive
       // path no Escape is sent, and a modal that is still open is simply
       // re-collected by the pane scraper as a fresh card. A withheld-and-saved
-      // outcome (some OTHER blocking modal came up while delivering the
-      // follow-up turn) is purely informational — surface it exactly like the
+      // outcome is purely informational — surface it exactly like the
       // composer's own withheld branch (toast + backlog refresh); any other
       // failed delivery gets its own toast so the vanished card isn't silent.
+      // Two routes produce it: some OTHER blocking modal came up while
+      // delivering the follow-up turn, or the drive couldn't confirm a note in
+      // Claude's notes field and saved the answer to the Messages tray, with
+      // nothing sent.
       if (res.withheld && res.savedToBacklog) {
-        onWithheld?.(res.reason ?? "claude is waiting on a prompt — your answer was saved to the backlog tray");
+        onWithheld?.(res.reason ?? "Your answer was saved to the Messages tray");
+      } else if (res.unsavedAnswer && onUnsaved) {
+        onUnsaved(res.reason ?? "Your answer was not sent", res.unsavedAnswer);
       } else if (!res.ok) {
         // The server's own `reason` is the most specific explanation; the
         // copy below is the fallback when it sent none. `delivery` says what
@@ -9523,12 +10031,11 @@ export function AskQuestionsCard({
         if (res.delivery === undefined) {
           toast(reason || "This question was already resolved");
         } else {
-          const who = cursor ? "Cursor" : "Claude";
           toast.error(
             reason
               || (res.delivery === "message"
-                ? `Answer didn't reach ${who} — answer it in the terminal or resend from the composer`
-                : `Answer didn't reach ${who} — a fresh card will appear; answer it there or in the terminal`),
+                ? `Answer didn't reach ${agentName} — answer it in the terminal or resend from the composer`
+                : `Answer didn't reach ${agentName} — a fresh card will appear; answer it there or in the terminal`),
           );
         }
       }
@@ -9543,16 +10050,11 @@ export function AskQuestionsCard({
         onResolved(req.id);
         return;
       }
-      // Cursor rejects a custom-only answer while that input is unsupported.
-      // The card stays up so an option can still be picked.
-      if (e instanceof ApiError && e.status === 400 && req.source === "cursor") {
-        toast.error(e.message || "Cursor cannot accept a custom answer — pick an option");
-        return;
-      }
-      // A form answer is validated against the fields it was registered with;
-      // the card stays up so the user can fix it.
-      if (e instanceof ApiError && e.status === 400 && form) {
-        toast.error(e.message || `${formAgent} could not accept this answer`);
+      // The server validates an answer against the questions it registered
+      // (an unknown option, text on a field that takes none, an empty answer).
+      // The card stays up so the user can fix it.
+      if (e instanceof ApiError && e.status === 400 && (form || cursor)) {
+        toast.error(e.message || `${agentName} could not accept this answer`);
         return;
       }
       // The card was settled meanwhile (the turn ended), so there is nothing
@@ -9568,7 +10070,7 @@ export function AskQuestionsCard({
     }
   };
 
-  const skip = async () => {
+  const skipNow = async () => {
     if (submitting || (req.source !== "cursor" && !form)) return;
     setSubmitting(true);
     try {
@@ -9606,34 +10108,22 @@ export function AskQuestionsCard({
         ? cursorAskCardHeading(req.delivery, req.followupCause)
         : "Claude is asking";
 
-  const displayPick = (qi: number, key: string): string => {
-    const options = req.questions[qi]?.options ?? [];
-    const opt = cursor
-      ? options.find((option) => option.id === key)
-      : options.find((option) => option.label === key);
-    if (!opt) return key;
-    return cursor ? cursorAskOptionChoiceLabel(opt, options) : opt.label;
-  };
+  const displayPick = (qi: number, key: string): string =>
+    askPickLabel(req.source, req.questions[qi]?.options ?? [], key);
 
-  /** One-line summary of the user's answer to question `qi` (picked labels +
-   *  any custom text), for the review screen. Mirrors the native "→ a, b".
-   *  A single-select question's custom text REPLACES the pick (the drive and
-   *  the follow-up message both send custom only); multi-select adds it.
-   *  Cursor with unsupported freeform is the exception: a selected option
-   *  stays visible, and custom text is shown only when it is the whole answer.
-   *  Cursor picks are option ids; the summary shows the label. */
-  const answerSummary = (qi: number): string => {
-    const a = answers[qi] ?? { selected: [], custom: "" };
-    if (form) return opencodeAnswerSummary(req.questions[qi]!, a);
-    const custom = a.custom.trim();
-    const keys = !req.questions[qi]?.multiSelect && custom && !cursorIgnoresCustom ? [] : [...a.selected];
-    const pieces = keys.map((key) => displayPick(qi, key));
-    if (custom && !(cursorIgnoresCustom && a.selected.length > 0)) pieces.push(custom);
-    return pieces.length ? pieces.join(", ") : "(no answer)";
-  };
+  /** The user's answer to question `qi` for the review screen: `→ Red`, and for
+   *  a single choice with text, the text as a `Note:` line below it (text alone
+   *  is `→ text`). Cursor picks are option ids; the review shows the label. */
+  const answerReview = (qi: number): AskAnswerReview =>
+    askAnswerReview(
+      req.questions[qi] ?? {},
+      req.source,
+      answers[qi] ?? EMPTY_ASK_DRAFT,
+      (key) => displayPick(qi, key),
+    );
 
   return (
-    <div className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40" data-testid="ask-questions-card">
+    <div ref={submitScope.ref} className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40" data-testid="ask-questions-card">
       <div className="mb-2 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-primary" data-testid="ask-questions-title">
           <HelpCircle className="size-3.5" aria-hidden />
@@ -9657,7 +10147,7 @@ export function AskQuestionsCard({
             {req.questions.map((q, qi) => (
               <div key={qi} className="rounded-md border border-border/40 bg-muted/20 p-2">
                 <div className="whitespace-pre-wrap text-[12px] font-medium">{q.question}</div>
-                <div className="mt-0.5 text-[12px] text-primary">→ {answerSummary(qi)}</div>
+                <AskReviewAnswer review={answerReview(qi)} qi={qi} />
               </div>
             ))}
           </div>
@@ -9701,6 +10191,7 @@ export function AskQuestionsCard({
                           name={`q-${req.id}-${qi}`}
                           checked={picked}
                           onChange={() => togglePick(qi, value, Boolean(q.multiSelect))}
+                          {...(q.multiSelect ? {} : askRadioHandlers(picked, () => togglePick(qi, value, false)))}
                           className="mt-0.5"
                         />
                         <span className="text-[12px]">
@@ -9716,26 +10207,22 @@ export function AskQuestionsCard({
                     );
                   })}
                 </div>
-                {(!form || q.allowCustom === true) && (
-                  <Textarea
-                    value={answers[qi]?.custom ?? ""}
-                    onChange={(e) => setCustom(qi, e.target.value)}
-                    data-testid={form ? `ask-questions-custom-${qi}` : undefined}
-                    placeholder={
-                      form
-                        ? q.multiSelect
-                          ? "Type your own answer — added to the selection"
-                          : "Type your own answer — replaces the selection"
-                        : cursorIgnoresCustom
-                          ? "Custom answer — Cursor can't accept typed text; pick an option"
-                          : q.multiSelect
-                            ? "Custom answer — added to the selection"
-                            : "Custom answer — replaces the selection"
-                    }
-                    rows={2}
-                    className="mt-2 text-[12px]"
-                  />
-                )}
+                {askTakesText(req.source, q) && (() => {
+                  const placeholder = askTextPlaceholder(answers[qi] ?? EMPTY_ASK_DRAFT);
+                  return (
+                    <Textarea
+                      value={answers[qi]?.custom ?? ""}
+                      onChange={(e) => setCustom(qi, e.target.value)}
+                      data-testid={`ask-questions-custom-${qi}`}
+                      aria-label={placeholder}
+                      placeholder={placeholder}
+                      rows={2}
+                      className="text-[12px]"
+                      wrapperClassName="mt-2"
+                      dictate={{ kind: "prose", sinkId: askCustomSinkId(qi) }}
+                    />
+                  );
+                })()}
               </div>
             ))}
           </div>
@@ -9751,7 +10238,9 @@ export function AskQuestionsCard({
                 data-testid="ask-questions-skip-reason"
                 placeholder="Why you are skipping"
                 rows={2}
-                className="mt-1 text-[12px]"
+                className="text-[12px]"
+                wrapperClassName="mt-1"
+                dictate={{ kind: "prose", sinkId: askSkipReasonSinkId }}
               />
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Skip — the agent continues without an answer. A reason you type is sent along with it.
@@ -10055,6 +10544,16 @@ function FxPermissionCard({
   const opencode = req.harness === "opencode";
   const antigravity = req.harness === "antigravity";
   const [reason, setReason] = useState("");
+  // Dictated text for the reject reason; the sink keeps it when the box leaves
+  // the screen while it is being transcribed. Registered for the card's life.
+  const rejectReasonSinkId = `permission-reason:${req.id}`;
+  const showsReason = opencode && req.allowReason === true;
+  useEffect(() => {
+    if (!showsReason) return;
+    return registerSink(rejectReasonSinkId, (text) => {
+      if (text.trim()) setReason((cur) => cur + formatTranscript(text, "prose", cur));
+    });
+  }, [showsReason, rejectReasonSinkId]);
 
   // `{ ok: false }` (HTTP 200) means the request was already resolved
   // server-side — a sibling `answer`/`cancel` call won the race — so the
@@ -10064,7 +10563,12 @@ function FxPermissionCard({
   // already settled this interaction one way or another; only a genuine
   // delivery failure (410/500, thrown by `api.*`) falls into the catch
   // below and surfaces an error.
-  const choose = async (optionId: string) => {
+  // Answering resolves the card (and its reason box): a transcript that lands
+  // meanwhile waits for the answer instead of being inserted and discarded
+  // with the card (R-M2).
+  const submitScope = useSubmitScope();
+  const choose = (optionId: string): Promise<void> => submitScope.track(() => chooseNow(optionId), [rejectReasonSinkId]);
+  const chooseNow = async (optionId: string) => {
     if (submitting) return;
     setSubmitting(optionId);
     setError(null);
@@ -10080,7 +10584,8 @@ function FxPermissionCard({
 
   // Unconditional deny path, independent of whatever options fx offered —
   // answers the request `cancelled`.
-  const dismiss = async () => {
+  const dismiss = (): Promise<void> => submitScope.track(dismissNow, [rejectReasonSinkId]);
+  const dismissNow = async () => {
     if (submitting) return;
     setSubmitting(FX_DISMISS_SUBMIT_KEY);
     setError(null);
@@ -10098,6 +10603,7 @@ function FxPermissionCard({
 
   return (
     <div
+      ref={submitScope.ref}
       className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40"
       data-testid="permission-card"
       data-harness={opencode ? "opencode" : antigravity ? "antigravity" : "fx"}
@@ -10150,7 +10656,9 @@ function FxPermissionCard({
             data-testid="permission-reason"
             placeholder="Why you are rejecting this"
             rows={2}
-            className="mt-1 text-[12px]"
+            className="text-[12px]"
+            wrapperClassName="mt-1"
+            dictate={{ kind: "prose", sinkId: rejectReasonSinkId }}
           />
           <p className="mt-1 text-[11px] text-muted-foreground">
             {OPENCODE_REJECT_REASON_HELP}

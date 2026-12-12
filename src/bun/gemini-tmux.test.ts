@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,7 +28,7 @@ function collect() {
 // `gemini --output-format stream-json` (CLI 0.54.0, live API) — not
 // inferred from docs. See docs/architecture/harness-gemini.md.
 
-test("init is silent (agetor already knows the session id — it self-issued it)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("init is silent (agetor already knows the session id — it self-issued it)", () => {
   const { chunks, onChunk } = collect();
   const r = mapGeminiEvent(
     { type: "init", timestamp: "2026-08-06T15:11:57.646Z", session_id: "b89c9f01-1938-474f-b8be-19be0dc071ad", model: "auto" },
@@ -34,7 +39,7 @@ test("init is silent (agetor already knows the session id — it self-issued it)
   expect(r.done).toBeUndefined();
 });
 
-test("message role:user is silent (the orchestrator already recorded it before spawning)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("message role:user is silent (the orchestrator already recorded it before spawning)", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent(
     { type: "message", role: "user", content: "Reply with exactly the word PONG and nothing else." },
@@ -44,13 +49,13 @@ test("message role:user is silent (the orchestrator already recorded it before s
   expect(chunks).toHaveLength(0);
 });
 
-test("message role:assistant maps to an assistant chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("message role:assistant maps to an assistant chunk", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent({ type: "message", role: "assistant", content: "PONG", delta: true }, onChunk, { n: 0 });
   expect(chunks).toEqual([{ stream: "assistant", data: "PONG", lineUuid: "message:0" }]);
 });
 
-test("multiple assistant message deltas get distinct sequential line_uuids", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("multiple assistant message deltas get distinct sequential line_uuids", () => {
   const { chunks, onChunk } = collect();
   const seq = { n: 0 };
   mapGeminiEvent({ type: "message", role: "assistant", content: "I have created the file " }, onChunk, seq);
@@ -58,7 +63,7 @@ test("multiple assistant message deltas get distinct sequential line_uuids", () 
   expect(chunks.map((c) => c.lineUuid)).toEqual(["message:0", "message:1"]);
 });
 
-test("tool_use maps to a tool_use chunk keyed by tool_id", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_use maps to a tool_use chunk keyed by tool_id", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent(
     {
@@ -80,7 +85,7 @@ test("tool_use maps to a tool_use chunk keyed by tool_id", () => {
   });
 });
 
-test("tool_result (success) maps to a tool_result chunk with isError:false", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_result (success) maps to a tool_result chunk with isError:false", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent({ type: "tool_result", tool_id: "write_file__5lh6ryus", status: "success" }, onChunk, { n: 0 });
   expect(chunks).toHaveLength(1);
@@ -89,13 +94,13 @@ test("tool_result (success) maps to a tool_result chunk with isError:false", () 
   expect(JSON.parse(chunks[0]!.data)).toMatchObject({ toolUseId: "write_file__5lh6ryus", isError: false });
 });
 
-test("tool_result with a non-success status marks the chunk as an error", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_result with a non-success status marks the chunk as an error", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent({ type: "tool_result", tool_id: "write_file__abc", status: "failed" }, onChunk, { n: 0 });
   expect(JSON.parse(chunks[0]!.data).isError).toBe(true);
 });
 
-test("tool_use then tool_result for the SAME tool_id produce distinct line_uuids", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_use then tool_result for the SAME tool_id produce distinct line_uuids", () => {
   // The whole point of the `${type}:${tool_id}` scheme: unlike codex's
   // command_execution (one event → two chunks with an explicit :use/:result
   // suffix), gemini emits tool_use and tool_result as SEPARATE events that
@@ -109,7 +114,7 @@ test("tool_use then tool_result for the SAME tool_id produce distinct line_uuids
   expect(chunks.map((c) => c.lineUuid)).toEqual(["tool_use:w1", "tool_result:w1"]);
 });
 
-test("result with status:success resolves done=0 and emits nothing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result with status:success resolves done=0 and emits nothing", () => {
   const { chunks, onChunk } = collect();
   const r = mapGeminiEvent(
     { type: "result", status: "success", stats: { total_tokens: 11969, tool_calls: 0 } },
@@ -120,7 +125,7 @@ test("result with status:success resolves done=0 and emits nothing", () => {
   expect(chunks).toHaveLength(0);
 });
 
-test("result with a non-success status emits stderr and resolves done=1", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result with a non-success status emits stderr and resolves done=1", () => {
   const { chunks, onChunk } = collect();
   const r = mapGeminiEvent(
     { type: "result", status: "error", error: { message: "503 Service Unavailable" } },
@@ -131,20 +136,20 @@ test("result with a non-success status emits stderr and resolves done=1", () => 
   expect(chunks).toEqual([{ stream: "stderr", data: "503 Service Unavailable", lineUuid: "result:0" }]);
 });
 
-test("result with a non-success status and no error field falls back to a generic message", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result with a non-success status and no error field falls back to a generic message", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent({ type: "result", status: "turn_limit_exceeded" }, onChunk, { n: 0 });
   expect(chunks[0]?.data).toBe("gemini turn failed (status: turn_limit_exceeded)");
 });
 
-test("top-level error event emits stderr without resolving the turn", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("top-level error event emits stderr without resolving the turn", () => {
   const { chunks, onChunk } = collect();
   const r = mapGeminiEvent({ type: "error", error: "transport error" }, onChunk, { n: 0 });
   expect(r.done).toBeUndefined();
   expect(chunks).toEqual([{ stream: "stderr", data: "transport error", lineUuid: "error:0" }]);
 });
 
-test("id-less events (result, error) get a deterministic per-run seq suffix", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("id-less events (result, error) get a deterministic per-run seq suffix", () => {
   const { chunks, onChunk } = collect();
   const seq = { n: 0 };
   mapGeminiEvent({ type: "error", error: "first" }, onChunk, seq);
@@ -153,13 +158,13 @@ test("id-less events (result, error) get a deterministic per-run seq suffix", ()
   expect(chunks.map((c) => c.lineUuid)).toEqual(["error:0", "error:1"]);
 });
 
-test("unknown event types are silent forward-compat", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unknown event types are silent forward-compat", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent({ type: "some_future_event", foo: "bar" }, onChunk, { n: 0 });
   expect(chunks).toHaveLength(0);
 });
 
-test("geminiLogPath is derivable from runId alone (so reattach can recompute it)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("geminiLogPath is derivable from runId alone (so reattach can recompute it)", () => {
   const p = geminiLogPath("run-xyz");
   expect(p.endsWith(path.join("gemini-logs", "run-xyz.jsonl"))).toBe(true);
 });
@@ -196,7 +201,7 @@ function readArgvLog(logPath: string): Array<{ argv: string[] }> {
   return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
-test("spawnGeminiViaTmux's new-session argv pins -x 200 -y 50 and forwards GEMINI_CLI_HOME via -e", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnGeminiViaTmux's new-session argv pins -x 200 -y 50 and forwards GEMINI_CLI_HOME via -e", async () => {
   const { bin, logPath } = fakeFailingTmuxBin();
   const prevBin = process.env.AGETOR_TMUX_BIN;
   process.env.AGETOR_TMUX_BIN = bin;

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,7 +63,7 @@ function freshSession() {
   return { taskId, jsonlPath, state };
 }
 
-test("signalSessionDeath settles the in-flight turn and emits the session-died sentinel", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("signalSessionDeath settles the in-flight turn and emits the session-died sentinel", async () => {
   const { taskId, state } = freshSession();
   const rec = recorder();
   try {
@@ -87,7 +92,7 @@ test("signalSessionDeath settles the in-flight turn and emits the session-died s
   }
 });
 
-test("signalSessionDeath is a no-op when no turn is in flight (idle session death)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("signalSessionDeath is a no-op when no turn is in flight (idle session death)", async () => {
   const { taskId, state } = freshSession();
   const rec = recorder();
   try {
@@ -104,7 +109,7 @@ test("signalSessionDeath is a no-op when no turn is in flight (idle session deat
   }
 });
 
-test("F5: a throwing heldSessionProbe is treated as not-held (no crash, no emission)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("F5: a throwing heldSessionProbe is treated as not-held (no crash, no emission)", async () => {
   const { taskId, state } = freshSession();
   const rec = recorder();
   const prevProbe = setHeldSessionProbe(() => { throw new Error("boom: SQLite busy"); });
@@ -125,17 +130,17 @@ test("F5: a throwing heldSessionProbe is treated as not-held (no crash, no emiss
   }
 });
 
-test("sessionLiveness: exit 0 is alive", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionLiveness: exit 0 is alive", async () => {
   const restore = fakeTmux(0, "");
   try { expect(await sessionLiveness("agetor-x")).toBe("alive"); } finally { restore(); }
 });
 
-test("sessionLiveness: 'can't find session' with a responsive server is gone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionLiveness: 'can't find session' with a responsive server is gone", async () => {
   const restore = fakeTmux(1, "can't find session: agetor-x");
   try { expect(await sessionLiveness("agetor-x")).toBe("gone"); } finally { restore(); }
 });
 
-test("sessionLiveness: any ambiguous / unknown failure is unreachable, never a death", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionLiveness: any ambiguous / unknown failure is unreachable, never a death", async () => {
   // The regression: a busy shared tmux server too swamped to answer, an ambiguous
   // connect error, or ANY string we don't recognize must never be read as a dead
   // session — that's what abandoned live, working sessions. We don't know the
@@ -152,7 +157,7 @@ test("sessionLiveness: any ambiguous / unknown failure is unreachable, never a d
   }
 });
 
-test("sessionLiveness: only an UNAMBIGUOUS dead session or dead server is gone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionLiveness: only an UNAMBIGUOUS dead session or dead server is gone", async () => {
   // During an in-flight turn our own session keeps the shared server alive, so
   // "no server running"/"lost server" means the server died WITH our session — a
   // real death. "session not found" is the server saying our session is absent.
@@ -169,7 +174,7 @@ test("sessionLiveness: only an UNAMBIGUOUS dead session or dead server is gone",
   }
 });
 
-test("deathTickOutcome: only consecutive gone+stale ticks fire; alive/unreachable/fresh-log reset", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deathTickOutcome: only consecutive gone+stale ticks fire; alive/unreachable/fresh-log reset", () => {
   const t = 4;
   // A live or merely-unreachable probe always resets, regardless of accumulated misses.
   expect(deathTickOutcome({ liveness: "alive", logFresh: false, misses: 3, threshold: t })).toBe("reset");
@@ -182,7 +187,7 @@ test("deathTickOutcome: only consecutive gone+stale ticks fire; alive/unreachabl
   expect(deathTickOutcome({ liveness: "gone", logFresh: false, misses: 3, threshold: t })).toBe("fire");
 });
 
-test("fileWrittenWithin: true for a just-written file, false once it ages out, false when missing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fileWrittenWithin: true for a just-written file, false once it ages out, false when missing", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-recency-"));
   const f = path.join(dir, "log.jsonl");
   writeFileSync(f, "x");
@@ -194,7 +199,7 @@ test("fileWrittenWithin: true for a just-written file, false once it ages out, f
   expect(fileWrittenWithin(path.join(dir, "nope.jsonl"), 3_000)).toBe(false);
 });
 
-test("signalSessionDeath fires the reattach onEndOfTurn hook when there's no slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("signalSessionDeath fires the reattach onEndOfTurn hook when there's no slot", async () => {
   const { taskId, state } = freshSession();
   try {
     // Reattached in-flight run: no in-process slot, but an onEndOfTurn hook the
@@ -370,7 +375,7 @@ async function cleanupHeldReattach(taskId: string) {
   db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]); // cascades subagents/runs/run_events
 }
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "startDeathWatch stays armed (misses accumulate) when idle but heldSessionProbe is true, "
   + "and fires the sentinel + orphans subagents after the threshold",
   async () => {
@@ -432,7 +437,7 @@ test(
   },
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "startDeathWatch resets misses (never fires) when idle and heldSessionProbe returns false "
   + "— pre-#93 behavior preserved",
   async () => {
@@ -464,7 +469,7 @@ test(
   },
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "startDeathWatch resumes probing once heldSessionProbe flips false→true mid-watch",
   async () => {
     const ctrlTmux = controllableTmux();
@@ -508,7 +513,7 @@ test(
   },
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "intentional teardown (dropSession) clears the death timer even while heldSessionProbe is true "
   + "— no zombie timer, no false death after a legit kill",
   async () => {
@@ -544,7 +549,7 @@ test(
   },
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "F5: a throwing heldSessionProbe on the real poll interval never crashes the tick and behaves as not-held",
   async () => {
     const ctrlTmux = controllableTmux();

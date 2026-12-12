@@ -12,6 +12,8 @@ import type {
 import type { Task, TmuxPromptAnswerBody } from "../../shared/types.ts";
 import {
   answerFlagsError,
+  askAnswerFailureText,
+  askQuestionTakesText,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
   CUSTOM_OPTION,
@@ -33,7 +35,6 @@ import {
   type AnswerArgs,
 } from "../answer-logic.ts";
 import { escapeControlChars, escapeFreeText, truncateText } from "../../shared/terminal-text.ts";
-import { CURSOR_ASK_FREEFORM } from "../../shared/cursor-ask-verdict.ts";
 import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues } from "../../shared/cursor-ask.ts";
 
 const CURSOR_SKIP = "__cursor_skip__";
@@ -213,6 +214,10 @@ async function answerFormAsk(client: AgetorClient, req: AskQuestionsRequest, opt
       if (picks.includes(CUSTOM_OPTION)) {
         typed = await promptCustom();
         if (typed === null) return cancel();
+      } else if (!q.multiSelect && askQuestionTakesText(req, q)) {
+        // A single choice that takes text: an optional note, sent with the pick.
+        typed = await promptNote();
+        if (typed === null) return cancel();
       }
       const built = buildOpencodeAnswerByIndex(q, picks, typed);
       if (!built.ok) {
@@ -225,7 +230,7 @@ async function answerFormAsk(client: AgetorClient, req: AskQuestionsRequest, opt
   }
   try {
     const res = await client.answerAskQuestions(req.id, answers);
-    out(res.ok ? c.green("✓ answered") : c.red("failed to answer"));
+    out(res.ok ? c.green("✓ answered") : c.red(askAnswerFailureText(res, "failed to answer")));
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       out(c.dim("already being answered elsewhere"));
@@ -243,14 +248,14 @@ async function answerFormAsk(client: AgetorClient, req: AskQuestionsRequest, opt
 
 async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promise<boolean> {
   const answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }> = [];
-  if (req.title) out(c.bold(req.title));
+  if (req.title) out(c.bold(escapeFreeText(req.title)));
   for (const q of req.questions) {
-    p.note(q.question, q.header ?? "question");
+    p.note(escapeFreeText(q.question), escapeFreeText(q.header ?? "question"));
     const options = [
       ...q.options.map((o) => ({
         value: req.source === "cursor" ? cursorAskOptionValue(o) : o.label,
-        label: req.source === "cursor" ? cursorAskOptionChoiceLabel(o, q.options) : o.label,
-        hint: o.description,
+        label: escapeControlChars(req.source === "cursor" ? cursorAskOptionChoiceLabel(o, q.options) : o.label),
+        hint: o.description === undefined ? undefined : escapeFreeText(o.description),
       })),
       { value: CUSTOM_OPTION, label: "✎ Other — type a custom answer" },
       ...(req.source === "cursor" ? [{ value: CURSOR_SKIP, label: "Skip" }] : []),
@@ -271,7 +276,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
       if (req.source === "cursor" && picks.includes(CURSOR_SKIP)) {
         try {
           const res = await client.answerAskQuestions(req.id, { skip: true });
-          out(res.ok ? c.green("✓ skipped") : c.red("failed to skip"));
+          out(res.ok ? c.green("✓ skipped") : c.red(askAnswerFailureText(res, "failed to skip")));
         } catch (e) {
           if (e instanceof ApiError && e.status === 409) {
             out(c.dim("already being answered elsewhere"));
@@ -280,7 +285,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
           // A refused skip (the restart follow-up could not be sent) leaves
           // the card pending. Match submit: print the error, don't throw.
           if (e instanceof ApiError && e.status === 400) {
-            out(c.red(e.message || "could not skip"));
+            out(c.red(escapeFreeText(e.message || "could not skip")));
             return false;
           }
           throw e;
@@ -291,32 +296,23 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
       if (picks.includes(CUSTOM_OPTION)) {
         custom = await promptCustom();
         if (custom === null) return cancel();
+      } else if (!q.multiSelect && askQuestionTakesText(req, q)) {
+        // A single choice that takes text: an optional note, sent with the pick.
+        custom = await promptNote();
+        if (custom === null) return cancel();
       }
       entry = buildAskAnswer(picks, custom);
       if (entry && req.source === "cursor") {
         const mapped = cursorAskPicksFromValues(q.options, entry.selected);
         entry = entry.custom ? { ...mapped, custom: entry.custom } : mapped;
       }
-      if (
-        entry
-        && req.source === "cursor"
-        && CURSOR_ASK_FREEFORM === "unsupported"
-        && entry.custom
-      ) {
-        // Multi-select can carry options and typed text together. The typed
-        // text cannot be delivered, so accepting the options alone would
-        // report the question answered without it.
-        p.note("Cursor cannot accept a custom answer — pick an option.", "required");
-        entry = null;
-      } else if (entry === null) {
-        p.note("Pick an option or add a custom answer.", "required");
-      }
+      if (entry === null) p.note("Pick an option or add a custom answer.", "required");
     }
     answers.push(entry);
   }
   try {
     const res = await client.answerAskQuestions(req.id, answers);
-    out(res.ok ? c.green("✓ answered") : c.red("failed to answer"));
+    out(res.ok ? c.green("✓ answered") : c.red(askAnswerFailureText(res, "failed to answer")));
   } catch (e) {
     // 409: another client (the app, the TUI, a second `agetor answer`) is
     // answering this same card right now — nothing was sent on our behalf.
@@ -324,15 +320,25 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
       out(c.dim("already being answered elsewhere"));
       return true;
     }
-    // 400: Cursor refused the payload (custom text it cannot deliver). The
-    // card stays pending — don't surface that as an uncaught failure.
-    if (e instanceof ApiError && e.status === 400 && req.source === "cursor") {
-      out(c.red(e.message || "Cursor cannot accept a custom answer — pick an option"));
+    // 400: the core refused the payload (a Cursor card whose follow-up could not
+    // be sent, for one). The card stays pending — don't surface that as an
+    // uncaught failure.
+    if (e instanceof ApiError && e.status === 400) {
+      out(c.red(escapeFreeText(e.message || "could not answer")));
       return false;
     }
     throw e;
   }
   return true;
+}
+
+/** Prompt for the optional note that goes with a single-choice pick. Empty
+ *  Enter is "no note" and comes back as `""` (the answer builders drop it);
+ *  `null` is only ever a cancel. The text box is one line. */
+async function promptNote(): Promise<string | null> {
+  const text = await p.text({ message: "Note (optional)", placeholder: "leave empty to send the option alone" });
+  if (p.isCancel(text)) return null;
+  return (text as string).trim();
 }
 
 /** Prompt for a non-empty free-text custom answer. Returns null on cancel. */

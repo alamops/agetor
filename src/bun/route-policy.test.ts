@@ -198,6 +198,17 @@ describe("route coverage (server.ts ↔ ROUTE_POLICY)", () => {
 // Plan §3 "Desktop-only set" (D9, P7). Keep this list literal: it is the
 // reviewable statement of what the CLI token cannot reach.
 const DESKTOP_ONLY = [
+  "DELETE /dictation/models/:id",
+  "DELETE /dictation/models/:id/download",
+  "DELETE /dictation/transcribe/:requestId",
+  "GET /dictation",
+  "POST /dictation/detect",
+  "POST /dictation/models/:id/download",
+  "POST /dictation/open-mic-settings",
+  "POST /dictation/transcribe",
+  "POST /dictation/warm",
+  "POST /tasks/:id/draft/append",
+  "PUT /dictation/settings",
   "DELETE /terminals/:id",
   "GET /files/preview",
   "GET /tasks/:id/diff/blob",
@@ -229,6 +240,8 @@ const DESKTOP_ONLY = [
   "POST /updates/check",
   "POST /window/focus",
   "POST /window/toggle-zoom",
+  "POST /window/minimize",
+  "POST /window/close",
   "PUT /app/presence",
 ].sort();
 
@@ -243,6 +256,7 @@ const DESKTOP_ONLY = [
 // flag only changes the CLI token's answer, so the seam stays reachable for the
 // master.
 const HEADLESS_501 = [
+  "POST /dictation/open-mic-settings",
   "GET /updates/status",
   "POST /app/force-quit",
   "POST /background",

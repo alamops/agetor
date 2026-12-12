@@ -1,5 +1,6 @@
 import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE, antigravityDefaultMode, antigravitySignInClass } from "./antigravity-gate.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
+import type { DictationErrorCode, DictationModelId } from "./dictation.ts";
 
 export type ColumnId = "backlog" | "ready" | "running" | "blocked" | "review" | "done";
 
@@ -6074,6 +6075,11 @@ export interface GitHubPullReviewThreadsResult {
 export interface GitHubPullReview {
   id: number;
   author: GitHubUser | null;
+  /** Stable provider account id when the payload exposes one (GitHub user id,
+   *  GitLab user id, Bitbucket `account_id`/`uuid`). Used to keep two
+   *  accounts that share a nickname/display name apart when reviews are
+   *  collapsed per reviewer. */
+  authorId?: string | null;
   /** Canonical value — one of `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`,
    *  `PENDING`, `DISMISSED`. Unknown provider values pass through verbatim so
    *  a future state still renders (as a neutral badge) instead of vanishing. */
@@ -6108,6 +6114,10 @@ export interface GitHubPullReviewsResult {
   pullNumber: number;
   reviews: GitHubPullReview[];
   summary: GitHubPullReviewSummary;
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  review list and summary describe only the first `GITHUB_COMMENTS_MAX_PAGES`
+   *  pages. */
+  truncated: boolean;
 }
 
 export interface GitHubCheckRun {
@@ -7316,6 +7326,15 @@ export type AppEvent =
       taskId: string;
       status: "ready" | "failed";
       ts: number;
+    }
+  | {
+      /** A dictation model's download, verification or removal, sent at most 4 times a second while downloading. `error` is set only on `failed`. */
+      type: "dictation_model";
+      modelId: DictationModelId;
+      phase: "downloading" | "verifying" | "ready" | "cancelled" | "removed" | "failed";
+      receivedBytes: number;
+      totalBytes: number;
+      error?: DictationErrorCode;
     };
 
 /**

@@ -60,6 +60,12 @@ async function run(cmd: string[], opts: { silent?: boolean } = {}): Promise<stri
 
 async function main() {
   if (process.platform !== "darwin") {
+    // The disclaim helper isolates macOS TCC responsibility; no Windows
+    // equivalent is needed (coreSpawn falls through to a plain spawn).
+    console.log("[build-disclaim] non-darwin host — skipping the macOS disclaim helper");
+    return;
+  }
+  if (process.platform !== "darwin") {
     // Same reasoning as build-notifier.ts: electrobun's dev watcher
     // fs.watch()es every `copy` source dir (including vendor/disclaim)
     // unconditionally, so a missing dir crashes `bun run dev` with ENOENT

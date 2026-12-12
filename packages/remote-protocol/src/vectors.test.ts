@@ -10,7 +10,8 @@ import canonicalVectors from "../vectors/agetor-canonical-json.json";
 describe("vector files", () => {
   for (const [name, fn] of Object.entries(FILES)) {
     test(`${name} is current (re-run bun scripts/gen-vectors.ts after an intended change)`, async () => {
-      const onDisk = await Bun.file(resolve(import.meta.dir, "../vectors", name)).text();
+      // A Windows checkout may apply CRLF (core.autocrlf); the generator emits LF.
+      const onDisk = (await Bun.file(resolve(import.meta.dir, "../vectors", name)).text()).replace(/\r\n/g, "\n");
       expect(onDisk).toBe(JSON.stringify(fn(), null, 2) + "\n");
     });
   }

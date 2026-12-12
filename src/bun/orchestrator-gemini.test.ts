@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +21,7 @@ process.env.AGETOR_GEMINI_DRIVER = "fake";
 // gemini bin at /bin/echo so `--version` succeeds on CI hosts without gemini.
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 
@@ -24,7 +29,7 @@ async function settle(ms = 80) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-test("startTask (gemini) sets tmux_session + persists the self-issued uuid as gemini_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (gemini) sets tmux_session + persists the self-issued uuid as gemini_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
   const { sessionNameFor } = await import("./claude-tmux.ts");
@@ -57,7 +62,7 @@ test("startTask (gemini) sets tmux_session + persists the self-issued uuid as ge
   expect(list[0]?.status).toBe("succeeded");
 });
 
-test("sendInput (gemini, idle) spawns a NEW run row that resumes the same session", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (gemini, idle) spawns a NEW run row that resumes the same session", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
   harnesses.setEnabled("gemini", true);
@@ -93,7 +98,7 @@ test("sendInput (gemini, idle) spawns a NEW run row that resumes the same sessio
   expect(newRun?.geminiSessionId).toBe(`fake-gemini-session-${taskId}`);
 });
 
-test("sendInput (gemini, busy) queues the follow-up; it spawns after the active turn resolves", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (gemini, busy) queues the follow-up; it spawns after the active turn resolves", async () => {
   // Exploit the fake's ~20ms resolve window: a follow-up sent in the same
   // tick as start lands while the first turn is still active, so it must
   // queue (no new row yet) and then drain into a second run once the first

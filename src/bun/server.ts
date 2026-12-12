@@ -128,7 +128,8 @@ import {
   type TmuxSource,
 } from "./tmux-resolution.ts";
 import { buildTmuxAttachCommand } from "./tmux-attach.ts";
-import { awaitTerminalLaunch, terminalLaunchErrorMessage } from "./terminal-launch.ts";
+import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import {
   answerTmuxPromptInPane,
   dismissAskModalForMessage,
@@ -142,7 +143,7 @@ import {
   type PromptAction,
 } from "./claude-tmux.ts";
 import { formatAnswersMessage, planAskAnswers } from "./claude-questions.ts";
-import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
+import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
   MULTI_REPO_CONCURRENCY,
   getAheadCount,
@@ -333,6 +334,9 @@ import type {
 import { REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
+import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
+import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
+import { isDictationPreferenceKey } from "../shared/dictation.ts";
 import {
   BackgroundStartError,
   getBackgroundStatus,
@@ -1256,6 +1260,46 @@ async function readBodyCapped(req: Request, maxBytes: number): Promise<string | 
 }
 
 /**
+ * The request body as bytes, or null once it passes `maxBytes`: from there the
+ * rest is drained and thrown away instead of buffered. A body that can't be
+ * read reads as empty. Voice dictation's audio is held only in this array.
+ */
+async function readBytesCapped(req: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await drainRefusedBody(reader);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return new Uint8Array(0);
+  }
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+}
+
+/** Every dictation service of this process (one per `startApiServer`; a test may start several). */
+const dictationServices = new Set<DictationService>();
+
+/**
+ * Quit path of both cores: stop the model downloads (their `.partial` files
+ * stay), then close the dictation helper so it frees its model and exits.
+ * Models first, helper second: a download waiting on the helper's `verify`
+ * is let go of before the helper goes. Safe to call when nothing started.
+ */
+export async function closeDictation(): Promise<void> {
+  await Promise.all([...dictationServices].map((service) => service.close()));
+}
+
+/**
  * Read and validate a `POST /bundle/import[/preview]` body — `{ text,
  * options?, planFingerprint? }` (docs/plans/agents-pipelines-import-export.md
  * K4; `planFingerprint`, the previewed plan's, only matters to the commit,
@@ -2086,6 +2130,38 @@ export function startApiServer(
       detachSocket(ws.data.terminalId, ws);
     },
   };
+
+  // Voice dictation: one helper client and one model manager for this core, built
+  // here but doing nothing until a route asks (no spawn, no download, no disk read
+  // at boot). Model progress goes out on the existing app-event stream. Both quit
+  // paths call `closeDictation()`.
+  const dictation = createDictationService({
+    dataDir,
+    emit: (event) => broadcastAppEvent(event),
+    prefs: preferences,
+  });
+  dictationServices.add(dictation);
+  /** A dictation route's failure is `{ error, code }` with a fixed text per code (never a message, transcript or word); a database worker failure keeps its own 503 mapping. */
+  const dictationGuard = async (req: Request, run: () => Promise<Response>): Promise<Response> => {
+    try {
+      return await run();
+    } catch (err) {
+      if (isDbWorkerError(err)) throw err;
+      const failure = dictationFailure(err);
+      return json(failure.body, { status: failure.status, headers: corsHeaders(req) });
+    }
+  };
+  /** The transcribe and detect body: bytes up to 20 MB, or null (already drained, answer 413). Checked against Content-Length before a byte is buffered, and again while streaming for a body that declares none. */
+  const readDictationBody = async (req: Request): Promise<Uint8Array | null> => {
+    const declared = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > DICTATION_MAX_BODY_BYTES) {
+      if (req.body) await drainRefusedBody(req.body.getReader());
+      return null;
+    }
+    return readBytesCapped(req, DICTATION_MAX_BODY_BYTES);
+  };
+  const dictationTooLarge = (req: Request) =>
+    json({ error: "the recording is too large", code: "too-long" }, { status: 413, headers: corsHeaders(req) });
 
   // The routes object is built first and registered in route-table.ts, so the in-process remote router calls the very
   // handlers Bun serves (docs/specs/remote-readiness-spec.md "Remote router and route policy").
@@ -4590,9 +4666,15 @@ export function startApiServer(
         GET: authed(async (req) => {
           // `modelCatalog:*` rows are the core's own persisted discovery
           // catalogs (model-discovery.ts): server-managed, never listed.
+          // `dictation.*` rows hold the user's vocabulary (`dictation.words`
+          // may name clients and projects) and the CLI token is readable by
+          // an agent, so only the app caller lists them; the app itself reads
+          // its dictation settings through `GET /dictation`.
           const all = await preferences.list();
+          const app = callerOf(req) === "app";
           for (const key of Object.keys(all)) {
             if (key.startsWith(MODEL_CATALOG_PREF_PREFIX)) delete all[key];
+            else if (!app && isDictationPreferenceKey(key)) delete all[key];
           }
           return json(all, { headers: corsHeaders(req) });
         }),
@@ -4602,6 +4684,18 @@ export function startApiServer(
           const body = (await req.json().catch(() => ({}))) as { value?: unknown };
           if (typeof body.value !== "string") {
             return json({ error: "value (string) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (isDictationPreferenceKey(req.params.key)) {
+            // Dictation's settings (the model, the language, the expected
+            // words) are written only by `PUT /dictation/settings`, which is
+            // desktop-only and validates every field. This route is `app+cli`
+            // and the CLI token is readable by an agent, so it must not be a
+            // way to change what the helper loads or is primed with; refused
+            // for every caller so there is one writer.
+            return json(
+              { error: "this preference is managed by the server", code: "server-managed" },
+              { status: 403, headers: corsHeaders(req) },
+            );
           }
           if (req.params.key.startsWith(MODEL_CATALOG_PREF_PREFIX)) {
             // The discovered catalogs are written only by the core's own
@@ -4805,6 +4899,26 @@ export function startApiServer(
           }
           if (win.isMaximized()) win.unmaximize();
           else win.maximize();
+          return json({ ok: true, maximized: win.isMaximized() }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Windows/Linux draw their own window controls in the app bar because
+      // `titleBarStyle: "hidden"` removes the native caption buttons.
+      "/window/minimize": {
+        POST: authed((req) => {
+          const win = getMainWindow();
+          if (!win) return json({ error: "no main window" }, { status: 503, headers: corsHeaders(req) });
+          win.minimize();
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      "/window/close": {
+        POST: authed((req) => {
+          const win = getMainWindow();
+          if (!win) return json({ error: "no main window" }, { status: 503, headers: corsHeaders(req) });
+          win.close();
           return json({ ok: true }, { headers: corsHeaders(req) });
         }),
       },
@@ -6333,13 +6447,31 @@ export function startApiServer(
           if (!harness) {
             return json({ error: "harness not found" }, { status: 404, headers: corsHeaders(req) });
           }
-          const script = toTerminalAppleScript(buildHarnessTerminalCommand(harness));
-          // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
-          const proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
-            stdout: "ignore",
-            stderr: "pipe",
-            env: childEnv(),
-          });
+          let proc: ReturnType<typeof Bun.spawn>;
+          if (usesWindowsTerminalLauncher()) {
+            // Windows: a new cmd.exe window with the harness env already in
+            // the process environment, running the agent's own interactive
+            // command (no POSIX `VAR=val cmd` prefix to parse).
+            const env: Record<string, string | undefined> = {
+              ...childEnv(),
+              ...harnessEnv(harness),
+            };
+            if (harness.bin && path.isAbsolute(harness.bin)) {
+              env.PATH = `${path.dirname(harness.bin)};${process.env.PATH ?? ""}`;
+            }
+            proc = spawnWindowsTerminal(
+              [process.env.COMSPEC || "cmd.exe", "/d", "/k", resolveBin(harness)],
+              { env },
+            );
+          } else {
+            const script = toTerminalAppleScript(buildHarnessTerminalCommand(harness));
+            // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
+            proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
+              stdout: "ignore",
+              stderr: "pipe",
+              env: childEnv(),
+            });
+          }
           // Await the launch so the UI gets real feedback. `do script` returns
           // as soon as Terminal accepts the command (it does NOT wait for the
           // shell command to finish), so this resolves in well under a second
@@ -7769,7 +7901,9 @@ export function startApiServer(
           if (!tmuxPath) {
             return json(
               {
-                error: "tmux binary not found — install tmux (brew install tmux) or enable the bundled tmux in Settings",
+                error: IS_WINDOWS
+                  ? "tmux binary not found — install psmux (winget install psmux) or enable the bundled tmux in Settings"
+                  : "tmux binary not found — install tmux (brew install tmux) or enable the bundled tmux in Settings",
                 sessionName,
                 reason: "tmux-missing",
               },
@@ -7801,20 +7935,25 @@ export function startApiServer(
           // for every interpolated value, an optional TERMINFO_DIRS prefix for
           // the BUNDLED binary only, and a stay-open fallback instead of
           // `exec` — a failed attach must not close the window (issue #298).
-          const terminfoDirs = isBundledTmuxBin(tmuxPath) ? terminfoDirsFor(tmuxPath) : null;
-          const command = buildTmuxAttachCommand({
-            tmuxPath,
-            socketArgs: tmuxSocketArgs(),
-            sessionName,
-            terminfoDirs,
-          });
-          const script = toTerminalAppleScript(command);
-          // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
-          const proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
-            stdout: "ignore",
-            stderr: "pipe",
-            env: childEnv(),
-          });
+          let proc: ReturnType<typeof Bun.spawn>;
+          if (IS_WINDOWS) {
+            proc = spawnWindowsTerminal([tmuxPath, ...tmuxSocketArgs(), "attach", "-t", sessionName]);
+          } else {
+            const terminfoDirs = isBundledTmuxBin(tmuxPath) ? terminfoDirsFor(tmuxPath) : null;
+            const command = buildTmuxAttachCommand({
+              tmuxPath,
+              socketArgs: tmuxSocketArgs(),
+              sessionName,
+              terminfoDirs,
+            });
+            const script = toTerminalAppleScript(command);
+            // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
+            proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
+              stdout: "ignore",
+              stderr: "pipe",
+              env: childEnv(),
+            });
+          }
           // Await the launch so the UI gets real feedback (same contract as
           // `/harnesses/:id/open-terminal` above, shared through
           // `awaitTerminalLaunch`). `do script` returns as soon as Terminal
@@ -8353,16 +8492,21 @@ export function startApiServer(
       // (planAskAnswers + driveAskAnswers, which verifies-and-retries the
       // review-screen confirm rather than trusting send-keys exit codes). A
       // typed custom answer is driven too: it is typed into the modal's native
-      // `Type something` row and verified on the pane before Enter. Only what
-      // can't be driven — multiline, over-long or control-character custom
-      // text, custom text for a question with no `Type something` row (the
-      // preview layout), an unknown option, an arity mismatch — falls back to
+      // `Type something` row (or, beside a pick in the preview layout, Claude's
+      // own notes field) and verified on the pane before Enter; line breaks are
+      // allowed. Only what can't be driven — over-long or control-character
+      // custom text, text with no pick for a question with no `Type something`
+      // row (the preview layout), an unknown option, an arity mismatch — falls back to
       // Esc'ing the modal (dismissAskModalForMessage, which verifies the modal
       // left the pane and clears any leftover composer draft) and posting the
       // answer as a normal follow-up turn. The same fallback runs when the drive returns
       // `"typed-abort"`: the typed step couldn't be delivered or verified, so
       // the modal (now holding stray text) is dismissed and the answer goes as
-      // a follow-up message instead. Then drop the card.
+      // a follow-up message instead. A drive that returns `"notes-abort"` could not
+      // confirm Claude's notes field or that its cursor is on the picked option:
+      // nothing is sent to Claude, the answer text is
+      // saved to the task's Messages tray (`withheld`, `savedToBacklog`). Then drop
+      // the card.
       "/ask-questions/:id/answer": {
         POST: authed(async (req) => {
           const body = (await req.json().catch(() => ({}))) as Partial<AskQuestionsAnswer> & { skip?: unknown };
@@ -8380,8 +8524,10 @@ export function startApiServer(
             // An ACP elicitation form: the answer body is the OpenCode one, and
             // answering releases the driver's awaiter. No in-flight claim: there
             // is no await between the lookup above and the settle, so a second
-            // submit finds the card gone. An elicitation reply carries no words,
-            // so a reason is refused, never ignored.
+            // submit finds the card gone. An elicitation reply carries only the picked
+            // or typed text, apart from the owner-approved `Notes:` join (`Option.
+            // Notes: text`, `joinAnswerNote`) for a pick plus a note, so a reason
+            // is refused, never ignored.
             if ((body as { message?: unknown }).message !== undefined) {
               return json({ error: "this question takes no reason" }, { status: 400, headers: corsHeaders(req) });
             }
@@ -8494,6 +8640,14 @@ export function startApiServer(
               if (sanitised.length === 0) {
                 return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
               }
+              // The text goes out on the wire now (a `skipped` reply's reason, or the
+              // follow-up message), so it gets the same length cap as the form cards'.
+              for (const a of sanitised) {
+                const checked = normalizeReplyText(a.custom, "custom answer");
+                if (!checked.ok) {
+                  return json({ error: checked.error }, { status: 400, headers: corsHeaders(req) });
+                }
+              }
               const mapped = cursorAskAnswersFromLabels(
                 pending.questions.map((q) => ({
                   id: q.id ?? "",
@@ -8505,28 +8659,30 @@ export function startApiServer(
               if (!mapped.ok) {
                 return json({ error: mapped.error }, { status: 400, headers: corsHeaders(req) });
               }
-              const empty = mapped.answers.length === 0 || mapped.answers.some((a) => a.selectedOptionIds.length === 0 && !a.freeformText);
+              const empty = mapped.answers.length === 0 || mapped.answers.some((a) => a.selectedOptionIds.length === 0 && !a.text);
               if (empty) {
                 return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
               }
+              const askQuestionsForReply = pending.questions.map((q) => ({
+                question: q.question,
+                multiSelect: q.multiSelect,
+                options: q.options.map((o) => ({ id: o.id, label: o.label })),
+              }));
               const followup = pending.delivery === "restart-followup";
               if (followup) {
-                // The mapper already dropped leftover custom text. The
-                // follow-up must name those option labels, not the raw
-                // answers (single-select custom would replace the pick).
-                // `followup` is the decision to send, captured before the
-                // await, so a later delivery change cannot report a message
-                // that this request did not send.
-                const refused = await sendRestart(formatCursorAskFollowup(
-                  pending.questions.map((q) => ({
-                    question: q.question,
-                    options: q.options.map((o) => ({ id: o.id, label: o.label })),
-                  })),
-                  mapped.answers,
-                ));
+                // The follow-up names every question and answer, including a
+                // note or custom text (`Red. Notes: x`). `followup` is the
+                // decision to send, captured before the await, so a later
+                // delivery change cannot report a message that this request
+                // did not send. A refused send returns before the card is
+                // answered, so the card stays open.
+                const refused = await sendRestart(formatCursorAskFollowup(askQuestionsForReply, mapped.answers));
                 if (refused) return refused;
               }
-              const ok = answerCursorAsk(req.params.id, { outcome: "answered", answers: mapped.answers });
+              // A pick alone is the plain `answered` reply; any text is a `skipped`
+              // reply whose reason names every answer. The stored outcome is that
+              // wire outcome, on a follow-up card too.
+              const ok = answerCursorAsk(req.params.id, cursorAskReply(askQuestionsForReply, mapped.answers));
               if (followup) {
                 return json({ ok, delivery: "message" as const }, { headers: corsHeaders(req) });
               }
@@ -8571,6 +8727,10 @@ export function startApiServer(
               let withheld: true | undefined;
               let savedToBacklog: boolean | undefined;
               let reason: string | undefined;
+              // The answer text when it did not reach the Messages tray. The card is
+              // dropped all the same (its modal may be past the first question), so the
+              // client keeps the words.
+              let unsavedAnswer: string | undefined;
               // Which path actually delivered (or attempted) the answer — lets
               // the UI word a failure toast accurately.
               let delivery: "drive" | "message" = "drive";
@@ -8607,10 +8767,37 @@ export function startApiServer(
                   reason = r.reason;
                 }
               };
+              // `"notes-abort"`: the drive could not confirm Claude's notes field or the picked option. Nothing is
+              // sent to Claude (no Escape, no message): the answer text goes to the task's
+              // Messages tray so the user's words are not lost, and the response says so.
+              const saveWithheldNotes = async (): Promise<void> => {
+                const text = formatAnswersMessage(specs, sanitised);
+                let saved = false;
+                try {
+                  saved = (await dbOp("orchestrator.restashText", [pending.taskId, text])) === "saved";
+                } catch (err) {
+                  // Unknown is not "saved": never claim a save the tray did not confirm.
+                  console.warn("[agetor] notes-abort: could not save the answer to the Messages tray:", err);
+                }
+                ok = false;
+                if (saved) {
+                  withheld = true;
+                  savedToBacklog = true;
+                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray";
+                } else {
+                  // Not in the tray (the write failed, or the task is archived or gone):
+                  // the text goes back to the client instead.
+                  savedToBacklog = false;
+                  unsavedAnswer = text;
+                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent, and your answer couldn't be saved to the Messages tray";
+                }
+              };
               if (plan.mode === "drive") {
                 const driven = await driveAskAnswers(pending.taskId, plan);
                 if (driven === "typed-abort") {
                   await deliverAsMessage();
+                } else if (driven === "notes-abort") {
+                  await saveWithheldNotes();
                 } else {
                   ok = driven;
                 }
@@ -8628,7 +8815,7 @@ export function startApiServer(
               // its next tick (without clearing it, the `!askCardId` gate would
               // block re-registration and strand the modal with no card).
               resolveAskCard(req.params.id, pending.taskId);
-              return json({ ok, withheld, savedToBacklog, reason, delivery }, { headers: corsHeaders(req) });
+              return json({ ok, withheld, savedToBacklog, reason, unsavedAnswer, delivery }, { headers: corsHeaders(req) });
             } finally {
               askAnswersInFlight.delete(req.params.id);
             }
@@ -9393,7 +9580,6 @@ export function startApiServer(
           // The draft rides the 2s /tasks poll, so an unbounded composer paste
           // would bloat every poll response — cap it well above any realistic
           // prompt length.
-          const DRAFT_TEXT_MAX_LENGTH = 256 * 1024;
           if (text.length > DRAFT_TEXT_MAX_LENGTH) {
             return json(
               { error: `text exceeds ${DRAFT_TEXT_MAX_LENGTH} characters` },
@@ -9414,6 +9600,129 @@ export function startApiServer(
           return updated
             ? json(updated, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+
+      // Append dictated text to a task's draft in one worker transaction
+      // (`drafts.append`), so a late dictation can't overwrite what the composer
+      // saved meanwhile. Same 256 K cap as `PUT` above, from one constant.
+      // Desktop-only: only the webview's dictation controller calls it.
+      "/tasks/:id/draft/append": {
+        POST: authed(async (req) => {
+          // A character is at most 4 bytes of UTF-8; the rest is JSON framing.
+          const raw = await readBodyCapped(req, DRAFT_TEXT_MAX_LENGTH * 4 + 1024);
+          if (raw === null) {
+            return json({ error: "text is too large", code: "too-large" }, { status: 413, headers: corsHeaders(req) });
+          }
+          let body: { text?: unknown } = {};
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) body = parsed as { text?: unknown };
+          } catch {
+            return json({ error: "a JSON body is required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (typeof body.text !== "string") {
+            return json({ error: "text (string) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.text.length > DRAFT_TEXT_MAX_LENGTH) {
+            return json({ error: "text is too large", code: "too-large" }, { status: 413, headers: corsHeaders(req) });
+          }
+          const result: Task | DraftAppendRefused | null = await dbOp("drafts.append", [req.params.id, body.text]);
+          if (result === null) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          if ("ok" in result) {
+            return json({ error: "the draft would be too large", code: "too-large" }, { status: 413, headers: corsHeaders(req) });
+          }
+          return json(result, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Voice dictation (docs/plans/agetor-whisper.md §3.11). Every route is
+      // desktop-only (`callers: "app"`, no `remote` entry): the CLI token gets
+      // 403 and a phone gets 403. Logic lives in dictation/service.ts.
+      "/dictation": {
+        GET: authed((req) => dictationGuard(req, async () => json(await dictation.status(), { headers: corsHeaders(req) }))),
+      },
+      "/dictation/settings": {
+        PUT: authed((req) =>
+          dictationGuard(req, async () => {
+            const raw = await readBodyCapped(req, 256 * 1024);
+            let body: unknown = null;
+            try {
+              body = raw === null ? null : JSON.parse(raw);
+            } catch {
+              body = null;
+            }
+            return json(await dictation.putSettings(body), { headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      // Start or resume a model download. The only caller of `models.start`: nothing downloads without this press.
+      "/dictation/models/:id/download": {
+        POST: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.startDownload(req.params.id);
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }),
+        ),
+        DELETE: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.cancelDownload(req.params.id);
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      "/dictation/models/:id": {
+        DELETE: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.removeModel(req.params.id);
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      // Answers as soon as the quick checks pass (the load itself runs in the background): nobody uses the answer, and a held
+      // request here counts against the webview's six connections to the core while a model loads (docs/architecture/dictation.md).
+      "/dictation/warm": {
+        POST: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.warm();
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      // Never an error the user sees: any failure answers `{ language: null }`. Takes no transcribe slot. `req.signal` aborts when the
+      // client goes away: the detect then stops waiting for the model load and never reaches the helper.
+      "/dictation/detect": {
+        POST: authed(async (req) => {
+          const body = await readDictationBody(req);
+          if (body === null) return dictationTooLarge(req);
+          return json(await dictation.detect(body, req.signal), { headers: corsHeaders(req) });
+        }),
+      },
+      "/dictation/transcribe": {
+        POST: authed((req) =>
+          dictationGuard(req, async () => {
+            // A long recording on a loaded machine can decode for longer than Bun's 255 s idle timeout with no byte on the wire,
+            // which would close the socket and lose the transcript: disable it, like /projects/clone does.
+            server.timeout(req, 0);
+            const body = await readDictationBody(req);
+            if (body === null) return dictationTooLarge(req);
+            // `req.signal` aborts when the client goes away (the webview closed or cancelled its fetch): the helper stops decoding.
+            return json(await dictation.transcribe(body, req.signal), { headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      "/dictation/transcribe/:requestId": {
+        DELETE: authed((req) => {
+          dictation.cancel(req.params.requestId);
+          return new Response(null, { status: 204, headers: corsHeaders(req) });
+        }),
+      },
+      // System Settings → Privacy & Security → Microphone, for a denied permission.
+      "/dictation/open-mic-settings": {
+        POST: authed((req) => {
+          if (!native) return notAvailableHeadless(req);
+          const opened = native.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+          return json({ opened }, { headers: corsHeaders(req) });
         }),
       },
 

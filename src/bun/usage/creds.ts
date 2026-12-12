@@ -11,6 +11,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { Harness } from "../../shared/types.ts";
 import { coreSpawn } from "../core-spawn.ts";
@@ -35,6 +36,10 @@ function claudeConfigRoot(harness: Harness, platform: NodeJS.Platform): string |
   if (typeof envHome === "string" && envHome.trim() !== "" && platform !== "darwin") {
     return path.join(envHome, ".claude");
   }
+  // Windows has no Keychain: the CLI's own login lands in
+  // `%USERPROFILE%\.claude\.credentials.json`, so the main account's token is
+  // readable there exactly like a pinned account's.
+  if (platform === "win32") return path.join(homedir(), ".claude");
   return null;
 }
 
@@ -103,6 +108,9 @@ const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
 const KEYCHAIN_SPAWN_TIMEOUT_MS = 3000;
 
 export async function readKeychainClaudeToken(): Promise<string | null> {
+  // The item only exists in the macOS Keychain. On Windows/Linux the main
+  // account's token is the on-disk `.credentials.json` read above.
+  if (process.platform !== "darwin") return null;
   const now = Date.now();
   if (keychainCooldownUntilMs !== null && now < keychainCooldownUntilMs) {
     return null;

@@ -60,7 +60,7 @@ export function expectedDataDirForChannel(channel: string, home: string): string
 const HELPER_ERROR_DETAIL_CAP = 300;
 
 const UNAVAILABLE_DETAIL: Record<Exclude<BackgroundUnavailableReason, "helper-failed">, string> = {
-  "not-macos": "Running in the background is only available on macOS.",
+  "not-macos": "Running in the background is only available on macOS and Windows.",
   "helper-missing": "This install has no login-item helper.",
   "dev-build": "Development builds can't register a login item.",
   unsigned: "This build isn't signed with a developer certificate, so macOS won't allow a login item.",
@@ -95,7 +95,7 @@ export function deriveBackgroundStatus(i: BackgroundDeriveInput): BackgroundStat
 
   // Step 1 — can the switch be used on this install at all? Order matters: the
   // first failing check names the reason.
-  if (i.platform !== "darwin") {
+  if (i.platform !== "darwin" && i.platform !== "win32") {
     return unavailable("not-macos", UNAVAILABLE_DETAIL["not-macos"], remote);
   }
   if (!i.info && !i.helperError) {
@@ -107,6 +107,59 @@ export function deriveBackgroundStatus(i: BackgroundDeriveInput): BackgroundStat
   const info = i.info as HelperInfo;
   if (info.channel !== "stable" && info.channel !== "canary") {
     return unavailable("dev-build", UNAVAILABLE_DETAIL["dev-build"], remote);
+  }
+  // Windows has no Developer ID/notarization gate and no translocated bundle:
+  // the Startup command is writable by the same user the app already runs as.
+  if (i.platform === "win32") {
+    if (i.registration === null) {
+      return unavailable("helper-failed", "The login-item helper reported no registration status.", remote);
+    }
+    if (path.resolve(expectedDataDirForChannel(info.channel, i.home)) !== path.resolve(i.dataDir)) {
+      return unavailable("other-install", UNAVAILABLE_DETAIL["other-install"], remote);
+    }
+    const base = {
+      registration: i.registration,
+      label: info.label || i.supervisor?.label || null,
+      remoteAccess: remote,
+    };
+    if (i.registration === "notRegistered" || i.registration === "notFound") {
+      return { ...base, state: "off", supervisorPid: null, corePid: null };
+    }
+    if (i.registration === "requiresApproval") {
+      return {
+        ...base,
+        state: "needs-approval",
+        detail: "Windows didn't enable the startup task.",
+        supervisorPid: null,
+        corePid: null,
+      };
+    }
+    const sup = i.supervisor;
+    if (i.isLoginItemCore) {
+      return {
+        ...base,
+        state: "running",
+        supervisorPid: null,
+        corePid: i.selfPid ?? sup?.corePid ?? null,
+      };
+    }
+    if (!sup) return { ...base, state: "stopped", supervisorPid: null, corePid: null };
+    if (i.expectSupervisor && sup.state === "waiting") {
+      return { ...base, state: "starting", supervisorPid: sup.pid ?? null, corePid: sup.corePid ?? null };
+    }
+    if (sup.state === "waiting") {
+      return {
+        ...base,
+        state: "starting",
+        detail: "The background host is starting.",
+        supervisorPid: sup.pid ?? null,
+        corePid: sup.corePid ?? null,
+      };
+    }
+    if (sup.state === "parked") {
+      return { ...base, state: "parked", supervisorPid: sup.pid ?? null, corePid: null };
+    }
+    return { ...base, state: "running", supervisorPid: sup.pid ?? null, corePid: sup.corePid ?? null };
   }
   if (!info.signed) {
     return unavailable("unsigned", UNAVAILABLE_DETAIL.unsigned, remote);

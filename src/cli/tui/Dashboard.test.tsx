@@ -69,6 +69,13 @@ async function taskEventsSubscribed(ms = 5000): Promise<void> {
   const end = Date.now() + ms;
   while (!onTaskEvents && Date.now() < end) await wait(10);
 }
+// Stream rows are rendered on a later tick, and a fixed sleep before reading
+// the frame lost to a busy machine: wait for the text, and let the test's own
+// `expect` report it when it never comes.
+async function frameShows(lastFrame: () => string | undefined, text: string, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!flatten(lastFrame() ?? "").includes(text) && Date.now() < end) await wait(10);
+}
 // The footer's right-hand status text lives beside a hint string
 // (`↑/↓ select · s run · x stop · m msg · c commit · g answer · r resume ·
 // q quit`) inside ink-testing-library's fixed 100-column fake stdout — a
@@ -330,7 +337,7 @@ test("event stream: a harness label in a generic status line is escaped, never p
     data: "continuing the transferred conversation on \u001b[31mred\u001b[0m",
     ts: 1,
   });
-  await wait(80);
+  await frameShows(lastFrame, "continuing the transferred");
 
   const frame = flatten(lastFrame() ?? "");
   expect(frame).not.toContain("\u001b");
@@ -363,12 +370,12 @@ test("event stream: a snapshot replay_meta replaces the visible lines with the d
   });
   onTaskEvents!(row(1, "old line one"));
   onTaskEvents!(row(2, "old line two"));
-  await wait(80);
+  await frameShows(lastFrame, "old line one");
   expect(lastFrame() ?? "").toContain("old line one");
 
   onTaskNamed!("replay_meta", JSON.stringify({ earliestId: 5, hasMore: true, snapshotRequired: true }));
   onTaskEvents!(row(5, "fresh row five"));
-  await wait(80);
+  await frameShows(lastFrame, "fresh row five");
 
   const frame = flatten(lastFrame() ?? "");
   expect(frame).toContain(TASK_STREAM_GAP_NOTICE);

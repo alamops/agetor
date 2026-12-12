@@ -119,12 +119,13 @@ export default defineConfig({
     // WKWebView, the app's real target, is WebKit. The board-card bounds spec
     // is the one layout guardrail that runs in both engines, and the Antigravity
     // ACP specs (permission and question cards, per-class pickers, usage meters,
-    // subagent tabs) and the pipeline delegation spec run in both too; every other
+    // subagent tabs), the pipeline delegation spec and the voice-dictation spec (fake
+    // microphone, Cmd+D with Meta, the capture worklet) run in both too; every other
     // spec stays Chromium-only. Needs `playwright install webkit` once.
     {
       name: "webkit",
       use: { ...devices["Desktop Safari"] },
-      testMatch: /(task-card-bounds|antigravity-acp|antigravity-integration|pipelines-delegation)\.spec\.ts/,
+      testMatch: /(task-card-bounds|antigravity-acp|antigravity-integration|pipelines-delegation|dictation)\.spec\.ts/,
     },
   ],
   webServer: {

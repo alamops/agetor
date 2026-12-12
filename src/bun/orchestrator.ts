@@ -654,6 +654,10 @@ function enqueueRepositoryRemoval<T>(taskId: string, keys: string[], job: () => 
  *  can't tell that the task is on its way out during that window. */
 const deletingTaskIds = new Set<string>();
 
+/** Tasks whose delete has run its teardown but not yet removed the row. The row
+ *  still reads as live then, yet nothing will clean up after the delete any more. */
+const deletesPastTeardown = new Set<string>();
+
 /**
  * Synchronous "is this task being torn down right now" — an archive/delete
  * teardown is queued or running, or a delete has started. For a caller that
@@ -15639,6 +15643,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
       // top-level `branches` union alone can't say which repo owns which name).
       await removeWorktree(cur, { branches: plan.branches, repositories: plan.repositories });
     }
+    deletesPastTeardown.add(taskId);
   });
   // Refs are otherwise path-only — agetor never copies anything to disk for
   // them — except the per-task issue-thread snapshot directory (written by
@@ -15668,6 +15673,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     throw err;
   } finally {
     deletingTaskIds.delete(taskId);
+    deletesPastTeardown.delete(taskId);
   }
 }
 
@@ -15683,7 +15689,9 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
  * teardown already queued for the same workdir and `pendingTeardown(task.id)`
  * covers it. At run time: a row that is live again (unarchived, or a delete
  * that failed) owns the worktree through its persisted path, so nothing is
- * done; an archived row gets the archive's branch-preserving detach; a deleted
+ * done, and the same goes for a delete whose own teardown is still to come; a
+ * row whose delete is past its teardown (`deletesPastTeardown`) counts as
+ * deleted; an archived row gets the archive's branch-preserving detach; a deleted
  * task gets the delete's removal, branches planned exactly as delete plans
  * them. A multi-repository task passes the whole materialized entry list so
  * each repository is detached/removed in its own repo (the workspace root is
@@ -15694,12 +15702,15 @@ export function discardRefusedWorktree(
   prepared: { worktreePath: string; branch: string | null; repositories?: TaskRepository[] },
 ): Promise<void> {
   return enqueueTeardownMany(task.id, teardownKeysForTask(task), async () => {
-    const cur = await tasks.get(task.id);
+    // Asked before the read: a delete that ends during it clears the mark.
+    const cur = deletesPastTeardown.has(task.id) ? null : await tasks.get(task.id);
     if (cur && cur.archivedAt == null) return;
     // The workspace root counts as materialized whenever any nested checkout
     // was created; both detach/remove are idempotent when a child is gone.
-    if (!existsSync(prepared.worktreePath)) return;
-    // `prepared.repositories` is present exactly when the multi path ran.
+    // Do NOT return just because the directory is already absent: a delete
+    // teardown that ran before this open persisted its path may have removed
+    // the directory without knowing the branch, and `removeWorktree` below is
+    // what deletes that branch.
     const multi = prepared.repositories !== undefined;
     const target: Task = {
       ...(cur ?? task),

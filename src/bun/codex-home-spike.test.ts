@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Opt-in real-binary reproduction of the harness-stack Codex spike (T00).
 //
 // Without AGETOR_REAL_CODEX=1 this file skips LOUDLY (the plan allows exactly
@@ -40,12 +45,12 @@ function run(args: string[], env: Record<string, string>): { code: number; out: 
   };
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("codex HOME/CODEX_HOME isolation (opt-in real binary)", () => {
-  test.skipIf(!ENABLED)(
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex HOME/CODEX_HOME isolation (opt-in real binary)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || !ENABLED)(
     "CODEX_HOME alone isolates login, MCP config and writes (set AGETOR_REAL_CODEX=1 to run)",
     () => {
       const home = tempDir("home");

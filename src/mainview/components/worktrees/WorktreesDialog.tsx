@@ -450,6 +450,7 @@ export function WorktreesDialog({ open, onClose, tasks, projects, onOpenTask, ho
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search title, branch, project, path…"
             className="pl-8"
+            dictate="search"
           />
         </div>
         <MultiSearchSelect

@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { Input } from "@/components/ui/input";
@@ -224,7 +225,7 @@ export function HarnessBehaviourSection({
               onChange={(e) => setFxDelayInput(e.target.value)}
               onBlur={commitFxDelay}
               onKeyDown={(e) => {
-                if (e.key !== "Enter") return;
+                if (e.key !== "Enter" || isImeKey(e)) return;
                 e.preventDefault();
                 commitFxDelay();
                 e.currentTarget.blur();

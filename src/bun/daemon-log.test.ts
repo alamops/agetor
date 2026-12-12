@@ -12,7 +12,7 @@ beforeEach(() => {
   file = path.join(dir, "daemon.log");
 });
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
+  if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 describe("createDaemonLogger", () => {

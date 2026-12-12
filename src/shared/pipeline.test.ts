@@ -983,7 +983,10 @@ describe("parseHandoff", () => {
     if (!beforeTail.ok) expect(beforeTail.raw).toBeNull();
   });
 
-  test("50,000 unclosed <handoff> opens in ~500 KB parse in well under 100 ms (H2)", () => {
+  // A single 500 KB parse; the bound catches catastrophic backtracking, not
+  // microbenchmark variance. CI runners are routinely 2-3x slower than a dev
+  // Mac (121 ms observed on macOS arm64), so 1 s keeps the guard meaningful.
+  test("50,000 unclosed <handoff> opens in ~500 KB parse in under 1 s (H2)", () => {
     const text = `<${HANDOFF_TAG}>\n`.repeat(50_000); // ~500 KB, no close tag anywhere
     expect(text.length).toBeGreaterThan(400_000);
     const start = performance.now();
@@ -991,7 +994,7 @@ describe("parseHandoff", () => {
     const elapsed = performance.now() - start;
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.raw).toBeNull();
-    expect(elapsed).toBeLessThan(100);
+    expect(elapsed).toBeLessThan(1_000);
   });
 
   test("pathological open-tag / close-tag shapes stay linear", () => {
@@ -1000,7 +1003,7 @@ describe("parseHandoff", () => {
     const real = `<${HANDOFF_TAG}>${fullHandoffJson({ next: "Real" })}</${HANDOFF_TAG}>`;
     let start = performance.now();
     const r1 = parseHandoff(`${falseOpens}${real}`);
-    expect(performance.now() - start).toBeLessThan(100);
+    expect(performance.now() - start).toBeLessThan(1_000);
     // The false opens' attributes swallow everything up to the first `>` —
     // the real block's open tag — exactly as the old regex's `[^>]*` did;
     // the body then reaches the real close, and JSON recovery finds the object.
@@ -1010,13 +1013,13 @@ describe("parseHandoff", () => {
     // 50k stray close tags and no open tag.
     start = performance.now();
     const r2 = parseHandoff(`</${HANDOFF_TAG}>`.repeat(50_000));
-    expect(performance.now() - start).toBeLessThan(100);
+    expect(performance.now() - start).toBeLessThan(1_000);
     expect(r2.ok).toBe(false);
 
     // 50k `</` + whitespace runs (the close-tag whitespace tolerance).
     start = performance.now();
     const r3 = parseHandoff(`<${HANDOFF_TAG}>{}` + `</   `.repeat(50_000) + `</${HANDOFF_TAG}>`);
-    expect(performance.now() - start).toBeLessThan(100);
+    expect(performance.now() - start).toBeLessThan(1_000);
     expect(r3.ok).toBe(true);
   });
 

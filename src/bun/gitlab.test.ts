@@ -311,29 +311,37 @@ test("normalizeLineComment keeps the old-side start line for a deleted-range com
   expect(c).toMatchObject({ line: 8, startLine: 6, side: "LEFT" });
 });
 
-test("normalizeGitLabApprovals maps approved_by and the required count", () => {
-  const { reviews, required } = normalizeGitLabApprovals({
+test("normalizeGitLabApprovals maps approved_by, approved_at and the required count", () => {
+  const { reviews, required, approved } = normalizeGitLabApprovals({
     approvals_required: 2,
     approvals_left: 1,
-    approved_by: [{ user: { id: 31, username: "alice", name: "Alice" } }],
+    approved: true,
+    approved_by: [{ user: { id: 31, username: "alice", name: "Alice" }, approved_at: "2026-01-02T03:04:05Z" }],
   });
   expect(reviews).toEqual([
     {
       id: 31,
       author: { login: "alice", avatarUrl: null, htmlUrl: null },
+      authorId: "31",
       state: "APPROVED",
       body: "",
-      submittedAt: "",
+      submittedAt: "2026-01-02T03:04:05Z",
       htmlUrl: null,
     },
   ]);
   expect(required).toBe(2);
+  expect(approved).toBe(true);
 });
 
 test("normalizeGitLabApprovals falls back to approved + left counts, and tolerates an empty payload", () => {
   expect(normalizeGitLabApprovals({ approvals_left: 2, approved_by: [{ user: { id: 1, username: "a" } }] }).required).toBe(3);
-  expect(normalizeGitLabApprovals({})).toEqual({ reviews: [], required: null });
-  expect(normalizeGitLabApprovals(null)).toEqual({ reviews: [], required: null });
+  expect(normalizeGitLabApprovals({ approvals_required: 2, approved: false })).toEqual({
+    reviews: [],
+    required: 2,
+    approved: false,
+  });
+  expect(normalizeGitLabApprovals({})).toEqual({ reviews: [], required: null, approved: null });
+  expect(normalizeGitLabApprovals(null)).toEqual({ reviews: [], required: null, approved: null });
 });
 
 test("normalizeLineComment rejects a note with neither new_line nor old_line", async () => {

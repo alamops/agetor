@@ -406,6 +406,7 @@ test("opencode question: an option is posted by id, labels alongside", async () 
   outputs.length = 0;
   const calls = askClient(ocAskReq());
   selectImpl = pickLabel("Wide");
+  textImpl = async () => ""; // the note prompt, left empty: no note is sent
   await cmdAnswer(["t1"], flags);
   expect(calls).toEqual([{ id: "oq1", body: [{ selected: ["Wide"], selectedOptionIds: ["wide"] }] }]);
 });
@@ -432,6 +433,9 @@ test("opencode question: no Other row where the question takes no typed text", a
   selectImpl = async (opts) => {
     labels = opts.options.map((o) => o.label);
     return opts.options[0]!.value;
+  };
+  textImpl = async () => {
+    throw new Error("a question that takes no text must not ask for a note");
   };
   await cmdAnswer(["t1"], flags);
   expect(labels).toEqual(["Narrow", "Wide", "Skip"]);
@@ -536,7 +540,8 @@ test("antigravity question: options are posted by id, a multi-select with its ty
   outputs.length = 0;
   const calls = askClient(agyAskReq());
   multiselectImpl = async (opts) => [opts.options[0]!.value, opts.options.find((o) => o.label.startsWith("✎ Other"))!.value];
-  textImpl = async () => "teal";
+  // "Your answer" is the Other row's box; the single choice's "Note (optional)" is left empty.
+  textImpl = async (opts) => (opts.message === "Your answer" ? "teal" : "");
   selectImpl = pickLabel("Blue");
   await cmdAnswer(["t1"], flags);
   expect(calls).toEqual([{
@@ -745,4 +750,195 @@ test("tmux card: pane text is printed through the terminal-text escaper and a he
   expect(joined).not.toContain("\u001b");
   expect(joined).not.toContain("\u0007");
   expect(joined).toContain("Claude didn't take the first keypress");
+});
+
+// ── Notes next to a single-choice pick (docs/plans/claude-answer-notes.md T6) ──
+
+/** A Claude (scraper) or Cursor question card. */
+function plainAskReq(over: Record<string, unknown> = {}) {
+  return {
+    kind: "ask_questions", id: "ca1", taskId: "t1", runId: "r1", createdAt: 0,
+    source: "scraper",
+    questions: [{ question: "Which shade?", options: [{ label: "Red" }, { label: "Blue" }] }],
+    ...over,
+  };
+}
+
+const noteMessages: string[] = [];
+const noteText = (reply: string | symbol): TextImpl => async (opts) => {
+  noteMessages.push(opts.message);
+  return reply;
+};
+
+test("claude question: a single pick then a note posts the option and the text together", async () => {
+  outputs.length = 0;
+  noteMessages.length = 0;
+  const calls = askClient(plainAskReq());
+  selectImpl = pickLabel("Red");
+  textImpl = noteText("  use a darker shade  ");
+  await cmdAnswer(["t1"], flags);
+  expect(noteMessages).toEqual(["Note (optional)"]);
+  expect(calls).toEqual([{ id: "ca1", body: [{ selected: ["Red"], custom: "use a darker shade" }] }]);
+  // The core joins them; the CLI never writes the joined text itself.
+  expect(JSON.stringify(calls)).not.toContain("Notes:");
+  expect(outputs).toContain("✓ answered");
+});
+
+test("claude question: an empty note sends the option alone", async () => {
+  const calls = askClient(plainAskReq());
+  selectImpl = pickLabel("Blue");
+  textImpl = noteText("");
+  await cmdAnswer(["t1"], flags);
+  expect(calls).toEqual([{ id: "ca1", body: [{ selected: ["Blue"] }] }]);
+});
+
+test("claude question: cancelling the note prompt answers nothing", async () => {
+  cancelCalls.length = 0;
+  const calls = askClient(plainAskReq());
+  selectImpl = pickLabel("Red");
+  textImpl = noteText(CANCEL);
+  await cmdAnswer(["t1"], flags);
+  expect(calls).toEqual([]);
+  expect(cancelCalls).toEqual(["cancelled"]);
+});
+
+test("claude question: Other asks for the answer itself, not a note; a multi-select asks for no note", async () => {
+  noteMessages.length = 0;
+  const calls = askClient(plainAskReq());
+  selectImpl = async (opts) => opts.options.find((o) => o.label.startsWith("✎ Other"))!.value;
+  textImpl = noteText("my own");
+  await cmdAnswer(["t1"], flags);
+  expect(noteMessages).toEqual(["Your answer"]);
+  expect(calls).toEqual([{ id: "ca1", body: [{ selected: [], custom: "my own" }] }]);
+
+  noteMessages.length = 0;
+  const multiCalls = askClient(plainAskReq({
+    questions: [{ question: "Toppings?", multiSelect: true, options: [{ label: "Ham" }, { label: "Cheese" }] }],
+  }));
+  multiselectImpl = async (opts) => [opts.options[0]!.value, opts.options[1]!.value];
+  textImpl = noteText("unused");
+  await cmdAnswer(["t1"], flags);
+  expect(noteMessages).toEqual([]);
+  expect(multiCalls).toEqual([{ id: "ca1", body: [{ selected: ["Ham", "Cheese"] }] }]);
+});
+
+test("claude question: each question of a card gets its own optional note", async () => {
+  noteMessages.length = 0;
+  const calls = askClient(plainAskReq({
+    questions: [
+      { question: "Shade?", options: [{ label: "Red" }] },
+      { question: "Size?", options: [{ label: "Large" }] },
+    ],
+  }));
+  selectImpl = async (opts) => opts.options[0]!.value;
+  const replies = ["darker", ""];
+  textImpl = async (opts) => {
+    noteMessages.push(opts.message);
+    return replies.shift()!;
+  };
+  await cmdAnswer(["t1"], flags);
+  expect(noteMessages).toEqual(["Note (optional)", "Note (optional)"]);
+  expect(calls[0]!.body).toEqual([{ selected: ["Red"], custom: "darker" }, { selected: ["Large"] }]);
+});
+
+test("cursor question: a note and a custom answer are no longer refused", async () => {
+  outputs.length = 0;
+  const cursorReq = (over: Record<string, unknown> = {}) => plainAskReq({
+    source: "cursor",
+    questions: [{ id: "q1", question: "Which?", options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }] }],
+    ...over,
+  });
+  const noted = askClient(cursorReq());
+  selectImpl = pickLabel("Beta");
+  textImpl = noteText("because");
+  await cmdAnswer(["t1"], flags);
+  expect(noted).toEqual([{ id: "ca1", body: [{ selected: ["Beta"], selectedOptionIds: ["b"], custom: "because" }] }]);
+
+  const custom = askClient(cursorReq());
+  selectImpl = async (opts) => opts.options.find((o) => o.label.startsWith("✎ Other"))!.value;
+  textImpl = noteText("something else");
+  await cmdAnswer(["t1"], flags);
+  expect(custom).toEqual([{ id: "ca1", body: [{ selected: [], custom: "something else" }] }]);
+  expect(outputs.join("\n")).not.toContain("cannot accept");
+});
+
+test("opencode question: a single pick takes a note where the question takes text", async () => {
+  noteMessages.length = 0;
+  const calls = askClient(ocAskReq());
+  selectImpl = pickLabel("Narrow");
+  textImpl = noteText("only the api");
+  await cmdAnswer(["t1"], flags);
+  expect(noteMessages).toEqual(["Note (optional)"]);
+  expect(calls).toEqual([{ id: "oq1", body: [{ selected: ["Narrow"], selectedOptionIds: ["narrow"], custom: "only the api" }] }]);
+});
+
+test("antigravity question: a single pick takes a note; cancelling it posts nothing", async () => {
+  const calls = askClient(agyAskReq({
+    questions: [{ id: "q2", question: "Which one?", multiSelect: false, allowCustom: true, options: [{ id: "1", label: "Red" }] }],
+  }));
+  selectImpl = pickLabel("Red");
+  textImpl = noteText("teal-ish");
+  await cmdAnswer(["t1"], flags);
+  expect(calls).toEqual([{ id: "agy1", body: [{ selected: ["Red"], selectedOptionIds: ["1"], custom: "teal-ish" }] }]);
+
+  calls.length = 0;
+  textImpl = noteText(CANCEL);
+  await cmdAnswer(["t1"], flags);
+  expect(calls).toEqual([]);
+});
+
+test("a failed answer prints the server's reason escaped, not a bare 'failed to answer'", async () => {
+  outputs.length = 0;
+  askClient(plainAskReq(), async () => ({
+    ok: false,
+    withheld: true,
+    savedToBacklog: true,
+    delivery: "drive",
+    reason: "notes field \u001b[31mcouldn't be confirmed, so nothing was sent",
+  }));
+  selectImpl = pickLabel("Red");
+  textImpl = noteText("darker");
+  await cmdAnswer(["t1"], flags);
+  const printed = outputs.join("\n");
+  expect(printed).toContain("couldn't be confirmed, so nothing was sent");
+  expect(printed).not.toContain("\u001b");
+  expect(printed).not.toContain("failed to answer");
+});
+
+test("a failed answer with no reason still says it failed", async () => {
+  outputs.length = 0;
+  askClient(plainAskReq(), async () => ({ ok: false }));
+  selectImpl = pickLabel("Red");
+  textImpl = noteText("");
+  await cmdAnswer(["t1"], flags);
+  expect(outputs).toContain("failed to answer");
+});
+
+test("a refused answer (400) on a claude question is printed escaped and leaves the card pending", async () => {
+  outputs.length = 0;
+  askClient(plainAskReq(), async () => {
+    throw new ApiError(400, { error: "bad \u001b[2J answer" }, "bad \u001b[2J answer");
+  });
+  selectImpl = pickLabel("Red");
+  textImpl = noteText("");
+  await cmdAnswer(["t1"], flags);
+  const printed = outputs.join("\n");
+  expect(printed).toContain("bad");
+  expect(printed).not.toContain("\u001b");
+  expect(printed).not.toContain("answered");
+});
+
+test("claude question: option labels print escaped in the picker", async () => {
+  askClient(plainAskReq({ questions: [{ question: "Q?", options: [{ label: "Red\u001b[0m", description: "d\u001b[2J" }] }] }));
+  let rows: SelectOption[] = [];
+  selectImpl = async (opts) => {
+    rows = opts.options;
+    return CANCEL;
+  };
+  await cmdAnswer(["t1"], flags);
+  expect(rows.length).toBeGreaterThan(0);
+  // The visible label shows the escape as text; the raw value (the pick key) is never printed.
+  expect(rows[0]!.label).toContain("\\u001b");
+  expect(rows.map((r) => r.label).join("")).not.toContain("\u001b");
+  expect(rows.map((r) => (r as { hint?: string }).hint ?? "").join("")).not.toContain("\u001b");
 });

@@ -14,6 +14,7 @@
  * Not a test file (no `.test.` in the name), so `bun test` does not run it.
  */
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 export type ScriptedDialog =
@@ -180,7 +181,7 @@ process.exit(0);
 `;
 
 export function makeScriptedClaudeTmux(): ScriptedTmux {
-  const dir = mkdtempSync(path.join("/tmp", "agetor-scripted-tmux-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-scripted-tmux-"));
   mkdirSync(dir, { recursive: true });
   const bin = path.join(dir, "tmux");
   const logPath = path.join(dir, "log.jsonl");

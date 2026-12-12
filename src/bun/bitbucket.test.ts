@@ -446,11 +446,11 @@ test("normalizeBitbucketLineComment reads the old-side start range", () => {
   expect(comment).toMatchObject({ line: 8, startLine: 6, side: "LEFT" });
 });
 
-test("normalizeBitbucketReviews maps participant verdicts and reviewer count", () => {
-  const { reviews, required } = normalizeBitbucketReviews({
+test("normalizeBitbucketReviews maps participant verdicts, stable ids and requested reviewers", () => {
+  const { reviews, required, requestedReviewers } = normalizeBitbucketReviews({
     participants: [
-      { user: { id: 31, nickname: "alice" }, approved: true, state: "approved", participated_on: "2026-01-02T00:00:00Z" },
-      { user: { id: 32, nickname: "bob" }, approved: false, state: "changes_requested" },
+      { user: { id: 31, account_id: "acct-31", nickname: "alice" }, approved: true, state: "approved", participated_on: "2026-01-02T00:00:00Z" },
+      { user: { id: 32, uuid: "{acct-32}", nickname: "bob" }, approved: false, state: "changes_requested" },
       { user: { id: 33, nickname: "carol" }, approved: false, state: "" },
     ],
     reviewers: [{ nickname: "alice" }, { nickname: "carol" }],
@@ -459,6 +459,7 @@ test("normalizeBitbucketReviews maps participant verdicts and reviewer count", (
     {
       id: 31,
       author: { login: "alice", avatarUrl: null, htmlUrl: null },
+      authorId: "acct-31",
       state: "APPROVED",
       body: "",
       submittedAt: "2026-01-02T00:00:00Z",
@@ -467,22 +468,39 @@ test("normalizeBitbucketReviews maps participant verdicts and reviewer count", (
     {
       id: 32,
       author: { login: "bob", avatarUrl: null, htmlUrl: null },
+      authorId: "{acct-32}",
       state: "CHANGES_REQUESTED",
       body: "",
       submittedAt: "",
       htmlUrl: null,
     },
   ]);
-  expect(required).toBe(2);
+  // The requested-reviewer count is not the branch-policy approval requirement.
+  expect(required).toBeNull();
+  expect(requestedReviewers).toBe(2);
 });
 
-test("normalizeBitbucketReviews has no required count without a reviewer list", () => {
-  const { reviews, required } = normalizeBitbucketReviews({
+test("normalizeBitbucketReviews keeps two accounts with the same nickname apart", () => {
+  const { reviews } = normalizeBitbucketReviews({
+    participants: [
+      { user: { id: 1, account_id: "acct-1", nickname: "same" }, approved: true },
+      { user: { id: 2, account_id: "acct-2", nickname: "same" }, approved: false, state: "changes_requested" },
+    ],
+  });
+  expect(reviews.map((r) => [r.authorId, r.state])).toEqual([
+    ["acct-1", "APPROVED"],
+    ["acct-2", "CHANGES_REQUESTED"],
+  ]);
+});
+
+test("normalizeBitbucketReviews has no required count and no requested reviewers without a reviewer list", () => {
+  const { reviews, required, requestedReviewers } = normalizeBitbucketReviews({
     participants: [{ user: { id: 1, nickname: "alice" }, approved: true }],
   });
   expect(reviews).toHaveLength(1);
   expect(required).toBeNull();
-  expect(normalizeBitbucketReviews(null)).toEqual({ reviews: [], required: null });
+  expect(requestedReviewers).toBe(0);
+  expect(normalizeBitbucketReviews(null)).toEqual({ reviews: [], required: null, requestedReviewers: 0 });
 });
 
 // ---------------------------------------------------------------------------

@@ -525,12 +525,31 @@ function normalizeBitbucketLineComment(raw: unknown): GitHubPullLineComment | nu
   };
 }
 
+/** Bitbucket's stable account identity — `account_id` and `uuid` survive a
+ *  nickname or display-name change (and keep two accounts with the same
+ *  nickname apart); `uuid` is the fallback when `account_id` is absent (older
+ *  payloads), and a numeric `id` is the last resort for test fixtures. */
+function bitbucketUserAccountId(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.account_id === "string" && obj.account_id) return obj.account_id;
+  if (typeof obj.uuid === "string" && obj.uuid) return obj.uuid;
+  if (typeof obj.id === "number") return String(obj.id);
+  return null;
+}
+
 /** Bitbucket has no review entity: a reviewer's verdict lives on the PR's
  *  `participants` (`approved` / `state`) and the outstanding reviewers on
- *  `reviewers`. Map each verdict-holder to one review; keep the reviewer count
- *  as `required` so a partially approved PR reads `review_required`. Pure —
- *  unit-tested via `__bitbucketInternals`. */
-function normalizeBitbucketReviews(raw: unknown): { reviews: GitHubPullReview[]; required: number | null } {
+ *  `reviewers`. Map each verdict-holder to one review, keyed on the stable
+ *  account id so two accounts that share a nickname stay separate. The
+ *  requested-reviewer count is not the branch-policy approval requirement, so
+ *  `required` stays null (Bitbucket's minimum-approvals policy is not read
+ *  here). Pure — unit-tested via `__bitbucketInternals`. */
+function normalizeBitbucketReviews(raw: unknown): {
+  reviews: GitHubPullReview[];
+  required: null;
+  requestedReviewers: number;
+} {
   const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const participants = Array.isArray(obj.participants) ? obj.participants : [];
   const reviewers = Array.isArray(obj.reviewers) ? obj.reviewers : [];
@@ -541,7 +560,8 @@ function normalizeBitbucketReviews(raw: unknown): { reviews: GitHubPullReview[];
     if (!p) return;
     const author = normalizeBitbucketUser(p.user);
     if (!author) return;
-    const key = author.login.toLowerCase();
+    const authorId = bitbucketUserAccountId(p.user);
+    const key = authorId ? `id:${authorId}` : `login:${author.login.toLowerCase()}`;
     if (seen.has(key)) return;
     const rawState = typeof p.state === "string" ? p.state.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
     const state = p.approved === true || rawState === "approved"
@@ -555,18 +575,20 @@ function normalizeBitbucketReviews(raw: unknown): { reviews: GitHubPullReview[];
     reviews.push({
       id: user && typeof user.id === "number" ? user.id : index + 1,
       author,
+      authorId,
       state,
       body: "",
       submittedAt: typeof p.participated_on === "string" ? p.participated_on : "",
       htmlUrl: null,
     });
   });
-  const reviewerLogins = new Set<string>();
+  const reviewerKeys = new Set<string>();
   for (const entry of reviewers) {
     const reviewer = normalizeBitbucketUser(entry);
-    if (reviewer) reviewerLogins.add(reviewer.login.toLowerCase());
+    const accountId = bitbucketUserAccountId(entry);
+    if (reviewer) reviewerKeys.add(accountId ? `id:${accountId}` : `login:${reviewer.login.toLowerCase()}`);
   }
-  return { reviews, required: reviewerLogins.size > 0 ? reviewerLogins.size : null };
+  return { reviews, required: null, requestedReviewers: reviewerKeys.size };
 }
 
 /** Maps a Bitbucket commit-status `state` to the `{status, conclusion}` pair
@@ -1493,13 +1515,14 @@ export async function listBitbucketPullReviews(
   if (!("status" in res)) return res;
   const body = await res.json().catch(() => null);
   if (!res.ok) return { ok: false, error: errorFrom(res, body, repo, !!creds) };
-  const { reviews, required } = normalizeBitbucketReviews(body);
+  const { reviews } = normalizeBitbucketReviews(body);
   return {
     ok: true,
     repo: `${repo.owner}/${repo.name}`,
     pullNumber: number,
     reviews,
-    summary: summarizePullReviews(reviews, { required }),
+    summary: summarizePullReviews(reviews),
+    truncated: false,
   };
 }
 

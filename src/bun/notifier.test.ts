@@ -1,4 +1,6 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import path from "node:path";
+import { IS_WINDOWS } from "./platform.ts";
 import {
   resolveNotifier,
   mayUseInstalledAppNotifier,
@@ -7,6 +9,8 @@ import {
   buildNotifierRemoveArgs,
   buildNotifierListArgs,
   resolveInstalledAppNotifier,
+  notifierArgv,
+  WINDOWS_INLINE_NOTIFIER,
   NOTIFIER_LIST_HEADER,
   notifierListAcked,
   notifierPostAcked,
@@ -193,21 +197,23 @@ describe("resolveInstalledAppNotifier", () => {
     expect(resolveInstalledAppNotifier()).toBe("/custom/notifier");
   });
 
-  const SUFFIX = "Contents/Resources/app/bin/AgetorNotifier.app/Contents/MacOS/notifier";
+  const SUFFIX = path.join("Contents", "Resources", "app", "bin", "AgetorNotifier.app", "Contents", "MacOS", "notifier");
 
   test("prefers /Applications over ~/Applications", () => {
     delete process.env[ENV_VAR];
     const seen: string[] = [];
+    const expected = path.join("/Applications", "Agetor.app", SUFFIX);
     const r = resolveInstalledAppNotifier({ home: "/Users/someone", exists: (p) => { seen.push(p); return true; } });
-    expect(r).toBe(`/Applications/Agetor.app/${SUFFIX}`);
-    expect(seen).toEqual([`/Applications/Agetor.app/${SUFFIX}`]);
+    expect(r).toBe(expected);
+    expect(seen).toEqual([expected]);
   });
 
   test("falls back to ~/Applications/Agetor.app", () => {
     delete process.env[ENV_VAR];
     const home = "/Users/someone";
-    const r = resolveInstalledAppNotifier({ home, exists: (p) => p.startsWith(`${home}/Applications/`) });
-    expect(r).toBe(`${home}/Applications/Agetor.app/${SUFFIX}`);
+    const applications = path.join(home, "Applications");
+    const r = resolveInstalledAppNotifier({ home, exists: (p) => p.startsWith(`${applications}${path.sep}`) });
+    expect(r).toBe(path.join(applications, "Agetor.app", SUFFIX));
   });
 
   test("null when neither location holds the helper", () => {
@@ -252,12 +258,14 @@ describe("resolveNotifier", () => {
     // .app; the dev path only after `bun run vendor:notifier`), so assert the
     // shape: either null or the AgetorNotifier.app inner executable.
     expect(
-      r === null || r.endsWith("AgetorNotifier.app/Contents/MacOS/notifier"),
+      r === null
+        || r.endsWith(path.join("AgetorNotifier.app", "Contents", "MacOS", "notifier"))
+        || (IS_WINDOWS && r === WINDOWS_INLINE_NOTIFIER),
     ).toBe(true);
   });
 });
 
-describe("resolveNotifier: installed-app fallback gate", () => {
+describe.skipIf(IS_WINDOWS)("resolveNotifier: installed-app fallback gate", () => {
   const none = () => false;
   const installed = () => "/Applications/Agetor.app/installed/notifier";
 
@@ -327,5 +335,31 @@ describe("helper acks", () => {
     expect(notifierRemoveAcked("note\nremoved 2\n")).toBe(true);
     expect(notifierRemoveAcked("removed 2 entries\n")).toBe(false);
     expect(notifierRemoveAcked("not removed 2\n")).toBe(false);
+  });
+});
+
+describe("notifierArgv", () => {
+  test("a bare helper binary is run as-is", () => {
+    expect(notifierArgv("/tmp/notifier", ["--title", "T"])).toEqual(["/tmp/notifier", "--title", "T"]);
+  });
+
+  test.skipIf(process.platform !== "win32")("a PowerShell helper runs under powershell.exe -File", () => {
+    const argv = notifierArgv("C:\\app\\notifier.ps1", ["--title", "T"]);
+    expect(argv[0]).toMatch(/powershell\.exe$/i);
+    expect(argv.slice(0, 6)).toEqual([
+      argv[0]!,
+      "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+    ]);
+    expect(argv.slice(6)).toEqual(["C:\\app\\notifier.ps1", "--title", "T"]);
+  });
+
+  test.skipIf(process.platform !== "win32")("the inline Windows helper embeds the script and its args", () => {
+    const argv = notifierArgv(WINDOWS_INLINE_NOTIFIER, ["--title", "it's a title"]);
+    expect(argv[0]).toMatch(/powershell\.exe$/i);
+    expect(argv).toContain("-EncodedCommand");
+    const encoded = argv[argv.indexOf("-EncodedCommand") + 1]!;
+    const decoded = Buffer.from(encoded, "base64").toString("utf16le");
+    expect(decoded).toContain("it''s a title");
+    expect(decoded).toContain("Convert]::FromBase64String");
   });
 });

@@ -68,6 +68,8 @@ import { runStatusToastKind } from "@/lib/run-status-toast";
 import { OwedPipelineAlerts } from "@/lib/owed-pipeline-alerts";
 import { findTaskById } from "@/lib/notification-open";
 import { publishCloneProgress } from "@/lib/clone-progress";
+import { DictationProvider } from "@/components/dictation/DictationProvider";
+import { applyDictationModelEvent } from "@/lib/dictation/store";
 import { publishBackgroundStatus } from "@/lib/background";
 import { publishRemoteChanged, remoteActionToast } from "@/lib/remote-access-store";
 import { applyPhoneTerminalEvent, seedPhoneTerminals } from "@/lib/phone-terminal";
@@ -1424,6 +1426,12 @@ function AppInner() {
         // Forwarded to the module store CloneProjectDialog subscribes to —
         // never opens its own event stream (see clone-progress.ts for why).
         publishCloneProgress(ev);
+        return;
+      }
+      if (ev.type === "dictation_model") {
+        // A dictation model's download progress: folded into the dictation
+        // store the setup panel reads, never a stream of its own.
+        applyDictationModelEvent(ev);
         return;
       }
       if (ev.type === "agent_models_changed") {
@@ -2991,6 +2999,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           <CoreBusyBanner />
           <ErrorToast error={error} onDismiss={() => setError(null)} />
           <Toaster panelOpen={panelMounted} />
+          <DictationProvider />
           <AnimatePresence mode="wait">
             {view.kind === "board" && (
               <motion.div
@@ -3085,8 +3094,12 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       visually centered over the viewport regardless of how far
                       the board is scrolled horizontally. */}
                   {onboardingVisibility.showChecklist && tasks.length === 0 && (
-                    <div className="pointer-events-none absolute inset-x-0 top-6 z-10 flex justify-center px-4">
-                      <div className="pointer-events-auto">
+                    <div className="pointer-events-none absolute inset-x-0 top-6 bottom-6 z-10 flex justify-center px-4">
+                      {/* A short window (or the full harness/login guidance)
+                          must scroll inside the card, never push the board past
+                          the viewport. `max-h-full` resolves against the
+                          fixed top/bottom wrapper. */}
+                      <div className="pointer-events-auto max-h-full overflow-y-auto overscroll-contain">
                         <OnboardingChecklist
                           steps={onboardingSteps}
                           statuses={agents}
@@ -3107,6 +3120,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             {view.kind === "pipelines" && !view.editing && (
               <motion.div
                 key={viewMountKey(view)}
+                // The page's Escape goes back to the board (the listener above), so a recording in another field yields that key to
+                // it unless focus is in a text field (lib/dictation/escape-layer.ts, R6-M1).
+                data-escape-page=""
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
@@ -3165,6 +3181,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             {view.kind === "pipeline-run" && (
               <motion.div
                 key={viewMountKey(view)}
+                data-escape-page=""
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}

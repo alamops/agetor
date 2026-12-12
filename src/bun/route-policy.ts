@@ -350,6 +350,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/test/drop-task-streams": { POST: app({ conditional: true }) },
   "/info": { GET: CLI },
   "/window/toggle-zoom": { POST: APP },
+  "/window/minimize": { POST: APP },
+  "/window/close": { POST: APP },
   "/window/focus": { POST: app({ headless501: true }) },
   "/updates/status": { GET: app({ headless501: true }) },
   "/updates/check": { POST: app({ headless501: true }) },
@@ -532,6 +534,18 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     PUT: CLI,
     DELETE: CLI,
   },
+  // Voice dictation (docs/plans/agetor-whisper.md §3.11): every route is desktop-only, and none has a `remote` entry, so a phone
+  // gets 403 too. The settings write is `PUT /dictation/settings` alone; `PUT /preferences/dictation.*` is refused for everyone.
+  "/tasks/:id/draft/append": { POST: APP },
+  "/dictation": { GET: APP },
+  "/dictation/settings": { PUT: APP },
+  "/dictation/models/:id/download": { POST: APP, DELETE: APP },
+  "/dictation/models/:id": { DELETE: APP },
+  "/dictation/warm": { POST: APP },
+  "/dictation/detect": { POST: APP },
+  "/dictation/transcribe": { POST: APP },
+  "/dictation/transcribe/:requestId": { DELETE: APP },
+  "/dictation/open-mic-settings": { POST: app({ headless501: true }) },
   "/runs/:id/input": { POST: remote("respond", "unlock") },
   "/runs/:id/rebuild-events": { GET: CLI },
 

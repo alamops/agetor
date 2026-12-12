@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +19,7 @@ process.env.AGETOR_CURSOR_DRIVER = "fake";
 // cursor bin at /bin/echo so `--version` succeeds on CI hosts without cursor.
 process.env.AGETOR_CURSOR_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 
@@ -30,7 +35,7 @@ async function waitFor(check: () => boolean, timeoutMs = 8000): Promise<void> {
   }
 }
 
-test("createTask (cursor) defaults model to Grok 4.7 at high effort and lands in backlog", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (cursor) defaults model to Grok 4.7 at high effort and lands in backlog", async () => {
   const { createTask } = await import("./orchestrator.ts");
 
   const created = await createTask({
@@ -49,7 +54,7 @@ test("createTask (cursor) defaults model to Grok 4.7 at high effort and lands in
   expect(created.task.column).toBe("backlog");
 });
 
-test("startTask (cursor) sets tmux_session + persists the session id as cursor_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) sets tmux_session + persists the session id as cursor_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
   const { sessionNameFor } = await import("./claude-tmux.ts");
@@ -82,7 +87,7 @@ test("startTask (cursor) sets tmux_session + persists the session id as cursor_s
   expect(list[0]?.status).toBe("succeeded");
 });
 
-test("sendInput (cursor, idle) spawns a NEW run row that resumes the same session", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (cursor, idle) spawns a NEW run row that resumes the same session", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
   harnesses.setEnabled("cursor", true);
@@ -117,7 +122,7 @@ test("sendInput (cursor, idle) spawns a NEW run row that resumes the same sessio
   expect(newRun?.cursorSessionId).toBe(`fake-cursor-session-${taskId}`);
 });
 
-test("sendInput (cursor, busy) queues the follow-up; it spawns after the active turn resolves", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (cursor, busy) queues the follow-up; it spawns after the active turn resolves", async () => {
   // Exploit the fake's ~20ms resolve window: a follow-up sent in the same
   // tick as start lands while the first turn is still active, so it must
   // queue (no new row yet) and then drain into a second run once the first
@@ -179,7 +184,7 @@ async function startSettledCursorTask(title: string): Promise<{ taskId: string; 
   return { taskId: created.task.id, runId: started.runId };
 }
 
-test("a failed Cursor follow-up spawn reports the failure to the sender", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed Cursor follow-up spawn reports the failure to the sender", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { taskId, runId } = await startSettledCursorTask("cursor follow-up spawn failure");
@@ -189,7 +194,7 @@ test("a failed Cursor follow-up spawn reports the failure to the sender", async 
   expect(runs.listForTask(taskId).some((run) => run.status === "failed")).toBe(true);
 });
 
-test("spawnCursorTurnNow does not register a child deleted during the handshake", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnCursorTurnNow does not register a child deleted during the handshake", async () => {
   const { sendInput, deleteTask, isAnyRunOfTaskLive } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { taskId, runId } = await startSettledCursorTask("cursor delete during handshake");
@@ -219,7 +224,7 @@ test("spawnCursorTurnNow does not register a child deleted during the handshake"
   }
 });
 
-test("spawnCursorTurnNow does not register a child force-archived during the handshake", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnCursorTurnNow does not register a child force-archived during the handshake", async () => {
   const { sendInput, archiveTask, unarchiveTask, isAnyRunOfTaskLive } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { taskId, runId } = await startSettledCursorTask("cursor archive during handshake");
@@ -261,7 +266,7 @@ test("spawnCursorTurnNow does not register a child force-archived during the han
   }
 });
 
-test("deleteTask (cursor) tears down without throwing and removes the task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask (cursor) tears down without throwing and removes the task", async () => {
   const { createTask, startTask, deleteTask } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
   harnesses.setEnabled("cursor", true);
@@ -287,7 +292,7 @@ test("deleteTask (cursor) tears down without throwing and removes the task", asy
   expect(tasks.get(taskId)).toBeNull();
 });
 
-test("deleteTask (cursor) mid-turn does not crash on late chunks", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask (cursor) mid-turn does not crash on late chunks", async () => {
   const { createTask, startTask, deleteTask } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
   harnesses.setEnabled("cursor", true);
@@ -318,7 +323,7 @@ test("deleteTask (cursor) mid-turn does not crash on late chunks", async () => {
   expect(tasks.get(taskId)).toBeNull();
 });
 
-test("fake ask marker leaves the run running until the card is answered", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fake ask marker leaves the run running until the card is answered", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, tasks, harnesses } = await import("./db.ts");
   const { listPendingForTask, answerCursorAsk } = await import("./interactions.ts");
@@ -353,7 +358,7 @@ test("fake ask marker leaves the run running until the card is answered", async 
   });
 });
 
-test("fake :2 ask marker registers two cards at once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fake :2 ask marker registers two cards at once", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
   const { listPendingForTask, answerCursorAsk } = await import("./interactions.ts");
@@ -384,7 +389,7 @@ test("fake :2 ask marker registers two cards at once", async () => {
   ]);
 });
 
-test("stopping a fake Cursor ask records a cancelled tool_result", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stopping a fake Cursor ask records a cancelled tool_result", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
   const { listPendingForTask } = await import("./interactions.ts");
@@ -414,7 +419,7 @@ test("stopping a fake Cursor ask records a cancelled tool_result", async () => {
   });
 });
 
-test("a running cursor row at boot is orphaned and its open question is rebuilt", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a running cursor row at boot is orphaned and its open question is rebuilt", async () => {
   const { reconcileOrphans } = await import("./orchestrator.ts");
   const { tasks, runs, insertCursorAsk } = await import("./db.ts");
   const { listPendingForTask, __testing } = await import("./interactions.ts");

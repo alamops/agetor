@@ -62,13 +62,48 @@ describe("summarizePullReviews", () => {
     expect(summary.approvals).toBe(1);
   });
 
-  test("pending and dismissed reviews never count", () => {
+  test("pending is skipped; dismissed is a latest state that clears an earlier verdict", () => {
     expect(summarizePullReviews([review({ state: "PENDING" })]).decision).toBe("none");
     expect(summarizePullReviews([review({ state: "DISMISSED" })]).decision).toBe("none");
     expect(summarizePullReviews([
       review({ id: 1, state: "APPROVED" }),
       review({ id: 2, state: "DISMISSED", submittedAt: "2026-01-02T00:00:00Z" }),
+    ]).decision).toBe("none");
+    // A later approval replaces the dismissed state.
+    expect(summarizePullReviews([
+      review({ id: 1, state: "DISMISSED" }),
+      review({ id: 2, state: "APPROVED", submittedAt: "2026-01-02T00:00:00Z" }),
     ]).decision).toBe("approved");
+  });
+
+  test("a later COMMENTED review preserves a standing verdict", () => {
+    expect(summarizePullReviews([
+      review({ id: 1, state: "CHANGES_REQUESTED" }),
+      review({ id: 2, state: "COMMENTED", submittedAt: "2026-01-02T00:00:00Z" }),
+    ])).toMatchObject({ decision: "changes_requested", changesRequested: 1, commented: 0 });
+    expect(summarizePullReviews([
+      review({ id: 1, state: "APPROVED" }),
+      review({ id: 2, state: "COMMENTED", submittedAt: "2026-01-02T00:00:00Z" }),
+    ])).toMatchObject({ decision: "approved", approvals: 1 });
+  });
+
+  test("the stable account id, not the shared nickname, owns a verdict", () => {
+    const summary = summarizePullReviews([
+      review({ id: 1, authorId: "acct-1", author: { login: "same", avatarUrl: null, htmlUrl: null }, state: "APPROVED" }),
+      review({ id: 2, authorId: "acct-2", author: { login: "same", avatarUrl: null, htmlUrl: null }, state: "CHANGES_REQUESTED" }),
+    ]);
+    expect(summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1 });
+  });
+
+  test("GitLab's approved requirement status drives the overall decision", () => {
+    expect(summarizePullReviews([], { required: 2, approved: false }).decision).toBe("review_required");
+    expect(summarizePullReviews([], { required: 2, approved: true }).decision).toBe("approved");
+    // The approver count is preserved separately from the verdict.
+    expect(summarizePullReviews([review({ state: "APPROVED" })], { required: 2, approved: false })).toMatchObject({
+      decision: "review_required",
+      approvals: 1,
+      required: 2,
+    });
   });
 
   test("required approvals keep a partially-approved PR in review_required", () => {

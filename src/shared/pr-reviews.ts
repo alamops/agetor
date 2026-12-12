@@ -51,18 +51,31 @@ export function normalizePullReviewState(raw: unknown): string {
  * it keeps the decision at `review_required` even if someone approved.
  */
 export function summarizePullReviews(
-  reviews: readonly Pick<GitHubPullReview, "id" | "author" | "state" | "submittedAt">[],
-  opts: { required?: number | null } = {},
+  reviews: readonly Pick<GitHubPullReview, "id" | "author" | "authorId" | "state" | "submittedAt">[],
+  opts: { required?: number | null; approved?: boolean | null } = {},
 ): GitHubPullReviewSummary {
   const latest = new Map<string, { state: string; at: string }>();
   for (const review of reviews) {
     const state = normalizePullReviewState(review.state);
-    if (state === "PENDING" || state === "DISMISSED") continue;
+    // PENDING reviews are not submitted yet and carry no verdict. DISMISSED
+    // is a real latest state (it clears an earlier verdict) but counts toward
+    // neither approvals nor change requests.
+    if (state === "PENDING") continue;
     const login = review.author?.login?.trim().toLowerCase();
-    const key = login ? `login:${login}` : `review:${review.id}`;
+    const stableId = review.authorId?.trim();
+    const key = stableId ? `id:${stableId}` : login ? `login:${login}` : `review:${review.id}`;
     const at = review.submittedAt || "";
     const previous = latest.get(key);
-    if (!previous || at >= previous.at) latest.set(key, { state, at });
+    if (previous && at < previous.at) continue;
+    // A review-level comment does not revoke a reviewer's standing verdict:
+    // GitHub keeps a prior APPROVED / CHANGES_REQUESTED until a later review
+    // explicitly replaces or dismisses it. An APPROVED or CHANGES_REQUESTED
+    // review does replace the prior state (including DISMISSED); DISMISSED
+    // replaces the prior verdict with "no verdict".
+    if (state === "COMMENTED" && (previous?.state === "APPROVED" || previous?.state === "CHANGES_REQUESTED")) {
+      continue;
+    }
+    latest.set(key, { state, at });
   }
 
   let approvals = 0;
@@ -77,6 +90,10 @@ export function summarizePullReviews(
   const required = opts.required ?? null;
   let decision: GitHubPullReviewDecision;
   if (changesRequested > 0) decision = "changes_requested";
+  // GitLab exposes an authoritative `approved` flag (the requirement status);
+  // prefer it over re-deriving the verdict from the approver count.
+  else if (opts.approved === true) decision = "approved";
+  else if (opts.approved === false && (required ?? 0) > 0) decision = "review_required";
   else if (required !== null && required > 0 && approvals < required) decision = "review_required";
   else if (approvals > 0) decision = "approved";
   else if (required !== null && required > 0) decision = "review_required";

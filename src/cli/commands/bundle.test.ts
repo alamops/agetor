@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, mock, afterAll, beforeEach, describe } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,7 +54,7 @@ void mock.module("../output.ts", () => ({
   },
 }));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   void mock.module("../context.ts", () => realContextSnapshot);
   void mock.module("../output.ts", () => realOutputSnapshot);
 });
@@ -79,7 +84,7 @@ const { cmdAgentProfile } = await import("./agent-profile.ts");
 const flags = { json: false, plain: true, noDaemon: true } as unknown as Parameters<typeof cmdExport>[1];
 const jsonFlags = { ...flags, json: true } as unknown as Parameters<typeof cmdExport>[1];
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   outputs.length = 0;
   errors.length = 0;
   jsonOutputs.length = 0;
@@ -159,15 +164,15 @@ async function inTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
-describe("flag parsers", () => {
-  test("parseExportFlags: repeatable selectors, --agent alias, --all, --out, --force", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("flag parsers", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("parseExportFlags: repeatable selectors, --agent alias, --all, --out, --force", () => {
     expect(
       parseExportFlags(["--profile", "a", "--agent", "b", "--pipeline", "p", "--out", "-", "--force"]),
     ).toEqual({ profiles: ["a", "b"], pipelines: ["p"], all: false, out: "-", force: true });
     expect(parseExportFlags(["--all"])).toEqual({ profiles: [], pipelines: [], all: true, force: false });
   });
 
-  test("parseExportFlags: unknown flags, positionals and missing values throw", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("parseExportFlags: unknown flags, positionals and missing values throw", () => {
     expect(() => parseExportFlags(["--nope"])).toThrow(/usage: agetor export/);
     expect(() => parseExportFlags(["stray"])).toThrow(/usage: agetor export/);
     expect(() => parseExportFlags(["--profile"])).toThrow(/needs a value/);
@@ -179,7 +184,7 @@ describe("flag parsers", () => {
     expect(() => parseExportFlags(["--x"], "profile export")).toThrow(/usage: agetor profile export/);
   });
 
-  test("parseImportFlags: every flag, repeatable --harness-map", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("parseImportFlags: every flag, repeatable --harness-map", () => {
     expect(
       parseImportFlags(["--dry-run", "--harness-map", "a=b", "--harness-map", "c = d", "--name", "N", "--enable-harnesses"]),
     ).toEqual({ dryRun: true, harnessMap: { a: "b", c: "d" }, name: "N", enableHarnesses: true, yes: false });
@@ -200,7 +205,7 @@ describe("flag parsers", () => {
     expect(() => parseImportFlags(["--harness-map", "--dry-run"])).toThrow("'--harness-map' needs a value");
   });
 
-  test("unknownHarnessMapError: only keys no Agent uses are reported", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unknownHarnessMapError: only keys no Agent uses are reported", () => {
     const parsed = parseBundleText(VALID_BUNDLE);
     if (!parsed.ok) throw new Error(parsed.error);
     expect(unknownHarnessMapError({}, parsed.bundle)).toBeNull();
@@ -215,7 +220,7 @@ describe("flag parsers", () => {
     );
   });
 
-  test("the --harness-map hint for a dash-leading file id parses back", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the --harness-map hint for a dash-leading file id parses back", () => {
     const unknownKind = { code: "unknown-kind", message: "grok" };
     const text = importPlanLines(
       plan({
@@ -239,7 +244,7 @@ describe("flag parsers", () => {
     expect(parseImportFlags(["--harness-map", `${flag}claude-code`]).harnessMap).toEqual({ "-work": "claude-code" });
   });
 
-  test("splitPositional: the one positional wherever it sits, skipping flag values", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("splitPositional: the one positional wherever it sits, skipping flag values", () => {
     const values = new Set(["--name", "--out"]);
     expect(splitPositional(["f.json", "--dry-run"], values)).toEqual({ positional: "f.json", rest: ["--dry-run"] });
     expect(splitPositional(["--dry-run", "f.json"], values)).toEqual({ positional: "f.json", rest: ["--dry-run"] });
@@ -253,7 +258,7 @@ describe("flag parsers", () => {
     expect(splitPositional(["a", "b"], values)).toEqual({ positional: "a", rest: ["b"] });
   });
 
-  test("parseHarnessMap: <fileId>=<localId>, later wins, malformed throws", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("parseHarnessMap: <fileId>=<localId>, later wins, malformed throws", () => {
     // Split on the last "=": a local id never has one, a file's id may.
     expect(parseHarnessMap(["x=y", "x=z", "a=b=c"])).toEqual({ x: "z", "a=b": "c" });
     expect(parseHarnessMap(["acct=work=claude-code"])).toEqual({ "acct=work": "claude-code" });
@@ -268,8 +273,8 @@ describe("flag parsers", () => {
   });
 });
 
-describe("printers", () => {
-  test("importPlanLines: agents with their bound harness and resolution, pipelines, warnings", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("printers", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("importPlanLines: agents with their bound harness and resolution, pipelines, warnings", () => {
     const lines = importPlanLines(
       plan({
         agents: [plannedAgent(), plannedAgent({ key: "b", name: "Bee (imported)", sourceName: "Bee", renamed: true, resolution: "exact" })],
@@ -290,7 +295,7 @@ describe("printers", () => {
     expect(text).toContain("pass --enable-harnesses to enable codex");
   });
 
-  test("importPlanLines: the third-party note, then skills, instructions and step instructions for review", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("importPlanLines: the third-party note, then skills, instructions and step instructions for review", () => {
     const text = importPlanLines(
       plan({
         agents: [
@@ -326,7 +331,7 @@ describe("printers", () => {
     expect(text).not.toContain('step "Quiet"');
   });
 
-  test("importPlanLines: blocking issues carry hints; legacy files are labelled", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("importPlanLines: blocking issues carry hints; legacy files are labelled", () => {
     const unknownKind = { code: "unknown-kind", message: "grok" };
     const harness = importPlanLines(
       plan({
@@ -378,7 +383,7 @@ describe("printers", () => {
     expect(notApplicable).toContain("--name only applies");
   });
 
-  test("importPlanLines: the --harness-map hint names only harnesses the blocked Agent can bind to", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("importPlanLines: the --harness-map hint names only harnesses the blocked Agent can bind to", () => {
     const retired = { id: "kimi", kind: "kimi" as never, label: "Kimi", isBuiltin: true, enabled: true, available: true, loggedIn: null, reason: null, installHint: null };
     const localHarnesses = [...plan().localHarnesses, retired];
     const mismatch = { code: "harness-kind-mismatch", message: "wrong kind" };
@@ -426,14 +431,14 @@ describe("printers", () => {
     expect(text).not.toContain("ok-1=");
   });
 
-  test("importPlanLines: a disabled harness that will be enabled is listed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("importPlanLines: a disabled harness that will be enabled is listed", () => {
     const text = importPlanLines(
       plan({ harnesses: [{ id: "codex", kind: "codex", label: "Codex", enabled: false, canEnable: true, willEnable: true, enableRequested: true, warnings: [] }] }),
     ).join("\n");
     expect(text).toContain("~ harness Codex (codex) will be enabled");
   });
 
-  test("importResultLines: counts, created items, enabled harnesses, warnings", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("importResultLines: counts, created items, enabled harnesses, warnings", () => {
     const result: BundleImportResponse = {
       agents: [makeAgentProfile({ id: "a1", name: "Worker" })],
       pipelines: [makePipelineFixture({ id: "p1", name: "Flow" })],
@@ -453,7 +458,7 @@ describe("printers", () => {
   // The parser refuses C1 controls and bidi overrides, but a plan's issue
   // messages and local harness labels don't come from it, and a terminal
   // would act on them: every printed string is escaped, as defense in depth.
-  test("printers escape C1 controls and bidi overrides from the file", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("printers escape C1 controls and bidi overrides from the file", () => {
     const csi = "\u009b31m";
     const rlo = "\u202e";
     const text = importPlanLines(
@@ -497,8 +502,8 @@ describe("printers", () => {
   });
 });
 
-describe("prompt and input helpers", () => {
-  test("expandTabs pads to the next 4-column stop; textBlockLines never prints \\u0009", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prompt and input helpers", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("expandTabs pads to the next 4-column stop; textBlockLines never prints \\u0009", () => {
     expect(expandTabs("a\tb")).toBe("a   b");
     expect(expandTabs("\tx\tyy\t")).toBe("    x   yy  ");
     expect(expandTabs("plain")).toBe("plain");
@@ -507,7 +512,7 @@ describe("prompt and input helpers", () => {
     expect(lines[2]).toContain("    do it");
   });
 
-  test("textBlockLines keeps the joiners multi-line text allows and escapes the rest", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("textBlockLines keeps the joiners multi-line text allows and escapes the rest", () => {
     // ZWNJ between Persian letters is allowed in instructions, so it prints
     // as text; a bidi override and an ESC never do.
     const persian = "می\u200cخواهم";
@@ -519,7 +524,7 @@ describe("prompt and input helpers", () => {
     expect(text).not.toContain("\u001b[31m");
   });
 
-  test("readCappedText reads a stream up to 2 MB and refuses past it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("readCappedText reads a stream up to 2 MB and refuses past it", async () => {
     const stream = (chunks: string[]) =>
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -541,7 +546,7 @@ describe("prompt and input helpers", () => {
     expect(await readCappedText(split, "stdin")).toBe('{"n":"é✓"}');
   });
 
-  test("readStreamText: a failing read is a plain sentence, the cap's refusal passes through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("readStreamText: a failing read is a plain sentence, the cap's refusal passes through", async () => {
     const failing = (error: unknown) => () =>
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -564,7 +569,7 @@ describe("prompt and input helpers", () => {
     await expect(readStreamText(() => big, "stdin")).rejects.toThrow("stdin is too large — the limit is 2 MB");
   });
 
-  test("interactiveImport asks only for a file, in a terminal on both ends, without --json or --yes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("interactiveImport asks only for a file, in a terminal on both ends, without --json or --yes", () => {
     const tty = { stdout: true, stdin: true };
     expect(interactiveImport("b.json", { json: false }, { yes: false }, tty)).toBe(true);
     expect(interactiveImport("-", { json: false }, { yes: false }, tty)).toBe(false);
@@ -574,7 +579,7 @@ describe("prompt and input helpers", () => {
     expect(interactiveImport("b.json", { json: false }, { yes: false }, { stdout: true, stdin: false })).toBe(false);
   });
 
-  test("askImport: yes imports, No and Esc decline, only Ctrl+C is an interrupt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("askImport: yes imports, No and Esc decline, only Ctrl+C is an interrupt", async () => {
     const { EventEmitter } = await import("node:events");
     const CANCEL = Symbol("cancel");
     const run = async (keys: string, answer: boolean | symbol) => {
@@ -601,8 +606,8 @@ describe("prompt and input helpers", () => {
   });
 });
 
-describe("cmdExport", () => {
-  test("resolves --profile/--pipeline refs to ids client-side and prints the text", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cmdExport", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resolves --profile/--pipeline refs to ids client-side and prints the text", async () => {
     const sent: unknown[] = [];
     currentClient = {
       listAgentProfiles: async () => [makeAgentProfile({ id: "a1", name: "Worker" })],
@@ -619,24 +624,24 @@ describe("cmdExport", () => {
     expect(errors).toEqual(["! left something out"]);
   });
 
-  test("--all sends all:true and never lists anything", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--all sends all:true and never lists anything", async () => {
     const sent: unknown[] = [];
     currentClient = { exportBundle: async (sel: unknown) => (sent.push(sel), exportResponse()) } as unknown as AgetorClient;
     await cmdExport(["--all"], flags);
     expect(sent).toEqual([{ all: true }]);
   });
 
-  test("no selector is a usage error; --all with a selector is an error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no selector is a usage error; --all with a selector is an error", async () => {
     await expect(cmdExport([], flags)).rejects.toThrow(/usage: agetor export/);
     await expect(cmdExport(["--all", "--profile", "x"], flags)).rejects.toThrow(/can't be combined/);
   });
 
-  test("an unknown ref fails with the profile vocabulary", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown ref fails with the profile vocabulary", async () => {
     currentClient = { listAgentProfiles: async () => [] } as unknown as AgetorClient;
     await expect(cmdExport(["--profile", "ghost"], flags)).rejects.toThrow(/unknown profile "ghost"/);
   });
 
-  test("--out writes the file, refuses an existing one without --force, and --json reports it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--out writes the file, refuses an existing one without --force, and --json reports it", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "out.agetor.json");
       currentClient = { exportBundle: async () => exportResponse() } as unknown as AgetorClient;
@@ -647,7 +652,7 @@ describe("cmdExport", () => {
     });
   });
 
-  test("--json without --out prints the bundle with what was exported; plain stdout is the file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--json without --out prints the bundle with what was exported; plain stdout is the file", async () => {
     currentClient = { exportBundle: async () => exportResponse({ warnings: ["w"] }) } as unknown as AgetorClient;
     await cmdExport(["--all"], jsonFlags);
     expect(jsonOutputs).toEqual([
@@ -661,7 +666,7 @@ describe("cmdExport", () => {
     expect(errors).toEqual(["! w"]);
   });
 
-  test("--out naming a folder or a missing folder fails with a plain message, before any fetch", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--out naming a folder or a missing folder fails with a plain message, before any fetch", async () => {
     await inTempDir(async (dir) => {
       let fetched = false;
       currentClient = { exportBundle: async () => ((fetched = true), exportResponse()) } as unknown as AgetorClient;
@@ -674,7 +679,7 @@ describe("cmdExport", () => {
     });
   });
 
-  test("--out under a file or in a read-only folder fails with a plain message, not an errno", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--out under a file or in a read-only folder fails with a plain message, not an errno", async () => {
     await inTempDir(async (dir) => {
       currentClient = { exportBundle: async () => exportResponse() } as unknown as AgetorClient;
       const file = path.join(dir, "plain.txt");
@@ -699,7 +704,7 @@ describe("cmdExport", () => {
     });
   });
 
-  test("--out never overwrites a file that appears while the export is fetched; --force does", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--out never overwrites a file that appears while the export is fetched; --force does", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "late.agetor.json");
       currentClient = {
@@ -716,7 +721,7 @@ describe("cmdExport", () => {
     });
   });
 
-  test("profile export <ref> is the same bundle selected by one Agent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("profile export <ref> is the same bundle selected by one Agent", async () => {
     const sent: unknown[] = [];
     const client = {
       listAgentProfiles: async () => [makeAgentProfile({ id: "a1", name: "Worker" })],
@@ -738,8 +743,8 @@ describe("cmdExport", () => {
   });
 });
 
-describe("cmdImport", () => {
-  test("sends --harness-map, --name and --enable-harnesses as import options", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cmdImport", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sends --harness-map, --name and --enable-harnesses as import options", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -760,7 +765,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("refuses a --harness-map key no Agent in the file uses, before any request", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("refuses a --harness-map key no Agent in the file uses, before any request", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -786,7 +791,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("asks before importing, and commits with the previewed plan's fingerprint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("asks before importing, and commits with the previewed plan's fingerprint", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -835,7 +840,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("Ctrl+C at the prompt imports nothing and exits 130; No exits 0", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Ctrl+C at the prompt imports nothing and exits 130; No exits 0", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -861,7 +866,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("pipeline import and profile import ask the same way, and --yes skips the question", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("pipeline import and profile import ask the same way, and --yes skips the question", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -887,7 +892,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("outside a terminal it imports without asking or previewing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("outside a terminal it imports without asking or previewing", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -907,7 +912,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("profile export|import handle the file before connecting to the core", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("profile export|import handle the file before connecting to the core", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "out.json");
       writeFileSync(file, "{}");
@@ -919,7 +924,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("flags may come before the file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("flags may come before the file", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -941,7 +946,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("--dry-run --json prints the plan; a blocked dry run fails", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("--dry-run --json prints the plan; a blocked dry run fails", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -955,7 +960,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("a blocked import under --json prints the core's error body", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a blocked import under --json prints the core's error body", async () => {
     const { ApiError } = await import("../api-client.ts");
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
@@ -971,7 +976,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("a 409 whose plan lists no blocking issue (a name race) reports the core's message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 409 whose plan lists no blocking issue (a name race) reports the core's message", async () => {
     const { ApiError } = await import("../api-client.ts");
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
@@ -991,7 +996,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("a 400 from the core propagates; a 404 explains an older core", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 400 from the core propagates; a 404 explains an older core", async () => {
     const { ApiError } = await import("../api-client.ts");
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
@@ -1005,7 +1010,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("missing or oversized files fail before any network call", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("missing or oversized files fail before any network call", async () => {
     await inTempDir(async (dir) => {
       await expect(cmdImport([], flags)).rejects.toThrow(/usage: agetor import/);
       await expect(cmdImport([path.join(dir, "nope.json")], flags)).rejects.toThrow(/no such file/);
@@ -1015,7 +1020,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("a folder, an unreadable file and an oversized FIFO fail with plain messages", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a folder, an unreadable file and an oversized FIFO fail with plain messages", async () => {
     await inTempDir(async (dir) => {
       await expect(cmdImport([dir], flags)).rejects.toThrow(`${dir} is a folder — pass a bundle file`);
       const locked = path.join(dir, "locked.json");
@@ -1044,7 +1049,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("a FIFO delivering a valid bundle under the cap imports its text unchanged", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a FIFO delivering a valid bundle under the cap imports its text unchanged", async () => {
     await inTempDir(async (dir) => {
       const text = VALID_BUNDLE.replace('"Worker"', '"Wörker ✓"');
       const source = path.join(dir, "src.json");
@@ -1069,7 +1074,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("a file whose text would be quoted in the error can't send terminal escapes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a file whose text would be quoted in the error can't send terminal escapes", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "evil.json");
       writeFileSync(file, JSON.stringify({ format: "\u001b]0;pwned\u0007\u001b[2J", version: 1 }));
@@ -1084,7 +1089,7 @@ describe("cmdImport", () => {
     });
   });
 
-  test("profile import / pipeline import run the same import", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("profile import / pipeline import run the same import", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
       writeFileSync(file, VALID_BUNDLE);
@@ -1103,8 +1108,8 @@ describe("cmdImport", () => {
   });
 });
 
-describe("printableLines", () => {
-  test("splits on CRLF, LF and a bare CR, expands tabs and escapes by the multi-line rule", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("printableLines", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("splits on CRLF, LF and a bare CR, expands tabs and escapes by the multi-line rule", async () => {
     const { printableLines } = await import("./bundle.ts");
     expect(printableLines("run evil\rbenign\r\nnext\nlast\t!")).toEqual(["run evil", "benign", "next", "last    !"]);
     expect(printableLines("a\u001b[2Jb")).toEqual(["a\\u001b[2Jb"]);

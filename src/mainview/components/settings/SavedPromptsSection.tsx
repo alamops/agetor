@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
+import { useSubmitScope } from "../../lib/dictation/submit-scope.ts";
 import type { SavedPrompt } from "../../../shared/types.ts";
 
 type FormState = { id: string | null; name: string; content: string };
@@ -44,7 +45,14 @@ export function SavedPromptsSection() {
     void refresh();
   }, []);
 
-  const save = async () => {
+  // Save closes the form after the request, which takes the Content box with it.
+  // A transcript that lands while it is in flight waits for it (R-M2): after a
+  // failure it joins the text still in the box, after a success it is offered
+  // behind a Copy button instead of being thrown away with the form.
+  const submitScope = useSubmitScope();
+  const save = (): Promise<void> => submitScope.track(saveNow);
+
+  const saveNow = async () => {
     if (!form) return;
     const name = form.name.trim();
     const content = form.content.trim();
@@ -91,7 +99,7 @@ export function SavedPromptsSection() {
   };
 
   return (
-    <div className="space-y-4 pt-3 text-sm">
+    <div ref={submitScope.ref} className="space-y-4 pt-3 text-sm">
       <div className="flex items-center justify-between">
         <label className="text-xs text-muted-foreground">Saved Prompts</label>
         {!form && (
@@ -201,6 +209,7 @@ function PromptForm({
           value={form.content}
           onChange={(e) => onChange({ ...form, content: e.target.value })}
           rows={5}
+          dictate="prose"
         />
       </div>
 

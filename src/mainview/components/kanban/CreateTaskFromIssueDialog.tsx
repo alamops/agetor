@@ -23,7 +23,8 @@ import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
-import { PromptComposer } from "./PromptComposer";
+import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
+import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
 
 /** The exact sibling of `ResolveConflictsContext` for issues: enough to
@@ -127,6 +128,13 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   const fileScopes = useMemo(
     () => (multiRepo ? repositoryFileScopes(repos, wt.effectiveIsolate) : null),
     [multiRepo, repos, wt.effectiveIsolate],
+  );
+
+  // Voice dictation's expected words (D10): each selected repository's folder
+  // name and base branch. The composer adds the `@` file names itself.
+  const dictation = useMemo(
+    () => ({ projectWords: dictationProjectWords(repos.flatMap((r) => [projectNameOf(r.root ?? r.path), r.baseRef])) }),
+    [repos],
   );
 
   // Reset per-open transient state, then fetch the thread this dialog was
@@ -264,7 +272,14 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     navigate?.();
   };
 
-  const submit = async () => {
+  // Run reads the prompt up front, awaits the task's creation and then closes the
+  // dialog. The prompt box is still on screen meanwhile, so a transcript that lands
+  // in it is neither part of the task nor kept once the dialog closes. It waits
+  // for the submit instead (R-M2): after a failure it joins the prompt still in the
+  // box, after a success it is offered behind a Copy button.
+  const submit = (): Promise<void> => trackSubmit(dictatedFieldsIn(contentRef.current), submitNow);
+
+  const submitNow = async () => {
     if (!context || !thread || !canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
@@ -420,6 +435,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   setReferences={setReferences}
                   fileScope={fileScope}
                   fileScopes={fileScopes}
+                  dictation={dictation}
                   startingFolder={context.path}
                   rows={12}
                   footer={overage && (

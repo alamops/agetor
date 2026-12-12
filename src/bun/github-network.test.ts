@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Network-level tests for github.ts, exercising the real request/response path
 // (URL, method, headers, body, pagination, error mapping) via the fetch-mock
 // harness in github-test-util.ts. Complements github.test.ts, which unit-tests
@@ -74,12 +79,12 @@ const priorDataDirTop = process.env.AGETOR_DATA_DIR;
 let stubDir = "";
 let isolatedDataDir = "";
 
-beforeAll(async () => {
-  stubDir = mkdtempSync(path.join("/tmp", "agetor-gh-stub-"));
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
+  stubDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-stub-"));
   const ghStub = path.join(stubDir, "gh");
   writeFileSync(ghStub, "#!/bin/sh\nexit 1\n");
   chmodSync(ghStub, 0o755);
-  process.env.PATH = `${stubDir}:${priorPath ?? ""}`;
+  process.env.PATH = `${stubDir}${path.delimiter}${priorPath ?? ""}`;
   isolatedDataDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-net-data-"));
   process.env.AGETOR_DATA_DIR = isolatedDataDir;
   // Force a deterministic token so githubToken() doesn't shell out to `gh`.
@@ -87,15 +92,15 @@ beforeAll(async () => {
   REPO_DIR = await makeGitHubRepo("acme", "widgets");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (priorPath !== undefined) process.env.PATH = priorPath;
   if (priorDataDirTop !== undefined) process.env.AGETOR_DATA_DIR = priorDataDirTop;
   else delete process.env.AGETOR_DATA_DIR;
-  rmSync(stubDir, { recursive: true, force: true });
-  rmSync(isolatedDataDir, { recursive: true, force: true });
+  if (stubDir) rmSync(stubDir, { recursive: true, force: true });
+  if (isolatedDataDir) rmSync(isolatedDataDir, { recursive: true, force: true });
 });
 
-test("getGitHubViewer hits /user with the bearer token and returns the login", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubViewer hits /user with the bearer token and returns the login", async () => {
   const mock = mockGitHubFetch([{ match: "https://api.github.com/user", json: { login: "octocat" } }]);
   try {
     const res = await getGitHubViewer({ dir: REPO_DIR });
@@ -109,7 +114,7 @@ test("getGitHubViewer hits /user with the bearer token and returns the login", a
   }
 });
 
-test("listGitHubLabels resolves the repo from the git remote and follows pagination", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubLabels resolves the repo from the git remote and follows pagination", async () => {
   const page1 = [{ name: "bug", color: "d73a4a", description: "a defect" }];
   const page2 = [{ name: "wip", color: "", description: "" }];
   const mock = mockGitHubFetch([
@@ -132,7 +137,7 @@ test("listGitHubLabels resolves the repo from the git remote and follows paginat
   }
 });
 
-test("listGitHubAssignees hits the assignees endpoint and maps logins through normalizeUser", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubAssignees hits the assignees endpoint and maps logins through normalizeUser", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/assignees",
@@ -160,7 +165,7 @@ test("listGitHubAssignees hits the assignees endpoint and maps logins through no
   }
 });
 
-test("listGitHubMilestones maps snake_case fields from the API response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubMilestones maps snake_case fields from the API response", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/milestones",
@@ -180,7 +185,7 @@ test("listGitHubMilestones maps snake_case fields from the API response", async 
   }
 });
 
-test("listGitHubReleases resolves the repo from the git remote, follows pagination, and sorts newest first", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubReleases resolves the repo from the git remote, follows pagination, and sorts newest first", async () => {
   const page1 = [
     { id: 1, tag_name: "v1.0.0", name: "v1.0.0", published_at: "2026-01-01T00:00:00Z", created_at: "2025-12-31T00:00:00Z", html_url: "u1", target_commitish: "main" },
   ];
@@ -208,7 +213,7 @@ test("listGitHubReleases resolves the repo from the git remote, follows paginati
   }
 });
 
-test("createGitHubRelease POSTs tag_name/name/body/draft/prerelease and returns the normalized release", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitHubRelease POSTs tag_name/name/body/draft/prerelease and returns the normalized release", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -242,7 +247,7 @@ test("createGitHubRelease POSTs tag_name/name/body/draft/prerelease and returns 
   }
 });
 
-test("updateGitHubRelease PATCHes only the provided fields to the release's id endpoint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("updateGitHubRelease PATCHes only the provided fields to the release's id endpoint", async () => {
   const mock = mockGitHubFetch([
     {
       method: "PATCH",
@@ -264,7 +269,7 @@ test("updateGitHubRelease PATCHes only the provided fields to the release's id e
   }
 });
 
-test("deleteGitHubRelease DELETEs the release's id endpoint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteGitHubRelease DELETEs the release's id endpoint", async () => {
   const mock = mockGitHubFetch([
     { method: "DELETE", match: "/repos/acme/widgets/releases/5" },
   ]);
@@ -278,7 +283,7 @@ test("deleteGitHubRelease DELETEs the release's id endpoint", async () => {
   }
 });
 
-test("listGitHubTags maps name/commit.sha from the API response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubTags maps name/commit.sha from the API response", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/tags?per_page=100",
@@ -303,7 +308,7 @@ test("listGitHubTags maps name/commit.sha from the API response", async () => {
   }
 });
 
-test("getGitHubCommitStatus hits the commit status endpoint and returns the combined state", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubCommitStatus hits the commit status endpoint and returns the combined state", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/commits/abc123/status",
@@ -332,7 +337,7 @@ test("getGitHubCommitStatus hits the commit status endpoint and returns the comb
   }
 });
 
-test("getGitHubCommitStatus maps a non-2xx response to the friendly `message` error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubCommitStatus maps a non-2xx response to the friendly `message` error", async () => {
   const mock = mockGitHubFetch([
     { match: "/commits/deadbeef/status", status: 404, json: { message: "No commit found for SHA: deadbeef" } },
   ]);
@@ -344,7 +349,7 @@ test("getGitHubCommitStatus maps a non-2xx response to the friendly `message` er
   }
 });
 
-test("listGitHubReactions hits the issue reactions endpoint and aggregates by content", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubReactions hits the issue reactions endpoint and aggregates by content", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/issues/9/reactions",
@@ -372,7 +377,7 @@ test("listGitHubReactions hits the issue reactions endpoint and aggregates by co
   }
 });
 
-test("addGitHubReaction POSTs the content to the comment reactions endpoint and returns the new id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubReaction POSTs the content to the comment reactions endpoint and returns the new id", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -397,7 +402,7 @@ test("addGitHubReaction POSTs the content to the comment reactions endpoint and 
   }
 });
 
-test("removeGitHubReaction DELETEs the review-comment reaction by id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removeGitHubReaction DELETEs the review-comment reaction by id", async () => {
   const mock = mockGitHubFetch([
     {
       method: "DELETE",
@@ -419,7 +424,7 @@ test("removeGitHubReaction DELETEs the review-comment reaction by id", async () 
   }
 });
 
-test("addGitHubReaction maps a non-2xx response to the friendly `message` error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubReaction maps a non-2xx response to the friendly `message` error", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -440,7 +445,7 @@ test("addGitHubReaction maps a non-2xx response to the friendly `message` error"
   }
 });
 
-test("a non-2xx response is mapped to a friendly error via the `message` field", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-2xx response is mapped to a friendly error via the `message` field", async () => {
   const mock = mockGitHubFetch([{ match: "/repos/acme/widgets/labels", status: 404, json: { message: "Not Found" } }]);
   try {
     const res = await listGitHubLabels({ dir: REPO_DIR });
@@ -452,7 +457,7 @@ test("a non-2xx response is mapped to a friendly error via the `message` field",
   }
 });
 
-test("listGitHubPullCommits hits the pull commits endpoint and maps sha/headline/author/date", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubPullCommits hits the pull commits endpoint and maps sha/headline/author/date", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/pulls/7/commits?per_page=100",
@@ -488,7 +493,7 @@ test("listGitHubPullCommits hits the pull commits endpoint and maps sha/headline
   }
 });
 
-test("setGitHubPullAutoMerge enable POSTs enablePullRequestAutoMerge with the uppercased merge method", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubPullAutoMerge enable POSTs enablePullRequestAutoMerge with the uppercased merge method", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/pulls/9", json: { node_id: "PR_kwabc" } },
     {
@@ -510,7 +515,7 @@ test("setGitHubPullAutoMerge enable POSTs enablePullRequestAutoMerge with the up
   }
 });
 
-test("setGitHubPullAutoMerge disable POSTs disablePullRequestAutoMerge with just the pull request id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubPullAutoMerge disable POSTs disablePullRequestAutoMerge with just the pull request id", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/pulls/9", json: { node_id: "PR_kwabc" } },
     {
@@ -531,7 +536,7 @@ test("setGitHubPullAutoMerge disable POSTs disablePullRequestAutoMerge with just
   }
 });
 
-test("setGitHubPullAutoMerge maps a GraphQL errors[] response to a friendly error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubPullAutoMerge maps a GraphQL errors[] response to a friendly error", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/pulls/9", json: { node_id: "PR_kwabc" } },
     {
@@ -548,7 +553,7 @@ test("setGitHubPullAutoMerge maps a GraphQL errors[] response to a friendly erro
   }
 });
 
-test("requestGitHubPullReviewers POSTs reviewers and team_reviewers together, omitting an empty side", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("requestGitHubPullReviewers POSTs reviewers and team_reviewers together, omitting an empty side", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -575,7 +580,7 @@ test("requestGitHubPullReviewers POSTs reviewers and team_reviewers together, om
   }
 });
 
-test("requestGitHubPullReviewers omits the reviewers key when only teams are requested", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("requestGitHubPullReviewers omits the reviewers key when only teams are requested", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "/repos/acme/widgets/pulls/9/requested_reviewers", json: {} },
   ]);
@@ -589,7 +594,7 @@ test("requestGitHubPullReviewers omits the reviewers key when only teams are req
   }
 });
 
-test("applyGitHubSuggestion fetches the comment + PR + file, splices the commented line, and PUTs the new content", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion fetches the comment + PR + file, splices the commented line, and PUTs the new content", async () => {
   const fileContent = "line1\nconst x = 1;\nline3\n";
   const mock = mockGitHubFetch([
     {
@@ -634,7 +639,7 @@ test("applyGitHubSuggestion fetches the comment + PR + file, splices the comment
   }
 });
 
-test("applyGitHubSuggestion refuses to PUT when the comment has no suggestion fence", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion refuses to PUT when the comment has no suggestion fence", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -652,7 +657,7 @@ test("applyGitHubSuggestion refuses to PUT when the comment has no suggestion fe
   }
 });
 
-test("applyGitHubSuggestion refuses an outdated comment (line null) before any PR/file fetch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion refuses an outdated comment (line null) before any PR/file fetch", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -674,7 +679,7 @@ test("applyGitHubSuggestion refuses an outdated comment (line null) before any P
   }
 });
 
-test("applyGitHubSuggestion refuses a LEFT-side (base-file) comment before any write", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion refuses a LEFT-side (base-file) comment before any write", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -691,7 +696,7 @@ test("applyGitHubSuggestion refuses a LEFT-side (base-file) comment before any w
   }
 });
 
-test("applyGitHubSuggestion refuses to PUT when the file no longer has the commented line (splice out of range)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion refuses to PUT when the file no longer has the commented line (splice out of range)", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -722,7 +727,7 @@ test("applyGitHubSuggestion refuses to PUT when the file no longer has the comme
   }
 });
 
-test("applyGitHubSuggestion rejects a comment that belongs to a different pull request", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion rejects a comment that belongs to a different pull request", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -745,7 +750,7 @@ test("applyGitHubSuggestion rejects a comment that belongs to a different pull r
   }
 });
 
-test("applyGitHubSuggestion rejects a file too large for the Contents API (encoding none)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion rejects a file too large for the Contents API (encoding none)", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -772,7 +777,7 @@ test("applyGitHubSuggestion rejects a file too large for the Contents API (encod
   }
 });
 
-test("applyGitHubSuggestion rejects a cross-fork head with a friendly error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("applyGitHubSuggestion rejects a cross-fork head with a friendly error", async () => {
   const mock = mockGitHubFetch([
     {
       method: "GET",
@@ -797,7 +802,7 @@ test("applyGitHubSuggestion rejects a cross-fork head with a friendly error", as
   }
 });
 
-test("getGitHubPullLinkedIssues parses closingIssuesReferences nodes from the GraphQL response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubPullLinkedIssues parses closingIssuesReferences nodes from the GraphQL response", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -830,7 +835,7 @@ test("getGitHubPullLinkedIssues parses closingIssuesReferences nodes from the Gr
   }
 });
 
-test("setGitHubIssueLock locking PUTs the lock endpoint with the lock_reason when given", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubIssueLock locking PUTs the lock endpoint with the lock_reason when given", async () => {
   const mock = mockGitHubFetch([
     { method: "PUT", match: "/repos/acme/widgets/issues/9/lock", status: 204 },
   ]);
@@ -845,7 +850,7 @@ test("setGitHubIssueLock locking PUTs the lock endpoint with the lock_reason whe
   }
 });
 
-test("setGitHubIssueLock locking without a recognized reason PUTs an empty body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubIssueLock locking without a recognized reason PUTs an empty body", async () => {
   const mock = mockGitHubFetch([
     { method: "PUT", match: "/repos/acme/widgets/issues/9/lock", status: 204 },
   ]);
@@ -858,7 +863,7 @@ test("setGitHubIssueLock locking without a recognized reason PUTs an empty body"
   }
 });
 
-test("setGitHubIssueLock unlocking DELETEs the lock endpoint with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubIssueLock unlocking DELETEs the lock endpoint with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "DELETE", match: "/repos/acme/widgets/issues/9/lock", status: 204 },
   ]);
@@ -873,7 +878,7 @@ test("setGitHubIssueLock unlocking DELETEs the lock endpoint with no body", asyn
   }
 });
 
-test("setGitHubIssuePinned pins via GraphQL after resolving the issue node id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubIssuePinned pins via GraphQL after resolving the issue node id", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/9", json: { node_id: "I_kwabc" } },
     {
@@ -894,7 +899,7 @@ test("setGitHubIssuePinned pins via GraphQL after resolving the issue node id", 
   }
 });
 
-test("setGitHubIssuePinned unpins via GraphQL", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubIssuePinned unpins via GraphQL", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/9", json: { node_id: "I_kwabc" } },
     {
@@ -914,7 +919,7 @@ test("setGitHubIssuePinned unpins via GraphQL", async () => {
   }
 });
 
-test("setGitHubIssuePinned maps the max-pinned-issues GraphQL error to a friendly message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubIssuePinned maps the max-pinned-issues GraphQL error to a friendly message", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/9", json: { node_id: "I_kwabc" } },
     {
@@ -934,7 +939,7 @@ test("setGitHubIssuePinned maps the max-pinned-issues GraphQL error to a friendl
   }
 });
 
-test("getGitHubIssuePinned reads isPinned via a read-only GraphQL query", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubIssuePinned reads isPinned via a read-only GraphQL query", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -953,7 +958,7 @@ test("getGitHubIssuePinned reads isPinned via a read-only GraphQL query", async 
   }
 });
 
-test("listGitHubSubIssues follows pagination and normalizes each child issue", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubSubIssues follows pagination and normalizes each child issue", async () => {
   const page1 = [{ id: 1001, number: 5, title: "child A", state: "open", html_url: "https://x/5" }];
   const page2 = [{ id: 1002, number: 6, title: "child B", state: "closed", html_url: "https://x/6" }];
   const mock = mockGitHubFetch([
@@ -981,7 +986,7 @@ test("listGitHubSubIssues follows pagination and normalizes each child issue", a
   }
 });
 
-test("listGitHubSubIssues maps a 404 to the feature-gated friendly error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubSubIssues maps a 404 to the feature-gated friendly error", async () => {
   const mock = mockGitHubFetch([
     { match: "/repos/acme/widgets/issues/9/sub_issues", status: 404, json: { message: "Not Found" } },
   ]);
@@ -996,7 +1001,7 @@ test("listGitHubSubIssues maps a 404 to the feature-gated friendly error", async
   }
 });
 
-test("addGitHubSubIssue resolves the child's id by number, then POSTs sub_issue_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubSubIssue resolves the child's id by number, then POSTs sub_issue_id", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/5", json: { id: 1001 } },
     {
@@ -1019,7 +1024,7 @@ test("addGitHubSubIssue resolves the child's id by number, then POSTs sub_issue_
   }
 });
 
-test("addGitHubSubIssue surfaces a friendly error when the child number doesn't resolve", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubSubIssue surfaces a friendly error when the child number doesn't resolve", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/999", status: 404, json: { message: "Not Found" } },
   ]);
@@ -1033,7 +1038,7 @@ test("addGitHubSubIssue surfaces a friendly error when the child number doesn't 
   }
 });
 
-test("addGitHubSubIssue maps a 410 on the add step to the feature-gated friendly error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubSubIssue maps a 410 on the add step to the feature-gated friendly error", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/5", json: { id: 1001 } },
     { method: "POST", match: "/repos/acme/widgets/issues/9/sub_issues", status: 410, json: { message: "Gone" } },
@@ -1049,7 +1054,7 @@ test("addGitHubSubIssue maps a 410 on the add step to the feature-gated friendly
   }
 });
 
-test("removeGitHubSubIssue DELETEs with sub_issue_id in the body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removeGitHubSubIssue DELETEs with sub_issue_id in the body", async () => {
   const mock = mockGitHubFetch([
     { method: "DELETE", match: "/repos/acme/widgets/issues/9/sub_issue", json: {} },
   ]);
@@ -1064,7 +1069,7 @@ test("removeGitHubSubIssue DELETEs with sub_issue_id in the body", async () => {
   }
 });
 
-test("transferGitHubIssue resolves source + target node ids, then POSTs transferIssue", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("transferGitHubIssue resolves source + target node ids, then POSTs transferIssue", async () => {
   // Two sequential GraphQL calls hit the *same* URL with different bodies
   // (repo-id lookup, then the transfer mutation) — `mockGitHubFetch`'s route
   // table only matches on URL, so it can't tell them apart. Drive this one
@@ -1108,7 +1113,7 @@ test("transferGitHubIssue resolves source + target node ids, then POSTs transfer
   }
 });
 
-test("transferGitHubIssue rejects a malformed target repo before any network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("transferGitHubIssue rejects a malformed target repo before any network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await transferGitHubIssue({ dir: REPO_DIR, number: 9, targetRepo: "not-a-valid-repo-slug" });
@@ -1119,7 +1124,7 @@ test("transferGitHubIssue rejects a malformed target repo before any network cal
   }
 });
 
-test("transferGitHubIssue surfaces a friendly error when the target repo isn't found", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("transferGitHubIssue surfaces a friendly error when the target repo isn't found", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/9", json: { node_id: "I_source" } },
     {
@@ -1139,7 +1144,7 @@ test("transferGitHubIssue surfaces a friendly error when the target repo isn't f
   }
 });
 
-test("getGitHubRepoPermissions hits /repos/:o/:r and reads the permissions object (push:true)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubRepoPermissions hits /repos/:o/:r and reads the permissions object (push:true)", async () => {
   const mock = mockGitHubFetch([
     {
       match: "https://api.github.com/repos/acme/widgets",
@@ -1157,7 +1162,7 @@ test("getGitHubRepoPermissions hits /repos/:o/:r and reads the permissions objec
   }
 });
 
-test("getGitHubRepoPermissions reads push:false for a read-only collaborator", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubRepoPermissions reads push:false for a read-only collaborator", async () => {
   const mock = mockGitHubFetch([
     {
       match: "https://api.github.com/repos/acme/widgets",
@@ -1172,7 +1177,7 @@ test("getGitHubRepoPermissions reads push:false for a read-only collaborator", a
   }
 });
 
-test("getGitHubRepoPermissions returns all-false without a network call when unauthenticated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubRepoPermissions returns all-false without a network call when unauthenticated", async () => {
   const priorToken = process.env.GITHUB_TOKEN;
   const priorGhToken = process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
@@ -1189,7 +1194,7 @@ test("getGitHubRepoPermissions returns all-false without a network call when una
   }
 });
 
-test("listGitHubItems (REST path) puts sort/direction/page in the query string and derives hasMore from the link header", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (REST path) puts sort/direction/page in the query string and derives hasMore from the link header", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/issues",
@@ -1228,7 +1233,7 @@ test("listGitHubItems (REST path) puts sort/direction/page in the query string a
   }
 });
 
-test("listGitHubItems (REST path) hasMore is false when the response has no next link", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (REST path) hasMore is false when the response has no next link", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/pulls",
@@ -1246,7 +1251,7 @@ test("listGitHubItems (REST path) hasMore is false when the response has no next
   }
 });
 
-test("listGitHubItems (search path) puts sort/order/page in the query string and derives hasMore from total_count", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (search path) puts sort/order/page in the query string and derives hasMore from total_count", async () => {
   const mock = mockGitHubFetch([
     {
       match: "https://api.github.com/search/issues",
@@ -1285,7 +1290,7 @@ test("listGitHubItems (search path) puts sort/order/page in the query string and
   }
 });
 
-test("listGitHubItems (search path) hasMore is false once total_count is exhausted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (search path) hasMore is false once total_count is exhausted", async () => {
   const mock = mockGitHubFetch([
     {
       match: "https://api.github.com/search/issues",
@@ -1305,7 +1310,7 @@ test("listGitHubItems (search path) hasMore is false once total_count is exhaust
   }
 });
 
-test("listGitHubItems returns rateLimit: null when the response has no rate-limit headers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems returns rateLimit: null when the response has no rate-limit headers", async () => {
   const mock = mockGitHubFetch([
     { match: "/repos/acme/widgets/pulls", json: [] },
   ]);
@@ -1319,7 +1324,7 @@ test("listGitHubItems returns rateLimit: null when the response has no rate-limi
   }
 });
 
-test("listGitHubItems (REST path, client-side text filter) fans out up to 3 source pages and accumulates matches", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (REST path, client-side text filter) fans out up to 3 source pages and accumulates matches", async () => {
   // A free-text `query` is refined client-side via matchesFilters, so a match
   // that lives on a later source page must still surface — the single page-1
   // fetch would otherwise show zero. Three source pages are fetched for one UI
@@ -1354,7 +1359,7 @@ test("listGitHubItems (REST path, client-side text filter) fans out up to 3 sour
   }
 });
 
-test("listGitHubItems (REST path, client filter) stops early and reports hasMore:false when a source page has no next link", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (REST path, client filter) stops early and reports hasMore:false when a source page has no next link", async () => {
   const mock = mockGitHubFetch([
     {
       match: "&page=1",
@@ -1379,7 +1384,7 @@ test("listGitHubItems (REST path, client filter) stops early and reports hasMore
   }
 });
 
-test("listGitHubItems (REST path, client filter) load-more advances by 3-source-page blocks", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (REST path, client filter) load-more advances by 3-source-page blocks", async () => {
   // UI page 2 with client filtering active → source pages 4, 5, 6.
   const mock = mockGitHubFetch([
     {
@@ -1410,7 +1415,7 @@ test("listGitHubItems (REST path, client filter) load-more advances by 3-source-
   }
 });
 
-test("listGitHubItems (REST path, no client filter) fetches exactly one source page", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItems (REST path, no client filter) fetches exactly one source page", async () => {
   // No labels/assignee/text filter → clean single-page + load-more mode.
   const mock = mockGitHubFetch([
     {
@@ -1436,7 +1441,7 @@ test("listGitHubItems (REST path, no client filter) fetches exactly one source p
 // sorts. See github-test-util.ts for makeGitHubRepo/mockGitHubFetch.
 // ---------------------------------------------------------------------------
 
-test("listGitHubItemsAcrossRepos fans out across repos, tags items with sourcePath, and sorts by updated desc by default", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItemsAcrossRepos fans out across repos, tags items with sourcePath, and sorts by updated desc by default", async () => {
   const repoB = await makeGitHubRepo("acme", "gadgets");
   const mock = mockGitHubFetch([
     {
@@ -1468,7 +1473,7 @@ test("listGitHubItemsAcrossRepos fans out across repos, tags items with sourcePa
   }
 });
 
-test("listGitHubItemsAcrossRepos skips a dir without a GitHub remote silently", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItemsAcrossRepos skips a dir without a GitHub remote silently", async () => {
   const bareDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-no-remote-"));
   const mock = mockGitHubFetch([
     {
@@ -1491,7 +1496,7 @@ test("listGitHubItemsAcrossRepos skips a dir without a GitHub remote silently", 
   }
 });
 
-test("listGitHubItemsAcrossRepos errors when every dir has no usable GitHub remote", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubItemsAcrossRepos errors when every dir has no usable GitHub remote", async () => {
   const bareDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-no-remote-"));
   const res = await listGitHubItemsAcrossRepos({ dirs: [bareDir], kind: "issues", state: "open" });
   expect(res.ok).toBe(false);
@@ -1499,7 +1504,7 @@ test("listGitHubItemsAcrossRepos errors when every dir has no usable GitHub remo
   expect(res.error).toMatch(/GitHub remote/i);
 });
 
-test("listGitHubNotifications hits the repo notifications endpoint with all=false by default and maps fields", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubNotifications hits the repo notifications endpoint with all=false by default and maps fields", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/notifications",
@@ -1549,7 +1554,7 @@ test("listGitHubNotifications hits the repo notifications endpoint with all=fals
   }
 });
 
-test("listGitHubNotifications passes all=true through to the request when requested", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubNotifications passes all=true through to the request when requested", async () => {
   const mock = mockGitHubFetch([{ match: "/repos/acme/widgets/notifications", json: [] }]);
   try {
     const res = await listGitHubNotifications({ dir: REPO_DIR, all: true });
@@ -1561,7 +1566,7 @@ test("listGitHubNotifications passes all=true through to the request when reques
   }
 });
 
-test("listGitHubNotifications requires a token — errors without a network call when unauthenticated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubNotifications requires a token — errors without a network call when unauthenticated", async () => {
   const priorToken = process.env.GITHUB_TOKEN;
   const priorGhToken = process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
@@ -1578,7 +1583,7 @@ test("listGitHubNotifications requires a token — errors without a network call
   }
 });
 
-test("markGitHubNotificationRead PATCHes the thread endpoint and succeeds on a 205 with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markGitHubNotificationRead PATCHes the thread endpoint and succeeds on a 205 with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "PATCH", match: "https://api.github.com/notifications/threads/42", status: 205 },
   ]);
@@ -1593,7 +1598,7 @@ test("markGitHubNotificationRead PATCHes the thread endpoint and succeeds on a 2
   }
 });
 
-test("markAllGitHubNotificationsRead PUTs the repo notifications endpoint and succeeds on a 202 with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markAllGitHubNotificationsRead PUTs the repo notifications endpoint and succeeds on a 202 with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "PUT", match: "https://api.github.com/repos/acme/widgets/notifications", status: 202 },
   ]);
@@ -1608,7 +1613,7 @@ test("markAllGitHubNotificationsRead PUTs the repo notifications endpoint and su
   }
 });
 
-test("getGitHubThreadSubscription maps subscribed/ignored from the response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubThreadSubscription maps subscribed/ignored from the response", async () => {
   const mock = mockGitHubFetch([
     { match: "https://api.github.com/notifications/threads/42/subscription", json: { subscribed: true, ignored: false } },
   ]);
@@ -1621,7 +1626,7 @@ test("getGitHubThreadSubscription maps subscribed/ignored from the response", as
   }
 });
 
-test("getGitHubThreadSubscription treats a 404 as unsubscribed/unignored, not an error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubThreadSubscription treats a 404 as unsubscribed/unignored, not an error", async () => {
   const mock = mockGitHubFetch([
     { match: "https://api.github.com/notifications/threads/42/subscription", status: 404 },
   ]);
@@ -1633,7 +1638,7 @@ test("getGitHubThreadSubscription treats a 404 as unsubscribed/unignored, not an
   }
 });
 
-test("setGitHubThreadSubscription PUTs {ignored} to the subscription endpoint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubThreadSubscription PUTs {ignored} to the subscription endpoint", async () => {
   const mock = mockGitHubFetch([
     {
       method: "PUT",
@@ -1652,7 +1657,7 @@ test("setGitHubThreadSubscription PUTs {ignored} to the subscription endpoint", 
   }
 });
 
-test("unsubscribeGitHubThread DELETEs the subscription endpoint and succeeds on a 204 with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unsubscribeGitHubThread DELETEs the subscription endpoint and succeeds on a 204 with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "DELETE", match: "https://api.github.com/notifications/threads/42/subscription", status: 204 },
   ]);
@@ -1666,7 +1671,7 @@ test("unsubscribeGitHubThread DELETEs the subscription endpoint and succeeds on 
   }
 });
 
-test("listGitHubWorkflowRuns reads the nested workflow_runs array (not a bare array)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubWorkflowRuns reads the nested workflow_runs array (not a bare array)", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/actions/runs?per_page=30",
@@ -1729,7 +1734,7 @@ test("listGitHubWorkflowRuns reads the nested workflow_runs array (not a bare ar
   }
 });
 
-test("listGitHubWorkflowRuns errors on a malformed (non-object / bare-array) response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubWorkflowRuns errors on a malformed (non-object / bare-array) response", async () => {
   const mock = mockGitHubFetch([
     { match: "/repos/acme/widgets/actions/runs?per_page=30", json: [] },
   ]);
@@ -1741,7 +1746,7 @@ test("listGitHubWorkflowRuns errors on a malformed (non-object / bare-array) res
   }
 });
 
-test("listGitHubWorkflows reads the nested workflows array and only active state is dispatchable info-wise", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubWorkflows reads the nested workflows array and only active state is dispatchable info-wise", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/repos/acme/widgets/actions/workflows?per_page=100",
@@ -1768,7 +1773,7 @@ test("listGitHubWorkflows reads the nested workflows array and only active state
   }
 });
 
-test("rerunGitHubWorkflowRun POSTs the plain rerun endpoint and succeeds on a 201 with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rerunGitHubWorkflowRun POSTs the plain rerun endpoint and succeeds on a 201 with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "https://api.github.com/repos/acme/widgets/actions/runs/101/rerun", status: 201 },
   ]);
@@ -1783,7 +1788,7 @@ test("rerunGitHubWorkflowRun POSTs the plain rerun endpoint and succeeds on a 20
   }
 });
 
-test("rerunGitHubWorkflowRun hits rerun-failed-jobs when failedOnly is set", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rerunGitHubWorkflowRun hits rerun-failed-jobs when failedOnly is set", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "https://api.github.com/repos/acme/widgets/actions/runs/101/rerun-failed-jobs", status: 201 },
   ]);
@@ -1796,7 +1801,7 @@ test("rerunGitHubWorkflowRun hits rerun-failed-jobs when failedOnly is set", asy
   }
 });
 
-test("rerunGitHubWorkflowRun requires a token — errors without a network call when unauthenticated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rerunGitHubWorkflowRun requires a token — errors without a network call when unauthenticated", async () => {
   const priorToken = process.env.GITHUB_TOKEN;
   const priorGhToken = process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
@@ -1813,7 +1818,7 @@ test("rerunGitHubWorkflowRun requires a token — errors without a network call 
   }
 });
 
-test("cancelGitHubWorkflowRun POSTs the cancel endpoint and succeeds on a 202 with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cancelGitHubWorkflowRun POSTs the cancel endpoint and succeeds on a 202 with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "https://api.github.com/repos/acme/widgets/actions/runs/101/cancel", status: 202 },
   ]);
@@ -1827,7 +1832,7 @@ test("cancelGitHubWorkflowRun POSTs the cancel endpoint and succeeds on a 202 wi
   }
 });
 
-test("dispatchGitHubWorkflow POSTs {ref, inputs} to the dispatches endpoint and succeeds on a 204 with no body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchGitHubWorkflow POSTs {ref, inputs} to the dispatches endpoint and succeeds on a 204 with no body", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "https://api.github.com/repos/acme/widgets/actions/workflows/7/dispatches", status: 204 },
   ]);
@@ -1842,7 +1847,7 @@ test("dispatchGitHubWorkflow POSTs {ref, inputs} to the dispatches endpoint and 
   }
 });
 
-test("dispatchGitHubWorkflow omits inputs from the body entirely when empty", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchGitHubWorkflow omits inputs from the body entirely when empty", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "https://api.github.com/repos/acme/widgets/actions/workflows/7/dispatches", status: 204 },
   ]);
@@ -1855,7 +1860,7 @@ test("dispatchGitHubWorkflow omits inputs from the body entirely when empty", as
   }
 });
 
-test("dispatchGitHubWorkflow rejects a blank ref without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchGitHubWorkflow rejects a blank ref without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await dispatchGitHubWorkflow({ dir: REPO_DIR, workflowId: 7, ref: "   " });
@@ -1870,7 +1875,7 @@ test("dispatchGitHubWorkflow rejects a blank ref without a network call", async 
 // Projects v2 (F21/G11)
 // ---------------------------------------------------------------------------
 
-test("listGitHubProjectsV2 POSTs the projectsV2 query and parses the boards", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubProjectsV2 POSTs the projectsV2 query and parses the boards", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -1907,7 +1912,7 @@ test("listGitHubProjectsV2 POSTs the projectsV2 query and parses the boards", as
   }
 });
 
-test("listGitHubProjectsV2 maps a missing-scope GraphQL error to a friendly message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubProjectsV2 maps a missing-scope GraphQL error to a friendly message", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -1925,7 +1930,7 @@ test("listGitHubProjectsV2 maps a missing-scope GraphQL error to a friendly mess
   }
 });
 
-test("getGitHubProjectItems resolves the Status field and parses items keyed to it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubProjectItems resolves the Status field and parses items keyed to it", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -1990,7 +1995,7 @@ test("getGitHubProjectItems resolves the Status field and parses items keyed to 
   }
 });
 
-test("getGitHubProjectItems returns a null statusField when the project has no Status field", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubProjectItems returns a null statusField when the project has no Status field", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2006,7 +2011,7 @@ test("getGitHubProjectItems returns a null statusField when the project has no S
   }
 });
 
-test("getGitHubProjectItems rejects a blank projectId without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubProjectItems rejects a blank projectId without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await getGitHubProjectItems({ dir: REPO_DIR, projectId: "  " });
@@ -2017,7 +2022,7 @@ test("getGitHubProjectItems rejects a blank projectId without a network call", a
   }
 });
 
-test("addGitHubProjectItem resolves the issue's node id via /issues/:number, then POSTs addProjectV2ItemById", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubProjectItem resolves the issue's node id via /issues/:number, then POSTs addProjectV2ItemById", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/12", json: { node_id: "I_kw12" } },
     {
@@ -2038,7 +2043,7 @@ test("addGitHubProjectItem resolves the issue's node id via /issues/:number, the
   }
 });
 
-test("addGitHubProjectItem resolves a PR's node id via /pulls/:number when contentKind is pr", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubProjectItem resolves a PR's node id via /pulls/:number when contentKind is pr", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/pulls/7", json: { node_id: "PR_kw7" } },
     {
@@ -2057,7 +2062,7 @@ test("addGitHubProjectItem resolves a PR's node id via /pulls/:number when conte
   }
 });
 
-test("addGitHubProjectItem rejects a non-positive contentNumber without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubProjectItem rejects a non-positive contentNumber without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await addGitHubProjectItem({ dir: REPO_DIR, projectId: "PVT_kw1", contentNumber: 0, contentKind: "issue" });
@@ -2068,7 +2073,7 @@ test("addGitHubProjectItem rejects a non-positive contentNumber without a networ
   }
 });
 
-test("addGitHubProjectItem maps a missing-scope GraphQL error on the add mutation to a friendly message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubProjectItem maps a missing-scope GraphQL error on the add mutation to a friendly message", async () => {
   const mock = mockGitHubFetch([
     { method: "GET", match: "/repos/acme/widgets/issues/12", json: { node_id: "I_kw12" } },
     {
@@ -2086,7 +2091,7 @@ test("addGitHubProjectItem maps a missing-scope GraphQL error on the add mutatio
   }
 });
 
-test("removeGitHubProjectItem POSTs deleteProjectV2Item with the project + item ids", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removeGitHubProjectItem POSTs deleteProjectV2Item with the project + item ids", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2105,7 +2110,7 @@ test("removeGitHubProjectItem POSTs deleteProjectV2Item with the project + item 
   }
 });
 
-test("removeGitHubProjectItem rejects a blank itemId without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removeGitHubProjectItem rejects a blank itemId without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await removeGitHubProjectItem({ dir: REPO_DIR, projectId: "PVT_kw1", itemId: "" });
@@ -2116,7 +2121,7 @@ test("removeGitHubProjectItem rejects a blank itemId without a network call", as
   }
 });
 
-test("setGitHubProjectItemStatus POSTs updateProjectV2ItemFieldValue with singleSelectOptionId in the mutation variables", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubProjectItemStatus POSTs updateProjectV2ItemFieldValue with singleSelectOptionId in the mutation variables", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2142,7 +2147,7 @@ test("setGitHubProjectItemStatus POSTs updateProjectV2ItemFieldValue with single
   }
 });
 
-test("setGitHubProjectItemStatus maps a missing-scope GraphQL error to a friendly message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubProjectItemStatus maps a missing-scope GraphQL error to a friendly message", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2165,7 +2170,7 @@ test("setGitHubProjectItemStatus maps a missing-scope GraphQL error to a friendl
   }
 });
 
-test("setGitHubProjectItemStatus rejects a blank optionId without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubProjectItemStatus rejects a blank optionId without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await setGitHubProjectItemStatus({
@@ -2182,7 +2187,7 @@ test("setGitHubProjectItemStatus rejects a blank optionId without a network call
   }
 });
 
-test("listGitHubDiscussions POSTs the discussions+categories query and parses both, with auth: token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubDiscussions POSTs the discussions+categories query and parses both, with auth: token", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2241,7 +2246,7 @@ test("listGitHubDiscussions POSTs the discussions+categories query and parses bo
   }
 });
 
-test("listGitHubDiscussions is read-only — still fetches (auth: none, no Authorization header) without a token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubDiscussions is read-only — still fetches (auth: none, no Authorization header) without a token", async () => {
   const priorToken = process.env.GITHUB_TOKEN;
   const priorGhToken = process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
@@ -2265,7 +2270,7 @@ test("listGitHubDiscussions is read-only — still fetches (auth: none, no Autho
   }
 });
 
-test("listGitHubDiscussions maps a disabled-Discussions GraphQL error to a friendly message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitHubDiscussions maps a disabled-Discussions GraphQL error to a friendly message", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2281,7 +2286,7 @@ test("listGitHubDiscussions maps a disabled-Discussions GraphQL error to a frien
   }
 });
 
-test("getGitHubDiscussion POSTs the discussion detail query and parses body/comments/answerable", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubDiscussion POSTs the discussion detail query and parses body/comments/answerable", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2325,7 +2330,7 @@ test("getGitHubDiscussion POSTs the discussion detail query and parses body/comm
   }
 });
 
-test("getGitHubDiscussion rejects an invalid discussion number without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubDiscussion rejects an invalid discussion number without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await getGitHubDiscussion({ dir: REPO_DIR, number: 0 });
@@ -2336,7 +2341,7 @@ test("getGitHubDiscussion rejects an invalid discussion number without a network
   }
 });
 
-test("createGitHubDiscussion resolves the repo node id, then POSTs createDiscussion", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitHubDiscussion resolves the repo node id, then POSTs createDiscussion", async () => {
   // Same two-sequential-GraphQL-calls shape as `transferGitHubIssue` — the
   // route table can't tell apart two POSTs to the same URL, so this uses a
   // hand-rolled fetch stub instead of `mockGitHubFetch`.
@@ -2372,7 +2377,7 @@ test("createGitHubDiscussion resolves the repo node id, then POSTs createDiscuss
   }
 });
 
-test("createGitHubDiscussion rejects a blank category/title/body before any network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitHubDiscussion rejects a blank category/title/body before any network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     expect(await createGitHubDiscussion({ dir: REPO_DIR, categoryId: "", title: "t", body: "b" }))
@@ -2387,7 +2392,7 @@ test("createGitHubDiscussion rejects a blank category/title/body before any netw
   }
 });
 
-test("addGitHubDiscussionComment POSTs addDiscussionComment and returns the new comment's id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubDiscussionComment POSTs addDiscussionComment and returns the new comment's id", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2406,7 +2411,7 @@ test("addGitHubDiscussionComment POSTs addDiscussionComment and returns the new 
   }
 });
 
-test("addGitHubDiscussionComment rejects a blank body without a network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubDiscussionComment rejects a blank body without a network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await addGitHubDiscussionComment({ dir: REPO_DIR, discussionId: "D_1", body: "   " });
@@ -2417,7 +2422,7 @@ test("addGitHubDiscussionComment rejects a blank body without a network call", a
   }
 });
 
-test("setGitHubDiscussionAnswer POSTs markDiscussionCommentAsAnswer when answer: true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubDiscussionAnswer POSTs markDiscussionCommentAsAnswer when answer: true", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2436,7 +2441,7 @@ test("setGitHubDiscussionAnswer POSTs markDiscussionCommentAsAnswer when answer:
   }
 });
 
-test("setGitHubDiscussionAnswer POSTs unmarkDiscussionCommentAsAnswer when answer: false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setGitHubDiscussionAnswer POSTs unmarkDiscussionCommentAsAnswer when answer: false", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2455,7 +2460,7 @@ test("setGitHubDiscussionAnswer POSTs unmarkDiscussionCommentAsAnswer when answe
   }
 });
 
-test("deleteGitHubDiscussion POSTs deleteDiscussion", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteGitHubDiscussion POSTs deleteDiscussion", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2474,7 +2479,7 @@ test("deleteGitHubDiscussion POSTs deleteDiscussion", async () => {
   }
 });
 
-test("deleteGitHubDiscussionComment POSTs deleteDiscussionComment", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteGitHubDiscussionComment POSTs deleteDiscussionComment", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -2493,7 +2498,7 @@ test("deleteGitHubDiscussionComment POSTs deleteDiscussionComment", async () => 
   }
 });
 
-test("addGitHubDiscussionComment / setGitHubDiscussionAnswer / deleteGitHubDiscussion require a token — error without a network call when unauthenticated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("addGitHubDiscussionComment / setGitHubDiscussionAnswer / deleteGitHubDiscussion require a token — error without a network call when unauthenticated", async () => {
   const priorToken = process.env.GITHUB_TOKEN;
   const priorGhToken = process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
@@ -2543,7 +2548,7 @@ async function withGitHubTokenStore<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-test("githubToken resolution: a stored alias-host token beats GITHUB_TOKEN env", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("githubToken resolution: a stored alias-host token beats GITHUB_TOKEN env", async () => {
   // beforeAll already set process.env.GITHUB_TOKEN = "test-token", so this
   // exercises the "alias beats env" ordering directly — no need to touch it.
   await withGitHubTokenStore(async () => {
@@ -2562,7 +2567,7 @@ test("githubToken resolution: a stored alias-host token beats GITHUB_TOKEN env",
   });
 });
 
-test("githubToken resolution: an alias-host repo with no stored token falls back to GITHUB_TOKEN env (regression)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("githubToken resolution: an alias-host repo with no stored token falls back to GITHUB_TOKEN env (regression)", async () => {
   await withGitHubTokenStore(async () => {
     // Fresh AGETOR_DATA_DIR for this test → no stored tokens exist at all, so
     // resolution must fall through to the env var, exactly as it did before
@@ -2583,7 +2588,7 @@ test("githubToken resolution: an alias-host repo with no stored token falls back
   });
 });
 
-test("githubToken resolution: a stored github.com entry is used as the default for a plain github.com repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("githubToken resolution: a stored github.com entry is used as the default for a plain github.com repo", async () => {
   const priorToken = process.env.GITHUB_TOKEN;
   const priorGhToken = process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
@@ -2611,7 +2616,7 @@ test("githubToken resolution: a stored github.com entry is used as the default f
   }
 });
 
-test("a 404 on an alias-host repo is enriched with the Settings pointer, naming that host", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a 404 on an alias-host repo is enriched with the Settings pointer, naming that host", async () => {
   // beforeAll's GITHUB_TOKEN stays set, so a request is attempted (hadToken
   // === true) and the 404 hint includes the "doesn't work here" clause on top
   // of the base "add a token" pointer.

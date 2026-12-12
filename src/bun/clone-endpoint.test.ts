@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +56,7 @@ writeFileSync(
 let clearApiHostCacheForTest: () => void;
 let savedSshBin: string | undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ tasks, agentProfiles, harnesses } = await import("./db.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void };
@@ -98,7 +103,7 @@ beforeAll(async () => {
   clearApiHostCacheForTest();
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   delete process.env.AGETOR_CLONE_SOURCE_OVERRIDE;
   if (savedClaudeDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
   else process.env.AGETOR_CLAUDE_DRIVER = savedClaudeDriver;
@@ -121,13 +126,13 @@ const call = (p: string, init: RequestInit = {}) =>
     },
   });
 
-test("POST /projects/clone without url returns 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /projects/clone without url returns 400", async () => {
   const res = await call("/projects/clone", { method: "POST", body: "{}" });
   expect(res.status).toBe(400);
   expect(((await res.json()) as { error: string }).error).toContain("url required");
 });
 
-test("POST /projects/clone rejects an unsupported host", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /projects/clone rejects an unsupported host", async () => {
   const projectsBefore = (await (await call("/projects")).json()) as Project[];
   const res = await call("/projects/clone", {
     method: "POST",
@@ -141,7 +146,7 @@ test("POST /projects/clone rejects an unsupported host", async () => {
   expect(projectsAfter.length).toBe(projectsBefore.length);
 });
 
-test("POST /projects/clone rejects a relative dest", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /projects/clone rejects a relative dest", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "foo/bar", dest: "relative/path" }),
@@ -150,7 +155,7 @@ test("POST /projects/clone rejects a relative dest", async () => {
   expect(((await res.json()) as { error: string }).error).toContain("absolute");
 });
 
-test("clone + register + ELI5 task, end to end", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("clone + register + ELI5 task, end to end", async () => {
   const dest = path.join(WORK_DIR, "clone-with-eli5");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -186,7 +191,7 @@ test("clone + register + ELI5 task, end to end", async () => {
   expect(task!.runId).not.toBeNull();
 });
 
-test("eli5:false clones and registers without creating a task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("eli5:false clones and registers without creating a task", async () => {
   const before = tasks.list().length;
   const dest = path.join(WORK_DIR, "clone-no-eli5");
   const res = await call("/projects/clone", {
@@ -205,7 +210,7 @@ test("eli5:false clones and registers without creating a task", async () => {
   expect(tasks.list().length).toBe(before);
 });
 
-test("a failing clone returns 502 and registers nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failing clone returns 502 and registers nothing", async () => {
   const dest = path.join(WORK_DIR, "clone-fails");
   // Point the seam at a nonexistent source so git clone fails.
   const prev = process.env.AGETOR_CLONE_SOURCE_OVERRIDE;
@@ -225,7 +230,7 @@ test("a failing clone returns 502 and registers nothing", async () => {
   }
 });
 
-test("route requires auth like every other project route", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("route requires auth like every other project route", async () => {
   const res = await fetch(`${BASE}/projects/clone`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -248,7 +253,7 @@ const NON_DEFAULT_CLAUDE_MODEL = AGENT_OPTIONS["claude-code"].models.find(
 )!.id;
 const NON_DEFAULT_CLAUDE_EFFORT = "high";
 
-test("manual harness/model/effort/mode selection lands on the task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("manual harness/model/effort/mode selection lands on the task", async () => {
   const dest = path.join(WORK_DIR, "clone-manual-launch");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -275,7 +280,7 @@ test("manual harness/model/effort/mode selection lands on the task", async () =>
 
 // Speed alias (D13): `speed` lands on the explainer task as-is, and the
 // legacy boolean `fast` maps onto it (`true` → "fast").
-test.each([
+if (!AGETOR_WINDOWS_SKIP) test.each([
   ["speed", { speed: "ultrafast" }, "ultrafast"],
   ["fast alias", { fast: true }, "fast"],
 ] as const)("launch %s lands on the task as speed", async (label, launch, expected) => {
@@ -291,7 +296,7 @@ test.each([
   expect(task.speed).toBe(expected);
 });
 
-test("agentProfileId binds and its model overrides a manual model field", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("agentProfileId binds and its model overrides a manual model field", async () => {
   const profile: AgentProfile = agentProfiles.insert({
     name: `Clone Launch Profile ${Date.now()}`,
     harness: "claude-code",
@@ -320,7 +325,7 @@ test("agentProfileId binds and its model overrides a manual model field", async 
   expect(task.model).not.toBe("something-else");
 });
 
-test("unknown agentProfileId 400s before cloning anything", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unknown agentProfileId 400s before cloning anything", async () => {
   const dest = path.join(WORK_DIR, "clone-unknown-profile");
   const before = tasks.list().length;
   const projectsBefore = (await (await call("/projects")).json()) as Project[];
@@ -339,7 +344,7 @@ test("unknown agentProfileId 400s before cloning anything", async () => {
   expect(tasks.list().length).toBe(before);
 });
 
-test("unknown harness 400s before cloning anything", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unknown harness 400s before cloning anything", async () => {
   const dest = path.join(WORK_DIR, "clone-unknown-harness");
   const before = tasks.list().length;
 
@@ -354,7 +359,7 @@ test("unknown harness 400s before cloning anything", async () => {
   expect(tasks.list().length).toBe(before);
 });
 
-test("wrong-typed launch fields 400 before cloning anything", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("wrong-typed launch fields 400 before cloning anything", async () => {
   const cases: { field: string; body: Record<string, unknown> }[] = [
     { field: "agentProfileId", body: { agentProfileId: 5 } },
     { field: "model", body: { model: 5 } },
@@ -377,7 +382,7 @@ test("wrong-typed launch fields 400 before cloning anything", async () => {
   expect(tasks.list().length).toBe(before);
 });
 
-test("eli5:false ignores launch fields entirely, even invalid ones", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("eli5:false ignores launch fields entirely, even invalid ones", async () => {
   const dest = path.join(WORK_DIR, "clone-eli5-false-bad-launch");
   const before = tasks.list().length;
   const res = await call("/projects/clone", {
@@ -403,7 +408,7 @@ test("eli5:false ignores launch fields entirely, even invalid ones", async () =>
 // BEFORE the clone side effect, exactly like the unknown-profile/harness
 // checks above. ---
 
-test("codex + gpt-6-sol on a too-old CLI 400s before cloning anything", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex + gpt-6-sol on a too-old CLI 400s before cloning anything", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   const dest = path.join(WORK_DIR, "clone-codex-too-old");
   const before = tasks.list().length;
@@ -424,7 +429,7 @@ test("codex + gpt-6-sol on a too-old CLI 400s before cloning anything", async ()
   expect(tasks.list().length).toBe(before);
 });
 
-test("codex + gpt-6-sol on a too-old CLI is NOT refused when eli5:false (the floor check is only run when the explainer is actually launched)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex + gpt-6-sol on a too-old CLI is NOT refused when eli5:false (the floor check is only run when the explainer is actually launched)", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   const dest = path.join(WORK_DIR, "clone-codex-too-old-no-eli5");
 
@@ -448,7 +453,7 @@ test("codex + gpt-6-sol on a too-old CLI is NOT refused when eli5:false (the flo
   expect(existsSync(path.join(dest, "README.md"))).toBe(true);
 });
 
-test("agentProfileId: null is accepted as no profile", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("agentProfileId: null is accepted as no profile", async () => {
   const dest = path.join(WORK_DIR, "clone-null-profile");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -472,7 +477,7 @@ test("agentProfileId: null is accepted as no profile", async () => {
 // clone ever happens — and the AGETOR_SSH_BIN identity stub installed in
 // beforeAll makes the host-resolution-dependent rejections deterministic. ---
 
-test("GitLab https URL with nested groups clones, registers the last segment as the project name, and reports provider gitlab", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GitLab https URL with nested groups clones, registers the last segment as the project name, and reports provider gitlab", async () => {
   const dest = path.join(WORK_DIR, "clone-gitlab-nested");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -486,7 +491,7 @@ test("GitLab https URL with nested groups clones, registers the last segment as 
   expect(existsSync(path.join(dest, "README.md"))).toBe(true);
 });
 
-test("Bitbucket https URL clones and reports provider bitbucket", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Bitbucket https URL clones and reports provider bitbucket", async () => {
   const dest = path.join(WORK_DIR, "clone-bitbucket");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -499,7 +504,7 @@ test("Bitbucket https URL clones and reports provider bitbucket", async () => {
   expect(existsSync(path.join(dest, "README.md"))).toBe(true);
 });
 
-test("scp-form GitHub URL clones through the override and reports provider github", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("scp-form GitHub URL clones through the override and reports provider github", async () => {
   const dest = path.join(WORK_DIR, "clone-github-scp");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -512,7 +517,7 @@ test("scp-form GitHub URL clones through the override and reports provider githu
   expect(existsSync(path.join(dest, "README.md"))).toBe(true);
 });
 
-test("shorthand + provider: gitlab accepts a nested group path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("shorthand + provider: gitlab accepts a nested group path", async () => {
   const dest = path.join(WORK_DIR, "clone-shorthand-gitlab");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -524,7 +529,7 @@ test("shorthand + provider: gitlab accepts a nested group path", async () => {
   expect(body.project.name).toBe("project");
 });
 
-test("the same 3-segment shorthand with no provider defaults to github and is rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the same 3-segment shorthand with no provider defaults to github and is rejected", async () => {
   const dest = path.join(WORK_DIR, "clone-shorthand-no-provider");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -536,7 +541,7 @@ test("the same 3-segment shorthand with no provider defaults to github and is re
   expect(existsSync(dest)).toBe(false);
 });
 
-test('provider: "svn" is rejected as an unsupported provider value', async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)('provider: "svn" is rejected as an unsupported provider value', async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "foo/bar", provider: "svn" }),
@@ -546,7 +551,7 @@ test('provider: "svn" is rejected as an unsupported provider value', async () =>
   expect(body.error).toBe(`provider must be one of ${CLONE_PROVIDERS.join(", ")}`);
 });
 
-test("provider: 42 (non-string) is rejected the same way", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("provider: 42 (non-string) is rejected the same way", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "foo/bar", provider: 42 }),
@@ -556,7 +561,7 @@ test("provider: 42 (non-string) is rejected the same way", async () => {
   expect(body.error).toBe(`provider must be one of ${CLONE_PROVIDERS.join(", ")}`);
 });
 
-test("provider: null is treated as absent (defaults to github)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("provider: null is treated as absent (defaults to github)", async () => {
   const dest = path.join(WORK_DIR, "clone-provider-null");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -567,7 +572,7 @@ test("provider: null is treated as absent (defaults to github)", async () => {
   expect(body.provider).toBe("github");
 });
 
-test("a full URL's detected provider wins over a conflicting provider body field", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a full URL's detected provider wins over a conflicting provider body field", async () => {
   const dest = path.join(WORK_DIR, "clone-provider-conflict");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -579,7 +584,7 @@ test("a full URL's detected provider wins over a conflicting provider body field
   expect(body.project.name).toBe("p");
 });
 
-test("Bitbucket Server / Data Center is rejected up front, nothing on disk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Bitbucket Server / Data Center is rejected up front, nothing on disk", async () => {
   const projectsBefore = (await (await call("/projects")).json()) as Project[];
   const res = await call("/projects/clone", {
     method: "POST",
@@ -592,7 +597,7 @@ test("Bitbucket Server / Data Center is rejected up front, nothing on disk", asy
   expect(projectsAfter.length).toBe(projectsBefore.length);
 });
 
-test("GitHub Enterprise Server over https is rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GitHub Enterprise Server over https is rejected", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "https://github.mycompany.com/o/r" }),
@@ -602,7 +607,7 @@ test("GitHub Enterprise Server over https is rejected", async () => {
   expect(body.error).toContain("GitHub Enterprise Server");
 });
 
-test("a dotless ssh-alias host over https is rejected with the SSH-URL hint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a dotless ssh-alias host over https is rejected with the SSH-URL hint", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "https://github-work/o/r" }),
@@ -613,7 +618,7 @@ test("a dotless ssh-alias host over https is rejected with the SSH-URL hint", as
   expect(body.error).toContain("paste the SSH URL instead");
 });
 
-test("a non-default port on a cloud host is rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-default port on a cloud host is rejected", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "https://gitlab.com:8443/g/p" }),
@@ -623,7 +628,7 @@ test("a non-default port on a cloud host is rejected", async () => {
   expect(body.error).toContain("unexpected port");
 });
 
-test("an invalid launch selection still 400s before cloning, even for a non-GitHub URL", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an invalid launch selection still 400s before cloning, even for a non-GitHub URL", async () => {
   const dest = path.join(WORK_DIR, "clone-order-multiprovider");
   const before = tasks.list().length;
   const projectsBefore = (await (await call("/projects")).json()) as Project[];
@@ -647,7 +652,7 @@ test("an invalid launch selection still 400s before cloning, even for a non-GitH
   expect(tasks.list().length).toBe(before);
 });
 
-test("a successful clone's response is exactly {project, provider, cloneId, eli5TaskId, eli5Error}", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a successful clone's response is exactly {project, provider, cloneId, eli5TaskId, eli5Error}", async () => {
   const dest = path.join(WORK_DIR, "clone-response-shape");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -667,7 +672,7 @@ test("a successful clone's response is exactly {project, provider, cloneId, eli5
 // response field, the `clone_progress` AppEvent broadcast, and
 // `DELETE /projects/clone/:cloneId`). ---
 
-test("a cloneId is minted and returned when the caller doesn't send one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a cloneId is minted and returned when the caller doesn't send one", async () => {
   const dest = path.join(WORK_DIR, "clone-id-minted");
   const res = await call("/projects/clone", {
     method: "POST",
@@ -678,7 +683,7 @@ test("a cloneId is minted and returned when the caller doesn't send one", async 
   expect(body.cloneId).toMatch(UUID_RE);
 });
 
-test("a caller-minted cloneId is echoed back verbatim", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a caller-minted cloneId is echoed back verbatim", async () => {
   const dest = path.join(WORK_DIR, "clone-id-echoed");
   const sent = crypto.randomUUID();
   const res = await call("/projects/clone", {
@@ -690,7 +695,7 @@ test("a caller-minted cloneId is echoed back verbatim", async () => {
   expect(body.cloneId).toBe(sent);
 });
 
-test("a malformed cloneId is rejected with 400 before anything is resolved", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed cloneId is rejected with 400 before anything is resolved", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "someowner/badcloneid", cloneId: "not-a-uuid" }),
@@ -702,7 +707,7 @@ test("a malformed cloneId is rejected with 400 before anything is resolved", asy
   expect(body.cloneId).toBeUndefined();
 });
 
-test("a non-string cloneId is rejected with 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-string cloneId is rejected with 400", async () => {
   const res = await call("/projects/clone", {
     method: "POST",
     body: JSON.stringify({ url: "someowner/badcloneidtype", cloneId: 12345 }),
@@ -711,7 +716,7 @@ test("a non-string cloneId is rejected with 400", async () => {
   expect(((await res.json()) as { error: string }).error).toBe("cloneId must be a UUID");
 });
 
-test("clone_progress AppEvents are broadcast for a successful clone, tagged with the request's cloneId, starting with `starting` and ending with `done`, and never carry a credential-shaped line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("clone_progress AppEvents are broadcast for a successful clone, tagged with the request's cloneId, starting with `starting` and ending with `done`, and never carry a credential-shaped line", async () => {
   const cloneId = crypto.randomUUID();
   const events: AppEvent[] = [];
   const unsubscribe = subscribeAppEvents((e) => {
@@ -739,19 +744,19 @@ test("clone_progress AppEvents are broadcast for a successful clone, tagged with
   }
 });
 
-test("DELETE /projects/clone/:cloneId for an unknown id returns 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /projects/clone/:cloneId for an unknown id returns 404", async () => {
   const res = await call(`/projects/clone/${crypto.randomUUID()}`, { method: "DELETE" });
   expect(res.status).toBe(404);
   expect(((await res.json()) as { error: string }).error).toBe("no clone in flight with that id");
 });
 
-test("DELETE /projects/clone/:cloneId with a malformed id returns 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /projects/clone/:cloneId with a malformed id returns 400", async () => {
   const res = await call("/projects/clone/not-a-uuid", { method: "DELETE" });
   expect(res.status).toBe(400);
   expect(((await res.json()) as { error: string }).error).toBe("cloneId must be a UUID");
 });
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "cancelling an in-flight clone via DELETE resolves the held POST 409 { cancelled: true }, registers nothing, leaves the destination absent, and broadcasts a terminal `cancelled` progress event",
   async () => {
     const sourceRoot = mkdtempSync(path.join(tmpdir(), "agetor-clone-endpoint-cancel-src-"));
@@ -810,7 +815,7 @@ test(
   30_000,
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "a duplicate in-flight cloneId 409s the second POST, doesn't disturb the first, and frees up once the first settles",
   async () => {
     const sourceRoot = mkdtempSync(path.join(tmpdir(), "agetor-clone-endpoint-dup-src-"));
@@ -885,7 +890,7 @@ test(
   30_000,
 );
 
-test("a second DELETE for an already-settled cloneId 404s (the registry entry is gone)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a second DELETE for an already-settled cloneId 404s (the registry entry is gone)", async () => {
   const sourceRoot = mkdtempSync(path.join(tmpdir(), "agetor-clone-endpoint-cancel-src2-"));
   makeBareSourceRepo(sourceRoot);
   const gitServer = startAuthGitServer(sourceRoot, { delayMs: 4_000 });

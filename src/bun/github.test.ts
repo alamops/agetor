@@ -230,7 +230,7 @@ test("normalizeLineComment keeps multi-line ranges, outdated anchors, file comme
 test("normalizePullReview carries the reviewer verdict and review-level body", () => {
   expect(normalizePullReview({
     id: 9,
-    user: { login: "alice" },
+    user: { id: 99, login: "alice" },
     body: "Please fix the parser",
     state: "CHANGES_REQUESTED",
     submitted_at: "2026-01-02T03:04:05Z",
@@ -238,6 +238,7 @@ test("normalizePullReview carries the reviewer verdict and review-level body", (
   })).toEqual({
     id: 9,
     author: { login: "alice", avatarUrl: null, htmlUrl: null },
+    authorId: "99",
     body: "Please fix the parser",
     state: "CHANGES_REQUESTED",
     submittedAt: "2026-01-02T03:04:05Z",
@@ -1668,6 +1669,34 @@ test("listGitHubPullReviews follows Link pagination and summarizes verdicts", as
     expect(res.reviews.map((r) => r.id)).toEqual([1, 2, 3]);
     expect(res.reviews[2]).toMatchObject({ state: "CHANGES_REQUESTED", body: "Please fix" });
     expect(res.summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1, commented: 1 });
+  } finally {
+    mock.restore();
+  }
+});
+
+test("listGitHubPullReviews flags a result truncated at the page cap", async () => {
+  const dir = await makeGitHubRepo("acme", "reviewcap");
+  const base = "https://api.github.com/repos/acme/reviewcap/pulls/8/reviews";
+  const routes = Array.from({ length: 10 }, (_, i) => ({
+    match: i === 0
+      ? /\/repos\/acme\/reviewcap\/pulls\/8\/reviews\?per_page=100$/
+      : new RegExp(`reviews\\?per_page=100&page=${i + 1}$`),
+    json: [{
+      id: i + 1,
+      user: { id: i + 1, login: `user${i + 1}` },
+      state: "COMMENTED",
+      body: "",
+      submitted_at: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
+    }],
+    headers: { link: `<${base}?per_page=100&page=${i + 2}>; rel="next"` },
+  }));
+  const mock = mockGitHubFetch(routes);
+  try {
+    const res = await listGitHubPullReviews({ dir, number: 8 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.reviews).toHaveLength(10);
+    expect(res.truncated).toBe(true);
   } finally {
     mock.restore();
   }

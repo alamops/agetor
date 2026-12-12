@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Network-level tests for bitbucket.ts, exercising the real request/response
 // path (URL, method, headers, body, pagination, error mapping) via the
 // fetch-mock harness in bitbucket-test-util.ts. Complements bitbucket.test.ts,
@@ -41,7 +46,7 @@ const ORIGINAL_TOKEN = process.env.BITBUCKET_TOKEN;
 const ORIGINAL_EMAIL = process.env.BITBUCKET_EMAIL;
 let dataDir: string;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   // Hermetic AGETOR_DATA_DIR so `bitbucketCreds`'s stored-token lookup
   // (`tokenForHost` → `~/.agetor/github-tokens.json`) never touches a real
   // store — mirrors github-tokens.test.ts's mkdtemp convention.
@@ -54,7 +59,7 @@ beforeAll(() => {
   delete process.env.BITBUCKET_EMAIL;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDir);
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
@@ -73,7 +78,7 @@ const REPO = makeBitbucketRepo("acme", "app");
 // this file so no test here can observe a stale entry left by another file,
 // regardless of run order. The tests below also use PR numbers (41+) distinct
 // from git-host.test.ts's #1 as defense in depth.
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   __bitbucketInternals.resetBitbucketPullBlobCaches();
 });
 
@@ -87,7 +92,7 @@ beforeEach(() => {
 const ORIGINAL_SSH_BIN = process.env.AGETOR_SSH_BIN;
 let sshStubDirs: string[] = [];
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   __clearApiHostCacheForTest();
   if (ORIGINAL_SSH_BIN === undefined) delete process.env.AGETOR_SSH_BIN;
   else process.env.AGETOR_SSH_BIN = ORIGINAL_SSH_BIN;
@@ -115,7 +120,7 @@ const IDENTITY_SSH_STUB = '#!/bin/sh\necho "hostname $3"\n';
 // listBitbucketItems
 // ---------------------------------------------------------------------------
 
-test("listBitbucketItems hits the pull requests endpoint with pagelen and repeats state= for closed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems hits the pull requests endpoint with pagelen and repeats state= for closed", async () => {
   const mock = mockGitHubFetch([{ match: "/pullrequests", json: { values: [] } }]);
   try {
     const res = await listBitbucketItems(REPO, { kind: "pulls", state: "closed" });
@@ -130,7 +135,7 @@ test("listBitbucketItems hits the pull requests endpoint with pagelen and repeat
   }
 });
 
-test("listBitbucketItems only sets q= when filters are present", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems only sets q= when filters are present", async () => {
   const mock = mockGitHubFetch([{ match: "/pullrequests", json: { values: [] } }]);
   try {
     await listBitbucketItems(REPO, { kind: "pulls", state: "open" });
@@ -143,7 +148,7 @@ test("listBitbucketItems only sets q= when filters are present", async () => {
   }
 });
 
-test("listBitbucketItems maps sort/direction to Bitbucket's sort= param", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems maps sort/direction to Bitbucket's sort= param", async () => {
   const mock = mockGitHubFetch([{ match: "/pullrequests", json: { values: [] } }]);
   try {
     await listBitbucketItems(REPO, { kind: "pulls", state: "open" });
@@ -156,7 +161,7 @@ test("listBitbucketItems maps sort/direction to Bitbucket's sort= param", async 
   }
 });
 
-test("listBitbucketItems resolves the viewer uuid via GET /2.0/user only when createdByMe/assignedToMe/reviewRequested is set", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems resolves the viewer uuid via GET /2.0/user only when createdByMe/assignedToMe/reviewRequested is set", async () => {
   const mockPlain = mockGitHubFetch([{ match: "/pullrequests", json: { values: [] } }]);
   try {
     await listBitbucketItems(REPO, { kind: "pulls", state: "open" });
@@ -179,7 +184,7 @@ test("listBitbucketItems resolves the viewer uuid via GET /2.0/user only when cr
   }
 });
 
-test("listBitbucketItems (issues) maps a 404 to the issue-tracker-disabled friendly error — WITH a credential present (the shortcut only fires once authed)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems (issues) maps a 404 to the issue-tracker-disabled friendly error — WITH a credential present (the shortcut only fires once authed)", async () => {
   const mock = mockGitHubFetch([{ match: "/issues", status: 404, json: { error: { message: "Not Found" } } }]);
   try {
     // REPO carries no per-host stored token, but beforeAll's BITBUCKET_TOKEN
@@ -191,7 +196,7 @@ test("listBitbucketItems (issues) maps a 404 to the issue-tracker-disabled frien
   }
 });
 
-test("listBitbucketItems (issues) with NO credential at all surfaces the enriched Settings hint instead of the issue-tracker-disabled shortcut — an unauthed 404 is ambiguous", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems (issues) with NO credential at all surfaces the enriched Settings hint instead of the issue-tracker-disabled shortcut — an unauthed 404 is ambiguous", async () => {
   const priorToken = process.env.BITBUCKET_TOKEN;
   const priorEmail = process.env.BITBUCKET_EMAIL;
   delete process.env.BITBUCKET_TOKEN;
@@ -232,7 +237,7 @@ test("listBitbucketItems (issues) with NO credential at all surfaces the enriche
   }
 });
 
-test("listBitbucketItems maps a 401 to a friendly error mentioning credential configuration", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketItems maps a 401 to a friendly error mentioning credential configuration", async () => {
   const mock = mockGitHubFetch([
     { match: "/pullrequests", status: 401, json: { error: { message: "Access token expired" } } },
   ]);
@@ -251,7 +256,7 @@ test("listBitbucketItems maps a 401 to a friendly error mentioning credential co
 // Auth headers
 // ---------------------------------------------------------------------------
 
-test("bearer-token credentials send Authorization: Bearer <token>", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bearer-token credentials send Authorization: Bearer <token>", async () => {
   const mock = mockGitHubFetch([{ match: "/2.0/user", json: { nickname: "octo" } }]);
   try {
     const res = await getBitbucketViewer(REPO);
@@ -262,7 +267,7 @@ test("bearer-token credentials send Authorization: Bearer <token>", async () => 
   }
 });
 
-test("email:token credentials send Authorization: Basic base64(email:token)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("email:token credentials send Authorization: Basic base64(email:token)", async () => {
   process.env.BITBUCKET_TOKEN = "apitoken123";
   process.env.BITBUCKET_EMAIL = "user@example.com";
   const mock = mockGitHubFetch([{ match: "/2.0/user", json: { nickname: "octo" } }]);
@@ -282,7 +287,7 @@ test("email:token credentials send Authorization: Basic base64(email:token)", as
 // §5) — a repo reached through an ssh host alias like `bitbucket-work.com`.
 // ---------------------------------------------------------------------------
 
-test("a stored credential for the alias host authenticates the outgoing request with Basic email:api_token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a stored credential for the alias host authenticates the outgoing request with Basic email:api_token", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname bitbucket.org'\n");
   setGitHubToken("bitbucket-work.com", "user@example.com:storedtoken456");
   const aliasRepo = makeBitbucketRepo("acme", "app", "bitbucket-work.com");
@@ -298,7 +303,7 @@ test("a stored credential for the alias host authenticates the outgoing request 
   }
 });
 
-test("no credential at all (alias host, no stored entry, no env) sends an unauthenticated request, and Bitbucket's real 404 body surfaces enriched with host + Settings + email:api_token, preserving the original message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("no credential at all (alias host, no stored entry, no env) sends an unauthenticated request, and Bitbucket's real 404 body surfaces enriched with host + Settings + email:api_token, preserving the original message", async () => {
   const priorToken = process.env.BITBUCKET_TOKEN;
   const priorEmail = process.env.BITBUCKET_EMAIL;
   delete process.env.BITBUCKET_TOKEN;
@@ -334,7 +339,7 @@ test("no credential at all (alias host, no stored entry, no env) sends an unauth
 // getBitbucketPullDefaults / createBitbucketPull
 // ---------------------------------------------------------------------------
 
-test("getBitbucketPullDefaults reads base from mainbranch.name and always reports head as empty", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullDefaults reads base from mainbranch.name and always reports head as empty", async () => {
   const mock = mockGitHubFetch([
     { match: "/2.0/repositories/acme/app", json: { mainbranch: { name: "develop" } } },
   ]);
@@ -346,7 +351,7 @@ test("getBitbucketPullDefaults reads base from mainbranch.name and always report
   }
 });
 
-test("createBitbucketPull POSTs title/description nested under source.branch/destination.branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createBitbucketPull POSTs title/description nested under source.branch/destination.branch", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -382,7 +387,7 @@ test("createBitbucketPull POSTs title/description nested under source.branch/des
 // getBitbucketPullDiff
 // ---------------------------------------------------------------------------
 
-test("getBitbucketPullDiff fetches the /diff endpoint as raw text and parses it into files", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullDiff fetches the /diff endpoint as raw text and parses it into files", async () => {
   const diffText = [
     "diff --git a/src/a.ts b/src/a.ts",
     "index abc123..def456 100644",
@@ -412,7 +417,7 @@ test("getBitbucketPullDiff fetches the /diff endpoint as raw text and parses it 
 // getBitbucketPullBlob
 // ---------------------------------------------------------------------------
 
-test("getBitbucketPullBlob new side: reads source.commit.hash from the source repo, encoding a subdir+space path (slashes preserved, space as %20)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob new side: reads source.commit.hash from the source repo, encoding a subdir+space path (slashes preserved, space as %20)", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/41$/,
@@ -444,7 +449,7 @@ test("getBitbucketPullBlob new side: reads source.commit.hash from the source re
   }
 });
 
-test("getBitbucketPullBlob old side: uses the official merge-base endpoint (sourceSha..destSha) and reads from the destination repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob old side: uses the official merge-base endpoint (sourceSha..destSha) and reads from the destination repo", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/42$/,
@@ -469,7 +474,7 @@ test("getBitbucketPullBlob old side: uses the official merge-base endpoint (sour
   }
 });
 
-test("getBitbucketPullBlob old side: merge-base endpoint failure (500) falls back to destination.commit.hash", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob old side: merge-base endpoint failure (500) falls back to destination.commit.hash", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/43$/,
@@ -492,7 +497,7 @@ test("getBitbucketPullBlob old side: merge-base endpoint failure (500) falls bac
   }
 });
 
-test("getBitbucketPullBlob old side: a stale/wrong merge base 404s on /src, is evicted, and retried once at destSha", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob old side: a stale/wrong merge base 404s on /src, is evicted, and retried once at destSha", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/44$/,
@@ -519,7 +524,7 @@ test("getBitbucketPullBlob old side: a stale/wrong merge base 404s on /src, is e
   }
 });
 
-test("getBitbucketPullBlob fork PR new side: uses the source repo parsed from source.repository.full_name; 404s with 'fork may have been deleted' wording when full_name is absent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob fork PR new side: uses the source repo parsed from source.repository.full_name; 404s with 'fork may have been deleted' wording when full_name is absent", async () => {
   const forkMock = mockGitHubFetch([
     {
       match: /\/pullrequests\/45$/,
@@ -563,7 +568,7 @@ test("getBitbucketPullBlob fork PR new side: uses the source repo parsed from so
   }
 });
 
-test("getBitbucketPullBlob detail-cache: two blob calls for the same PR only issue ONE detail fetch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob detail-cache: two blob calls for the same PR only issue ONE detail fetch", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/47$/,
@@ -588,7 +593,7 @@ test("getBitbucketPullBlob detail-cache: two blob calls for the same PR only iss
   }
 });
 
-test("getBitbucketPullBlob returns 413 from content-length alone, without needing to read a large body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob returns 413 from content-length alone, without needing to read a large body", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/48$/,
@@ -614,7 +619,7 @@ test("getBitbucketPullBlob returns 413 from content-length alone, without needin
   }
 });
 
-test("getBitbucketPullBlob 404 from /src on a non-merge-base path (new side) -> {ok:false, status:404, error contains 'not present'}", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob 404 from /src on a non-merge-base path (new side) -> {ok:false, status:404, error contains 'not present'}", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/49$/,
@@ -638,7 +643,7 @@ test("getBitbucketPullBlob 404 from /src on a non-merge-base path (new side) -> 
 // Comments — pagination follows body `next`, cap, exclude inline/deleted
 // ---------------------------------------------------------------------------
 
-test("listBitbucketComments excludes inline and soft-deleted comments", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketComments excludes inline and soft-deleted comments", async () => {
   const mock = mockGitHubFetch([
     {
       match: "/pullrequests/7/comments",
@@ -661,7 +666,7 @@ test("listBitbucketComments excludes inline and soft-deleted comments", async ()
   }
 });
 
-test("listBitbucketComments follows the body `next` URL across pages and stops at the page cap", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketComments follows the body `next` URL across pages and stops at the page cap", async () => {
   const base = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7/comments";
   const page = (id: number, next?: string) => ({
     values: [{ id, content: { raw: `c${id}` }, links: { html: { href: `https://x/${id}` } } }],
@@ -688,7 +693,7 @@ test("listBitbucketComments follows the body `next` URL across pages and stops a
   }
 });
 
-test("createBitbucketComment POSTs {content:{raw}}", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createBitbucketComment POSTs {content:{raw}}", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -705,7 +710,7 @@ test("createBitbucketComment POSTs {content:{raw}}", async () => {
   }
 });
 
-test("createBitbucketPullLineComment POSTs inline.to for RIGHT and inline.from for LEFT", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createBitbucketPullLineComment POSTs inline.to for RIGHT and inline.from for LEFT", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -721,7 +726,7 @@ test("createBitbucketPullLineComment POSTs inline.to for RIGHT and inline.from f
   }
 });
 
-test("createBitbucketPullLineComment POSTs inline.from for a LEFT-side comment", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createBitbucketPullLineComment POSTs inline.from for a LEFT-side comment", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -737,7 +742,7 @@ test("createBitbucketPullLineComment POSTs inline.from for a LEFT-side comment",
   }
 });
 
-test("replyBitbucketLineComment POSTs parent.id alongside the reply body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("replyBitbucketLineComment POSTs parent.id alongside the reply body", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -753,7 +758,7 @@ test("replyBitbucketLineComment POSTs parent.id alongside the reply body", async
   }
 });
 
-test("listBitbucketPullReviewComments keeps ONLY inline comments and follows the `next` link", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketPullReviewComments keeps ONLY inline comments and follows the `next` link", async () => {
   const base = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7/comments";
   const mock = mockGitHubFetch([
     {
@@ -790,7 +795,7 @@ test("listBitbucketPullReviewComments keeps ONLY inline comments and follows the
 // merge / close / reopen / review
 // ---------------------------------------------------------------------------
 
-test("listBitbucketPullReviews maps participant verdicts and reviewer count", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketPullReviews maps participant verdicts and reviewer count", async () => {
   const mock = mockGitHubFetch([
     {
       match: /\/pullrequests\/7$/,
@@ -812,13 +817,14 @@ test("listBitbucketPullReviews maps participant verdicts and reviewer count", as
       ["alice", "APPROVED"],
       ["bob", "CHANGES_REQUESTED"],
     ]);
-    expect(res.summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1, required: 2 });
+    expect(res.summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1, required: null });
+    expect(res.truncated).toBe(false);
   } finally {
     mock.restore();
   }
 });
 
-test("mergeBitbucketPull maps 'rebase' to merge_strategy: fast_forward", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mergeBitbucketPull maps 'rebase' to merge_strategy: fast_forward", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -835,7 +841,7 @@ test("mergeBitbucketPull maps 'rebase' to merge_strategy: fast_forward", async (
   }
 });
 
-test("closeBitbucketPull POSTs /decline", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("closeBitbucketPull POSTs /decline", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -859,7 +865,7 @@ test("closeBitbucketPull POSTs /decline", async () => {
   }
 });
 
-test("reopenBitbucketPull always errors 'cannot be reopened' with NO network call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reopenBitbucketPull always errors 'cannot be reopened' with NO network call", async () => {
   const mock = mockGitHubFetch([]);
   try {
     const res = await reopenBitbucketPull(REPO, 7);
@@ -870,7 +876,7 @@ test("reopenBitbucketPull always errors 'cannot be reopened' with NO network cal
   }
 });
 
-test("reviewBitbucketPull APPROVE POSTs /approve and, with a body, also posts a comment", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reviewBitbucketPull APPROVE POSTs /approve and, with a body, also posts a comment", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "/pullrequests/7/approve", json: {} },
     {
@@ -891,7 +897,7 @@ test("reviewBitbucketPull APPROVE POSTs /approve and, with a body, also posts a 
   }
 });
 
-test("reviewBitbucketPull REQUEST_CHANGES POSTs /request-changes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reviewBitbucketPull REQUEST_CHANGES POSTs /request-changes", async () => {
   const mock = mockGitHubFetch([
     { method: "POST", match: "/pullrequests/7/request-changes", json: {} },
   ]);
@@ -907,7 +913,7 @@ test("reviewBitbucketPull REQUEST_CHANGES POSTs /request-changes", async () => {
 // normalizeBitbucketMergeability — pure field mapping (no network)
 // ---------------------------------------------------------------------------
 
-test("normalizeBitbucketMergeability: non-OPEN state ignores conflictScan and always reports mergeable:null/unknown", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeBitbucketMergeability: non-OPEN state ignores conflictScan and always reports mergeable:null/unknown", () => {
   const res = normalizeBitbucketMergeability(REPO, 7, makeBitbucketPrJson({ state: "MERGED" }), "dirty");
   expect(res.mergeable).toBeNull();
   expect(res.mergeableState).toBe("unknown");
@@ -915,7 +921,7 @@ test("normalizeBitbucketMergeability: non-OPEN state ignores conflictScan and al
   expect(res.state).toBe("merged");
 });
 
-test("normalizeBitbucketMergeability: DECLINED and SUPERSEDED both normalize state to 'closed'", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeBitbucketMergeability: DECLINED and SUPERSEDED both normalize state to 'closed'", () => {
   expect(normalizeBitbucketMergeability(REPO, 7, makeBitbucketPrJson({ state: "DECLINED" }), "unknown").state).toBe("closed");
   expect(normalizeBitbucketMergeability(REPO, 7, makeBitbucketPrJson({ state: "SUPERSEDED" }), "unknown").state).toBe("closed");
 });
@@ -924,7 +930,7 @@ test("normalizeBitbucketMergeability: DECLINED and SUPERSEDED both normalize sta
 // getBitbucketPullMergeability / diffstat conflict scan
 // ---------------------------------------------------------------------------
 
-test("getBitbucketPullMergeability: a merge-conflict entry on diffstat page 1 short-circuits — no page 2 fetch — and reports dirty", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: a merge-conflict entry on diffstat page 1 short-circuits — no page 2 fetch — and reports dirty", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN" });
   const base = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7/diffstat";
   const mock = mockGitHubFetch([
@@ -949,7 +955,7 @@ test("getBitbucketPullMergeability: a merge-conflict entry on diffstat page 1 sh
   }
 });
 
-test("getBitbucketPullMergeability: OPEN PR + all-clean single diffstat page (no next) → clean, with headRef/baseRef from source/destination", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: OPEN PR + all-clean single diffstat page (no next) → clean, with headRef/baseRef from source/destination", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN", sourceBranch: "feature-x", destBranch: "develop" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -970,7 +976,7 @@ test("getBitbucketPullMergeability: OPEN PR + all-clean single diffstat page (no
   }
 });
 
-test("getBitbucketPullMergeability: page 1 clean + next, page 2 has the conflict → dirty, both pages fetched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: page 1 clean + next, page 2 has the conflict → dirty, both pages fetched", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN" });
   const base = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7/diffstat";
   const mock = mockGitHubFetch([
@@ -993,7 +999,7 @@ test("getBitbucketPullMergeability: page 1 clean + next, page 2 has the conflict
   }
 });
 
-test("getBitbucketPullMergeability: diffstat entry status 'local deleted' → dirty (delete/modify conflict)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: diffstat entry status 'local deleted' → dirty (delete/modify conflict)", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1010,7 +1016,7 @@ test("getBitbucketPullMergeability: diffstat entry status 'local deleted' → di
   }
 });
 
-test("getBitbucketPullMergeability: diffstat entry status 'remote deleted' → dirty (delete/modify conflict)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: diffstat entry status 'remote deleted' → dirty (delete/modify conflict)", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1027,7 +1033,7 @@ test("getBitbucketPullMergeability: diffstat entry status 'remote deleted' → d
   }
 });
 
-test("getBitbucketPullMergeability: diffstat page cap exhausted while pages keep returning next → unknown, never clean on partial data", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: diffstat page cap exhausted while pages keep returning next → unknown, never clean on partial data", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN" });
   const base = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7/diffstat";
   // BITBUCKET_DIFFSTAT_PAGE_CAP is 10 — mock exactly that many diffstat pages
@@ -1058,7 +1064,7 @@ test("getBitbucketPullMergeability: diffstat page cap exhausted while pages keep
   }
 });
 
-test("getBitbucketPullMergeability: diffstat fetch failure (500) → unknown, but still ok:true with PR fields mapped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: diffstat fetch failure (500) → unknown, but still ok:true with PR fields mapped", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN", sourceBranch: "feature-y" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1077,7 +1083,7 @@ test("getBitbucketPullMergeability: diffstat fetch failure (500) → unknown, bu
   }
 });
 
-test("getBitbucketPullMergeability: hostile off-origin `next` stops paging — unknown, not clean — and the hostile origin is never fetched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: hostile off-origin `next` stops paging — unknown, not clean — and the hostile origin is never fetched", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1099,7 +1105,7 @@ test("getBitbucketPullMergeability: hostile off-origin `next` stops paging — u
   }
 });
 
-test("getBitbucketPullMergeability: MERGED PR → merged:true, state:'merged', mergeable unknown, no diffstat fetch at all", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: MERGED PR → merged:true, state:'merged', mergeable unknown, no diffstat fetch at all", async () => {
   const prJson = makeBitbucketPrJson({ state: "MERGED" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1121,7 +1127,7 @@ test("getBitbucketPullMergeability: MERGED PR → merged:true, state:'merged', m
   }
 });
 
-test("getBitbucketPullMergeability: fork PR (source.repository differs from destination) → crossRepo:true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: fork PR (source.repository differs from destination) → crossRepo:true", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN", sourceRepoFullName: "someone-else/app", destRepoFullName: "acme/app" });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1137,7 +1143,7 @@ test("getBitbucketPullMergeability: fork PR (source.repository differs from dest
   }
 });
 
-test("getBitbucketPullMergeability: missing source.repository → crossRepo:true (fails closed)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullMergeability: missing source.repository → crossRepo:true (fails closed)", async () => {
   const prJson = makeBitbucketPrJson({ state: "OPEN", sourceRepoFullName: null });
   const mock = mockGitHubFetch([
     { match: /\/pullrequests\/7$/, json: prJson },
@@ -1158,7 +1164,7 @@ test("getBitbucketPullMergeability: missing source.repository → crossRepo:true
 // create/update issue bodies
 // ---------------------------------------------------------------------------
 
-test("createBitbucketIssue POSTs title + content.raw only when a body is given", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createBitbucketIssue POSTs title + content.raw only when a body is given", async () => {
   const mock = mockGitHubFetch([
     {
       method: "POST",
@@ -1177,7 +1183,7 @@ test("createBitbucketIssue POSTs title + content.raw only when a body is given",
   }
 });
 
-test("updateBitbucketIssue maps state:'closed' to 'resolved' and state:'open' passes through", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("updateBitbucketIssue maps state:'closed' to 'resolved' and state:'open' passes through", async () => {
   const mock = mockGitHubFetch([
     {
       method: "PUT",
@@ -1212,7 +1218,7 @@ test("updateBitbucketIssue maps state:'closed' to 'resolved' and state:'open' pa
 const SERVER_REPO = makeBitbucketRepo("acme", "app", "bitbucket.mycompany.com");
 const ALIAS_TO_CLOUD_REPO = makeBitbucketRepo("acme", "app", "bb-work");
 
-test("getBitbucketPullDiff rejects a Bitbucket Server/DC remote host with zero fetch calls", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullDiff rejects a Bitbucket Server/DC remote host with zero fetch calls", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub(IDENTITY_SSH_STUB);
   const mock = mockGitHubFetch([]);
   try {
@@ -1229,7 +1235,7 @@ test("getBitbucketPullDiff rejects a Bitbucket Server/DC remote host with zero f
   }
 });
 
-test("getBitbucketPullBlob rejects a Bitbucket Server/DC remote host (status 501) with zero fetch calls", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullBlob rejects a Bitbucket Server/DC remote host (status 501) with zero fetch calls", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub(IDENTITY_SSH_STUB);
   const mock = mockGitHubFetch([]);
   try {
@@ -1244,7 +1250,7 @@ test("getBitbucketPullBlob rejects a Bitbucket Server/DC remote host (status 501
   }
 });
 
-test("getBitbucketPullDetail rejects a Bitbucket Server/DC remote host with zero fetch calls", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullDetail rejects a Bitbucket Server/DC remote host with zero fetch calls", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub(IDENTITY_SSH_STUB);
   const mock = mockGitHubFetch([]);
   try {
@@ -1258,7 +1264,7 @@ test("getBitbucketPullDetail rejects a Bitbucket Server/DC remote host with zero
   }
 });
 
-test("mergeBitbucketPull (a mutation) rejects a Bitbucket Server/DC remote host with zero fetch calls", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mergeBitbucketPull (a mutation) rejects a Bitbucket Server/DC remote host with zero fetch calls", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub(IDENTITY_SSH_STUB);
   const mock = mockGitHubFetch([]);
   try {
@@ -1272,7 +1278,7 @@ test("mergeBitbucketPull (a mutation) rejects a Bitbucket Server/DC remote host 
   }
 });
 
-test("an ssh-alias host that resolves to bitbucket.org proceeds normally (alias-to-cloud)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an ssh-alias host that resolves to bitbucket.org proceeds normally (alias-to-cloud)", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname bitbucket.org'\n");
   const mock = mockGitHubFetch([
     {
@@ -1295,7 +1301,7 @@ test("an ssh-alias host that resolves to bitbucket.org proceeds normally (alias-
 // rejects only on positive evidence of a distinct, dotted Server/DC domain —
 // it fails open whenever ssh can't actually tell us anything useful.
 
-test("a dotless ssh alias with no ~/.ssh/config mapping (ssh echoes it back unchanged) is allowed — a dotless string can never be a Server/DC FQDN", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a dotless ssh alias with no ~/.ssh/config mapping (ssh echoes it back unchanged) is allowed — a dotless string can never be a Server/DC FQDN", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub(IDENTITY_SSH_STUB);
   const dotlessAliasRepo = makeBitbucketRepo("acme", "app", "bitbucket-work");
   const mock = mockGitHubFetch([
@@ -1311,7 +1317,7 @@ test("a dotless ssh alias with no ~/.ssh/config mapping (ssh echoes it back unch
   }
 });
 
-test("a dotted self-hosted domain with no ~/.ssh/config mapping (ssh echoes it back unchanged) is rejected with the ssh-config HostName hint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a dotted self-hosted domain with no ~/.ssh/config mapping (ssh echoes it back unchanged) is rejected with the ssh-config HostName hint", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub(IDENTITY_SSH_STUB);
   const selfHostedRepo = makeBitbucketRepo("acme", "app", "bitbucket.mycompany.com");
   const mock = mockGitHubFetch([]);
@@ -1329,7 +1335,7 @@ test("a dotted self-hosted domain with no ~/.ssh/config mapping (ssh echoes it b
   }
 });
 
-test("an ssh alias actively resolved to a distinct dotted domain is rejected with the 'resolves to' variant and no ssh-config hint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an ssh alias actively resolved to a distinct dotted domain is rejected with the 'resolves to' variant and no ssh-config hint", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname bitbucket.corp.example'\n");
   const redirectedAliasRepo = makeBitbucketRepo("acme", "app", "bb-corp.example");
   const mock = mockGitHubFetch([]);

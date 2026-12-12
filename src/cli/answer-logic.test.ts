@@ -1,5 +1,11 @@
 import { test, expect } from "bun:test";
-import { buildAskAnswer, CUSTOM_OPTION } from "./answer-logic.ts";
+import {
+  askAnswerFailureText,
+  askQuestionTakesText,
+  buildAskAnswer,
+  CUSTOM_OPTION,
+  noteTargetIndexes,
+} from "./answer-logic.ts";
 
 test("buildAskAnswer strips the custom sentinel and assembles selected + custom", () => {
   expect(buildAskAnswer(["A", "B"], null)).toEqual({ selected: ["A", "B"] });
@@ -18,9 +24,65 @@ test("buildAskAnswer returns null when nothing was answered", () => {
   expect(buildAskAnswer([], "   ")).toBeNull();
 });
 
+test("buildAskAnswer: a single pick plus text is one answer, the option and its note", () => {
+  // The core joins them (joinAnswerNote); the CLI never writes the joined string.
+  const body = buildAskAnswer(["Red"], "use a darker shade");
+  expect(body).toEqual({ selected: ["Red"], custom: "use a darker shade" });
+  expect(JSON.stringify(body)).not.toContain("Notes:");
+  expect(buildAskAnswer(["Red"], "  ")).toEqual({ selected: ["Red"] });
+});
+
+test("buildAskAnswer: multiple choice keeps every tick and the text", () => {
+  expect(buildAskAnswer(["Ham", "Cheese"], "no onions")).toEqual({ selected: ["Ham", "Cheese"], custom: "no onions" });
+});
+
+// ── Notes: which questions take text, where `n` applies ───────────────────
+
+test("noteTargetIndexes: single choice targets the highlighted option; Other and Skip rows target nothing", () => {
+  expect(noteTargetIndexes(false, 3, 1, new Set())).toEqual([1]);
+  // Rows past the options are Other (3) and Skip (4).
+  expect(noteTargetIndexes(false, 3, 3, new Set())).toBeNull();
+  expect(noteTargetIndexes(false, 3, 4, new Set())).toBeNull();
+  expect(noteTargetIndexes(false, 0, 0, new Set())).toBeNull();
+});
+
+test("noteTargetIndexes: multiple choice is the ticked rows in tick order plus the highlighted one", () => {
+  expect(noteTargetIndexes(true, 4, 2, new Set([3, 0]))).toEqual([3, 0, 2]);
+  // Already ticked: not added twice.
+  expect(noteTargetIndexes(true, 4, 3, new Set([3, 0]))).toEqual([3, 0]);
+  // A ticked Other row (an index past the options) is not an option target.
+  expect(noteTargetIndexes(true, 2, 1, new Set([2, 0]))).toEqual([0, 1]);
+  expect(noteTargetIndexes(true, 2, 2, new Set([0]))).toBeNull();
+});
+
+test("askQuestionTakesText: Claude and Cursor questions always do; a form question only where allowCustom", () => {
+  const q = (over: Partial<AskQuestion> = {}): AskQuestion => ({ question: "Q", options: [{ label: "A" }], ...over });
+  const form = (source: "opencode" | "antigravity") =>
+    ({ kind: "ask_questions", id: "q", taskId: "t", runId: "r", createdAt: 0, questions: [], source }) as AskQuestionsRequest;
+  const plain = (source?: "scraper" | "cursor") =>
+    ({ kind: "ask_questions", id: "q", taskId: "t", runId: "r", createdAt: 0, questions: [], source }) as AskQuestionsRequest;
+  expect(askQuestionTakesText(plain(), q())).toBe(true);
+  expect(askQuestionTakesText(plain("scraper"), q())).toBe(true);
+  expect(askQuestionTakesText(plain("cursor"), q())).toBe(true);
+  expect(askQuestionTakesText(form("opencode"), q({ allowCustom: true }))).toBe(true);
+  expect(askQuestionTakesText(form("opencode"), q({ allowCustom: false }))).toBe(false);
+  expect(askQuestionTakesText(form("antigravity"), q())).toBe(false);
+});
+
+test("askAnswerFailureText: the server's reason is escaped; the error or the fallback stand in", () => {
+  expect(askAnswerFailureText({ reason: "nothing was sent" }, "failed")).toBe("nothing was sent");
+  expect(askAnswerFailureText({ reason: "bad\u001b[31m red\nline" }, "failed")).not.toContain("\u001b");
+  expect(askAnswerFailureText({ reason: "bad\u001b[31m red\nline" }, "failed")).not.toContain("\n");
+  expect(askAnswerFailureText({ error: "run gone" }, "failed")).toBe("run gone");
+  expect(askAnswerFailureText({ reason: "   " }, "failed")).toBe("failed");
+  expect(askAnswerFailureText({}, "failed")).toBe("failed");
+  expect(askAnswerFailureText({ reason: "not saved", unsavedAnswer: "Red.\u001b[31m Notes: x" }, "failed")).toMatch(/^not saved: Red\./);
+  expect(askAnswerFailureText({ reason: "not saved", unsavedAnswer: "\u001b[31m" }, "failed")).not.toContain("\u001b");
+});
+
 // ── OpenCode cards ───────────────────────────────────────────────────────
 
-import type { AnyRequest, AskQuestion } from "../bun/interactions.ts";
+import type { AnyRequest, AskQuestion, AskQuestionsRequest } from "../bun/interactions.ts";
 import {
   answerFlagsError,
   buildOpencodeAnswer,
@@ -87,11 +149,14 @@ test("buildOpencodeAnswer: picks go out as ids, so two options sharing a label s
   expect(r).toEqual({ ok: true, entry: { selected: ["Same"], selectedOptionIds: ["b"] } });
 });
 
-test("buildOpencodeAnswer: typed text needs allowCustom; a single-select takes an option or text, not both", () => {
+test("buildOpencodeAnswer: typed text needs allowCustom; next to a single-select pick it is a note sent with the option", () => {
   const typedOnly = buildOpencodeAnswer(q({ allowCustom: true }), ["__agetor_custom__"], "my answer");
   expect(typedOnly).toEqual({ ok: true, entry: { selected: [], custom: "my answer" } });
   expect(buildOpencodeAnswer(q(), ["__agetor_custom__"], "my answer").ok).toBe(false);
-  expect(buildOpencodeAnswer(q({ allowCustom: true }), ["a"], "and more").ok).toBe(false);
+  expect(buildOpencodeAnswer(q({ allowCustom: true }), ["a"], "and more"))
+    .toEqual({ ok: true, entry: { selected: ["Same"], selectedOptionIds: ["a"], custom: "and more" } });
+  // A note on a question that takes no text is still refused.
+  expect(buildOpencodeAnswer(q(), ["a"], "and more").ok).toBe(false);
   const multi = buildOpencodeAnswer(q({ allowCustom: true, multiSelect: true }), ["a", "b"], "extra");
   expect(multi).toEqual({ ok: true, entry: { selected: ["Same", "Same"], selectedOptionIds: ["a", "b"], custom: "extra" } });
   expect(buildOpencodeAnswer(q(), [], null).ok).toBe(false);
@@ -123,7 +188,9 @@ test("buildOpencodeAnswerByIndex: the typed-text row is the sentinel string, nev
   expect(buildOpencodeAnswerByIndex(colliding({ allowCustom: true }), [CUSTOM_OPTION], "mine"))
     .toEqual({ ok: true, entry: { selected: [], custom: "mine" } });
   expect(buildOpencodeAnswerByIndex(colliding(), [CUSTOM_OPTION], "mine").ok).toBe(false);
-  expect(buildOpencodeAnswerByIndex(colliding({ allowCustom: true }), [0], "and more").ok).toBe(false);
+  expect(buildOpencodeAnswerByIndex(colliding({ allowCustom: true }), [0], "and more"))
+    .toEqual({ ok: true, entry: { selected: ["__opencode_skip__"], selectedOptionIds: ["__agetor_custom__"], custom: "and more" } });
+  expect(buildOpencodeAnswerByIndex(colliding(), [0], "and more").ok).toBe(false);
   expect(buildOpencodeAnswerByIndex(colliding(), [], null).ok).toBe(false);
   expect(buildOpencodeAnswerByIndex(colliding(), [9], null).ok).toBe(false);
 });

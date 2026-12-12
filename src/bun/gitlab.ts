@@ -1227,7 +1227,7 @@ export async function listGitLabPullReviewComments(repo: ProviderRepoInfo, numbe
  *  approvals payload. GitLab's only formal review verdict is approval — a
  *  "request changes" concept doesn't exist — so each approver maps to one
  *  APPROVED review. Pure — unit-tested via `__gitlabInternals`. */
-function normalizeGitLabApprovals(raw: unknown): { reviews: GitHubPullReview[]; required: number | null } {
+function normalizeGitLabApprovals(raw: unknown): { reviews: GitHubPullReview[]; required: number | null; approved: boolean | null } {
   const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const approvedBy = Array.isArray(obj.approved_by) ? obj.approved_by : [];
   const reviews: GitHubPullReview[] = [];
@@ -1240,9 +1240,10 @@ function normalizeGitLabApprovals(raw: unknown): { reviews: GitHubPullReview[]; 
     reviews.push({
       id: userObj && typeof userObj.id === "number" ? userObj.id : index + 1,
       author,
+      authorId: userObj && typeof userObj.id === "number" ? String(userObj.id) : null,
       state: "APPROVED",
       body: "",
-      submittedAt: wrapped && typeof wrapped.created_at === "string" ? wrapped.created_at : "",
+      submittedAt: wrapped && typeof wrapped.approved_at === "string" ? wrapped.approved_at : "",
       htmlUrl: null,
     });
   });
@@ -1251,7 +1252,10 @@ function normalizeGitLabApprovals(raw: unknown): { reviews: GitHubPullReview[]; 
   // Older/CE payloads omit `approvals_required`; the left count still tells us
   // how many more are needed on top of the ones already recorded.
   const required = approvalsRequired ?? (approvalsLeft != null ? reviews.length + approvalsLeft : null);
-  return { reviews, required };
+  // `approved` is GitLab's authoritative requirement status; `approvals_required`
+  // is how many approvers the policy wants, not whether that requirement is met.
+  const approved = typeof obj.approved === "boolean" ? obj.approved : null;
+  return { reviews, required, approved };
 }
 
 /** `GET /merge_requests/:iid/approvals` — GitLab's review status. Degrades to
@@ -1273,17 +1277,19 @@ export async function listGitLabPullReviews(repo: ProviderRepoInfo, number: numb
         pullNumber: number,
         reviews: [],
         summary: summarizePullReviews([]),
+        truncated: false,
       };
     }
     return { ok: false, error: errorFrom(res, body, repo, !!token) };
   }
-  const { reviews, required } = normalizeGitLabApprovals(body);
+  const { reviews, required, approved } = normalizeGitLabApprovals(body);
   return {
     ok: true,
     repo: `${repo.owner}/${repo.name}`,
     pullNumber: number,
     reviews,
-    summary: summarizePullReviews(reviews, { required }),
+    summary: summarizePullReviews(reviews, { required, approved }),
+    truncated: false,
   };
 }
 

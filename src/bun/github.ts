@@ -1124,9 +1124,11 @@ function normalizePullReview(raw: unknown): GitHubPullReview | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== "number") return null;
+  const user = obj.user && typeof obj.user === "object" ? obj.user as Record<string, unknown> : null;
   return {
     id: obj.id,
     author: normalizeUser(obj.user),
+    authorId: user && typeof user.id === "number" ? String(user.id) : null,
     state: normalizePullReviewState(obj.state),
     body: typeof obj.body === "string" ? obj.body : "",
     submittedAt: typeof obj.submitted_at === "string" ? obj.submitted_at : "",
@@ -2426,6 +2428,10 @@ export async function listGitHubPullReviews(
     pullNumber: input.number,
     reviews,
     summary: summarizePullReviews(reviews),
+    // `next` is only non-null when the loop stopped at GITHUB_COMMENTS_MAX_PAGES
+    // with another page still waiting; surface that instead of presenting the
+    // partial verdict as complete.
+    truncated: next != null,
   };
 }
 

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,12 +60,12 @@ async function createClaudeTask(title: string) {
   return created.task;
 }
 
-test("hasRunningWork is false against an empty db", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hasRunningWork is false against an empty db", async () => {
   const { hasRunningWork } = await import("./headless.ts");
   expect(await hasRunningWork()).toBe(false);
 });
 
-test("a running run row makes hasRunningWork true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a running run row makes hasRunningWork true", async () => {
   const { hasRunningWork } = await import("./headless.ts");
   const { db, runs } = await import("./db.ts");
 
@@ -89,7 +94,7 @@ test("a running run row makes hasRunningWork true", async () => {
   }
 });
 
-test("a recent running subagent row makes hasRunningWork true with zero running runs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a recent running subagent row makes hasRunningWork true with zero running runs", async () => {
   const { hasRunningWork } = await import("./headless.ts");
   const { db, subagents } = await import("./db.ts");
 
@@ -120,7 +125,7 @@ test("a recent running subagent row makes hasRunningWork true with zero running 
   }
 });
 
-test("settling the running subagent row makes hasRunningWork false again", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("settling the running subagent row makes hasRunningWork false again", async () => {
   const { hasRunningWork } = await import("./headless.ts");
   const { db, subagents } = await import("./db.ts");
 
@@ -151,7 +156,7 @@ test("settling the running subagent row makes hasRunningWork false again", async
   }
 });
 
-test("a running subagent row started past the 6h hold ceiling does not hold the daemon up", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a running subagent row started past the 6h hold ceiling does not hold the daemon up", async () => {
   const { hasRunningWork } = await import("./headless.ts");
   const { db, subagents } = await import("./db.ts");
 
@@ -186,7 +191,7 @@ test("a running subagent row started past the 6h hold ceiling does not hold the 
   }
 });
 
-test("subagents.hasAnyRunning: started_at > cutoff boundary, and the no-cutoff overload sees any running row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("subagents.hasAnyRunning: started_at > cutoff boundary, and the no-cutoff overload sees any running row", async () => {
   const { db, subagents } = await import("./db.ts");
 
   const task = await createClaudeTask("hasAnyRunning cutoff boundary");

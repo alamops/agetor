@@ -199,6 +199,39 @@ test.describe("Antigravity question forms", () => {
     await expect.poll(() => column(request, freshBackend, task.id), { timeout: CONVERGE }).toBe("review");
   });
 
+  test("a single choice with a note is sent as one write-in answer, and unselecting it keeps the note", async ({
+    page,
+    request,
+    freshBackend,
+  }) => {
+    await enableAntigravity(request, freshBackend);
+    const task = await runTask(request, freshBackend, "agy-note", "__stub_elicit__ ask me");
+    const panel = await openTask(page, freshBackend, task.title);
+    const card = panel.getByTestId("ask-questions-card");
+    await expect(card).toBeVisible({ timeout: CONVERGE });
+
+    const blue = card.getByRole("radio", { name: "Blue" });
+    const text = card.getByTestId("ask-questions-custom-0");
+    await blue.check();
+    await expect(text).toHaveAttribute("placeholder", "Add a note (optional)");
+    await text.fill("the darker one");
+    // Clicking the picked option again unselects it and keeps the note.
+    await blue.click();
+    await expect(blue).not.toBeChecked();
+    await expect(text).toHaveValue("the darker one");
+    await blue.check();
+    await card.getByRole("button", { name: /Review answers/ }).click();
+    await expect(card.getByTestId("ask-questions-review-note-0")).toHaveText("Note: the darker one");
+    await card.getByRole("button", { name: "Submit answers", exact: true }).click();
+
+    await expect.poll(() => formReplies(freshBackend), { timeout: CONVERGE }).toEqual([
+      // One write-in answer carrying the pick and the note, with the option left out.
+      { action: "accept", content: { q1_other: "Blue. Notes: the darker one" } },
+    ]);
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => column(request, freshBackend, task.id), { timeout: CONVERGE }).toBe("review");
+  });
+
   test("Skip answers agy with cancel and the turn still ends", async ({ page, request, freshBackend }) => {
     await enableAntigravity(request, freshBackend);
     const task = await runTask(request, freshBackend, "agy-skip", "__stub_elicit__ ask me");

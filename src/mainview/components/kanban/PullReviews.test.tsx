@@ -81,6 +81,11 @@ describe("PullReviews", () => {
     expect(html).toContain("Review required");
   });
 
+  test("warns when the review list hit the fetch cap", () => {
+    const html = render({ truncated: true });
+    expect(html).toContain("more reviews than the fetch cap");
+  });
+
   test("shows the empty state and the error/retry state", () => {
     expect(render({ reviews: [], summary: summary({ decision: "none", approvals: 0 }) })).toContain("No reviews yet.");
     const failed = render({ loading: false, error: "reviews exploded" });

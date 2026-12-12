@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +41,7 @@ async function makeRepo(): Promise<string> {
   return repo;
 }
 
-test("listWorktrees classifies a linked worktree as fresh", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listWorktrees classifies a linked worktree as fresh", async () => {
   const { createTask, listWorktrees } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -72,7 +77,7 @@ test("listWorktrees classifies a linked worktree as fresh", async () => {
   }
 });
 
-test("listWorktrees flags an archived worktree as stale \"archived\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listWorktrees flags an archived worktree as stale \"archived\"", async () => {
   const { createTask, listWorktrees } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -110,7 +115,7 @@ test("listWorktrees flags an archived worktree as stale \"archived\"", async () 
   }
 });
 
-test("listWorktrees flags an idle worktree as \"inactive\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listWorktrees flags an idle worktree as \"inactive\"", async () => {
   const { createTask, listWorktrees } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -154,7 +159,7 @@ test("listWorktrees flags an idle worktree as \"inactive\"", async () => {
   }
 });
 
-test("does not flag a worktree inactive while a background agent is still running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("does not flag a worktree inactive while a background agent is still running", async () => {
   const { createTask, listWorktrees } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks, subagents } = await import("./db.ts");
@@ -215,7 +220,7 @@ test("does not flag a worktree inactive while a background agent is still runnin
   }
 });
 
-test("does not flag a worktree inactive while a workflow container row is running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("does not flag a worktree inactive while a workflow container row is running", async () => {
   // Proves the guard is kind-agnostic: a 'workflow' container row (holds a
   // task in `running` for the lifetime of a Claude Code Workflow run) must
   // suppress "inactive" exactly like an ordinary 'subagent' row does.
@@ -267,7 +272,7 @@ test("does not flag a worktree inactive while a workflow container row is runnin
   }
 });
 
-test("listWorktrees flags an orphan dir (no task row) as \"orphaned\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listWorktrees flags an orphan dir (no task row) as \"orphaned\"", async () => {
   const { listWorktrees } = await import("./orchestrator.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");
   const { rmSync } = await import("node:fs");
@@ -289,7 +294,7 @@ test("listWorktrees flags an orphan dir (no task row) as \"orphaned\"", async ()
   }
 });
 
-test("a legacy orphan worktree with a submodule is not split into repository rows", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a legacy orphan worktree with a submodule is not split into repository rows", async () => {
   // Review should-fix: the orphan expansion treated ANY child directory with a
   // `.git` as a linked worktree. A submodule checked out INSIDE a linked
   // worktree points at `<repo>/.git/worktrees/<wt>/modules/<sub>` (git 2.54),
@@ -323,7 +328,7 @@ test("a legacy orphan worktree with a submodule is not split into repository row
   }
 });
 
-test("archiveTask force bypasses the done-only column gate", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask force bypasses the done-only column gate", async () => {
   const { createTask, archiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -361,7 +366,7 @@ test("archiveTask force bypasses the done-only column gate", async () => {
   }
 });
 
-test("archiveTask force still rejects an active run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask force still rejects an active run", async () => {
   // The active-run guard in archiveTask runs unconditionally, before the
   // `opts?.force` column-gate bypass is even consulted — force only waives
   // the done-only column check, never the "don't kill tmux out from under a
@@ -407,7 +412,7 @@ test("archiveTask force still rejects an active run", async () => {
   }
 });
 
-test("deleteOrphanWorktree happy path removes the directory", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree happy path removes the directory", async () => {
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");
 
@@ -421,7 +426,7 @@ test("deleteOrphanWorktree happy path removes the directory", async () => {
   expect(existsSync(orphanDir)).toBe(false);
 });
 
-test("deleteOrphanWorktree refuses a live task id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree refuses a live task id", async () => {
   const { createTask, deleteTask, deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { tasks } = await import("./db.ts");
@@ -457,7 +462,7 @@ test("deleteOrphanWorktree refuses a live task id", async () => {
   }
 });
 
-test("deleteOrphanWorktree confines deletions to a direct child of WORKTREES_DIR", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree confines deletions to a direct child of WORKTREES_DIR", async () => {
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");
   const { rmSync } = await import("node:fs");
@@ -484,7 +489,7 @@ test("deleteOrphanWorktree confines deletions to a direct child of WORKTREES_DIR
 
 // ── multi-repository tasks (issue #291) ────────────────────────────────────
 
-test("listWorktrees emits one row per repository and skips the workspace root", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listWorktrees emits one row per repository and skips the workspace root", async () => {
   const { createTask, listWorktrees } = await import("./orchestrator.ts");
   const { prepareTaskWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -520,7 +525,7 @@ test("listWorktrees emits one row per repository and skips the workspace root", 
   }
 });
 
-test("listWorktrees surfaces a retained workspace root with no repository checkouts left", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listWorktrees surfaces a retained workspace root with no repository checkouts left", async () => {
   // Review S1 (round 9): teardown keeps a multi workspace root that holds
   // agent files (it never recursively wipes user content). With every
   // repository checkout gone, the per-repository expansion emitted zero rows,
@@ -576,7 +581,7 @@ test("listWorktrees surfaces a retained workspace root with no repository checko
   }
 });
 
-test("deleteOrphanWorktree removes one nested repo dir and the workspace only when empty", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree removes one nested repo dir and the workspace only when empty", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { prepareTaskWorkdir, worktreePath, WORKTREES_DIR } = await import("./worktree.ts");
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
@@ -618,7 +623,7 @@ test("deleteOrphanWorktree removes one nested repo dir and the workspace only wh
   }
 });
 
-test("deleteOrphanWorktree refuses a traversal id and an owned nested repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree refuses a traversal id and an owned nested repo", async () => {
   const { createTask, deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { prepareTaskWorkdir, worktreePath } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
