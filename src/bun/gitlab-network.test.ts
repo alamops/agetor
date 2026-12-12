@@ -24,6 +24,7 @@ import {
   getGitLabPullMergeability,
   getGitLabViewer,
   listGitLabComments,
+  listGitLabPullReviews,
   listGitLabItems,
   listGitLabLabels,
   mergeGitLabPull,
@@ -764,6 +765,50 @@ test("reopenGitLabPull PUTs state_event:reopen", async () => {
     const res = await reopenGitLabPull(REPO, 5);
     expect(res.ok).toBe(true);
     expect(JSON.parse(mock.calls[0]!.body!)).toEqual({ state_event: "reopen" });
+  } finally {
+    mock.restore();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// listGitLabPullReviews - approvals as reviews
+// ---------------------------------------------------------------------------
+
+test("listGitLabPullReviews reads the approvals endpoint and summarizes the verdict", async () => {
+  const mock = mockGitLabFetch([
+    {
+      match: "/projects/acme%2Fapp/merge_requests/5/approvals",
+      json: {
+        approvals_required: 2,
+        approvals_left: 0,
+        approved_by: [
+          { user: { id: 31, username: "alice" } },
+          { user: { id: 32, username: "bob" } },
+        ],
+      },
+    },
+  ]);
+  try {
+    const res = await listGitLabPullReviews(REPO, 5);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.reviews.map((r) => r.author?.login)).toEqual(["alice", "bob"]);
+    expect(res.summary).toMatchObject({ decision: "approved", approvals: 2, required: 2 });
+  } finally {
+    mock.restore();
+  }
+});
+
+test("listGitLabPullReviews degrades to no reviews when approvals are unavailable", async () => {
+  const mock = mockGitLabFetch([
+    { match: "/merge_requests/6/approvals", status: 404, json: { message: "404 Not Found" } },
+  ]);
+  try {
+    const res = await listGitLabPullReviews(REPO, 6);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.reviews).toEqual([]);
+    expect(res.summary.decision).toBe("none");
   } finally {
     mock.restore();
   }

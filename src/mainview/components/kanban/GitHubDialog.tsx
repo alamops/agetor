@@ -71,9 +71,12 @@ import { toRows, type DiffRow } from "@/lib/diff-rows";
 import { mergeabilityView, type MergeTone } from "@/lib/mergeability";
 import { isMergedPull, mergedPullReplacement } from "@/lib/pull-merged";
 import { isCredentialError } from "@/lib/credential-error";
+import { pullLineCommentRangeLabel } from "../../../shared/pr-reviews.ts";
+import { applyReviewDecision, reviewStateBadge, reviewSummaryBadge, reviewSummaryDetail } from "@/lib/pr-reviews";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
 import { BinaryFilePreview, binaryFileBasename, binaryPreviewSides } from "./BinaryFilePreview";
 import { MD_URL_TRANSFORM, MdImage } from "./md-components";
+import { GH_MD_REHYPE_PLUGINS } from "@/lib/gh-markdown";
 import { binaryPreviewKind } from "../../../shared/attachments.ts";
 import { sameIssueUrl } from "../../../shared/issue-task.ts";
 import { ResolveConflictsDialog, type ResolveConflictsContext } from "./ResolveConflictsDialog";
@@ -103,6 +106,8 @@ import type {
   GitHubPullCommit,
   GitHubPullLineComment,
   GitHubPullMergeability,
+  GitHubPullReview,
+  GitHubPullReviewSummary,
   GitHubProjectField,
   GitHubProjectItem,
   GitHubProjectV2,
@@ -732,6 +737,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const diffSeq = useRef(0);
   const commentSeq = useRef(0);
   const reviewCommentSeq = useRef(0);
+  const reviewsSeq = useRef(0);
   const checksSeq = useRef(0);
   const commitStatusSeq = useRef(0);
   const mergeabilitySeq = useRef(0);
@@ -820,6 +826,16 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string | undefined>>({});
   const [commentSubmitting, setCommentSubmitting] = useState<Record<string, boolean | undefined>>({});
   const [reviewComments, setReviewComments] = useState<Record<string, GitHubPullLineComment[] | undefined>>({});
+  // Submitted code reviews (verdict + review-level body) and the PR's overall
+  // review summary — the sibling endpoint to the inline review comments.
+  const [reviews, setReviews] = useState<Record<string, GitHubPullReview[] | undefined>>({});
+  const [reviewSummaries, setReviewSummaries] = useState<Record<string, GitHubPullReviewSummary | undefined>>({});
+  // GitHub's branch-protection-aware reviewDecision (REVIEW_REQUIRED etc.),
+  // fetched on the review-threads GraphQL call. Preferred over the verdict
+  // computed from submitted reviews when present.
+  const [reviewDecisions, setReviewDecisions] = useState<Record<string, string | null | undefined>>({});
+  const [reviewsLoading, setReviewsLoading] = useState<Record<string, boolean | undefined>>({});
+  const [reviewErrors, setReviewErrors] = useState<Record<string, string | undefined>>({});
   // Resolvable review-comment threads (GraphQL), keyed by PR number; matched to
   // the flat review-comments list via each thread's rootCommentId.
   const [reviewThreads, setReviewThreads] = useState<Record<string, GitHubReviewThread[] | undefined>>({});
@@ -1179,6 +1195,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     commitsSeq.current += 1;
     linkedIssuesSeq.current += 1;
     reviewCommentSeq.current += 1;
+    reviewsSeq.current += 1;
     // Only pop an open detail or compose view back to the list — a manager
     // panel (still showing the filter controls) should survive a filter
     // edit. Functional update so `view` doesn't need to be a dep (popping
@@ -1209,6 +1226,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setCommentDrafts({});
     setCommentSubmitting({});
     setReviewComments({});
+    setReviews({});
+    setReviewSummaries({});
+    setReviewDecisions({});
+    setReviewsLoading({});
+    setReviewErrors({});
     setReviewThreads({});
     setReviewThreadsTruncated({});
     setReviewCommentsLoading({});
@@ -2655,7 +2677,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     const requestId = ++reviewCommentSeq.current;
     setReviewCommentsLoading((cur) => ({ ...cur, [key]: true }));
     setReviewCommentErrors((cur) => ({ ...cur, [key]: undefined }));
-    const noThreads = { threads: [] as GitHubReviewThread[], truncated: false };
+    const noThreads = { threads: [] as GitHubReviewThread[], truncated: false, reviewDecision: null as string | null };
     Promise.all([
       api.listGitHubPullReviewComments({ path: expandedItemPath, number }),
       // Threads are supplementary (resolve controls) — degrade to none on
@@ -2669,6 +2691,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setReviewComments((cur) => ({ ...cur, [key]: commentsPayload.comments }));
         setReviewThreads((cur) => ({ ...cur, [key]: threadsPayload.threads }));
         setReviewThreadsTruncated((cur) => ({ ...cur, [key]: threadsPayload.truncated }));
+        setReviewDecisions((cur) => ({ ...cur, [key]: threadsPayload.reviewDecision ?? null }));
       })
       .catch((e: unknown) => {
         if (requestId !== reviewCommentSeq.current) return;
@@ -2679,6 +2702,34 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setReviewCommentsLoading((cur) => ({ ...cur, [key]: false }));
       });
   }, [open, projectPath, expandedItem, expandedItemProvider, providerSettled, reviewComments, reviewCommentsLoading, reviewCommentErrors]);
+
+  useEffect(() => {
+    if (!open || !projectPath || !expandedItem || expandedItem.kind !== "pulls") return;
+    const number = expandedItem.number;
+    const key = itemKey(expandedItem);
+    if (reviews[key] || reviewsLoading[key] || reviewErrors[key]) return;
+    // Provider-aware route, but its status/verdicts are only meaningful once
+    // the provider lookup has settled (a deep link can open the detail first).
+    if (!providerSettled) return;
+
+    const requestId = ++reviewsSeq.current;
+    setReviewsLoading((cur) => ({ ...cur, [key]: true }));
+    setReviewErrors((cur) => ({ ...cur, [key]: undefined }));
+    api.listGitHubPullReviews({ path: expandedItemPath, number })
+      .then((payload) => {
+        if (requestId !== reviewsSeq.current) return;
+        setReviews((cur) => ({ ...cur, [key]: payload.reviews }));
+        setReviewSummaries((cur) => ({ ...cur, [key]: payload.summary }));
+      })
+      .catch((e: unknown) => {
+        if (requestId !== reviewsSeq.current) return;
+        setReviewErrors((cur) => ({ ...cur, [key]: e instanceof Error ? e.message : String(e) }));
+      })
+      .finally(() => {
+        if (requestId !== reviewsSeq.current) return;
+        setReviewsLoading((cur) => ({ ...cur, [key]: false }));
+      });
+  }, [open, projectPath, expandedItem, expandedItemProvider, providerSettled, reviews, reviewsLoading, reviewErrors]);
 
   const submitComment = async (item: GitHubListItem) => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -2909,6 +2960,16 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
           : event === "COMMENT" ? "Review submitted." : "Changes requested."),
       }));
       setReviewDrafts((cur) => ({ ...cur, [itemKey(item)]: "" }));
+      // The new review/verdict itself must show up in the Code reviews section
+      // (an APPROVE with only a body posts no inline comment at all), so
+      // invalidate that cache unconditionally. The inline list/threads only
+      // change when pending comments were attached. Bump the seq so an
+      // in-flight pre-review fetch can't land afterwards and undo this.
+      reviewsSeq.current += 1;
+      setReviews((cur) => ({ ...cur, [itemKey(item)]: undefined }));
+      setReviewSummaries((cur) => ({ ...cur, [itemKey(item)]: undefined }));
+      setReviewErrors((cur) => ({ ...cur, [itemKey(item)]: undefined }));
+      setReviewsLoading((cur) => ({ ...cur, [itemKey(item)]: false }));
       // The pending inline comments were posted with the review — clear them and
       // refetch the review-comments list so they show up.
       if (pending.length > 0) {
@@ -2916,6 +2977,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setPendingStale((cur) => ({ ...cur, [itemKey(item)]: false }));
         setReviewComments((cur) => ({ ...cur, [itemKey(item)]: undefined }));
         setReviewThreads((cur) => ({ ...cur, [itemKey(item)]: undefined }));
+        setReviewDecisions((cur) => ({ ...cur, [itemKey(item)]: undefined }));
         setReviewCommentErrors((cur) => ({ ...cur, [itemKey(item)]: undefined }));
       }
     } catch (e) {
@@ -3892,6 +3954,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
             reviewComments={expandedItem.kind === "pulls" ? reviewComments[itemKey(expandedItem)] : undefined}
             reviewCommentsLoading={expandedItem.kind === "pulls" ? !!reviewCommentsLoading[itemKey(expandedItem)] : false}
             reviewCommentError={expandedItem.kind === "pulls" ? reviewCommentErrors[itemKey(expandedItem)] : undefined}
+            reviews={expandedItem.kind === "pulls" ? reviews[itemKey(expandedItem)] : undefined}
+            reviewsLoading={expandedItem.kind === "pulls" ? !!reviewsLoading[itemKey(expandedItem)] : false}
+            reviewError={expandedItem.kind === "pulls" ? reviewErrors[itemKey(expandedItem)] : undefined}
+            reviewSummary={expandedItem.kind === "pulls" ? reviewSummaries[itemKey(expandedItem)] : undefined}
+            reviewDecision={expandedItem.kind === "pulls" ? reviewDecisions[itemKey(expandedItem)] : undefined}
             reviewReplyDrafts={reviewReplyDrafts}
             reviewReplySubmitting={reviewReplySubmitting}
             applySuggestionBusy={applySuggestionBusy}
@@ -3965,6 +4032,10 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
             onRetryReviewComments={() => {
               if (expandedItem.kind !== "pulls") return;
               setReviewCommentErrors((cur) => ({ ...cur, [itemKey(expandedItem)]: undefined }));
+            }}
+            onRetryReviews={() => {
+              if (expandedItem.kind !== "pulls") return;
+              setReviewErrors((cur) => ({ ...cur, [itemKey(expandedItem)]: undefined }));
             }}
             onLabelDraftChange={(body) => setLabelDrafts((cur) => ({ ...cur, [itemKey(expandedItem)]: body }))}
             onAssigneeDraftChange={(body) => setAssigneeDrafts((cur) => ({ ...cur, [itemKey(expandedItem)]: body }))}
@@ -6526,6 +6597,7 @@ function DiscussionDetailView({
             <div className="agetor-md mb-2 max-h-40 overflow-y-auto rounded border border-border/50 bg-background/40 px-2 py-1.5 text-xs">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
+                rehypePlugins={GH_MD_REHYPE_PLUGINS}
                 components={GH_MD_COMPONENTS}
                 urlTransform={MD_URL_TRANSFORM}
               >
@@ -6646,6 +6718,7 @@ function DiscussionCommentRow({
       <div className="agetor-md text-xs">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
+          rehypePlugins={GH_MD_REHYPE_PLUGINS}
           components={GH_MD_COMPONENTS}
           urlTransform={MD_URL_TRANSFORM}
         >
@@ -6746,6 +6819,7 @@ function GitHubItemRow({
             <div className="agetor-md mt-2 max-h-28 overflow-hidden text-xs text-muted-foreground">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
+                rehypePlugins={GH_MD_REHYPE_PLUGINS}
                 components={GH_MD_COMPONENTS}
                 urlTransform={MD_URL_TRANSFORM}
               >
@@ -6815,6 +6889,11 @@ function GitHubItemDetail({
   reviewComments,
   reviewCommentsLoading,
   reviewCommentError,
+  reviews,
+  reviewsLoading,
+  reviewError,
+  reviewSummary,
+  reviewDecision,
   reviewReplyDrafts,
   reviewReplySubmitting,
   applySuggestionBusy,
@@ -6874,6 +6953,7 @@ function GitHubItemDetail({
   onEditComment,
   onDeleteComment,
   onRetryReviewComments,
+  onRetryReviews,
   onLabelDraftChange,
   onAssigneeDraftChange,
   onMilestoneDraftChange,
@@ -6934,6 +7014,11 @@ function GitHubItemDetail({
   reviewComments?: GitHubPullLineComment[];
   reviewCommentsLoading: boolean;
   reviewCommentError?: string;
+  reviews?: GitHubPullReview[];
+  reviewsLoading: boolean;
+  reviewError?: string;
+  reviewSummary?: GitHubPullReviewSummary;
+  reviewDecision?: string | null;
   reviewReplyDrafts: Record<number, string | undefined>;
   reviewReplySubmitting: Record<number, boolean | undefined>;
   applySuggestionBusy: Record<number, boolean | undefined>;
@@ -6993,6 +7078,7 @@ function GitHubItemDetail({
   onEditComment: (commentId: number, body: string) => Promise<void>;
   onDeleteComment: (commentId: number) => Promise<void>;
   onRetryReviewComments: () => void;
+  onRetryReviews: () => void;
   onLabelDraftChange: (body: string) => void;
   onAssigneeDraftChange: (body: string) => void;
   onMilestoneDraftChange: (body: string) => void;
@@ -7078,6 +7164,7 @@ function GitHubItemDetail({
           {item.body ? (
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
+              rehypePlugins={GH_MD_REHYPE_PLUGINS}
               components={GH_MD_COMPONENTS}
               urlTransform={MD_URL_TRANSFORM}
             >
@@ -7156,6 +7243,14 @@ function GitHubItemDetail({
           {caps.pullCommits && (
             <PullCommits commits={commits} loading={commitsLoading} error={commitsError} onRetry={onRetryCommits} />
           )}
+          <PullReviews
+            reviews={reviews}
+            loading={reviewsLoading}
+            error={reviewError}
+            summary={reviewSummary}
+            decision={reviewDecision}
+            onRetry={onRetryReviews}
+          />
           <ReviewComments
             path={itemPath}
             caps={caps}
@@ -8908,6 +9003,109 @@ function PendingReview({
   );
 }
 
+const REVIEW_TONE_CLASS: Record<"success" | "danger" | "warning" | "info" | "muted", string> = {
+  success: "border-success/40 bg-success/10 text-success",
+  danger: "border-danger/40 bg-danger/10 text-danger",
+  warning: "border-warning/40 bg-warning/10 text-warning",
+  info: "border-info/40 bg-info/10 text-info",
+  muted: "border-border/60 bg-muted/30 text-muted-foreground",
+};
+
+/** The PR's submitted code reviews: each reviewer's verdict (approved /
+ *  changes requested / commented) with any review-level body, plus the
+ *  overall verdict chip. A review with only a body and a verdict never appears
+ *  in the inline "Review comments" list or the conversation — this is where it
+ *  surfaces. */
+export function PullReviews({
+  reviews,
+  loading,
+  error,
+  summary,
+  decision,
+  onRetry,
+}: {
+  reviews?: GitHubPullReview[];
+  loading: boolean;
+  error?: string;
+  summary?: GitHubPullReviewSummary;
+  decision?: string | null;
+  onRetry: () => void;
+}) {
+  const effectiveSummary = applyReviewDecision(summary, decision) ?? undefined;
+  const summaryBadge = reviewSummaryBadge(effectiveSummary);
+  const detail = reviewSummaryDetail(effectiveSummary);
+  const ordered = [...(reviews ?? [])].sort((a, b) => (a.submittedAt || "").localeCompare(b.submittedAt || ""));
+  return (
+    <div className="mt-3 rounded-md border border-border/60 bg-card p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <MessagesSquare className="size-3.5" />
+          Code reviews
+        </div>
+        <div className="flex items-center gap-2">
+          {detail && <span className="text-[11px] text-muted-foreground">{detail}</span>}
+          {summaryBadge && (
+            <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", REVIEW_TONE_CLASS[summaryBadge.tone])}>
+              {summaryBadge.label}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {loading && (
+        <div className="flex items-center justify-center gap-2 rounded-md border border-border/60 py-6 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" /> Loading reviews...
+        </div>
+      )}
+      {!loading && error && (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="size-4" /> {error}
+          </div>
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {!loading && !error && ordered.length === 0 && (
+        <div className="rounded-md border border-border/60 px-3 py-6 text-center text-sm text-muted-foreground">
+          No reviews yet.
+        </div>
+      )}
+      {!loading && !error && ordered.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {ordered.map((review) => {
+            const badge = reviewStateBadge(review.state);
+            return (
+              <div key={review.id} className="rounded-md border border-border/60 bg-background/40">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/50 px-3 py-2 text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">{review.author?.login ?? "unknown"}</span>
+                  <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", REVIEW_TONE_CLASS[badge.tone])}>
+                    {badge.label}
+                  </span>
+                  {review.submittedAt && <span>{fmtDate(review.submittedAt)}</span>}
+                </div>
+                {review.body.trim() && (
+                  <div className="agetor-md px-3 py-2 text-sm">
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      rehypePlugins={GH_MD_REHYPE_PLUGINS}
+                      components={GH_MD_COMPONENTS}
+                      urlTransform={MD_URL_TRANSFORM}
+                    >
+                      {review.body}
+                    </ReactMarkdown>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ReviewComments({
   path,
   caps,
@@ -8968,6 +9166,17 @@ function ReviewComments({
   const [busyThread, setBusyThread] = useState<string | null>(null);
   const [threadError, setThreadError] = useState<{ id: string; msg: string } | null>(null);
   const threadByRoot = new Map(threads.map((t) => [t.rootCommentId, t]));
+  // Group the flat list by file and line so the code-review comments read in
+  // diff order even though GitHub returns them chronologically. Replies and
+  // same-line comments stay adjacent via the createdAt tie-break.
+  const orderedComments = useMemo(() => {
+    const lineOf = (c: GitHubPullLineComment) => c.startLine ?? c.line ?? 0;
+    return [...(comments ?? [])].sort((a, b) =>
+      a.path.localeCompare(b.path)
+      || lineOf(a) - lineOf(b)
+      || a.createdAt.localeCompare(b.createdAt),
+    );
+  }, [comments]);
   const toggle = async (thread: GitHubReviewThread) => {
     if (busyThread) return;
     setBusyThread(thread.threadId);
@@ -9023,7 +9232,7 @@ function ReviewComments({
       )}
       {!loading && !error && comments && comments.length > 0 && (
         <div className="flex flex-col gap-2">
-          {comments.map((comment) => {
+          {orderedComments.map((comment) => {
             const draft = replyDrafts[comment.id] ?? "";
             const submitting = !!replySubmitting[comment.id];
             const thread = threadByRoot.get(comment.id);
@@ -9031,8 +9240,8 @@ function ReviewComments({
               <div key={comment.id} className="rounded-md border border-border/60 bg-card">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/50 px-3 py-2 text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">{comment.author?.login ?? "unknown"}</span>
-                  <span>{comment.path}:{comment.line}</span>
-                  <span>{comment.side === "LEFT" ? "old" : "new"} side</span>
+                  <span className="font-mono">{comment.path}:{pullLineCommentRangeLabel(comment)}</span>
+                  <span>{comment.subjectType === "file" ? "file comment" : comment.side === "LEFT" ? "old side" : "new side"}</span>
                   <span>{fmtDate(comment.createdAt)}</span>
                   {thread?.isResolved && (
                     <span className="inline-flex items-center gap-1 text-success">
@@ -9040,7 +9249,7 @@ function ReviewComments({
                       resolved
                     </span>
                   )}
-                  {thread?.isOutdated && (
+                  {(thread?.isOutdated || comment.outdated) && (
                     <span className="rounded border border-border/60 px-1.5 py-0.5 text-[10px] uppercase">
                       outdated
                     </span>
@@ -9339,6 +9548,7 @@ function EditableCommentBody({
       {body ? (
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
+          rehypePlugins={GH_MD_REHYPE_PLUGINS}
           urlTransform={MD_URL_TRANSFORM}
           components={suggestion ? {
             a: ghMdLink,

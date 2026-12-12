@@ -18,13 +18,16 @@ import type {
   GitHubPullMergeMethod,
   GitHubPullMergeResult,
   GitHubPullReviewCommentsResult,
+  GitHubPullReview,
   GitHubPullReviewEvent,
+  GitHubPullReviewsResult,
   GitHubRepoLabel,
   GitHubUser,
   ProviderRepoInfo,
   TaskDiff,
 } from "../shared/types.ts";
 import { GIT_HOST_TOKENS_SECTION } from "../shared/types.ts";
+import { summarizePullReviews } from "../shared/pr-reviews.ts";
 import { contentTypeForPreviewPath, MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
 import { gitlabToken, resolveForgeApiHost } from "./git-provider.ts";
@@ -104,6 +107,7 @@ type GitLabIssueThreadResponse = ({ ok: true } & GitHubIssueThreadResult) | GitL
 type GitLabCommentResponse = ({ ok: true; comment: GitHubComment }) | GitLabError;
 type GitLabPullLineCommentResponse = ({ ok: true; comment: GitHubPullLineComment }) | GitLabError;
 type GitLabPullReviewCommentsResponse = ({ ok: true } & GitHubPullReviewCommentsResult) | GitLabError;
+type GitLabPullReviewsResponse = ({ ok: true } & GitHubPullReviewsResult) | GitLabError;
 type GitLabChecksResponse = ({ ok: true } & GitHubChecksResult) | GitLabError;
 type GitLabMergeabilityResponse = ({ ok: true } & GitHubPullMergeability) | GitLabError;
 type GitLabPullMergeResponse = GitHubPullMergeResult | GitLabError;
@@ -363,6 +367,21 @@ async function normalizeLineComment(raw: unknown, repo: ProviderRepoInfo, number
   else if (oldLine !== null) { side = "LEFT"; line = oldLine; }
   else return null;
 
+  // A multi-line DiffNote carries its full range on `position.line_range`.
+  // The top-level `new_line`/`old_line` is the range's END line, so the start
+  // comes from the matching side of `line_range.start`.
+  const lineRange = position.line_range && typeof position.line_range === "object"
+    ? position.line_range as Record<string, unknown>
+    : null;
+  const rangeStart = lineRange?.start && typeof lineRange.start === "object"
+    ? lineRange.start as Record<string, unknown>
+    : null;
+  const startLine = rangeStart
+    ? (side === "RIGHT"
+      ? (typeof rangeStart.new_line === "number" ? rangeStart.new_line : null)
+      : (typeof rangeStart.old_line === "number" ? rangeStart.old_line : null))
+    : null;
+
   return {
     id: obj.id,
     body: typeof obj.body === "string" ? obj.body : "",
@@ -373,6 +392,7 @@ async function normalizeLineComment(raw: unknown, repo: ProviderRepoInfo, number
     path,
     line,
     side,
+    ...(startLine != null && startLine > 0 && startLine !== line ? { startLine } : {}),
   };
 }
 
@@ -1203,6 +1223,70 @@ export async function listGitLabPullReviewComments(repo: ProviderRepoInfo, numbe
   return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments };
 }
 
+/** Pull the approved-user list and required count out of a GitLab MR
+ *  approvals payload. GitLab's only formal review verdict is approval — a
+ *  "request changes" concept doesn't exist — so each approver maps to one
+ *  APPROVED review. Pure — unit-tested via `__gitlabInternals`. */
+function normalizeGitLabApprovals(raw: unknown): { reviews: GitHubPullReview[]; required: number | null } {
+  const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const approvedBy = Array.isArray(obj.approved_by) ? obj.approved_by : [];
+  const reviews: GitHubPullReview[] = [];
+  approvedBy.forEach((entry, index) => {
+    const wrapped = entry && typeof entry === "object" ? entry as Record<string, unknown> : null;
+    const userRaw = wrapped?.user ?? entry;
+    const author = normalizeUser(userRaw);
+    if (!author) return;
+    const userObj = userRaw && typeof userRaw === "object" ? userRaw as Record<string, unknown> : null;
+    reviews.push({
+      id: userObj && typeof userObj.id === "number" ? userObj.id : index + 1,
+      author,
+      state: "APPROVED",
+      body: "",
+      submittedAt: wrapped && typeof wrapped.created_at === "string" ? wrapped.created_at : "",
+      htmlUrl: null,
+    });
+  });
+  const approvalsRequired = typeof obj.approvals_required === "number" ? obj.approvals_required : null;
+  const approvalsLeft = typeof obj.approvals_left === "number" ? obj.approvals_left : null;
+  // Older/CE payloads omit `approvals_required`; the left count still tells us
+  // how many more are needed on top of the ones already recorded.
+  const required = approvalsRequired ?? (approvalsLeft != null ? reviews.length + approvalsLeft : null);
+  return { reviews, required };
+}
+
+/** `GET /merge_requests/:iid/approvals` — GitLab's review status. Degrades to
+ *  "no recorded reviews" when the endpoint is unavailable to this token/tier
+ *  (anonymous reads and some CE instances answer 401/403/404) rather than
+ *  making the PR detail's whole review section error. */
+export async function listGitLabPullReviews(repo: ProviderRepoInfo, number: number): Promise<GitLabPullReviewsResponse> {
+  if (!Number.isInteger(number) || number <= 0) return { ok: false, error: "merge request number must be positive" };
+  const token = await gitlabToken(repo.remoteHost);
+  const projectId = encodeProjectId(repo.owner, repo.name);
+  const res = await fetchGitLab(`${await gitlabApiBase(repo)}/projects/${projectId}/merge_requests/${number}/approvals`, token);
+  if (!("status" in res)) return res;
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return {
+        ok: true,
+        repo: `${repo.owner}/${repo.name}`,
+        pullNumber: number,
+        reviews: [],
+        summary: summarizePullReviews([]),
+      };
+    }
+    return { ok: false, error: errorFrom(res, body, repo, !!token) };
+  }
+  const { reviews, required } = normalizeGitLabApprovals(body);
+  return {
+    ok: true,
+    repo: `${repo.owner}/${repo.name}`,
+    pullNumber: number,
+    reviews,
+    summary: summarizePullReviews(reviews, { required }),
+  };
+}
+
 export interface CreateGitLabPullLineCommentInput {
   path: string;
   line: number;
@@ -1783,6 +1867,7 @@ export const __gitlabInternals = {
   noteHtmlUrl,
   normalizeComment,
   normalizeLineComment,
+  normalizeGitLabApprovals,
   mapGitLabStatus,
   normalizeCommitStatusAsCheckRun,
   normalizePipelineAsCheckRun,

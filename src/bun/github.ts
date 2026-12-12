@@ -37,7 +37,9 @@ import type {
   GitHubPullMergeMethod,
   GitHubPullReviewCommentsResult,
   GitHubPullMergeResult,
+  GitHubPullReview,
   GitHubPullReviewEvent,
+  GitHubPullReviewsResult,
   GitHubPullReviewThreadsResult,
   GitHubProjectField,
   GitHubProjectItem,
@@ -65,6 +67,7 @@ import type {
   TaskDiff,
 } from "../shared/types.ts";
 import { GIT_HOST_TOKENS_SECTION } from "../shared/types.ts";
+import { normalizePullReviewState, summarizePullReviews } from "../shared/pr-reviews.ts";
 import { canonicalGitHost } from "../shared/git-host.ts";
 import { contentTypeForPreviewPath, MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
@@ -542,6 +545,10 @@ type GitHubDiscussionAnswerResponse = ({ ok: true; isAnswer: boolean }) | GitHub
 
 const GITHUB_FETCH_TIMEOUT_MS = 30_000;
 const GITHUB_DIFF_BODY_CAP_BYTES = 8_000_000;
+/** Comment/review listings follow `Link: rel="next"` up to this many pages
+ *  (10 × 100 = 1000 entries) so a busy PR shows all its comments without an
+ *  unbounded fetch. */
+const GITHUB_COMMENTS_MAX_PAGES = 10;
 
 /** Valid `lock_reason` values GitHub's lock endpoint accepts. An
  *  unrecognized/absent value locks without a reason instead of erroring. */
@@ -782,6 +789,7 @@ export const __githubInternals = {
   normalizeItem,
   normalizeComment,
   normalizeLineComment,
+  normalizePullReview,
   normalizeCheckRun,
   reviewValidationError,
   buildIssueUpdatePatch,
@@ -794,6 +802,7 @@ export const __githubInternals = {
   commentUrl,
   parseReviewThreads,
   reviewThreadsHasNextPage,
+  parseReviewDecision,
   buildSearchQuery,
   normalizeColor,
   normalizeRepoLabel,
@@ -1069,18 +1078,59 @@ function normalizeLineComment(raw: unknown): GitHubPullLineComment | null {
   if (!comment || !raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.path !== "string") return null;
+  const subjectType: "line" | "file" = obj.subject_type === "file" ? "file" : "line";
   const line = typeof obj.line === "number"
     ? obj.line
     : typeof obj.original_line === "number"
       ? obj.original_line
       : null;
+  const startLine = typeof obj.start_line === "number"
+    ? obj.start_line
+    : typeof obj.original_start_line === "number"
+      ? obj.original_start_line
+      : null;
   const side = obj.side === "LEFT" || obj.side === "RIGHT" ? obj.side : null;
-  if (!line || !side) return null;
+  // A line comment always has an anchor line and a side; a file-level comment
+  // (`subject_type: "file"`) legitimately has neither while still being a
+  // review comment the UI must show.
+  if (subjectType === "line" && (!line || line <= 0 || !side)) return null;
+  const originalLine = typeof obj.original_line === "number" && obj.original_line > 0 ? obj.original_line : null;
+  const originalStartLine = typeof obj.original_start_line === "number" && obj.original_start_line > 0
+    ? obj.original_start_line
+    : null;
   return {
     ...comment,
     path: obj.path,
-    line,
-    side,
+    line: line ?? null,
+    side: side ?? "RIGHT",
+    ...(startLine != null && startLine > 0 ? { startLine } : {}),
+    ...(originalLine != null ? { originalLine } : {}),
+    ...(originalStartLine != null ? { originalStartLine } : {}),
+    subjectType,
+    // GitHub nulls `line` on a comment whose hunk has moved, keeping
+    // `original_line`; that is exactly the stale-anchor case.
+    ...(typeof obj.line !== "number" && originalLine !== null ? { outdated: true } : {}),
+    ...(typeof obj.in_reply_to_id === "number" && obj.in_reply_to_id > 0
+      ? { inReplyToId: obj.in_reply_to_id }
+      : {}),
+  };
+}
+
+/** A single `GET /pulls/:n/reviews` entry. GitHub's submitted review carries
+ *  an id, author, body, state and submitted_at; the body is a review-level
+ *  comment (the "code review comment" that never appears in the issue-comments
+ *  endpoint). Pure — unit-tested. */
+function normalizePullReview(raw: unknown): GitHubPullReview | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== "number") return null;
+  return {
+    id: obj.id,
+    author: normalizeUser(obj.user),
+    state: normalizePullReviewState(obj.state),
+    body: typeof obj.body === "string" ? obj.body : "",
+    submittedAt: typeof obj.submitted_at === "string" ? obj.submitted_at : "",
+    htmlUrl: typeof obj.html_url === "string" ? obj.html_url : null,
   };
 }
 
@@ -2200,23 +2250,31 @@ export async function listGitHubComments(input: GitHubItemNumberInput): Promise<
   }
 
   const token = await githubToken(repo.remoteHost ?? null);
-  const url = new URL(`${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/issues/${input.number}/comments`);
-  url.searchParams.set("per_page", "100");
-  const res = await fetchGitHub(url.toString(), token, "application/vnd.github+json");
-  if (!("status" in res)) return res;
-  const body = await res.json().catch(() => null);
-  if (!res.ok) {
-    const msg = body && typeof body === "object" && "message" in body
-      ? String((body as { message: unknown }).message)
-      : `${res.status} ${res.statusText}`;
-    return { ok: false, error: msg };
+  const comments: GitHubComment[] = [];
+  let next: string | null =
+    `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/issues/${input.number}/comments?per_page=100`;
+  for (let page = 0; next && page < GITHUB_COMMENTS_MAX_PAGES; page++) {
+    const res = await fetchGitHub(next, token, "application/vnd.github+json");
+    if (!("status" in res)) return res;
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = body && typeof body === "object" && "message" in body
+        ? String((body as { message: unknown }).message)
+        : `${res.status} ${res.statusText}`;
+      return { ok: false, error: msg };
+    }
+    if (!Array.isArray(body)) return { ok: false, error: "GitHub returned an unexpected comments response" };
+    for (const raw of body) {
+      const comment = normalizeComment(raw);
+      if (comment) comments.push(comment);
+    }
+    next = pageLinks(res.headers.get("link"));
   }
-  if (!Array.isArray(body)) return { ok: false, error: "GitHub returned an unexpected comments response" };
   return {
     ok: true,
     repo: repoSlug(repo),
     itemNumber: input.number,
-    comments: body.map(normalizeComment).filter((x): x is GitHubComment => !!x),
+    comments,
   };
 }
 
@@ -2309,18 +2367,65 @@ export async function listGitHubPullReviewComments(
   }
 
   const token = await githubToken(repo.remoteHost ?? null);
-  const url = new URL(`${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/pulls/${input.number}/comments`);
-  url.searchParams.set("per_page", "100");
-  const res = await fetchGitHub(url.toString(), token, "application/vnd.github+json");
-  if (!("status" in res)) return res;
-  const json = await res.json().catch(() => null);
-  if (!res.ok) return { ok: false, error: apiError(json, res.status, res.statusText) };
-  if (!Array.isArray(json)) return { ok: false, error: "GitHub returned an unexpected review comments response" };
+  const comments: GitHubPullLineComment[] = [];
+  let next: string | null =
+    `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/pulls/${input.number}/comments?per_page=100`;
+  for (let page = 0; next && page < GITHUB_COMMENTS_MAX_PAGES; page++) {
+    const res = await fetchGitHub(next, token, "application/vnd.github+json");
+    if (!("status" in res)) return res;
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, error: apiError(json, res.status, res.statusText) };
+    if (!Array.isArray(json)) return { ok: false, error: "GitHub returned an unexpected review comments response" };
+    for (const raw of json) {
+      const comment = normalizeLineComment(raw);
+      if (comment) comments.push(comment);
+    }
+    next = pageLinks(res.headers.get("link"));
+  }
   return {
     ok: true,
     repo: repoSlug(repo),
     pullNumber: input.number,
-    comments: json.map(normalizeLineComment).filter((x): x is GitHubPullLineComment => !!x),
+    comments,
+  };
+}
+
+/** `GET /pulls/:n/reviews` — every submitted code review, not just the inline
+ *  line comments the sibling endpoint returns. This is where a reviewer's
+ *  overall verdict (APPROVED / CHANGES_REQUESTED) and review-level body live;
+ *  GitHub's `/issues/:n/comments` conversation endpoint never includes them. */
+export async function listGitHubPullReviews(
+  input: GitHubItemNumberInput,
+): Promise<({ ok: true } & GitHubPullReviewsResult) | GitHubListError> {
+  const repo = await repoForDir(input.dir);
+  if (!repo) return { ok: false, error: "project does not have a GitHub remote" };
+  if (!Number.isInteger(input.number) || input.number <= 0) {
+    return { ok: false, error: "pull request number must be positive" };
+  }
+
+  const token = await githubToken(repo.remoteHost ?? null);
+  const reviews: GitHubPullReview[] = [];
+  let next: string | null =
+    `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/pulls/${input.number}/reviews?per_page=100`;
+  for (let page = 0; next && page < GITHUB_COMMENTS_MAX_PAGES; page++) {
+    const res = await fetchGitHub(next, token, "application/vnd.github+json");
+    if (!("status" in res)) return res;
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, error: apiError(json, res.status, res.statusText) };
+    if (!Array.isArray(json)) return { ok: false, error: "GitHub returned an unexpected reviews response" };
+    for (const raw of json) {
+      const review = normalizePullReview(raw);
+      if (review) reviews.push(review);
+    }
+    next = pageLinks(res.headers.get("link"));
+  }
+
+  return {
+    ok: true,
+    repo: repoSlug(repo),
+    pullNumber: input.number,
+    reviews,
+    summary: summarizePullReviews(reviews),
   };
 }
 
@@ -4159,6 +4264,20 @@ function parseReviewThreads(json: unknown): GitHubReviewThread[] {
   return threads;
 }
 
+/** GitHub's overall review decision out of the same GraphQL payload (the
+ *  branch-protection-aware APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED
+ *  verdict). Returns null when absent/anonymous. Pure — unit-tested. */
+function parseReviewDecision(json: unknown): string | null {
+  if (!json || typeof json !== "object") return null;
+  const data = (json as { data?: unknown }).data;
+  const pr = data && typeof data === "object"
+    ? (data as { repository?: { pullRequest?: unknown } }).repository?.pullRequest
+    : undefined;
+  if (!pr || typeof pr !== "object") return null;
+  const decision = (pr as { reviewDecision?: unknown }).reviewDecision;
+  return typeof decision === "string" && decision ? decision : null;
+}
+
 /** Whether the reviewThreads connection reported another page (we only fetch
  *  the first 100), so the UI can flag that later threads lack resolve controls. */
 function reviewThreadsHasNextPage(json: unknown): boolean {
@@ -4186,7 +4305,7 @@ export async function getGitHubPullReviewThreads(input: GitHubItemNumberInput): 
   // thread, and its databaseId matches the REST review-comment id the UI keys on.
   const query = `query($owner:String!,$name:String!,$number:Int!){`
     + `repository(owner:$owner,name:$name){pullRequest(number:$number){`
-    + `reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}`;
+    + `reviewDecision reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}`;
   const res = await fetchGitHub(
     `${GITHUB_API_BASE}/graphql`,
     token,
@@ -4204,6 +4323,7 @@ export async function getGitHubPullReviewThreads(input: GitHubItemNumberInput): 
     pullNumber: input.number,
     threads: parseReviewThreads(json),
     truncated: reviewThreadsHasNextPage(json),
+    reviewDecision: parseReviewDecision(json),
   };
 }
 

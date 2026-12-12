@@ -22,6 +22,7 @@ const {
   noteHtmlUrl,
   normalizeComment,
   normalizeLineComment,
+  normalizeGitLabApprovals,
   mapGitLabStatus,
   normalizeCommitStatusAsCheckRun,
   normalizePipelineAsCheckRun,
@@ -264,6 +265,75 @@ test("normalizeLineComment falls back to old_path when new_path is absent (delet
     1,
   );
   expect(c).toMatchObject({ path: "deleted.ts", side: "LEFT", line: 3 });
+});
+
+test("normalizeLineComment maps a multi-line DiffNote's line_range.start", async () => {
+  const c = await normalizeLineComment(
+    {
+      id: 8,
+      body: "x",
+      position: {
+        new_path: "a.ts",
+        old_path: "a.ts",
+        new_line: 12,
+        old_line: null,
+        line_range: {
+          start: { new_line: 10, old_line: null },
+          end: { new_line: 12, old_line: null },
+        },
+      },
+    },
+    REPO,
+    1,
+  );
+  expect(c).toMatchObject({ line: 12, startLine: 10, side: "RIGHT" });
+});
+
+test("normalizeLineComment keeps the old-side start line for a deleted-range comment", async () => {
+  const c = await normalizeLineComment(
+    {
+      id: 9,
+      body: "x",
+      position: {
+        new_path: null,
+        old_path: "deleted.ts",
+        new_line: null,
+        old_line: 8,
+        line_range: {
+          start: { new_line: null, old_line: 6 },
+          end: { new_line: null, old_line: 8 },
+        },
+      },
+    },
+    REPO,
+    1,
+  );
+  expect(c).toMatchObject({ line: 8, startLine: 6, side: "LEFT" });
+});
+
+test("normalizeGitLabApprovals maps approved_by and the required count", () => {
+  const { reviews, required } = normalizeGitLabApprovals({
+    approvals_required: 2,
+    approvals_left: 1,
+    approved_by: [{ user: { id: 31, username: "alice", name: "Alice" } }],
+  });
+  expect(reviews).toEqual([
+    {
+      id: 31,
+      author: { login: "alice", avatarUrl: null, htmlUrl: null },
+      state: "APPROVED",
+      body: "",
+      submittedAt: "",
+      htmlUrl: null,
+    },
+  ]);
+  expect(required).toBe(2);
+});
+
+test("normalizeGitLabApprovals falls back to approved + left counts, and tolerates an empty payload", () => {
+  expect(normalizeGitLabApprovals({ approvals_left: 2, approved_by: [{ user: { id: 1, username: "a" } }] }).required).toBe(3);
+  expect(normalizeGitLabApprovals({})).toEqual({ reviews: [], required: null });
+  expect(normalizeGitLabApprovals(null)).toEqual({ reviews: [], required: null });
 });
 
 test("normalizeLineComment rejects a note with neither new_line nor old_line", async () => {

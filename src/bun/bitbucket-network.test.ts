@@ -26,6 +26,7 @@ import {
   listBitbucketComments,
   listBitbucketItems,
   listBitbucketPullReviewComments,
+  listBitbucketPullReviews,
   mergeBitbucketPull,
   normalizeBitbucketMergeability,
   replyBitbucketLineComment,
@@ -788,6 +789,34 @@ test("listBitbucketPullReviewComments keeps ONLY inline comments and follows the
 // ---------------------------------------------------------------------------
 // merge / close / reopen / review
 // ---------------------------------------------------------------------------
+
+test("listBitbucketPullReviews maps participant verdicts and reviewer count", async () => {
+  const mock = mockGitHubFetch([
+    {
+      match: /\/pullrequests\/7$/,
+      json: {
+        ...makeBitbucketPrJson(),
+        participants: [
+          { user: { id: 31, nickname: "alice" }, approved: true, state: "approved" },
+          { user: { id: 32, nickname: "bob" }, approved: false, state: "changes_requested" },
+        ],
+        reviewers: [{ id: 31, nickname: "alice" }, { id: 33, nickname: "carol" }],
+      },
+    },
+  ]);
+  try {
+    const res = await listBitbucketPullReviews(REPO, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.reviews.map((r) => [r.author?.login, r.state])).toEqual([
+      ["alice", "APPROVED"],
+      ["bob", "CHANGES_REQUESTED"],
+    ]);
+    expect(res.summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1, required: 2 });
+  } finally {
+    mock.restore();
+  }
+});
 
 test("mergeBitbucketPull maps 'rebase' to merge_strategy: fast_forward", async () => {
   const mock = mockGitHubFetch([

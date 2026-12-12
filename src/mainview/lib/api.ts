@@ -55,6 +55,9 @@ import type {
   GitHubPullMergeability,
   GitHubPullMergeMethod,
   GitHubPullReviewCommentsResult,
+  GitHubPullReview,
+  GitHubPullReviewSummary,
+  GitHubPullReviewsResult,
   GitHubPullReviewThreadsResult,
   GitHubPullMergeResult,
   GitHubPullReviewEvent,
@@ -171,6 +174,9 @@ export type {
   GitHubPullMergeability,
   GitHubPullMergeMethod,
   GitHubPullReviewCommentsResult,
+  GitHubPullReview,
+  GitHubPullReviewSummary,
+  GitHubPullReviewsResult,
   GitHubPullReviewThreadsResult,
   GitHubPullMergeResult,
   GitHubPullReviewEvent,
@@ -1444,6 +1450,13 @@ export const api = {
       number: String(input.number),
     });
     return j<GitHubPullReviewCommentsResult>(`/github/pull-review-comments?${q.toString()}`);
+  },
+  listGitHubPullReviews: (input: { path: string; number: number }) => {
+    const q = new URLSearchParams({
+      path: input.path,
+      number: String(input.number),
+    });
+    return j<GitHubPullReviewsResult>(`/github/pull-reviews?${q.toString()}`);
   },
   getGitHubPullReviewThreads: (input: { path: string; number: number }) => {
     const q = new URLSearchParams({
