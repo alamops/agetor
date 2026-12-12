@@ -9657,7 +9657,7 @@ function TaskDetails({
       {detailsEditorTaskId === task.id && (
         <EditTaskDialog
           task={task}
-          onClose={() => setDetailsEditorTaskId(null)}
+          onClose={() => setDetailsEditorTaskId((cur) => (cur === task.id ? null : cur))}
           onSaved={(updated) => {
             // Merge only the fields the editor owns; the parent's 2 s poll
             // brings the rest of the row along as usual.

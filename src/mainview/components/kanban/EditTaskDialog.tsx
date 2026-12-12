@@ -12,6 +12,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { api } from "@/lib/api";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { taskDetailsDraftValid, taskDetailsPatch } from "@/lib/edit-task-details";
+import { canEditTaskDetails } from "@/lib/task-card-actions";
 import { TaskTypePicker } from "./TaskTypePicker";
 import type { Task, TaskType } from "../../../shared/types.ts";
 
@@ -55,10 +56,16 @@ export function EditTaskDialog({
   // the dialog closing after the await. The scope keys it to this form's two
   // fields; without a sink it ends in the Copy notice once the form is gone.
   const submitScope = useSubmitScope<HTMLFormElement>();
+  // The values the dialog opened with, never the polled task prop: a 2 s poll
+  // (or another client) updating the row underneath must not shrink or grow
+  // the PATCH the user's draft is compared against. Eligibility below still
+  // reads the live prop.
+  const [initial] = useState(() => ({ title: task.title, prompt: task.prompt, taskType: task.taskType }));
+  const editable = canEditTaskDetails(task);
 
   // Trimmed title, untouched prompt (createTask stores the prompt verbatim).
   const draft = { title, prompt, taskType };
-  const patch = taskDetailsPatch(task, draft);
+  const patch = taskDetailsPatch(initial, draft);
   const dirty = Object.keys(patch).length > 0;
   const valid = taskDetailsDraftValid(draft);
 
@@ -81,10 +88,13 @@ export function EditTaskDialog({
     });
   };
 
-  const save = (): Promise<void> => submitScope.track(saveNow);
+  // Re-check at submission, not only when the button was rendered: the task
+  // can flip to running/blocked (or become archived) while the dialog is open,
+  // and the PATCH must not race that.
+  const save = (): Promise<void> => (canEditTaskDetails(task) ? submitScope.track(saveNow) : Promise.resolve());
 
   const saveNow = async () => {
-    if (saving || !valid) return;
+    if (saving || !valid || !canEditTaskDetails(task)) return;
     // Send only what changed: the explicit promise of this surface is that
     // saving the details doesn't rewrite other task settings.
     if (!dirty) {
@@ -180,7 +190,7 @@ export function EditTaskDialog({
           <Button type="button" variant="outline" size="sm" onClick={requestClose} disabled={saving} data-testid="edit-task-cancel">
             Cancel
           </Button>
-          <Button type="submit" size="sm" disabled={saving || !dirty || !valid} data-testid="edit-task-save">
+          <Button type="submit" size="sm" disabled={saving || !dirty || !valid || !editable} data-testid="edit-task-save">
             {saving ? "Saving…" : "Save changes"}
           </Button>
         </footer>

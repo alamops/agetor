@@ -66,6 +66,32 @@ async function getTask(
   return (await res.json()) as TaskRow;
 }
 
+async function patchTask(
+  request: APIRequestContext,
+  backend: E2EBackend,
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<TaskRow> {
+  const res = await request.patch(`${backend.apiBase}/tasks/${id}`, {
+    headers: { authorization: `Bearer ${backend.apiToken}` },
+    data: patch,
+  });
+  expect(res.ok(), `PATCH /tasks/${id} -> ${res.status()}: ${await res.text()}`).toBeTruthy();
+  return (await res.json()) as TaskRow;
+}
+
+async function archiveTask(
+  request: APIRequestContext,
+  backend: E2EBackend,
+  id: string,
+): Promise<void> {
+  const res = await request.post(`${backend.apiBase}/tasks/${id}/archive`, {
+    headers: { authorization: `Bearer ${backend.apiToken}` },
+    data: { force: true },
+  });
+  expect(res.ok(), `POST /tasks/${id}/archive -> ${res.status()}: ${await res.text()}`).toBeTruthy();
+}
+
 async function deleteTask(
   request: APIRequestContext,
   backend: E2EBackend,
@@ -246,6 +272,71 @@ test.describe("edit task details in the backlog", () => {
       const updated = await getTask(request, backend, task.id);
       expect(updated.prompt).toBe(newPrompt);
       expect(updated.title).toBe(title);
+    } finally {
+      await deleteTask(request, backend, task.id);
+    }
+  });
+
+  test("compares the draft with the values the dialog opened with, not a later poll", async ({
+    page,
+    request,
+    freshBackend: backend,
+  }) => {
+    const title = `edit-details-snapshot ${randomUUID()}`;
+    const prompt = `Snapshot prompt ${randomUUID()}`;
+    const task = await createTask(request, backend, { title, prompt });
+    try {
+      await gotoApp(page, backend.bootBase);
+      const menu = await openTaskMenu(page, title);
+      await menu.locator('[data-testid="task-context-menu-edit"]').click();
+      const dialog = page.locator('[data-testid="edit-task-dialog"]');
+      await expect(dialog).toBeVisible();
+
+      // Another client changes the title while this dialog is open. The board
+      // poll delivers it (the card text changes) but the dialog's opening
+      // snapshot must keep the old title out of the PATCH.
+      const externalTitle = `Changed elsewhere ${randomUUID()}`;
+      await patchTask(request, backend, task.id, { title: externalTitle });
+      await expect(page.getByText(externalTitle, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+
+      const newPrompt = `Snapshot edited prompt ${randomUUID()}`;
+      await dialog.locator('[data-testid="edit-task-prompt"]').fill(newPrompt);
+      await dialog.locator('[data-testid="edit-task-save"]').click();
+      await expect(dialog).toBeHidden();
+
+      const updated = await getTask(request, backend, task.id);
+      expect(updated.title).toBe(externalTitle);
+      expect(updated.prompt).toBe(newPrompt);
+    } finally {
+      await deleteTask(request, backend, task.id);
+    }
+  });
+
+  test("Save is disabled when the task can no longer be edited", async ({
+    page,
+    request,
+    freshBackend: backend,
+  }) => {
+    const title = `edit-details-lock ${randomUUID()}`;
+    const prompt = `Locked prompt ${randomUUID()}`;
+    const task = await createTask(request, backend, { title, prompt });
+    try {
+      await gotoApp(page, backend.bootBase);
+      const menu = await openTaskMenu(page, title);
+      await menu.locator('[data-testid="task-context-menu-edit"]').click();
+      const dialog = page.locator('[data-testid="edit-task-dialog"]');
+      const save = dialog.locator('[data-testid="edit-task-save"]');
+      await expect(dialog).toBeVisible();
+
+      // A dirty draft is savable while the task is still an idle backlog row.
+      await dialog.locator('[data-testid="edit-task-prompt"]').fill(`Draft ${randomUUID()}`);
+      await expect(save).toBeEnabled();
+
+      // Archiving it (outside this dialog) must disable the submit, not leave
+      // a stale draft able to PATCH a frozen row.
+      await archiveTask(request, backend, task.id);
+      await expect(save).toBeDisabled({ timeout: 15_000 });
+      await expect(dialog).toBeVisible();
     } finally {
       await deleteTask(request, backend, task.id);
     }
