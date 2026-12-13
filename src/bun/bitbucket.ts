@@ -15,12 +15,15 @@ import type {
   GitHubPullMergeMethod,
   GitHubPullMergeResult,
   GitHubPullReviewCommentsResult,
+  GitHubPullReview,
   GitHubPullReviewEvent,
+  GitHubPullReviewsResult,
   GitHubUser,
   ProviderRepoInfo,
   TaskDiff,
 } from "../shared/types.ts";
 import { GIT_HOST_TOKENS_SECTION } from "../shared/types.ts";
+import { summarizePullReviews } from "../shared/pr-reviews.ts";
 import { contentTypeForPreviewPath, MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
 import { bitbucketCreds, type BitbucketCreds, resolveForgeApiHost } from "./git-provider.ts";
@@ -156,6 +159,7 @@ type BitbucketCommentsResponse = ({ ok: true } & GitHubCommentsResult) | Bitbuck
 type BitbucketCommentResponse = ({ ok: true; comment: GitHubComment }) | BitbucketError;
 type BitbucketPullLineCommentResponse = ({ ok: true; comment: GitHubPullLineComment }) | BitbucketError;
 type BitbucketPullReviewCommentsResponse = ({ ok: true } & GitHubPullReviewCommentsResult) | BitbucketError;
+type BitbucketPullReviewsResponse = ({ ok: true } & GitHubPullReviewsResult) | BitbucketError;
 type BitbucketChecksResponse = ({ ok: true } & GitHubChecksResult) | BitbucketError;
 type BitbucketPullMergeResponse = GitHubPullMergeResult | BitbucketError;
 type BitbucketPullDefaultsResponse = ({ ok: true } & GitHubPullDefaultsResult) | BitbucketError;
@@ -472,7 +476,14 @@ function normalizeBitbucketComment(raw: unknown): GitHubComment | null {
   const content = obj.content && typeof obj.content === "object" ? obj.content as Record<string, unknown> : {};
   return {
     id: obj.id,
-    body: typeof content.raw === "string" ? content.raw : "",
+    // `raw` is the markdown source; fall back to Bitbucket's rendered `html`
+    // when a comment carries only that (the Git dialog's sanitized markdown
+    // pipeline renders it safely).
+    body: typeof content.raw === "string" && content.raw
+      ? content.raw
+      : typeof content.html === "string"
+        ? content.html
+        : "",
     htmlUrl: html,
     author: normalizeBitbucketUser(obj.user),
     createdAt: typeof obj.created_on === "string" ? obj.created_on : "",
@@ -498,7 +509,86 @@ function normalizeBitbucketLineComment(raw: unknown): GitHubPullLineComment | nu
   const side: "LEFT" | "RIGHT" | null = to != null ? "RIGHT" : from != null ? "LEFT" : null;
   const line = to ?? from;
   if (!side || line == null) return null;
-  return { ...comment, path: inline.path, line, side };
+  // A range comment carries the first line on `inline.start_to`/`start_from`
+  // (`to`/`from` is its end line).
+  const startTo = typeof inline.start_to === "number" ? inline.start_to : null;
+  const startFrom = typeof inline.start_from === "number" ? inline.start_from : null;
+  const startLine = side === "RIGHT" ? startTo : startFrom;
+  const parent = obj.parent && typeof obj.parent === "object" ? obj.parent as Record<string, unknown> : null;
+  return {
+    ...comment,
+    path: inline.path,
+    line,
+    side,
+    ...(startLine != null && startLine > 0 && startLine !== line ? { startLine } : {}),
+    ...(parent && typeof parent.id === "number" && parent.id > 0 ? { inReplyToId: parent.id } : {}),
+  };
+}
+
+/** Bitbucket's stable account identity — `account_id` and `uuid` survive a
+ *  nickname or display-name change (and keep two accounts with the same
+ *  nickname apart); `uuid` is the fallback when `account_id` is absent (older
+ *  payloads), and a numeric `id` is the last resort for test fixtures. */
+function bitbucketUserAccountId(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.account_id === "string" && obj.account_id) return obj.account_id;
+  if (typeof obj.uuid === "string" && obj.uuid) return obj.uuid;
+  if (typeof obj.id === "number") return String(obj.id);
+  return null;
+}
+
+/** Bitbucket has no review entity: a reviewer's verdict lives on the PR's
+ *  `participants` (`approved` / `state`) and the outstanding reviewers on
+ *  `reviewers`. Map each verdict-holder to one review, keyed on the stable
+ *  account id so two accounts that share a nickname stay separate. The
+ *  requested-reviewer count is not the branch-policy approval requirement, so
+ *  `required` stays null (Bitbucket's minimum-approvals policy is not read
+ *  here). Pure — unit-tested via `__bitbucketInternals`. */
+function normalizeBitbucketReviews(raw: unknown): {
+  reviews: GitHubPullReview[];
+  required: null;
+  requestedReviewers: number;
+} {
+  const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const participants = Array.isArray(obj.participants) ? obj.participants : [];
+  const reviewers = Array.isArray(obj.reviewers) ? obj.reviewers : [];
+  const reviews: GitHubPullReview[] = [];
+  const seen = new Set<string>();
+  participants.forEach((entry, index) => {
+    const p = entry && typeof entry === "object" ? entry as Record<string, unknown> : null;
+    if (!p) return;
+    const author = normalizeBitbucketUser(p.user);
+    if (!author) return;
+    const authorId = bitbucketUserAccountId(p.user);
+    const key = authorId ? `id:${authorId}` : `login:${author.login.toLowerCase()}`;
+    if (seen.has(key)) return;
+    const rawState = typeof p.state === "string" ? p.state.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
+    const state = p.approved === true || rawState === "approved"
+      ? "APPROVED"
+      : rawState === "changes_requested" || rawState === "request_changes"
+        ? "CHANGES_REQUESTED"
+        : null;
+    if (!state) return;
+    seen.add(key);
+    const user = p.user && typeof p.user === "object" ? p.user as Record<string, unknown> : null;
+    reviews.push({
+      id: user && typeof user.id === "number" ? user.id : index + 1,
+      author,
+      authorId,
+      state,
+      body: "",
+      submittedAt: typeof p.participated_on === "string" ? p.participated_on : "",
+      htmlUrl: null,
+    });
+  });
+  const reviewerKeys = new Set<string>();
+  for (const entry of reviewers) {
+    const reviewer = normalizeBitbucketUser(entry);
+    const accountId = bitbucketUserAccountId(entry);
+    if (reviewer) reviewerKeys.add(accountId ? `id:${accountId}` : `login:${reviewer.login.toLowerCase()}`);
+  }
+  return { reviews, required: null, requestedReviewers: reviewerKeys.size };
 }
 
 /** Maps a Bitbucket commit-status `state` to the `{status, conclusion}` pair
@@ -1336,7 +1426,7 @@ export async function listBitbucketComments(
     const comment = normalizeBitbucketComment(obj);
     if (comment) comments.push(comment);
   }
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments };
+  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments, truncated: false };
 }
 
 export async function createBitbucketComment(
@@ -1402,7 +1492,38 @@ export async function listBitbucketPullReviewComments(
     })
     .map(normalizeBitbucketLineComment)
     .filter((x): x is GitHubPullLineComment => !!x);
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments };
+  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments, truncated: false };
+}
+
+/** `GET /pullrequests/:id`'s participant/reviewer lists, normalized into the
+ *  shared review shape. Same URL as `getBitbucketPullMergeability` but a
+ *  separate read: the review section must not depend on mergeability being
+ *  fetched/valid. */
+export async function listBitbucketPullReviews(
+  repo: ProviderRepoInfo,
+  number: number,
+): Promise<BitbucketPullReviewsResponse> {
+  const serverError = await bitbucketServerError(repo);
+  if (serverError) return { ok: false, error: serverError };
+  const creds = await bitbucketCreds(repo.remoteHost);
+  if (!Number.isInteger(number) || number <= 0) return { ok: false, error: "pull request number must be positive" };
+  const res = await fetchBitbucket(
+    `${BITBUCKET_API_BASE}${repoBasePath(repo)}/pullrequests/${number}`,
+    creds,
+    "application/json",
+  );
+  if (!("status" in res)) return res;
+  const body = await res.json().catch(() => null);
+  if (!res.ok) return { ok: false, error: errorFrom(res, body, repo, !!creds) };
+  const { reviews } = normalizeBitbucketReviews(body);
+  return {
+    ok: true,
+    repo: `${repo.owner}/${repo.name}`,
+    pullNumber: number,
+    reviews,
+    summary: summarizePullReviews(reviews),
+    truncated: false,
+  };
 }
 
 export interface CreateBitbucketPullLineCommentInput {
@@ -2033,6 +2154,7 @@ export const __bitbucketInternals = {
   normalizeBitbucketIssue,
   normalizeBitbucketComment,
   normalizeBitbucketLineComment,
+  normalizeBitbucketReviews,
   normalizeBitbucketCheckRun,
   normalizeBitbucketMergeability,
   bitbucketRepoFromFullName,

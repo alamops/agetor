@@ -22,6 +22,7 @@ const {
   normalizeBitbucketIssue,
   normalizeBitbucketComment,
   normalizeBitbucketLineComment,
+  normalizeBitbucketReviews,
   normalizeBitbucketCheckRun,
   escapeBBQLString,
   prStateParams,
@@ -395,6 +396,13 @@ test("normalizeBitbucketComment maps content.raw to body", () => {
   });
 });
 
+test("normalizeBitbucketComment falls back to content.html when raw is absent", () => {
+  expect(normalizeBitbucketComment(bbComment({ content: { html: "<p>rendered <b>comment</b></p>" } }))?.body)
+    .toBe("<p>rendered <b>comment</b></p>");
+  // An empty raw still falls back.
+  expect(normalizeBitbucketComment(bbComment({ content: { raw: "", html: "<p>html</p>" } }))?.body).toBe("<p>html</p>");
+});
+
 test("normalizeBitbucketComment returns null without a numeric id or an html url", () => {
   expect(normalizeBitbucketComment({ content: { raw: "x" } })).toBeNull();
   expect(normalizeBitbucketComment(bbComment({ links: {} }))).toBeNull();
@@ -421,6 +429,78 @@ test("normalizeBitbucketLineComment returns null for a non-inline (top-level) co
 
 test("normalizeBitbucketLineComment returns null when inline has no path", () => {
   expect(normalizeBitbucketLineComment(bbComment({ inline: { to: 5 } }))).toBeNull();
+});
+
+test("normalizeBitbucketLineComment keeps a multi-line range and the parent reply id", () => {
+  const comment = normalizeBitbucketLineComment(bbComment({
+    inline: { path: "src/a.ts", to: 12, from: null, start_to: 10 },
+    parent: { id: 99 },
+  }));
+  expect(comment).toMatchObject({ line: 12, startLine: 10, inReplyToId: 99, side: "RIGHT" });
+});
+
+test("normalizeBitbucketLineComment reads the old-side start range", () => {
+  const comment = normalizeBitbucketLineComment(bbComment({
+    inline: { path: "src/old.ts", from: 8, to: null, start_from: 6 },
+  }));
+  expect(comment).toMatchObject({ line: 8, startLine: 6, side: "LEFT" });
+});
+
+test("normalizeBitbucketReviews maps participant verdicts, stable ids and requested reviewers", () => {
+  const { reviews, required, requestedReviewers } = normalizeBitbucketReviews({
+    participants: [
+      { user: { id: 31, account_id: "acct-31", nickname: "alice" }, approved: true, state: "approved", participated_on: "2026-01-02T00:00:00Z" },
+      { user: { id: 32, uuid: "{acct-32}", nickname: "bob" }, approved: false, state: "changes_requested" },
+      { user: { id: 33, nickname: "carol" }, approved: false, state: "" },
+    ],
+    reviewers: [{ nickname: "alice" }, { nickname: "carol" }],
+  });
+  expect(reviews).toEqual([
+    {
+      id: 31,
+      author: { login: "alice", avatarUrl: null, htmlUrl: null },
+      authorId: "acct-31",
+      state: "APPROVED",
+      body: "",
+      submittedAt: "2026-01-02T00:00:00Z",
+      htmlUrl: null,
+    },
+    {
+      id: 32,
+      author: { login: "bob", avatarUrl: null, htmlUrl: null },
+      authorId: "{acct-32}",
+      state: "CHANGES_REQUESTED",
+      body: "",
+      submittedAt: "",
+      htmlUrl: null,
+    },
+  ]);
+  // The requested-reviewer count is not the branch-policy approval requirement.
+  expect(required).toBeNull();
+  expect(requestedReviewers).toBe(2);
+});
+
+test("normalizeBitbucketReviews keeps two accounts with the same nickname apart", () => {
+  const { reviews } = normalizeBitbucketReviews({
+    participants: [
+      { user: { id: 1, account_id: "acct-1", nickname: "same" }, approved: true },
+      { user: { id: 2, account_id: "acct-2", nickname: "same" }, approved: false, state: "changes_requested" },
+    ],
+  });
+  expect(reviews.map((r) => [r.authorId, r.state])).toEqual([
+    ["acct-1", "APPROVED"],
+    ["acct-2", "CHANGES_REQUESTED"],
+  ]);
+});
+
+test("normalizeBitbucketReviews has no required count and no requested reviewers without a reviewer list", () => {
+  const { reviews, required, requestedReviewers } = normalizeBitbucketReviews({
+    participants: [{ user: { id: 1, nickname: "alice" }, approved: true }],
+  });
+  expect(reviews).toHaveLength(1);
+  expect(required).toBeNull();
+  expect(requestedReviewers).toBe(0);
+  expect(normalizeBitbucketReviews(null)).toEqual({ reviews: [], required: null, requestedReviewers: 0 });
 });
 
 // ---------------------------------------------------------------------------

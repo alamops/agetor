@@ -41,8 +41,11 @@ process.env.AGETOR_CLAUDE_ARGS = "";
  */
 
 const createdTaskIds: string[] = [];
+const ORIGINAL_FAKE_CLAUDE_TURN_MS = process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
 
 if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
+  if (ORIGINAL_FAKE_CLAUDE_TURN_MS === undefined) delete process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
+  else process.env.AGETOR_FAKE_CLAUDE_TURN_MS = ORIGINAL_FAKE_CLAUDE_TURN_MS;
   const { db } = await import("./db.ts");
   const { cancelPendingForTask } = await import("./interactions.ts");
   for (const id of createdTaskIds.splice(0)) {
@@ -133,6 +136,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("(b) archive with force+stopRun on a task with 
   const { tasks, runs } = await import("./db.ts");
   const { __getFakeDriver } = await import("./agents.ts");
   const { registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
+
+  // Hold the fake turn open past the archive call. The generic fake resolves
+  // after ~20 ms, and a loaded CI shard can lose that race between `startTask`
+  // resolving and `archiveTask` checking the in-memory active map — the run
+  // then settles as `succeeded` and never exercises `stopActiveHandle`. The
+  // seam is read at spawn time; afterEach restores it.
+  process.env.AGETOR_FAKE_CLAUDE_TURN_MS = "1000";
 
   const taskId = await createClaudeTask("stopRun-active-run");
   const started = await startTask(taskId);

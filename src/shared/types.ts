@@ -5977,14 +5977,38 @@ export interface GitHubComment {
 
 export interface GitHubPullLineComment extends GitHubComment {
   path: string;
-  line: number;
+  /** The (end) line the comment anchors to. Null for a file-level review
+   *  comment, which GitHub reports with `subject_type: "file"` and no line. */
+  line: number | null;
   side: "LEFT" | "RIGHT";
+  /** First line of a multi-line comment range, when the provider exposes one
+   *  (GitHub `start_line`, GitLab `position.line_range.start`, Bitbucket
+   *  `inline.start_to`/`start_from`). Null/undefined for a single-line
+   *  comment; the range is always `startLine`–`line` inclusive. */
+  startLine?: number | null;
+  /** The line the comment was originally left on. Differs from `line` once
+   *  the hunk has moved — the UI marks that comment outdated. */
+  originalLine?: number | null;
+  originalStartLine?: number | null;
+  /** True when GitHub no longer anchors the comment to the current diff (the
+   *  API nulls `line` while keeping `original_line`). */
+  outdated?: boolean;
+  /** `"line"` for an inline comment, `"file"` for a review comment attached
+   *  to the file itself. Absent on older payloads means `"line"`. */
+  subjectType?: "line" | "file";
+  /** The review comment this one replies to, when the provider exposes the
+   *  parent id (GitHub `in_reply_to_id`, Bitbucket `parent.id`). Replies are
+   *  rendered under their root comment. */
+  inReplyToId?: number | null;
 }
 
 export interface GitHubCommentsResult {
   repo: string;
   itemNumber: number;
   comments: GitHubComment[];
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  conversation shown is only the first pages. */
+  truncated: boolean;
 }
 
 /**
@@ -6020,6 +6044,9 @@ export interface GitHubPullReviewCommentsResult {
   repo: string;
   pullNumber: number;
   comments: GitHubPullLineComment[];
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  inline comment list is only the first pages. */
+  truncated: boolean;
 }
 
 /** A resolvable review-comment thread (from GraphQL). `rootCommentId` is the
@@ -6039,6 +6066,68 @@ export interface GitHubPullReviewThreadsResult {
   /** True when GitHub reported more than the first page of review threads, so
    *  the resolve controls only cover the first 100. */
   truncated: boolean;
+  /** GitHub's branch-protection-aware verdict (`APPROVED`,
+   *  `CHANGES_REQUESTED`, `REVIEW_REQUIRED`), or null when the PR has no
+   *  review decision / the caller is anonymous. */
+  reviewDecision?: string | null;
+}
+
+/** A submitted code review on a pull/merge request. GitHub fills this from
+ *  `GET /pulls/:n/reviews`; GitLab from the MR's approval state (each approver
+ *  becomes an APPROVED review); Bitbucket from the PR's participants (an
+ *  approved or changes-requested participant becomes a review, and requested
+ *  reviewers still awaiting a verdict stay out of the list but count toward
+ *  the summary). */
+export interface GitHubPullReview {
+  id: number;
+  author: GitHubUser | null;
+  /** Stable provider account id when the payload exposes one (GitHub user id,
+   *  GitLab user id, Bitbucket `account_id`/`uuid`). Used to keep two
+   *  accounts that share a nickname/display name apart when reviews are
+   *  collapsed per reviewer. */
+  authorId?: string | null;
+  /** Canonical value — one of `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`,
+   *  `PENDING`, `DISMISSED`. Unknown provider values pass through verbatim so
+   *  a future state still renders (as a neutral badge) instead of vanishing. */
+  state: string;
+  body: string;
+  submittedAt: string;
+  htmlUrl: string | null;
+}
+
+/** Overall verdict for a PR, normalized across providers. */
+export type GitHubPullReviewDecision =
+  | "approved"
+  | "changes_requested"
+  | "review_required"
+  | "commented"
+  | "none";
+
+export interface GitHubPullReviewSummary {
+  decision: GitHubPullReviewDecision;
+  /** Number of reviewers whose latest submitted verdict is APPROVED. */
+  approvals: number;
+  /** Number of reviewers whose latest submitted verdict is CHANGES_REQUESTED. */
+  changesRequested: number;
+  /** Number of reviewers whose latest submitted verdict is COMMENTED. */
+  commented: number;
+  /** Provider-required approval count when it exposes one (GitLab), else null. */
+  required: number | null;
+}
+
+export interface GitHubPullReviewsResult {
+  repo: string;
+  pullNumber: number;
+  reviews: GitHubPullReview[];
+  summary: GitHubPullReviewSummary;
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  review list and summary describe only the first `GITHUB_COMMENTS_MAX_PAGES`
+   *  pages. */
+  truncated: boolean;
+  /** Set when the provider cannot expose review state (e.g. GitLab answers
+   *  404 for an approvals endpoint the instance does not support). This is
+   *  distinct from a verified empty review list. */
+  unavailable?: string | null;
 }
 
 export interface GitHubCheckRun {
