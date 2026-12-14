@@ -2,6 +2,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } from "./api-config.ts";
 import { dataDir } from "./db-path.ts";
 import {
+  activeRunCount,
   freezeLaunches,
   launchesInFlight,
   startOpencodeServerDriver,
@@ -14,6 +15,7 @@ import {
   reapIdleSessions,
   stopFxAutoResumeTimers,
   stopPostTurnHibernateTimers,
+  subscribeGlobal,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
@@ -26,6 +28,8 @@ import { ensureDisclaimedServer } from "./tmux-resolution.ts";
 import { closeTmuxControlClient } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
+import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
+import { KEEP_AWAKE_PREF } from "../shared/keep-awake.ts";
 import { startApiServer, attachedClientCount } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
@@ -201,6 +205,9 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // the lag sampler. Trimmed rows stay trimmed, the next boot resumes.
   stopRetentionTimers();
   stopLagMonitor();
+  // Release the sleep assertion now; the helper self-terminates too, but this
+  // is the prompt path (a handoff's next core arms its own).
+  stopKeepAwake();
   // A real stop (`agetor daemon stop`, the CLI daemon's idle exit) also stops the
   // OpenCode servers nothing is using; a hand-over to the app does not. Before
   // the driver is stopped: its turns and probe results say what is in use.
@@ -493,6 +500,27 @@ export async function runDaemon(): Promise<void> {
   usageIntervalTimer.unref();
 
 
+
+  // Keep the computer awake while this core has agent work (Settings →
+  // General → Power; src/bun/keep-awake.ts). A headless core — the login-item
+  // background host above all — can run for days, so it holds the assertion
+  // only while a run or launch is live, never merely because the core exists.
+  // The preference is read each boot; `PUT /preferences/keepAwake` re-applies
+  // a change without one. A failed read keeps the default (on). Set up before
+  // the gate opens, so the preference route always finds a live controller.
+  let keepAwakePref: string | null = null;
+  try {
+    keepAwakePref = await preferences.get(KEEP_AWAKE_PREF);
+  } catch (err) {
+    daemonLog(`couldn't read ${KEEP_AWAKE_PREF}, using the default: ${String(err)}`);
+  }
+  initKeepAwake({
+    role: "headless",
+    pref: keepAwakePref,
+    isActive: () => activeRunCount() > 0 || launchesInFlight() > 0,
+    subscribe: (onChange) => subscribeGlobal(() => onChange()),
+    log: daemonLog,
+  });
 
   // The boot restore is done: let the routes through.
   markBootReady();

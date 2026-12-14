@@ -2,6 +2,7 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { KEEP_AWAKE_PREF } from "../shared/keep-awake.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
 // Top-level, before any db.ts/server.ts import (db.ts captures the data dir at
@@ -64,4 +65,16 @@ test("other preference keys are unaffected for both callers", async () => {
   expect((await put("lastEffort:gemini", cliToken, "b")).status).toBe(204);
   expect(preferences.get("lastModel:gemini")).toBe("a");
   expect(preferences.get("lastEffort:gemini")).toBe("b");
+});
+
+test("PUT /preferences/keepAwake stores only a normalized mode", async () => {
+  // The route owns this key's shape (src/bun/server.ts): a value selects
+  // behavior, so an unknown string falls back to the default rather than
+  // being stored verbatim.
+  expect((await put(KEEP_AWAKE_PREF, appToken, "off")).status).toBe(204);
+  expect(preferences.get(KEEP_AWAKE_PREF)).toBe("off");
+  expect((await put(KEEP_AWAKE_PREF, cliToken, "tasks")).status).toBe(204);
+  expect(preferences.get(KEEP_AWAKE_PREF)).toBe("tasks");
+  expect((await put(KEEP_AWAKE_PREF, appToken, "not-a-mode")).status).toBe(204);
+  expect(preferences.get(KEEP_AWAKE_PREF)).toBe("app");
 });

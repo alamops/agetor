@@ -27,6 +27,13 @@ import { SavedPromptsSection } from "@/components/settings/SavedPromptsSection";
 import { useFontSize } from "@/components/font-size-provider";
 import { useTheme } from "@/components/theme-provider";
 import { isMacPlatform } from "@/lib/platform";
+import {
+  DEFAULT_KEEP_AWAKE_PREFERENCE,
+  KEEP_AWAKE_OPTIONS,
+  KEEP_AWAKE_PREF,
+  parseKeepAwakePreference,
+  type KeepAwakePreference,
+} from "../../../shared/keep-awake.ts";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
 import { ONBOARDING_DISMISSED_PREF } from "@/lib/onboarding";
 import {
@@ -340,6 +347,9 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
   // Only the literal stored value "false" reads as off in this UI; unset or
   // anything else reads as on.
   const [disclaimSpawnedAgents, setDisclaimSpawnedAgents] = useState(true);
+  // Settings → General → Power. The core reads the same stored value at boot
+  // and applies a write immediately (src/bun/keep-awake.ts).
+  const [keepAwake, setKeepAwake] = useState<KeepAwakePreference>(DEFAULT_KEEP_AWAKE_PREFERENCE);
   const [view, setView] = useState<SettingsView>(() => entryView(initialSection, initialAgentProfileId, initialStackHistoryId));
   // The view (and a per-open counter) must be correct on the very FIRST commit
   // after the modal opens: the dialog stays mounted while closed, and an
@@ -426,6 +436,7 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
     setBundledTmuxAvailable(tmux.bundledAvailable);
     // keep in sync with DISCLAIM_PREF_KEY in src/bun/disclaim.ts
     setDisclaimSpawnedAgents(prefs["disclaimSpawnedAgents"] !== "false");
+    setKeepAwake(parseKeepAwakePreference(prefs[KEEP_AWAKE_PREF]));
   };
 
   const onPickTmuxSource = async (source: "system" | "bundled") => {
@@ -469,6 +480,17 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
       // mirrors App.tsx's onStickyUserMessagesChange guard so a subsequent
       // click can't be stomped by an older, now-resolving request.
       setDisclaimSpawnedAgents((current) => current === enabled ? !enabled : current);
+    });
+  };
+
+  const onKeepAwakeChange = (next: KeepAwakePreference) => {
+    const previous = keepAwake;
+    setKeepAwake(next);
+    // Best-effort, like the disclaim switch: revert only if this failed write
+    // is still the latest selection, so a newer click can't be stomped by an
+    // older, now-resolving request.
+    void api.setPreference(KEEP_AWAKE_PREF, next).catch(() => {
+      setKeepAwake((current) => (current === next ? previous : current));
     });
   };
 
@@ -832,6 +854,8 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
                       onStickyUserMessagesChange={onStickyUserMessagesChange}
                       disclaimSpawnedAgents={disclaimSpawnedAgents}
                       onDisclaimSpawnedAgentsChange={onDisclaimSpawnedAgentsChange}
+                      keepAwake={keepAwake}
+                      onKeepAwakeChange={onKeepAwakeChange}
                       onClose={closeModal}
                     />
                   );
@@ -1282,9 +1306,9 @@ function ArchivedHistorySection() {
   );
 }
 
-/** A General-page group heading. Groups: Appearance, Tasks, Privacy & security,
- *  Background, Getting started. Harness-specific rows live on the Harnesses
- *  page, under Behaviour. */
+/** A General-page group heading. Groups: Appearance, Power, Tasks, Privacy &
+ *  security, Background, Getting started. Harness-specific rows live on the
+ *  Harnesses page, under Behaviour. */
 function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-3" aria-label={title} data-testid={`settings-group-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
@@ -1302,6 +1326,8 @@ function GeneralSection({
   onStickyUserMessagesChange,
   disclaimSpawnedAgents,
   onDisclaimSpawnedAgentsChange,
+  keepAwake,
+  onKeepAwakeChange,
   onClose,
 }: {
   payload: HarnessesPayload;
@@ -1311,6 +1337,8 @@ function GeneralSection({
   onStickyUserMessagesChange: (sticky: boolean) => void;
   disclaimSpawnedAgents: boolean;
   onDisclaimSpawnedAgentsChange: (enabled: boolean) => void;
+  keepAwake: KeepAwakePreference;
+  onKeepAwakeChange: (next: KeepAwakePreference) => void;
   /** Closes the Settings dialog — used by "Show getting started guide" so the
    *  onboarding checklist underneath is visible after replaying it. */
   onClose: () => void;
@@ -1414,6 +1442,30 @@ function GeneralSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             Keep your latest sent message visible while its response scrolls. Turn this off for a standard chat list.
+          </p>
+        </section>
+      </SettingsGroup>
+
+      <SettingsGroup title="Power">
+        <section className="space-y-1">
+          <label htmlFor="keep-awake" className="text-xs text-muted-foreground">
+            Keep this computer awake
+          </label>
+          <Select
+            id="keep-awake"
+            data-testid="keep-awake-select"
+            value={keepAwake}
+            onChange={(e) => onKeepAwakeChange(e.target.value as KeepAwakePreference)}
+          >
+            {KEEP_AWAKE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+          <p className="text-[11px] text-muted-foreground">
+            Prevents the computer from sleeping, so a long agent response isn't cut off. The screen can still turn off.
+            In the background, Agetor only holds it while tasks are running.
           </p>
         </section>
       </SettingsGroup>
