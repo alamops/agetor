@@ -134,12 +134,15 @@ installed, the task's model offered, not cooling and not quota-blocked.
   a task that reached the retry cap, one retry floor out. Reaching the cap
   records a one-shot `allExhausted.capBypass`; the firing path (`fireAutoRetry`
   / `fireHarnessAutoRetryInner`, including its busy deferral) accepts that one
-  start and clears the marker, so other retries keep the normal three-attempt
-  cap. Enabling the primary therefore resumes its tasks instead of leaving
-  them parked until another member's reset or a manual Run. A cooldown clear
-  keeps its own, narrower re-arm (`rearmRetriesAfterCooldownClear`): it cannot
-  fix a disabled or logged-out member, so a `no-usable-member` block is left
-  alone.
+  start and clears the marker once the successor run is durably identified. An
+  unspent grant survives a replan that finds only cooling accounts (the next
+  timer is armed with the grant still set) and a boot recovery of a retry
+  interrupted before its successor run row existed; settled failures keep the
+  normal three-attempt cap. Enabling the primary therefore resumes its tasks
+  instead of leaving them parked until another member's reset or a manual Run.
+  A cooldown clear keeps its own, narrower re-arm
+  (`rearmRetriesAfterCooldownClear`): it cannot fix a disabled or logged-out
+  member, so a `no-usable-member` block is left alone.
 
 Returning to the primary is deliberately **not** a mid-turn timer: a live turn
 is never interrupted for it (the grill rejected that churn), and an idle task

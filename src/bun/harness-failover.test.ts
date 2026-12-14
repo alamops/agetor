@@ -264,6 +264,37 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
     await stacks.harnessStacks.clearLimitState(b);
     await stacks.harnessStacks.delete(stack.id);
   });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unspent cap bypass survives an all-exhausted replan and is spent only by a started retry", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "cap-bypass-replan", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(a);
+    const now = Date.now();
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
+      allExhausted: {
+        at: now, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null, reason: "quota",
+      },
+    });
+    const plan = { kind: "all-exhausted" as const, earliestResetAtMs: now + 60_000, skipped: [] };
+
+    // The granted retry fired while every account was cooling: keep the grant
+    // and arm the reset, instead of treating the cap as final and blocking.
+    const kept = await fo.planExhausted(taskId, plan, now, { startedThisAttempt: false, capBypass: true });
+    expect(kept?.allExhausted?.capBypass).toBe(true);
+    expect(kept?.allExhausted?.nextAttemptAt).toBeGreaterThan(now);
+    expect(kept?.allExhausted?.attempts).toBe(3);
+    fo.cancelAutoRetry(taskId);
+
+    // Once the retry starts, the grant is spent: the normal cap applies and a
+    // subsequent replan blocks with no timer.
+    const spent = await fo.planExhausted(taskId, plan, now, { startedThisAttempt: true, capBypass: true });
+    expect(spent?.allExhausted?.capBypass).toBeUndefined();
+    expect(spent?.allExhausted?.nextAttemptAt).toBe(0);
+    expect(spent?.allExhausted?.attempts).toBe(3);
+    await stacks.harnessStacks.delete(stack.id);
+  });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("cooldown and boot recovery", () => {
@@ -630,6 +661,41 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cooldown and boot recovery", () => {
     expect(state.nextAttemptAt).toBe(0);
     await stacks.harnessStacks.delete(stack.id);
   });
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot recovers a capped in-flight retry while its cap bypass is unspent", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "in-flight-cap-bypass", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(a);
+    const now = Date.now();
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id,
+      position: 0,
+      count: 2,
+      tried: [],
+      pendingSwap: null,
+      allExhausted: {
+        at: now,
+        attempts: 3,
+        max: 3,
+        nextAttemptAt: 0,
+        earliestResetAtMs: null,
+        reason: "quota",
+        inFlight: true,
+        capBypass: true,
+      },
+      lastMove: null,
+    });
+    await fo.rearmAutoRetries(now);
+    const state = dbm.tasks.get(taskId)!.harnessState!.allExhausted!;
+    // A crash in the pre-insertion window is not a started retry: recover the
+    // granted attempt instead of dropping it at the cap.
+    expect(state.inFlight ?? false).toBe(false);
+    expect(state.nextAttemptAt).toBeGreaterThan(now);
+    expect(state.capBypass).toBe(true);
+    fo.cancelAutoRetry(taskId);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a manual move with a recorded but missing transcript refuses instead of starting fresh", async () => {
     const a = account();
     const b = account();

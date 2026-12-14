@@ -571,6 +571,11 @@ export function planExhausted(
      *  unread follow-ups. `undefined` carries the existing marker, `null`
      *  clears it. */
     cleanRetryOf?: string | null;
+    /** An unspent one-shot grant from re-enabling the account. A replan that
+     *  finds only cooling accounts must keep it while it arms the next timer,
+     *  so the cooldown expiry starts the granted retry. Honored only when no
+     *  retry started (`startedThisAttempt !== true`). */
+    capBypass?: boolean;
   } = {},
 ): Promise<TaskHarnessState | null> {
   return updateTaskState(taskId, async (state, task) => {
@@ -583,7 +588,14 @@ export function planExhausted(
     const cleanRetryOf = opts.cleanRetryOf === undefined ? base.allExhausted?.cleanRetryOf : opts.cleanRetryOf ?? undefined;
     const priorAttempts = base.allExhausted?.attempts ?? 0;
     const attempts = opts.startedThisAttempt === false ? priorAttempts : priorAttempts + 1;
-    const capReached = attempts >= HARNESS_STACK_RETRY_MAX;
+    // A grant only covers a retry that has not started yet; once it starts,
+    // the normal attempt cap applies to everything after it. An unspent grant
+    // already on the state is inherited, so any replan (a fired retry finding
+    // only cooling accounts, a limit settlement) keeps it.
+    const granted = opts.capBypass ?? (base.allExhausted?.capBypass === true);
+    const capBypass = granted === true && opts.startedThisAttempt !== true;
+    const capReached = attempts >= HARNESS_STACK_RETRY_MAX && !capBypass;
+    const bypassField = capBypass ? { capBypass: true } : {};
     const earliest = plan.earliestResetAtMs;
     // A `none-usable` with only disabled/logged-out/model reasons has no reset
     // to wait for — no timer, block until the user fixes it.
@@ -598,6 +610,7 @@ export function planExhausted(
           nextAttemptAt: 0,
           earliestResetAtMs: null,
           reason: "no-usable-member",
+          ...bypassField,
           ...reasonsField,
         },
       };
@@ -630,6 +643,7 @@ export function planExhausted(
         earliestResetAtMs: earliest,
         reason: plan.kind === "none-usable" ? "no-usable-member" : "quota",
         ...(cleanRetryOf ? { cleanRetryOf } : {}),
+        ...bypassField,
         ...reasonsField,
       },
     };

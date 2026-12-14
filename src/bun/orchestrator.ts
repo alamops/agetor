@@ -6787,7 +6787,18 @@ async function spawnSwapContinuation(args: {
   const retryMarker = (await tasks.get(taskId))?.harnessState?.allExhausted;
   if (retryMarker) {
     await patchTaskState(taskId, (state) => (
-      state.allExhausted ? { allExhausted: { ...state.allExhausted, inFlight: true, attemptRunId: newRunId } } : {}
+      state.allExhausted
+        ? {
+          allExhausted: {
+            ...state.allExhausted,
+            inFlight: true,
+            attemptRunId: newRunId,
+            // The successor is now durably identified: the one-shot grant has
+            // been spent, so a later failure keeps the normal cap.
+            capBypass: undefined,
+          },
+        }
+        : {}
     ));
   }
   // The move committed and its successor run exists: one history row, with both
@@ -8917,7 +8928,12 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   const now = Date.now();
   const plan = await planRetryMember(live, { now });
   if (plan.kind !== "next") {
-    await planExhaustedTracked(taskId, plan, now, { startedThisAttempt: false });
+    // The granted cap bypass has not been spent: keep it while re-arming for
+    // the cooling accounts, so their cooldown expiry starts that retry.
+    await planExhaustedTracked(taskId, plan, now, {
+      startedThisAttempt: false,
+      capBypass: live.harnessState?.allExhausted?.capBypass === true,
+    });
     return;
   }
   const toHarness = await resolveHarness(plan.member.harnessId);
@@ -8988,11 +9004,12 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
       // exhausted, so the cap counts started retries rather than timer
       // firings. No `attemptRunId` yet — the successor stamps it right after
       // its run row exists, and a crash before that is a mid-spawn
-      // interruption to re-arm, not a settle. `capBypass` was a one-shot grant
-      // for THIS start: drop it now so a later failure keeps the normal cap.
+      // interruption to re-arm, not a settle. An unspent `capBypass` grant
+      // stays set through this pre-insertion window; `spawnSwapContinuation`
+      // consumes it when it stamps the successor's `attemptRunId`, so a crash
+      // here can still recover the granted retry.
       allExhausted: {
         ...(state?.allExhausted ?? exhausted),
-        capBypass: undefined,
         inFlight: true,
         attemptRunId: undefined,
         nextAttemptAt: 0,

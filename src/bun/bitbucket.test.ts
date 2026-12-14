@@ -734,7 +734,7 @@ function bitbucketCommentJson(id: number): Record<string, unknown> {
   };
 }
 
-test("readJsonBodyWithin preserves an error body that arrives and times out a stalled stream", async () => {
+test("readJsonBodyWithin preserves an error body that arrives and cancels a stalled source", async () => {
   const arriving = await readJsonBodyWithin(
     new Response(JSON.stringify({ error: { message: "boom" } })),
     100,
@@ -742,11 +742,17 @@ test("readJsonBodyWithin preserves an error body that arrives and times out a st
   expect(arriving).toEqual({ body: { error: { message: "boom" } }, timedOut: false });
 
   // A body that never ends after the headers arrived: the collector's own
-  // deadline must return instead of hanging on res.json().
-  const stalled = new Response(new ReadableStream({ start() {} }));
+  // deadline must return instead of hanging, AND cancel the underlying source
+  // (owning the reader, not just racing res.json()).
+  let cancelled = false;
+  const stalled = new Response(new ReadableStream({
+    start() {},
+    cancel() { cancelled = true; },
+  }));
   const started = Date.now();
   const out = await readJsonBodyWithin(stalled, 20);
   expect(out).toEqual({ body: null, timedOut: true });
+  expect(cancelled).toBe(true);
   expect(Date.now() - started).toBeLessThan(1000);
 });
 
@@ -803,6 +809,34 @@ test("getBitbucketIssueThread propagates the comments page-cap flag", async () =
     if (!res.ok) return;
     expect(res.comments).toHaveLength(5);
     expect(res.truncated).toBe(true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getBitbucketIssueThread keeps loaded comments and marks a later-page failure partial", async () => {
+  const repo = makeBitbucketRepo("acme", "apppartial");
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/apppartial/issues/7/comments";
+  const mock = mockGitHubFetch([
+    { match: /\/issues\/7$/, json: bitbucketIssueJson() },
+    {
+      match: new RegExp(`^${base}\\?pagelen=30$`),
+      json: {
+        values: [bitbucketCommentJson(1)],
+        next: `${base}?pagelen=30&page=2`,
+      },
+    },
+    { match: /page=2$/, status: 500, json: { type: "error", error: { message: "later page exploded" } } },
+  ]);
+  try {
+    const res = await getBitbucketIssueThread(repo, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // The page that loaded is kept; the thread is incomplete, and the reason
+    // travels so the prompt/snapshot can say "partial" instead of "not fetched".
+    expect(res.comments.map((c) => c.id)).toEqual([1]);
+    expect(res.truncated).toBe(true);
+    expect(res.commentsError).toContain("later page exploded");
   } finally {
     mock.restore();
   }

@@ -1739,7 +1739,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear and the one
       await waitFor(
         () => {
           const rows = db.runs.listForTask(capped.id);
-          return rows.length >= 2 && rows.every((r) => r.status !== "running");
+          return rows.length >= 2
+            && rows.every((r) => r.status !== "running")
+            && (db.tasks.get(capped.id)?.harnessState?.allExhausted ?? null) === null;
         },
         8000,
       );
