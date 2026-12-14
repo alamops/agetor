@@ -31,6 +31,7 @@ const {
   buildIssuesBBQL,
   sortParam,
   bitbucketViewerUuid,
+  readJsonBodyWithin,
   BITBUCKET_OPEN_ISSUE_STATES,
   BITBUCKET_CHECK_STATE_MAP,
   BITBUCKET_MERGE_STRATEGY,
@@ -733,6 +734,28 @@ function bitbucketCommentJson(id: number): Record<string, unknown> {
   };
 }
 
+test("readJsonBodyWithin preserves an error body that arrives and cancels a stalled source", async () => {
+  const arriving = await readJsonBodyWithin(
+    new Response(JSON.stringify({ error: { message: "boom" } })),
+    100,
+  );
+  expect(arriving).toEqual({ body: { error: { message: "boom" } }, timedOut: false });
+
+  // A body that never ends after the headers arrived: the collector's own
+  // deadline must return instead of hanging, AND cancel the underlying source
+  // (owning the reader, not just racing res.json()).
+  let cancelled = false;
+  const stalled = new Response(new ReadableStream({
+    start() {},
+    cancel() { cancelled = true; },
+  }));
+  const started = Date.now();
+  const out = await readJsonBodyWithin(stalled, 20);
+  expect(out).toEqual({ body: null, timedOut: true });
+  expect(cancelled).toBe(true);
+  expect(Date.now() - started).toBeLessThan(1000);
+});
+
 test("getBitbucketIssueThread happy path normalizes the issue and its comments", async () => {
   const repo = makeBitbucketRepo("acme", "app");
   const mock = mockGitHubFetch([
@@ -752,12 +775,68 @@ test("getBitbucketIssueThread happy path normalizes the issue and its comments",
     expect(res.item.htmlUrl).toBe("https://bitbucket.org/acme/app/issues/7");
     expect(res.item.sourcePath).toBeNull();
     expect(res.comments.map((c) => c.id)).toEqual([1, 2]);
-    // Bitbucket's comments adapter drains every page itself — no page-count
-    // cap the way GitHub/GitLab have, so this is always false.
+    // Bitbucket's comments adapter drains the pages it follows itself; a walk
+    // that completed inside the page cap reports truncated false. The cap and
+    // later-page-failure cases are covered in bitbucket-network.test.ts.
     expect(res.truncated).toBe(false);
     // The adapter never resolves gh/glab availability — Bitbucket has no
     // re-fetch CLI at all, and the facade never fills one in for it either.
     expect(res.refetchCommand).toBeNull();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getBitbucketIssueThread propagates the comments page-cap flag", async () => {
+  const repo = makeBitbucketRepo("acme", "apptrunc");
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/apptrunc/issues/7/comments";
+  const page = (id: number, next?: string) => ({
+    values: [bitbucketCommentJson(id)],
+    ...(next ? { next } : {}),
+  });
+  const mock = mockGitHubFetch([
+    { match: /\/issues\/7$/, json: bitbucketIssueJson() },
+    { match: new RegExp(`^${base}\\?pagelen=30$`), json: page(1, `${base}?pagelen=30&page=2`) },
+    { match: /page=2$/, json: page(2, `${base}?pagelen=30&page=3`) },
+    { match: /page=3$/, json: page(3, `${base}?pagelen=30&page=4`) },
+    { match: /page=4$/, json: page(4, `${base}?pagelen=30&page=5`) },
+    // The cap (4 extra pages) stops the walk with page 6 still available.
+    { match: /page=5$/, json: page(5, `${base}?pagelen=30&page=6`) },
+  ]);
+  try {
+    const res = await getBitbucketIssueThread(repo, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(5);
+    expect(res.truncated).toBe(true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getBitbucketIssueThread keeps loaded comments and marks a later-page failure partial", async () => {
+  const repo = makeBitbucketRepo("acme", "apppartial");
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/apppartial/issues/7/comments";
+  const mock = mockGitHubFetch([
+    { match: /\/issues\/7$/, json: bitbucketIssueJson() },
+    {
+      match: new RegExp(`^${base}\\?pagelen=30$`),
+      json: {
+        values: [bitbucketCommentJson(1)],
+        next: `${base}?pagelen=30&page=2`,
+      },
+    },
+    { match: /page=2$/, status: 500, json: { type: "error", error: { message: "later page exploded" } } },
+  ]);
+  try {
+    const res = await getBitbucketIssueThread(repo, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // The page that loaded is kept; the thread is incomplete, and the reason
+    // travels so the prompt/snapshot can say "partial" instead of "not fetched".
+    expect(res.comments.map((c) => c.id)).toEqual([1]);
+    expect(res.truncated).toBe(true);
+    expect(res.commentsError).toContain("later page exploded");
   } finally {
     mock.restore();
   }

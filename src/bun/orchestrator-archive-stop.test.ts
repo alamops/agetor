@@ -145,6 +145,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("(b) archive with force+stopRun on a task with 
   process.env.AGETOR_FAKE_CLAUDE_TURN_MS = "1000";
 
   const taskId = await createClaudeTask("stopRun-active-run");
+  // The 1000 ms fake-turn setting above keeps the run active across the
+  // archive call below.
   const started = await startTask(taskId);
   if (!("runId" in started)) throw new Error("expected the run to start");
   const runId = started.runId;

@@ -768,6 +768,49 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness account roots and the CLI path gat
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /harnesses/:id on a stack member", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("enabling a stack member re-arms a blocked task that was waiting for it", async () => {
+    const ids = ["en-a", "en-b"].map((x) => `api-${x}-${randomUUID().slice(0, 6)}`);
+    for (const id of ids) {
+      const home = path.join(DATA_DIR, "homes", id);
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, ".credentials.json"), "{}");
+      db.harnesses.insert({ id, kind: "claude-code", label: id, home, env: {} } as never);
+    }
+    db.harnesses.setEnabled(ids[0]!, false);
+    const created = await call("POST", "/harness-stacks", {
+      label: "enable-rearm", kind: "claude-code", members: ids, mirrorMode: "safe",
+    });
+    expect(created.status).toBe(201);
+    const stackId = created.body.stack.id as string;
+    const taskId = seedTaskRow({ agent: ids[1]!, column: "blocked" });
+    const now = Date.now();
+    db.tasks.setHarnessState(taskId, {
+      stackId, position: 1, count: 2, tried: [], pendingSwap: null, lastMove: null,
+      // The primary was disabled, so nothing could reset by itself: no timer.
+      allExhausted: {
+        at: now, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null,
+        reason: "no-usable-member",
+      },
+    });
+    try {
+      const res = await call("PATCH", `/harnesses/${ids[0]}`, { enabled: true });
+      expect(res.status).toBe(200);
+      const failover = await import("./harness-failover.ts");
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && (db.tasks.get(taskId)?.harnessState?.allExhausted?.nextAttemptAt ?? 0) <= 0) {
+        await Bun.sleep(20);
+      }
+      const ex = db.tasks.get(taskId)!.harnessState!.allExhausted!;
+      expect(ex.nextAttemptAt).toBeGreaterThan(0);
+      expect(failover.hasArmedAutoRetry(taskId)).toBe(true);
+      failover.cancelAutoRetry(taskId);
+    } finally {
+      await call("DELETE", `/harness-stacks/${stackId}`);
+      db.tasks.delete(taskId);
+      for (const id of ids) db.harnesses.delete(id);
+    }
+  }, 60_000);
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("refuses re-pointing a member at another member's config root (also via a symlink), allows its own new root", async () => {
     const ids = ["a", "b"].map((x) => `api-s5-${x}-${randomUUID().slice(0, 6)}`);
     for (const id of ids) {

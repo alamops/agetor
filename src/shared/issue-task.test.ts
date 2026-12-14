@@ -514,6 +514,21 @@ describe("renderIssueThreadMarkdown — commentsError", () => {
     expect(md).toContain("## Comments (0)");
     expect(md).not.toContain("not fetched");
   });
+
+  test("loaded comments + commentsError keep the thread and mark it partial", () => {
+    const comments = [makeComment({ id: 1, body: "First comment." })];
+    const md = renderIssueThreadMarkdown({
+      ...makeThread({ comments, truncated: true }),
+      commentsError: COMMENTS_ERROR,
+    });
+    expect(md).toContain(`- Comments: 1 (partial — ${COMMENTS_REASON})`);
+    expect(md).toContain("- Thread partial — some comments could not be fetched");
+    expect(md).not.toContain("- Thread truncated at the fetch cap");
+    expect(md).not.toContain("- Comments: not fetched");
+    expect(md).toContain("## Comments (1)");
+    expect(md).toContain("First comment.");
+    expect(md).toContain("_(thread is partial — some comments could not be fetched:");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -703,6 +718,20 @@ describe("buildIssueTaskPrompt", () => {
       expect(prompt).not.toContain("## Thread");
       expect(prompt).not.toContain("not fetched");
     });
+
+    test("loaded comments + commentsError inline the thread and warn it is partial", () => {
+      const comments = [makeComment({ id: 1, body: "First comment." })];
+      const t = makeThread({ comments, truncated: true, commentsError: COMMENTS_ERROR });
+      const { prompt, inlinedComments } = buildIssueTaskPrompt({ ...t, snapshotAttached: true });
+      expect(prompt).toContain(`Comments: 1 (partial — ${COMMENTS_REASON})`);
+      expect(prompt).not.toContain("Comments: not fetched");
+      expect(prompt).toContain("## Thread");
+      expect(prompt).toContain("First comment.");
+      expect(prompt).toContain("_(thread is partial — some comments could not be fetched)_");
+      expect(prompt).not.toContain("thread truncated at the fetch cap");
+      expect(inlinedComments).toBe(1);
+      expect(prompt).toContain("issue body + 1 comments (partial — some comments could not be fetched)");
+    });
   });
 });
 
@@ -719,13 +748,19 @@ describe("snapshotParagraph", () => {
     expect(snapshotParagraph(7, 3, true)).toContain(", truncated at the fetch cap)");
   });
 
-  test("snapshotParagraph says comments were not fetched when commentsError is set, ignoring commentCount/truncated", () => {
-    expect(snapshotParagraph(7, 3, false, "some hint")).toBe(
+  test("snapshotParagraph says comments were not fetched when no comments loaded", () => {
+    expect(snapshotParagraph(7, 0, false, "some hint")).toBe(
       "The complete thread snapshot (issue body (comments were not fetched)) is saved as `issue-7-thread.md`, "
         + 'listed under "Referenced files/folders" below — read it if the inline excerpt is cut short.',
     );
-    expect(snapshotParagraph(7, 3, true, "some hint")).not.toContain("truncated at the fetch cap");
-    expect(snapshotParagraph(7, 3, false, "some hint")).not.toContain("all 3 comments");
+    expect(snapshotParagraph(7, 0, true, "some hint")).not.toContain("truncated at the fetch cap");
+  });
+
+  test("snapshotParagraph marks a partial thread when comments loaded alongside commentsError", () => {
+    expect(snapshotParagraph(7, 3, false, "some hint")).toContain(
+      "issue body + 3 comments (partial — some comments could not be fetched)",
+    );
+    expect(snapshotParagraph(7, 3, false, "some hint")).not.toContain("comments were not fetched");
   });
 
   test("snapshotParagraph is unaffected when commentsError is omitted or null", () => {

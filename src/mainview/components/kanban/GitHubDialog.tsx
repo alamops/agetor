@@ -1231,11 +1231,13 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     mergeabilitySeq.current += 1;
     commitsSeq.current += 1;
     linkedIssuesSeq.current += 1;
+    commentSeq.current += 1;
     // `reviewCommentSeq` / `reviewsSeq` are deliberately NOT reset here: their
     // per-PR request ids must stay monotonic across a filter reset, or an
     // in-flight response from before the reset could match a fresh request's
     // reused id and overwrite the new data. Cache maps are cleared below; the
-    // counters only ever grow.
+    // counters only ever grow. `commentSeq` is a single counter, so bumping it
+    // invalidates any regular-comments fetch still in flight.
     // Only pop an open detail or compose view back to the list — a manager
     // panel (still showing the filter controls) should survive a filter
     // edit. Functional update so `view` doesn't need to be a dep (popping
@@ -2789,11 +2791,17 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     const itemPath = item.sourcePath ?? projectPath;
     const body = (commentDrafts[itemKey(item)] ?? "").trim();
     if (!projectPath || !body || commentSubmitting[itemKey(item)]) return;
+    // The filter reset clears every comment cache; a submission that finishes
+    // after it must not repopulate one (reopening the issue should fetch the
+    // full conversation).
+    const cacheEpoch = commentSeq.current;
     setCommentSubmitting((cur) => ({ ...cur, [itemKey(item)]: true }));
     setCommentErrors((cur) => ({ ...cur, [itemKey(item)]: undefined }));
     try {
       const { comment } = await api.createGitHubComment({ path: itemPath, number: item.number, body, kind: item.kind });
-      setComments((cur) => ({ ...cur, [itemKey(item)]: [...(cur[itemKey(item)] ?? []), comment] }));
+      if (cacheEpoch === commentSeq.current) {
+        setComments((cur) => ({ ...cur, [itemKey(item)]: [...(cur[itemKey(item)] ?? []), comment] }));
+      }
       setCommentDrafts((cur) => ({ ...cur, [itemKey(item)]: "" }));
     } catch (e) {
       setCommentErrors((cur) => ({ ...cur, [itemKey(item)]: e instanceof Error ? e.message : String(e) }));

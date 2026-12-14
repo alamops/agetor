@@ -661,6 +661,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketComments excludes inline and soft
     expect(res.ok).toBe(true);
     if (!res.ok) throw new Error(res.error);
     expect(res.comments.map((c) => c.id)).toEqual([1]);
+    // A completed single-page walk is not truncated and carries no page error.
+    expect(res.truncated).toBe(false);
+    expect(res.commentsError).toBeNull();
   } finally {
     mock.restore();
   }
@@ -688,6 +691,46 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketComments follows the body `next` 
     if (!res.ok) throw new Error(res.error);
     expect(res.comments.map((c) => c.id)).toEqual([1, 2, 3, 4, 5]);
     expect(mock.calls).toHaveLength(5); // 1 first page + 4 extra pages, capped
+    // The cap stopped the walk with a sixth page still available: report the
+    // list as truncated, and do not confuse that with a page failure.
+    expect(res.truncated).toBe(true);
+    expect(res.commentsError).toBeNull();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a later comments page failure is reported as a partial list, not as truncation", async () => {
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7/comments";
+  const mock = mockGitHubFetch([
+    {
+      match: new RegExp(`^${base}\\?pagelen=30$`),
+      json: {
+        values: [
+          { id: 1, content: { raw: "top-level" }, links: { html: { href: "https://x/1" } } },
+          { id: 2, content: { raw: "inline" }, inline: { path: "a.ts", to: 1 }, links: { html: { href: "https://x/2" } } },
+        ],
+        next: `${base}?pagelen=30&page=2`,
+      },
+    },
+    { match: /page=2$/, status: 500, json: { type: "error", error: { message: "later page exploded" } } },
+  ]);
+  try {
+    const comments = await listBitbucketComments(REPO, 7, "pulls");
+    expect(comments.ok).toBe(true);
+    if (!comments.ok) throw new Error(comments.error);
+    // Page 1 landed; page 2 failed. That is a partial list, not a page-cap
+    // truncation, so `truncated` stays false and the failure is named.
+    expect(comments.comments.map((c) => c.id)).toEqual([1]);
+    expect(comments.truncated).toBe(false);
+    expect(comments.commentsError).toContain("later page exploded");
+
+    const review = await listBitbucketPullReviewComments(REPO, 7);
+    expect(review.ok).toBe(true);
+    if (!review.ok) throw new Error(review.error);
+    expect(review.comments.map((c) => c.id)).toEqual([2]);
+    expect(review.truncated).toBe(false);
+    expect(review.commentsError).toContain("later page exploded");
   } finally {
     mock.restore();
   }
@@ -786,6 +829,10 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketPullReviewComments keeps ONLY inl
     if (!res.ok) throw new Error(res.error);
     expect(res.comments.map((c) => c.id)).toEqual([2, 3]);
     expect(mock.calls).toHaveLength(2);
+    // The walk followed every page and completed: no page-cap truncation and
+    // no later-page failure.
+    expect(res.truncated).toBe(false);
+    expect(res.commentsError).toBeNull();
   } finally {
     mock.restore();
   }

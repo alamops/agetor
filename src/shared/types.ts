@@ -527,6 +527,7 @@ export type HarnessSwapTrigger =
   | "manual"       // a same-stack account change from the picker/CLI, or switch-now on an idle task
   | "scheduled"    // switch-now requested during a live turn, applied when the turn ended
   | "unavailable"  // Run/message found the account removed/disabled/logged out and moved on
+  | "return-primary" // Run/message found a usable primary again and moved a task back to it
   | "boot-resume"  // a swap or manual switch the core completed after a restart
   | "blocked";     // no move: every account was out of quota or unusable
 
@@ -683,6 +684,12 @@ export interface TaskHarnessState {
      *  ends the retry without running it (cancel, manual message, cap) stashes
      *  that run's unread follow-ups to the backlog from these persisted rows. */
     cleanRetryOf?: string;
+    /** One-shot permission to start a retry even though `attempts` already
+     *  reached `HARNESS_STACK_RETRY_MAX`. Set only by the user re-enabling an
+     *  account (`rearmRetriesAfterHarnessEnable`), cleared once that retry
+     *  starts; every other retry keeps the normal cap. Optional so older state
+     *  still parses. */
+    capBypass?: boolean;
     /** Why each member could not take the task when it blocked (banners,
      *  `agetor show`). Optional so older state still parses. */
     memberReasons?: HarnessMemberReason[];
@@ -690,13 +697,22 @@ export interface TaskHarnessState {
   /** The last automatic move, for a visible note in the UI. `manual-switch`
    *  is the user switching accounts inside one stack (which preserves the
    *  conversation) — not a member leaving or being unavailable. `switch-now`
-   *  is the "Switch to next account" action (idle, or scheduled at turn end). */
+   *  is the "Switch to next account" action (idle, or scheduled at turn end).
+   *  `primary-return` is the automatic move back to the head of the stack once
+   *  it can serve the task again (see docs/architecture/harness-stacks.md). */
   lastMove: {
     from: string;
     to: string;
     at: number;
-    reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now";
+    reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now" | "primary-return";
   } | null;
+  /** True when an AUTOMATIC move (a provider limit, an all-exhausted retry or
+   *  an unavailable member) last placed the task on its current account.
+   *  `prepareTaskHarness` only returns a task to the primary when this is set,
+   *  so a task deliberately created on a backup (or switched there by hand) is
+   *  never overridden. Optional: older state has no provenance and is treated
+   *  as a deliberate choice. */
+  autoFailover?: boolean;
   /** "Switch to next account" requested while a run was live: applied when
    *  the turn ends (unless the user pressed Stop). Survives a restart.
    *  Optional so older state still parses. */
@@ -776,6 +792,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
           ...(typeof e.cleanRetryOf === "string" && e.cleanRetryOf.length > 0
             ? { cleanRetryOf: e.cleanRetryOf }
             : {}),
+          ...(e.capBypass === true ? { capBypass: true } : {}),
           ...(Array.isArray(e.memberReasons)
             ? { memberReasons: parseMemberReasons(e.memberReasons) }
             : {}),
@@ -789,7 +806,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
         if (typeof m.from !== "string" || typeof m.to !== "string" || typeof m.at !== "number") return null;
         const moveReason: NonNullable<TaskHarnessState["lastMove"]>["reason"] =
           m.reason === "member-removed" || m.reason === "member-disabled" || m.reason === "member-unavailable"
-            || m.reason === "manual-switch" || m.reason === "switch-now"
+            || m.reason === "manual-switch" || m.reason === "switch-now" || m.reason === "primary-return"
             ? m.reason
             : "member-unavailable";
         return { from: m.from, to: m.to, at: m.at, reason: moveReason };
@@ -811,6 +828,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
     pendingSwap,
     allExhausted,
     lastMove,
+    ...(o.autoFailover === true ? { autoFailover: true } : {}),
     ...(scheduledSwitch ? { scheduledSwitch } : {}),
   };
 }
@@ -6006,9 +6024,13 @@ export interface GitHubCommentsResult {
   repo: string;
   itemNumber: number;
   comments: GitHubComment[];
-  /** True when GitHub still reported a next page after the fetch cap, so the
-   *  conversation shown is only the first pages. */
+  /** True when the provider's comment pagination stopped at its page cap, so
+   *  older comments are missing. */
   truncated: boolean;
+  /** A later comments page could not be fetched; `comments` holds the pages
+   *  that did load. Null/absent when pagination completed (or a provider does
+   *  not paginate). Distinguishes a partial list from a truncated one. */
+  commentsError?: string | null;
 }
 
 /**
@@ -6017,9 +6039,10 @@ export interface GitHubCommentsResult {
  * task from an issue" entry point (dialog, New Task form paste-URL, CLI
  * `agetor add --issue`) to build both the launch prompt
  * (`buildIssueTaskPrompt`, `src/shared/issue-task.ts`) and the durable
- * snapshot file (`renderIssueThreadMarkdown`). `truncated` is set once the
- * fetch hit its page cap (5×100 comments) — the prompt and snapshot both
- * surface that instead of silently under-representing the thread.
+ * snapshot file (`renderIssueThreadMarkdown`). `truncated` is true once the
+ * fetch hit its page cap (5×100 comments) **or** a later page failed, so the
+ * prompt and snapshot surface an incomplete thread instead of silently
+ * under-representing it.
  * `refetchCommand` is a one-line `gh`/`glab` invocation the agent can run to
  * pull the live thread later (null when neither CLI is on PATH, or on
  * Bitbucket, which has no such CLI).
@@ -6030,10 +6053,11 @@ export interface GitHubIssueThreadResult {
   comments: GitHubComment[];
   truncated: boolean;
   refetchCommand: string | null;
-  /** Set when the item itself loaded but its comment thread couldn't be
-   *  fetched (e.g. GitLab answers 401 to anonymous `/notes` even on public
-   *  projects); `comments` is `[]` and `truncated` is `false` in that case.
-   *  Absent/null when comments were fetched (or skipped via
+  /** Set when the comment thread could not be fully fetched. With no comments
+   *  loaded (e.g. GitLab answers 401 to anonymous `/notes`) `comments` is `[]`
+   *  and the thread reads "not fetched"; with comments loaded (a later page
+   *  failed) they are still rendered and this marks the thread partial.
+   *  Absent/null when comments were fetched completely (or skipped via
    *  `includeComments: false`). */
   commentsError?: string | null;
 }
@@ -6044,9 +6068,11 @@ export interface GitHubPullReviewCommentsResult {
   repo: string;
   pullNumber: number;
   comments: GitHubPullLineComment[];
-  /** True when GitHub still reported a next page after the fetch cap, so the
-   *  inline comment list is only the first pages. */
+  /** True when the provider's review-comment pagination stopped at its page
+   *  cap, so older inline comments are missing. */
   truncated: boolean;
+  /** A later review-comment page failed and `comments` is partial. */
+  commentsError?: string | null;
 }
 
 /** A resolvable review-comment thread (from GraphQL). `rootCommentId` is the

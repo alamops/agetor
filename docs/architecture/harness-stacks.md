@@ -29,7 +29,7 @@ the merged Harnesses page) is `docs/plans/harness-stacks-fix-round.md`.
 | `harness_session_handoffs` | `(task_id, harness_id, column_name)` → copied session id + `copied_paths_json` (the cleanup allowlist). The one exception to per-account session scoping. Every listed path belongs to the row's session. |
 | `harness_orphaned_copies` | Handoff copies no handoff row can clean up any more (migration 088): `(harness_id, column_name, path)` → the `session_id` the file was copied for, and `created_at`, a monotonic stamp (never below the wall clock, always above every earlier stamp and sweep mark) that lets a sweep forget only what it listed. **No FK**, so a row outlives its task; rows are untrusted on use (see [Leftover handoff copies](#leftover-handoff-copies)). |
 | `harness_mirror_sources` | One row per backup account (migration 089, primary key `harness_id`): the primary's id, `primary_root` (its resolved folder(s)) and `primary_config` (a fingerprint of its root settings) from the last real mirror run; migration 090 adds `backup_root` and `backup_config`, the same two for the backup's own folder (`''` = not recorded yet). **No FK**; untrusted, and only ever compared or checked for existence (see "The primary's and the backup's folders are pinned" under [Mirror provenance, backups, preview and Restore](#mirror-provenance-backups-preview-and-restore)). |
-| `tasks.harness_state` | `TaskHarnessState` JSON: `stackId`, `position`, `count`, `tried[]`, `pendingSwap` (`from`, `to`, `reason`, `runId`, `startedAt`, plus `manual` for a user-initiated same-stack switch and `switchNow` (`manual`/`scheduled`) when that switch is "Switch to next account"), `allExhausted` (`attempts`, `inFlight`, `nextAttemptAt`, `earliestResetAtMs`, `reason`, plus `cleanRetryOf` and `memberReasons`), `lastMove` (`reason` is `member-removed`, `member-disabled`, `member-unavailable`, `manual-switch` or `switch-now`) and `scheduledSwitch` (`{ requestedAt }`). Server-managed (targeted UPDATE, no `updated_at`, skipped by the generic PATCH clause). Every optional field is omitted when absent, so older state still parses. |
+| `tasks.harness_state` | `TaskHarnessState` JSON: `stackId`, `position`, `count`, `tried[]`, `pendingSwap` (`from`, `to`, `reason`, `runId`, `startedAt`, plus `manual` for a user-initiated same-stack switch and `switchNow` (`manual`/`scheduled`) when that switch is "Switch to next account"), `allExhausted` (`attempts`, `inFlight`, `nextAttemptAt`, `earliestResetAtMs`, `reason`, plus `cleanRetryOf`, `capBypass` and `memberReasons`), `autoFailover` (true only when an automatic move placed the task on its current account), `lastMove` (`reason` is `member-removed`, `member-disabled`, `member-unavailable`, `manual-switch`, `switch-now` or `primary-return`) and `scheduledSwitch` (`{ requestedAt }`). Server-managed (targeted UPDATE, no `updated_at`, skipped by the generic PATCH clause). Every optional field is omitted when absent, so older state still parses. |
 
 A task's stack is **derived** from `Task.agent` (`harnessStacks.resolveForTask`):
 the account's CURRENT membership wins, so editing an account into another stack
@@ -102,6 +102,51 @@ tried, ignores the task's `tried` list, and writes no state. `memberReasonsFor`
 gives the per-member text ("cooling until 15:00 for gpt-5.6", "quota exhausted
 until …", "logged out", "disabled", "tried this lap", "available") that
 banners, refusals and `allExhausted.memberReasons` show.
+
+### Primary-first return
+
+The head of the stack is the preferred account. A task that an earlier limit,
+disable or unavailable member left on a backup **returns to the primary** as
+soon as the primary can genuinely serve the turn again: enabled, logged in,
+installed, the task's model offered, not cooling and not quota-blocked.
+
+- **Next user-driven turn.** `prepareTaskHarness` (a manual Run or message)
+  checks the head before its usual "the current account is usable, stay here"
+  short-circuit and moves the task back, preserving the conversation through
+  the normal mirror and provider-session transfer. It never interrupts a live
+  run or a task held by background agents, and never forces a cooling or
+  quota-blocked primary (pressing Run must not walk into another limit). The
+  move is visible as `lastMove.reason: "primary-return"` and a
+  `return-primary` swap-history row. Only a task whose failover state records
+  an **automatic** move (`autoFailover: true`, written by a limit swap, an
+  all-exhausted retry or an unavailable-member move) is reverted. A task
+  deliberately created or edited onto a backup, or switched there by hand
+  (`lastMove.reason` `manual-switch`/`switch-now`), keeps the user's choice.
+- **All-exhausted retry.** `planRetryMember` prefers the head whenever it is
+  usable, even when the backup itself has recovered. This covers both "the
+  primary was re-enabled" and "the backup's 5 h window reset while the primary
+  was already available": the retry goes back to the primary instead of
+  resuming the backup in place. A same-account retry on the primary still
+  resumes its session in place (no copy).
+- **Re-enabling an account.** `PATCH /harnesses/:id` with `enabled: true`
+  re-arms every blocked stack task that names the account
+  (`rearmRetriesAfterHarnessEnable`), including a `no-usable-member` block and
+  a task that reached the retry cap, one retry floor out. Reaching the cap
+  records a one-shot `allExhausted.capBypass`; the firing path (`fireAutoRetry`
+  / `fireHarnessAutoRetryInner`, including its busy deferral) accepts that one
+  start and clears the marker once the successor run is durably identified. An
+  unspent grant survives a replan that finds only cooling accounts (the next
+  timer is armed with the grant still set) and a boot recovery of a retry
+  interrupted before its successor run row existed; settled failures keep the
+  normal three-attempt cap. Enabling the primary therefore resumes its tasks
+  instead of leaving them parked until another member's reset or a manual Run.
+  A cooldown clear keeps its own, narrower re-arm
+  (`rearmRetriesAfterCooldownClear`): it cannot fix a disabled or logged-out
+  member, so a `no-usable-member` block is left alone.
+
+Returning to the primary is deliberately **not** a mid-turn timer: a live turn
+is never interrupted for it (the grill rejected that churn), and an idle task
+returns on its next turn instead.
 
 ## Limits: conservative by design
 
@@ -379,6 +424,7 @@ the trigger depends on the path:
 | a swap, or a manual switch, completed by the boot reconcile | `boot-resume` | `spawnSwapContinuation` / `moveTaskToMember`'s `history` |
 | Run or message found the account removed, disabled or unavailable and moved on | `unavailable` | `moveTaskToMember`'s `history` (from `prepareTaskHarness`) |
 | a same-stack change from the picker or `agetor edit --agent`, or "Switch to next account" on an idle task | `manual` | `moveTaskToMember`'s `history` (from `reconcileTaskSession`; also written when the transcript could not be copied, with `continuation: "restarted"`) |
+| Run or message found the primary usable again and moved the task back to it | `return-primary` | `moveTaskToMember`'s `history` (from `prepareTaskHarness`) |
 | "Switch to next account" applied at turn end | `scheduled` | the same |
 | no usable member, every account out of quota, a boot resume that could not finish, or a move that failed after a limit | `blocked` | `recordBlockedHistory` (reason `quota` for a limit-blocked stack, otherwise `no-usable-member`; a move that threw or could not transfer after a provider limit carries that limit's reason and source, with the message "the account switch failed: …") |
 
