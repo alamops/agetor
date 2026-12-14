@@ -684,6 +684,12 @@ export interface TaskHarnessState {
      *  ends the retry without running it (cancel, manual message, cap) stashes
      *  that run's unread follow-ups to the backlog from these persisted rows. */
     cleanRetryOf?: string;
+    /** One-shot permission to start a retry even though `attempts` already
+     *  reached `HARNESS_STACK_RETRY_MAX`. Set only by the user re-enabling an
+     *  account (`rearmRetriesAfterHarnessEnable`), cleared once that retry
+     *  starts; every other retry keeps the normal cap. Optional so older state
+     *  still parses. */
+    capBypass?: boolean;
     /** Why each member could not take the task when it blocked (banners,
      *  `agetor show`). Optional so older state still parses. */
     memberReasons?: HarnessMemberReason[];
@@ -700,6 +706,13 @@ export interface TaskHarnessState {
     at: number;
     reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now" | "primary-return";
   } | null;
+  /** True when an AUTOMATIC move (a provider limit, an all-exhausted retry or
+   *  an unavailable member) last placed the task on its current account.
+   *  `prepareTaskHarness` only returns a task to the primary when this is set,
+   *  so a task deliberately created on a backup (or switched there by hand) is
+   *  never overridden. Optional: older state has no provenance and is treated
+   *  as a deliberate choice. */
+  autoFailover?: boolean;
   /** "Switch to next account" requested while a run was live: applied when
    *  the turn ends (unless the user pressed Stop). Survives a restart.
    *  Optional so older state still parses. */
@@ -779,6 +792,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
           ...(typeof e.cleanRetryOf === "string" && e.cleanRetryOf.length > 0
             ? { cleanRetryOf: e.cleanRetryOf }
             : {}),
+          ...(e.capBypass === true ? { capBypass: true } : {}),
           ...(Array.isArray(e.memberReasons)
             ? { memberReasons: parseMemberReasons(e.memberReasons) }
             : {}),
@@ -814,6 +828,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
     pendingSwap,
     allExhausted,
     lastMove,
+    ...(o.autoFailover === true ? { autoFailover: true } : {}),
     ...(scheduledSwitch ? { scheduledSwitch } : {}),
   };
 }

@@ -231,6 +231,37 @@ interface CollectedPageValues {
 }
 
 /**
+ * Reads a response body under its own deadline. `fetchBitbucket`'s abort timer
+ * ends when the headers arrive, so a body that stalls after that would
+ * otherwise hang a caller indefinitely. On timeout the body is cancelled and
+ * `timedOut` is reported; a body that arrives in time is parsed (null for
+ * invalid JSON) so a non-2xx page's error details are preserved. Exported via
+ * `__bitbucketInternals` for the stalled-stream test.
+ */
+async function readJsonBodyWithin(
+  res: Response,
+  ms: number,
+): Promise<{ body: unknown; timedOut: boolean }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<{ body: null; timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      void res.body?.cancel().catch(() => {});
+      resolve({ body: null, timedOut: true });
+    }, ms);
+  });
+  try {
+    return await Promise.race([
+      res.json()
+        .then((body) => ({ body: body as unknown, timedOut: false as const }))
+        .catch(() => ({ body: null, timedOut: false as const })),
+      timedOut,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
  * Follows a paginated collection's absolute `next` URLs (Bitbucket puts
  * pagination in the response body, not headers), accumulating each page's
  * `values`. `firstBody` is the already-fetched, already-error-checked page-1
@@ -251,7 +282,16 @@ async function collectRemainingValues(
   for (let i = 0; i < BITBUCKET_MAX_EXTRA_PAGES && next; i++) {
     const res = await fetchBitbucket(next, creds, "application/json");
     if (!("status" in res)) return { values: extra, truncated: false, error: res.error };
-    const body = await res.json().catch(() => null);
+    const { body, timedOut } = await readJsonBodyWithin(res, BITBUCKET_FETCH_TIMEOUT_MS);
+    if (timedOut) {
+      return {
+        values: extra,
+        truncated: false,
+        error: res.ok
+          ? "Bitbucket timed out while reading a comments page"
+          : "Bitbucket timed out while reading the error response",
+      };
+    }
     if (!res.ok) {
       return { values: extra, truncated: false, error: errorFrom(res, body, repo, !!creds) };
     }
@@ -2090,6 +2130,7 @@ export const __bitbucketInternals = {
   sortParam,
   bitbucketViewerUuid,
   resetBitbucketPullBlobCaches,
+  readJsonBodyWithin,
   BITBUCKET_OPEN_ISSUE_STATES,
   BITBUCKET_CHECK_STATE_MAP,
   BITBUCKET_MERGE_STRATEGY,

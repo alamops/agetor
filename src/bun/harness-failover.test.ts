@@ -157,6 +157,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
     const taskId = makeTask(b);
     dbm.tasks.setHarnessState(taskId, {
       stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+      autoFailover: true,
     });
 
     const result = await fo.prepareTaskHarness(taskId, { manual: true });
@@ -169,6 +170,27 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task created on a backup stays there across its first manual turn", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "created-on-backup", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+
+    // No failover provenance: the task was created on the backup by the user.
+    // The first turn writes failover state (the lap) but must not mark it as
+    // automatically moved, so a later turn still keeps the chosen account.
+    const first = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(first.ok).toBe(true);
+    expect(first.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.harnessState?.autoFailover).toBeUndefined();
+
+    const second = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(second.ok).toBe(true);
+    expect(second.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.agent).toBe(b);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a manual turn stays on the backup while the primary is still cooling", async () => {
     const a = account();
     const b = account();
@@ -176,6 +198,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
     const taskId = makeTask(b);
     dbm.tasks.setHarnessState(taskId, {
       stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+      autoFailover: true,
     });
     const now = Date.now();
     await stacks.harnessStacks.setLimitState(a, {

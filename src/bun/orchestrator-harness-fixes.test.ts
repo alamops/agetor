@@ -1693,10 +1693,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear and the one
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("re-enabling an account re-arms its no-usable-member and capped blocked tasks", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("re-enabling an account re-arms its no-usable-member and capped blocked tasks, and a capped retry fires once", async () => {
     const [a, b] = ids("rearm-enable", 2);
-    alias(a);
-    alias(b);
+    const [c, d] = ids("rearm-enable-fire", 2);
+    for (const id of [a, b, c, d]) alias(id);
     const stack = await stacks.harnessStacks.create({ label: "rearm-enable", kind: "claude-code", members: [a, b] });
     // A task blocked because A was disabled (no reset can fix that on its own).
     const noMember = makeTask(a, "p", { column: "blocked" });
@@ -1706,24 +1706,50 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear and the one
       stackId: stack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
       allExhausted: exhausted(Date.now(), { reason: "no-usable-member", nextAttemptAt: 0 }),
     });
-    // A task whose three retries were already spent waiting on A.
-    const capped = makeTask(a, "q", { column: "blocked" });
-    const cappedRun = insertRun(capped.id, a, { status: "failed", exitCode: -1 });
+    // A task whose three retries were already spent waiting on C. Its own
+    // stack keeps the timer focused on the capped task.
+    const fireStack = await stacks.harnessStacks.create({ label: "rearm-enable-fire", kind: "claude-code", members: [c, d] });
+    const capped = makeTask(c, "q", { column: "blocked" });
+    const cappedRun = insertRun(capped.id, c, { status: "failed", exitCode: -1 });
     db.tasks.update(capped.id, { runId: cappedRun });
     db.tasks.setHarnessState(capped.id, {
-      stackId: stack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
+      stackId: fireStack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
       allExhausted: exhausted(Date.now(), { attempts: 3, nextAttemptAt: 0 }),
     });
 
     const before = Date.now();
-    expect(await orch.rearmRetriesAfterHarnessEnable(a)).toBe(2);
-    for (const [taskId, runId] of [[noMember.id, noMemberRun], [capped.id, cappedRun]] as const) {
-      const ex = db.tasks.get(taskId)!.harnessState!.allExhausted!;
-      expect(ex.nextAttemptAt).toBeGreaterThanOrEqual(before);
-      expect(failover.hasArmedAutoRetry(taskId)).toBe(true);
-      expect(statusLines(runId)).toContain(`${a} is available again — retrying soon`);
-      failover.cancelAutoRetry(taskId);
-    }
+    expect(await orch.rearmRetriesAfterHarnessEnable(a)).toBe(1);
+    const noMemberEx = db.tasks.get(noMember.id)!.harnessState!.allExhausted!;
+    expect(noMemberEx.nextAttemptAt).toBeGreaterThanOrEqual(before);
+    expect(failover.hasArmedAutoRetry(noMember.id)).toBe(true);
+    expect(statusLines(noMemberRun)).toContain(`${a} is available again — retrying soon`);
+    failover.cancelAutoRetry(noMember.id);
+
+    await withEnv({ AGETOR_HARNESS_RETRY_MIN_MS: "500" }, async () => {
+      const fireBefore = Date.now();
+      expect(await orch.rearmRetriesAfterHarnessEnable(c)).toBe(1);
+      const capEx = db.tasks.get(capped.id)!.harnessState!.allExhausted!;
+      expect(capEx.nextAttemptAt).toBeGreaterThan(fireBefore);
+      // The one-shot marker is what lets the firing path past the cap.
+      expect(capEx.capBypass).toBe(true);
+      expect(failover.hasArmedAutoRetry(capped.id)).toBe(true);
+      expect(statusLines(cappedRun)).toContain(`${c} is available again — retrying soon`);
+      // Let the timer fire: the permitted retry must actually start and finish
+      // (without the bypass it returned at the cap check and nothing ran).
+      await waitFor(
+        () => {
+          const rows = db.runs.listForTask(capped.id);
+          return rows.length >= 2 && rows.every((r) => r.status !== "running");
+        },
+        8000,
+      );
+    });
+
+    const runs = [...db.runs.listForTask(capped.id)].sort((x, y) => x.startedAt - y.startedAt);
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.origin).toBe("harness-swap");
+    expect(db.tasks.get(capped.id)!.harnessState?.allExhausted ?? null).toBeNull();
+    await stacks.harnessStacks.delete(fireStack.id);
     await stacks.harnessStacks.delete(stack.id);
   });
 

@@ -6474,6 +6474,9 @@ async function executeStackSwap(args: {
     pendingSwap,
     allExhausted: carried,
     lastMove: null,
+    // A provider limit moved the task here automatically; only such a move is
+    // eligible to return to the primary later (`prepareTaskHarness`).
+    autoFailover: true,
     // A request scheduled before this state write must survive it; it is
     // consumed by the limit settle (or the successor's turn end), never lost.
     ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
@@ -8735,7 +8738,10 @@ async function recoverFailedHarnessAutoRetry(taskId: string): Promise<void> {
     if (!state || !live) return KEEP_TASK_STATE;
     exhausted = live;
     attempts = Math.min(live.attempts + 1, HARNESS_STACK_RETRY_MAX);
-    return { ...state, allExhausted: { ...live, attempts, inFlight: false, nextAttemptAt: 0 } };
+    return {
+      ...state,
+      allExhausted: { ...live, attempts, capBypass: undefined, inFlight: false, nextAttemptAt: 0 },
+    };
   });
   if (!exhausted) return;
   const spent = exhausted as NonNullable<TaskHarnessState["allExhausted"]>;
@@ -8858,7 +8864,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   }
   const exhausted = task.harnessState?.allExhausted;
   if (!exhausted) return;
-  if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX) return;
+  if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) return;
   if (await runs.hasRunning(taskId) || await backgroundAgentsHoldTask(taskId)) {
     // A turn is live (an adopted continuation, a reattached run), or background
     // agents (after a succeeded or a failed turn) still run in the REPL a
@@ -8982,9 +8988,19 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
       // exhausted, so the cap counts started retries rather than timer
       // firings. No `attemptRunId` yet — the successor stamps it right after
       // its run row exists, and a crash before that is a mid-spawn
-      // interruption to re-arm, not a settle.
-      allExhausted: { ...(state?.allExhausted ?? exhausted), inFlight: true, attemptRunId: undefined, nextAttemptAt: 0 },
+      // interruption to re-arm, not a settle. `capBypass` was a one-shot grant
+      // for THIS start: drop it now so a later failure keeps the normal cap.
+      allExhausted: {
+        ...(state?.allExhausted ?? exhausted),
+        capBypass: undefined,
+        inFlight: true,
+        attemptRunId: undefined,
+        nextAttemptAt: 0,
+      },
       lastMove: null,
+      // The retry is an automatic move; a later user turn may return to the
+      // primary once it is usable.
+      autoFailover: true,
       ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
     }),
   });
@@ -9157,6 +9173,11 @@ async function rearmBlockedStackTasks(
           allExhausted: {
             ...state.allExhausted,
             nextAttemptAt: at,
+            // At the cap, this user action grants exactly one more start;
+            // `fireHarnessAutoRetryInner` clears the marker when it begins.
+            ...(opts.bypassAttemptCap && state.allExhausted.attempts >= HARNESS_STACK_RETRY_MAX
+              ? { capBypass: true }
+              : {}),
             ...(memberReasons.length > 0 ? { memberReasons } : {}),
           },
         }

@@ -651,7 +651,7 @@ async function deferAutoRetry(taskId: string, firedAt: number): Promise<boolean>
     const persisted = state?.allExhausted;
     if (!state || !persisted) return KEEP_TASK_STATE;
     if (persisted.nextAttemptAt !== firedAt || persisted.inFlight) return KEEP_TASK_STATE;
-    if (persisted.attempts >= HARNESS_STACK_RETRY_MAX) return KEEP_TASK_STATE;
+    if (persisted.attempts >= HARNESS_STACK_RETRY_MAX && !persisted.capBypass) return KEEP_TASK_STATE;
     at = Date.now() + retryMinMs();
     return { ...state, allExhausted: { ...persisted, nextAttemptAt: at } };
   });
@@ -793,14 +793,14 @@ export async function rearmAutoRetries(now = Date.now()): Promise<number> {
           // the run's own visible outcome stand.
           return { ...state, allExhausted: null };
         }
-        if (attempts >= HARNESS_STACK_RETRY_MAX) {
+        if (attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) {
           return { ...state, allExhausted: { ...exhausted, inFlight: false, nextAttemptAt: 0 } };
         }
         const at = now + HARNESS_STACK_RETRY_BACKOFF_MS;
         out.arm = at;
         return { ...state, allExhausted: { ...exhausted, inFlight: false, nextAttemptAt: at } };
       }
-      if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX) return KEEP_TASK_STATE;
+      if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) return KEEP_TASK_STATE;
       if (exhausted.nextAttemptAt <= 0) return KEEP_TASK_STATE;
       // A missed timer is staggered (see the doc above) AND the new instant is
       // persisted, so the armed timer's identity check matches the state it
@@ -1083,10 +1083,10 @@ async function prepareTaskHarnessPass(
     && !unusable
     && !userChoseCurrent
     && !opts.forceOffCurrent
-    // A task that never carried failover state is not "left on a backup" by an
-    // automatic move (a task created or edited onto a backup is the user's
-    // choice); it is only reverted once a move has persisted state for it.
-    && Boolean(task.harnessState)
+    // Only a task an AUTOMATIC move left on a backup returns: a task created
+    // or edited onto a backup (or switched there by hand) is the user's
+    // choice, and the provenance is recorded on the failover state.
+    && task.harnessState?.autoFailover === true
     && primary !== undefined
     && primary.harnessId !== current
     && (await memberUsableNow(primary, task, now));
@@ -1105,6 +1105,9 @@ async function prepareTaskHarnessPass(
         pendingSwap: null,
         allExhausted: null,
         lastMove: state?.lastMove ?? null,
+        // A task an automatic move placed here stays eligible to return once
+        // the primary is usable; an explicit choice keeps no provenance.
+        ...(state?.autoFailover ? { autoFailover: true } : {}),
         // A requested "switch to next account" is not part of the lap.
         ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
       }));
@@ -1173,6 +1176,7 @@ async function prepareTaskHarnessPass(
       pendingSwap: null,
       allExhausted: null,
       lastMove: { from: current, to, at: Date.now(), reason },
+      autoFailover: true,
     }),
   });
   if (moved.kind === "transfer-failed") {

@@ -243,6 +243,30 @@ describe("task-header banner precedence", () => {
     expect(legacy?.lastMove?.reason).toBe("member-unavailable");
   });
 
+  test("autoFailover and allExhausted.capBypass survive the parser only as true", () => {
+    const parsed = parseTaskHarnessState(JSON.stringify({
+      stackId: "s",
+      position: 0,
+      autoFailover: true,
+      allExhausted: {
+        at: 1, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null, reason: "quota", capBypass: true,
+      },
+    }));
+    expect(parsed?.autoFailover).toBe(true);
+    expect(parsed?.allExhausted?.capBypass).toBe(true);
+
+    const falsey = parseTaskHarnessState(JSON.stringify({
+      stackId: "s",
+      position: 0,
+      autoFailover: false,
+      allExhausted: {
+        at: 1, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null, reason: "quota", capBypass: "yes",
+      },
+    }));
+    expect(falsey?.autoFailover).toBeUndefined();
+    expect(falsey?.allExhausted?.capBypass).toBeUndefined();
+  });
+
   test("pendingSwap.switchNow survives the parser only on a manual intent with a known value", () => {
     const pending = (extra: Record<string, unknown>) =>
       parseTaskHarnessState(JSON.stringify({

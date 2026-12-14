@@ -30,6 +30,7 @@ const {
   buildIssuesBBQL,
   sortParam,
   bitbucketViewerUuid,
+  readJsonBodyWithin,
   BITBUCKET_OPEN_ISSUE_STATES,
   BITBUCKET_CHECK_STATE_MAP,
   BITBUCKET_MERGE_STRATEGY,
@@ -652,6 +653,22 @@ function bitbucketCommentJson(id: number): Record<string, unknown> {
     updated_on: "2026-01-01T00:00:00Z",
   };
 }
+
+test("readJsonBodyWithin preserves an error body that arrives and times out a stalled stream", async () => {
+  const arriving = await readJsonBodyWithin(
+    new Response(JSON.stringify({ error: { message: "boom" } })),
+    100,
+  );
+  expect(arriving).toEqual({ body: { error: { message: "boom" } }, timedOut: false });
+
+  // A body that never ends after the headers arrived: the collector's own
+  // deadline must return instead of hanging on res.json().
+  const stalled = new Response(new ReadableStream({ start() {} }));
+  const started = Date.now();
+  const out = await readJsonBodyWithin(stalled, 20);
+  expect(out).toEqual({ body: null, timedOut: true });
+  expect(Date.now() - started).toBeLessThan(1000);
+});
 
 test("getBitbucketIssueThread happy path normalizes the issue and its comments", async () => {
   const repo = makeBitbucketRepo("acme", "app");
