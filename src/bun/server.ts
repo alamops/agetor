@@ -24,6 +24,8 @@ import { PROJECT_CAPABILITY_PATHSPECS } from "./ref-tree.ts";
 import { taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
 import { DISCLAIM_PREF_KEY, isDisclaimOffValue } from "./disclaim.ts";
 import { applyDisclaimPreferenceWrite } from "./disclaim-switch.ts";
+import { applyKeepAwakePreferenceWrite } from "./keep-awake.ts";
+import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { childEnv } from "./core-spawn.ts";
 import {
   tasks,
@@ -4781,6 +4783,17 @@ export function startApiServer(
               return json({ error: "bundled tmux is not available in this build" }, { status: 409, headers: corsHeaders(req) });
             }
             await setTmuxSource(body.value);
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }
+          if (req.params.key === KEEP_AWAKE_PREF) {
+            // Validated and normalized rather than stored opaquely: the value
+            // selects a behavior, and the in-memory controller applies it now
+            // (the setting's hint promises "no relaunch needed"). An unknown
+            // value falls back to the default instead of pinning the machine
+            // awake or asleep by accident.
+            const next = parseKeepAwakePreference(body.value);
+            await preferences.set(KEEP_AWAKE_PREF, next);
+            applyKeepAwakePreferenceWrite(next, (m) => console.log(m));
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
           await preferences.set(req.params.key, body.value);

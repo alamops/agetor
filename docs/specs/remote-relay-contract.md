@@ -56,9 +56,9 @@ The queue exists so a phone's Stop or answer survives a Mac waking up; it is not
 
 §12Desktop work first
 Everything in this section lives in the desktop codebase and can ship before any phone code exists. Most items improve the desktop app on their own, so the roadmap can start here without committing to the app's timeline. The items are grouped by area (tracks); the waves below give the order. Sizes are relative (S, M, L), not estimates.
-Update, 24 Nov (v1.2.2): v1.1.0 shipped the master-token fix (#281): 1.1, 1.5, the policy table behind 2.1, 1.2 (the legacy stream token stays on purpose for older CLIs), part of 1.3, and 1.4 (previews stay unlimited on the desktop, by owner decision). v1.1.1 then shipped forward resume for task streams (3.1, #284) and the always-on host, with headless notifications and a preview remote-access switch (4.2, 5.1 to 5.3 and part of 6.5, #286). The board delta and push in v1.2.2 (#314) cover what 3.3 asked for. The owner deferred keep-awake (5.4). One item is new: 2.6, for the ways a task can wait for you that were added since v1.1.0. Rows sized "Done" need nothing more; everything else is still open.
+Update, 24 Nov (v1.2.2): v1.1.0 shipped the master-token fix (#281): 1.1, 1.5, the policy table behind 2.1, 1.2 (the legacy stream token stays on purpose for older CLIs), part of 1.3, and 1.4 (previews stay unlimited on the desktop, by owner decision). v1.1.1 then shipped forward resume for task streams (3.1, #284) and the always-on host, with headless notifications and a preview remote-access switch (4.2, 5.1 to 5.3 and part of 6.5, #286). The board delta and push in v1.2.2 (#314) cover what 3.3 asked for. Keep-awake (5.4) is implemented separately ([keep-awake.md](../architecture/keep-awake.md)). One item is new: 2.6, for the ways a task can wait for you that were added since v1.1.0. Rows sized "Done" need nothing more; everything else is still open.
 Wave A · nowHarden and unblock
-Small, independent, and useful today. Shipped from this wave: 1.1, 1.2, 1.4, 1.5, 3.1, 4.2 and 5.2; 5.4 is deferred. What remains:
+Small, independent, and useful today. Shipped from this wave: 1.1, 1.2, 1.4, 1.5, 3.1, 4.2 and 5.2; 5.4 is implemented separately. What remains:
 1.3 · 2.4 · 2.6 · 3.2 · 3.5 · 7.1 · 7.6
 Wave B · backbonePolicy, streams, notifications
 The structural changes both v1 and v2 stand on. 2.1 only adds remote levels to the existing table, and the board delta already covers 3.3. Nothing here has started.
@@ -119,7 +119,7 @@ The phone is only useful if a core is running.
 | `headless.ts` (`resolveIdleTimeoutMs`) | A backgrounded phone drops its stream, and the core must stay up. | Done
 | 5.3 | Hand back to the daemon. Done. When the app quits, the supervisor starts a core within about a second. When the app opens, it asks that core to hand off, and new launches wait until the switch completes.Shipped in v1.1.1 (#286)
 | `app-takeover.ts`, `login-daemon-machine.ts`, `quit-launch-gate.ts` | The Mac stays reachable across app restarts. | Done
-| 5.4 | Keep awake while agents run. Optional, using `caffeinate -i -w <pid>` or a power assertion, released when the last run settles. The owner deferred it in the always-on host decisions.Deferred
+| 5.4 | Keep awake while agents run. Optional, using `caffeinate -i -w <pid>` or a power assertion, released when the last run settles. Implemented on macOS, Linux and Windows for the desktop app and headless cores ([keep-awake.md](../architecture/keep-awake.md)).Done
 | `orchestrator.ts`, preferences | Fewer "Mac asleep" dead ends. | S
 Track 6 · Identity, devices and audit
 Built and tested on the Mac before any phone pairs.

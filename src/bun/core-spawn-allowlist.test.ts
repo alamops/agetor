@@ -114,6 +114,9 @@ function scan(): { hits: Hit[]; disclaimArgvCalls: string[]; tmuxClientEnv: stri
   const tmuxClientEnv: string[] = [];
   for (const dir of SCAN_DIRS) {
     for (const file of listSources(dir)) {
+      // Split CRLF too: a Windows checkout leaves a `\r` at the end of every
+      // line, and the exemption marker's `$` anchor would never match it.
+      // `codeLines` and `raw` must share indices, so both use these lines.
       const raw = readFileSync(path.join(ROOT, file), "utf8").split(/\r?\n/);
       const code = codeLines(raw.join("\n"));
       code.forEach((text, idx) => {

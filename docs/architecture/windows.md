@@ -128,6 +128,11 @@ with a real tmux on PATH can still run the POSIX flow.
 
 ## Feature scope
 
+- **Keeping the computer awake.** **Settings → General → Power** (`keepAwake`)
+  holds sleep prevention through in-box `powershell.exe -EncodedCommand` (the
+  notifier's fixed `%SystemRoot%` path, no `.ps1` on disk) calling
+  `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` while the app
+  is open or while tasks run; see [keep-awake.md](keep-awake.md).
 - **Companion / remote access.** Official release builds compile the Companion
   dark (`COMPANION_ENABLED` is false unless `AGETOR_COMPANION_BUILD=1`), so the
   macOS-only Secure Enclave key helper is not a dependency of the Windows
@@ -153,9 +158,10 @@ with a real tmux on PATH can still run the POSIX flow.
 macOS keeps the full suite. Windows has two layers:
 
 - `bun run test:win` is the Windows gate: platform/command resolution, capture,
-  core spawn, worktrees, agents, notifier, background derivation, route policy
-  and the app bar. It must stay green. CI runs it on `windows-latest` in the
-  `windows (test:win)` job; `Release Windows` builds the installer there.
+  core spawn, keep-awake, worktrees, agents, notifier, background derivation,
+  route policy and the app bar. It must stay green. CI runs it on
+  `windows-latest` in the `windows (test:win)` job; `Release Windows` builds
+  the installer there.
 - Plain `bun test` runs every cross-platform suite. Suites that depend on
   POSIX-only fixtures (`/bin/sh` script stubs, tmux sockets, ssh stubs, POSIX
   permissions/symlink assumptions, `/tmp` paths) skip explicitly on win32 with
@@ -168,8 +174,8 @@ macOS keeps the full suite. Windows has two layers:
   recursive delete of the current directory on Windows. `rmTestDataDir` also
   refuses an empty path or the cwd/volume root.
 - Current result on Windows 11 x64: `bun test` → 10,667 pass, 5,890 skip,
-  0 fail across 734 files; `bun run test:win` → 746 pass, 25 skip, 0 fail
-  across 16 gate files.
+  0 fail across 734 files; `bun run test:win` → 760 pass, 25 skip, 0 fail
+  across 17 gate files.
   The skips are the POSIX-only suites listed by the markers above, not silent
   failures.
 
