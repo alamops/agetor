@@ -650,7 +650,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError
   reset();
   const commentsError =
     "GitLab requires a token to read this (401) — add a token for gitlab.com in Settings → Git host tokens";
-  const thread = makeThread({ commentsError });
+  // The real 401 degradation has no loaded comments; that is what reads as
+  // "not fetched" (a later-page failure with comments loaded reads "partial").
+  const thread = makeThread({ comments: [], commentsError });
   const { client, createTaskCalls } = makeClient(thread);
   currentClient = client;
   const dir = "/tmp/acme-widgets";
@@ -667,7 +669,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError
 test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError folds it into --json's warnings array, not the plain-text path", async () => {
   reset();
   const commentsError = "the configured token was rejected";
-  const thread = makeThread({ commentsError });
+  const thread = makeThread({ comments: [], commentsError });
   const { client, createTaskCalls } = makeClient(thread);
   currentClient = client;
   const dir = "/tmp/acme-widgets";
