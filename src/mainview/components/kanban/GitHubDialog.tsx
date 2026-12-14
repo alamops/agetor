@@ -2791,11 +2791,17 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     const itemPath = item.sourcePath ?? projectPath;
     const body = (commentDrafts[itemKey(item)] ?? "").trim();
     if (!projectPath || !body || commentSubmitting[itemKey(item)]) return;
+    // The filter reset clears every comment cache; a submission that finishes
+    // after it must not repopulate one (reopening the issue should fetch the
+    // full conversation).
+    const cacheEpoch = commentSeq.current;
     setCommentSubmitting((cur) => ({ ...cur, [itemKey(item)]: true }));
     setCommentErrors((cur) => ({ ...cur, [itemKey(item)]: undefined }));
     try {
       const { comment } = await api.createGitHubComment({ path: itemPath, number: item.number, body, kind: item.kind });
-      setComments((cur) => ({ ...cur, [itemKey(item)]: [...(cur[itemKey(item)] ?? []), comment] }));
+      if (cacheEpoch === commentSeq.current) {
+        setComments((cur) => ({ ...cur, [itemKey(item)]: [...(cur[itemKey(item)] ?? []), comment] }));
+      }
       setCommentDrafts((cur) => ({ ...cur, [itemKey(item)]: "" }));
     } catch (e) {
       setCommentErrors((cur) => ({ ...cur, [itemKey(item)]: e instanceof Error ? e.message : String(e) }));

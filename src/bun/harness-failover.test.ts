@@ -100,6 +100,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
     expect(plan.kind).toBe("none-usable");
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a one-member stack is inert for retries", async () => {
+    const a = account();
+    const stack = await stacks.harnessStacks.create({ label: "one-member", kind: "claude-code", members: [a] });
+    const taskId = makeTask(a);
+    const plan = await fo.planRetryMember(dbm.tasks.get(taskId)!, { now: Date.now() });
+    expect(plan.kind).toBe("none-usable");
+    if (plan.kind === "none-usable") expect(plan.reasons[0]?.reason).toContain("fewer than two");
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a retry skips a still-cooling current account and resumes the current one after its reset", async () => {
     const a = account();
     const b = account();
@@ -167,6 +177,26 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
     expect(task.agent).toBe(a);
     expect(task.harnessState?.position).toBe(0);
     expect(task.harnessState?.lastMove).toMatchObject({ from: b, to: a, reason: "primary-return" });
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unusable backup returns to the recovered primary, not the next member", async () => {
+    const a = account();
+    const b = account();
+    const c = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-primary-unusable-backup", kind: "claude-code", members: [a, b, c] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 3, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+      autoFailover: true,
+    });
+    // The backup itself is unusable; the primary has recovered. Prefer the
+    // primary over C, the next usable member forward from B.
+    dbm.harnesses.setEnabled(b, false);
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toEqual({ from: b, to: a });
+    expect(dbm.tasks.get(taskId)!.agent).toBe(a);
     await stacks.harnessStacks.delete(stack.id);
   });
 

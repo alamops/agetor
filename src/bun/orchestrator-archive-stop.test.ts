@@ -59,23 +59,6 @@ function wait(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** Hold the fake claude turn open for `ms` while `fn` spawns it, so an archive
- *  or Stop issued right after `startTask` reliably lands on the in-memory
- *  active handle instead of racing the 20 ms default (a loaded CI machine
- *  loses that race and the run finishes first). The fake driver reads this
- *  value when it schedules its turn, so restoring it after the spawn is safe.
- *  Restores the previous value even when `fn` throws. */
-async function withFakeClaudeTurnMs<T>(ms: number, fn: () => Promise<T>): Promise<T> {
-  const prev = process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
-  process.env.AGETOR_FAKE_CLAUDE_TURN_MS = String(ms);
-  try {
-    return await fn();
-  } finally {
-    if (prev === undefined) delete process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
-    else process.env.AGETOR_FAKE_CLAUDE_TURN_MS = prev;
-  }
-}
-
 // isolation: "none" — no worktree is materialized, so there's nothing for
 // archiveTask's deferred teardown to detach and no need to await
 // `pendingTeardown` in cleanup (worktree.ts's `detachWorktree` no-ops
@@ -162,9 +145,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("(b) archive with force+stopRun on a task with 
   process.env.AGETOR_FAKE_CLAUDE_TURN_MS = "1000";
 
   const taskId = await createClaudeTask("stopRun-active-run");
-  // Hold the fake turn open across the archive call below: the default 20 ms
-  // is enough for a loaded machine to finish the run before `stopActiveHandle`.
-  const started = await withFakeClaudeTurnMs(500, () => startTask(taskId));
+  // The 1000 ms fake-turn setting above keeps the run active across the
+  // archive call below.
+  const started = await startTask(taskId);
   if (!("runId" in started)) throw new Error("expected the run to start");
   const runId = started.runId;
 

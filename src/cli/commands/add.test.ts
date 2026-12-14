@@ -646,12 +646,49 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue is accepted case-insensitively
   expect(createTaskCalls[0]!.issueUrl).toBe(thread.item.htmlUrl);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError prints a terminal warning (non-JSON) and still creates a prompt mentioning 'not fetched'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError with loaded comments prints a partial warning and a partial prompt", async () => {
   reset();
   const commentsError =
     "GitLab requires a token to read this (401) — add a token for gitlab.com in Settings → Git host tokens";
-  // The real 401 degradation has no loaded comments; that is what reads as
-  // "not fetched" (a later-page failure with comments loaded reads "partial").
+  // The fixture keeps its loaded comments: a later-page failure is partial, not
+  // "not fetched" (which is reserved for a thread with no loaded comments).
+  const thread = makeThread({ commentsError });
+  const { client, createTaskCalls } = makeClient(thread);
+  currentClient = client;
+  const dir = "/tmp/acme-widgets";
+
+  await cmdAdd(["--issue", thread.item.htmlUrl, "--workdir", dir], flags({ json: false }));
+
+  expect(outputs.some((line) => line.includes("comments partial") && line.includes(commentsError))).toBe(true);
+  expect(createTaskCalls.length).toBe(1);
+  expect(createTaskCalls[0]!.prompt).toContain("partial");
+  expect(createTaskCalls[0]!.prompt).not.toContain("not fetched");
+  // Non-JSON mode never prints a `warnings` array.
+  expect(jsonOutputs).toEqual([]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError folds it into --json's warnings array, not the plain-text path", async () => {
+  reset();
+  const commentsError = "the configured token was rejected";
+  const thread = makeThread({ commentsError });
+  const { client, createTaskCalls } = makeClient(thread);
+  currentClient = client;
+  const dir = "/tmp/acme-widgets";
+
+  await cmdAdd(["--issue", thread.item.htmlUrl, "--workdir", dir], flags({ json: true }));
+
+  expect(createTaskCalls.length).toBe(1);
+  expect(createTaskCalls[0]!.prompt).toContain("partial");
+  expect(createTaskCalls[0]!.prompt).not.toContain("not fetched");
+  expect(jsonOutputs.length).toBe(1);
+  expect((jsonOutputs[0] as { warnings?: string[] }).warnings).toEqual([commentsError]);
+  // The warning text is never separately printed to stdout in JSON mode.
+  expect(outputs).toEqual([]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue with no loaded comments keeps the not-fetched warning", async () => {
+  reset();
+  const commentsError = "GitLab requires a token to read this (401)";
   const thread = makeThread({ comments: [], commentsError });
   const { client, createTaskCalls } = makeClient(thread);
   currentClient = client;
@@ -660,28 +697,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError
   await cmdAdd(["--issue", thread.item.htmlUrl, "--workdir", dir], flags({ json: false }));
 
   expect(outputs.some((line) => line.includes("comments not fetched") && line.includes(commentsError))).toBe(true);
-  expect(createTaskCalls.length).toBe(1);
   expect(createTaskCalls[0]!.prompt).toContain("not fetched");
-  // Non-JSON mode never prints a `warnings` array.
-  expect(jsonOutputs).toEqual([]);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue whose thread has commentsError folds it into --json's warnings array, not the plain-text path", async () => {
-  reset();
-  const commentsError = "the configured token was rejected";
-  const thread = makeThread({ comments: [], commentsError });
-  const { client, createTaskCalls } = makeClient(thread);
-  currentClient = client;
-  const dir = "/tmp/acme-widgets";
-
-  await cmdAdd(["--issue", thread.item.htmlUrl, "--workdir", dir], flags({ json: true }));
-
-  expect(createTaskCalls.length).toBe(1);
-  expect(createTaskCalls[0]!.prompt).toContain("not fetched");
-  expect(jsonOutputs.length).toBe(1);
-  expect((jsonOutputs[0] as { warnings?: string[] }).warnings).toEqual([commentsError]);
-  // The warning text is never separately printed to stdout in JSON mode.
-  expect(outputs).toEqual([]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue infers taskType from the thread's labels when --type is omitted", async () => {

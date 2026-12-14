@@ -298,7 +298,7 @@ export function renderIssueThreadMarkdown(t: {
       : `- Comments: ${comments.length}`,
   );
   if (partial) lines.push(`- Thread partial — some comments could not be fetched`);
-  else if (truncated) lines.push(`- Thread truncated at the fetch cap`);
+  else if (truncated && !commentsError) lines.push(`- Thread truncated at the fetch cap`);
   lines.push("");
   lines.push(`## Description`);
   lines.push("");
@@ -502,7 +502,7 @@ export function buildIssueTaskPrompt(
     }
     if (partial) {
       threadSection += `\n\n_(thread is partial — some comments could not be fetched)_`;
-    } else if (truncated) {
+    } else if (truncated && !commentsError) {
       threadSection += `\n\n_(thread truncated at the fetch cap)_`;
     }
     paragraphs.push(threadSection);

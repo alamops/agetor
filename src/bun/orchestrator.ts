@@ -8919,9 +8919,13 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
     return;
   }
   const liveResolved = await harnessStacks.resolveForTask(live);
-  if (!liveResolved) {
+  if (!liveResolved || liveResolved.stack.members.length < 2) {
+    // The stack is gone, or an edit cut it to one account: that behaves like a
+    // lone account (no failover), so this retry must never start. Drop the
+    // countdown/state instead of letting a one-member stack retry in place.
     await endCleanRetry(taskId);
     await patchTaskState(taskId, { allExhausted: null });
+    cancelAutoRetry(taskId);
     return;
   }
   const { stack, current } = liveResolved;
@@ -9014,10 +9018,14 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
         attemptRunId: undefined,
         nextAttemptAt: 0,
       },
-      lastMove: null,
-      // The retry is an automatic move; a later user turn may return to the
-      // primary once it is usable.
-      autoFailover: true,
+      lastMove: sameAccount ? (state?.lastMove ?? null) : null,
+      // A same-account retry does not change which account the task is on:
+      // preserve the move provenance so an explicit backup choice stays
+      // explicit (and an automatic move stays eligible to return). Only a
+      // retry that actually moves the task records a new automatic move.
+      ...(sameAccount
+        ? (state?.autoFailover ? { autoFailover: true } : {})
+        : { autoFailover: true }),
       ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
     }),
   });
@@ -9180,7 +9188,8 @@ async function rearmBlockedStackTasks(
     if (task.archivedAt != null) continue;
     if (!opts.bypassAttemptCap && ex.attempts >= HARNESS_STACK_RETRY_MAX) continue;
     const resolved = await harnessStacks.resolveForTask(task);
-    if (!resolved || !resolved.stack.members.some((m) => m.harnessId === harnessId)) continue;
+    if (!resolved || resolved.stack.members.length < 2) continue;
+    if (!resolved.stack.members.some((m) => m.harnessId === harnessId)) continue;
     const now = Date.now();
     const at = now + retryMinMs();
     const memberReasons = await memberReasonsFor(resolved.stack, task, now, { includeCurrent: true });

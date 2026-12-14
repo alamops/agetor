@@ -1755,6 +1755,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear and the one
     await stacks.harnessStacks.delete(stack.id);
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("re-enabling an account in a one-member stack does not re-arm a retry", async () => {
+    const [a] = ids("rearm-one", 1);
+    alias(a);
+    const stack = await stacks.harnessStacks.create({ label: "rearm-one", kind: "claude-code", members: [a] });
+    const task = makeTask(a, "p", { column: "blocked" });
+    db.tasks.setHarnessState(task.id, {
+      stackId: stack.id, position: 0, count: 1, tried: [], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(Date.now(), { attempts: 3, nextAttemptAt: 0 }),
+    });
+    expect(await orch.rearmRetriesAfterHarnessEnable(a)).toBe(0);
+    expect(failover.hasArmedAutoRetry(task.id)).toBe(false);
+    expect(db.tasks.get(task.id)!.harnessState!.allExhausted!.capBypass).toBeUndefined();
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("cutting the stack to one account drops a scheduled switch and says so", async () => {
     const [a, b] = ids("cut", 2);
     alias(a);

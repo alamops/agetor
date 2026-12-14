@@ -523,6 +523,7 @@ describe("renderIssueThreadMarkdown — commentsError", () => {
     });
     expect(md).toContain(`- Comments: 1 (partial — ${COMMENTS_REASON})`);
     expect(md).toContain("- Thread partial — some comments could not be fetched");
+    expect(md).not.toContain("- Thread truncated at the fetch cap");
     expect(md).not.toContain("- Comments: not fetched");
     expect(md).toContain("## Comments (1)");
     expect(md).toContain("First comment.");
@@ -727,6 +728,7 @@ describe("buildIssueTaskPrompt", () => {
       expect(prompt).toContain("## Thread");
       expect(prompt).toContain("First comment.");
       expect(prompt).toContain("_(thread is partial — some comments could not be fetched)_");
+      expect(prompt).not.toContain("thread truncated at the fetch cap");
       expect(inlinedComments).toBe(1);
       expect(prompt).toContain("issue body + 1 comments (partial — some comments could not be fetched)");
     });

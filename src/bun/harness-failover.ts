@@ -528,6 +528,16 @@ export async function planRetryMember(
   if (!resolved) {
     return { kind: "none-usable", reasons: [{ harnessId: task.agent, reason: "not in a stack" }], earliestResetAtMs: null, skipped: [] };
   }
+  // A stack of fewer than two accounts is inert: it behaves exactly like a
+  // lone account, so a retry must never target its only member.
+  if (resolved.stack.members.length < 2) {
+    return {
+      kind: "none-usable",
+      reasons: [{ harnessId: task.agent, reason: "stack has fewer than two accounts" }],
+      earliestResetAtMs: null,
+      skipped: [],
+    };
+  }
   const { stack, current } = resolved;
   const currentMember = stack.members.find((m) => m.harnessId === current);
   const primary = stack.members[0];
@@ -1094,12 +1104,13 @@ async function prepareTaskHarnessPass(
     task.harnessState?.lastMove?.reason === "manual-switch"
     || task.harnessState?.lastMove?.reason === "switch-now";
   const returnToPrimary = opts.manual
-    && !unusable
     && !userChoseCurrent
     && !opts.forceOffCurrent
     // Only a task an AUTOMATIC move left on a backup returns: a task created
     // or edited onto a backup (or switched there by hand) is the user's
-    // choice, and the provenance is recorded on the failover state.
+    // choice, and the provenance is recorded on the failover state. The
+    // current backup may itself be unusable — the recovered primary is still
+    // the right destination instead of the next usable member forward.
     && task.harnessState?.autoFailover === true
     && primary !== undefined
     && primary.harnessId !== current
