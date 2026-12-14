@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,7 +129,7 @@ class Client {
 
 const open: FakeOpencodeServer[] = [];
 const collectors: Collector[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of collectors.splice(0)) c.close();
   for (const s of open.splice(0)) await s.stop();
 });
@@ -186,8 +191,8 @@ const finalText = (msgs: any[]): string => {
   return (a?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
 };
 
-describe("auth, info and the event stream", () => {
-  test("every route needs Basic auth opencode:<password>; /api/info reports the version", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("auth, info and the event stream", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every route needs Basic auth opencode:<password>; /api/info reports the version", async () => {
     const { srv, client } = await boot();
     const bare = await fetch(srv.url + "/api/info");
     expect(bare.status).toBe(401);
@@ -202,7 +207,7 @@ describe("auth, info and the event stream", () => {
     expect((await fetch(srv.url + "/api/session")).status).toBe(401);
   });
 
-  test("/api/event starts with server.connected, sends `: heartbeat` comments, and can be dropped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("/api/event starts with server.connected, sends `: heartbeat` comments, and can be dropped", async () => {
     const { srv, sub } = await boot({ heartbeatMs: 25 });
     expect(sub.events[0]!.type).toBe("server.connected");
     expect(sub.events[0]!.id).toMatch(/^evt_/);
@@ -214,8 +219,8 @@ describe("auth, info and the event stream", () => {
   });
 });
 
-describe("sessions and the plain turn", () => {
-  test("a plain prompt emits the recorded event order and a snapshot built from it (A4 baseline, q5/q6)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sessions and the plain turn", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plain prompt emits the recorded event order and a snapshot built from it (A4 baseline, q5/q6)", async () => {
     // Slower than the default: the "running" probe below must land while the turn is still going,
     // and at the default speed (0.02) a loaded machine finishes the turn before the GET arrives.
     const { client, sub } = await boot({ speed: 3 });
@@ -269,7 +274,7 @@ describe("sessions and the plain turn", () => {
     expect((await messages(client, sid)).map((m) => m.type)).toEqual(["user", "assistant", "idle", "user", "assistant", "idle"]);
   });
 
-  test("error shapes match the API: 404 SessionNotFoundError, 400 Missing key, 409 on another session's message id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("error shapes match the API: 404 SessionNotFoundError, 400 Missing key, 409 on another session's message id", async () => {
     const { client } = await boot();
     const nf = await client.req("GET", "/api/session/ses_nope");
     expect(nf.status).toBe(404);
@@ -290,7 +295,7 @@ describe("sessions and the plain turn", () => {
     expect((await client.req("DELETE", `/api/session/${sid}/form/frm_nope`)).status).toBe(404);
   });
 
-  test("list by parentID, PATCH, model and agent switches, and message paging", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("list by parentID, PATCH, model and agent switches, and message paging", async () => {
     const { client, sub } = await boot();
     const sid = await client.session({ title: "root" });
     expect((await client.req("PATCH", `/api/session/${sid}`, { title: "renamed" })).status).toBe(204);
@@ -322,8 +327,8 @@ describe("sessions and the plain turn", () => {
   });
 });
 
-describe("scenario: steer", () => {
-  test("a steer arriving mid-step is delivered at the step boundary and answered in the same execution (q4)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("scenario: steer", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a steer arriving mid-step is delivered at the step boundary and answered in the same execution (q4)", async () => {
     const { client, sub } = await boot({ speed: 0.1 });
     const sid = await client.session();
     await client.prompt(sid, "go __agetor_fake_oc_steer__");
@@ -350,7 +355,7 @@ describe("scenario: steer", () => {
     expect(msgs[2].id).toBe(steer.json.data.id);
   });
 
-  test("a snapshot taken mid-step contains the running tool part (q3)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a snapshot taken mid-step contains the running tool part (q3)", async () => {
     const { client, sub } = await boot({ speed: 0.1 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_steer__");
@@ -363,7 +368,7 @@ describe("scenario: steer", () => {
     expect(after.state.status).toBe("completed");
   });
 
-  test("a queue prompt waits for the idle boundary of the same execution", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a queue prompt waits for the idle boundary of the same execution", async () => {
     const { client, sub } = await boot({ speed: 0.1 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_steer__ first");
@@ -381,7 +386,7 @@ describe("scenario: steer", () => {
   });
 });
 
-describe("scenario: permissions", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("scenario: permissions", () => {
   async function askOnce(decision: string, message?: string) {
     const ctx = await boot();
     const sid = await ctx.client.session();
@@ -396,7 +401,7 @@ describe("scenario: permissions", () => {
     return { ...ctx, sid, asked };
   }
 
-  test("once: asked, replied, tool runs, turn succeeds (q5)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("once: asked, replied, tool runs, turn succeeds (q5)", async () => {
     const { sub, sid, client } = await askOnce("once");
     await terminal(sub, sid);
     inOrder(sub.types(), ["permission.asked", "permission.replied", "shell.created", "session.tool.success", "session.execution.succeeded"]);
@@ -404,14 +409,14 @@ describe("scenario: permissions", () => {
     expect(finalText(await messages(client, sid))).toContain("hi");
   });
 
-  test("always adds an allow rule for the saved pattern", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("always adds an allow rule for the saved pattern", async () => {
     const { sub, sid, client } = await askOnce("always");
     await terminal(sub, sid);
     const s = (await client.req("GET", `/api/session/${sid}`)).json.data;
     expect(s.permissions).toContainEqual({ action: "shell", resource: "echo *", effect: "allow" });
   });
 
-  test("reject with a message fails the tool as permission.rejected and the model continues (q5b)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reject with a message fails the tool as permission.rejected and the model continues (q5b)", async () => {
     const { sub, sid, client } = await askOnce("reject", "no thanks");
     await terminal(sub, sid);
     const failed = sub.events.find((e) => e.type === "session.tool.failed")!;
@@ -420,7 +425,7 @@ describe("scenario: permissions", () => {
     expect(finalText(await messages(client, sid))).toContain("no thanks");
   });
 
-  test("reject without a message ends the turn: tool.failed aborted, step.failed, interrupted/shutdown (A6)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reject without a message ends the turn: tool.failed aborted, step.failed, interrupted/shutdown (A6)", async () => {
     const { sub, sid, client } = await askOnce("reject");
     const end = await terminal(sub, sid);
     expect(end.type).toBe("session.execution.interrupted");
@@ -433,7 +438,7 @@ describe("scenario: permissions", () => {
   });
 
   // live-verified 2.1.3 (r2)
-  test("reject with a message of one space is a reason: permission.rejected and the turn continues (the driver's skip)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reject with a message of one space is a reason: permission.rejected and the turn continues (the driver's skip)", async () => {
     const { sub, sid, client } = await askOnce("reject", " ");
     const end = await terminal(sub, sid);
     expect(end.type).toBe("session.execution.succeeded");
@@ -443,7 +448,7 @@ describe("scenario: permissions", () => {
   });
 
   // live-verified 2.1.3 (r2)
-  test("reject with an empty or null message is a decline that stops the turn, like no message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reject with an empty or null message is a decline that stops the turn, like no message", async () => {
     for (const message of ["", null]) {
       const { client, sub } = await boot();
       const sid = await client.session();
@@ -457,7 +462,7 @@ describe("scenario: permissions", () => {
   });
 
   // live-verified 2.1.3 (r2, r3 Q1)
-  test("one reject also rejects every other pending permission of the session with the same message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("one reject also rejects every other pending permission of the session with the same message", async () => {
     const { client, sub } = await boot();
     const sid = await client.session({ permissions: [{ action: "*", resource: "*", effect: "ask" }] });
     await client.prompt(sid, "go __agetor_fake_oc_files__");
@@ -477,7 +482,7 @@ describe("scenario: permissions", () => {
     expect((await client.req("POST", `/api/session/${sid}/permission/${asks[1].id}/reply`, { decision: "once" })).status).toBe(404);
   });
 
-  test("an all-ask session raises read, edit (for write) and shell together (A1)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-ask session raises read, edit (for write) and shell together (A1)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session({ permissions: [{ action: "*", resource: "*", effect: "ask" }] });
     await client.prompt(sid, "go __agetor_fake_oc_files__");
@@ -497,7 +502,7 @@ describe("scenario: permissions", () => {
     expect(finalText(await messages(client, sid))).toBe("FINISHED");
   });
 
-  test("a session without ask rules never asks for the files scenario", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session without ask rules never asks for the files scenario", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_files__");
@@ -506,7 +511,7 @@ describe("scenario: permissions", () => {
   });
 });
 
-describe("scenario: question forms", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("scenario: question forms", () => {
   async function ask(act: (c: Client, sid: string, form: any) => Promise<void>) {
     const ctx = await boot();
     const sid = await ctx.client.session();
@@ -525,7 +530,7 @@ describe("scenario: question forms", () => {
     return { ...ctx, sid, end, form };
   }
 
-  test("an answer completes the tool and the model names it (q6b)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an answer completes the tool and the model names it (q6b)", async () => {
     const { sub, client, sid, end, form } = await ask(async (c, s, f) => {
       expect((await c.req("POST", `/api/session/${s}/form/${f.id}/reply`, { answer: { q0: "Blue" } })).status).toBe(204);
     });
@@ -541,7 +546,7 @@ describe("scenario: question forms", () => {
     expect((await client.req("DELETE", `/api/session/${sid}/form/${form.id}`)).status).toBe(409);
   });
 
-  test("an empty answer {} is accepted and the model continues with 'Unanswered' (A2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an empty answer {} is accepted and the model continues with 'Unanswered' (A2)", async () => {
     const { sub, client, sid, end } = await ask(async (c, s, f) => {
       expect((await c.req("POST", `/api/session/${s}/form/${f.id}/reply`, { answer: {} })).status).toBe(204);
     });
@@ -552,7 +557,7 @@ describe("scenario: question forms", () => {
     expect(finalText(await messages(client, sid))).toBe("You gave no answer.");
   });
 
-  test("{q0:''} is accepted too and keeps the turn going (A2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("{q0:''} is accepted too and keeps the turn going (A2)", async () => {
     const { sub, client, sid, end } = await ask(async (c, s, f) => {
       expect((await c.req("POST", `/api/session/${s}/form/${f.id}/reply`, { answer: { q0: "" } })).status).toBe(204);
     });
@@ -561,7 +566,7 @@ describe("scenario: question forms", () => {
     expect(finalText(await messages(client, sid))).toBe("You gave no answer.");
   });
 
-  test("a non-object or non-string answer is a 400, and the form stays pending", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-object or non-string answer is a 400, and the form stays pending", async () => {
     const ctx = await boot();
     const sid = await ctx.client.session();
     await ctx.client.prompt(sid, "__agetor_fake_oc_question__");
@@ -576,7 +581,7 @@ describe("scenario: question forms", () => {
     await terminal(ctx.sub, sid);
   });
 
-  test("DELETE with a message fails the tool with that message and the model continues (A6)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE with a message fails the tool with that message and the model continues (A6)", async () => {
     const { sub, client, sid, end, form } = await ask(async (c, s, f) => {
       expect((await c.req("DELETE", `/api/session/${s}/form/${f.id}?message=${encodeURIComponent("not now")}`)).status).toBe(204);
     });
@@ -588,7 +593,7 @@ describe("scenario: question forms", () => {
     expect((await client.req("GET", `/api/session/${sid}/form/${form.id}`)).json.data.state).toEqual({ status: "cancelled", message: "not now" });
   });
 
-  test("DELETE without a message interrupts the turn (q6b-cancel)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE without a message interrupts the turn (q6b-cancel)", async () => {
     const { sub, sid, end } = await ask(async (c, s, f) => {
       expect((await c.req("DELETE", `/api/session/${s}/form/${f.id}`)).status).toBe(204);
     });
@@ -599,8 +604,8 @@ describe("scenario: question forms", () => {
   });
 });
 
-describe("scenario: subagents", () => {
-  test("a foreground child streams its own events and completes the parent tool with <subagent …> (q7)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("scenario: subagents", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a foreground child streams its own events and completes the parent tool with <subagent …> (q7)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "do __agetor_fake_oc_subagent__");
@@ -626,7 +631,7 @@ describe("scenario: subagents", () => {
     expect(finalText(await messages(client, sid))).toContain("CHILD");
   });
 
-  test("an all-ask parent makes the child's shell tool ask in the child session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-ask parent makes the child's shell tool ask in the child session", async () => {
     const { client, sub } = await boot();
     const sid = await client.session({ permissions: [{ action: "*", resource: "*", effect: "ask" }] });
     await client.prompt(sid, "__agetor_fake_oc_subagent__");
@@ -637,7 +642,7 @@ describe("scenario: subagents", () => {
     await terminal(sub, sid);
   });
 
-  test("a background child finishes after the parent turn and wakes the parent with a synthetic item (A5)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a background child finishes after the parent turn and wakes the parent with a synthetic item (A5)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "go __agetor_fake_oc_wake__");
@@ -672,8 +677,8 @@ describe("scenario: subagents", () => {
   });
 });
 
-describe("scenario: failures, interrupts, todo, retry", () => {
-  test("the error marker emits step.failed then execution.failed with the 402 provider.quota envelope (A4)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("scenario: failures, interrupts, todo, retry", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the error marker emits step.failed then execution.failed with the 402 provider.quota envelope (A4)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "x __agetor_fake_oc_error__");
@@ -698,14 +703,14 @@ describe("scenario: failures, interrupts, todo, retry", () => {
     expect((await client.req("GET", "/api/session/active")).json.data).toEqual({});
   });
 
-  test("a configured quota model fails every turn the same way, with no marker", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a configured quota model fails every turn the same way, with no marker", async () => {
     const { client, sub } = await boot();
     const sid = await client.session({ model: { providerID: "opencode", id: "deepseek-v4.1-flash" } });
     await client.prompt(sid, "plain");
     expect((await terminal(sub, sid)).type).toBe("session.execution.failed");
   });
 
-  test("the slow marker runs until interrupted: tool.failed aborted, step.failed, execution.interrupted/user (q9)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the slow marker runs until interrupted: tool.failed aborted, step.failed, execution.interrupted/user (q9)", async () => {
     const { client, sub } = await boot({ speed: 0 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_slow__");
@@ -734,7 +739,7 @@ describe("scenario: failures, interrupts, todo, retry", () => {
     expect((await terminal(sub, sid, 2)).type).toBe("session.execution.succeeded");
   });
 
-  test("interrupting a turn that waits on a form cancels the form", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("interrupting a turn that waits on a form cancels the form", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_question__");
@@ -745,7 +750,7 @@ describe("scenario: failures, interrupts, todo, retry", () => {
     expect((await client.req("GET", `/api/session/${sid}/form`)).json.data).toEqual([]);
   });
 
-  test("the todo marker calls todowrite with three todos (v2-run-tools-todowrite)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the todo marker calls todowrite with three todos (v2-run-tools-todowrite)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_todo__");
@@ -759,7 +764,7 @@ describe("scenario: failures, interrupts, todo, retry", () => {
     expect(sub.events.find((e) => e.type === "session.tool.success")!.data.metadata.todos).toHaveLength(3);
   });
 
-  test("the retry marker emits session.retry.scheduled twice before the text", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the retry marker emits session.retry.scheduled twice before the text", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_retry__");
@@ -770,7 +775,7 @@ describe("scenario: failures, interrupts, todo, retry", () => {
   });
 });
 
-describe("event order matches the live transcripts", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("event order matches the live transcripts", () => {
   // T4 acceptance: "each scenario's event order matches the live spike
   // transcripts". The reference is either a recorded v2-http-*.jsonl fixture or
   // an ordering list copied (sanitized) from the T4 verification runs, whose
@@ -841,14 +846,14 @@ describe("event order matches the live transcripts", () => {
     expect(got.join("\n")).toBe(want.join("\n"));
   };
 
-  test("the normalizer is not vacuous: it keeps order-sensitive events and applies the swap", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the normalizer is not vacuous: it keeps order-sensitive events and applies the swap", () => {
     const evs = (types: string[]): Ev[] => types.map((type) => ({ id: "e", type, data: { sessionID: "s" } }));
     expect(normalize(evs(["session.step.started", "shell.exited", "session.tool.success", "session.step.ended"]), { shell: true })).toEqual(["session.step.started", "session.tool.success", "shell.exited", "session.step.ended"]);
     expect(normalize(evs(["session.step.started", "session.text.started", "session.tool.called", "session.text.ended", "session.step.ended", "session.step.started", "session.text.started", "session.step.ended"]), { shell: false })).toEqual(["session.step.started", "session.tool.called", "session.step.ended", "session.step.started", "session.text.started", "session.step.ended"]);
     expect(normalize(evs(["session.tool.success", "session.step.ended"]), { shell: true })).not.toEqual(normalize(evs(["session.step.ended", "session.tool.success"]), { shell: true }));
   });
 
-  test("tool turn matches v2-http-tool-turn.jsonl", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tool turn matches v2-http-tool-turn.jsonl", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "go __agetor_fake_oc_tool__");
@@ -856,7 +861,7 @@ describe("event order matches the live transcripts", () => {
     expectSeq(normalize(sub.events, { shell: true }), normalize(fixture("v2-http-tool-turn.jsonl"), { shell: true }));
   });
 
-  test("steer matches v2-http-steer.jsonl", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("steer matches v2-http-steer.jsonl", async () => {
     const { client, sub } = await boot({ speed: 0.1 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_steer__");
@@ -866,7 +871,7 @@ describe("event order matches the live transcripts", () => {
     expectSeq(normalize(sub.events, { shell: true }), normalize(fixture("v2-http-steer.jsonl"), { shell: true }));
   });
 
-  test("interrupt (slow marker) matches v2-http-interrupt.jsonl, including the second execution", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("interrupt (slow marker) matches v2-http-interrupt.jsonl, including the second execution", async () => {
     const { client, sub } = await boot({ speed: 0 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_slow__");
@@ -881,7 +886,7 @@ describe("event order matches the live transcripts", () => {
     expect(sub.events.find((e) => e.type === "shell.exited")!.data.status).toBe("killed");
   });
 
-  test("subagent matches v2-http-subagent.jsonl (parent and child interleaved)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("subagent matches v2-http-subagent.jsonl (parent and child interleaved)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_subagent__");
@@ -889,7 +894,7 @@ describe("event order matches the live transcripts", () => {
     expectSeq(normalize(sub.events, { shell: false }), normalize(fixture("v2-http-subagent.jsonl"), { shell: false }));
   });
 
-  test("the 402 quota failure matches v2-http-quota-402.jsonl and the A4 transcript", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the 402 quota failure matches v2-http-quota-402.jsonl and the A4 transcript", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_error__");
@@ -918,7 +923,7 @@ describe("event order matches the live transcripts", () => {
     "session.created session.inbox.enqueued session.execution.started session.inbox.delivered session.step.started session.tool.input.started session.tool.input.ended session.tool.called session.step.streamed session.tool.progress session.tool.success session.step.ended session.usage.updated session.step.started session.text.started session.text.ended session.step.streamed session.step.ended session.usage.updated session.execution.succeeded",
   );
 
-  test("permission reject without a message matches the A6 transcript", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("permission reject without a message matches the A6 transcript", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_permission__");
@@ -928,7 +933,7 @@ describe("event order matches the live transcripts", () => {
     expectSeq(normalize(sub.events, { shell: false }), A6_PERM_REJECT);
   });
 
-  test("question cancelled with a message matches the A6 transcript", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("question cancelled with a message matches the A6 transcript", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_question__");
@@ -938,7 +943,7 @@ describe("event order matches the live transcripts", () => {
     expectSeq(normalize(sub.events, { shell: false }), A6_FORM_CANCEL_MESSAGE);
   });
 
-  test("question answered with {} matches the A2 transcript", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("question answered with {} matches the A2 transcript", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_question__");
@@ -948,7 +953,7 @@ describe("event order matches the live transcripts", () => {
     expectSeq(normalize(sub.events, { shell: false }), A2_FORM_EMPTY_ANSWER);
   });
 
-  test("the background-subagent wake matches the A5 transcript, per session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the background-subagent wake matches the A5 transcript, per session", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_wake__");
@@ -960,11 +965,11 @@ describe("event order matches the live transcripts", () => {
   });
 });
 
-describe("snapshots of a streaming message", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshots of a streaming message", () => {
   // Verified against live OpenCode 2.1.3 (T4 fix round, a polled turn of 150 lines) and
   // against core/src/session/message-updater.ts: there is no delta handler, so a text or
   // reasoning part is pushed as `text: ""` on *.started and only filled by *.ended.
-  test("a part streamed so far has text '' until its .ended event; the assistant has no tokens or finish yet", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a part streamed so far has text '' until its .ended event; the assistant has no tokens or finish yet", async () => {
     const { client, sub } = await boot({ speed: 20 });
     const sid = await client.session();
     await client.prompt(sid, "a prompt long enough for the answer to stream for a while okay");
@@ -983,7 +988,7 @@ describe("snapshots of a streaming message", () => {
     expect(done.time.streamed).toBeGreaterThan(0);
   });
 
-  test("a reasoning part is the same: text '' with time.created only, until reasoning.ended", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a reasoning part is the same: text '' with time.created only, until reasoning.ended", async () => {
     const { client, sub } = await boot({ speed: 20 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_todo__");
@@ -998,8 +1003,8 @@ describe("snapshots of a streaming message", () => {
   });
 });
 
-describe("state file", () => {
-  test("sessions and messages survive a server restart and the session can be prompted again", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("state file", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sessions and messages survive a server restart and the session can be prompted again", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "fake-oc-state-"));
     try {
       const stateFile = path.join(dir, "state.json");
@@ -1028,7 +1033,7 @@ describe("state file", () => {
   });
 });
 
-describe("stub-opencode.sh", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stub-opencode.sh", () => {
   const stub = path.join(import.meta.dir, "stub-opencode.sh");
   const env = { ...process.env, FAKE_OC_BUN: process.execPath, OPENCODE_PASSWORD: "stub-pw", FAKE_OC_SPEED: "0.02" };
   const run = (...args: string[]) => {
@@ -1036,7 +1041,7 @@ describe("stub-opencode.sh", () => {
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   };
 
-  test("answers the probes the status and discovery code make", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("answers the probes the status and discovery code make", () => {
     expect(run("--version")).toMatchObject({ code: 0, out: "opencode v2.1.3\n" });
     const models = run("models", "--standalone");
     expect(models.code).toBe(0);
@@ -1054,7 +1059,7 @@ describe("stub-opencode.sh", () => {
     expect(run("api", "--standalone", "nope").code).toBe(1);
   });
 
-  test("`serve` execs the fake server: prints the URL, honours OPENCODE_PASSWORD, never prints it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("`serve` execs the fake server: prints the URL, honours OPENCODE_PASSWORD, never prints it", async () => {
     const proc = Bun.spawn([stub, "serve", "--hostname", "127.0.0.1", "--port", "0"], { cwd: tmpdir(), env, stdout: "pipe", stderr: "pipe" });
     try {
       const dec = new TextDecoder();
@@ -1080,7 +1085,7 @@ describe("stub-opencode.sh", () => {
     }
   });
 
-  test("without OPENCODE_PASSWORD the server prints a random one, like the real serve", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("without OPENCODE_PASSWORD the server prints a random one, like the real serve", async () => {
     const { OPENCODE_PASSWORD: _unused, ...noPw } = env;
     void _unused;
     const proc = Bun.spawn([stub, "serve", "--port", "0"], { cwd: tmpdir(), env: noPw, stdout: "pipe", stderr: "pipe" });
@@ -1103,33 +1108,33 @@ describe("stub-opencode.sh", () => {
   });
 });
 
-describe("parentProcessGone (the standalone fake exits when its parent dies)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parentProcessGone (the standalone fake exits when its parent dies)", () => {
   const throwing = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
 
-  test("ESRCH: the parent is gone", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ESRCH: the parent is gone", () => {
     expect(parentProcessGone(123, throwing("ESRCH"))).toBe(true);
   });
 
-  test("EPERM: the parent exists under another user, so the fake keeps running", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("EPERM: the parent exists under another user, so the fake keeps running", () => {
     expect(parentProcessGone(123, throwing("EPERM"))).toBe(false);
   });
 
-  test("a live parent, and an error without a code, do not end the fake", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a live parent, and an error without a code, do not end the fake", () => {
     expect(parentProcessGone(123, () => true)).toBe(false);
     expect(parentProcessGone(123, () => { throw new Error("odd"); })).toBe(false);
   });
 
-  test("the default probe sees this very process as alive and a dead pid as gone", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the default probe sees this very process as alive and a dead pid as gone", () => {
     expect(parentProcessGone(process.pid)).toBe(false);
     // a pid far above any real one: kill(0) answers ESRCH
     expect(parentProcessGone(2 ** 22 - 3)).toBe(true);
   });
 });
 
-describe("prompt message ids (live-verified 2.1.3 (r2))", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prompt message ids (live-verified 2.1.3 (r2))", () => {
   const deliveries = (sub: Collector, sid: string) => sub.events.filter((e) => e.type === "session.inbox.delivered" && e.data.sessionID === sid).length;
 
-  test("a repeated id on the same session returns the original record and delivers nothing twice", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a repeated id on the same session returns the original record and delivers nothing twice", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     const first = await client.req("POST", `/api/session/${sid}/prompt`, { id: "msg_dup1", text: "hello" });
@@ -1143,7 +1148,7 @@ describe("prompt message ids (live-verified 2.1.3 (r2))", () => {
     expect((await messages(client, sid)).filter((m) => m.type === "user")).toHaveLength(1);
   });
 
-  test("after idle the repeat runs an empty execution (started, succeeded, no step) unless resume is false", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("after idle the repeat runs an empty execution (started, succeeded, no step) unless resume is false", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.req("POST", `/api/session/${sid}/prompt`, { id: "msg_dup2", text: "hello" });
@@ -1161,7 +1166,7 @@ describe("prompt message ids (live-verified 2.1.3 (r2))", () => {
     expect(deliveries(sub, sid)).toBe(1);
   });
 
-  test("the same id on another session is a 409 ConflictError; an id without the msg_ prefix is a 400", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the same id on another session is a 409 ConflictError; an id without the msg_ prefix is a 400", async () => {
     const { client } = await boot();
     const a = await client.session();
     const b = await client.session();
@@ -1175,8 +1180,8 @@ describe("prompt message ids (live-verified 2.1.3 (r2))", () => {
   });
 });
 
-describe("interrupting a background child (live-verified 2.1.3 (r2))", () => {
-  test("the parent is woken with a cancelled synthetic and starts a new execution", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("interrupting a background child (live-verified 2.1.3 (r2))", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the parent is woken with a cancelled synthetic and starts a new execution", async () => {
     const { client, sub } = await boot({ speed: 1 });
     const sid = await client.session();
     await client.prompt(sid, "go __agetor_fake_oc_wake__");
@@ -1194,7 +1199,7 @@ describe("interrupting a background child (live-verified 2.1.3 (r2))", () => {
     expect(finalText(await messages(client, sid))).toContain("was cancelled");
   });
 
-  test("interrupting the parent never touches the child", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("interrupting the parent never touches the child", async () => {
     const { client, sub } = await boot({ speed: 1 });
     const sid = await client.session();
     await client.prompt(sid, "go __agetor_fake_oc_wake__");
@@ -1207,7 +1212,7 @@ describe("interrupting a background child (live-verified 2.1.3 (r2))", () => {
   });
 });
 
-describe("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6))", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6))", () => {
   const delivered = (sub: Collector, sid: string): string[] =>
     sub.events.filter((e) => e.type === "session.inbox.delivered" && e.data.sessionID === sid).map((e) => e.data.inboxID);
   const started = (sub: Collector, sid: string): number => sub.types(sid).filter((t) => t === "session.execution.started").length;
@@ -1227,7 +1232,7 @@ describe("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6)
     return { ...ctx, sid, firstId: first.json.data.id as string, steerId: steer.json.data.id as string };
   }
 
-  test("a steer pending at the interrupt is parked: no new execution, no delivery, listed by GET inbox (Q2b)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a steer pending at the interrupt is parked: no new execution, no delivery, listed by GET inbox (Q2b)", async () => {
     const { client, sub, sid, steerId } = await parkedSteer();
     expect(started(sub, sid)).toBe(1);
     expect(delivered(sub, sid)).not.toContain(steerId);
@@ -1251,7 +1256,7 @@ describe("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6)
     expect(users.slice(-2)).toEqual([steerId, ok.json.data.id]);
   });
 
-  test("a child's cancelled notice enqueued while the parent runs is parked by the parent's interrupt, then delivered first (Q2, Q4)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a child's cancelled notice enqueued while the parent runs is parked by the parent's interrupt, then delivered first (Q2, Q4)", async () => {
     const { client, sub } = await boot({ speed: 0 });
     const sid = await client.session();
     await client.prompt(sid, "go __agetor_fake_oc_bgslow__");
@@ -1312,7 +1317,7 @@ describe("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6)
     expect((await client.req("GET", `/api/session/${sid}/inbox`)).json).toEqual({ data: [] });
   });
 
-  test("an item enqueued on an idle session starts an execution at once (r2, Q7)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an item enqueued on an idle session starts an execution at once (r2, Q7)", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     const p = await client.prompt(sid, "hi", "steer");
@@ -1321,7 +1326,7 @@ describe("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6)
     expect(delivered(sub, sid)).toEqual([p.json.data.id]);
   });
 
-  test("DELETE inbox/{id}: a parked item is cancelled with one session.inbox.cancelled and never delivered (Q6)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE inbox/{id}: a parked item is cancelled with one session.inbox.cancelled and never delivered (Q6)", async () => {
     const { client, sub, sid, firstId, steerId } = await parkedSteer();
     const del = await client.req("DELETE", `/api/session/${sid}/inbox/${steerId}`);
     expect(del.status).toBe(204);
@@ -1356,14 +1361,14 @@ describe("the inbox after an interrupt (live-verified 2.1.3 (r3 Q2/Q2b/Q4/Q5/Q6)
 
 });
 
-describe("permission rejects across siblings (live-verified 2.1.3 (r3 Q1))", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("permission rejects across siblings (live-verified 2.1.3 (r3 Q1))", () => {
   async function threeAsks(client: Client, sub: Collector, sid: string): Promise<any[]> {
     const asks: any[] = [];
     while (asks.length < 3) asks.push((await sub.waitFor((x) => x.type === "permission.asked" && x.data.sessionID === sid && !asks.includes(x.data), 5000)).data);
     return asks;
   }
 
-  test("each sibling's permission.replied is followed by its own tool.failed; later replies and GETs are 404", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("each sibling's permission.replied is followed by its own tool.failed; later replies and GETs are 404", async () => {
     const { client, sub } = await boot();
     const sid = await client.session({ permissions: [{ action: "*", resource: "*", effect: "ask" }] });
     await client.prompt(sid, "go __agetor_fake_oc_files__");
@@ -1384,7 +1389,7 @@ describe("permission rejects across siblings (live-verified 2.1.3 (r3 Q1))", () 
     }
   });
 
-  test("a reject never declines another session's pending requests", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a reject never declines another session's pending requests", async () => {
     const { client, sub } = await boot();
     const all = [{ action: "*", resource: "*", effect: "ask" }];
     const a = await client.session({ permissions: all });
@@ -1403,7 +1408,7 @@ describe("permission rejects across siblings (live-verified 2.1.3 (r3 Q1))", () 
   });
 });
 
-describe("listing children (live-verified 2.1.3 (r3 Q3))", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("listing children (live-verified 2.1.3 (r3 Q3))", () => {
   const ids = (r: { json: any }): string[] => r.json.data.map((s: any) => s.id);
   const decode = (c: string): any => JSON.parse(Buffer.from(c, "base64url").toString("utf8"));
   async function tick(): Promise<void> {
@@ -1411,7 +1416,7 @@ describe("listing children (live-verified 2.1.3 (r3 Q3))", () => {
     while (Date.now() <= t) await Bun.sleep(1);
   }
 
-  test("newest time.updated first, order=asc reverses, keyset cursor on updated, an empty page after the last", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("newest time.updated first, order=asc reverses, keyset cursor on updated, an empty page after the last", async () => {
     const { client } = await boot();
     const parent = await client.session();
     const c1 = await client.session({ parentID: parent });
@@ -1444,7 +1449,7 @@ describe("listing children (live-verified 2.1.3 (r3 Q3))", () => {
     expect(ids(await list(`&limit=2&cursor=${p2.json.cursor.previous}`))).toEqual([c1, c3]);
   });
 
-  test("a child updated between page fetches moves across the boundary (keyset: it is skipped)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a child updated between page fetches moves across the boundary (keyset: it is skipped)", async () => {
     const { client } = await boot();
     const parent = await client.session();
     const c1 = await client.session({ parentID: parent });
@@ -1461,10 +1466,10 @@ describe("listing children (live-verified 2.1.3 (r3 Q3))", () => {
   });
 });
 
-describe("resume: false (live-verified 2.1.3 (r3 Q8))", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resume: false (live-verified 2.1.3 (r3 Q8))", () => {
   const started = (sub: Collector, sid: string): number => sub.types(sid).filter((t) => t === "session.execution.started").length;
 
-  test("a new id posted with resume:false on an idle session is only enqueued; a re-post of the same id starts the execution that delivers it once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a new id posted with resume:false on an idle session is only enqueued; a re-post of the same id starts the execution that delivers it once", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     const first = await client.req("POST", `/api/session/${sid}/prompt`, { id: "msg_q8new", text: "hello q8", resume: false });
@@ -1491,8 +1496,8 @@ describe("resume: false (live-verified 2.1.3 (r3 Q8))", () => {
   });
 });
 
-describe("the active list while a card is pending (live-verified 2.1.3 (r3 Q10))", () => {
-  test("a session waiting on a permission or a question is listed as running", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the active list while a card is pending (live-verified 2.1.3 (r3 Q10))", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session waiting on a permission or a question is listed as running", async () => {
     const { client, sub } = await boot();
     const perm = await client.session();
     const quest = await client.session();
@@ -1509,8 +1514,8 @@ describe("the active list while a card is pending (live-verified 2.1.3 (r3 Q10))
   });
 });
 
-describe("not verified live (the fake's best guess)", () => {
-  test("DELETE inbox/{id} of a queued prompt during an execution: it is never delivered", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("not verified live (the fake's best guess)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE inbox/{id} of a queued prompt during an execution: it is never delivered", async () => {
     const { client, sub } = await boot({ speed: 0.1 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_steer__ first");
@@ -1523,7 +1528,7 @@ describe("not verified live (the fake's best guess)", () => {
     expect(finalText(await messages(client, sid))).not.toContain("second one");
   });
 
-  test("a pending request answers GET permission/{id} with itself", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pending request answers GET permission/{id} with itself", async () => {
     const { client, sub } = await boot();
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_permission__");
@@ -1534,8 +1539,8 @@ describe("not verified live (the fake's best guess)", () => {
   });
 });
 
-describe("knobs for the driver's unconfirmed-stop paths", () => {
-  test("the stuck marker: interrupt answers true and the execution runs on until the session is deleted", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("knobs for the driver's unconfirmed-stop paths", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the stuck marker: interrupt answers true and the execution runs on until the session is deleted", async () => {
     const { client, sub } = await boot({ speed: 0 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_stuck__");
@@ -1553,7 +1558,7 @@ describe("knobs for the driver's unconfirmed-stop paths", () => {
     expect(end).toMatchObject({ type: "session.execution.interrupted", data: { reason: "shutdown" } });
   });
 
-  test("interruptDelayMs delays the interrupt call's answer and its effect", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("interruptDelayMs delays the interrupt call's answer and its effect", async () => {
     const { client, sub } = await boot({ speed: 0, interruptDelayMs: 250 });
     const sid = await client.session();
     await client.prompt(sid, "__agetor_fake_oc_slow__");
@@ -1567,8 +1572,8 @@ describe("knobs for the driver's unconfirmed-stop paths", () => {
   });
 });
 
-describe("stop()", () => {
-  test("resolves when an event stream's client aborted just before, right after a turn was interrupted", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stop()", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resolves when an event stream's client aborted just before, right after a turn was interrupted", async () => {
     for (let n = 0; n < 3; n++) {
       const srv = await startFakeOpencodeServer({ password: "pw-test", speed: 0.05, heartbeatMs: 1000 });
       const client = new Client(srv.url, srv.password);

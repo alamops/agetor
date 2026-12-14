@@ -44,21 +44,33 @@ export const CURSOR_LOGIN_EXPIRED_REASON =
  * desktop app persists its own signed-in session. `harness.home` re-homes
  * `cursor-agent` via a plain `HOME` override (see `Harness.home` doc), but
  * the Cursor *IDE* (a separate GUI app, not the CLI) is not home-scoped by
- * agetor — it always lives under the real user's `~/Library/Application
- * Support`. We probe that fixed location regardless of `harness.home`;
- * `harness` is accepted for API symmetry with the other providers and to
- * leave room for a future per-harness override.
+ * agetor. It always lives under the real user's OS profile:
+ *
+ *   macOS   ~/Library/Application Support/Cursor/...
+ *   Windows %APPDATA%\Cursor\...  (Roaming AppData)
+ *   Linux   ~/.config/Cursor/...
+ *
+ * Exported (as `cursorStateDbPathFor`) so the platform mapping is testable
+ * without touching the real profile.
  */
+export function cursorStateDbPathFor(
+  platform: NodeJS.Platform,
+  home: string,
+  appData: string | undefined,
+): string {
+  const tail = ["User", "globalStorage", "state.vscdb"];
+  if (platform === "win32") {
+    const roaming = appData && appData.length > 0 ? appData : path.join(home, "AppData", "Roaming");
+    return path.join(roaming, "Cursor", ...tail);
+  }
+  if (platform === "linux") {
+    return path.join(home, ".config", "Cursor", ...tail);
+  }
+  return path.join(home, "Library", "Application Support", "Cursor", ...tail);
+}
+
 function cursorStateDbPath(): string {
-  return path.join(
-    homedir(),
-    "Library",
-    "Application Support",
-    "Cursor",
-    "User",
-    "globalStorage",
-    "state.vscdb",
-  );
+  return cursorStateDbPathFor(process.platform, homedir(), process.env.APPDATA);
 }
 
 /**

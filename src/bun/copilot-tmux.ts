@@ -12,6 +12,8 @@ import {
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
+import { buildWindowsCaptureArgv } from "./capture-command.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import { resolveTmuxBin, tmuxSocketArgs, spawnTmuxNewSession } from "./tmux-resolution.ts";
 import {
   createAdaptiveDeathWatch,
@@ -172,11 +174,26 @@ export function shouldUnsetAllowAll(mode: string | null | undefined, env: Readon
 export function buildCopilotShellCommand(input: CopilotShellCommandInput): string[] {
   if (input.argv.length === 0) throw new Error("copilot argv is empty");
   const guards: string[] = [];
+  const unset: string[] = [];
   for (const name of input.stripClassicTokens) {
     if (!ENV_NAME_RE.test(name)) throw new Error(`invalid env var name for token guard: ${name}`);
     guards.push(`case "\${${name}-}" in ghp_*) unset ${name};; esac;`);
   }
-  if (input.unsetAllowAll) guards.push("unset COPILOT_ALLOW_ALL;");
+  if (input.unsetAllowAll) {
+    guards.push("unset COPILOT_ALLOW_ALL;");
+    unset.push("COPILOT_ALLOW_ALL");
+  }
+  if (IS_WINDOWS) {
+    return buildWindowsCaptureArgv({
+      argv: input.argv,
+      stdinPath: input.promptPath,
+      stdoutPath: input.logPath,
+      stderrPath: input.logPath,
+      exitCodePath: input.exitPath,
+      stripClassicTokens: input.stripClassicTokens,
+      unset,
+    });
+  }
   const script =
     (guards.length > 0 ? guards.join(" ") + " " : "") +
     `"$@" < ${sq(input.promptPath)} > ${sq(input.logPath)} 2>&1; echo $? > ${sq(input.exitPath)}`;

@@ -1,0 +1,14 @@
+────────────────────────────────────────────────────────────────────────────────
+←  ☒ Color  ☒ Size  ☒ Shape  ✔ Submit  →
+
+Review your answers
+
+ ● Which color?
+   → Red
+ ● Which size?
+   → Small
+ ● Which shape?
+   → Round
+
+❯ 1. Submit answers
+  2. Cancel

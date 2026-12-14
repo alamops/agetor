@@ -17,7 +17,8 @@ describe("checked-in JSON Schemas", () => {
     const fresh = buildSchemas();
     const onDisk = walk(DIR).sort();
     expect(onDisk).toEqual(Object.keys(fresh).sort());
-    for (const [name, text] of Object.entries(fresh)) expect(readFileSync(join(DIR, name), "utf8"), name).toBe(text);
+    // A Windows checkout may apply CRLF (core.autocrlf); the generator emits LF.
+    for (const [name, text] of Object.entries(fresh)) expect(readFileSync(join(DIR, name), "utf8").replace(/\r\n/g, "\n"), name).toBe(text);
   }, 120_000);
 
   test("every route-body type the plan names has a schema, and no message schema allows extra fields", () => {

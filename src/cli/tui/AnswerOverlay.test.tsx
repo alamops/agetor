@@ -475,7 +475,7 @@ test("cursor ask: Skip posts { skip: true } and a claude card has no Skip row", 
   claudeUi.unmount();
 });
 
-test("cursor multi-select custom text stays on the card", async () => {
+test("cursor multi-select: an option plus typed text now submits both", async () => {
   let captured: unknown = null;
   let done = "";
   const req = {
@@ -483,7 +483,7 @@ test("cursor multi-select custom text stays on the card", async () => {
     source: "cursor",
     questions: [{ question: "Which?", multiSelect: true, options: [{ label: "Alpha" }, { label: "Beta" }] }],
   } as unknown as AnyRequest;
-  const { stdin, lastFrame } = render(
+  const { stdin } = render(
     <AnswerOverlay
       client={fakeClient(req, (a) => { captured = a; })}
       taskId="t1"
@@ -506,13 +506,11 @@ test("cursor multi-select custom text stays on the card", async () => {
   await wait();
   stdin.write(ENTER);
   await wait();
-  expect(captured).toBeNull();
-  expect(done).toBe("");
-  expect(lastFrame() ?? "").toContain("Cursor cannot accept a custom answer");
-  expect(lastFrame() ?? "").toContain("Which?");
+  expect(captured).toEqual({ id: "q-multi-custom", answers: [{ selected: ["Alpha"], custom: "typed" }] });
+  expect(done).toBe("✓ answered");
 });
 
-test("cursor custom-only stays on the card", async () => {
+test("cursor custom-only is no longer refused", async () => {
   let captured: unknown = null;
   let done = "";
   const req = {
@@ -539,10 +537,9 @@ test("cursor custom-only stays on the card", async () => {
   await wait();
   stdin.write(ENTER);
   await wait();
-  expect(captured).toBeNull();
-  expect(done).toBe("");
-  expect(lastFrame() ?? "").toContain("Cursor cannot accept a custom answer");
-  expect(lastFrame() ?? "").toContain("Which?");
+  expect(captured).toEqual({ id: "q-custom", answers: [{ selected: [], custom: "typed" }] });
+  expect(done).toBe("✓ answered");
+  expect(lastFrame() ?? "").not.toContain("cannot accept");
 });
 
 test("cursor skip: a 400 leaves the overlay open", async () => {
@@ -1064,4 +1061,313 @@ test("antigravity question: card text and a refusal's message are escaped", asyn
   await wait();
   expect(ui.lastFrame()).toContain('bad answer for "q\\u001b[2J"');
   ui.unmount();
+});
+
+// ── Notes: `n` on an option (docs/plans/claude-answer-notes.md T6) ─────────
+
+const claudeQuestion = (over: Record<string, unknown> = {}) => ({
+  kind: "ask_questions", id: "q-note", taskId: "t1", runId: "r1", createdAt: 0,
+  source: "scraper",
+  questions: [{ question: "Which shade?", options: [{ label: "Red" }, { label: "Blue" }, { label: "Green" }] }],
+  ...over,
+}) as unknown as AnyRequest;
+
+function mount(req: AnyRequest, opts: { fxOk?: boolean } = {}) {
+  const seen: { captured: unknown; done: string; cancelled: boolean } = { captured: null, done: "", cancelled: false };
+  const ui = render(
+    <AnswerOverlay
+      client={fakeClient(req, (a) => { seen.captured = a; }, opts)}
+      taskId="t1"
+      onDone={(m) => { seen.done = m; }}
+      onCancel={() => { seen.cancelled = true; }}
+    />,
+  );
+  return { ...ui, seen };
+}
+
+test("n on an option: the note box opens for it and Enter sends the option and the note together", async () => {
+  const { stdin, lastFrame, seen } = mount(claudeQuestion());
+  await wait();
+  stdin.write(DOWN); // Blue
+  await wait();
+  stdin.write("n");
+  await wait();
+  // The box is open for Blue, and nothing was sent.
+  expect(lastFrame() ?? "").toContain("Note for Blue");
+  expect(seen.captured).toBeNull();
+  stdin.write("a darker shade");
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(seen.captured).toEqual({ id: "q-note", answers: [{ selected: ["Blue"], custom: "a darker shade" }] });
+  expect(JSON.stringify(seen.captured)).not.toContain("Notes:");
+  expect(seen.done).toBe("✓ answered");
+});
+
+test("n: typing a letter n inside the note box types it, and Esc returns to the list without answering", async () => {
+  const { stdin, lastFrame, seen } = mount(claudeQuestion());
+  await wait();
+  stdin.write("n");
+  await wait();
+  stdin.write("no n");
+  await wait();
+  expect(lastFrame() ?? "").toContain("no n");
+  stdin.write(ESC);
+  await wait();
+  const frame = lastFrame() ?? "";
+  expect(frame).toContain("Red");
+  expect(frame).toContain("Green");
+  expect(frame).not.toContain("Note for");
+  expect(seen.cancelled).toBe(false); // Esc left the box, not the overlay
+  expect(seen.captured).toBeNull();
+  // Back on the list: Enter now answers the highlighted option with no note.
+  stdin.write(ENTER);
+  await wait();
+  expect(seen.captured).toEqual({ id: "q-note", answers: [{ selected: ["Red"] }] });
+});
+
+test("n: an empty note box goes back to the list on Enter", async () => {
+  const { stdin, lastFrame, seen } = mount(claudeQuestion());
+  await wait();
+  stdin.write("n");
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("Note for");
+  expect(seen.captured).toBeNull();
+});
+
+test("n does nothing on the Other row, and nothing on Skip", async () => {
+  const req = claudeQuestion({
+    source: "cursor",
+    questions: [{ question: "Which?", options: [{ label: "Alpha" }] }],
+  });
+  const { stdin, lastFrame, seen } = mount(req);
+  await wait();
+  stdin.write(DOWN); // ✎ Other
+  await wait();
+  stdin.write("n");
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("Note for");
+  stdin.write(DOWN); // Skip
+  await wait();
+  stdin.write("n");
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("Note for");
+  // Positive control: the same keys on an option do open the box.
+  stdin.write(UP);
+  await wait();
+  stdin.write(UP); // Alpha
+  await wait();
+  stdin.write("n");
+  await wait();
+  expect(lastFrame() ?? "").toContain("Note for Alpha");
+  expect(seen.captured).toBeNull();
+});
+
+test("n does nothing on a form question that takes no typed text", async () => {
+  const req = {
+    kind: "ask_questions", id: "oc-q", taskId: "t1", runId: "r1", createdAt: 0,
+    source: "opencode", delivery: "live", allowReason: true, allowCustom: false,
+    questions: [{ id: "k", question: "Which?", allowCustom: false, options: [{ id: "a", label: "Same" }] }],
+  } as unknown as AnyRequest;
+  const { stdin, lastFrame } = mount(req);
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("n note");
+  stdin.write("n");
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("Note for");
+  // Positive control: the same question with text allowed opens it.
+  const withText = {
+    ...(req as unknown as Record<string, unknown>),
+    allowCustom: true,
+    questions: [{ id: "k", question: "Which?", allowCustom: true, options: [{ id: "a", label: "Same" }] }],
+  } as unknown as AnyRequest;
+  const second = mount(withText);
+  await wait();
+  expect(second.lastFrame() ?? "").toContain("n note");
+  second.stdin.write("n");
+  await wait();
+  expect(second.lastFrame() ?? "").toContain("Note for Same");
+});
+
+test("the key hint lists n note only where it works", async () => {
+  const req = claudeQuestion({ source: "cursor", questions: [{ question: "Which?", options: [{ label: "Alpha" }] }] });
+  const { stdin, lastFrame } = mount(req);
+  await wait();
+  expect(lastFrame() ?? "").toContain("n note"); // on an option
+  stdin.write(DOWN); // Other
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("n note");
+  stdin.write(DOWN); // Skip
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("n note");
+});
+
+test("form card: n on an option sends its id, label and the note in one answer", async () => {
+  const req = {
+    kind: "ask_questions", id: "oc-q", taskId: "t1", runId: "r1", createdAt: 0,
+    source: "opencode", delivery: "live", allowReason: true, allowCustom: true,
+    questions: [{ id: "k", question: "Which?", allowCustom: true, options: [{ id: "a", label: "Same" }, { id: "b", label: "Same" }] }],
+  } as unknown as AnyRequest;
+  const { stdin, seen } = mount(req);
+  await wait();
+  stdin.write(DOWN); // the second "Same"
+  await wait();
+  stdin.write("n");
+  await wait();
+  stdin.write("only the api");
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(seen.captured).toEqual({
+    id: "oc-q",
+    answers: [{ selected: ["Same"], selectedOptionIds: ["b"], custom: "only the api" }],
+  });
+});
+
+test("multiple choice: n sends the ticked rows plus the highlighted one, with the text", async () => {
+  const req = claudeQuestion({
+    questions: [{ question: "Toppings?", multiSelect: true, options: [{ label: "Ham" }, { label: "Cheese" }, { label: "Olives" }] }],
+  });
+  const { stdin, lastFrame, seen } = mount(req);
+  await wait();
+  stdin.write(SPACE); // tick Ham
+  await wait();
+  stdin.write(DOWN);
+  await wait();
+  stdin.write(DOWN); // highlight Olives, not ticked
+  await wait();
+  stdin.write("n");
+  await wait();
+  expect(lastFrame() ?? "").toContain("Note for Ham, Olives");
+  stdin.write("no onions");
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(seen.captured).toEqual({ id: "q-note", answers: [{ selected: ["Ham", "Olives"], custom: "no onions" }] });
+});
+
+test("multiple choice: n on an already ticked row does not repeat it", async () => {
+  const req = claudeQuestion({
+    questions: [{ question: "Toppings?", multiSelect: true, options: [{ label: "Ham" }, { label: "Cheese" }] }],
+  });
+  const { stdin, seen } = mount(req);
+  await wait();
+  stdin.write(SPACE); // tick Ham, still highlighted
+  await wait();
+  stdin.write("n");
+  await wait();
+  stdin.write("extra");
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(seen.captured).toEqual({ id: "q-note", answers: [{ selected: ["Ham"], custom: "extra" }] });
+});
+
+test("a note on the first of two questions moves on; the answer goes out once, with both", async () => {
+  const req = claudeQuestion({
+    questions: [
+      { question: "Shade?", options: [{ label: "Red" }] },
+      { question: "Size?", options: [{ label: "Large" }] },
+    ],
+  });
+  const { stdin, lastFrame, seen } = mount(req);
+  await wait();
+  stdin.write("n");
+  await wait();
+  stdin.write("darker");
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(seen.captured).toBeNull();
+  expect(lastFrame() ?? "").toContain("Question 2/2");
+  expect(lastFrame() ?? "").not.toContain("Note for"); // the box does not carry over
+  stdin.write(ENTER); // Large, no note
+  await wait();
+  expect(seen.captured).toEqual({
+    id: "q-note",
+    answers: [{ selected: ["Red"], custom: "darker" }, { selected: ["Large"] }],
+  });
+});
+
+test("an answer the core did not deliver closes with its reason, escaped", async () => {
+  const req = claudeQuestion();
+  let done = "";
+  const client = {
+    pendingInteractions: async () => [req],
+    answerAskQuestions: async () => ({
+      ok: false, withheld: true, savedToBacklog: true, delivery: "drive",
+      reason: "notes field \u001b[31mcouldn't be confirmed, so nothing was sent",
+    }),
+  } as unknown as AgetorClient;
+  const { stdin } = render(<AnswerOverlay client={client} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />);
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(done).toContain("couldn't be confirmed, so nothing was sent");
+  expect(done.startsWith("! ")).toBe(true);
+  expect(done).not.toContain("\u001b");
+});
+
+test("an answer refused without a reason still closes with 'answer failed'", async () => {
+  const req = claudeQuestion();
+  let done = "";
+  const client = {
+    pendingInteractions: async () => [req],
+    answerAskQuestions: async () => ({ ok: false }),
+  } as unknown as AgetorClient;
+  const { stdin } = render(<AnswerOverlay client={client} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />);
+  await wait();
+  stdin.write(ENTER);
+  await wait();
+  expect(done).toBe("answer failed");
+});
+
+test("n on a tmux or fx card does nothing", async () => {
+  const req = {
+    kind: "fx_permission", id: "fx-n", taskId: "t1", runId: "r1", createdAt: 0,
+    toolCall: { toolCallId: "tc", title: "Write", kind: "edit" },
+    options: [{ optionId: "allow", name: "Allow once" }],
+    mode: "ask",
+  } as unknown as AnyRequest;
+  const { stdin, lastFrame, seen } = mount(req);
+  await wait();
+  stdin.write("n");
+  await wait();
+  expect(lastFrame() ?? "").not.toContain("Note for");
+  expect(lastFrame() ?? "").not.toContain("n note");
+  expect(seen.captured).toBeNull();
+  stdin.write(ENTER); // still answers normally
+  await wait();
+  expect(seen.captured).toEqual({ id: "fx-n", body: { optionId: "allow" } });
+});
+
+test("a note over the length limit stays in the box on its own question; shortened, it moves on", async () => {
+  const q = (question: string, label: string) => ({ question, allowCustom: true, options: [{ id: label, label }] });
+  // 4096 fits a Cursor card; a form card also counts the option (`Red. Notes: ` is 12 characters).
+  for (const [source, max] of [["cursor", 4096], ["opencode", 4084]] as const) {
+    const { stdin, lastFrame, seen, unmount } = mount(claudeQuestion({ source, questions: [q("First?", "Red"), q("Second?", "Blue")] }));
+    await wait();
+    stdin.write("n");
+    await wait();
+    stdin.write("x".repeat(max + 1));
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    expect(lastFrame() ?? "").toContain("Question 1/2");
+    expect(lastFrame() ?? "").toContain("Note for Red");
+    expect(lastFrame() ?? "").toContain("Too long: 4097");
+    stdin.write("\x7f"); // one character less
+    await wait();
+    expect(lastFrame() ?? "").not.toContain("Too long");
+    stdin.write(ENTER);
+    await wait();
+    expect(lastFrame() ?? "").toContain("Question 2/2");
+    stdin.write(ENTER);
+    await wait();
+    const sent = seen.captured as { answers: Array<{ custom?: string }> };
+    expect(sent.answers.map((a) => a.custom?.length)).toEqual([max, undefined]);
+    unmount();
+  }
 });

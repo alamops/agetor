@@ -1,5 +1,6 @@
 import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE, antigravityDefaultMode, antigravitySignInClass } from "./antigravity-gate.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
+import type { DictationErrorCode, DictationModelId } from "./dictation.ts";
 
 export type ColumnId = "backlog" | "ready" | "running" | "blocked" | "review" | "done";
 
@@ -526,6 +527,7 @@ export type HarnessSwapTrigger =
   | "manual"       // a same-stack account change from the picker/CLI, or switch-now on an idle task
   | "scheduled"    // switch-now requested during a live turn, applied when the turn ended
   | "unavailable"  // Run/message found the account removed/disabled/logged out and moved on
+  | "return-primary" // Run/message found a usable primary again and moved a task back to it
   | "boot-resume"  // a swap or manual switch the core completed after a restart
   | "blocked";     // no move: every account was out of quota or unusable
 
@@ -682,6 +684,12 @@ export interface TaskHarnessState {
      *  ends the retry without running it (cancel, manual message, cap) stashes
      *  that run's unread follow-ups to the backlog from these persisted rows. */
     cleanRetryOf?: string;
+    /** One-shot permission to start a retry even though `attempts` already
+     *  reached `HARNESS_STACK_RETRY_MAX`. Set only by the user re-enabling an
+     *  account (`rearmRetriesAfterHarnessEnable`), cleared once that retry
+     *  starts; every other retry keeps the normal cap. Optional so older state
+     *  still parses. */
+    capBypass?: boolean;
     /** Why each member could not take the task when it blocked (banners,
      *  `agetor show`). Optional so older state still parses. */
     memberReasons?: HarnessMemberReason[];
@@ -689,13 +697,22 @@ export interface TaskHarnessState {
   /** The last automatic move, for a visible note in the UI. `manual-switch`
    *  is the user switching accounts inside one stack (which preserves the
    *  conversation) — not a member leaving or being unavailable. `switch-now`
-   *  is the "Switch to next account" action (idle, or scheduled at turn end). */
+   *  is the "Switch to next account" action (idle, or scheduled at turn end).
+   *  `primary-return` is the automatic move back to the head of the stack once
+   *  it can serve the task again (see docs/architecture/harness-stacks.md). */
   lastMove: {
     from: string;
     to: string;
     at: number;
-    reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now";
+    reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now" | "primary-return";
   } | null;
+  /** True when an AUTOMATIC move (a provider limit, an all-exhausted retry or
+   *  an unavailable member) last placed the task on its current account.
+   *  `prepareTaskHarness` only returns a task to the primary when this is set,
+   *  so a task deliberately created on a backup (or switched there by hand) is
+   *  never overridden. Optional: older state has no provenance and is treated
+   *  as a deliberate choice. */
+  autoFailover?: boolean;
   /** "Switch to next account" requested while a run was live: applied when
    *  the turn ends (unless the user pressed Stop). Survives a restart.
    *  Optional so older state still parses. */
@@ -775,6 +792,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
           ...(typeof e.cleanRetryOf === "string" && e.cleanRetryOf.length > 0
             ? { cleanRetryOf: e.cleanRetryOf }
             : {}),
+          ...(e.capBypass === true ? { capBypass: true } : {}),
           ...(Array.isArray(e.memberReasons)
             ? { memberReasons: parseMemberReasons(e.memberReasons) }
             : {}),
@@ -788,7 +806,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
         if (typeof m.from !== "string" || typeof m.to !== "string" || typeof m.at !== "number") return null;
         const moveReason: NonNullable<TaskHarnessState["lastMove"]>["reason"] =
           m.reason === "member-removed" || m.reason === "member-disabled" || m.reason === "member-unavailable"
-            || m.reason === "manual-switch" || m.reason === "switch-now"
+            || m.reason === "manual-switch" || m.reason === "switch-now" || m.reason === "primary-return"
             ? m.reason
             : "member-unavailable";
         return { from: m.from, to: m.to, at: m.at, reason: moveReason };
@@ -810,6 +828,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
     pendingSwap,
     allExhausted,
     lastMove,
+    ...(o.autoFailover === true ? { autoFailover: true } : {}),
     ...(scheduledSwitch ? { scheduledSwitch } : {}),
   };
 }
@@ -5976,14 +5995,42 @@ export interface GitHubComment {
 
 export interface GitHubPullLineComment extends GitHubComment {
   path: string;
-  line: number;
+  /** The (end) line the comment anchors to. Null for a file-level review
+   *  comment, which GitHub reports with `subject_type: "file"` and no line. */
+  line: number | null;
   side: "LEFT" | "RIGHT";
+  /** First line of a multi-line comment range, when the provider exposes one
+   *  (GitHub `start_line`, GitLab `position.line_range.start`, Bitbucket
+   *  `inline.start_to`/`start_from`). Null/undefined for a single-line
+   *  comment; the range is always `startLine`–`line` inclusive. */
+  startLine?: number | null;
+  /** The line the comment was originally left on. Differs from `line` once
+   *  the hunk has moved — the UI marks that comment outdated. */
+  originalLine?: number | null;
+  originalStartLine?: number | null;
+  /** True when GitHub no longer anchors the comment to the current diff (the
+   *  API nulls `line` while keeping `original_line`). */
+  outdated?: boolean;
+  /** `"line"` for an inline comment, `"file"` for a review comment attached
+   *  to the file itself. Absent on older payloads means `"line"`. */
+  subjectType?: "line" | "file";
+  /** The review comment this one replies to, when the provider exposes the
+   *  parent id (GitHub `in_reply_to_id`, Bitbucket `parent.id`). Replies are
+   *  rendered under their root comment. */
+  inReplyToId?: number | null;
 }
 
 export interface GitHubCommentsResult {
   repo: string;
   itemNumber: number;
   comments: GitHubComment[];
+  /** True when the provider's comment pagination stopped at its page cap, so
+   *  older comments are missing. */
+  truncated: boolean;
+  /** A later comments page could not be fetched; `comments` holds the pages
+   *  that did load. Null/absent when pagination completed (or a provider does
+   *  not paginate). Distinguishes a partial list from a truncated one. */
+  commentsError?: string | null;
 }
 
 /**
@@ -5992,9 +6039,10 @@ export interface GitHubCommentsResult {
  * task from an issue" entry point (dialog, New Task form paste-URL, CLI
  * `agetor add --issue`) to build both the launch prompt
  * (`buildIssueTaskPrompt`, `src/shared/issue-task.ts`) and the durable
- * snapshot file (`renderIssueThreadMarkdown`). `truncated` is set once the
- * fetch hit its page cap (5×100 comments) — the prompt and snapshot both
- * surface that instead of silently under-representing the thread.
+ * snapshot file (`renderIssueThreadMarkdown`). `truncated` is true once the
+ * fetch hit its page cap (5×100 comments) **or** a later page failed, so the
+ * prompt and snapshot surface an incomplete thread instead of silently
+ * under-representing it.
  * `refetchCommand` is a one-line `gh`/`glab` invocation the agent can run to
  * pull the live thread later (null when neither CLI is on PATH, or on
  * Bitbucket, which has no such CLI).
@@ -6005,10 +6053,11 @@ export interface GitHubIssueThreadResult {
   comments: GitHubComment[];
   truncated: boolean;
   refetchCommand: string | null;
-  /** Set when the item itself loaded but its comment thread couldn't be
-   *  fetched (e.g. GitLab answers 401 to anonymous `/notes` even on public
-   *  projects); `comments` is `[]` and `truncated` is `false` in that case.
-   *  Absent/null when comments were fetched (or skipped via
+  /** Set when the comment thread could not be fully fetched. With no comments
+   *  loaded (e.g. GitLab answers 401 to anonymous `/notes`) `comments` is `[]`
+   *  and the thread reads "not fetched"; with comments loaded (a later page
+   *  failed) they are still rendered and this marks the thread partial.
+   *  Absent/null when comments were fetched completely (or skipped via
    *  `includeComments: false`). */
   commentsError?: string | null;
 }
@@ -6019,6 +6068,11 @@ export interface GitHubPullReviewCommentsResult {
   repo: string;
   pullNumber: number;
   comments: GitHubPullLineComment[];
+  /** True when the provider's review-comment pagination stopped at its page
+   *  cap, so older inline comments are missing. */
+  truncated: boolean;
+  /** A later review-comment page failed and `comments` is partial. */
+  commentsError?: string | null;
 }
 
 /** A resolvable review-comment thread (from GraphQL). `rootCommentId` is the
@@ -6038,6 +6092,68 @@ export interface GitHubPullReviewThreadsResult {
   /** True when GitHub reported more than the first page of review threads, so
    *  the resolve controls only cover the first 100. */
   truncated: boolean;
+  /** GitHub's branch-protection-aware verdict (`APPROVED`,
+   *  `CHANGES_REQUESTED`, `REVIEW_REQUIRED`), or null when the PR has no
+   *  review decision / the caller is anonymous. */
+  reviewDecision?: string | null;
+}
+
+/** A submitted code review on a pull/merge request. GitHub fills this from
+ *  `GET /pulls/:n/reviews`; GitLab from the MR's approval state (each approver
+ *  becomes an APPROVED review); Bitbucket from the PR's participants (an
+ *  approved or changes-requested participant becomes a review, and requested
+ *  reviewers still awaiting a verdict stay out of the list but count toward
+ *  the summary). */
+export interface GitHubPullReview {
+  id: number;
+  author: GitHubUser | null;
+  /** Stable provider account id when the payload exposes one (GitHub user id,
+   *  GitLab user id, Bitbucket `account_id`/`uuid`). Used to keep two
+   *  accounts that share a nickname/display name apart when reviews are
+   *  collapsed per reviewer. */
+  authorId?: string | null;
+  /** Canonical value — one of `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`,
+   *  `PENDING`, `DISMISSED`. Unknown provider values pass through verbatim so
+   *  a future state still renders (as a neutral badge) instead of vanishing. */
+  state: string;
+  body: string;
+  submittedAt: string;
+  htmlUrl: string | null;
+}
+
+/** Overall verdict for a PR, normalized across providers. */
+export type GitHubPullReviewDecision =
+  | "approved"
+  | "changes_requested"
+  | "review_required"
+  | "commented"
+  | "none";
+
+export interface GitHubPullReviewSummary {
+  decision: GitHubPullReviewDecision;
+  /** Number of reviewers whose latest submitted verdict is APPROVED. */
+  approvals: number;
+  /** Number of reviewers whose latest submitted verdict is CHANGES_REQUESTED. */
+  changesRequested: number;
+  /** Number of reviewers whose latest submitted verdict is COMMENTED. */
+  commented: number;
+  /** Provider-required approval count when it exposes one (GitLab), else null. */
+  required: number | null;
+}
+
+export interface GitHubPullReviewsResult {
+  repo: string;
+  pullNumber: number;
+  reviews: GitHubPullReview[];
+  summary: GitHubPullReviewSummary;
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  review list and summary describe only the first `GITHUB_COMMENTS_MAX_PAGES`
+   *  pages. */
+  truncated: boolean;
+  /** Set when the provider cannot expose review state (e.g. GitLab answers
+   *  404 for an approvals endpoint the instance does not support). This is
+   *  distinct from a verified empty review list. */
+  unavailable?: string | null;
 }
 
 export interface GitHubCheckRun {
@@ -7246,6 +7362,15 @@ export type AppEvent =
       taskId: string;
       status: "ready" | "failed";
       ts: number;
+    }
+  | {
+      /** A dictation model's download, verification or removal, sent at most 4 times a second while downloading. `error` is set only on `failed`. */
+      type: "dictation_model";
+      modelId: DictationModelId;
+      phase: "downloading" | "verifying" | "ready" | "cancelled" | "removed" | "failed";
+      receivedBytes: number;
+      totalBytes: number;
+      error?: DictationErrorCode;
     };
 
 /**

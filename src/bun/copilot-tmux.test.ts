@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import {
   chmodSync,
@@ -49,7 +54,7 @@ import type { RunEventStream } from "../shared/types.ts";
 import type { CopilotSubagentSink, CopilotMapCtx } from "./copilot-tmux.ts";
 
 const scratch = mkdtempSync(path.join(tmpdir(), "agetor-copilot-scratch-"));
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -97,8 +102,8 @@ function ev(type: string, data: Record<string, unknown>, extra: Record<string, u
  * mapCopilotEvent
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("mapCopilotEvent", () => {
-  test("assistant.message with content emits assistant under copilot:<id>", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("mapCopilotEvent", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("assistant.message with content emits assistant under copilot:<id>", () => {
     const res = mapCopilotEvent(
       JSON.stringify({ type: "assistant.message", id: "abc", data: { messageId: "m", content: "Hello" } }),
       0,
@@ -108,7 +113,7 @@ describe("mapCopilotEvent", () => {
     expect(res.done).toBeUndefined();
   });
 
-  test("assistant.message with empty content and tool requests emits nothing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("assistant.message with empty content and tool requests emits nothing", () => {
     const res = mapCopilotEvent(
       ev("assistant.message", { messageId: "m", content: "", toolRequests: [{ toolCallId: "c1" }] }),
       0,
@@ -117,7 +122,7 @@ describe("mapCopilotEvent", () => {
     expect(res.chunks).toEqual([]);
   });
 
-  test("assistant.reasoning emits thinking; reasoningText fallback only when no reasoning event preceded", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("assistant.reasoning emits thinking; reasoningText fallback only when no reasoning event preceded", () => {
     const ctx = ctxFor();
     const r = mapCopilotEvent(ev("assistant.reasoning", { reasoningId: "r1", content: "thinking hard" }), 0, ctx);
     expect(r.chunks.map((c) => [c.stream, c.data])).toEqual([["thinking", "thinking hard"]]);
@@ -143,7 +148,7 @@ describe("mapCopilotEvent", () => {
     expect(m2.chunks[0]!.lineUuid).toMatch(/:thinking$/);
   });
 
-  test("tool.execution_start maps to tool_use, MCP tools are named '<server> · <tool>'", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tool.execution_start maps to tool_use, MCP tools are named '<server> · <tool>'", () => {
     const plain = mapCopilotEvent(
       JSON.stringify({
         type: "tool.execution_start",
@@ -176,7 +181,7 @@ describe("mapCopilotEvent", () => {
     expect(JSON.parse(mcp.chunks[0]!.data).name).toBe("github · search_issues");
   });
 
-  test("tool.execution_complete maps success, failure and error.message", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tool.execution_complete maps success, failure and error.message", () => {
     const ok = mapCopilotEvent(
       ev("tool.execution_complete", { toolCallId: "call_1", success: true, result: { content: "out" } }),
       0,
@@ -201,7 +206,7 @@ describe("mapCopilotEvent", () => {
     });
   });
 
-  test("events with parentToolCallId route to the sink, never the main stream", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("events with parentToolCallId route to the sink, never the main stream", () => {
     const { sink, calls } = recordingSink();
     const ctx = ctxFor({ sink });
     const lines = [
@@ -221,7 +226,7 @@ describe("mapCopilotEvent", () => {
     expect(first.lineUuid).toMatch(/^copilot:evt-/);
   });
 
-  test("subagent events with no sink are dropped, not leaked to the main stream", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("subagent events with no sink are dropped, not leaked to the main stream", () => {
     const res = mapCopilotEvent(
       ev("assistant.message", { messageId: "nm", content: "nested", parentToolCallId: "sub1" }),
       0,
@@ -230,7 +235,7 @@ describe("mapCopilotEvent", () => {
     expect(res.chunks).toEqual([]);
   });
 
-  test("subagent.started / completed / failed / cancelled drive the sink", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("subagent.started / completed / failed / cancelled drive the sink", () => {
     const { sink, calls } = recordingSink();
     const ctx = ctxFor({ sink });
     mapCopilotEvent(
@@ -262,7 +267,7 @@ describe("mapCopilotEvent", () => {
     ]);
   });
 
-  test("session.error / session.warning / compaction become status lines", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("session.error / session.warning / compaction become status lines", () => {
     const ctx = ctxFor();
     const err = mapCopilotEvent(
       ev("session.error", { errorType: "query", message: "Model unavailable", remediation: "Try again later", statusCode: 500 }),
@@ -280,7 +285,7 @@ describe("mapCopilotEvent", () => {
     expect(mapCopilotEvent(ev("session.compaction_complete", {}), 3, ctx).chunks[0]!.data).toBe("context compacted");
   });
 
-  test("retry notices dedupe per distinct message; unrelated session.info is ignored", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("retry notices dedupe per distinct message; unrelated session.info is ignored", () => {
     const ctx = ctxFor();
     const retry1 = mapCopilotEvent(
       ev("assistant.turn_retry", { message: "Retrying (attempt 1)" }, { ephemeral: true }),
@@ -312,7 +317,7 @@ describe("mapCopilotEvent", () => {
     expect(effort.chunks[0]!.stream).toBe("status");
   });
 
-  test("exit_plan_mode.requested (ephemeral) stashes planContent without emitting", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("exit_plan_mode.requested (ephemeral) stashes planContent without emitting", () => {
     const ctx = ctxFor({ mode: "plan" });
     const res = mapCopilotEvent(
       ev("exit_plan_mode.requested", { requestId: "r", summary: "s", planContent: "# Plan\n1. do it", actions: [], recommendedAction: "x" }, { ephemeral: true }),
@@ -323,7 +328,7 @@ describe("mapCopilotEvent", () => {
     expect(ctx.planContent).toBe("# Plan\n1. do it");
   });
 
-  test("result maps to done with the exit code and session id", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("result maps to done with the exit code and session id", () => {
     const ok = mapCopilotEvent(ev("result", { sessionId: "sess-1", exitCode: 0, usage: {} }), 0, ctxFor());
     expect(ok.done).toBe(0);
     expect(ok.sessionId).toBe("sess-1");
@@ -332,7 +337,7 @@ describe("mapCopilotEvent", () => {
     expect(mapCopilotEvent(ev("result", { sessionId: "s" }), 0, ctxFor()).done).toBe(0);
   });
 
-  test("the real 1.0.104 result shape (top-level exitCode, no data/id) is honoured", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the real 1.0.104 result shape (top-level exitCode, no data/id) is honoured", () => {
     // Captured from a provider-500 run: session.error, then this line, rc 1.
     const line = JSON.stringify({
       type: "result",
@@ -346,7 +351,7 @@ describe("mapCopilotEvent", () => {
     expect(res.sessionId).toBe("af36f550-3d71-4b4a-81bb-738bbb14ee2a");
   });
 
-  test("a turn_retry with only a machine reason reads as a retry notice", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a turn_retry with only a machine reason reads as a retry notice", () => {
     const res = mapCopilotEvent(
       ev("assistant.turn_retry", { turnId: "0", model: "gpt-5.4", reason: "api_error" }, { ephemeral: true }),
       0,
@@ -357,7 +362,7 @@ describe("mapCopilotEvent", () => {
     ]);
   });
 
-  test("an abort makes the later result non-zero (Copilot exits 0 after SIGINT)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an abort makes the later result non-zero (Copilot exits 0 after SIGINT)", () => {
     const ctx = ctxFor();
     const abort = mapCopilotEvent(ev("abort", { reason: "user_initiated" }), 0, ctx);
     expect(abort.chunks.map((c) => [c.stream, c.data])).toEqual([["status", "turn aborted"]]);
@@ -366,7 +371,7 @@ describe("mapCopilotEvent", () => {
     expect(mapCopilotEvent(ev("result", { sessionId: "s", exitCode: 0 }), 2, ctx).done).toBe(1);
   });
 
-  test("user.message, ephemeral deltas, unknown types and blank lines are ignored", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user.message, ephemeral deltas, unknown types and blank lines are ignored", () => {
     const ctx = ctxFor();
     for (const line of [
       ev("user.message", { content: "hi" }),
@@ -381,7 +386,7 @@ describe("mapCopilotEvent", () => {
     }
   });
 
-  test("non-JSON lines become stderr; the login status fires once per run", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-JSON lines become stderr; the login status fires once per run", () => {
     const ctx = ctxFor();
     const a = mapCopilotEvent("Error: No authentication information found.", 0, ctx);
     expect(a.chunks).toEqual([
@@ -396,7 +401,7 @@ describe("mapCopilotEvent", () => {
     expect(mapCopilotEvent("42", 3, ctxFor()).chunks[0]!.stream).toBe("stderr");
   });
 
-  test("'auto picked' status fires once, on the first main-stream message with a model", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("'auto picked' status fires once, on the first main-stream message with a model", () => {
     const ctx = ctxFor({ model: "auto" });
     const first = mapCopilotEvent(
       JSON.stringify({ type: "assistant.message", id: "e1", data: { messageId: "m", content: "Hi", model: "gpt-6.1-sol" } }),
@@ -429,7 +434,7 @@ describe("mapCopilotEvent", () => {
     expect(subCtx.autoReported).toBe(false);
   });
 
-  test("line uuids are stable across re-mapping and fall back to the line index without an id", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("line uuids are stable across re-mapping and fall back to the line index without an id", () => {
     const line = JSON.stringify({ type: "assistant.message", id: "stable-id", data: { messageId: "m", content: "x" } });
     const a = mapCopilotEvent(line, 3, ctxFor());
     const b = mapCopilotEvent(line, 3, ctxFor());
@@ -452,8 +457,8 @@ describe("mapCopilotEvent", () => {
  * Usage + plan helpers
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("parseCopilotUsageFile", () => {
-  test("sums token metrics across models and never surfaces the unverified nano-AIU credits", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCopilotUsageFile", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sums token metrics across models and never surfaces the unverified nano-AIU credits", () => {
     const text = JSON.stringify({
       modelMetrics: {
         "claude-sonnet-5.5": {
@@ -469,7 +474,7 @@ describe("parseCopilotUsageFile", () => {
     });
   });
 
-  test("ignores every credits field, keeps tokens", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ignores every credits field, keeps tokens", () => {
     const base = { modelMetrics: { m: { usage: { inputTokens: 1, outputTokens: 2 } } } };
     for (const extra of [
       { totalNanoAiu: 5e9, aiCreditsStatus: "unavailable" },
@@ -481,7 +486,7 @@ describe("parseCopilotUsageFile", () => {
     }
   });
 
-  test("a credits-only file (no token fields) yields no payload", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a credits-only file (no token fields) yields no payload", () => {
     const res = parseCopilotUsageFile(
       JSON.stringify({
         modelMetrics: { a: { totalNanoAiu: 1e9 }, b: { totalNanoAiu: 2e9 } },
@@ -492,7 +497,7 @@ describe("parseCopilotUsageFile", () => {
     expect(res).toBeNull();
   });
 
-  test("returns null for junk and for payloads with nothing usable", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns null for junk and for payloads with nothing usable", () => {
     expect(parseCopilotUsageFile("not json")).toBeNull();
     expect(parseCopilotUsageFile("[]")).toBeNull();
     expect(parseCopilotUsageFile("{}")).toBeNull();
@@ -500,7 +505,7 @@ describe("parseCopilotUsageFile", () => {
   });
 });
 
-describe("readCopilotPlanFile", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readCopilotPlanFile", () => {
   function planDir(sessionId: string, content: string): { home: string; file: string } {
     const home = mkdtempSync(path.join(scratch, "home-"));
     const dir = path.join(home, "session-state", sessionId);
@@ -510,7 +515,7 @@ describe("readCopilotPlanFile", () => {
     return { home, file };
   }
 
-  test("returns the content when mtime is at/after sinceMs, else null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns the content when mtime is at/after sinceMs, else null", () => {
     const { home, file } = planDir("sess-a", "# The plan\n");
     const mtime = statSync(file).mtimeMs;
     expect(readCopilotPlanFile(home, "sess-a", mtime)).toBe("# The plan\n");
@@ -522,7 +527,7 @@ describe("readCopilotPlanFile", () => {
     expect(readCopilotPlanFile(home, "sess-a", Date.now() - 60_000)).toBeNull();
   });
 
-  test("null for a missing file, blank content, or an unsafe session id", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("null for a missing file, blank content, or an unsafe session id", () => {
     const { home } = planDir("sess-b", "   \n");
     expect(readCopilotPlanFile(home, "sess-b", 0)).toBeNull();
     expect(readCopilotPlanFile(home, "nope", 0)).toBeNull();
@@ -532,7 +537,7 @@ describe("readCopilotPlanFile", () => {
   });
 });
 
-test("copilotPlanChunk is a copilot_plan tool_use with a stable id and line uuid", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("copilotPlanChunk is a copilot_plan tool_use with a stable id and line uuid", () => {
   const chunk = copilotPlanChunk("run-9", "# Plan");
   expect(chunk.stream).toBe("tool_use");
   expect(chunk.lineUuid).toBe("copilot:plan:run-9");
@@ -544,7 +549,7 @@ test("copilotPlanChunk is a copilot_plan tool_use with a stable id and line uuid
   expect(COPILOT_PLAN_TOOL_NAME).toBe("copilot_plan");
 });
 
-describe("finalizeCopilotTurn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finalizeCopilotTurn", () => {
   const usageText = JSON.stringify({ modelMetrics: { m: { usage: { inputTokens: 5, outputTokens: 1 } } } });
 
   function run(over: Partial<Parameters<typeof finalizeCopilotTurn>[0]> = {}) {
@@ -567,7 +572,7 @@ describe("finalizeCopilotTurn", () => {
     return { chunks, calls, ctx };
   }
 
-  test("emits the usage sentinel, then the plan chunk, then settles subagents", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("emits the usage sentinel, then the plan chunk, then settles subagents", () => {
     const ctx = ctxFor({ mode: "plan" });
     ctx.planContent = "# Stashed plan";
     const { chunks, calls } = run({ mode: "plan", ctx });
@@ -581,7 +586,7 @@ describe("finalizeCopilotTurn", () => {
     expect(calls).toEqual([{ kind: "settleAll", status: "completed" }]);
   });
 
-  test("falls back to plan.md written this turn; no plan chunk outside Plan mode or on failure", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("falls back to plan.md written this turn; no plan chunk outside Plan mode or on failure", () => {
     const home = mkdtempSync(path.join(scratch, "fhome-"));
     mkdirSync(path.join(home, "session-state", "sess"), { recursive: true });
     writeFileSync(path.join(home, "session-state", "sess", "plan.md"), "# From file");
@@ -596,7 +601,7 @@ describe("finalizeCopilotTurn", () => {
     expect(failed.calls).toEqual([{ kind: "settleAll", status: "orphaned" }]);
   });
 
-  test("a throwing emitter never blocks subagent settlement", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a throwing emitter never blocks subagent settlement", () => {
     const { sink, calls } = recordingSink();
     finalizeCopilotTurn({
       runId: "run-1",
@@ -620,7 +625,7 @@ describe("finalizeCopilotTurn", () => {
  * buildCopilotShellCommand
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("buildCopilotShellCommand", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("buildCopilotShellCommand", () => {
   const base = {
     argv: ["copilot", "--output-format", "json"],
     promptPath: "/d/run.prompt.txt",
@@ -630,7 +635,7 @@ describe("buildCopilotShellCommand", () => {
     unsetAllowAll: false,
   };
 
-  test("shape: sh -c <script> sh <argv…>, prompt on stdin, exit code captured", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("shape: sh -c <script> sh <argv…>, prompt on stdin, exit code captured", () => {
     const cmd = buildCopilotShellCommand(base);
     expect(cmd.slice(0, 2)).toEqual(["sh", "-c"]);
     expect(cmd[3]).toBe("sh");
@@ -642,13 +647,13 @@ describe("buildCopilotShellCommand", () => {
     expect(script).not.toContain("COPILOT_ALLOW_ALL");
   });
 
-  test("unsetAllowAll adds the unset guard; an empty strip list adds no token guards", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unsetAllowAll adds the unset guard; an empty strip list adds no token guards", () => {
     const script = buildCopilotShellCommand({ ...base, stripClassicTokens: [], unsetAllowAll: true })[2]!;
     expect(script.startsWith("unset COPILOT_ALLOW_ALL; ")).toBe(true);
     expect(script).not.toContain("ghp_");
   });
 
-  test("shouldUnsetAllowAll fails closed: every mode but auto unsets an ambient COPILOT_ALLOW_ALL", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("shouldUnsetAllowAll fails closed: every mode but auto unsets an ambient COPILOT_ALLOW_ALL", () => {
     expect(shouldUnsetAllowAll("auto", { COPILOT_ALLOW_ALL: "true" })).toBe(false);
     expect(shouldUnsetAllowAll("auto", {})).toBe(false);
     // Plan, Read-only, a foreign mode id (fx's `yolo` — normally reset by a
@@ -663,7 +668,7 @@ describe("buildCopilotShellCommand", () => {
     expect(shouldUnsetAllowAll("ask", Object.create({ COPILOT_ALLOW_ALL: "true" }))).toBe(true);
   });
 
-  test("quotes paths with single quotes; argv elements are never interpolated", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("quotes paths with single quotes; argv elements are never interpolated", () => {
     const cmd = buildCopilotShellCommand({
       ...base,
       argv: ["copilot", "--model", "x; rm -rf /"],
@@ -674,7 +679,7 @@ describe("buildCopilotShellCommand", () => {
     expect(cmd[cmd.length - 1]).toBe("x; rm -rf /");
   });
 
-  test("rejects a guard variable name that is not a POSIX identifier; empty argv throws", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rejects a guard variable name that is not a POSIX identifier; empty argv throws", () => {
     expect(() => buildCopilotShellCommand({ ...base, stripClassicTokens: ["GH_TOKEN; rm -rf /"] })).toThrow();
     expect(() => buildCopilotShellCommand({ ...base, argv: [] })).toThrow();
   });
@@ -711,7 +716,7 @@ describe("buildCopilotShellCommand", () => {
     };
   }
 
-  test("pane behaviour: classic ghp_ tokens are dropped, other tokens kept, exit code recorded", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("pane behaviour: classic ghp_ tokens are dropped, other tokens kept, exit code recorded", async () => {
     const dropped = await runWrapped({ GH_TOKEN: "ghp_classic", GITHUB_TOKEN: "gho_oauth" }, {});
     expect(dropped.out).toBe("GH=unset|GITHUB=gho_oauth|ALLOW=unset");
     expect(dropped.exit).toBe("3");
@@ -722,7 +727,7 @@ describe("buildCopilotShellCommand", () => {
     expect(harnessSet.out).toBe("GH=ghp_classic|GITHUB=unset|ALLOW=unset");
   });
 
-  test("pane behaviour: COPILOT_ALLOW_ALL is unset only when asked", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("pane behaviour: COPILOT_ALLOW_ALL is unset only when asked", async () => {
     const restricted = await runWrapped({ COPILOT_ALLOW_ALL: "true" }, { unsetAllowAll: true });
     expect(restricted.out).toBe("GH=unset|GITHUB=unset|ALLOW=unset");
     const auto = await runWrapped({ COPILOT_ALLOW_ALL: "true" }, { unsetAllowAll: false });
@@ -734,9 +739,9 @@ describe("buildCopilotShellCommand", () => {
  * copilotHome
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("copilotHome", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copilotHome", () => {
   const home = process.env.HOME ?? "";
-  test("precedence: harness env > harness.home > process env > ~/.copilot", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("precedence: harness env > harness.home > process env > ~/.copilot", () => {
     expect(
       copilotHome({ harnessEnv: { COPILOT_HOME: "/env" }, harnessHome: "/home", processEnv: { COPILOT_HOME: "/proc" } }),
     ).toBe("/env");
@@ -745,13 +750,13 @@ describe("copilotHome", () => {
     expect(copilotHome({ processEnv: {} }).endsWith(path.join(".copilot"))).toBe(true);
   });
 
-  test("blank values are skipped and a leading ~ is expanded", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("blank values are skipped and a leading ~ is expanded", () => {
     expect(copilotHome({ harnessEnv: { COPILOT_HOME: "  " }, harnessHome: "", processEnv: { COPILOT_HOME: "/proc" } })).toBe("/proc");
     expect(copilotHome({ harnessHome: "~/alt", processEnv: {} })).toBe(path.join(home, "alt"));
     expect(copilotHome({ harnessEnv: null, harnessHome: null, processEnv: {} })).toBe(path.join(home, ".copilot"));
   });
 
-  test("a harness env HOME moves the default and the ~ expansion, but never beats an explicit home", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a harness env HOME moves the default and the ~ expansion, but never beats an explicit home", () => {
     expect(copilotHome({ harnessEnv: { HOME: "/alt-home" }, processEnv: {} })).toBe(path.join("/alt-home", ".copilot"));
     expect(copilotHome({ harnessEnv: { HOME: "/alt-home" }, harnessHome: "~/acct", processEnv: {} })).toBe(
       path.join("/alt-home", "acct"),
@@ -765,7 +770,7 @@ describe("copilotHome", () => {
  * Paths
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("per-run paths live under <dataDir>/copilot-logs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("per-run paths live under <dataDir>/copilot-logs", async () => {
   // Under a full `bun test` run db.ts's dataDir may come from whichever test
   // file imported it first, not this file's AGETOR_DATA_DIR.
   const { dataDir } = await import("./db.ts");
@@ -867,7 +872,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     else process.env.AGETOR_TMUX_BIN = prevTmuxBin;
   });
 
-  test("success: stdin prompt, mapped chunks, subagent routing, usage sentinel, settleAll(completed)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("success: stdin prompt, mapped chunks, subagent routing, usage sentinel, settleAll(completed)", async () => {
     const ids = newIds();
     const usage = JSON.stringify({
       modelMetrics: { "claude-sonnet-5.5": { usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 0 } } },
@@ -912,7 +917,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(chunks[chunks.length - 1]).toBe(usageChunk!);
   }, T);
 
-  test("plan mode: exit_plan_mode planContent becomes the last chunk, after the usage sentinel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("plan mode: exit_plan_mode planContent becomes the last chunk, after the usage sentinel", async () => {
     const ids = newIds();
     const stub = makeStub({
       lines: [
@@ -932,7 +937,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(chunks[chunks.length - 2]!.data.startsWith(FX_USAGE_STATUS_PREFIX)).toBe(true);
   }, T);
 
-  test("plan mode falls back to plan.md written during the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("plan mode falls back to plan.md written during the turn", async () => {
     const ids = newIds();
     const home = mkdtempSync(path.join(scratch, "planhome-"));
     const planFile = path.join(home, "session-state", ids.sessionId, "plan.md");
@@ -955,7 +960,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(JSON.parse(plan!.data).input.plan).toBe("# From file");
   }, T);
 
-  test("unauthenticated: stderr + login status once, non-zero, subagents settled orphaned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unauthenticated: stderr + login status once, non-zero, subagents settled orphaned", async () => {
     const ids = newIds();
     const stub = makeStub({
       lines: ["Error: No authentication information found.", "Run 'copilot login' to authenticate."],
@@ -970,7 +975,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(calls).toEqual([{ kind: "settleAll", status: "orphaned" }]);
   }, T);
 
-  test("a process exit with no result event still settles (exit file path)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a process exit with no result event still settles (exit file path)", async () => {
     const ids = newIds();
     const stub = makeStub({ lines: [j("assistant.message", "x1", { messageId: "m", content: "no result" })], exitCode: 0 });
     const { chunks, onChunk } = collect();
@@ -979,7 +984,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(chunks.some((c) => c.stream === "assistant")).toBe(true);
   }, T);
 
-  test("an abort Copilot didn't ask for resolves non-zero even though it exits 0", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an abort Copilot didn't ask for resolves non-zero even though it exits 0", async () => {
     const ids = newIds();
     const stub = makeStub({
       lines: [
@@ -995,7 +1000,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(chunks.some((c) => c.data === "turn aborted")).toBe(true);
   }, T);
 
-  test("kill() resolves non-zero, settles subagents orphaned and removes the session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill() resolves non-zero, settles subagents orphaned and removes the session", async () => {
     const ids = newIds();
     const stub = makeStub({
       lines: [j("assistant.message", "k1", { messageId: "m", content: "working" })],
@@ -1016,7 +1021,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(chunks.some((c) => c.stream === "status" && c.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(false);
   }, T);
 
-  test("dropCopilotSession kills a live turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("dropCopilotSession kills a live turn", async () => {
     const ids = newIds();
     const stub = makeStub({ lines: [j("assistant.message", "d1", { messageId: "m", content: "x" })], sleepAfter: 30 });
     const { onChunk } = collect();
@@ -1027,7 +1032,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(await sessionExistsByName(sessionNameFor(ids.taskId))).toBe(false);
   }, T);
 
-  test("external session death emits the session-ended sentinel and resolves non-zero", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("external session death emits the session-ended sentinel and resolves non-zero", async () => {
     const ids = newIds();
     const stub = makeStub({ lines: [j("assistant.message", "x1", { messageId: "m", content: "hi" })], sleepAfter: 60 });
     const { chunks, onChunk } = collect();
@@ -1040,7 +1045,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(calls).toEqual([{ kind: "settleAll", status: "orphaned" }]);
   }, 40_000);
 
-  test("reattach replays from offset 0, deduped against the seeded uuids, and resolves on result", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reattach replays from offset 0, deduped against the seeded uuids, and resolves on result", async () => {
     const ids = newIds();
     const stub = makeStub({
       lines: [
@@ -1089,7 +1094,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
     expect(chunks.filter((c) => c.stream === "assistant").map((c) => c.data)).toEqual(["new after restart"]);
   }, T);
 
-  test("reattach returns null when the session is gone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reattach returns null when the session is gone", async () => {
     const ids = newIds();
     const res = await reattachCopilotSession({
       taskId: ids.taskId,
@@ -1106,7 +1111,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
   });
 });
 
-test("a failed tmux launch throws instead of hanging", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed tmux launch throws instead of hanging", async () => {
   const dir = mkdtempSync(path.join(scratch, "faketmux-"));
   const bin = path.join(dir, "tmux");
   writeFileSync(bin, `#!${process.execPath}\nprocess.stderr.write("no server running");\nprocess.exit(1);\n`);
@@ -1130,10 +1135,10 @@ test("a failed tmux launch throws instead of hanging", async () => {
  * copilot-fake: scripted turns play through the real mapper.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("copilot-fake", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copilot-fake", () => {
   const input = { runId: "run-fake", sessionId: "sess-fake", model: "auto", subagentMs: 30 };
 
-  test("marker detection: last marker wins, none → basic", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("marker detection: last marker wins, none → basic", () => {
     expect(fake.detectFakeCopilotScenario("hi")).toBe("basic");
     expect(fake.detectFakeCopilotScenario(`x ${fake.FAKE_COPILOT_STREAM_PROMPT_MARKER}`)).toBe("stream");
     expect(fake.detectFakeCopilotScenario(`${fake.FAKE_COPILOT_PLAN_PROMPT_MARKER}`)).toBe("plan");
@@ -1144,14 +1149,14 @@ describe("copilot-fake", () => {
     expect(fake.FAKE_COPILOT_STREAM_PROMPT_MARKER).toBe("__agetor_fake_copilot_stream__");
   });
 
-  test("subagent delay env is parsed with a default and clamp", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("subagent delay env is parsed with a default and clamp", () => {
     expect(fake.fakeCopilotSubagentMs({})).toBe(1500);
     expect(fake.fakeCopilotSubagentMs({ AGETOR_FAKE_COPILOT_SUBAGENT_MS: "250" })).toBe(250);
     expect(fake.fakeCopilotSubagentMs({ AGETOR_FAKE_COPILOT_SUBAGENT_MS: "-5" })).toBe(1500);
     expect(fake.fakeCopilotSubagentMs({ AGETOR_FAKE_COPILOT_SUBAGENT_MS: "999999" })).toBe(60_000);
   });
 
-  test("stream scenario: thinking, tool card, auto status, subagent sink, usage sentinel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stream scenario: thinking, tool card, auto status, subagent sink, usage sentinel", async () => {
     const script = fake.fakeCopilotScript(`go ${fake.FAKE_COPILOT_STREAM_PROMPT_MARKER}`, input);
     const { chunks, onChunk } = collect();
     const { sink, calls } = recordingSink();
@@ -1180,7 +1185,7 @@ describe("copilot-fake", () => {
     expect(chunks.some((c) => c.stream === "tool_use" && c.lineUuid?.startsWith("copilot:plan:"))).toBe(false);
   });
 
-  test("plan scenario in Plan mode ends with the copilot_plan tool_use", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("plan scenario in Plan mode ends with the copilot_plan tool_use", async () => {
     const script = fake.fakeCopilotScript(fake.FAKE_COPILOT_PLAN_PROMPT_MARKER, input);
     const { chunks, onChunk } = collect();
     const agent = fake.playFakeCopilotTurn({
@@ -1198,7 +1203,7 @@ describe("copilot-fake", () => {
     expect(JSON.parse(last.data).input.plan).toContain("# Fake plan");
   });
 
-  test("auth scenario fails with the login status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("auth scenario fails with the login status line", async () => {
     const script = fake.fakeCopilotScript(fake.FAKE_COPILOT_AUTH_PROMPT_MARKER, input);
     const { chunks, onChunk } = collect();
     const agent = fake.playFakeCopilotTurn({
@@ -1214,7 +1219,7 @@ describe("copilot-fake", () => {
     expect(chunks.filter((c) => c.data === COPILOT_LOGIN_STATUS_TEXT)).toHaveLength(1);
   });
 
-  test("kill() stops playback, settles subagents orphaned and resolves 1", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill() stops playback, settles subagents orphaned and resolves 1", async () => {
     const script = fake.fakeCopilotScript(fake.FAKE_COPILOT_STREAM_PROMPT_MARKER, { ...input, subagentMs: 10_000 });
     const { onChunk } = collect();
     const { sink, calls } = recordingSink();

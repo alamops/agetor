@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,8 +41,11 @@ process.env.AGETOR_CLAUDE_ARGS = "";
  */
 
 const createdTaskIds: string[] = [];
+const ORIGINAL_FAKE_CLAUDE_TURN_MS = process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
+  if (ORIGINAL_FAKE_CLAUDE_TURN_MS === undefined) delete process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
+  else process.env.AGETOR_FAKE_CLAUDE_TURN_MS = ORIGINAL_FAKE_CLAUDE_TURN_MS;
   const { db } = await import("./db.ts");
   const { cancelPendingForTask } = await import("./interactions.ts");
   for (const id of createdTaskIds.splice(0)) {
@@ -92,7 +100,7 @@ async function insertRunningSubagent(taskId: string): Promise<string> {
   return id;
 }
 
-test("(a) archive without stopRun on a task with an active run returns the guard error, leaves the task unarchived, and the run active", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("(a) archive without stopRun on a task with an active run returns the guard error, leaves the task unarchived, and the run active", async () => {
   const { createTask: _unused, startTask, archiveTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -123,13 +131,22 @@ test("(a) archive without stopRun on a task with an active run returns the guard
   expect(runs.get(runId)?.status).toBe("succeeded");
 });
 
-test("(b) archive with force+stopRun on a task with an active run kills the handle, cancels the run, and cancels pending interactions", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("(b) archive with force+stopRun on a task with an active run kills the handle, cancels the run, and cancels pending interactions", async () => {
   const { startTask, archiveTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { __getFakeDriver } = await import("./agents.ts");
   const { registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
 
+  // Hold the fake turn open past the archive call. The generic fake resolves
+  // after ~20 ms, and a loaded CI shard can lose that race between `startTask`
+  // resolving and `archiveTask` checking the in-memory active map — the run
+  // then settles as `succeeded` and never exercises `stopActiveHandle`. The
+  // seam is read at spawn time; afterEach restores it.
+  process.env.AGETOR_FAKE_CLAUDE_TURN_MS = "1000";
+
   const taskId = await createClaudeTask("stopRun-active-run");
+  // The 1000 ms fake-turn setting above keeps the run active across the
+  // archive call below.
   const started = await startTask(taskId);
   if (!("runId" in started)) throw new Error("expected the run to start");
   const runId = started.runId;
@@ -175,7 +192,7 @@ test("(b) archive with force+stopRun on a task with an active run kills the hand
   expect(tasks.get(taskId)?.archivedAt).not.toBeNull();
 });
 
-test("(c) archive with force+stopRun on a held (background-agents) task interrupts the session, orphans the subagents, and archives", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("(c) archive with force+stopRun on a held (background-agents) task interrupts the session, orphans the subagents, and archives", async () => {
   const { startTask, archiveTask } = await import("./orchestrator.ts");
   const { tasks, runs, subagents } = await import("./db.ts");
 
@@ -208,7 +225,7 @@ test("(c) archive with force+stopRun on a held (background-agents) task interrup
   expect(subagents.hasRunning(taskId)).toBe(false);
 });
 
-test("(d) archive with force+stopRun on an idle task (no run at all) is a plain archive — stopRun is a no-op", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("(d) archive with force+stopRun on an idle task (no run at all) is a plain archive — stopRun is a no-op", async () => {
   const { archiveTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -224,7 +241,7 @@ test("(d) archive with force+stopRun on an idle task (no run at all) is a plain 
   expect(result.task.archivedAt).not.toBeNull();
 });
 
-test("archive with no active run cancels a restarted Cursor question and writes cancelled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archive with no active run cancels a restarted Cursor question and writes cancelled", async () => {
   const { archiveTask } = await import("./orchestrator.ts");
   const { tasks, db, runs } = await import("./db.ts");
   const { registerCursorAskQuestions, listPendingForTask } = await import("./interactions.ts");
@@ -305,7 +322,7 @@ test("archive with no active run cancels a restarted Cursor question and writes 
   expect(tasks.get(taskId)?.archivedAt).not.toBeNull();
 });
 
-test("sendInput parked on teardown does not spawn when the task is archived before it resumes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput parked on teardown does not spawn when the task is archived before it resumes", async () => {
   const prevDriver = process.env.AGETOR_CURSOR_DRIVER;
   const prevBin = process.env.AGETOR_CURSOR_BIN;
   process.env.AGETOR_CURSOR_DRIVER = "fake";

@@ -47,6 +47,7 @@ import {
   buildDeviceNotifierPostArgs,
   buildNotifierRemoveArgs,
   buildTaskNotifierPostArgs,
+  notifierArgv,
   notifierListAcked,
   notifierPostAcked,
   notifierRemoveAcked,
@@ -157,7 +158,7 @@ export function createTaskNotifier(deps: TaskNotifierDeps): TaskNotifier {
 
   /** Spawns the helper and reads its stdout to the end alongside the exit. */
   const runHelper = async (argv: string[]): Promise<{ code: number; stdout: string }> => {
-    const child = spawn(argv, { stdout: "pipe" });
+    const child = spawn(notifierArgv(argv[0]!, argv.slice(1)), { stdout: "pipe" });
     const [code, stdout] = await Promise.all([
       child.exited,
       child.stdout ? new Response(child.stdout).text() : Promise.resolve(""),

@@ -37,6 +37,7 @@
 // Failure is never fatal to boot: a platform with no usable tool, or a spawn
 // that throws, logs once and degrades to nothing.
 
+import { win32 as win32Path } from "node:path";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference, type KeepAwakePreference } from "../shared/keep-awake.ts";
 import { coreSpawn } from "./core-spawn.ts";
 
@@ -86,10 +87,13 @@ export function buildKeepAwakeCommand(
   }
 
   if (platform === "win32") {
-    const powershell = which("powershell.exe") ?? which("powershell");
-    if (!powershell) return null;
+    // In-box Windows PowerShell at its fixed path, independent of PATH (the
+    // same resolution notifier.ts uses). The script travels as -EncodedCommand
+    // like the notifier's: no .ps1 file touches disk (quarantined by security
+    // filters) and no argv-quoting edge cases.
+    const encoded = Buffer.from(windowsKeepAwakeScript(parentPid), "utf16le").toString("base64");
     return [
-      powershell,
+      windowsPowerShellPath(),
       "-NoLogo",
       "-NoProfile",
       "-NonInteractive",
@@ -97,8 +101,8 @@ export function buildKeepAwakeCommand(
       "Hidden",
       "-ExecutionPolicy",
       "Bypass",
-      "-Command",
-      windowsKeepAwakeScript(parentPid),
+      "-EncodedCommand",
+      encoded,
     ];
   }
 
@@ -123,6 +127,12 @@ export function buildKeepAwakeCommand(
   const caffeinate = which("caffeinate");
   if (caffeinate) return [caffeinate, "-i", "-w", String(parentPid)];
   return null;
+}
+
+/** The in-box Windows PowerShell path (`%SystemRoot%`), independent of PATH. */
+function windowsPowerShellPath(): string {
+  const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  return win32Path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }
 
 /**

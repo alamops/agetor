@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: nothing secret on disk or in a log, and no header makes a device caller (invariants 7, 10 and 11), against a REAL headless core after it
 // has paired nothing but served a connected phone, a request, a revoke and an error.
 import { afterEach, describe, expect, test } from "bun:test";
@@ -7,7 +12,7 @@ import { toHex } from "@agetor/remote-protocol/bytes";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -31,8 +36,8 @@ async function exercise(core: CoreHandle): Promise<void> {
   await new Promise((r) => setTimeout(r, 400));
 }
 
-describe("secrets", () => {
-  test("inv10: no private key in SQLite or in any file under the data dir", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("secrets", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv10: no private key in SQLite or in any file under the data dir", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await exercise(core);
@@ -48,7 +53,7 @@ describe("secrets", () => {
     expect(hits).toEqual([]);
   }, 90_000);
 
-  test("inv11: core.log and daemon.log hold no key, token, link secret, push key or plaintext", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv11: core.log and daemon.log hold no key, token, link secret, push key or plaintext", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await exercise(core);
@@ -59,8 +64,8 @@ describe("secrets", () => {
   }, 90_000);
 });
 
-describe("no header makes a device (invariant 7)", () => {
-  test("inv7: forged device headers neither authenticate nor change what a token may do", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("no header makes a device (invariant 7)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv7: forged device headers neither authenticate nor change what a token may do", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "configure" }] });
     cores.push(core);
     const forged = { "x-agetor-device": core.devices[0]!.id, "x-agetor-level": "configure", "x-device-id": core.devices[0]!.id, authorization: "Device configure" };

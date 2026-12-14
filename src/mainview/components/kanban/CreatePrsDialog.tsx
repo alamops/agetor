@@ -235,7 +235,9 @@ export function CreatePrsDialogView(props: CreatePrsDialogViewProps) {
                   </div>
 
                   <Input
-                    className="mt-2 h-8 text-xs"
+                    className="h-8 text-xs"
+                    wrapperClassName="mt-2"
+                    dictate="title"
                     aria-label={`Title for ${row.repoName} ${row.head}`}
                     data-testid={`create-prs-title-${slug}`}
                     value={row.title}

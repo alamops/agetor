@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // CLI-against-real-server coverage for the Agents/Pipelines bundle
 // (docs/plans/agents-pipelines-import-export.md TT-C): `agetor export` /
 // `agetor import` and the `profile`/`pipeline` export|import shortcuts run
@@ -66,7 +71,7 @@ void mock.module("./output.ts", () => ({
   },
 }));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   void mock.module("./context.ts", () => realContextSnapshot);
   void mock.module("./output.ts", () => realOutputSnapshot);
 });
@@ -80,7 +85,7 @@ let db: typeof import("../bun/db.ts").db;
 let harnesses: typeof import("../bun/db.ts").harnesses;
 let client: AgetorClient;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ db, harnesses } = await import("../bun/db.ts"));
   // The CLI authenticates with the CLI token — the only credential the core
   // writes to agetor-core.json — so these suites exercise the route policy as the
@@ -93,7 +98,7 @@ beforeAll(async () => {
   currentClient = client;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
 });
@@ -106,7 +111,7 @@ function wipe(): void {
   db.run(`UPDATE harnesses SET enabled = 0 WHERE id = 'codex'`);
 }
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   outputs.length = 0;
   errors.length = 0;
   jsonOutputs.length = 0;
@@ -160,7 +165,7 @@ async function seedSourceMachine(): Promise<void> {
   });
 }
 
-test("round trip: export --all, dry run on a machine without the account, import, import again", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("round trip: export --all, dry run on a machine without the account, import, import again", async () => {
   await seedSourceMachine();
   const out = file("all.agetor.json");
   await cmdExport(["--all", "--out", out], flags());
@@ -201,7 +206,7 @@ test("round trip: export --all, dry run on a machine without the account, import
   expect((await client.listPipelines()).map((p) => p.name).sort()).toEqual(["Review", "Review (imported)"]);
 });
 
-test("pipeline export and profile export print parseable bundles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pipeline export and profile export print parseable bundles", async () => {
   await seedSourceMachine();
   outputs.length = 0;
   await cmdPipeline(["export", "review"], flags());
@@ -218,7 +223,7 @@ test("pipeline export and profile export print parseable bundles", async () => {
   expect(profileBundle.bundle.pipelines).toEqual([]);
 });
 
-test("profile import and --name on an Agents-only file", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("profile import and --name on an Agents-only file", async () => {
   await seedSourceMachine();
   const out = file("helper.agetor.json");
   await cmdAgentProfile(["export", "Helper", "--out", out, "--force"], flags());
@@ -229,7 +234,7 @@ test("profile import and --name on an Agents-only file", async () => {
   expect(rendered()).toContain("pick another --name");
 });
 
-test("--name renames a single-pipeline file's pipeline", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--name renames a single-pipeline file's pipeline", async () => {
   await seedSourceMachine();
   const out = file("review.agetor.json");
   await cmdPipeline(["export", "Review", "--out", out, "--force"], flags());
@@ -237,7 +242,7 @@ test("--name renames a single-pipeline file's pipeline", async () => {
   expect((await client.listPipelines()).map((p) => p.name).sort()).toEqual(["Review", "Review Copy"]);
 });
 
-test("an unknown harness kind fails with the --harness-map hint, then imports with a map and reset settings", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown harness kind fails with the --harness-map hint, then imports with a map and reset settings", async () => {
   wipe();
   const out = file("future.agetor.json");
   writeFileSync(
@@ -272,7 +277,7 @@ test("an unknown harness kind fails with the --harness-map hint, then imports wi
   ]);
 });
 
-test("a --harness-map key no Agent uses is refused before any request, with the file's harness ids", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a --harness-map key no Agent uses is refused before any request, with the file's harness ids", async () => {
   await seedSourceMachine();
   const out = file("map-typo.agetor.json");
   await cmdExport(["--all", "--out", out, "--force"], flags());
@@ -313,7 +318,7 @@ test("a --harness-map key no Agent uses is refused before any request, with the 
   ]);
 });
 
-test("a --harness-map on a file with no Agents says there is nothing to map", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a --harness-map on a file with no Agents says there is nothing to map", async () => {
   wipe();
   const out = file("no-agents.agetor.json");
   writeFileSync(
@@ -333,7 +338,7 @@ test("a --harness-map on a file with no Agents says there is nothing to map", as
   expect((await client.listPipelines()).map((p) => p.name)).toEqual(["Bare"]);
 });
 
-test("--enable-harnesses enables a disabled harness the Agents land on", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--enable-harnesses enables a disabled harness the Agents land on", async () => {
   wipe();
   const out = file("codex.agetor.json");
   writeFileSync(
@@ -352,7 +357,7 @@ test("--enable-harnesses enables a disabled harness the Agents land on", async (
   expect(harnesses.get("codex")!.enabled).toBe(true);
 });
 
-test("a legacy pipeline file imports through pipeline import, matching Agents by name", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a legacy pipeline file imports through pipeline import, matching Agents by name", async () => {
   wipe();
   await cmdAgentProfile(["add", "Planner", "--harness", "claude-code", "--model", "opus-5.5"], flags());
   const out = file("legacy.json");
@@ -379,7 +384,7 @@ test("a legacy pipeline file imports through pipeline import, matching Agents by
   expect(pipeline!.graph.steps[0]!.agentProfileId).toBe(planner!.id);
 });
 
-test("--out refuses an existing file without --force", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--out refuses an existing file without --force", async () => {
   await seedSourceMachine();
   const out = file("exists.agetor.json");
   writeFileSync(out, "keep me");
@@ -389,7 +394,7 @@ test("--out refuses an existing file without --force", async () => {
   expect(readFileSync(out, "utf8")).not.toBe("keep me");
 });
 
-test("--json shapes: export, dry run and import", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--json shapes: export, dry run and import", async () => {
   await seedSourceMachine();
   const out = file("json.agetor.json");
   await cmdExport(["--profile", "Helper", "--pipeline", "Review", "--out", out, "--force"], flags({ json: true }));

@@ -33,7 +33,7 @@ One child process per core; nothing else in the codebase may spawn a sleep inhib
 |---|---|---|---|
 | macOS | `/usr/bin/caffeinate -i -s -w <core pid>` | idle sleep (`-i`, also on battery) and system sleep on AC (`-s`); display sleep stays allowed | `-w` on core exit; `kill` (with the stdin pipe ended) on preference/stop |
 | Linux / other unix | `systemd-inhibit --what=idle:sleep --who=Agetor --why=… --mode=block sh -c 'read -r _'` | idle and sleep | `read` returns on stdin EOF when the core exits or the pipe is ended; `systemd-inhibit` then drops the inhibitor. Fallback: `caffeinate -i -w <pid>`; no tool → log once and skip |
-| Windows | hidden `powershell.exe` running `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` in a loop | system idle sleep | the loop checks the core pid every 30 s; killed on stop. ES_CONTINUOUS is per-thread and clears when the helper process ends |
+| Windows | in-box `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -EncodedCommand …` (fixed path, no `.ps1` on disk) running `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` in a loop | system idle sleep | the loop checks the core pid every 30 s; killed on stop. ES_CONTINUOUS is per-thread and clears when the helper process ends |
 
 Every helper also self-terminates if the core dies without running its shutdown path: caffeinate waits on the pid, the Linux command reads the stdin pipe the OS closes with the core, and the Windows loop checks the pid. `stopKeepAwake()` is called from the desktop app's `process.on("exit")` and the headless `shutdown()`, and the spawn goes through `coreSpawn` (scrubbed env, disclaim helper on macOS).
 

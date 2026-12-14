@@ -119,6 +119,7 @@ export function AgentProfilesSection({ harnesses, onAdd, onEdit, onDuplicate, on
           onValueChange={setQuery}
           placeholder="Search agents…"
           aria-label="Search agents"
+          dictate="search"
         />
       )}
 

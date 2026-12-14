@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * Unit tests for the persistent core log (docs/plans/non-blocking-core.md, T1).
  * Every test uses its own mkdtemp data dir (never the real ~/.agetor) and
@@ -23,7 +28,7 @@ let seen: string[];
 
 const LEVELS = ["log", "info", "warn", "error", "debug"] as const;
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "core-log-test-"));
   priorEnv = process.env.AGETOR_CORE_LOG;
   process.env.AGETOR_CORE_LOG = "1";
@@ -38,7 +43,7 @@ beforeEach(() => {
   }
 });
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   await uninstallCoreLog();
   for (const l of LEVELS) console[l] = realConsole[l] as never;
   if (priorEnv === undefined) delete process.env.AGETOR_CORE_LOG;
@@ -49,8 +54,8 @@ afterEach(async () => {
 const logFile = () => path.join(dir, "logs", "core.log");
 const mode = (p: string) => statSync(p).mode & 0o777;
 
-describe("core log", () => {
-  test("writes land in <dataDir>/logs/core.log with 0600/0700 and the original console still runs", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("core log", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("writes land in <dataDir>/logs/core.log with 0600/0700 and the original console still runs", async () => {
     installCoreLog({ dataDir: dir });
     console.log("hello", { a: 1 });
     console.warn("careful");
@@ -66,7 +71,7 @@ describe("core log", () => {
     expect(seen).toContain("warn:careful");
   });
 
-  test("install is idempotent: a second call does not double-wrap or double-log", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("install is idempotent: a second call does not double-wrap or double-log", async () => {
     installCoreLog({ dataDir: dir });
     installCoreLog({ dataDir: dir });
     console.log("once");
@@ -75,7 +80,7 @@ describe("core log", () => {
     expect(seen.filter((s) => s === "log:once")).toHaveLength(1);
   });
 
-  test("rotation keeps core.log, .1 and .2 and never more", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rotation keeps core.log, .1 and .2 and never more", async () => {
     installCoreLog({ dataDir: dir, maxBytes: 2000, files: 3 });
     for (let round = 0; round < 8; round++) {
       for (let i = 0; i < 20; i++) console.log(`round ${round} line ${i} ${"x".repeat(40)}`);
@@ -89,7 +94,7 @@ describe("core log", () => {
     expect(mode(`${logFile()}.1`)).toBe(0o600);
   });
 
-  test("registered secrets, Bearer headers and token= values are redacted in the file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("registered secrets, Bearer headers and token= values are redacted in the file", async () => {
     installCoreLog({ dataDir: dir });
     registerLogSecret("s3cr3t-master-value");
     console.log("leak s3cr3t-master-value in text");
@@ -106,7 +111,7 @@ describe("core log", () => {
     expect(text).toContain("x=1"); // only the value is cut, not the rest of the line
   });
 
-  test("redactLogText: a short registered secret is ignored, a long one is replaced inside a string", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("redactLogText: a short registered secret is ignored, a long one is replaced inside a string", () => {
     registerLogSecret("ab");
     registerLogSecret("longsecretvalue");
     expect(redactLogText("ab cd")).toBe("ab cd");
@@ -114,7 +119,7 @@ describe("core log", () => {
     expect(redactLogText("Bearer xyz")).toBe("Bearer [redacted]");
   });
 
-  test("a 10,000-call burst returns without any synchronous file write", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 10,000-call burst returns without any synchronous file write", async () => {
     installCoreLog({ dataDir: dir });
     const t0 = performance.now();
     for (let i = 0; i < 10_000; i++) console.log(`burst line ${i} payload`);
@@ -130,7 +135,7 @@ describe("core log", () => {
     expect(readFileSync(logFile(), "utf8").match(/burst line/g)).toHaveLength(10_000);
   });
 
-  test("a storm past the queue ceiling drops the oldest lines and says so", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a storm past the queue ceiling drops the oldest lines and says so", async () => {
     installCoreLog({ dataDir: dir });
     const big = "lorem ipsum ".repeat(300); // 3.6 kB, under the per-line cut
     for (let i = 0; i < 1000; i++) console.log(`storm ${i} ${big}`); // ~3.6 MB queued, no yield
@@ -141,7 +146,7 @@ describe("core log", () => {
     expect(text).not.toContain("storm 0 "); // oldest dropped
   });
 
-  test("a write failure never throws into callers and is reported once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a write failure never throws into callers and is reported once", async () => {
     // Make the logs dir impossible to create: a file sits where it should be.
     await Bun.write(path.join(dir, "logs"), "not a dir");
     installCoreLog({ dataDir: dir });
@@ -154,7 +159,7 @@ describe("core log", () => {
     expect(seen).toContain("log:still fine");
   });
 
-  test("is off under NODE_ENV=test unless AGETOR_CORE_LOG=1, and off with =0", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is off under NODE_ENV=test unless AGETOR_CORE_LOG=1, and off with =0", async () => {
     expect(process.env.NODE_ENV).toBe("test");
     delete process.env.AGETOR_CORE_LOG;
     installCoreLog({ dataDir: dir });
@@ -168,7 +173,7 @@ describe("core log", () => {
     expect(existsSync(path.join(dir, "logs"))).toBe(false);
   });
 
-  test("the exit flush writes what is still queued (child process)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the exit flush writes what is still queued (child process)", async () => {
     const script = path.join(dir, "child.ts");
     await Bun.write(
       script,
@@ -187,7 +192,7 @@ describe("core log", () => {
     expect(mode(logFile())).toBe(0o600);
   });
 
-  test("a secret registered AFTER a line was queued is redacted at flush time", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a secret registered AFTER a line was queued is redacted at flush time", async () => {
     installCoreLog({ dataDir: dir });
     console.log("leak late-secret-xyz123 here");
     registerLogSecret("late-secret-xyz123");
@@ -197,7 +202,7 @@ describe("core log", () => {
     expect(text).toContain("leak [redacted] here");
   });
 
-  test("a secret straddling the 16 KB line cap does not leak its prefix", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a secret straddling the 16 KB line cap does not leak its prefix", async () => {
     installCoreLog({ dataDir: dir });
     registerLogSecret("STRADDLE-SECRET-VALUE");
     // The secret starts a few chars before the cap and would be cut mid-way.
@@ -208,7 +213,7 @@ describe("core log", () => {
     expect(text).toContain("[truncated]");
   });
 
-  test("the exit flush does not re-write a batch the async writer already wrote", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the exit flush does not re-write a batch the async writer already wrote", async () => {
     installCoreLog({ dataDir: dir });
     // Exit lands right after the async write is confirmed, before the chain unwinds.
     __testing.afterWrite = () => __testing.exitFlush();
@@ -221,7 +226,7 @@ describe("core log", () => {
     expect(readFileSync(logFile(), "utf8").match(/written once/g)).toHaveLength(1);
   });
 
-  test("a second writer that already rotated is not rotated away: no lost lines, at most 3 files", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a second writer that already rotated is not rotated away: no lost lines, at most 3 files", async () => {
     installCoreLog({ dataDir: dir, maxBytes: 2000, files: 3 });
     for (let i = 0; i < 40; i++) console.log(`first-${i} ${"x".repeat(40)}`);
     await flushCoreLog();

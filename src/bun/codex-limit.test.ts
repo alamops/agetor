@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +19,7 @@ const { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } = await import
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 
 // Refuses (and keeps the dir) when this file's dir is the one db.ts opened.
-afterAll(() => rmTestDataDir(DATA_DIR));
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmTestDataDir(DATA_DIR));
 
 /**
  * Codex limit detection (docs/architecture/harness-stacks.md, contract C1).
@@ -55,8 +60,8 @@ function signals(chunks: Chunk[]): Record<string, unknown>[] {
     .map((c) => JSON.parse(c.data.slice(HARNESS_LIMIT_STATUS_PREFIX.length)) as Record<string, unknown>);
 }
 
-describe("codex limit detection", () => {
-  test("the real usage-limit prose: error → turn.failed emits exactly one quota signal, before the stderr line", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex limit detection", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the real usage-limit prose: error → turn.failed emits exactly one quota signal, before the stderr line", () => {
     const { chunks, done } = run([
       { type: "thread.started", thread_id: "0199-thread" },
       { type: "turn.started" },
@@ -80,7 +85,7 @@ describe("codex limit detection", () => {
     expect(done).toBe(1);
   });
 
-  test("the fake driver's real-text variant classifies as quota with a reset", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the fake driver's real-text variant classifies as quota with a reset", () => {
     const { chunks } = run([{ type: "turn.failed", error: { message: PLUS_LIMIT } }]);
     const found = signals(chunks);
     expect(found).toHaveLength(1);
@@ -88,7 +93,7 @@ describe("codex limit detection", () => {
     expect(found[0]!.resetAtMs).not.toBeNull();
   });
 
-  test("a dated 'try again at' reset keeps its date", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a dated 'try again at' reset keeps its date", () => {
     const { chunks } = run([{ type: "turn.failed", error: { message: CREDITS_LIMIT } }]);
     const found = signals(chunks);
     expect(found[0]!.reason).toBe("quota");
@@ -97,7 +102,7 @@ describe("codex limit detection", () => {
     expect(found[0]!.resetAtMs).toBe(new Date(2026, 10, 10, 15, 0, 0, 0).getTime());
   });
 
-  test("'Quota exceeded' (API-key quota) classifies as insufficient credits", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("'Quota exceeded' (API-key quota) classifies as insufficient credits", () => {
     const { chunks } = run([
       { type: "error", message: QUOTA_EXCEEDED },
       { type: "turn.failed", error: { message: QUOTA_EXCEEDED } },
@@ -107,7 +112,7 @@ describe("codex limit detection", () => {
     expect(found[0]!.reason).toBe("insufficient_credits");
   });
 
-  test("a top-level error that the turn survives emits NO signal (M1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a top-level error that the turn survives emits NO signal (M1)", () => {
     // codex logs a retried 429 as a top-level error, then the turn completes.
     const { chunks, done } = run([
       { type: "turn.started" },
@@ -121,13 +126,13 @@ describe("codex limit detection", () => {
     expect(done).toBe(0);
   });
 
-  test("a top-level error alone never emits a signal, even with quota prose", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a top-level error alone never emits a signal, even with quota prose", () => {
     const { chunks, done } = run([{ type: "error", message: PLUS_LIMIT }]);
     expect(signals(chunks)).toHaveLength(0);
     expect(done).toBeUndefined();
   });
 
-  test("an item-level error (tool failure) never emits a signal", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an item-level error (tool failure) never emits a signal", () => {
     const { chunks } = run([
       { type: "item.completed", item: { id: "item_3", type: "error", message: "github: 429 Too Many Requests" } },
       { type: "turn.failed", error: { message: "turn aborted" } },
@@ -135,7 +140,7 @@ describe("codex limit detection", () => {
     expect(signals(chunks)).toHaveLength(0);
   });
 
-  test("turn.failed falls back to the remembered top-level error's classification", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("turn.failed falls back to the remembered top-level error's classification", () => {
     const { chunks } = run([
       { type: "error", message: PLUS_LIMIT },
       { type: "turn.failed", error: { message: "codex turn failed" } },
@@ -145,7 +150,7 @@ describe("codex limit detection", () => {
     expect(found[0]!.reason).toBe("quota");
   });
 
-  test("a remembered limit is not attached to a turn that failed for an outage", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a remembered limit is not attached to a turn that failed for an outage", () => {
     const { chunks } = run([
       { type: "error", message: "429 Too Many Requests" },
       { type: "turn.failed", error: { message: "503 Service Unavailable: server_overloaded" } },
@@ -153,7 +158,7 @@ describe("codex limit detection", () => {
     expect(signals(chunks)).toHaveLength(0);
   });
 
-  test("turn.completed discards the remembered signal", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("turn.completed discards the remembered signal", () => {
     // Two turns through one box (defensive: exec runs one turn per process).
     const { chunks } = run([
       { type: "error", message: PLUS_LIMIT },
@@ -163,7 +168,7 @@ describe("codex limit detection", () => {
     expect(signals(chunks)).toHaveLength(0);
   });
 
-  test("a remembered limit is forgotten once codex carries on with item events (R-S9)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a remembered limit is forgotten once codex carries on with item events (R-S9)", () => {
     // A retried 429, then work, then a turn that fails for an unrelated cause
     // that names no negative: the 429 must not be attached to it.
     for (const itemType of ["item.started", "item.completed", "item.updated"]) {
@@ -185,7 +190,7 @@ describe("codex limit detection", () => {
     expect(signals(direct.chunks).map((s) => s.reason)).toEqual(["rate_limit"]);
   });
 
-  test("a structured codex_error_info decides the reason when present", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a structured codex_error_info decides the reason when present", () => {
     const quota = run([
       { type: "turn.failed", error: { message: "turn failed", codex_error_info: "usage_limit_exceeded" } },
     ]);
@@ -199,13 +204,13 @@ describe("codex limit detection", () => {
     expect(signals(overloaded.chunks)).toHaveLength(0);
   });
 
-  test("snake_case codes as text still classify", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("snake_case codes as text still classify", () => {
     expect(signals(run([{ type: "turn.failed", error: { message: "usage_limit_exceeded" } }]).chunks)[0]?.reason).toBe("quota");
     expect(signals(run([{ type: "turn.failed", error: { message: "rate_limit_exceeded" } }]).chunks)[0]?.reason).toBe("rate_limit");
     expect(signals(run([{ type: "turn.failed", error: { message: "insufficient_quota" } }]).chunks)[0]?.reason).toBe("insufficient_credits");
   });
 
-  test("server_overloaded / model_not_found / 5xx / auth never emit a signal", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("server_overloaded / model_not_found / 5xx / auth never emit a signal", () => {
     for (const message of ["server_overloaded", "model_not_found", "HTTP 529 overloaded", "401 unauthorized", "ECONNRESET"]) {
       const { chunks } = run([{ type: "error", message }, { type: "turn.failed", error: { message } }]);
       expect(signals(chunks), message).toHaveLength(0);
@@ -220,8 +225,8 @@ function writeLog(events: Record<string, unknown>[]): string {
   return file;
 }
 
-describe("codex exit without a terminal event (CR3)", () => {
-  test("an `error`-then-exit build emits the remembered limit before done resolves", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex exit without a terminal event (CR3)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an `error`-then-exit build emits the remembered limit before done resolves", async () => {
     const chunks: Chunk[] = [];
     const file = writeLog([
       { type: "thread.started", thread_id: "0199-thread" },
@@ -242,7 +247,7 @@ describe("codex exit without a terminal event (CR3)", () => {
     expect(chunks.some((c) => c.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(false);
   });
 
-  test("a crash with no remembered limit keeps the session-died sentinel and no signal", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a crash with no remembered limit keeps the session-died sentinel and no signal", async () => {
     const chunks: Chunk[] = [];
     const file = writeLog([
       { type: "turn.started" },
@@ -255,7 +260,7 @@ describe("codex exit without a terminal event (CR3)", () => {
     expect(chunks.some((c) => c.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(true);
   });
 
-  test("a terminal event in the final flush settles normally (no duplicate signal)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a terminal event in the final flush settles normally (no duplicate signal)", async () => {
     const chunks: Chunk[] = [];
     const file = writeLog([
       { type: "error", message: PLUS_LIMIT },
@@ -268,8 +273,8 @@ describe("codex exit without a terminal event (CR3)", () => {
   });
 });
 
-describe("pinCodexHome", () => {
-  test("a harness pin wins; otherwise this process's CODEX_HOME is passed, else unset", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pinCodexHome", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a harness pin wins; otherwise this process's CODEX_HOME is passed, else unset", () => {
     expect(pinCodexHome({ CODEX_HOME: "/pin", HOME: "/eh" }, { CODEX_HOME: "/proc" }))
       .toEqual({ env: { CODEX_HOME: "/pin", HOME: "/eh" }, unset: false });
     expect(pinCodexHome({ HOME: "/eh" }, { CODEX_HOME: "/proc" }))
@@ -281,7 +286,7 @@ describe("pinCodexHome", () => {
   });
 });
 
-test("spawnCodexViaTmux hands an unpinned turn this process's CODEX_HOME, or unsets it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnCodexViaTmux hands an unpinned turn this process's CODEX_HOME, or unsets it", async () => {
   // A fake tmux that logs its argv and fails new-session, so the spawn bails
   // out synchronously (same trick as codex-tmux.test.ts).
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-codex-home-tmux-"));

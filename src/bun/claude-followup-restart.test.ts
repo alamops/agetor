@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -42,7 +47,7 @@ function restore(key: string) {
   else process.env[key] = saved[key];
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"]) {
     saved[k] = process.env[k];
   }
@@ -52,13 +57,13 @@ beforeAll(async () => {
   await import("./db.ts");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restore("AGETOR_TMUX_BIN");
   restore("AGETOR_CLAUDE_DRIVER");
   restore("AGETOR_CLAUDE_BIN");
 });
 
-test.skipIf(!HAVE_TMUX)("follow-up to a task whose session outlived the process resumes instead of rejecting", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || !HAVE_TMUX)("follow-up to a task whose session outlived the process resumes instead of rejecting", async () => {
   const { db, tasks, runs } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
   const { sessionNameFor, dropSession } = await import("./claude-tmux.ts");

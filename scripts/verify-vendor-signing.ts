@@ -38,7 +38,12 @@ const OWNERS: Record<string, string> = {
   "login-item": "scripts/build-login-item.ts",
   // The Companion's key helper. Nested under Resources/app/bin like the notifier, so it ships exactly as signed here.
   keyhelper: "scripts/build-keyhelper.ts",
+  // The dictation helper (whisper.cpp). A bare Mach-O under Resources/app/bin like disclaim, so it ships exactly as signed here.
+  dictation: "scripts/build-dictation.ts",
 };
+
+/** The dictation helper a release must ship. A local build without cmake leaves vendor/dictation empty on purpose; a release never may. */
+const DICTATION_HELPER_REL = path.join("dictation", "agetor-dictation");
 
 /** What `checkKeyHelperSigning` needs to know about the built helper and the notifier it must be signed alongside. */
 export interface KeyHelperSigningFacts {
@@ -214,10 +219,22 @@ export async function verifyVendorSigning(
     problems.push("vendor/keyhelper/AgetorKeyHelper.app is missing — run `bun run vendor:keyhelper` (with AGETOR_KEYHELPER_PROFILE) before building.");
   }
 
+  // A release never ships without dictation: build-dictation.ts leaves vendor/dictation empty on a machine without cmake, which is fine
+  // for `bun run dev` and wrong for a release.
+  if (opts.requireDeveloperId && !existsSync(path.join(VENDOR_DIR, DICTATION_HELPER_REL))) {
+    problems.push(`vendor/${DICTATION_HELPER_REL} is missing — run \`bun run vendor:dictation\` (needs cmake: \`brew install cmake\`) before building.`);
+  }
+
   return { checked: targets.length, skipped: false, problems };
 }
 
 if (import.meta.main) {
+  if (process.platform !== "darwin") {
+    // Notarization/signing is a macOS release concern. Windows checks its
+    // vendored psmux zip hash in scripts/fetch-tmux.ts at download time.
+    console.log("[verify-vendor] non-darwin host — macOS signature checks skipped");
+    process.exit(0);
+  }
   const { checked, skipped, problems } = await verifyVendorSigning();
   if (problems.length) {
     console.error(`\n❌ vendored binaries are not notarization-ready:\n`);

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // In-process CLI-against-real-server coverage for docs/plans/agent-profiles
 // .md §5 TT6's CLI parity ground, run against a REAL `startApiServer()`
 // instance (not a spawned daemon process — see the file's own name) so
@@ -61,7 +66,7 @@ void mock.module("./output.ts", () => ({
   },
 }));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   void mock.module("./context.ts", () => realContextSnapshot);
   void mock.module("./output.ts", () => realOutputSnapshot);
 });
@@ -72,7 +77,7 @@ const { cmdShow } = await import("./commands/show.ts");
 
 let server: { stop: () => void };
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // The CLI authenticates with the CLI token — the only credential the core
   // writes to agetor-core.json — so these suites exercise the route policy as the
   // real `agetor` binary sees it (docs/plans/master-token-agent-read.md TT15b).
@@ -83,7 +88,7 @@ beforeAll(async () => {
   currentClient = new RealAgetorClient({ port: 4598, token: CLI_TOKEN });
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
 });
@@ -107,7 +112,7 @@ const CURATED_CLAUDE_MODEL = "opus-5";
 let createdProfileId = "";
 let createdTaskId = "";
 
-test("cmdAgentProfile add: creates a profile with harness/model/skill/instructions", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile add: creates a profile with harness/model/skill/instructions", async () => {
   reset();
   await cmdAgentProfile(
     [
@@ -136,7 +141,7 @@ test("cmdAgentProfile add: creates a profile with harness/model/skill/instructio
   createdProfileId = created.id;
 });
 
-test("cmdAgentProfile ls: the table lists the profile's name, and --json reports taskCount 0", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile ls: the table lists the profile's name, and --json reports taskCount 0", async () => {
   reset();
   await cmdAgentProfile(["ls"], flags());
   expect(outputs.length).toBeGreaterThan(0);
@@ -152,7 +157,7 @@ test("cmdAgentProfile ls: the table lists the profile's name, and --json reports
   expect(row!.taskCount).toBe(0);
 });
 
-test("cmdAgentProfile show: prints the profile's name/id/instructions", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile show: prints the profile's name/id/instructions", async () => {
   reset();
   await cmdAgentProfile(["show", createdProfileId], flags());
   const rendered = outputs.join("\n");
@@ -161,7 +166,7 @@ test("cmdAgentProfile show: prints the profile's name/id/instructions", async ()
   expect(rendered).toContain("Be careful.");
 });
 
-test("cmdAgentProfile add: a duplicate (case-insensitive) name is rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile add: a duplicate (case-insensitive) name is rejected", async () => {
   reset();
   await expect(
     cmdAgentProfile(
@@ -171,7 +176,7 @@ test("cmdAgentProfile add: a duplicate (case-insensitive) name is rejected", asy
   ).rejects.toThrow();
 });
 
-test("cmdAgentProfile edit: renames and appends a skill", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile edit: renames and appends a skill", async () => {
   reset();
   await cmdAgentProfile(
     ["edit", createdProfileId, "--name", PROFILE_NAME_V2, "--skill", "simplify"],
@@ -201,7 +206,7 @@ async function captureStderr(fn: () => Promise<void>): Promise<string> {
 
 const OPENCODE_SERVER_NOTICE = "--opencode-server is no longer used";
 
-test("cmdAgentProfile edit --opencode-server alone: a real ref succeeds with one notice and changes nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile edit --opencode-server alone: a real ref succeeds with one notice and changes nothing", async () => {
   reset();
   const stderr = await captureStderr(() =>
     cmdAgentProfile(["edit", createdProfileId, "--opencode-server", "standalone"], flags()),
@@ -210,7 +215,7 @@ test("cmdAgentProfile edit --opencode-server alone: a real ref succeeds with one
   expect(outputs).toEqual([]);
 });
 
-test("cmdAgentProfile edit --opencode-server alone: a typo'd ref is still an error, with no notice", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile edit --opencode-server alone: a typo'd ref is still an error, with no notice", async () => {
   reset();
   let thrown: unknown = null;
   const stderr = await captureStderr(async () => {
@@ -224,7 +229,7 @@ test("cmdAgentProfile edit --opencode-server alone: a typo'd ref is still an err
   expect(stderr).not.toContain(OPENCODE_SERVER_NOTICE);
 });
 
-test("cmdAdd --profile: resolves the profile by name, creates a task carrying agentProfileId, and rejects --profile combined with --model", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd --profile: resolves the profile by name, creates a task carrying agentProfileId, and rejects --profile combined with --model", async () => {
   reset();
   await cmdAdd(
     [
@@ -256,7 +261,7 @@ test("cmdAdd --profile: resolves the profile by name, creates a task carrying ag
   ).rejects.toThrow(/--profile cannot be combined/);
 });
 
-test("cmdAgentProfile rm: the profile is gone from ls afterward", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAgentProfile rm: the profile is gone from ls afterward", async () => {
   reset();
   await cmdAgentProfile(["rm", createdProfileId], flags({ json: true }));
   expect(jsonOutputs.length).toBe(1);
@@ -268,7 +273,7 @@ test("cmdAgentProfile rm: the profile is gone from ls afterward", async () => {
   expect(list.find((p) => p.id === createdProfileId)).toBeUndefined();
 });
 
-test("agetor show <task>: prints the frozen 'profile:' line with a '(deleted)' suffix now that the live profile is gone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("agetor show <task>: prints the frozen 'profile:' line with a '(deleted)' suffix now that the live profile is gone", async () => {
   reset();
   await cmdShow([createdTaskId], flags());
   const rendered = outputs.join("\n");
@@ -284,7 +289,7 @@ test("agetor show <task>: prints the frozen 'profile:' line with a '(deleted)' s
 let dupSourceId = "";
 const DUP_NAME = "Dup Source";
 
-test("duplicate: by name prints 'duplicated profile' + '(copy)', second prints '(copy 2)'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate: by name prints 'duplicated profile' + '(copy)', second prints '(copy 2)'", async () => {
   reset();
   await cmdAgentProfile(
     ["add", DUP_NAME, "--harness", "claude-code", "--model", CURATED_CLAUDE_MODEL],
@@ -303,7 +308,7 @@ test("duplicate: by name prints 'duplicated profile' + '(copy)', second prints '
   expect(outputs.join("\n")).toContain(`${DUP_NAME} (copy 2)`);
 });
 
-test("duplicate: --name of an existing profile fails and creates nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate: --name of an existing profile fails and creates nothing", async () => {
   reset();
   await cmdAgentProfile(["ls"], flags({ json: true }));
   const before = (jsonOutputs[0] as AgentProfile[]).length;
@@ -315,7 +320,7 @@ test("duplicate: --name of an existing profile fails and creates nothing", async
   expect((jsonOutputs[0] as AgentProfile[]).length).toBe(before);
 });
 
-test("duplicate: --json result has profile.name, copiedTasks, taskCopyErrors", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate: --json result has profile.name, copiedTasks, taskCopyErrors", async () => {
   reset();
   await cmdAgentProfile(["duplicate", dupSourceId, "--name", "Json Copy"], flags({ json: true }));
   const r = jsonOutputs[0] as { profile: AgentProfile; copiedTasks: unknown[]; taskCopyErrors: unknown[] };
@@ -324,7 +329,7 @@ test("duplicate: --json result has profile.name, copiedTasks, taskCopyErrors", a
   expect(Array.isArray(r.taskCopyErrors)).toBe(true);
 });
 
-test("duplicate --with-tasks: copies ordinary bound task to backlog on new profile, skips pipeline steps", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate --with-tasks: copies ordinary bound task to backlog on new profile, skips pipeline steps", async () => {
   reset();
   const addTask = async (title: string): Promise<Task> => {
     reset();
@@ -351,7 +356,7 @@ test("duplicate --with-tasks: copies ordinary bound task to backlog on new profi
   expect(r.copiedTasks[0]!.id).not.toBe(ordinary.id);
 });
 
-test("duplicate: field flags like --harness are rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate: field flags like --harness are rejected", async () => {
   await expect(
     cmdAgentProfile(["duplicate", dupSourceId, "--harness", "codex"], flags()),
   ).rejects.toThrow(/does not accept/);

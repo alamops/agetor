@@ -90,20 +90,18 @@ describe("buildKeepAwakeCommand", () => {
     ]);
   });
 
-  test("Windows runs a hidden PowerShell that holds SetThreadExecutionState", () => {
-    const argv = buildKeepAwakeCommand("win32", whichOnly("powershell.exe"), 4242);
+  test("Windows runs in-box PowerShell with an encoded SetThreadExecutionState script", () => {
+    // No PATH lookup: PowerShell comes from SystemRoot at its fixed path.
+    const argv = buildKeepAwakeCommand("win32", whichOnly(), 4242);
     expect(argv).not.toBeNull();
-    expect(argv![0]).toBe("/usr/bin/powershell.exe");
+    expect(argv![0]!.toLowerCase()).toMatch(/\\system32\\windowspowershell\\v1\.0\\powershell\.exe$/);
     expect(argv).toContain("-WindowStyle");
     expect(argv).toContain("-ExecutionPolicy");
-    const script = argv!.at(-1)!;
+    expect(argv).toContain("-EncodedCommand");
+    const script = Buffer.from(argv!.at(-1)!, "base64").toString("utf16le");
     expect(script).toContain("SetThreadExecutionState");
     expect(script).toContain("2147483649");
     expect(script).toContain("Get-Process -Id 4242");
-  });
-
-  test("Windows without PowerShell has no helper", () => {
-    expect(buildKeepAwakeCommand("win32", whichOnly(), 4242)).toBeNull();
   });
 
   test("Linux blocks idle and sleep through systemd-inhibit, tied to stdin EOF", () => {

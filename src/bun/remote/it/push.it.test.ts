@@ -1,6 +1,12 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3: pushes to a phone (SC8) through the REAL notification policy, the real phone sink, a real registry/device table and a stub push gateway:
 // needs-you events only, nothing within two minutes of the window's focus, only sealed bodies on the wire, a 410 marks the device dead, and the
 // collapse id is stable per task.
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { fromBase64, randomBytes, toHex } from "@agetor/remote-protocol/bytes";
@@ -27,7 +33,7 @@ let respondWith = 200;
 const pushSecret = x25519.utils.randomSecretKey();
 let helper: InstanceType<typeof FakeKeyHelper>;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   gateway = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -40,16 +46,16 @@ beforeAll(() => {
   helper = new FakeKeyHelper();
   setKeyHelperForTests(helper);
 });
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   await gateway.stop(true);
   setKeyHelperForTests(null);
   rmTestDataDir(DATA);
 });
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   received = [];
   respondWith = 200;
   db.run(`DELETE FROM remote_devices`);
-  presence.setNativeWindowFocus(false);
+  presence.__testing.reset(); // also clears `lastFocusedAt`, which would silence pushes for two minutes
   presence.setAppAttached(true);
 });
 
@@ -91,8 +97,8 @@ function rig() {
   return { policy, interaction, runStatus, flush };
 }
 
-describe("pushes", () => {
-  test("a needs-you event is pushed to a device with a push address, sealed; a quiet one (a success) is not", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a needs-you event is pushed to a device with a push address, sealed; a quiet one (a success) is not", async () => {
     const id = await addDevice("Ana");
     await addDevice("No push address", false);
     const r = rig();
@@ -114,7 +120,7 @@ describe("pushes", () => {
     expect(openPush(fromBase64(received[0]!.body.sealed), pushSecret).kind).toBe("failed");
   }, 30_000);
 
-  test("nothing readable leaves the Mac: the request holds no title, no task id and no kind in the clear, and every sealed body is the same size", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nothing readable leaves the Mac: the request holds no title, no task id and no kind in the clear, and every sealed body is the same size", async () => {
     await addDevice("Ana");
     const r = rig();
     await r.policy.handleEvent(r.interaction("t1", "i1"));
@@ -128,7 +134,7 @@ describe("pushes", () => {
     }
   }, 30_000);
 
-  test("nothing is pushed while someone is at the Mac (the window has focus, or had it within two minutes)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nothing is pushed while someone is at the Mac (the window has focus, or had it within two minutes)", async () => {
     await addDevice("Ana");
     const r = rig();
     presence.setNativeWindowFocus(true);
@@ -145,22 +151,29 @@ describe("pushes", () => {
     expect(received).toHaveLength(1);
   }, 30_000);
 
-  test("the collapse id is stable for a task and different for another, and never contains the task id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the collapse id is stable for a task and different for another, and never contains the task id", async () => {
     await addDevice("Ana");
     const r = rig();
     presence.setAppAttached(false);
-    await r.policy.handleEvent(r.interaction("t1", "i1"));
-    await r.policy.handleEvent(r.runStatus("t1", "failed")); // a second, different event for the same task
-    await r.policy.handleEvent(r.interaction("t2", "i3"));
+    const taskA = randomUUID();
+    const taskB = randomUUID();
+    // Flushed one by one: pushes in flight together can reach the gateway in any order.
+    await r.policy.handleEvent(r.interaction(taskA, "i1"));
+    await r.flush();
+    await r.policy.handleEvent(r.runStatus(taskA, "failed")); // a second, different event for the same task
+    await r.flush();
+    await r.policy.handleEvent(r.interaction(taskB, "i3"));
     await r.flush();
     const c = received.map((x) => x.body.collapse);
     expect(c).toHaveLength(3);
     expect(c[0]).toBe(c[1]!);
     expect(c[0]).not.toBe(c[2]!);
-    expect(c.some((x) => x.includes("t1"))).toBe(false);
+    // The id is an HMAC in base64url. A 2-char task id ("t1") made this assertion
+    // flaky (a random hash can contain that substring), so compare the full UUIDs.
+    expect(c.some((x) => x.includes(taskA) || x.includes(taskB))).toBe(false);
   }, 30_000);
 
-  test("a 410 from the gateway marks the device's push dead, and it is skipped afterwards", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 410 from the gateway marks the device's push dead, and it is skipped afterwards", async () => {
     const id = await addDevice("Ana");
     const r = rig();
     respondWith = 410;
@@ -174,7 +187,7 @@ describe("pushes", () => {
     expect(received).toHaveLength(1);
   }, 30_000);
 
-  test("a revoked device gets nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a revoked device gets nothing", async () => {
     const id = await addDevice("Ana");
     const registry = createRegistry({ helper: () => helper });
     await registry.revoke(id, "test");

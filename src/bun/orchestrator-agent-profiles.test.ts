@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +39,7 @@ process.env.AGETOR_CODEX_BIN = "/bin/echo";
 process.env.AGETOR_GEMINI_DRIVER = "fake";
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 
@@ -42,7 +47,7 @@ async function settle(ms = 200) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-test("createTask({agentProfileId}) copies harness/model/effort/mode/speed/maxMode from the profile (body values ignored) and stores the snapshot; unknown id -> {error}", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask({agentProfileId}) copies harness/model/effort/mode/speed/maxMode from the profile (body values ignored) and stores the snapshot; unknown id -> {error}", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, harnesses } = await import("./db.ts");
   const claudeHarness = harnesses.getByIdOrKind("claude-code");
@@ -121,7 +126,7 @@ test("createTask({agentProfileId}) copies harness/model/effort/mode/speed/maxMod
 // object instead of re-reading `agentProfiles.get(agentProfileId)`, so a
 // profile deleted (or edited) between validation and create still yields the
 // validated binding; without it the same id fails as before.
-test("createTask(input, { resolvedAgentProfile }) binds the supplied profile even after the row was deleted; without it the deleted id still fails, and a body-supplied resolvedAgentProfile is ignored", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask(input, { resolvedAgentProfile }) binds the supplied profile even after the row was deleted; without it the deleted id still fails, and a body-supplied resolvedAgentProfile is ignored", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { db, agentProfiles } = await import("./db.ts");
 
@@ -194,7 +199,7 @@ test("createTask(input, { resolvedAgentProfile }) binds the supplied profile eve
 // buildCommand's "effort is required for claude-code model …" throw). The
 // stored snapshot keeps the raw null either way — only the task row's effort
 // column gets the resolved default.
-test("createTask + startTask: a profile with effort:null on claude-code's default model resolves to the kind-default effort at both copy points, and startTask succeeds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask + startTask: a profile with effort:null on claude-code's default model resolves to the kind-default effort at both copy points, and startTask succeeds", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, runs, tasks } = await import("./db.ts");
   const { DEFAULT_MODEL, DEFAULT_EFFORT } = await import("../shared/types.ts");
@@ -250,7 +255,7 @@ test("createTask + startTask: a profile with effort:null on claude-code's defaul
 // Speed tier (plan §3.1 / T5): `speed` is one of the six fields the live-
 // profile refresh copies down, so a profile edit made after create but
 // before the first run must reach the task row (and its snapshot) at Run.
-test("startTask: an unstarted profile-bound task picks up a profile speed change at first run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask: an unstarted profile-bound task picks up a profile speed change at first run", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, tasks } = await import("./db.ts");
   const { DEFAULT_MODEL } = await import("../shared/types.ts");
@@ -299,7 +304,7 @@ test("startTask: an unstarted profile-bound task picks up a profile speed change
 // call) — otherwise it's always "true" and `startTaskInner`'s live-profile
 // refresh hits `tasks.update` (bumping `updated_at`) on every single Run
 // click even when the bound profile hasn't changed at all.
-test("agentProfileSnapshotDrifted: true when prior is null or a real field differs; false when only capturedAt differs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("agentProfileSnapshotDrifted: true when prior is null or a real field differs; false when only capturedAt differs", async () => {
   const { agentProfileSnapshotDrifted } = await import("./orchestrator.ts");
   const base = {
     id: "p1",
@@ -332,7 +337,7 @@ test("agentProfileSnapshotDrifted: true when prior is null or a real field diffe
 // the profile actually changing between attempts, neither `task.updatedAt`
 // nor the stored snapshot's `capturedAt` should move on a second attempt —
 // before the fix, the always-true comparison bumped both on every call.
-test("startTaskInner's live-profile refresh is a no-op across repeated pre-flight failures when the bound profile hasn't changed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTaskInner's live-profile refresh is a no-op across repeated pre-flight failures when the bound profile hasn't changed", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, tasks, harnesses } = await import("./db.ts");
   const cursorHarness = harnesses.getByIdOrKind("cursor");
@@ -393,7 +398,7 @@ test("startTaskInner's live-profile refresh is a no-op across repeated pre-fligh
   }
 });
 
-test("effectiveAgentProfile: null for a plain task; live before any run; snapshot after a run row exists; snapshot once the profile is deleted; snapshot once the profile's harness is unresolvable", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("effectiveAgentProfile: null for a plain task; live before any run; snapshot after a run row exists; snapshot once the profile is deleted; snapshot once the profile's harness is unresolvable", async () => {
   const { createTask, effectiveAgentProfile } = await import("./orchestrator.ts");
   const { db, agentProfiles, tasks, runs, harnesses } = await import("./db.ts");
   const claudeHarness = harnesses.getByIdOrKind("claude-code");
@@ -550,7 +555,7 @@ test("effectiveAgentProfile: null for a plain task; live before any run; snapsho
   }
 });
 
-test("fake-claude launch: the first user event equals appendReferences(composeLaunchPrompt(snapshot, prompt), refs); blank instructions + no skills -> plain prompt, no wrapper", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fake-claude launch: the first user event equals appendReferences(composeLaunchPrompt(snapshot, prompt), refs); blank instructions + no skills -> plain prompt, no wrapper", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, runs } = await import("./db.ts");
   const { composeLaunchPrompt } = await import("../shared/agent-profile.ts");
@@ -640,7 +645,7 @@ test("fake-claude launch: the first user event equals appendReferences(composeLa
   }
 });
 
-test("live-before-first-run: startTask copies down live profile edits + refreshes the snapshot; once a run exists, further profile edits (including a delete) no longer affect the task, and a re-run keeps injecting the frozen snapshot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("live-before-first-run: startTask copies down live profile edits + refreshes the snapshot; once a run exists, further profile edits (including a delete) no longer affect the task, and a re-run keeps injecting the frozen snapshot", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, tasks, runs } = await import("./db.ts");
 
@@ -730,7 +735,7 @@ test("live-before-first-run: startTask copies down live profile edits + refreshe
   }
 });
 
-test("gemini budget: a profile whose instructions push the RAW prompt+preamble over GEMINI_PROMPT_ARGV_MAX_BYTES takes the pre-existing spawn-throw path, not the '@ file references' overage error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gemini budget: a profile whose instructions push the RAW prompt+preamble over GEMINI_PROMPT_ARGV_MAX_BYTES takes the pre-existing spawn-throw path, not the '@ file references' overage error", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses, agentProfiles } = await import("./db.ts");
   const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
@@ -784,7 +789,7 @@ test("gemini budget: a profile whose instructions push the RAW prompt+preamble o
   }
 });
 
-test("sendInput on a task with a profile does not inject the preamble — the follow-up user event equals the raw line sent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput on a task with a profile does not inject the preamble — the follow-up user event equals the raw line sent", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { db, agentProfiles, runs, harnesses } = await import("./db.ts");
   // codex ships disabled by default (migration 016 rollout) — enable it.
@@ -839,7 +844,7 @@ test("sendInput on a task with a profile does not inject the preamble — the fo
   }
 });
 
-test("the first-start copy-down is guarded: a profile detached after the read is not re-attached (review N1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the first-start copy-down is guarded: a profile detached after the read is not re-attached (review N1)", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, tasks } = await import("./db.ts");
   const { op } = await import("./db-rpc.ts");

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,7 +45,7 @@ const ALPHA_SKILL_MD = [
 let repo: string;
 let tmpRoot: string;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   tmpRoot = mkdtempSync(path.join(tmpdir(), "agetor-reftree-"));
   repo = mkdtempSync(path.join(tmpRoot, "repo-"));
 
@@ -80,14 +85,14 @@ beforeAll(() => {
   write(".claude/skills/untracked/SKILL.md", "---\ndescription: Untracked\n---\nbody\n");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* best-effort */ }
 });
 
 // --- loadRefProjectTree: main ref, default pathspecs ------------------------
 
-describe("loadRefProjectTree — main ref, default pathspecs", () => {
-  test("list('') has .claude/.codex/.mcp.json with correct isDir, nothing outside the pathspecs", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("loadRefProjectTree — main ref, default pathspecs", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("list('') has .claude/.codex/.mcp.json with correct isDir, nothing outside the pathspecs", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     expect(tree).not.toBeNull();
     const root = tree!.list("");
@@ -100,7 +105,7 @@ describe("loadRefProjectTree — main ref, default pathspecs", () => {
     expect(byName.has("src")).toBe(false);
   });
 
-  test("list('.claude/commands') has top.md (file) + nested (dir)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("list('.claude/commands') has top.md (file) + nested (dir)", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     const entries = tree!.list(".claude/commands");
     const byName = new Map(entries.map((e) => [e.name, e.isDir]));
@@ -108,29 +113,29 @@ describe("loadRefProjectTree — main ref, default pathspecs", () => {
     expect(byName.get("nested")).toBe(true);
   });
 
-  test("list('.claude/skills') has alpha, not beta, not untracked", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("list('.claude/skills') has alpha, not beta, not untracked", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     const names = tree!.list(".claude/skills").map((e) => e.name).sort();
     expect(names).toEqual(["alpha"]);
   });
 
-  test("read() returns the exact committed UTF-8 text, including non-ASCII", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("read() returns the exact committed UTF-8 text, including non-ASCII", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     expect(tree!.read(".claude/skills/alpha/SKILL.md")).toBe(ALPHA_SKILL_MD);
   });
 
-  test("read() on a zero-length committed file returns '' (not null)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("read() on a zero-length committed file returns '' (not null)", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     expect(tree!.read(".claude/settings.json")).toBe("");
   });
 
-  test("read()/list() outside the pathspecs see nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("read()/list() outside the pathspecs see nothing", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     expect(tree!.read("src/app.ts")).toBeNull();
     expect(tree!.list("src")).toEqual([]);
   });
 
-  test("read() on a path that was never listed returns null", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("read() on a path that was never listed returns null", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     expect(tree!.read("nope")).toBeNull();
   });
@@ -138,7 +143,7 @@ describe("loadRefProjectTree — main ref, default pathspecs", () => {
 
 // --- loadRefProjectTree: feature branch -------------------------------------
 
-test("loadRefProjectTree at feature/x shows the branch-only skill", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("loadRefProjectTree at feature/x shows the branch-only skill", async () => {
   const tree = await loadRefProjectTree(repo, "feature/x");
   expect(tree).not.toBeNull();
   const names = tree!.list(".claude/skills").map((e) => e.name).sort();
@@ -147,7 +152,7 @@ test("loadRefProjectTree at feature/x shows the branch-only skill", async () => 
 
 // --- shouldRead filter -------------------------------------------------------
 
-test("shouldRead filters which listed files get content, without removing them from list()", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("shouldRead filters which listed files get content, without removing them from list()", async () => {
   const tree = await loadRefProjectTree(repo, "main", {
     shouldRead: (p) => p !== ".claude/skills/alpha/extra.md",
   });
@@ -162,7 +167,7 @@ test("shouldRead filters which listed files get content, without removing them f
 
 // --- custom pathspecs ---------------------------------------------------------
 
-test("custom pathspecs option is respected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("custom pathspecs option is respected", async () => {
   const tree = await loadRefProjectTree(repo, "main", { pathspecs: ["src"] });
   expect(tree).not.toBeNull();
   // Now in-scope.
@@ -174,7 +179,7 @@ test("custom pathspecs option is respected", async () => {
 
 // --- origin-only ref ----------------------------------------------------------
 
-test("a ref that exists only as refs/remotes/origin/<ref> resolves via the retry", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a ref that exists only as refs/remotes/origin/<ref> resolves via the retry", async () => {
   const featureSha = git(["rev-parse", "feature/x"], repo).stdout.trim();
   git(["update-ref", "refs/remotes/origin/only-remote", featureSha], repo);
   const tree = await loadRefProjectTree(repo, "only-remote");
@@ -185,30 +190,30 @@ test("a ref that exists only as refs/remotes/origin/<ref> resolves via the retry
 
 // --- resolution failure modes -------------------------------------------------
 
-describe("resolution failures return null (never throw)", () => {
-  test("unknown ref", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolution failures return null (never throw)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unknown ref", async () => {
     const tree = await loadRefProjectTree(repo, "totally-unknown-ref-xyz");
     expect(tree).toBeNull();
   });
 
-  test("leading-dash ref is rejected without spawning git", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("leading-dash ref is rejected without spawning git", async () => {
     expect(await loadRefProjectTree(repo, "-x")).toBeNull();
     expect(await loadRefProjectTree(repo, "--output=x")).toBeNull();
   });
 
-  test("a ref containing a newline/CR/NUL is rejected without spawning git", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a ref containing a newline/CR/NUL is rejected without spawning git", async () => {
     expect(await loadRefProjectTree(repo, "main\nrm -rf /")).toBeNull();
     expect(await loadRefProjectTree(repo, "main\r")).toBeNull();
     expect(await loadRefProjectTree(repo, "main\0x")).toBeNull();
   });
 
-  test("non-git directory", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-git directory", async () => {
     const plain = mkdtempSync(path.join(tmpRoot, "not-a-repo-"));
     const tree = await loadRefProjectTree(plain, "main");
     expect(tree).toBeNull();
   });
 
-  test("nonexistent directory", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nonexistent directory", async () => {
     const tree = await loadRefProjectTree(path.join(tmpRoot, "does-not-exist-at-all"), "main");
     expect(tree).toBeNull();
   });
@@ -227,7 +232,7 @@ describe("resolution failures return null (never throw)", () => {
 // any path containing `\n`/`\0` from `toRead` (stays LISTED, `read()` just
 // returns null for it) — this pins that both the desync can't happen and the
 // documented "listed but not fetched" contract still holds for such a path.
-describe("cat-file --batch request/record desync guard", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cat-file --batch request/record desync guard", () => {
   let desyncRepo: string;
 
   beforeAll(() => {
@@ -257,7 +262,7 @@ describe("cat-file --batch request/record desync guard", () => {
     git(["commit", "-q", "-m", "init"], desyncRepo);
   });
 
-  test("uni and zzz round-trip their exact bodies; foo\\nbar is listed but reads null", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("uni and zzz round-trip their exact bodies; foo\\nbar is listed but reads null", async () => {
     const tree = await loadRefProjectTree(desyncRepo, "main");
     expect(tree).not.toBeNull();
 
@@ -273,7 +278,7 @@ describe("cat-file --batch request/record desync guard", () => {
 
 // --- subdir cwd ----------------------------------------------------------------
 
-test("resolves root-relative paths (--full-tree) even when dir is a repo subdirectory", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolves root-relative paths (--full-tree) even when dir is a repo subdirectory", async () => {
   const tree = await loadRefProjectTree(path.join(repo, "src"), "main");
   expect(tree).not.toBeNull();
   expect(tree!.read(".claude/skills/alpha/SKILL.md")).toBe(ALPHA_SKILL_MD);
@@ -283,8 +288,8 @@ test("resolves root-relative paths (--full-tree) even when dir is a repo subdire
 
 // --- refProjectTree (pure, map-backed) ------------------------------------------
 
-describe("refProjectTree", () => {
-  test("derives directories from path prefixes and answers list/read", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("refProjectTree", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("derives directories from path prefixes and answers list/read", () => {
     const tree = refProjectTree(new Map([["a/b/c.md", "x"], ["a/d.md", null]]));
     expect(tree.list("")).toEqual([{ name: "a", isDir: true }]);
     const aEntries = tree.list("a");
@@ -295,7 +300,7 @@ describe("refProjectTree", () => {
     expect(tree.read("a/b/c.md")).toBe("x");
   });
 
-  test("normalizeRel strips a trailing slash but NOT a leading './'", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeRel strips a trailing slash but NOT a leading './'", () => {
     const tree = refProjectTree(new Map([["a/b/c.md", "x"], ["a/d.md", null]]));
     // Trailing slash is stripped, so this is equivalent to list("a").
     expect(tree.list("a/")).toEqual(tree.list("a"));
@@ -308,8 +313,8 @@ describe("refProjectTree", () => {
 
 // --- diskProjectTree -------------------------------------------------------------
 
-describe("diskProjectTree", () => {
-  test("mirrors disk entries; a symlinked directory counts as a dir", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("diskProjectTree", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("mirrors disk entries; a symlinked directory counts as a dir", () => {
     const root = mkdtempSync(path.join(tmpRoot, "disk-"));
     mkdirSync(path.join(root, "realdir"));
     writeFileSync(path.join(root, "realdir", "f.txt"), "hi");
@@ -327,14 +332,14 @@ describe("diskProjectTree", () => {
     expect(tree.list("realdir").map((e) => e.name)).toEqual(["f.txt"]);
   });
 
-  test("missing dir/file -> []/null, without throwing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("missing dir/file -> []/null, without throwing", () => {
     const root = mkdtempSync(path.join(tmpRoot, "disk-missing-"));
     const tree = diskProjectTree(root);
     expect(tree.list("nope-dir")).toEqual([]);
     expect(tree.read("nope-file")).toBeNull();
   });
 
-  test("a root that doesn't exist at all -> []/null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a root that doesn't exist at all -> []/null", () => {
     const tree = diskProjectTree(path.join(tmpRoot, "no-such-root-at-all"));
     expect(tree.list("")).toEqual([]);
     expect(tree.read("x")).toBeNull();
@@ -342,7 +347,7 @@ describe("diskProjectTree", () => {
 
   // A FIFO an agent planted under a discovered name (`.mcp.json`, a skill's
   // SKILL.md) must not block the core's main thread: read() answers null at once.
-  test.skipIf(process.platform === "win32")("a FIFO -> read() null at once, not a blocked thread", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || process.platform === "win32")("a FIFO -> read() null at once, not a blocked thread", () => {
     const root = mkdtempSync(path.join(tmpRoot, "disk-fifo-"));
     mkdirSync(path.join(root, ".claude", "skills", "x"), { recursive: true });
     for (const rel of [".mcp.json", ".claude/skills/x/SKILL.md"]) {
@@ -355,14 +360,14 @@ describe("diskProjectTree", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  test("a symlinked file is still read (only FIFOs and other non-files are refused)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked file is still read (only FIFOs and other non-files are refused)", () => {
     const root = mkdtempSync(path.join(tmpRoot, "disk-linkfile-"));
     writeFileSync(path.join(root, "real.md"), "linked body");
     symlinkSync(path.join(root, "real.md"), path.join(root, "link.md"));
     expect(diskProjectTree(root).read("link.md")).toBe("linked body");
   });
 
-  test("an unreadable file -> read() null, not a throw", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable file -> read() null, not a throw", () => {
     const root = mkdtempSync(path.join(tmpRoot, "disk-unreadable-"));
     const p = path.join(root, "secret.txt");
     writeFileSync(p, "shh");
@@ -378,7 +383,7 @@ describe("diskProjectTree", () => {
 
 // --- emptyProjectTree -------------------------------------------------------------
 
-test("emptyProjectTree always answers empty/missing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("emptyProjectTree always answers empty/missing", () => {
   const tree = emptyProjectTree();
   expect(tree.list("")).toEqual([]);
   expect(tree.read("anything")).toBeNull();

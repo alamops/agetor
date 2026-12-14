@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +12,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 // The PATH test below loads agents.ts, which opens db.ts on first import.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-preload-pins-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
@@ -24,9 +29,9 @@ const BARE_ANTIGRAVITY_BIN = /AGETOR_ANTIGRAVITY_BIN["'`\]]*\s*[:=]\s*(["'`])([^
 // that cannot exist; a test that needs one plants a stub and sets it itself.
 const PRELOAD = readFileSync(path.resolve(import.meta.dir, "../test-preload.ts"), "utf8");
 
-describe("src/test-preload.ts pins", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("src/test-preload.ts pins", () => {
   for (const name of ["AGETOR_OPENCODE_BIN", "AGETOR_ANTIGRAVITY_BIN"]) {
-    test(`${name} defaults to a path that cannot exist`, () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${name} defaults to a path that cannot exist`, () => {
       const m = PRELOAD.match(new RegExp(`^process\\.env\\.${name} \\?\\?= "(/nonexistent/[^"]+)";$`, "m"));
       expect(m).not.toBeNull();
       expect(Bun.which(m![1]!)).toBeNull();
@@ -38,7 +43,7 @@ describe("src/test-preload.ts pins", () => {
   // left out: `agents.test.ts` sets its name on purpose and restores the pin.) A file that
   // needs a stub sets it for the test that needs it and restores it, and a
   // value that resolves nowhere (`/nonexistent/...`) is always fine.
-  test("no test file assigns a bare, PATH-resolvable AGETOR_ANTIGRAVITY_BIN (the real agy is signed in to a Google account)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no test file assigns a bare, PATH-resolvable AGETOR_ANTIGRAVITY_BIN (the real agy is signed in to a Google account)", () => {
     const offenders: string[] = [];
     const walk = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -60,7 +65,7 @@ describe("src/test-preload.ts pins", () => {
   // pin, or a test that wants "no override") would otherwise leave the PATH
   // lookup, i.e. the developer's signed-in `agy`. Under NODE_ENV=test the
   // fallback fails closed.
-  test("with the variable deleted, bin resolution under NODE_ENV=test still cannot reach a PATH agy", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the variable deleted, bin resolution under NODE_ENV=test still cannot reach a PATH agy", async () => {
     const { antigravityFallbackBin, ANTIGRAVITY_TEST_BIN } = await import("./antigravity-bin.ts");
     expect(process.env.NODE_ENV).toBe("test");
     const saved = process.env.AGETOR_ANTIGRAVITY_BIN;
@@ -74,7 +79,7 @@ describe("src/test-preload.ts pins", () => {
     }
   });
 
-  test("both PATH fallbacks for agy go through antigravityFallbackBin, never a bare \"agy\"", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("both PATH fallbacks for agy go through antigravityFallbackBin, never a bare \"agy\"", () => {
     for (const f of ["agents.ts", "agent-discovery.ts"]) {
       const text = readFileSync(path.resolve(import.meta.dir, f), "utf8");
       expect(text).toContain("antigravityFallbackBin()");
@@ -82,7 +87,7 @@ describe("src/test-preload.ts pins", () => {
     }
   });
 
-  test("the scan regex catches the spellings the old one missed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the scan regex catches the spellings the old one missed", () => {
     const hit = (t: string) => [...t.matchAll(BARE_ANTIGRAVITY_BIN)].length;
     expect(hit(`process.env.AGETOR_ANTIGRAVITY_BIN = "agy";`)).toBe(1);
     expect(hit(`process.env["AGETOR_ANTIGRAVITY_BIN"] = 'agy';`)).toBe(1);
@@ -97,7 +102,7 @@ describe("src/test-preload.ts pins", () => {
   // `agy` first on PATH, the variable deleted. A PATH lookup would find it, so
   // the spawn path (`resolveBin`) and the model probe (`refreshKindModels`)
   // must both resolve somewhere else, and the fake must never run.
-  test("with the variable deleted and an `agy` first on PATH, neither resolveBin nor the model probe reaches it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the variable deleted and an `agy` first on PATH, neither resolveBin nor the model probe reaches it", async () => {
     const { ANTIGRAVITY_TEST_BIN } = await import("./antigravity-bin.ts");
     const { resolveBin } = await import("./agents.ts");
     const discovery = await import("./agent-discovery.ts");
@@ -133,7 +138,7 @@ describe("src/test-preload.ts pins", () => {
     }
   });
 
-  test("the preload is registered for every bun test run", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the preload is registered for every bun test run", () => {
     const bunfig = readFileSync(path.resolve(import.meta.dir, "../../bunfig.toml"), "utf8");
     expect(bunfig).toMatch(/preload\s*=.*test-preload\.ts/);
   });

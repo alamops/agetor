@@ -76,6 +76,13 @@ function plistSources(): string[] {
 
 async function main() {
   if (process.platform !== "darwin") {
+    // The login item is an SMAppService LaunchAgent helper. Windows uses the
+    // Startup folder/Run key path when the background host is enabled; that
+    // ships separately and never invokes this Swift build.
+    console.log("[build-login-item] non-darwin host — skipping the macOS login-item helper");
+    return;
+  }
+  if (process.platform !== "darwin") {
     // Same reasoning as build-disclaim.ts: electrobun's dev watcher fs.watch()es
     // every `copy` source dir (including vendor/login-item) unconditionally, so
     // a missing dir crashes `bun run dev` with ENOENT on non-macOS.

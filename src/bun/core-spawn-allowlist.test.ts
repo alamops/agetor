@@ -19,10 +19,11 @@ import path from "node:path";
 const ROOT = path.resolve(import.meta.dir, "..", "..");
 const SCAN_DIRS = ["src/bun", "src/shared"];
 const WRAPPER = "src/bun/core-spawn.ts";
-const CATEGORIES = ["osascript", "terminal-tab", "notifier"] as const;
+const CATEGORIES = ["osascript", "terminal-tab", "notifier", "capture-helper"] as const;
 
 /** The pinned exemption list: `<file>:<category>` repeated once per site. */
 const EXPECTED_EXEMPTIONS = [
+  "src/bun/run-capture.ts:capture-helper",
   "src/bun/server.ts:osascript",
   "src/bun/server.ts:osascript",
   "src/bun/task-notifier.ts:notifier",

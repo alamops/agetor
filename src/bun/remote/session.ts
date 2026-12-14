@@ -18,7 +18,7 @@
  * phone never grows memory (the queue the backpressure cap reads is `PhoneChannel.queuedBytes()`).
  */
 import { equalBytes, fromHex, randomBytes, toHex } from "@agetor/remote-protocol/bytes";
-import { MAX_NOISE_MESSAGE_BYTES, MIN_PROTOCOL_VERSION, PROLOGUE_PREFIX, PROTOCOL_VERSION, REKEY_INTERVAL_MS, REKEY_MESSAGES, SESSION_IDLE_MS, SESSION_MAX_MS, SESSION_TAG_BYTES } from "@agetor/remote-protocol/constants";
+import { CHUNK_RAW_BYTES, MAX_NOISE_MESSAGE_BYTES, MIN_PROTOCOL_VERSION, PROLOGUE_PREFIX, PROTOCOL_VERSION, REKEY_INTERVAL_MS, REKEY_MESSAGES, SESSION_IDLE_MS, SESSION_MAX_MS, SESSION_TAG_BYTES } from "@agetor/remote-protocol/constants";
 import { coreId } from "@agetor/remote-protocol/derive";
 import { Reassembler, sealStream, EnvelopeError } from "@agetor/remote-protocol/envelope";
 import { verifyEs256 } from "@agetor/remote-protocol/es256";
@@ -247,11 +247,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     try {
       while (!isEnded(s) && s.queue.length > 0) {
         const item = s.queue.shift()!;
-        s.queuedBytesInQueue -= item.bytes.length;
         if (item.kind === "rekey") {
           s.send.rekey();
           continue;
         }
+        let remaining = item.bytes.length;
         for (const plaintext of sealStream(item.type, item.id, item.bytes)) {
           while (!isEnded(s) && deps.link.queuedBytes(s.deviceId) > PUMP_HIGH_WATER_BYTES) await new Promise((r) => setTimeout(r, 5));
           if (isEnded(s)) return;
@@ -260,6 +260,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
           // frame overtake the queue. One frame out of order ends the session on the other side.
           deps.link.send(s.deviceId, s.mailbox, s.tag, ct);
           s.sentMessages++;
+          // Keep the message counted until each chunk is actually sent: the
+          // old up-front subtraction made queuedBytes read 0 while a large
+          // message still had chunks waiting (and under-fed the 4 MB cap).
+          const chunkBodyBytes = Math.min(remaining, CHUNK_RAW_BYTES);
+          remaining -= chunkBodyBytes;
+          s.queuedBytesInQueue -= chunkBodyBytes;
           // Yield between chunks so a big message never holds the main thread.
           await new Promise<void>((r) => setImmediate(r));
         }

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Failover engine decisions (T08): the lap/wrap planner and all-exhausted
 // persistence/cap. Timers are not fired here — the boot/handoff behaviour is
 // exercised by the orchestrator suite and the boot reconcile is read-only.
@@ -19,7 +24,7 @@ let savedClaudeBin: string | undefined;
 let prevHooks: import("./harness-failover.ts").FailoverHooks | null = null;
 const seededTaskIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
   dbm = await import("./db.ts");
@@ -33,7 +38,7 @@ beforeAll(async () => {
   prevHooks = fo.setHarnessFailoverHooks({ onAutoRetry: async () => {}, onReconcileSwap: async () => {} });
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // Drop every schedule this file seeded, then every timer it armed, BEFORE
   // the real hooks come back.
   for (const id of seededTaskIds) {
@@ -73,8 +78,8 @@ function makeTask(agent: string): string {
   return id;
 }
 
-describe("planNextMember", () => {
-  test("walks forward, skips a cooling member, wraps once", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("walks forward, skips a cooling member, wraps once", async () => {
     const a = account();
     const b = account();
     const c = account();
@@ -90,12 +95,22 @@ describe("planNextMember", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a non-stack task has no usable member", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-stack task has no usable member", async () => {
     const plan = await fo.planNextMember(dbm.tasks.get(makeTask(account()))!);
     expect(plan.kind).toBe("none-usable");
   });
 
-  test("a retry skips a still-cooling current account and resumes the current one after its reset", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a one-member stack is inert for retries", async () => {
+    const a = account();
+    const stack = await stacks.harnessStacks.create({ label: "one-member", kind: "claude-code", members: [a] });
+    const taskId = makeTask(a);
+    const plan = await fo.planRetryMember(dbm.tasks.get(taskId)!, { now: Date.now() });
+    expect(plan.kind).toBe("none-usable");
+    if (plan.kind === "none-usable") expect(plan.reasons[0]?.reason).toContain("fewer than two");
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a retry skips a still-cooling current account and resumes the current one after its reset", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "retry-target", kind: "claude-code", members: [a, b] });
@@ -121,7 +136,130 @@ describe("planNextMember", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("two accounts hitting a limit in sequence schedule an all-exhausted retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a retry on a backup goes back to the primary once the primary is usable", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "retry-primary", kind: "claude-code", members: [a, b] });
+    // The task was left on the backup by an earlier failover; the primary is
+    // usable again. The old planner returned the healthy backup in place and
+    // never reverted, which is the reported "stuck on the second account" bug.
+    const taskId = makeTask(b);
+    const now = Date.now();
+    const plan = await fo.planRetryMember(dbm.tasks.get(taskId)!, { now });
+    expect(plan.kind).toBe("next");
+    if (plan.kind === "next") expect(plan.member.harnessId).toBe(a);
+
+    // While the primary is still cooling, the usable backup keeps the task.
+    await stacks.harnessStacks.setLimitState(a, {
+      reason: "quota", resetAtMs: now + 60_000, message: "x", source: "claude-pane",
+    }, now);
+    const cooling = await fo.planRetryMember(dbm.tasks.get(taskId)!, { now: now + 1000 });
+    expect(cooling.kind).toBe("next");
+    if (cooling.kind === "next") expect(cooling.member.harnessId).toBe(b);
+    await stacks.harnessStacks.clearLimitState(a);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual turn on a backup returns to the primary and records the move", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-primary", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+      autoFailover: true,
+    });
+
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toEqual({ from: b, to: a });
+    const task = dbm.tasks.get(taskId)!;
+    expect(task.agent).toBe(a);
+    expect(task.harnessState?.position).toBe(0);
+    expect(task.harnessState?.lastMove).toMatchObject({ from: b, to: a, reason: "primary-return" });
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unusable backup returns to the recovered primary, not the next member", async () => {
+    const a = account();
+    const b = account();
+    const c = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-primary-unusable-backup", kind: "claude-code", members: [a, b, c] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 3, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+      autoFailover: true,
+    });
+    // The backup itself is unusable; the primary has recovered. Prefer the
+    // primary over C, the next usable member forward from B.
+    dbm.harnesses.setEnabled(b, false);
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toEqual({ from: b, to: a });
+    expect(dbm.tasks.get(taskId)!.agent).toBe(a);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task created on a backup stays there across its first manual turn", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "created-on-backup", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+
+    // No failover provenance: the task was created on the backup by the user.
+    // The first turn writes failover state (the lap) but must not mark it as
+    // automatically moved, so a later turn still keeps the chosen account.
+    const first = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(first.ok).toBe(true);
+    expect(first.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.harnessState?.autoFailover).toBeUndefined();
+
+    const second = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(second.ok).toBe(true);
+    expect(second.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.agent).toBe(b);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual turn stays on the backup while the primary is still cooling", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-primary-cool", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+      autoFailover: true,
+    });
+    const now = Date.now();
+    await stacks.harnessStacks.setLimitState(a, {
+      reason: "quota", resetAtMs: now + 60_000, message: "x", source: "claude-pane",
+    }, now);
+
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.agent).toBe(b);
+    await stacks.harnessStacks.clearLimitState(a);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual turn does not undo an explicit switch to the backup", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-picked-backup", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null,
+      lastMove: { from: a, to: b, at: Date.now(), reason: "manual-switch" },
+    });
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.agent).toBe(b);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two accounts hitting a limit in sequence schedule an all-exhausted retry", async () => {
     // Regression: marking both accounts tried used to yield none-usable with
     // no reset time, so planExhausted armed no timer and the task blocked
     // permanently instead of showing the promised countdown.
@@ -156,10 +294,41 @@ describe("planNextMember", () => {
     await stacks.harnessStacks.clearLimitState(b);
     await stacks.harnessStacks.delete(stack.id);
   });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unspent cap bypass survives an all-exhausted replan and is spent only by a started retry", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "cap-bypass-replan", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(a);
+    const now = Date.now();
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
+      allExhausted: {
+        at: now, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null, reason: "quota",
+      },
+    });
+    const plan = { kind: "all-exhausted" as const, earliestResetAtMs: now + 60_000, skipped: [] };
+
+    // The granted retry fired while every account was cooling: keep the grant
+    // and arm the reset, instead of treating the cap as final and blocking.
+    const kept = await fo.planExhausted(taskId, plan, now, { startedThisAttempt: false, capBypass: true });
+    expect(kept?.allExhausted?.capBypass).toBe(true);
+    expect(kept?.allExhausted?.nextAttemptAt).toBeGreaterThan(now);
+    expect(kept?.allExhausted?.attempts).toBe(3);
+    fo.cancelAutoRetry(taskId);
+
+    // Once the retry starts, the grant is spent: the normal cap applies and a
+    // subsequent replan blocks with no timer.
+    const spent = await fo.planExhausted(taskId, plan, now, { startedThisAttempt: true, capBypass: true });
+    expect(spent?.allExhausted?.capBypass).toBeUndefined();
+    expect(spent?.allExhausted?.nextAttemptAt).toBe(0);
+    expect(spent?.allExhausted?.attempts).toBe(3);
+    await stacks.harnessStacks.delete(stack.id);
+  });
 });
 
-describe("cooldown and boot recovery", () => {
-  test("a manual prepare resets the lap but keeps the account-global cooldown", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cooldown and boot recovery", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual prepare resets the lap but keeps the account-global cooldown", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "manual-cool", kind: "claude-code", members: [a, b] });
@@ -180,7 +349,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a forced pre-flight move skips the current account and lands on the backup", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a forced pre-flight move skips the current account and lands on the backup", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "forced-move", kind: "claude-code", members: [a, b] });
@@ -200,7 +369,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a persisted lapse re-points the failover state at the account's current stack", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a persisted lapse re-points the failover state at the account's current stack", async () => {
     const a = account();
     const b = account();
     const c = account();
@@ -231,7 +400,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(second.id);
   });
 
-  test("failover plans inside the current stack after the account moves trains", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("failover plans inside the current stack after the account moves trains", async () => {
     const a = account();
     const b = account();
     const c = account();
@@ -266,7 +435,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(second.id);
   });
 
-  test("a manual Run moves inside the account's current stack after a membership move", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual Run moves inside the account's current stack after a membership move", async () => {
     const a = account();
     const b = account();
     const c = account();
@@ -300,7 +469,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(second.id);
   });
 
-  test("boot re-arms a retry interrupted while its spawn was in flight", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot re-arms a retry interrupted while its spawn was in flight", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "in-flight", kind: "claude-code", members: [a, b] });
@@ -335,7 +504,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("boot keeps a live retry run in flight so its settle can end the loop", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot keeps a live retry run in flight so its settle can end the loop", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "in-flight-live", kind: "claude-code", members: [a, b] });
@@ -390,7 +559,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("boot ends the loop when the retry run settled for a non-limit reason", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot ends the loop when the retry run settled for a non-limit reason", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "settled-retry", kind: "claude-code", members: [a, b] });
@@ -441,7 +610,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("boot re-arms when the recorded retry run was orphaned by the crash", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot re-arms when the recorded retry run was orphaned by the crash", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "orphan-retry", kind: "claude-code", members: [a, b] });
@@ -493,7 +662,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("boot does not re-arm a capped in-flight retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot does not re-arm a capped in-flight retry", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "in-flight-cap", kind: "claude-code", members: [a, b] });
@@ -522,7 +691,42 @@ describe("cooldown and boot recovery", () => {
     expect(state.nextAttemptAt).toBe(0);
     await stacks.harnessStacks.delete(stack.id);
   });
-  test("a manual move with a recorded but missing transcript refuses instead of starting fresh", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot recovers a capped in-flight retry while its cap bypass is unspent", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "in-flight-cap-bypass", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(a);
+    const now = Date.now();
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id,
+      position: 0,
+      count: 2,
+      tried: [],
+      pendingSwap: null,
+      allExhausted: {
+        at: now,
+        attempts: 3,
+        max: 3,
+        nextAttemptAt: 0,
+        earliestResetAtMs: null,
+        reason: "quota",
+        inFlight: true,
+        capBypass: true,
+      },
+      lastMove: null,
+    });
+    await fo.rearmAutoRetries(now);
+    const state = dbm.tasks.get(taskId)!.harnessState!.allExhausted!;
+    // A crash in the pre-insertion window is not a started retry: recover the
+    // granted attempt instead of dropping it at the cap.
+    expect(state.inFlight ?? false).toBe(false);
+    expect(state.nextAttemptAt).toBeGreaterThan(now);
+    expect(state.capBypass).toBe(true);
+    fo.cancelAutoRetry(taskId);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual move with a recorded but missing transcript refuses instead of starting fresh", async () => {
     const a = account();
     const b = account();
     // A is disabled so the manual prepare really has to move. Build the stack
@@ -562,7 +766,7 @@ describe("cooldown and boot recovery", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("boot staggers a missed retry instant and persists it so the armed timer matches (S9)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot staggers a missed retry instant and persists it so the armed timer matches (S9)", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "missed-retry", kind: "claude-code", members: [a, b] });
@@ -606,7 +810,7 @@ describe("cooldown and boot recovery", () => {
     }
   });
 
-  test("boot leaves a capped or timer-less retry untouched", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot leaves a capped or timer-less retry untouched", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "retry-guards", kind: "claude-code", members: [a, b] });
@@ -637,7 +841,7 @@ describe("cooldown and boot recovery", () => {
     }
   });
 
-  test("boot reconciles every pending swap and one failure cannot stop the rest", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot reconciles every pending swap and one failure cannot stop the rest", async () => {
     const a = account();
     const b = account();
     const first = makeTask(a);
@@ -676,8 +880,8 @@ describe("cooldown and boot recovery", () => {
   });
 });
 
-describe("planExhausted", () => {
-  test("persists the schedule and increments the attempt", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planExhausted", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("persists the schedule and increments the attempt", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "fo-ex", kind: "claude-code", members: [a, b] });
@@ -695,7 +899,7 @@ describe("planExhausted", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("the cap stops the schedule without incrementing forever", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the cap stops the schedule without incrementing forever", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "fo-cap", kind: "claude-code", members: [a, b] });
@@ -716,7 +920,7 @@ describe("planExhausted", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a none-usable member with no reset schedules nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a none-usable member with no reset schedules nothing", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "fo-none", kind: "claude-code", members: [a, b] });
@@ -732,7 +936,7 @@ describe("planExhausted", () => {
   });
 });
 
-describe("auto-retry timer claim", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("auto-retry timer claim", () => {
   /** Persist an exhausted schedule that fires at `at` (the two-arg shape the
    *  real settlement/retry write). */
   function schedule(taskId: string, at: number): void {
@@ -743,7 +947,7 @@ describe("auto-retry timer claim", () => {
     });
   }
 
-  test("a timer firing while another start holds the claim re-arms instead of being consumed (R17-S3)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a timer firing while another start holds the claim re-arms instead of being consumed (R17-S3)", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "fo-defer", kind: "claude-code", members: [a, b] });
@@ -779,7 +983,7 @@ describe("auto-retry timer claim", () => {
     }
   });
 
-  test("a timer fires once the claim is free", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a timer fires once the claim is free", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "fo-fire", kind: "claude-code", members: [a, b] });
@@ -810,8 +1014,8 @@ describe("auto-retry timer claim", () => {
   });
 });
 
-describe("review fixes (fix round)", () => {
-  test("two overdue retries are staggered apart, not fired in one tick (S9)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("review fixes (fix round)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two overdue retries are staggered apart, not fired in one tick (S9)", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "stagger", kind: "claude-code", members: [a, b] });
@@ -839,7 +1043,7 @@ describe("review fixes (fix round)", () => {
     }
   });
 
-  test("a task held by background agents is left alone by a manual prepare (Q6)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task held by background agents is left alone by a manual prepare (Q6)", async () => {
     const a = account();
     const b = account();
     dbm.harnesses.setEnabled(a, false);
@@ -865,7 +1069,7 @@ describe("review fixes (fix round)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a manual prepare move mirrors the destination's config and returns the warnings (S11)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual prepare move mirrors the destination's config and returns the warnings (S11)", async () => {
     const a = account();
     const b = account();
     const homeA = path.join(process.env.AGETOR_DATA_DIR!, "homes", a);
@@ -883,7 +1087,7 @@ describe("review fixes (fix round)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("state writes re-point stackId, and stack delete finds tasks by resolved membership (S10)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("state writes re-point stackId, and stack delete finds tasks by resolved membership (S10)", async () => {
     const a = account();
     const b = account();
     const c = account();
@@ -912,7 +1116,7 @@ describe("review fixes (fix round)", () => {
     await stacks.harnessStacks.delete(fresh.id);
   });
 
-  test("a busy task defers its fired retry instead of consuming the timer (Q7)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a busy task defers its fired retry instead of consuming the timer (Q7)", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "q7", kind: "claude-code", members: [a, b] });
@@ -940,8 +1144,8 @@ describe("review fixes (fix round)", () => {
   });
 });
 
-describe("retry-wait seam (D20)", () => {
-  test("AGETOR_HARNESS_RETRY_MIN_MS is honored under NODE_ENV=test, bounded, and ignored in production", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("retry-wait seam (D20)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("AGETOR_HARNESS_RETRY_MIN_MS is honored under NODE_ENV=test, bounded, and ignored in production", () => {
     const prevEnv = process.env.NODE_ENV;
     const prevMs = process.env.AGETOR_HARNESS_RETRY_MIN_MS;
     const prevSeam = process.env.AGETOR_E2E_HARNESS_SEAMS;
@@ -966,8 +1170,8 @@ describe("retry-wait seam (D20)", () => {
   });
 });
 
-describe("memberReasonsFor and the 1-member early return", () => {
-  test("includeCurrent prefixes the current account; a tried, non-cooling member reads 'tried this lap'", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("memberReasonsFor and the 1-member early return", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("includeCurrent prefixes the current account; a tried, non-cooling member reads 'tried this lap'", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "reasons", kind: "claude-code", members: [a, b] });
@@ -986,7 +1190,7 @@ describe("memberReasonsFor and the 1-member early return", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a stack cut to one member clears a stale exhausted state and its timer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stack cut to one member clears a stale exhausted state and its timer", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "shrunk", kind: "claude-code", members: [a, b] });
@@ -1008,14 +1212,14 @@ describe("memberReasonsFor and the 1-member early return", () => {
 // the 1-member inert rule (22a) and the `unavailable` history row (SC8)
 // ---------------------------------------------------------------------------
 
-describe("per-model cooldowns in selection (D5, W1 review S2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("per-model cooldowns in selection (D5, W1 review S2)", () => {
   /** The member selection lands on for `task`, or null when none is usable. */
   const pick = async (task: object, now: number): Promise<string | null> => {
     const plan = await fo.planNextMember(task as never, { now });
     return plan.kind === "next" ? plan.member.harnessId : null;
   };
 
-  test("a per-model row for model X does not block a task on model Y; an account-wide row blocks both", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a per-model row for model X does not block a task on model Y; an account-wide row blocks both", async () => {
     const a = account();
     const b = account();
     const c = account();
@@ -1035,7 +1239,7 @@ describe("per-model cooldowns in selection (D5, W1 review S2)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("model matching is case-insensitive and a default-model task resolves to DEFAULT_MODEL", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("model matching is case-insensitive and a default-model task resolves to DEFAULT_MODEL", async () => {
     const { DEFAULT_MODEL } = await import("../shared/types.ts");
     const a = account();
     const b = account();
@@ -1061,8 +1265,8 @@ describe("per-model cooldowns in selection (D5, W1 review S2)", () => {
   });
 });
 
-describe("a default-model task is checked against the backup's CLI floor (finding 9)", () => {
-  test("a backup whose cached CLI is below the default model's floor is skipped; a pinned model without a floor is not", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a default-model task is checked against the backup's CLI floor (finding 9)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a backup whose cached CLI is below the default model's floor is skipped; a pinned model without a floor is not", async () => {
     const { DEFAULT_MODEL, MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
     const agentStatus = await import("./agent-status.ts");
     const floor = MODEL_MIN_CLI_VERSION.codex?.[DEFAULT_MODEL.codex];
@@ -1107,8 +1311,8 @@ describe("a default-model task is checked against the backup's CLI floor (findin
   });
 });
 
-describe("discovery first: a CLI catalog decides model availability, the frozen table only when it says nothing", () => {
-  test("a codex backup whose own catalog lists a floored model is usable on an old CLI; with no catalog the table still refuses", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("discovery first: a CLI catalog decides model availability, the frozen table only when it says nothing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex backup whose own catalog lists a floored model is usable on an old CLI; with no catalog the table still refuses", async () => {
     const { MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
     const discovery = await import("./agent-discovery.ts");
     const agentStatus = await import("./agent-status.ts");
@@ -1142,7 +1346,7 @@ describe("discovery first: a CLI catalog decides model availability, the frozen 
     }
   });
 
-  test("a codex backup with no catalog of its own is not judged by another account's kind-level list (review S2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex backup with no catalog of its own is not judged by another account's kind-level list (review S2)", async () => {
     const { MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
     const discovery = await import("./agent-discovery.ts");
     const agentStatus = await import("./agent-status.ts");
@@ -1174,7 +1378,7 @@ describe("discovery first: a CLI catalog decides model availability, the frozen 
     }
   });
 
-  test("a codex backup's catalog stored under another CLI version judges nothing, so the raw list never refuses its model (review S-B)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex backup's catalog stored under another CLI version judges nothing, so the raw list never refuses its model (review S-B)", async () => {
     const { MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
     const discovery = await import("./agent-discovery.ts");
     const scheduler = await import("./model-discovery.ts");
@@ -1216,12 +1420,12 @@ describe("discovery first: a CLI catalog decides model availability, the frozen 
   });
 });
 
-describe("a 1-member stack is inert (22a) and prepare moves record `unavailable`", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a 1-member stack is inert (22a) and prepare moves record `unavailable`", () => {
   let harnessSwapEvents: typeof import("./harness-swap-history.ts").harnessSwapEvents;
   beforeAll(async () => {
     harnessSwapEvents = (await import("./harness-swap-history.ts")).harnessSwapEvents;
   });
-  test("an unusable lone member gets the normal pre-flight: ok, no move, no state, no history", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unusable lone member gets the normal pre-flight: ok, no move, no state, no history", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "inert", kind: "claude-code", members: [a, b] });
@@ -1240,7 +1444,7 @@ describe("a 1-member stack is inert (22a) and prepare moves record `unavailable`
     }
   });
 
-  test("an unavailable current account moves to the backup with exactly one `unavailable` row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unavailable current account moves to the backup with exactly one `unavailable` row", async () => {
     const a = account();
     const b = account();
     const stack = await stacks.harnessStacks.create({ label: "unavail", kind: "claude-code", members: [a, b] });
@@ -1264,7 +1468,7 @@ describe("a 1-member stack is inert (22a) and prepare moves record `unavailable`
 // The harness_state read-modify-write is atomic per task (non-blocking-core
 // T10b-1): a per-task mutex plus a compare-and-set at the write.
 // ---------------------------------------------------------------------------
-describe("harness_state read-modify-write atomicity", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness_state read-modify-write atomicity", () => {
   async function stackedTask(): Promise<{ taskId: string; stackId: string }> {
     const a = account();
     const b = account();
@@ -1276,7 +1480,7 @@ describe("harness_state read-modify-write atomicity", () => {
     return { taskId, stackId: stack.id };
   }
 
-  test("concurrent mutations of one task all land: no lost update", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("concurrent mutations of one task all land: no lost update", async () => {
     const { taskId, stackId } = await stackedTask();
     // Each mutation reads the state, yields (a database hop), then returns
     // the state plus its own mark. Without the per-task lock they would all
@@ -1291,7 +1495,7 @@ describe("harness_state read-modify-write atomicity", () => {
     await stacks.harnessStacks.delete(stackId);
   });
 
-  test("patchTaskState with a function patch reads the live state, and is a no-op without one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("patchTaskState with a function patch reads the live state, and is a no-op without one", async () => {
     const { taskId, stackId } = await stackedTask();
     await Promise.all([
       fo.patchTaskState(taskId, (s) => ({ tried: [...s.tried, "x"] })),
@@ -1305,7 +1509,7 @@ describe("harness_state read-modify-write atomicity", () => {
     await stacks.harnessStacks.delete(stackId);
   });
 
-  test("a stack delete that lands mid-mutation wins: the stale result is not written, the mutation re-reads", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stack delete that lands mid-mutation wins: the stale result is not written, the mutation re-reads", async () => {
     const { taskId, stackId } = await stackedTask();
     const { op } = await import("./db-async.ts");
     const seen: Array<string | null> = [];
@@ -1327,7 +1531,7 @@ describe("harness_state read-modify-write atomicity", () => {
     expect(dbm.tasks.get(taskId)!.harnessState ?? null).toBeNull();
   });
 
-  test("a mutation may keep the stored state untouched", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a mutation may keep the stored state untouched", async () => {
     const { taskId, stackId } = await stackedTask();
     const before = dbm.tasks.get(taskId)!;
     const kept = await fo.updateTaskState(taskId, () => fo.KEEP_TASK_STATE);
@@ -1336,7 +1540,7 @@ describe("harness_state read-modify-write atomicity", () => {
     await stacks.harnessStacks.delete(stackId);
   });
 
-  test("clearFailoverState waits its turn behind a queued mutation and then wins", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("clearFailoverState waits its turn behind a queued mutation and then wins", async () => {
     const { taskId, stackId } = await stackedTask();
     const queued = fo.updateTaskState(taskId, async (state) => {
       await Bun.sleep(5);
@@ -1348,7 +1552,7 @@ describe("harness_state read-modify-write atomicity", () => {
     await stacks.harnessStacks.delete(stackId);
   });
 
-  test("deferAutoRetryNow moves only the schedule it read", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deferAutoRetryNow moves only the schedule it read", async () => {
     const { taskId, stackId } = await stackedTask();
     const soon = Date.now() + 120_000;
     await fo.patchTaskState(taskId, {
@@ -1369,7 +1573,7 @@ describe("harness_state read-modify-write atomicity", () => {
 // (docs/plans/claude-enter-to-confirm-prompts.md T8, owner decision D7.) The
 // probe is `claude auth status`; a stub `claude` reads a LOGGED_OUT marker in the
 // account's CLAUDE_CONFIG_DIR so each account's answer is scripted.
-describe("logged-out Claude accounts (claude auth status)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("logged-out Claude accounts (claude auth status)", () => {
   let savedBin: string | undefined;
   let stubDir: string;
   beforeAll(() => {
@@ -1403,7 +1607,7 @@ describe("logged-out Claude accounts (claude auth status)", () => {
   }
   const clearProbeCache = async () => (await import("./agent-status.ts")).__testing.clearStatusCache();
 
-  test("a logged-out middle member is skipped at a swap, with the status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a logged-out middle member is skipped at a swap, with the status line", async () => {
     await clearProbeCache();
     const a = await probedAccount(false);
     const b = await probedAccount(true);
@@ -1420,7 +1624,7 @@ describe("logged-out Claude accounts (claude auth status)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("an unknown login state (no probe answer yet) is used: fail-open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown login state (no probe answer yet) is used: fail-open", async () => {
     await clearProbeCache();
     const a = await probedAccount(false);
     const b = await probedAccount(true);
@@ -1433,7 +1637,7 @@ describe("logged-out Claude accounts (claude auth status)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("memberUnusableReason reads the warmed probe", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("memberUnusableReason reads the warmed probe", async () => {
     await clearProbeCache();
     const a = await probedAccount(false);
     const b = await probedAccount(true);
@@ -1445,7 +1649,7 @@ describe("logged-out Claude accounts (claude auth status)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("every account logged out: the start is refused with the login hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every account logged out: the start is refused with the login hint", async () => {
     await clearProbeCache();
     const a = await probedAccount(true);
     const b = await probedAccount(true);
@@ -1458,7 +1662,7 @@ describe("logged-out Claude accounts (claude auth status)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a logged-out CURRENT account moves the task to a logged-in backup at start", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a logged-out CURRENT account moves the task to a logged-in backup at start", async () => {
     await clearProbeCache();
     const a = await probedAccount(true);
     const b = await probedAccount(false);

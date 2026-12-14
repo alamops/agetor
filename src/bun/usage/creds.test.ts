@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -22,14 +27,14 @@ const mkHarness = (home: string | null): Harness => ({
   enabled: true,
 });
 
-describe("claudeDotJsonPath", () => {
-  test("main account (home=null) resolves to ~/.claude.json", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeDotJsonPath", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("main account (home=null) resolves to ~/.claude.json", () => {
     expect(claudeDotJsonPath(mkHarness(null))).toBe(
       path.join(homedir(), ".claude.json"),
     );
   });
 
-  test("alias resolves to <home>/.claude.json", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("alias resolves to <home>/.claude.json", () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-"));
     expect(claudeDotJsonPath(mkHarness(home))).toBe(
       path.join(home, ".claude.json"),
@@ -37,12 +42,12 @@ describe("claudeDotJsonPath", () => {
   });
 });
 
-describe("claudeCredentialsPath", () => {
-  test("main account (home=null) returns null (keychain signal)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeCredentialsPath", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("main account (home=null) returns null (keychain signal)", () => {
     expect(claudeCredentialsPath(mkHarness(null))).toBeNull();
   });
 
-  test("a harness env CLAUDE_CONFIG_DIR is the account root, not home", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a harness env CLAUDE_CONFIG_DIR is the account root, not home", () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-home-"));
     const envDir = mkdtempSync(path.join(tmpdir(), "agetor-creds-env-"));
     const harness: Harness = { ...mkHarness(home), env: { CLAUDE_CONFIG_DIR: envDir } };
@@ -50,7 +55,7 @@ describe("claudeCredentialsPath", () => {
     expect(claudeCredentialsPath(harness)).toBe(path.join(envDir, ".credentials.json"));
   });
 
-  test("an env-map HOME alone spawns unpinned: <HOME>/.claude.json, and the login claude itself uses (re-review R-M1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an env-map HOME alone spawns unpinned: <HOME>/.claude.json, and the login claude itself uses (re-review R-M1)", () => {
     const prev = process.env.CLAUDE_CONFIG_DIR;
     delete process.env.CLAUDE_CONFIG_DIR;
     try {
@@ -67,14 +72,14 @@ describe("claudeCredentialsPath", () => {
     }
   });
 
-  test("a blank env-map CLAUDE_CONFIG_DIR is unset: the home is the root (S17/N9)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a blank env-map CLAUDE_CONFIG_DIR is unset: the home is the root (S17/N9)", () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-blank-"));
     const harness: Harness = { ...mkHarness(home), env: { CLAUDE_CONFIG_DIR: "  " } };
     expect(claudeDotJsonPath(harness)).toBe(path.join(home, ".claude.json"));
     expect(claudeCredentialsPath(harness)).toBe(path.join(home, ".credentials.json"));
   });
 
-  test("a home-less built-in honors the process-level CLAUDE_CONFIG_DIR", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a home-less built-in honors the process-level CLAUDE_CONFIG_DIR", async () => {
     const prev = process.env.CLAUDE_CONFIG_DIR;
     const envDir = mkdtempSync(path.join(tmpdir(), "agetor-creds-proc-"));
     process.env.CLAUDE_CONFIG_DIR = envDir;
@@ -94,7 +99,7 @@ describe("claudeCredentialsPath", () => {
     }
   });
 
-  test("alias prefers <home>/.credentials.json, falls back to legacy <home>/.claude/.credentials.json", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("alias prefers <home>/.credentials.json, falls back to legacy <home>/.claude/.credentials.json", () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-"));
     // Neither exists: defaults to the fresh path.
     expect(claudeCredentialsPath(mkHarness(home))).toBe(
@@ -114,8 +119,8 @@ describe("claudeCredentialsPath", () => {
   });
 });
 
-describe("readClaudeToken — alias/keychain isolation", () => {
-  test("alias with an on-disk creds file returns that file's token + scopes", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeToken — alias/keychain isolation", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("alias with an on-disk creds file returns that file's token + scopes", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-"));
     writeFileSync(
       path.join(home, ".credentials.json"),
@@ -131,7 +136,7 @@ describe("readClaudeToken — alias/keychain isolation", () => {
     expect(scopes).toContain("user:profile");
   });
 
-  test("REGRESSION (cross-account leak): alias with NO creds file must NOT fall back to the keychain", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("REGRESSION (cross-account leak): alias with NO creds file must NOT fall back to the keychain", async () => {
     // The macOS Keychain item holds the MAIN account's token. If an alias
     // ever falls back to it, its meters silently show a different account's
     // usage — observed live before the fix (three accounts, identical
@@ -145,11 +150,11 @@ describe("readClaudeToken — alias/keychain isolation", () => {
   });
 });
 
-describe("readClaudeToken — agent-writable creds file", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeToken — agent-writable creds file", () => {
   const writeCreds = (file: string) =>
     writeFileSync(file, JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-test-linked", scopes: ["user:profile"] } }));
 
-  test.skipIf(process.platform !== "darwin")(
+  test.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")(
     "a .credentials.json swapped for a symlink is not read while disclaiming (but is with the switch off)",
     async () => {
       const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-"));
@@ -163,7 +168,7 @@ describe("readClaudeToken — agent-writable creds file", () => {
     },
   );
 
-  test("a .credentials.json that is a named pipe resolves at once to no token", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a .credentials.json that is a named pipe resolves at once to no token", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-"));
     expect(spawnSync("/usr/bin/mkfifo", [path.join(home, ".credentials.json")]).status).toBe(0);
     const started = Date.now();

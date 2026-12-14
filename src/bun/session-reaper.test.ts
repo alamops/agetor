@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,7 +105,7 @@ async function installIdleSession(taskId: string, idleMs: number) {
   return state;
 }
 
-test("reaps a claude task whose in-memory session has been idle past the threshold, and appends a hibernation status event", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reaps a claude task whose in-memory session has been idle past the threshold, and appends a hibernation status event", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -139,7 +144,7 @@ test("reaps a claude task whose in-memory session has been idle past the thresho
   }
 });
 
-test("does not reap a task whose run is still active (a turn in flight)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("does not reap a task whose run is still active (a turn in flight)", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
 
@@ -166,7 +171,7 @@ test("does not reap a task whose run is still active (a turn in flight)", async 
   }
 });
 
-test("does not reap a task with a pending interaction", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("does not reap a task with a pending interaction", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -201,7 +206,7 @@ test("does not reap a task with a pending interaction", async () => {
   }
 });
 
-test("does not reap a session that has been idle for less than the threshold", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("does not reap a session that has been idle for less than the threshold", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -226,7 +231,7 @@ test("does not reap a session that has been idle for less than the threshold", a
   }
 });
 
-test("never considers a codex task, even when its updatedAt is old enough to otherwise qualify", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("never considers a codex task, even when its updatedAt is old enough to otherwise qualify", async () => {
   const { createTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const { IDLE_SESSION_REAP_MS } = await import("../shared/types.ts");
@@ -261,7 +266,7 @@ test("never considers a codex task, even when its updatedAt is old enough to oth
   }
 });
 
-test("after a reap, a follow-up routes through the resume path (new run, not a live-session paste)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("after a reap, a follow-up routes through the resume path (new run, not a live-session paste)", async () => {
   const { startTask, sendInput, reapIdleSessions } = await import("./orchestrator.ts");
   const { db, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -320,7 +325,7 @@ test("after a reap, a follow-up routes through the resume path (new run, not a l
   }
 });
 
-test("a follow-up sent while a reap is tearing the session down waits for it and resumes, never pasting into the dying session", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up sent while a reap is tearing the session down waits for it and resumes, never pasting into the dying session", async () => {
   const { startTask, sendInput, reapIdleSessions, __testing } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -382,7 +387,7 @@ test("a follow-up sent while a reap is tearing the session down waits for it and
   }
 });
 
-test("back-to-back reap sweeps never reap the same task twice", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("back-to-back reap sweeps never reap the same task twice", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -427,7 +432,7 @@ test("back-to-back reap sweeps never reap the same task twice", async () => {
   }
 });
 
-test("runs.lastEventData returns the most recently appended MAIN-stream event's data, and null for an eventless run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("runs.lastEventData returns the most recently appended MAIN-stream event's data, and null for an eventless run", async () => {
   const { db, runs } = await import("./db.ts");
 
   // run_events.run_id carries an FK to runs(id) (ON DELETE CASCADE), so this
@@ -473,7 +478,7 @@ test("runs.lastEventData returns the most recently appended MAIN-stream event's 
   }
 });
 
-test("never appends the hibernate breadcrumb twice in a row to the same run, even across a re-reap regression", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("never appends the hibernate breadcrumb twice in a row to the same run, even across a re-reap regression", async () => {
   // Regression guard for the tmux 3.6a `probeSessionActivity` bug (see
   // docs/plans/fix-permission-mode-status-spam.md, "Follow-up" section): a
   // broken probe made every idle-fallback check look like "never attached,
@@ -538,7 +543,7 @@ test("never appends the hibernate breadcrumb twice in a row to the same run, eve
   }
 });
 
-test("does not reap an idle session whose claude still runs a tool shell (a quiet background command)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("does not reap an idle session whose claude still runs a tool shell (a quiet background command)", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -580,7 +585,7 @@ test("does not reap an idle session whose claude still runs a tool shell (a quie
   }
 });
 
-test("enforces MAX_WARM_IDLE_CLAUDE_SESSIONS (LRU): keeps the newest 3 warm idle sessions and hibernates older excess ones past WARM_IDLE_MIN_AGE_MS", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("enforces MAX_WARM_IDLE_CLAUDE_SESSIONS (LRU): keeps the newest 3 warm idle sessions and hibernates older excess ones past WARM_IDLE_MIN_AGE_MS", async () => {
   const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
   const { db, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -625,7 +630,7 @@ test("enforces MAX_WARM_IDLE_CLAUDE_SESSIONS (LRU): keeps the newest 3 warm idle
   }
 });
 
-test("parseAllSessionActivities parses batched tmux list-sessions output and ignores malformed lines", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseAllSessionActivities parses batched tmux list-sessions output and ignores malformed lines", async () => {
   const { parseAllSessionActivities } = await import("./claude-tmux.ts");
   const map = parseAllSessionActivities([
     "agetor-aaa111\t0:1785511908",
@@ -639,7 +644,7 @@ test("parseAllSessionActivities parses batched tmux list-sessions output and ign
   expect(map.get("agetor-bbb222")).toEqual({ attached: true, activityAt: 1785512000 * 1000 });
 });
 
-test("post-turn auto-hibernate drops idle Claude session once grace elapses (with saved claudeSessionId) and follow-up transparently resumes it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("post-turn auto-hibernate drops idle Claude session once grace elapses (with saved claudeSessionId) and follow-up transparently resumes it", async () => {
   const { startTask, sendInput, __testing } = await import("./orchestrator.ts");
   const { db, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -658,14 +663,21 @@ test("post-turn auto-hibernate drops idle Claude session once grace elapses (wit
     await installIdleSession(taskId, 200);
     expect(claudeTmux.hasSessionState(taskId)).toBe(true);
 
-    // Schedule post-turn hibernate and wait past the 30ms test grace window.
+    // Schedule post-turn hibernate and wait for it to land. A fixed 120 ms
+    // sleep was flaky on loaded macOS runners: the hibernate timer can fire
+    // well after the test grace window, so poll for both effects instead.
     __testing.schedulePostTurnHibernateForTest(taskId);
-    await new Promise((r) => setTimeout(r, 120));
+    let hibernated: { stream: string; data: string } | undefined;
+    const hibernateDeadline = Date.now() + 5000;
+    while (Date.now() < hibernateDeadline) {
+      hibernated = runs.eventsForTask(taskId).find(
+        (e) => e.stream === "status" && e.data === "session hibernated after turn — next message will resume it",
+      );
+      if (hibernated && !claudeTmux.hasSessionState(taskId)) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
 
     expect(claudeTmux.hasSessionState(taskId)).toBe(false);
-    const hibernated = runs.eventsForTask(taskId).find(
-      (e) => e.stream === "status" && e.data === "session hibernated after turn — next message will resume it",
-    );
     expect(hibernated).toBeDefined();
 
     // Sending a follow-up transparently resumes via `claude --resume <savedId>`.
@@ -687,7 +699,7 @@ test("post-turn auto-hibernate drops idle Claude session once grace elapses (wit
   }
 });
 
-test("post-turn auto-hibernate refuses to drop a session without a saved claudeSessionId", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("post-turn auto-hibernate refuses to drop a session without a saved claudeSessionId", async () => {
   const { startTask, __testing } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -714,7 +726,7 @@ test("post-turn auto-hibernate refuses to drop a session without a saved claudeS
   }
 });
 
-test("post-turn auto-hibernate skips when a pending interaction or live tool shell is active, and cancels when a follow-up starts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("post-turn auto-hibernate skips when a pending interaction or live tool shell is active, and cancels when a follow-up starts", async () => {
   const { startTask, sendInput, __testing } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");

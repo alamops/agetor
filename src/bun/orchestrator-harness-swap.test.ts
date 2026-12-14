@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The assembled harness-stack swap (TT5): a fake-driver limit on the primary
 // account settles the old run, transfers the conversation and keeps the task
 // running on the backup. Nothing here touches a real CLI.
@@ -41,7 +46,7 @@ let claude: typeof import("./claude-tmux.ts");
 let restore: () => void;
 let seq = 0;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -50,7 +55,7 @@ beforeAll(async () => {
   claude = await import("./claude-tmux.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   // No retry timer armed by these tests may outlive the file: clear every
   // seeded schedule and stop the timers before restoring anything else.
   for (const task of db.tasks.list()) {
@@ -163,8 +168,8 @@ function seedPriorConversation(task: Task, harnessId: string, sessionId: string)
   return runId;
 }
 
-describe("harness-stack swap", () => {
-  test("a limit on the primary transfers the conversation and keeps the task running", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a limit on the primary transfers the conversation and keeps the task running", async () => {
     const idA = `swap-a-${seq}`;
     const idB = `swap-b-${seq}`;
     const homeA = home(idA);
@@ -207,7 +212,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a Codex quota limit (the real CLI prose) swaps and resumes the transferred rollout on the backup (S24, R-S15)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex quota limit (the real CLI prose) swaps and resumes the transferred rollout on the backup (S24, R-S15)", async () => {
     const FAKE_CODEX_LIMIT_PROMPT_MARKER = "__agetor_fake_codex_limit__";
     const idA = `codex-swap-a-${seq}`;
     const idB = `codex-swap-b-${seq}`;
@@ -310,7 +315,7 @@ describe("harness-stack swap", () => {
     }
   }, 20_000);
 
-  test("a stacked Claude 429 API error swaps without ever painting a blocked api-error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stacked Claude 429 API error swaps without ever painting a blocked api-error", async () => {
     const idA = `api-limit-a-${seq}`;
     const idB = `api-limit-b-${seq}`;
     alias(idA, home(idA));
@@ -358,7 +363,7 @@ describe("harness-stack swap", () => {
   }, 15_000);
 
 
-  test("when every account is cooling the task blocks with a counted retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("when every account is cooling the task blocks with a counted retry", async () => {
     const idA = `ex-a-${seq}`;
     const idB = `ex-b-${seq}`;
     alias(idA, home(idA));
@@ -392,7 +397,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("an all-exhausted retry skips the still-cooling account and resumes the conversation", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-exhausted retry skips the still-cooling account and resumes the conversation", async () => {
     const idA = `retry-a-${seq}`;
     const idB = `retry-b-${seq}`;
     alias(idA, home(idA));
@@ -442,7 +447,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("an all-exhausted retry surfaces the mirror warnings on the successor run (R13-M2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-exhausted retry surfaces the mirror warnings on the successor run (R13-M2)", async () => {
     const idA = `retry-warn-a-${seq}`;
     const idB = `retry-warn-b-${seq}`;
     const homeA = home(idA);
@@ -490,7 +495,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("an all-exhausted retry blocks when the recorded transcript is gone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-exhausted retry blocks when the recorded transcript is gone", async () => {
     const idA = `retry-gone-a-${seq}`;
     const idB = `retry-gone-b-${seq}`;
     const homeA = home(idA);
@@ -553,7 +558,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a none-usable backup blocks with a manual-fix line, not a phantom quota retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a none-usable backup blocks with a manual-fix line, not a phantom quota retry", async () => {
     const idA = `none-a-${seq}`;
     const idB = `none-b-${seq}`;
     const idC = `none-c-${seq}`;
@@ -604,7 +609,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a same-account retry after the reset resumes the existing session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a same-account retry after the reset resumes the existing session", async () => {
     const idA = `same-a-${seq}`;
     const idB = `same-b-${seq}`;
     alias(idA, home(idA));
@@ -629,6 +634,10 @@ describe("harness-stack swap", () => {
     const nextAttemptAt = Date.now();
     db.tasks.setHarnessState(task.id, {
       ...state,
+      // The user explicitly chose A earlier; the same-account retry must not
+      // turn that into an automatic-move provenance (which a later turn would
+      // use to send the task back to the primary).
+      lastMove: { from: idB, to: idA, at: Date.now(), reason: "manual-switch" },
       allExhausted: { ...state.allExhausted!, nextAttemptAt },
     });
     failover.armAutoRetry(task.id, nextAttemptAt);
@@ -642,12 +651,16 @@ describe("harness-stack swap", () => {
     expect(runs[1]!.agent).toBe(idA);
     expect(runs[1]!.origin).toBe("harness-swap");
     expect(runs[1]!.claudeSessionId).toBe(`fake-swap-${task.id}`);
+    // Same account: the explicit move note survives the retry and its settle.
+    const after = db.tasks.get(task.id)!;
+    expect(after.harnessState?.autoFailover).toBeUndefined();
+    expect(after.harnessState?.lastMove?.reason).toBe("manual-switch");
     await stacks.harnessStacks.clearLimitState(idA);
     await stacks.harnessStacks.clearLimitState(idB);
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a retry that fails for a non-limit reason ends the failover loop", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a retry that fails for a non-limit reason ends the failover loop", async () => {
     const idA = `retry-fail-a-${seq}`;
     const idB = `retry-fail-b-${seq}`;
     alias(idA, home(idA));
@@ -708,7 +721,7 @@ describe("harness-stack swap", () => {
     expect(pendingRetry).toBe(false);
   }, 15_000);
 
-  test("a retry successor whose spawn throws emits only the reason-tagged failure and re-arms", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a retry successor whose spawn throws emits only the reason-tagged failure and re-arms", async () => {
     const idA = `retry-spawn-a-${seq}`;
     const idB = `retry-spawn-b-${seq}`;
     alias(idA, home(idA));
@@ -785,7 +798,7 @@ describe("harness-stack swap", () => {
     expect(retryState!.nextAttemptAt).toBeGreaterThan(Date.now());
   }, 20_000);
 
-  test("a throw inside the auto-retry handler clears inFlight and re-arms the timer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a throw inside the auto-retry handler clears inFlight and re-arms the timer", async () => {
     const idA = `retry-throw-a-${seq}`;
     const idB = `retry-throw-b-${seq}`;
     alias(idA, home(idA));
@@ -846,7 +859,7 @@ describe("harness-stack swap", () => {
     expect(pending).toBe(true);
   }, 20_000);
 
-  test("a failed delete keeps the copied conversation resumable", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed delete keeps the copied conversation resumable", async () => {
     const idA = `del-copy-a-${seq}`;
     const homeA = home(idA);
     alias(idA, homeA);
@@ -898,7 +911,7 @@ describe("harness-stack swap", () => {
     expect(existsSync(copied)).toBe(false);
   }, 15_000);
 
-  test("before any tool call the original prompt is retried on a fresh session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("before any tool call the original prompt is retried on a fresh session", async () => {
     const idA = `clean-a-${seq}`;
     const idB = `clean-b-${seq}`;
     const homeA = home(idA);
@@ -964,7 +977,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a follow-up turn that limits before its first tool call keeps the earlier conversation", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up turn that limits before its first tool call keeps the earlier conversation", async () => {
     const idA = `follow-a-${seq}`;
     const idB = `follow-b-${seq}`;
     const homeA = home(idA);
@@ -1021,7 +1034,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a same-account retry after a follow-up limit also resumes the earlier conversation", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a same-account retry after a follow-up limit also resumes the earlier conversation", async () => {
     const idA = `follow-same-a-${seq}`;
     const idB = `follow-same-b-${seq}`;
     const homeA = home(idA);
@@ -1084,7 +1097,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("boot keeps a settled successor's outcome instead of blocking a stale pending swap", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot keeps a settled successor's outcome instead of blocking a stale pending swap", async () => {
     const idA = `boot-a-${seq}`;
     const idB = `boot-b-${seq}`;
     alias(idA, home(idA));
@@ -1137,7 +1150,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a 1-member stack settles like a lone account and drains a follow-up typed during the limit", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 1-member stack settles like a lone account and drains a follow-up typed during the limit", async () => {
     const idA = `inert-a-${seq}`;
     alias(idA, home(idA));
     const stack = await stacks.harnessStacks.create({ label: "inert", kind: "claude-code", members: [idA] });
@@ -1187,7 +1200,7 @@ describe("harness-stack swap", () => {
 
   // The card moves to `blocked` before the retry is armed: whoever reacts to
   // that event must still be told the task may continue.
-  test("an exhausted task still counts as continuing when its card turns blocked", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an exhausted task still counts as continuing when its card turns blocked", async () => {
     const idA = `undecided-a-${seq}`;
     const idB = `undecided-b-${seq}`;
     alias(idA, home(idA));
@@ -1224,7 +1237,7 @@ describe("harness-stack swap", () => {
     }
   }, 15_000);
 
-  test("a pending all-exhausted retry is reported and can be cancelled before it fires", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pending all-exhausted retry is reported and can be cancelled before it fires", async () => {
     const idA = `pending-a-${seq}`;
     const idB = `pending-b-${seq}`;
     alias(idA, home(idA));
@@ -1264,7 +1277,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a Stop in the settlement window aborts the swap before a successor exists", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop in the settlement window aborts the swap before a successor exists", async () => {
     const idA = `stop-window-a-${seq}`;
     const idB = `stop-window-b-${seq}`;
     alias(idA, home(idA));
@@ -1301,7 +1314,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a Stop while the train is exhausted blocks no card and arms no retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop while the train is exhausted blocks no card and arms no retry", async () => {
     const idA = `stop-ex-a-${seq}`;
     const idB = `stop-ex-b-${seq}`;
     alias(idA, home(idA));
@@ -1335,7 +1348,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("an archive during the mirror/transfer never resurrects the swap", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an archive during the mirror/transfer never resurrects the swap", async () => {
     const idA = `arch-a-${seq}`;
     const idB = `arch-b-${seq}`;
     alias(idA, home(idA));
@@ -1362,7 +1375,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a pane limit passthrough drops the paused REPL session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pane limit passthrough drops the paused REPL session", async () => {
     const idA = `pane-pass-a-${seq}`;
     const idB = `pane-pass-b-${seq}`;
     alias(idA, home(idA));
@@ -1403,7 +1416,7 @@ describe("harness-stack swap", () => {
     expect(claude.hasSessionState(task.id)).toBe(false);
   }, 15_000);
 
-  test("a limit on a stack deleted mid-turn is recorded failed, never a false success", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a limit on a stack deleted mid-turn is recorded failed, never a false success", async () => {
     const idA = `gone-a-${seq}`;
     const idB = `gone-b-${seq}`;
     alias(idA, home(idA));
@@ -1445,7 +1458,7 @@ describe("harness-stack swap", () => {
     expect(lines.some((l) => l.includes("not in a stack"))).toBe(false);
   }, 15_000);
 
-  test("a refused archive keeps an armed failover retry and its lap state", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a refused archive keeps an armed failover retry and its lap state", async () => {
     const idA = `arch-refuse-a-${seq}`;
     const idB = `arch-refuse-b-${seq}`;
     alias(idA, home(idA));
@@ -1484,7 +1497,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a one-member stack is inert: the limit settles normally with no retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a one-member stack is inert: the limit settles normally with no retry", async () => {
     const idA = `solo-a-${seq}`;
     alias(idA, home(idA));
     const stack = await stacks.harnessStacks.create({ label: "solo", kind: "claude-code", members: [idA] });
@@ -1500,7 +1513,7 @@ describe("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("only Claude's synthetic api-error status is classified from raw text", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only Claude's synthetic api-error status is classified from raw text", () => {
     // The classifier itself would flag all of these — that is why the gate
     // must keep arbitrary status prose (a compaction/background summary, an
     // account label) away from it. A false positive swaps/duplicates work.
@@ -1529,8 +1542,8 @@ describe("harness-stack swap", () => {
 // route, records a `manual-switch` move (not "the previous account left"), and
 // holds the task's start claim for the whole transcript copy so a Run or a
 // message cannot touch the old account's still-live REPL.
-describe("manual same-stack account switch", () => {
-  test("records lastMove reason manual-switch and copies the conversation", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("manual same-stack account switch", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("records lastMove reason manual-switch and copies the conversation", async () => {
     const idA = `manual-a-${seq}`;
     const idB = `manual-b-${seq}`;
     alias(idA, home(idA));
@@ -1553,7 +1566,7 @@ describe("manual same-stack account switch", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("records manual-switch even when the task has no recorded session (review S2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("records manual-switch even when the task has no recorded session (review S2)", async () => {
     const idA = `manual-nosession-a-${seq}`;
     const idB = `manual-nosession-b-${seq}`;
     alias(idA, home(idA));
@@ -1578,7 +1591,7 @@ describe("manual same-stack account switch", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("a held switch claim refuses a Run and a message, then clears", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a held switch claim refuses a Run and a message, then clears", async () => {
     const idA = `hold-a-${seq}`;
     const idB = `hold-b-${seq}`;
     alias(idA, home(idA));

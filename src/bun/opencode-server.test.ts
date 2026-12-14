@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -7,7 +12,7 @@ import { setupOpencodeServerSuite } from "./opencode-server-test-util.ts";
 // host suites in parallel (~35 s + ~29 s instead of ~64 s serial).
 const { STUB_ROOT, useRealTmux, setEnv, waitFor, __forTest } = await setupOpencodeServerSuite("tmux");
 
-describe("bounded external calls (S8)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("bounded external calls (S8)", () => {
   const dir = mkdtempSync(path.join(STUB_ROOT, "bounded-"));
   const alivePid = (pid: number): boolean => {
     try {
@@ -22,7 +27,7 @@ describe("bounded external calls (S8)", () => {
     __forTest.restoreDefaults();
   });
 
-  test("a wedged tmux has-session is 'unknown' (never proof of death) and the client is killed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a wedged tmux has-session is 'unknown' (never proof of death) and the client is killed", async () => {
     const pidFile = path.join(dir, "has-session.pid");
     const wrapper = path.join(dir, "tmux-hang");
     writeFileSync(wrapper, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
@@ -36,7 +41,7 @@ describe("bounded external calls (S8)", () => {
     await waitFor(() => !alivePid(pid));
   });
 
-  test("a wedged ps yields an empty table, so nothing is signalled", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a wedged ps yields an empty table, so nothing is signalled", async () => {
     const pidFile = path.join(dir, "ps.pid");
     const wrapper = path.join(dir, "ps-hang");
     writeFileSync(wrapper, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
@@ -49,13 +54,13 @@ describe("bounded external calls (S8)", () => {
     await waitFor(() => !alivePid(Number(readFileSync(pidFile, "utf8"))));
   });
 
-  test("a healthy ps still lists processes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a healthy ps still lists processes", async () => {
     const table = await __forTest.processTable();
     expect(table.get(process.pid)).toBe(process.ppid);
   });
 });
 
-describe("the health probe reads a capped body (S13)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the health probe reads a capped body (S13)", () => {
   afterEach(() => {
     __forTest.restoreDefaults();
   });
@@ -81,7 +86,7 @@ describe("the health probe reads a capped body (S13)", () => {
     return { fetch: f, pulled: () => pulled };
   }
 
-  test("a body past the cap fails the probe, and is not read to the end", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body past the cap fails the probe, and is not read to the end", async () => {
     __forTest.setProbeMaxBytes(16 * 1024);
     const s = streaming(1_000); // ~1 MiB
     __forTest.setFetchImpl(s.fetch);
@@ -89,20 +94,20 @@ describe("the health probe reads a capped body (S13)", () => {
     expect(s.pulled()).toBeLessThan(100);
   });
 
-  test("a body within the cap passes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body within the cap passes", async () => {
     __forTest.setProbeMaxBytes(16 * 1024);
     __forTest.setFetchImpl(streaming(4).fetch);
     expect(await __forTest.checkHealth(handle)).toBe(true);
   });
 
-  test("a declared content-length past the cap fails before any body is read", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a declared content-length past the cap fails before any body is read", async () => {
     __forTest.setProbeMaxBytes(100);
     __forTest.setFetchImpl((async () => new Response("{}", { status: 200, headers: { "content-length": "101" } })) as unknown as typeof fetch);
     expect(await __forTest.checkHealth(handle)).toBe(false);
   });
 });
 
-describe("the direct test host is gated (N1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the direct test host is gated (N1)", () => {
   const withEnv = (vars: Record<string, string | undefined>, fn: () => void): void => {
     const keys = Object.keys(vars);
     const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
@@ -120,17 +125,17 @@ describe("the direct test host is gated (N1)", () => {
     }
   };
 
-  test("honored under NODE_ENV=test", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("honored under NODE_ENV=test", () => {
     withEnv({ AGETOR_OPENCODE_SERVER_HOST: "direct", NODE_ENV: "test", AGETOR_E2E_OPENCODE_DIRECT_HOST: undefined }, () => {
       expect(__forTest.hostIsDirect()).toBe(true);
     });
   });
-  test("honored with the e2e flag outside NODE_ENV=test", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("honored with the e2e flag outside NODE_ENV=test", () => {
     withEnv({ AGETOR_OPENCODE_SERVER_HOST: "direct", NODE_ENV: undefined, AGETOR_E2E_OPENCODE_DIRECT_HOST: "1" }, () => {
       expect(__forTest.hostIsDirect()).toBe(true);
     });
   });
-  test("ignored in a packaged-build-like environment", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ignored in a packaged-build-like environment", () => {
     for (const nodeEnv of [undefined, "production"]) {
       withEnv({ AGETOR_OPENCODE_SERVER_HOST: "direct", NODE_ENV: nodeEnv, AGETOR_E2E_OPENCODE_DIRECT_HOST: undefined }, () => {
         expect(__forTest.hostIsDirect()).toBe(false);
@@ -140,15 +145,15 @@ describe("the direct test host is gated (N1)", () => {
       expect(__forTest.hostIsDirect()).toBe(false);
     });
   });
-  test("never on without the host variable", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("never on without the host variable", () => {
     withEnv({ AGETOR_OPENCODE_SERVER_HOST: undefined, NODE_ENV: "test", AGETOR_E2E_OPENCODE_DIRECT_HOST: "1" }, () => {
       expect(__forTest.hostIsDirect()).toBe(false);
     });
   });
 });
 
-describe("id handling", () => {
-  test("filenames and session names only ever contain [A-Za-z0-9_-]", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("id handling", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("filenames and session names only ever contain [A-Za-z0-9_-]", () => {
     expect(__forTest.safeId("opencode")).toBe("opencode");
     for (const raw of ["../../etc/passwd", "a b", "x/y", "ünï", "", "a".repeat(200)]) {
       expect(__forTest.safeId(raw)).toMatch(/^[A-Za-z0-9_-]{1,80}$/);
@@ -156,7 +161,7 @@ describe("id handling", () => {
     expect(__forTest.safeId("a.b")).not.toBe(__forTest.safeId("a_b"));
   });
 
-  test("redact removes the password and password-looking text", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("redact removes the password and password-looking text", () => {
     const out = __forTest.redact("server password: abc123 OPENCODE_PASSWORD=zzz Authorization: Basic Zm9v hi sekret!", "sekret!");
     expect(out).not.toContain("abc123");
     expect(out).not.toContain("zzz");

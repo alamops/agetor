@@ -7,6 +7,10 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-server-auth-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Use a different port so we don't fight any running dev instance.
 process.env.AGETOR_API_PORT = "4399";
+// Turning the codex harness on makes the server probe its models in the background. Without this it would ask the codex installed on
+// this machine, and the catalog it answers would make a later file's launch check refuse a model that account lacks.
+const SAVED_CODEX_BIN = process.env.AGETOR_CODEX_BIN;
+process.env.AGETOR_CODEX_BIN = "/bin/echo";
 
 let server: { stop: () => void; port: number };
 let token: string;
@@ -23,8 +27,12 @@ beforeAll(async () => {
   cliToken = CLI_TOKEN;
 });
 
-afterAll(() => {
+afterAll(async () => {
   server?.stop?.();
+  (await import("./model-discovery.ts")).__testing.resetForTests();
+  (await import("./agent-discovery.ts")).__testing.resetForTests();
+  if (SAVED_CODEX_BIN === undefined) delete process.env.AGETOR_CODEX_BIN;
+  else process.env.AGETOR_CODEX_BIN = SAVED_CODEX_BIN;
 });
 
 const url = (p: string) => `http://127.0.0.1:4399${p}`;

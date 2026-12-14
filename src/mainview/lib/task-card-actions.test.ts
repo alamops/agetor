@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PipelineRunState, Task } from "../../shared/types.ts";
-import { cardActions, taskActionFlags, type CardAction } from "./task-card-actions.ts";
+import { canEditTaskDetails, cardActions, taskActionFlags, type CardAction } from "./task-card-actions.ts";
 import { buildTaskContextMenu, type TaskMenuAction } from "./task-context-menu.ts";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
@@ -264,5 +264,28 @@ describe("the ⋯ menu carries every action the card used to show", () => {
     const menu = buildTaskContextMenu(t, { isOpen: false }).map((e) => e.action);
     expect(menu).toContain("unarchive");
     expect(menu).toContain("delete");
+  });
+});
+
+describe("canEditTaskDetails", () => {
+  test("idle ordinary tasks, including backlog, may edit their details", () => {
+    for (const column of ["backlog", "ready", "review", "done"] as const) {
+      expect(canEditTaskDetails(makeTask({ column }))).toBe(true);
+    }
+  });
+
+  test("a live task is locked until its turn settles", () => {
+    expect(canEditTaskDetails(makeTask({ column: "running" }))).toBe(false);
+    expect(canEditTaskDetails(makeTask({ column: "blocked" }))).toBe(false);
+  });
+
+  test("an archived row is frozen", () => {
+    expect(canEditTaskDetails(makeTask({ column: "done", archivedAt: 1 }))).toBe(false);
+  });
+
+  test("a pipeline parent has no own prompt to edit; a hidden step may still be corrected", () => {
+    expect(canEditTaskDetails(makeTask({ pipelineId: "p1" }))).toBe(false);
+    expect(canEditTaskDetails(makeTask({ pipelineParentId: "p1", column: "ready" }))).toBe(true);
+    expect(canEditTaskDetails(makeTask({ pipelineParentId: "p1", column: "running" }))).toBe(false);
   });
 });

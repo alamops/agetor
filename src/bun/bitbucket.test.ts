@@ -22,6 +22,7 @@ const {
   normalizeBitbucketIssue,
   normalizeBitbucketComment,
   normalizeBitbucketLineComment,
+  normalizeBitbucketReviews,
   normalizeBitbucketCheckRun,
   escapeBBQLString,
   prStateParams,
@@ -30,6 +31,7 @@ const {
   buildIssuesBBQL,
   sortParam,
   bitbucketViewerUuid,
+  readJsonBodyWithin,
   BITBUCKET_OPEN_ISSUE_STATES,
   BITBUCKET_CHECK_STATE_MAP,
   BITBUCKET_MERGE_STRATEGY,
@@ -395,6 +397,13 @@ test("normalizeBitbucketComment maps content.raw to body", () => {
   });
 });
 
+test("normalizeBitbucketComment falls back to content.html when raw is absent", () => {
+  expect(normalizeBitbucketComment(bbComment({ content: { html: "<p>rendered <b>comment</b></p>" } }))?.body)
+    .toBe("<p>rendered <b>comment</b></p>");
+  // An empty raw still falls back.
+  expect(normalizeBitbucketComment(bbComment({ content: { raw: "", html: "<p>html</p>" } }))?.body).toBe("<p>html</p>");
+});
+
 test("normalizeBitbucketComment returns null without a numeric id or an html url", () => {
   expect(normalizeBitbucketComment({ content: { raw: "x" } })).toBeNull();
   expect(normalizeBitbucketComment(bbComment({ links: {} }))).toBeNull();
@@ -421,6 +430,78 @@ test("normalizeBitbucketLineComment returns null for a non-inline (top-level) co
 
 test("normalizeBitbucketLineComment returns null when inline has no path", () => {
   expect(normalizeBitbucketLineComment(bbComment({ inline: { to: 5 } }))).toBeNull();
+});
+
+test("normalizeBitbucketLineComment keeps a multi-line range and the parent reply id", () => {
+  const comment = normalizeBitbucketLineComment(bbComment({
+    inline: { path: "src/a.ts", to: 12, from: null, start_to: 10 },
+    parent: { id: 99 },
+  }));
+  expect(comment).toMatchObject({ line: 12, startLine: 10, inReplyToId: 99, side: "RIGHT" });
+});
+
+test("normalizeBitbucketLineComment reads the old-side start range", () => {
+  const comment = normalizeBitbucketLineComment(bbComment({
+    inline: { path: "src/old.ts", from: 8, to: null, start_from: 6 },
+  }));
+  expect(comment).toMatchObject({ line: 8, startLine: 6, side: "LEFT" });
+});
+
+test("normalizeBitbucketReviews maps participant verdicts, stable ids and requested reviewers", () => {
+  const { reviews, required, requestedReviewers } = normalizeBitbucketReviews({
+    participants: [
+      { user: { id: 31, account_id: "acct-31", nickname: "alice" }, approved: true, state: "approved", participated_on: "2026-01-02T00:00:00Z" },
+      { user: { id: 32, uuid: "{acct-32}", nickname: "bob" }, approved: false, state: "changes_requested" },
+      { user: { id: 33, nickname: "carol" }, approved: false, state: "" },
+    ],
+    reviewers: [{ nickname: "alice" }, { nickname: "carol" }],
+  });
+  expect(reviews).toEqual([
+    {
+      id: 31,
+      author: { login: "alice", avatarUrl: null, htmlUrl: null },
+      authorId: "acct-31",
+      state: "APPROVED",
+      body: "",
+      submittedAt: "2026-01-02T00:00:00Z",
+      htmlUrl: null,
+    },
+    {
+      id: 32,
+      author: { login: "bob", avatarUrl: null, htmlUrl: null },
+      authorId: "{acct-32}",
+      state: "CHANGES_REQUESTED",
+      body: "",
+      submittedAt: "",
+      htmlUrl: null,
+    },
+  ]);
+  // The requested-reviewer count is not the branch-policy approval requirement.
+  expect(required).toBeNull();
+  expect(requestedReviewers).toBe(2);
+});
+
+test("normalizeBitbucketReviews keeps two accounts with the same nickname apart", () => {
+  const { reviews } = normalizeBitbucketReviews({
+    participants: [
+      { user: { id: 1, account_id: "acct-1", nickname: "same" }, approved: true },
+      { user: { id: 2, account_id: "acct-2", nickname: "same" }, approved: false, state: "changes_requested" },
+    ],
+  });
+  expect(reviews.map((r) => [r.authorId, r.state])).toEqual([
+    ["acct-1", "APPROVED"],
+    ["acct-2", "CHANGES_REQUESTED"],
+  ]);
+});
+
+test("normalizeBitbucketReviews has no required count and no requested reviewers without a reviewer list", () => {
+  const { reviews, required, requestedReviewers } = normalizeBitbucketReviews({
+    participants: [{ user: { id: 1, nickname: "alice" }, approved: true }],
+  });
+  expect(reviews).toHaveLength(1);
+  expect(required).toBeNull();
+  expect(requestedReviewers).toBe(0);
+  expect(normalizeBitbucketReviews(null)).toEqual({ reviews: [], required: null, requestedReviewers: 0 });
 });
 
 // ---------------------------------------------------------------------------
@@ -653,6 +734,28 @@ function bitbucketCommentJson(id: number): Record<string, unknown> {
   };
 }
 
+test("readJsonBodyWithin preserves an error body that arrives and cancels a stalled source", async () => {
+  const arriving = await readJsonBodyWithin(
+    new Response(JSON.stringify({ error: { message: "boom" } })),
+    100,
+  );
+  expect(arriving).toEqual({ body: { error: { message: "boom" } }, timedOut: false });
+
+  // A body that never ends after the headers arrived: the collector's own
+  // deadline must return instead of hanging, AND cancel the underlying source
+  // (owning the reader, not just racing res.json()).
+  let cancelled = false;
+  const stalled = new Response(new ReadableStream({
+    start() {},
+    cancel() { cancelled = true; },
+  }));
+  const started = Date.now();
+  const out = await readJsonBodyWithin(stalled, 20);
+  expect(out).toEqual({ body: null, timedOut: true });
+  expect(cancelled).toBe(true);
+  expect(Date.now() - started).toBeLessThan(1000);
+});
+
 test("getBitbucketIssueThread happy path normalizes the issue and its comments", async () => {
   const repo = makeBitbucketRepo("acme", "app");
   const mock = mockGitHubFetch([
@@ -672,12 +775,68 @@ test("getBitbucketIssueThread happy path normalizes the issue and its comments",
     expect(res.item.htmlUrl).toBe("https://bitbucket.org/acme/app/issues/7");
     expect(res.item.sourcePath).toBeNull();
     expect(res.comments.map((c) => c.id)).toEqual([1, 2]);
-    // Bitbucket's comments adapter drains every page itself — no page-count
-    // cap the way GitHub/GitLab have, so this is always false.
+    // Bitbucket's comments adapter drains the pages it follows itself; a walk
+    // that completed inside the page cap reports truncated false. The cap and
+    // later-page-failure cases are covered in bitbucket-network.test.ts.
     expect(res.truncated).toBe(false);
     // The adapter never resolves gh/glab availability — Bitbucket has no
     // re-fetch CLI at all, and the facade never fills one in for it either.
     expect(res.refetchCommand).toBeNull();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getBitbucketIssueThread propagates the comments page-cap flag", async () => {
+  const repo = makeBitbucketRepo("acme", "apptrunc");
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/apptrunc/issues/7/comments";
+  const page = (id: number, next?: string) => ({
+    values: [bitbucketCommentJson(id)],
+    ...(next ? { next } : {}),
+  });
+  const mock = mockGitHubFetch([
+    { match: /\/issues\/7$/, json: bitbucketIssueJson() },
+    { match: new RegExp(`^${base}\\?pagelen=30$`), json: page(1, `${base}?pagelen=30&page=2`) },
+    { match: /page=2$/, json: page(2, `${base}?pagelen=30&page=3`) },
+    { match: /page=3$/, json: page(3, `${base}?pagelen=30&page=4`) },
+    { match: /page=4$/, json: page(4, `${base}?pagelen=30&page=5`) },
+    // The cap (4 extra pages) stops the walk with page 6 still available.
+    { match: /page=5$/, json: page(5, `${base}?pagelen=30&page=6`) },
+  ]);
+  try {
+    const res = await getBitbucketIssueThread(repo, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(5);
+    expect(res.truncated).toBe(true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getBitbucketIssueThread keeps loaded comments and marks a later-page failure partial", async () => {
+  const repo = makeBitbucketRepo("acme", "apppartial");
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/apppartial/issues/7/comments";
+  const mock = mockGitHubFetch([
+    { match: /\/issues\/7$/, json: bitbucketIssueJson() },
+    {
+      match: new RegExp(`^${base}\\?pagelen=30$`),
+      json: {
+        values: [bitbucketCommentJson(1)],
+        next: `${base}?pagelen=30&page=2`,
+      },
+    },
+    { match: /page=2$/, status: 500, json: { type: "error", error: { message: "later page exploded" } } },
+  ]);
+  try {
+    const res = await getBitbucketIssueThread(repo, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // The page that loaded is kept; the thread is incomplete, and the reason
+    // travels so the prompt/snapshot can say "partial" instead of "not fetched".
+    expect(res.comments.map((c) => c.id)).toEqual([1]);
+    expect(res.truncated).toBe(true);
+    expect(res.commentsError).toContain("later page exploded");
   } finally {
     mock.restore();
   }

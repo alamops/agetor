@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2, invariant 8 and the consent rules (grill D8, D9, D10): consent that runs code is signed over the exact content the phone showed. The
 // router, the five-check verifier and the class rules are the real ones; the served handlers record what actually got through, and the audit and
 // idempotency stores are the real SQLite tables.
@@ -17,7 +22,7 @@ const { RateLimiter } = await import("../rate-limit.ts");
 const { ROUTE_POLICY } = await import("../../route-policy.ts");
 const { db } = await import("../../db.ts");
 const { rmTestDataDir } = await import("../../test-data-dir.ts");
-afterAll(() => rmTestDataDir(DATA));
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmTestDataDir(DATA));
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";
 let plan = "# Plan\n1. add a login form";
@@ -77,8 +82,8 @@ function rig() {
 
 const PLAN_T: ContentTarget = { kind: "plan", taskId: "x1", planId: "x1" };
 
-describe("inv8: consent is signed over the exact content shown", () => {
-  test("inv8: a correct signed approval is accepted, and each way of getting it wrong is refused on its own check", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("inv8: consent is signed over the exact content shown", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv8: a correct signed approval is accepted, and each way of getting it wrong is refused on its own check", async () => {
     plan = "# Plan\n1. add a login form";
     const r = rig();
     const route = "POST /tasks/x1/plans/x1/approve";
@@ -115,7 +120,7 @@ describe("inv8: consent is signed over the exact content shown", () => {
     expect(r.served).toHaveLength(1);
   });
 
-  test("inv8: a gate decision is bound to its decision and comment, and to the next steps it showed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv8: a gate decision is bound to its decision and comment, and to the next steps it showed", async () => {
     const r = rig();
     const gate: ContentTarget = { kind: "gate", taskId: "x1", stepId: "g1", seq: 2 };
     const route = "POST /tasks/x1/pipeline/review";
@@ -137,7 +142,7 @@ describe("inv8: consent is signed over the exact content shown", () => {
     expect((await body(await r.call("respond", "POST", "/tasks/:id/pipeline/review", { ...b, mode: "resume" }, await signed()))).code).toBe("not-remote-v1");
   });
 
-  test("inv8: a card answered on the Mac in between is gone: the signature is refused as content-changed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv8: a card answered on the Mac in between is gone: the signature is refused as content-changed", async () => {
     const r = rig();
     const card: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "bash1" };
     const signed = signDecision(principal("respond"), await r.challenge("respond", card), card, "POST /tmux-prompts/bash1/answer", "allow-once");
@@ -148,8 +153,8 @@ describe("inv8: consent is signed over the exact content shown", () => {
   });
 });
 
-describe("D8: tmux rows", () => {
-  test("an exact 'Yes' needs a signature; an always row, an unknown row and an extra-word row are refused even with a perfect signature", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D8: tmux rows", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an exact 'Yes' needs a signature; an always row, an unknown row and an extra-word row are refused even with a perfect signature", async () => {
     const r = rig();
     const card: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "bash1" };
     const sign = async () => signDecision(principal("respond"), await r.challenge("respond", card), card, "POST /tmux-prompts/bash1/answer", "allow-once");
@@ -161,7 +166,7 @@ describe("D8: tmux rows", () => {
     expect((await r.call("respond", "POST", "/tmux-prompts/bash1/answer", { reject: true })).status).toBe(200);
   });
 
-  test("the OAuth code card is never answered from a phone, at any level", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the OAuth code card is never answered from a phone, at any level", async () => {
     const r = rig();
     for (const level of ["respond", "operate", "configure"] as RemoteLevel[]) {
       expect((await body(await r.call(level, "POST", "/tmux-prompts/code1/answer", { code: "abc123" }))).code, level).toBe("not-remote-v1");
@@ -171,12 +176,12 @@ describe("D8: tmux rows", () => {
   });
 });
 
-describe("D9: Claude's plan modal at each level", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D9: Claude's plan modal at each level", () => {
   const modal = (row: "auto" | "manual"): ContentTarget => ({ kind: "claude-plan", taskId: "t1", promptId: "plan1", row });
   const answer = async (r: ReturnType<typeof rig>, level: RemoteLevel, key: string, row: "auto" | "manual") =>
     r.call(level, "POST", "/tmux-prompts/plan1/answer", { key }, signDecision(principal(level), await r.challenge(level, modal(row)), modal(row), "POST /tmux-prompts/plan1/answer", "approve"));
 
-  test("row 1 (auto mode): respond is refused at level; operate needs the unlock window on top of the signature; with both it goes through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("row 1 (auto mode): respond is refused at level; operate needs the unlock window on top of the signature; with both it goes through", async () => {
     plan = "# Plan\n1. add a login form";
     task = { agent: "claude-code", mode: "ask" };
     const r = rig();
@@ -187,7 +192,7 @@ describe("D9: Claude's plan modal at each level", () => {
     expect(r.served).toEqual(["POST /tmux-prompts/:id/answer"]);
   });
 
-  test("row 2 (manual approval) is a plain signed consent at respond; row 3 is content behind the unlock window", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("row 2 (manual approval) is a plain signed consent at respond; row 3 is content behind the unlock window", async () => {
     plan = "# Plan\n1. add a login form";
     task = { agent: "claude-code", mode: "auto" };
     const r = rig();
@@ -198,8 +203,8 @@ describe("D9: Claude's plan modal at each level", () => {
   });
 });
 
-describe("D10: words sent with a refusal are content", () => {
-  test("a bare reject needs nothing; a reject with text needs the unlock window on an autonomous task", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D10: words sent with a refusal are content", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bare reject needs nothing; a reject with text needs the unlock window on an autonomous task", async () => {
     task = { agent: "claude-code", mode: "auto" };
     const r = rig();
     expect((await r.call("respond", "POST", "/fx-permissions/fx1/answer", { optionId: "c" })).status).toBe(200);
@@ -211,8 +216,8 @@ describe("D10: words sent with a refusal are content", () => {
   });
 });
 
-describe("the unlock window", () => {
-  test("a follow-up into an autonomous task is refused without it, accepted with it, and refused again after it expires; an ask-mode task never needs it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the unlock window", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up into an autonomous task is refused without it, accepted with it, and refused again after it expires; an ask-mode task never needs it", async () => {
     task = { agent: "claude-code", mode: "auto" };
     const r = rig();
     const send = () => r.call("respond", "POST", "/runs/:id/input", { text: "go on" });
@@ -225,7 +230,7 @@ describe("the unlock window", () => {
     expect((await send()).status).toBe(200);
   });
 
-  test("an unknown harness or mode counts as running without asking (fail closed)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown harness or mode counts as running without asking (fail closed)", async () => {
     const r = rig();
     for (const t of [{ agent: "brand-new", mode: "ask" }, { agent: "claude-code", mode: "turbo" }]) {
       task = t;
@@ -235,8 +240,8 @@ describe("the unlock window", () => {
   });
 });
 
-describe("what was audited", () => {
-  test("every consent attempt left an attempt row with the signature and a body hash, and a result row naming it; no body is in the log", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what was audited", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every consent attempt left an attempt row with the signature and a body hash, and a result row naming it; no body is in the log", async () => {
     plan = "# Plan\n1. add a login form";
     const r = rig();
     const sig = signDecision(principal("respond"), await r.challenge("respond", PLAN_T), PLAN_T, "POST /tasks/x1/plans/x1/approve", "approve");

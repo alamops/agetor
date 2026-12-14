@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The CLI's `streamSse` against a real in-process core: a dropped
 // `/tasks/:id/events` stream reconnects with the last SSE id as
 // `last-event-id` and the core resumes over just the gap, or — when the gap is
@@ -29,7 +34,7 @@ let streamSse: typeof import("./sse.ts").streamSse;
 let masterToken: string;
 let server: { stop: () => void } | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("../bun/db.ts");
   orchestrator = await import("../bun/orchestrator.ts");
   ({ streamSse } = await import("./sse.ts"));
@@ -56,7 +61,7 @@ beforeAll(async () => {
   );
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop();
   rmTestDataDir(DATA_DIR);
 });
@@ -65,7 +70,7 @@ const handles: Array<{ close(): void }> = [];
 // Only the rows this file seeded: in a full `bun test` run the db singleton
 // is shared with every other file.
 const seeded: Array<{ taskId: string; runId: string }> = [];
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const h of handles.splice(0)) h.close();
   for (const { taskId, runId } of seeded.splice(0)) {
     db.db.run(`DELETE FROM run_events WHERE run_id = ?`, [runId]);
@@ -132,7 +137,7 @@ async function drop(taskId: string, holdMs: number): Promise<number> {
   return ((await res.json()) as { closed: number }).closed;
 }
 
-test("a dropped stream reconnects with last-event-id and gets only the gap, nothing twice", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a dropped stream reconnects with last-event-id and gets only the gap, nothing twice", async () => {
   const { taskId, runId, ids } = seedTask(3);
   const s = follow(taskId);
   await waitUntil(() => s.metas.length === 1 && s.rows.length === 3);
@@ -158,7 +163,7 @@ test("a dropped stream reconnects with last-event-id and gets only the gap, noth
   expect(s.rows.map((e) => e.data).slice(3)).toEqual(["while you were away", "live again"]);
 });
 
-test("a gap past the replay cap reconnects into a snapshot of the fresh window on the same connection", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a gap past the replay cap reconnects into a snapshot of the fresh window on the same connection", async () => {
   const { taskId, runId, ids } = seedTask(2);
   const s = follow(taskId);
   await waitUntil(() => s.metas.length === 1 && s.rows.length === 2);
