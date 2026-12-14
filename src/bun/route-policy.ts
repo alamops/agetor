@@ -281,6 +281,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   "/github/pull-line-comment": { POST: GH_BODY },
   "/github/pull-review-comments": { GET: GH_QUERY },
+  "/github/pull-reviews": { GET: GH_QUERY },
   "/github/pull-review-threads": { GET: GH_QUERY },
   "/github/review-thread-resolve": { POST: GH_BODY },
   "/github/pull-line-comment-reply": { POST: GH_BODY },

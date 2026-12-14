@@ -17,6 +17,7 @@ import type {
   GitHubPullMergeResult,
   GitHubPullReviewCommentsResult,
   GitHubPullReviewEvent,
+  GitHubPullReviewsResult,
   GitHubRateLimit,
   GitProvider,
   TaskDiff,
@@ -43,6 +44,7 @@ import {
   listGitHubItemsAcrossRepos,
   listGitHubLabels,
   listGitHubPullReviewComments,
+  listGitHubPullReviews,
   mergeGitHubPull,
   reopenGitHubPull,
   replyGitHubPullLineComment,
@@ -74,6 +76,7 @@ import {
   listGitLabItems,
   listGitLabLabels,
   listGitLabPullReviewComments,
+  listGitLabPullReviews,
   mergeGitLabPull,
   reopenGitLabPull,
   replyGitLabLineComment,
@@ -100,6 +103,7 @@ import {
   listBitbucketComments,
   listBitbucketItems,
   listBitbucketPullReviewComments,
+  listBitbucketPullReviews,
   mergeBitbucketPull,
   reopenBitbucketPull,
   replyBitbucketLineComment,
@@ -156,6 +160,7 @@ type CommentsResponse = ({ ok: true } & GitHubCommentsResult) | FacadeError;
 type CommentResponse = ({ ok: true; comment: GitHubComment }) | FacadeError;
 type LineCommentResponse = ({ ok: true; comment: GitHubPullLineComment }) | FacadeError;
 type ReviewCommentsResponse = ({ ok: true } & GitHubPullReviewCommentsResult) | FacadeError;
+type ReviewsResponse = ({ ok: true } & GitHubPullReviewsResult) | FacadeError;
 type ChecksResponse = ({ ok: true } & GitHubChecksResult) | FacadeError;
 type MergeabilityResponse = ({ ok: true } & GitHubPullMergeability) | FacadeError;
 type MergeResponse = GitHubPullMergeResult | FacadeError;
@@ -665,6 +670,18 @@ export async function pullReviewComments(input: { dir: string; number: number })
   return repoInfo.provider === "gitlab"
     ? listGitLabPullReviewComments(repoInfo, input.number)
     : listBitbucketPullReviewComments(repoInfo, input.number);
+}
+
+/** Submitted reviews + the PR's overall review verdict. Separate from
+ *  `pullReviewComments` because a review with only a body/verdict (no inline
+ *  line comment) is invisible to the line-comments endpoint. */
+export async function pullReviews(input: { dir: string; number: number }): Promise<ReviewsResponse> {
+  const repoInfo = await providerRepoForDir(input.dir);
+  if (!repoInfo) return { ok: false, error: NO_REMOTE_ERROR };
+  if (repoInfo.provider === "github") return listGitHubPullReviews(input);
+  return repoInfo.provider === "gitlab"
+    ? listGitLabPullReviews(repoInfo, input.number)
+    : listBitbucketPullReviews(repoInfo, input.number);
 }
 
 export async function pullLineCommentReply(
