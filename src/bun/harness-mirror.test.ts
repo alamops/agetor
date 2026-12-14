@@ -15,6 +15,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -3434,29 +3435,19 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
     write(target, "#!/bin/sh\n");
     chmodSync(target, 0o755);
     await mirror.mirrorStack(stack, {});
+    // Hold restore right after the renamed original is in place, then swap
+    // the file for a link deterministically (the polling race this used to
+    // rely on could miss the window entirely on fast machines).
+    const hold = mirror.holdMirrorForTests(b, "restore-file-written");
     const restoring = mirror.restoreMirror(b);
-    let done = false;
-    void restoring.then(() => { done = true; });
-    let swapped = false;
-    const { renameSync, readFileSync: readNow } = await import("node:fs");
-    while (!done) {
-      // As soon as the original is back, an agent swaps the file for a link.
-      if (!swapped) {
-        try {
-          if (readNow(target, "utf8") === "#!/bin/sh\n") {
-            const tmpLink = path.join(outside, "link");
-            symlinkSync(victim, tmpLink);
-            renameSync(tmpLink, target);
-            swapped = true;
-          }
-        } catch {
-          // Not there yet.
-        }
-      }
-      await Bun.sleep(0);
-    }
-    await restoring;
-    expect(swapped).toBe(true);
+    await hold.reached;
+    const tmpLink = path.join(outside, "link");
+    symlinkSync(victim, tmpLink);
+    renameSync(tmpLink, target);
+    hold.release();
+    const result = await restoring;
+    expect(result.restored).toContain("commands/run.sh");
+    expect(readlinkSync(target)).toBe(victim);
     expect(statSync(victim).mode & 0o777).toBe(0o600);
   });
 
