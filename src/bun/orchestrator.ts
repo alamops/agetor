@@ -254,6 +254,7 @@ import {
   dropDeferredOpencodeWake,
   forgetOpencodeServerTurn,
   hasDeferredOpencodeWake,
+  hasLingeringOpencodeTurns,
   hasOpencodeServerTurn,
   initOpencodeServerOrchestrator,
   interruptOpencodeSessionsOfDroppedTask,
@@ -1044,6 +1045,29 @@ export function subscribeGlobal(fn: GlobalListener): () => void {
 }
 
 /**
+ * Keep-awake-only activity edges (docs/architecture/keep-awake.md): a
+ * background agent settling (the last one included), a parked background
+ * agent appearing, or a done handler leaving `active` while its settle work
+ * continues. Not a `GlobalEvent`: no SSE client, toast, OS notification or
+ * TUI sees it; it only prompts the keep-awake controller to re-check.
+ */
+type KeepAwakeActivityListener = () => void;
+const keepAwakeActivityListeners = new Set<KeepAwakeActivityListener>();
+export function subscribeKeepAwakeActivity(fn: KeepAwakeActivityListener): () => void {
+  keepAwakeActivityListeners.add(fn);
+  return () => keepAwakeActivityListeners.delete(fn);
+}
+function noteKeepAwakeActivityChanged(): void {
+  for (const fn of keepAwakeActivityListeners) {
+    try {
+      fn();
+    } catch (err) {
+      console.error("[agetor] keep-awake activity listener threw:", err);
+    }
+  }
+}
+
+/**
  * Pipeline-runner-only report of a settle the global bus deliberately never
  * carries: a STEP task's run that finished after it was displaced as the
  * task's current run (`task.runId !== runId` — e.g. a continuation a
@@ -1404,6 +1428,11 @@ export async function backgroundAgentsHoldTask(taskId: string): Promise<boolean>
  * pipeline runner's release grace covers that case.
  */
 async function maybeReleaseHeldTask(taskId: string): Promise<void> {
+  // Every background-agent settle, including the last one, re-checks the
+  // keep-awake activity signal (docs/architecture/keep-awake.md). The caller
+  // already settled the row before firing this hook; an early return still
+  // means that row is no longer running.
+  noteKeepAwakeActivityChanged();
   // A delete or archive tearing the task's session down settles its subagent
   // rows on the way out; moving the card to `review` then would fire a column
   // event, a toast, an OS notification and the pipeline runner's column
@@ -1455,6 +1484,10 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
  * override.
  */
 async function pullBackParkedTask(taskId: string): Promise<void> {
+  // A background agent discovered on a parked card is new work the keep-awake
+  // assertion should see even when the card stays where it is (the failed,
+  // blocked case), so refresh before the narrow review→running move below.
+  noteKeepAwakeActivityChanged();
   const task = await tasks.get(taskId);
   if (!task || task.column !== "review" || task.runId == null) return;
   const runId = task.runId;
@@ -7362,10 +7395,45 @@ async function endTurnSettle(runId: string, taskId: string): Promise<void> {
   if (isTurnSettling(taskId)) return;
   try {
     if ((await tasks.get(taskId))?.harnessState?.scheduledSwitch) settleWaitingScheduledSwitch(taskId);
+    if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
   } catch (err) {
     console.warn(`[agetor] settling a waiting account switch for ${taskId} failed:`, err);
+  } finally {
+    // The main-turn handle has been out of `active` for the whole settle
+    // chain; re-check now that the chain is over. Background agents may still
+    // hold the task, and that is exactly what keep-awake must keep counting.
+    noteKeepAwakeActivityChanged();
   }
-  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
+}
+
+/**
+ * Whether this core has agent work that should keep the computer awake
+ * (docs/architecture/keep-awake.md): a live or starting run, a done handler
+ * still settling after leaving `active`, an OpenCode turn lingering for
+ * background children, or background agents still holding a task.
+ *
+ * Deliberately separate from `activeRunCount()`: that counts the runs this
+ * process drives (Compact, quit prompts) and must not include settled turns
+ * or DB-held background work. This signal is used only by the keep-awake
+ * controller's "while tasks are running" and headless behavior.
+ *
+ * Returns a boolean synchronously when in-memory work settles the answer;
+ * otherwise returns the background-hold read as a promise, so a probe never
+ * blocks the event loop.
+ */
+export function keepAwakeWorkActive(): boolean | Promise<boolean> {
+  if (activeRunCount() > 0 || launchesInFlight() > 0 || settlingTurnRuns.size > 0) return true;
+  if (hasLingeringOpencodeTurns()) return true;
+  return hasBackgroundAgentHolds();
+}
+
+/** Any task whose background agents still hold it — the #92 hold or a failed
+ *  turn's blocked card — using the same predicate account switches use. */
+async function hasBackgroundAgentHolds(): Promise<boolean> {
+  for (const taskId of await subagents.taskIdsWithRunning()) {
+    if (await backgroundAgentsHoldTask(taskId)) return true;
+  }
+  return false;
 }
 
 /**

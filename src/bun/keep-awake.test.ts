@@ -216,6 +216,42 @@ describe("KeepAwakeController", () => {
     controller.stop();
   });
 
+  test("an async activity probe holds while it reports work and releases when it ends", async () => {
+    const { spawn, calls, helpers } = recordingSpawn();
+    let active = false;
+    const controller = new KeepAwakeController({
+      role: "headless",
+      pref: "tasks",
+      isActive: () => Promise.resolve(active),
+      platform: "darwin",
+      which: whichOnly(),
+      spawn,
+      parentPid: 1,
+      watchdogMs: 0,
+    });
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    controller.start();
+    await flush();
+    expect(calls).toHaveLength(0);
+    expect(controller.isHolding()).toBe(false);
+
+    active = true;
+    controller.refresh();
+    await flush();
+    expect(calls).toHaveLength(1);
+    expect(controller.isHolding()).toBe(true);
+
+    active = false;
+    controller.refresh();
+    await flush();
+    expect(controller.isHolding()).toBe(false);
+    expect(helpers[0]!.killed).toBe(true);
+    controller.stop();
+  });
+
   test("a platform with no tool logs once and degrades to nothing", () => {
     const logs: string[] = [];
     const { spawn, calls } = recordingSpawn();

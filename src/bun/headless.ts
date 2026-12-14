@@ -2,8 +2,8 @@ import pkg from "../../package.json" with { type: "json" };
 import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } from "./api-config.ts";
 import { dataDir } from "./db-path.ts";
 import {
-  activeRunCount,
   freezeLaunches,
+  keepAwakeWorkActive,
   launchesInFlight,
   startOpencodeServerDriver,
   stopIdleOpencodeServersOnRealStop,
@@ -16,6 +16,7 @@ import {
   stopFxAutoResumeTimers,
   stopPostTurnHibernateTimers,
   subscribeGlobal,
+  subscribeKeepAwakeActivity,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
@@ -520,8 +521,15 @@ export async function runDaemon(): Promise<void> {
   initKeepAwake({
     role: "headless",
     pref: keepAwakePref,
-    isActive: () => activeRunCount() > 0 || launchesInFlight() > 0,
-    subscribe: (onChange) => subscribeGlobal(() => onChange()),
+    isActive: () => keepAwakeWorkActive(),
+    subscribe: (onChange) => {
+      const offGlobal = subscribeGlobal(() => onChange());
+      const offActivity = subscribeKeepAwakeActivity(() => onChange());
+      return () => {
+        offGlobal();
+        offActivity();
+      };
+    },
     log: daemonLog,
   });
 

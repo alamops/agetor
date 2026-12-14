@@ -28,9 +28,11 @@
 //   "tasks" — every core holds only while agent work is active.
 //   "off"   — never.
 //
-// Headless "agent work" is read from the orchestrator's in-process state —
-// registered/reconnected runs plus launches still in flight — refreshed on
-// the global event stream and a slow watchdog. A boot reattach registers in
+// "Agent work" comes from the orchestrator's `keepAwakeWorkActive()`:
+// in-memory runs, launches and settling turn handlers, lingering OpenCode
+// turns, and background agents still holding a task (a database read).
+// Refreshed on the global event stream, on keep-awake-specific settle and
+// discovery edges, and by a slow watchdog. A boot reattach registers in
 // `active` before the boot gate opens, so a core that starts while a run is
 // still live holds the assertion immediately.
 //
@@ -39,7 +41,7 @@
 
 import { win32 as win32Path } from "node:path";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference, type KeepAwakePreference } from "../shared/keep-awake.ts";
-import { coreSpawn } from "./core-spawn.ts";
+import { childEnv, coreSpawn } from "./core-spawn.ts";
 
 /** Which core this is. "app" holds for as long as the process lives (the
  *  desktop app is closed by the user); "headless" only while agent work is
@@ -155,6 +157,9 @@ function windowsKeepAwakeScript(parentPid: number): string {
 
 const spawnKeepAwakeHelper: KeepAwakeSpawn = (argv) =>
   coreSpawn(argv, {
+    // Pass the scrubbed live env explicitly (coreSpawn scrubs its env option
+    // too): the helper can never see the master API token.
+    env: childEnv(),
     // Linux's command reads stdin until EOF. Every other helper simply
     // ignores the pipe, which costs nothing and gives the core one uniform
     // spawn shape.
@@ -168,9 +173,11 @@ export interface KeepAwakeControllerOptions {
   role: KeepAwakeRole;
   /** Raw stored `keepAwake` value; null/undefined means the default. */
   pref?: string | null;
-  /** headless only: true while agent work is active. Re-read on every
-   *  reconcile, so a missed lifecycle event self-heals on the watchdog. */
-  isActive?: () => boolean;
+  /** Whether agent work is active. Re-read on every reconcile, so a missed
+   *  lifecycle event self-heals on the watchdog. May return a promise when
+   *  the answer needs a database read; the controller caches the latest
+   *  answer and coalesces probes. */
+  isActive?: () => boolean | Promise<boolean>;
   log?: (message: string) => void;
   // Test/diagnostic seams. Production uses the defaults below.
   platform?: NodeJS.Platform;
@@ -193,7 +200,7 @@ export class KeepAwakeController {
   private readonly spawn: KeepAwakeSpawn;
   private readonly parentPid: number;
   private readonly watchdogMs: number;
-  private readonly isActive: (() => boolean) | null;
+  private readonly isActive: (() => boolean | Promise<boolean>) | null;
 
   private pref: KeepAwakePreference;
   private active = false;
@@ -203,6 +210,9 @@ export class KeepAwakeController {
   private unavailableReason: string | null = null;
   private loggedHold = false;
   private loggedImmediateExit = false;
+  private loggedActivityError = false;
+  private activityInFlight = false;
+  private activityDirty = false;
   private helperStartedAt = 0;
   /** A helper that exits immediately (e.g. logind present but unreachable)
    *  must not be respawned by every watchdog tick: back off for five minutes. */
@@ -218,7 +228,6 @@ export class KeepAwakeController {
     this.parentPid = opts.parentPid ?? process.pid;
     this.watchdogMs = opts.watchdogMs ?? KEEP_AWAKE_WATCHDOG_MS;
     this.isActive = opts.isActive ?? null;
-    this.active = this.isActive?.() ?? false;
   }
 
   /** Begin holding if the current state calls for it, and arm the watchdog. */
@@ -235,10 +244,18 @@ export class KeepAwakeController {
   /** Apply a stored/`PUT /preferences` value at runtime. */
   setPreference(value: string | null | undefined): void {
     this.pref = parseKeepAwakePreference(value);
-    if (this.started) this.reconcile();
+    if (!this.started) return;
+    // "off" releases at once and the app's "while Agetor is open" mode holds
+    // at once; "while tasks are running" waits for a fresh activity probe
+    // instead of applying a possibly stale cached answer.
+    if (this.pref === "off" || (this.pref === "app" && this.role === "app")) {
+      this.applyHold();
+      return;
+    }
+    this.reconcile();
   }
 
-  /** Headless cores only: whether agent work is active right now. */
+  /** Test/manual seam: whether agent work is active right now. */
   setActive(active: boolean): void {
     if (this.active === active) return;
     this.active = active;
@@ -265,6 +282,8 @@ export class KeepAwakeController {
     }
     this.releaseHelper();
     this.active = false;
+    this.activityInFlight = false;
+    this.activityDirty = false;
   }
 
   private shouldHold(): boolean {
@@ -278,12 +297,86 @@ export class KeepAwakeController {
 
   private reconcile(): void {
     if (!this.started) return;
-    if (this.isActive) this.active = this.isActive();
+    // Neither "off" nor the app's "while Agetor is open" mode depends on the
+    // activity probe, so don't read the database for them.
+    if (this.pref === "off" || (this.pref === "app" && this.role === "app") || this.isActive === null) {
+      this.applyHold();
+      return;
+    }
+    if (this.activityInFlight) {
+      // Coalesce a burst of lifecycle events into the probe already running
+      // and re-read once it settles; an in-flight answer may already be stale.
+      this.activityDirty = true;
+      return;
+    }
+    this.probeActivity();
+  }
+
+  /** Start an activity read. A boolean answer applies at once; a promise is
+   *  cached and re-probed on the next event/watchdog edge. */
+  private probeActivity(): void {
+    const probe = this.isActive;
+    if (probe === null) {
+      this.applyHold();
+      return;
+    }
+    let result: boolean | Promise<boolean>;
+    try {
+      result = probe();
+    } catch (err) {
+      this.noteActivityError(err);
+      return;
+    }
+    if (typeof result === "boolean") {
+      this.active = result;
+      this.applyHold();
+      return;
+    }
+    this.activityInFlight = true;
+    void Promise.resolve(result).then(
+      (value) => this.finishActivityProbe(value, null),
+      (err) => this.finishActivityProbe(false, err),
+    );
+  }
+
+  private finishActivityProbe(value: boolean, err: unknown): void {
+    this.activityInFlight = false;
+    if (!this.started) return;
+    if (err !== null) {
+      // A failed read must neither pin the machine awake nor release an
+      // assertion that was already wanted: keep the last answer and let the
+      // watchdog retry.
+      this.noteActivityError(err);
+      this.applyHold();
+    } else if (this.activityDirty) {
+      // The answer may predate the event that marked it dirty; a stale false
+      // could release under a just-started run. Discard it and re-probe.
+      this.activityDirty = false;
+      this.reconcile();
+      return;
+    } else {
+      this.loggedActivityError = false;
+      this.active = value;
+      this.applyHold();
+    }
+    if (this.activityDirty) {
+      this.activityDirty = false;
+      this.reconcile();
+    }
+  }
+
+  private applyHold(): void {
     if (this.shouldHold()) {
       if (this.helper === null) this.startHelper();
     } else {
       this.releaseHelper();
     }
+  }
+
+  private noteActivityError(err: unknown): void {
+    if (this.loggedActivityError) return;
+    this.loggedActivityError = true;
+    this.log(`[agetor] could not check keep-awake activity: ${errMessage(err)}`);
   }
 
   private startHelper(): void {

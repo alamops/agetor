@@ -23,8 +23,8 @@ import { countTerminals, terminalCountsByTask } from "./terminals.ts";
 import { pidFilePath, dataDir } from "./db-path.ts";
 import { createRunningTasksSnapshot, quitRunningTasks } from "./running-tasks-snapshot.ts";
 import {
-  activeRunCount,
   freezeLaunches,
+  keepAwakeWorkActive,
   startOpencodeServerDriver,
   stopOpencodeServersOnQuit,
   stopOpencodeServerDriver,
@@ -39,6 +39,7 @@ import {
   stopFxAutoResumeTimers,
   stopPostTurnHibernateTimers,
   subscribeGlobal,
+  subscribeKeepAwakeActivity,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
@@ -505,8 +506,15 @@ try {
   initKeepAwake({
     role: "app",
     pref: keepAwakePref,
-    isActive: () => activeRunCount() > 0 || launchesInFlight() > 0,
-    subscribe: (onChange) => subscribeGlobal(() => onChange()),
+    isActive: () => keepAwakeWorkActive(),
+    subscribe: (onChange) => {
+      const offGlobal = subscribeGlobal(() => onChange());
+      const offActivity = subscribeKeepAwakeActivity(() => onChange());
+      return () => {
+        offGlobal();
+        offActivity();
+      };
+    },
     log: (m) => console.log(m),
   });
   // Before the gate opens: every live step's parent is known when its first card registers.

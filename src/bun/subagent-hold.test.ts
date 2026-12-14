@@ -209,6 +209,36 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("release: the last subagent leaving running fir
   expect(task?.column).toBe("review");
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("keep-awake: a background-agent hold counts, and the last settle refreshes and clears it", async () => {
+  const { startTask, keepAwakeWorkActive, subscribeKeepAwakeActivity } = await import("./orchestrator.ts");
+  const { orphanRunningSubagents } = await import("./claude-subagents.ts");
+
+  const taskId = await createClaudeTask("keep-awake-hold");
+  await insertRunningSubagent(taskId);
+
+  const res = await startTask(taskId);
+  if (!("runId" in res)) throw new Error("expected the run to start");
+  await wait(250);
+
+  let notifications = 0;
+  const off = subscribeKeepAwakeActivity(() => {
+    notifications += 1;
+  });
+  try {
+    // The run settled and left `active`; only the background-agent hold keeps
+    // the keep-awake signal true.
+    expect(await keepAwakeWorkActive()).toBe(true);
+
+    const before = notifications;
+    await orphanRunningSubagents(taskId);
+
+    expect(notifications).toBeGreaterThan(before);
+    expect(await keepAwakeWorkActive()).toBe(false);
+  } finally {
+    off();
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("no hold (regression guard): a succeeded run with no subagent rows goes straight to review", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");

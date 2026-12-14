@@ -362,6 +362,18 @@ export function liveLingeringOpencodeTurns(taskId: string): OpencodeServerRun[] 
   return live;
 }
 
+/**
+ * True while any task has a settled server turn still following background
+ * children. The keep-awake activity signal counts these: the run has left
+ * `active`, but agent work is still going on (docs/architecture/keep-awake.md).
+ */
+export function hasLingeringOpencodeTurns(): boolean {
+  for (const taskId of [...lingeringOpencodeTurns.keys()]) {
+    if (liveLingeringOpencodeTurns(taskId).length > 0) return true;
+  }
+  return false;
+}
+
 /** End the task's lingering handles (delete, archive, agent switch, Stop with no run active). Bounded; never throws. */
 export async function disposeLingeringOpencodeTurns(taskId: string): Promise<void> {
   const entries = lingeringOpencodeTurns.get(taskId);

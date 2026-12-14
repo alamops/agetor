@@ -16,14 +16,18 @@ Code: [`src/bun/keep-awake.ts`](../../src/bun/keep-awake.ts) (the controller and
 
 The old boolean spellings are accepted by the parser (`"true"` reads as `app`, `"false"` as `off`), and a missing or unknown value resolves to the default. The route normalizes what it stores, so a hand-written or older row cannot pin the machine awake forever by accident. A write applies immediately: `applyKeepAwakePreferenceWrite` updates the live controller, no relaunch.
 
-The Settings picker labels the three values "While Agetor is open", "While tasks are running" and "Off". The default is deliberately the literal reading of "never sleep if Agetor is running" for the desktop app, while a headless core — above all the login-item background host — is capped to active work so it cannot keep a laptop awake for days merely because it exists. The screen may still turn off on every platform; only system sleep is held.
+The Settings picker labels the three values "While Agetor is open", "While tasks are running" and "Off". The default is deliberately the literal reading of "never sleep if Agetor is running" for the desktop app, while a headless core — above all the login-item background host — is capped to active work so it cannot keep a laptop awake for days merely because it exists. The screen may still turn off on every platform; only system sleep is held. The picker stays disabled until the current open's preference read lands; its writes are serialized so an earlier selection can never reach the server after a later one, and a refresh that raced a click cannot put the old server value back on screen.
 
 ## What counts as agent work
 
 - The desktop app in `app` mode holds unconditionally for the life of the process.
-- Every other case holds while `activeRunCount() > 0 || launchesInFlight() > 0` in the orchestrator: registered runs, reattached runs, and launches that hold a start claim or are still pasting/confirming a claude boot. A claude run kept open only by background subagents is in `active` until it settles, so it counts.
-- Boot reattach calls `registerActiveRun` before `markBootReady()`, so a headless core that starts with a live run holds the assertion from its first reconcile.
-- The headless controller re-reads that state on every reconcile (the global lifecycle stream plus a 30 s watchdog), so a missed event cannot leave a stale holder; the app controller's watchdog re-arms a helper that died.
+- Every other case asks `keepAwakeWorkActive()` in the orchestrator, which is deliberately separate from `activeRunCount()` (that count stays run-only for Compact and quit prompts):
+  - live or starting runs (`activeRunCount`, `launchesInFlight`), and a done handler still settling after it left `active` (`settlingTurnRuns`);
+  - an OpenCode server turn lingering after it settled, still following background children (`hasLingeringOpencodeTurns`);
+  - background-agent holds: any task with a running subagent row that `backgroundAgentsHoldTask` still counts — the #92 hold (a successful turn parked in `running`), or a failed turn's `blocked` card whose background agents keep running.
+- The first parts are in memory; the hold check is a database read (`subagents.taskIdsWithRunning` → `backgroundAgentsHoldTask`). The controller accepts an async probe, caches its latest answer, coalesces a burst of lifecycle events into one read, and skips the read when the preference decides on its own (`off`, or the app's "while Agetor is open").
+- The signal is refreshed on the global lifecycle stream and on a keep-awake-only activity edge fired by `maybeReleaseHeldTask` (every background-agent settle, including the last), `pullBackParkedTask` (a parked background agent appears) and `endTurnSettle` (after `attachDoneHandler` removed the main-turn handle), plus the 30 s watchdog. A missed event therefore cannot leave a stale holder, and the app controller's watchdog also re-arms a helper that died.
+- Boot reattach calls `registerActiveRun` before `markBootReady()`, so a headless core that starts with a live run holds the assertion from its first reconcile; a lingering server turn is already in the map when boot reconciliation finishes.
 
 ## Per-OS helper
 
@@ -45,4 +49,4 @@ A helper that exits on its own is forgotten; the watchdog re-arms it if the stat
 
 ## Tests
 
-`src/bun/keep-awake.test.ts` covers the parser, every command branch, both roles, preference changes, activation, unavailable tools, throwing spawns and the singleton wiring, with a fake spawn — no test starts a real sleep inhibitor.
+`src/bun/keep-awake.test.ts` covers the parser, every command branch, both roles, preference changes, sync and async activity probes, activation, unavailable tools, throwing spawns and the singleton wiring, with a fake spawn — no test starts a real sleep inhibitor.
