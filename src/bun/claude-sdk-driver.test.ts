@@ -562,6 +562,40 @@ describe.skipIf(WINDOWS_SKIP)("§7.4: when a message waits", () => {
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  test("a teardown does not wait for a settlement the database refuses: the host ends, and the run settles once the writes go through", async () => {
+    const id = await newTask("s-teardown", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    await orchestrator.sendInput(runId, "never read: folded behind the hang");
+    const session = driver.__sdkSessionForTest(id)!;
+    await untilFolded(session, id, "never read: folded behind the hang");
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let tries = 0;
+    rpc.op = async (name, args) => {
+      if (name === "queuedInputs.moveToBacklog") {
+        tries += 1;
+        throw new Error("database is busy");
+      }
+      return op(name, args);
+    };
+    try {
+      await forceDisconnect(id); // a host that cannot be reached is ended by force, the path that waited for the settlement
+      const stopped = driver.stopSdkTask(id, { withTask: false }).then(() => "stopped" as const);
+      expect(await Promise.race([stopped, Bun.sleep(20_000).then(() => "still waiting" as const)])).toBe("stopped"); // without the fix: never
+      expect(session.disposed).toBe(true);
+      expect(tries).toBeGreaterThan(0);
+      expect((await runs.get(runId))?.status).toBe("running"); // not settled over a message that is nowhere
+      expect(await trayTexts(id)).toEqual([]);
+    } finally {
+      rpc.op = op;
+    }
+    // The session that was taken down still owns the settlement.
+    await until(async () => (await runs.get(runId))?.status !== "running", 15_000, "the run to settle");
+    expect(await trayTexts(id)).toEqual(["never read: folded behind the hang"]);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
   test("a question is open: a new message waits in the queue (no fold) until the card is answered, then it is sent", async () => {
     const id = await newTask("s11", "ask me __stub_ask__", "ask");
     const runId = await start(id);

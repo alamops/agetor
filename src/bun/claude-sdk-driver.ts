@@ -226,7 +226,7 @@ interface RunEntry {
    * not come: the host records it only after the turn it interrupted has ended. Null until that turn ends.
    */
   stopTurn: ReadonlySet<string> | null;
-  /** The Stop settlement under way (`finishStopped`): a second caller waits for it instead of settling twice. */
+  /** The Stop settlement's first try (`finishStopped`), which a second caller waits for instead of settling twice. Set until the run settles or the tries end. */
   stopSettle: Promise<void> | null;
   /** A run the transcript opened (a background task finishing, a wake-up). */
   continuation: boolean;
@@ -493,6 +493,8 @@ export class SdkSession {
   private sweeping: Promise<unknown> = Promise.resolve();
   private sweepRetry: ReturnType<typeof setTimeout> | null = null;
   private sweepRetryMs = SWEEP_RETRY_MS;
+  /** Disposed by `stopSdkTask`: a stopped run whose messages could not be put away yet is still settled by this session. */
+  private settleAfterDispose = false;
 
   constructor(init: SessionInit) {
     this.taskId = init.taskId;
@@ -792,6 +794,10 @@ export class SdkSession {
   /** Messages that waited for this session go now (§7.4). */
   private kick(): void {
     if (this.disposed || this.ended) return;
+    this.drainQueue();
+  }
+
+  private drainQueue(): void {
     try {
       hooks.queueMayDrain(this.taskId);
     } catch {
@@ -1582,21 +1588,23 @@ export class SdkSession {
     const ids = [...run.msgIds];
     await this.settleRun(run, 1);
     await this.settleMessages(run.runId, ids);
+    await this.trayUnread();
   }
 
   /**
    * A run ended without a `turn` for its messages: what Claude read is delivered (the transcript decides, P10); what it did
-   * not read goes to the tray with the rest (the host can read nothing more). False when a write failed: what was written
-   * stays as it is, and asking again finishes the rest.
+   * not read waits again, for `trayUnread` to move. False when a write failed; `written` holds the ids that need no second
+   * try (by then one of them may be another run's).
    */
-  private async settleMessages(runId: string, ids: readonly string[], turnListed: ReadonlySet<string> = new Set()): Promise<boolean> {
-    let ok = true;
-    const failed = (what: string) => (e: unknown): null => {
-      ok = false;
-      console.warn(`[claude-sdk-driver] ${what} failed:`, e);
-      return null;
-    };
+  private async settleMessages(runId: string, ids: readonly string[], turnListed: ReadonlySet<string> = new Set(), written = new Set<string>()): Promise<boolean> {
     for (const id of ids) {
+      if (written.has(id)) continue;
+      let ok = true;
+      const failed = (what: string) => (e: unknown): null => {
+        ok = false;
+        console.warn(`[claude-sdk-driver] ${what} failed:`, e);
+        return null;
+      };
       // A delivery its transcript line started is written first, so what follows reads the row as it ends up.
       await this.readWrites.get(id);
       // What Stop cancelled before Claude took it (`sdk stop`'s `unread`: the ones it listed and the ones the interrupt cancelled) was
@@ -1605,17 +1613,30 @@ export class SdkSession {
       const cancelled = this.stopUnread.includes(id);
       if (turnListed.has(id) || (!cancelled && (await hasRead(this.tailer, id).catch(() => false)))) {
         await markDelivered(id, runId).catch(failed(`marking message ${id} delivered`));
-        continue;
+      } else {
+        const back = await requeue(id).catch(failed(`putting message ${id} back`)); // not read: waiting again, so it can go to the tray
+        // A cancelled message its transcript line marked delivered (by this core, or by one before a restart: the row says which run
+        // delivered it) waits again too.
+        if (back === null && cancelled) await revokeDelivery(id, runId).catch(failed(`taking back the delivery of message ${id}`));
       }
-      const back = await requeue(id).catch(failed(`putting message ${id} back`)); // not read: waiting again, so it can go to the tray
-      // A cancelled message its transcript line marked delivered (by this core, or by one before a restart: the row says which run
-      // delivered it) waits again too.
-      if (back === null && cancelled) await revokeDelivery(id, runId).catch(failed(`taking back the delivery of message ${id}`));
+      if (ok) written.add(id);
     }
-    // While the host is alive it may still read the queue: only what waits moves (every unread message was put back
-    // to waiting above). Once the host has ended nothing can deliver, so everything left moves.
-    await moveToTray(this.taskId, { hostMayRead: !this.ended }).catch(failed("moving unread messages to the tray"));
-    return ok;
+    return ids.every((id) => written.has(id));
+  }
+
+  /**
+   * The messages that wait go to the tray. While the host is alive it may still read the queue: only what waits moves (every
+   * unread message was put back to waiting by `settleMessages`). Once the host has ended nothing can deliver, so everything
+   * left moves, except for a session that was taken down: the task may have another host by then. False when the write failed.
+   */
+  private trayUnread(): Promise<boolean> {
+    return moveToTray(this.taskId, { hostMayRead: !this.ended || this.disposed }).then(
+      () => true,
+      (e: unknown) => {
+        console.warn(`[claude-sdk-driver] moving unread messages to the tray failed:`, e);
+        return false;
+      },
+    );
   }
 
   private removeRun(run: RunEntry): void {
@@ -1730,13 +1751,7 @@ export class SdkSession {
     await this.afterEnd();
     // A message that was accepted while the connection was down (the host could not be told from gone) waited in the queue; the
     // host is now known to be gone, so the queue goes: a new host resumes the conversation (§7.2 "next message resumes").
-    if (!this.disposed && this.runs.length === 0) {
-      try {
-        hooks.queueMayDrain(this.taskId);
-      } catch {
-        /* the drain's own failures are the orchestrator's */
-      }
-    }
+    if (!this.disposed && this.runs.length === 0) this.drainQueue();
   }
 
   /** Call `cb` once the host has ended and, when it went without saying so, its agent is verified gone too (S53). */
@@ -1780,27 +1795,52 @@ export class SdkSession {
   /**
    * A run Stop ended: cancelled; what Claude had not read goes to the tray (P19). The messages are settled before the run:
    * a core that ends between the two leaves the run `running`, so the next one follows it again, never a cancelled run whose
-   * unread message is in neither the queue nor the tray. For the same reason a write that failed is tried again, with a
-   * growing pause, for as long as the session lives: the run does not end over a message that was not put away. No message
-   * can join the run meanwhile (`gate`, `foldIntoSdkRun`).
+   * unread message is in neither the queue nor the tray. No message can join the run meanwhile (`gate`, `foldIntoSdkRun`).
+   *
+   * Resolves after the first try. When a write of it failed the run stays open and `settleLater` goes on trying: nothing
+   * that stops the host (a delete, an archive) is held by a database that does not answer.
    */
   private finishStopped(run: RunEntry, turnListed?: ReadonlySet<string>): Promise<void> {
     if (run.settled) return Promise.resolve();
     this.stopping = true; // before the messages are read: nothing joins the run from here on
-    run.stopSettle ??= (async () => {
+    if (turnListed) run.stopTurn = turnListed;
+    if (run.stopSettle) return run.stopSettle;
+    const written = new Set<string>();
+    const settle = async (): Promise<boolean> => {
       try {
-        let pause = SETTLE_RETRY_MS;
-        while (!(await this.settleMessages(run.runId, [...run.msgIds], turnListed ?? run.stopTurn ?? new Set()))) {
-          await new Promise<void>((resolve) => void setTimeout(resolve, pause).unref?.());
-          if (this.disposed || run.settled) return;
-          pause = Math.min(pause * 2, SETTLE_RETRY_MAX_MS);
-        }
+        // The tray only once every message is put away: a read one whose delivery is not written yet would become a draft.
+        if (!(await this.settleMessages(run.runId, [...run.msgIds], run.stopTurn ?? undefined, written))) return false;
+        if (!(await this.trayUnread())) return false;
         await this.settleRun(run, 130);
-      } finally {
-        if (!run.settled) run.stopSettle = null; // not settled: the next to ask tries again
+      } catch (e) {
+        console.warn(`[claude-sdk-driver] settling stopped run ${run.runId} failed:`, e);
       }
-    })();
+      return run.settled;
+    };
+    run.stopSettle = settle().then((done) => {
+      if (!done) void this.settleLater(run, settle);
+    });
     return run.stopSettle;
+  }
+
+  /**
+   * The tries after the first of a stopped run's settlement, with a growing pause and no end but the session's: one taken
+   * down by `stopSdkTask` goes on (`settleAfterDispose`), as nothing else would settle its run; any other disposed one
+   * leaves the run `running` to whoever follows it next.
+   */
+  private async settleLater(run: RunEntry, settle: () => Promise<boolean>): Promise<void> {
+    let pause = SETTLE_RETRY_MS;
+    do {
+      await new Promise<void>((resolve) => void setTimeout(resolve, pause).unref?.());
+      pause = Math.min(pause * 2, SETTLE_RETRY_MAX_MS);
+      if (run.settled) return;
+      if (this.disposed && !this.settleAfterDispose) {
+        run.stopSettle = null;
+        return;
+      }
+    } while (!(await settle()));
+    // The end of the host was handled while this run was open, so the queue was not sent then (`handleGone`).
+    if (this.ending && !this.disposed && this.runs.length === 0) this.drainQueue();
   }
 
   /** The host's `stop` event came: the stopped runs whose turn ended before it settle now, with its unread list. */
@@ -1828,8 +1868,9 @@ export class SdkSession {
   }
 
   /** Close the client and the tailer without stopping the host: a core quit with "keep", or a test's simulated restart. */
-  disposeWithoutStopping(): void {
+  disposeWithoutStopping(opts: { settleStopped?: boolean } = {}): void {
     this.disposed = true;
+    if (opts.settleStopped) this.settleAfterDispose = true;
     this.resolveReplayDone();
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
@@ -2575,7 +2616,7 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
     const ended = await s.stopAndConfirm(5000);
     // An archive keeps following a host it could not end, so its open run ends when the host answers or is gone. A delete
     // takes the run with it, and never waits.
-    if (ended || opts.withTask) s.disposeWithoutStopping();
+    if (ended || opts.withTask) s.disposeWithoutStopping({ settleStopped: true });
     if (ended && s.endRecorded) exiting = s.hostId;
     else if (ended && s.launchRecorded) forcedEnd = s.hostId;
   }

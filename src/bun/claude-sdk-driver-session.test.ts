@@ -594,15 +594,37 @@ describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before
     t.entry.stopRequested = true;
     await t.s.__injectRecordForTest(stopEvent([m1]));
     await withFailingOp("queuedInputs.moveToBacklog", async ({ failures }) => {
-      const settling = t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "exit", code: 0, signal: null } as never);
-      await waitFor(() => failures() >= 1, "the first try");
+      await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "exit", code: 0, signal: null } as never); // handled: the tries go on behind it
+      expect(failures()).toBeGreaterThanOrEqual(1);
       expect(t.s.ended).toBe(true);
       expect(t.s.gate()).toBe("stopping"); // a new host must not get a message this settlement is about to move
       t.s.disposeWithoutStopping();
-      await settling;
+      await waitFor(() => t.entry.stopSettle === null, "the tries to end");
     });
     expect(t.entry.settled).toBe(false); // the run stays `running` for the next core to follow
-    expect(t.entry.stopSettle).toBeNull();
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("a message the stopped turn read is not moved to the tray while its delivery could not be written", async () => {
+    const { queuedInputs, tasks } = await import("./db-async.ts");
+    const t = await sendingMessages("run-read-unwritten", ["read by the stopped turn", "cancelled by Stop"]);
+    const [m1, m2] = t.ids as [string, string];
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    t.entry.stopRequested = true;
+    await withFailingOp("queuedInputs.markDelivered", async ({ heal }) => {
+      await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [m1], ok: false } as never);
+      // The host is over: from here the tray takes every row that is not delivered, `sending` ones included.
+      await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "exit", code: 0, signal: null } as never);
+      expect(t.entry.settled).toBe(false);
+      expect((await queuedInputs.get(m1))?.state).toBe("sending"); // without the fix: the row was gone, its text a draft in the tray
+      expect((await tasks.get(t.taskId))?.backlog ?? []).toEqual([]);
+      heal();
+      await waitFor(() => t.code() !== undefined, "the run's end");
+    });
+    expect(t.code()).toBe(130);
+    expect(await queuedInputs.get(m1)).toMatchObject({ state: "delivered", deliveredRunId: "run-read-unwritten" });
+    expect(await queuedInputs.get(m2)).toBeNull();
+    expect((await tasks.get(t.taskId))?.backlog.map((m) => m.text)).toEqual(["cancelled by Stop"]);
     await t.orchestrator.deleteTask(t.taskId);
   });
 
