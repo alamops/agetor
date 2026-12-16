@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { API_TOKEN, CLI_TOKEN } from "./api-config.ts";
+import { currentGitHelperAuthority } from "./core-spawn.ts";
 import {
   PIPELINE_MCP_ROUTE,
   ROUTE_POLICY,
@@ -1018,6 +1019,23 @@ describe("applyRoutePolicy: request handling", () => {
 
   it("callerOf is null for a request the walker never saw", () => {
     expect(callerOf(req("http://x/both", { token: CLI_TOKEN }))).toBeNull();
+  });
+
+  it("gives Git-helper authority only to app handlers, across awaits, and never outside a request", async () => {
+    const routes = {
+      "/probe": async (_r: Request) => {
+        await Promise.resolve();
+        return Response.json({ authority: currentGitHelperAuthority() });
+      },
+    };
+    const policy: Record<string, RoutePolicy> = { "/probe": { callers: "app+cli", remote: "none" } };
+    const w = applyRoutePolicy(routes, makeOpts({ policy })) as { "/probe": FakeHandler };
+    expect(currentGitHelperAuthority()).toBe(false);
+    const app = await call(w["/probe"], req("http://x/probe", { token: API_TOKEN }));
+    expect(app.status).toBe(200);
+    expect(await app.json()).toEqual({ authority: true });
+    expect(await (await call(w["/probe"], req("http://x/probe", { token: CLI_TOKEN }))).json()).toEqual({ authority: false });
+    expect(currentGitHelperAuthority()).toBe(false);
   });
 
   it("403 desktop-only for the CLI token on a desktop-only route; the master passes", async () => {

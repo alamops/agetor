@@ -148,6 +148,10 @@ export interface MoveToTrayOptions {
    *  one stays. False once nothing can deliver them (the host is stopped, the
    *  run is over): everything not delivered moves, in queue order. */
   hostMayRead: boolean;
+  /** Only these messages may move (with `hostMayRead`'s rule for their
+   *  state): for a caller that settles one run's messages while the task may
+   *  already have newer ones that are not its to move. */
+  only?: readonly string[];
 }
 
 export interface QueueOps {
@@ -298,8 +302,11 @@ function queueOps(taskId: string): QueueOps {
     },
 
     async moveToTray(opts) {
-      if (!opts.hostMayRead) return (await queuedInputs.moveToBacklog(taskId)).moved;
-      const ids = (await queuedInputs.list(taskId)).filter((r) => r.state === "queued" || r.state === "uncertain").map((r) => r.id);
+      const only = opts.only ? new Set(opts.only) : null;
+      if (!opts.hostMayRead && !only) return (await queuedInputs.moveToBacklog(taskId)).moved;
+      const ids = (await queuedInputs.list(taskId))
+        .filter((r) => (!only || only.has(r.id)) && (!opts.hostMayRead || r.state === "queued" || r.state === "uncertain"))
+        .map((r) => r.id);
       if (ids.length === 0) return [];
       return (await queuedInputs.moveToBacklog(taskId, ids)).moved;
     },

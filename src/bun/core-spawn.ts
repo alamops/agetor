@@ -24,18 +24,50 @@
 //      never an undisclaimed fall-through spawn.
 //   3. When disclaim is off, unavailable or non-darwin, it is a plain
 //      `Bun.spawn` / `spawnSync` with the scrubbed env.
+//   4. A `git` target on macOS is wrapped through AgetorGit.app only when that
+//      helper is available AND the caller has app Git-helper authority
+//      (`git-helper.ts`, docs/architecture/security.md): TCC never prompts for
+//      Apple's platform `/usr/bin/git`, so the signed third-party app bundle
+//      becomes responsible for itself and forks git under its own identity.
+//      Git hooks stay isolated from Agetor's TCC grants. The grant is opt-in
+//      (default-denied): an explicit `{gitHelper:true}` policy, or an app
+//      route's request-scoped authority from `wrapHandler`.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { disclaimEnabled, resolveDisclaimBin } from "./disclaim.ts";
+import { gitHelperAvailable, isTrustedGitExecutable, resolveGitHelperBin } from "./git-helper.ts";
 import { directWindowsArgv, resolveCmdShim } from "./windows-command.ts";
 
 /** Env vars no child process may inherit. The API token is the core's master
  *  credential; a child (an agent, a probe, a git hook) that could read it
  *  could drive the whole API. */
 export const SCRUBBED_ENV_KEYS: readonly string[] = ["AGETOR_API_TOKEN"];
+
+/**
+ * Request-scoped Git-helper authority. `wrapHandler` runs a route handler with
+ * `true` only for the `app` caller (master token) and `false` for CLI, device,
+ * step and public callers. Git spawns inside app-initiated work inherit it
+ * across awaits; any spawn outside such a scope (dev/test direct calls,
+ * background work started from a non-app request) defaults to false. An
+ * explicit `policy.gitHelper` on `coreSpawn` overrides this context.
+ */
+const gitHelperAuthority = new AsyncLocalStorage<boolean>();
+
+export function withGitHelperAuthority<T>(app: boolean, fn: () => T): T {
+  return gitHelperAuthority.run(app, fn);
+}
+
+export function currentGitHelperAuthority(): boolean {
+  return gitHelperAuthority.getStore() === true;
+}
+
+function allowsGitHelper(policy: { gitHelper?: boolean }): boolean {
+  return policy.gitHelper ?? currentGitHelperAuthority();
+}
 
 /**
  * Environment for a spawned child: a NEW plain object holding `base` (the live
@@ -191,6 +223,66 @@ function refusedAgentCli(file: string, env: Record<string, string | undefined>, 
 type SpawnOpts = Parameters<typeof Bun.spawn>[1];
 
 /**
+ * Build the argv handed to the disclaim helper for an already-resolved target.
+ * Apple's `/usr/bin/git` is routed through AgetorGit.app when that third-party
+ * helper is available: macOS TCC refuses to prompt for platform binaries, so
+ * a directly disclaimed git is silently denied on removable volumes. The
+ * helper becomes TCC-responsible for itself (disclaim) and forks git as its
+ * child, allowing the one-time prompt and keeping git's hooks under the
+ * helper's identity instead of Agetor's. A different executable merely named
+ * `git` (e.g. planted earlier on PATH) never receives the helper's grant and
+ * stays on the direct disclaim form, as does everything else. Pure and
+ * exported so the wrapping contract is unit-testable on every platform.
+ */
+export function disclaimedArgvFor(
+  resolved: string,
+  rest: readonly string[],
+  opts?: { disclaimBin?: string; gitHelper?: string | null; allowGitHelper?: boolean },
+): string[] {
+  const disclaimBin = opts?.disclaimBin ?? resolveDisclaimBin();
+  const gitHelper =
+    opts?.allowGitHelper !== false && isTrustedGitExecutable(resolved)
+      ? opts && "gitHelper" in opts
+        ? opts.gitHelper
+        : gitHelperAvailable()
+          ? resolveGitHelperBin()
+          : null
+      : null;
+  return gitHelper
+    ? [disclaimBin, gitHelper, resolved, ...rest]
+    : [disclaimBin, resolved, ...rest];
+}
+
+/**
+ * Put a helper-wrapped spawn in its own process group and make its `kill`
+ * stop the whole group. The tracked PID is the AgetorGit helper; Git is its
+ * child, so a hard stop (SIGKILL) of only the helper would otherwise orphan
+ * Git and leave it holding pipes / running repository I/O. Group signals
+ * reach both helper and Git (and any hook/filter they started) for every
+ * `proc.kill(...)`, matching the direct-disclaim case where the tracked PID
+ * was Git itself.
+ */
+function withGitProcessGroup(proc: ReturnType<typeof Bun.spawn>): ReturnType<typeof Bun.spawn> {
+  const originalKill = proc.kill.bind(proc);
+  proc.kill = (signal?: NodeJS.Signals | number) => {
+    if (typeof proc.pid === "number" && proc.pid > 0) {
+      try {
+        process.kill(-proc.pid, (signal ?? "SIGTERM") as NodeJS.Signals);
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+      }
+    }
+    try {
+      originalKill(signal);
+    } catch {
+      // already gone
+    }
+  };
+  return proc;
+}
+
+/**
  * Spawn `argv` with the scrubbed live env, through the disclaim helper when
  * that is enabled.
  *
@@ -202,7 +294,11 @@ type SpawnOpts = Parameters<typeof Bun.spawn>[1];
  * (a binary planted between the check and the call would then run with
  * Agetor's identity).
  */
-export function coreSpawn(argv: string[], opts: SpawnOpts = {}): ReturnType<typeof Bun.spawn> {
+export function coreSpawn(
+  argv: string[],
+  opts: SpawnOpts = {},
+  policy: { gitHelper?: boolean } = {},
+): ReturnType<typeof Bun.spawn> {
   const env = childEnv(undefined, opts.env ?? process.env);
   const options = { ...opts, env } as NonNullable<SpawnOpts>;
   // Windows npm/bun CLIs are `.cmd` shims. Run the executable behind the shim
@@ -217,7 +313,16 @@ export function coreSpawn(argv: string[], opts: SpawnOpts = {}): ReturnType<type
     if (cwdProblem(opts.cwd)) throw spawnError(file, "ENOENT", "cwd", "async");
     const resolved = resolveExecutable(file, env, opts.cwd);
     if (!resolved) throw spawnError(file, unresolvedCode(file, opts.cwd), "exec", "async");
-    return Bun.spawn([resolveDisclaimBin(), resolved, ...command.slice(1)], options);
+    const wrapped = disclaimedArgvFor(
+      resolved,
+      command.slice(1),
+      { allowGitHelper: allowsGitHelper(policy) },
+    );
+    if (wrapped[1] !== resolved) {
+      // AgetorGit helper: own process group so a forced stop reaps helper and Git together.
+      return withGitProcessGroup(Bun.spawn(wrapped, { ...options, detached: true }));
+    }
+    return Bun.spawn(wrapped, options);
   }
   return Bun.spawn(command, options);
 }
@@ -233,6 +338,7 @@ export function coreSpawnSync(
   file: string,
   args: string[],
   opts: SpawnSyncOptions = {},
+  policy: { gitHelper?: boolean } = {},
 ): SpawnSyncReturns<string | Buffer> {
   const env = childEnv(undefined, (opts.env ?? process.env) as Record<string, string | undefined>);
   const options = { ...opts, env } as SpawnSyncOptions;
@@ -262,7 +368,12 @@ export function coreSpawnSync(
     if (cwdProblem(cwd)) return failed(spawnError(file, "ENOENT", "cwd", "sync"));
     const resolved = resolveExecutable(file, env, cwd);
     if (!resolved) return failed(spawnError(file, unresolvedCode(file, cwd), "exec", "sync"));
-    return spawnSync(resolveDisclaimBin(), [resolved, ...args], options);
+    const wrapped = disclaimedArgvFor(
+      resolved,
+      args,
+      { allowGitHelper: allowsGitHelper(policy) },
+    );
+    return spawnSync(wrapped[0]!, wrapped.slice(1), options);
   }
   return spawnSync(file, args, options);
 }

@@ -31,6 +31,10 @@ const { FAKE_AGENT, TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, p
   await import("./host-test-util.ts");
 const { coreSpawn } = await import("../core-spawn.ts");
 
+// Starting real hosts and spawning their agents can exceed Bun's 5 s default
+// on Windows and loaded CI runners.
+setDefaultTimeout(30_000);
+
 const dirs: string[] = [ROOT];
 function dataDir(): string {
   const d = makeDataDir();

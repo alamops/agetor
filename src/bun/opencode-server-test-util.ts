@@ -300,6 +300,14 @@ function suite(host: "direct" | "host", skip: boolean): void {
         return false;
       }
     };
+    /** After its server was killed, wait until the server's host has left too. A host whose agent died exits on its
+     *  own; a stop sent while it is still on its way out goes unanswered, which is never a confirmed stop, so a test
+     *  that replaces the server at that moment would race the host's exit. */
+    const hostLeft = async (h: { hostId?: string | null }): Promise<void> => {
+      if (host !== "host" || !h.hostId) return;
+      const st = readHostState(liveDataDir, h.hostId);
+      if (st.kind === "ok") await waitFor(() => !alive(st.state.host.pid), 10_000);
+    };
 
     if (runs("lifecycle")) {
       test("the tag of a server host is scoped to this instance's server directory", () => {
@@ -436,6 +444,7 @@ function suite(host: "direct" | "host", skip: boolean): void {
         const first = await ensureOpencodeServer(spec(id));
         process.kill(await pidOf(first), "SIGKILL");
         await waitFor(async () => !(await checkOpencodeServerHealth(first, 300)));
+        await hostLeft(first);
         const second = await ensureOpencodeServer(spec(id));
         expect(second.url).not.toBe(first.url);
         expect(second.password).not.toBe(first.password);
@@ -450,6 +459,7 @@ function suite(host: "direct" | "host", skip: boolean): void {
         const first = await ensureOpencodeServer(spec(id));
         process.kill(await pidOf(first), "SIGKILL");
         await waitFor(async () => !(await checkOpencodeServerHealth(first, 300)));
+        await hostLeft(first);
         // Still inside the cache window: without the lost note the dead url is handed out again.
         expect((await ensureOpencodeServer(spec(id))).url).toBe(first.url);
         noteOpencodeServerLost(id);

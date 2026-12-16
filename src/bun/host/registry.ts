@@ -562,8 +562,10 @@ function fromClass(c: ProcClass, info: Pick<HostLiveness, "taskId" | "runId" | "
  *   no `.json`, 30 s or more, a process has the host id .... unknown
  *   no `.json`, 30 s or more, none has it .................. dead; a stray `.launch` is deleted
  *
- * One refinement: with no `.json`, a log that holds a `fail` record is dead at once. Only the host
- * writes `fail`, just before it ends with no agent, so waiting out the 30 s would only keep a
+ * One refinement: a log that holds a `fail` record is dead at once, with or
+ * without a `.json` state file (a failed host may still be exiting after it
+ * wrote the record). Only the host writes `fail`, just before it ends with no
+ * agent, so waiting out the 30 s or refusing the next launch would only keep a
  * failed start from being tried again.
  */
 export async function hostLiveness(dataDir: string, id: string, opts: LivenessOptions = {}): Promise<HostLiveness> {
@@ -575,6 +577,11 @@ export async function hostLiveness(dataDir: string, id: string, opts: LivenessOp
   if (st.kind === "ok") {
     const { state } = st;
     const info = { taskId: state.taskId, runId: state.runId, mode: state.mode };
+    const paths = hostPaths(dataDir, id);
+    if (state.agent === null && await logSaysFail(paths.log)) {
+      await removeIfPresent(paths.launch);
+      return { kind: "dead", reason: "failed-to-start", ...info };
+    }
     if (localLinks.has(id)) return { kind: "alive", reason: "connected", ...info };
     if (!opts.connectFailed) {
       const ep = parseEndpoint(state.endpoint);
