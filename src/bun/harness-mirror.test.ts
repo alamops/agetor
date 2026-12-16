@@ -4349,3 +4349,310 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an account edit that would drop its mirror
     }
   });
 });
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/off lists and the account lock", () => {
+  const provs = async () => (await import("./harness-mirror-provenance.ts")).mirrorProvenance;
+  const readJson = (root: string, rel: string) => JSON.parse(readFileSync(path.join(root, rel), "utf8"));
+  const repo = "/work/repo.one";
+  type Toggles = { disabledMcpServers?: unknown; enabledMcpServers?: unknown };
+  const setToggles = (root: string, toggles: Toggles, extra: Record<string, unknown> = {}) =>
+    write(path.join(root, ".claude.json"), JSON.stringify({ projects: { [repo]: { ...extra, ...toggles } } }));
+  const toggles = (root: string): Toggles => readJson(root, ".claude.json").projects[repo];
+  const keyOf = (list: string, name: string) => `projects.${repo}.${list}.${name}`;
+  const planOf = async (a: string, b: string, mirrorMode: "full" | "safe" = "full") => {
+    const preview = await mirror.previewMirror({ kind: "claude-code", members: [a, b], mirrorMode });
+    return { ...preview.plans[0]!, overwrites: preview.overwrites };
+  };
+
+  for (const mode of ["full", "safe"] as const) {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`skillOverrides merge, propagate and restore per name (${mode} mode)`, async () => {
+      const { primary, backup, a, b, stack } = await claudePair(`skills-${mode}`, mode);
+      write(path.join(primary, "settings.json"), JSON.stringify({
+        skillOverrides: { added: "off", shared: "name-only" }, hooks: { Stop: [] }, permissions: { allow: ["Bash"] },
+      }));
+      write(path.join(backup, "settings.json"), JSON.stringify({ skillOverrides: { own: "off", shared: "off" } }));
+
+      const plan = await planOf(a, b, mode);
+      const skillKeys = plan.keys.filter((k) => k.key.startsWith("skillOverrides"));
+      expect(skillKeys).toEqual([
+        { file: "settings.json", key: "skillOverrides.added", action: "add" },
+        { file: "settings.json", key: "skillOverrides.shared", action: "update" },
+      ]);
+      expect(plan.backups).toContain("settings.json:skillOverrides.shared");
+      expect(plan.overwrites).toBe(true);
+
+      await mirror.mirrorStack(stack, {});
+      const merged = readJson(backup, "settings.json");
+      expect(merged.skillOverrides).toEqual({ own: "off", added: "off", shared: "name-only" });
+      expect("hooks" in merged).toBe(mode === "full");
+      expect("permissions" in merged).toBe(mode === "full");
+      const p = await provs();
+      expect((await p.get(b, "settings.json", "skillOverrides.added"))?.preexisted).toBe(false);
+      expect((await p.get(b, "settings.json", "skillOverrides.shared"))?.preexisted).toBe(true);
+      expect(await p.get(b, "settings.json", "skillOverrides.own")).toBeNull();
+
+      // The primary drops everything: only what the mirror added leaves.
+      write(path.join(primary, "settings.json"), JSON.stringify({}));
+      await mirror.mirrorStack(stack, {});
+      expect(readJson(backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "name-only" });
+
+      const restored = await mirror.restoreMirror(b);
+      expect(restored.restored).toContain("settings.json:skillOverrides.shared");
+      expect(readJson(backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "off" });
+    });
+  }
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a skillOverrides row an earlier build recorded as one key is split: its names still propagate and restore", async () => {
+    const crypto = await import("node:crypto");
+    const hashOf = (sortedJson: string) => crypto.createHash("sha256").update(sortedJson).digest("hex");
+    const wholeRow = { scope: "key" as const, path: "settings.json", key: "skillOverrides", srcMtimeMs: null, srcSize: null, updatedAt: 1 };
+    const p = await provs();
+    const backups = await import("./harness-mirror-backup.ts");
+
+    // The object was the mirror's own, and a skill is switched back on.
+    const one = await claudePair("skills-legacy-added");
+    write(path.join(one.primary, "settings.json"), JSON.stringify({ skillOverrides: { keep: "off" } }));
+    write(path.join(one.backup, "settings.json"), JSON.stringify({ skillOverrides: { back: "off", keep: "off" } }));
+    await p.upsert({ ...wholeRow, harnessId: one.b, stackId: one.stack.id, valueHash: hashOf('{"back":"off","keep":"off"}'), preexisted: false, backupRef: null });
+    expect((await planOf(one.a, one.b)).keys).toEqual([{ file: "settings.json", key: "skillOverrides.back", action: "remove" }]);
+    expect((await p.listForPath(one.b, "settings.json")).map((r) => r.key)).toEqual(["skillOverrides"]);
+    await mirror.mirrorStack(one.stack, {});
+    expect(readJson(one.backup, "settings.json").skillOverrides).toEqual({ keep: "off" });
+    expect((await p.listForPath(one.b, "settings.json")).map((r) => r.key)).toEqual(["skillOverrides.keep"]);
+
+    // The account had switches of its own: they survive, and Restore brings
+    // back the one that was overwritten.
+    const two = await claudePair("skills-legacy-own");
+    write(path.join(two.primary, "settings.json"), JSON.stringify({ skillOverrides: { shared: "off" } }));
+    write(path.join(two.backup, "settings.json"), JSON.stringify({ skillOverrides: { gone: "off", own: "off", shared: "off" } }));
+    const ref = await backups.backupKeyOriginal(two.b, "settings.json", "skillOverrides", { own: "off", shared: "name-only" });
+    await p.upsert({ ...wholeRow, harnessId: two.b, stackId: two.stack.id, valueHash: hashOf('{"gone":"off","own":"off","shared":"off"}'), preexisted: true, backupRef: ref });
+    await mirror.mirrorStack(two.stack, {});
+    expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "off" });
+    await mirror.restoreMirror(two.b);
+    expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "name-only" });
+
+    // Restored straight after the update, before any mirror split the row.
+    const three = await claudePair("skills-legacy-restore");
+    write(path.join(three.backup, "settings.json"), JSON.stringify({ model: "opus", skillOverrides: { back: "off" } }));
+    await p.upsert({ ...wholeRow, harnessId: three.b, stackId: three.stack.id, valueHash: hashOf('{"back":"off"}'), preexisted: false, backupRef: null });
+    expect((await mirror.restoreMirror(three.b)).removed).toEqual(["settings.json:skillOverrides"]);
+    expect(readJson(three.backup, "settings.json")).toEqual({ model: "opus" });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("on/off lists merge per entry: added, removed only when the mirror added it, backup-only and other fields kept", async () => {
+    const { primary, backup, a, b, stack } = await claudePair("toggle-entries");
+    setToggles(primary, { disabledMcpServers: ["shared", "plugin:p:srv", "claude.ai Notes"], enabledMcpServers: ["builtin"] }, {
+      enabledMcpjsonServers: ["approved"], hasTrustDialogAccepted: true,
+    });
+    setToggles(backup, { disabledMcpServers: ["mine", "shared"] }, { history: ["h"] });
+
+    const plan = await planOf(a, b);
+    expect(plan.keys).toEqual([
+      { file: ".claude.json", key: keyOf("disabledMcpServers", "plugin:p:srv"), action: "add" },
+      { file: ".claude.json", key: keyOf("disabledMcpServers", "claude.ai Notes"), action: "add" },
+      { file: ".claude.json", key: keyOf("enabledMcpServers", "builtin"), action: "add" },
+    ]);
+    expect(plan.overwrites).toBe(false);
+
+    await mirror.mirrorStack(stack, {});
+    expect(readJson(backup, ".claude.json").projects[repo]).toEqual({
+      history: ["h"],
+      disabledMcpServers: ["mine", "shared", "plugin:p:srv", "claude.ai Notes"],
+      enabledMcpServers: ["builtin"],
+    });
+    const p = await provs();
+    expect((await p.listForPath(b, ".claude.json")).filter((r) => r.scope === "key").map((r) => r.key).sort()).toEqual([
+      keyOf("disabledMcpServers", "claude.ai Notes"), keyOf("disabledMcpServers", "plugin:p:srv"), keyOf("enabledMcpServers", "builtin"),
+    ]);
+
+    // Nothing to do: nothing planned, nothing rewritten.
+    const before = readFileSync(path.join(backup, ".claude.json"), "utf8");
+    expect((await mirror.mirrorStack(stack, {})).copied).toEqual([]);
+    expect(readFileSync(path.join(backup, ".claude.json"), "utf8")).toBe(before);
+
+    // `shared` was the backup's own too, so it stays; the mirror's own two go.
+    setToggles(primary, { disabledMcpServers: ["plugin:p:srv"], enabledMcpServers: [] });
+    expect((await planOf(a, b)).keys.map((k) => `${k.action} ${k.key}`)).toEqual([
+      `remove ${keyOf("disabledMcpServers", "claude.ai Notes")}`, `remove ${keyOf("enabledMcpServers", "builtin")}`,
+    ]);
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup)).toMatchObject({ disabledMcpServers: ["mine", "shared", "plugin:p:srv"], enabledMcpServers: [] });
+
+    const restored = await mirror.restoreMirror(b);
+    expect(restored.removed).toEqual([`.claude.json:${keyOf("disabledMcpServers", "plugin:p:srv")}`]);
+    expect(toggles(backup)).toMatchObject({ disabledMcpServers: ["mine", "shared"] });
+    expect(await p.list(b)).toEqual([]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a server moved from disabled to enabled on the primary leaves the backup's disabled list (mirror-added name)", async () => {
+    const { primary, backup, b, stack } = await claudePair("toggle-move", "safe");
+    setToggles(primary, { disabledMcpServers: ["srv"] });
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup)).toEqual({ disabledMcpServers: ["srv"] });
+    setToggles(primary, { disabledMcpServers: [], enabledMcpServers: ["srv"] });
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup)).toEqual({ disabledMcpServers: [], enabledMcpServers: ["srv"] });
+    const p = await provs();
+    expect(await p.get(b, ".claude.json", keyOf("disabledMcpServers", "srv"))).toBeNull();
+    // And back again.
+    setToggles(primary, { disabledMcpServers: ["srv"], enabledMcpServers: [] });
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup)).toEqual({ disabledMcpServers: ["srv"], enabledMcpServers: [] });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the backup's own disabled entry yields to a primary that has the server enabled, is saved, and Restore puts it back", async () => {
+    const { primary, backup, a, b, stack } = await claudePair("toggle-conflict");
+    setToggles(primary, { enabledMcpServers: ["srv"] });
+    setToggles(backup, { disabledMcpServers: ["srv", "mine"] });
+    const key = keyOf("disabledMcpServers", "srv");
+    const plan = await planOf(a, b);
+    expect(plan.keys).toContainEqual({ file: ".claude.json", key, action: "remove" });
+    expect(plan.backups).toEqual([`.claude.json:${key}`]);
+    expect(plan.overwrites).toBe(true);
+
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup)).toEqual({ disabledMcpServers: ["mine"], enabledMcpServers: ["srv"] });
+    // A second run changes nothing and keeps the way back.
+    await mirror.mirrorStack(stack, {});
+    expect((await planOf(a, b)).keys).toEqual([]);
+
+    const restored = await mirror.restoreMirror(b);
+    expect(restored.restored).toEqual([`.claude.json:${key}`]);
+    expect(restored.removed).toEqual([`.claude.json:${keyOf("enabledMcpServers", "srv")}`]);
+    expect(restored.warnings).toEqual([]);
+    expect(toggles(backup)).toEqual({ disabledMcpServers: ["mine", "srv"], enabledMcpServers: [] });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Restore never leaves a server in both lists after the account switched it itself", async () => {
+    // Switched the other way: its choice stays, the original is not put back.
+    const one = await claudePair("toggle-restore-other");
+    setToggles(one.primary, { enabledMcpServers: ["srv"] });
+    setToggles(one.backup, { disabledMcpServers: ["srv"] });
+    await mirror.mirrorStack(one.stack, {});
+    setToggles(one.primary, {});
+    await mirror.mirrorStack(one.stack, {});
+    setToggles(one.backup, { disabledMcpServers: [], enabledMcpServers: ["srv"] });
+    const kept = await mirror.restoreMirror(one.b);
+    expect(kept.kept).toEqual([`.claude.json:${keyOf("disabledMcpServers", "srv")}`]);
+    expect(kept.warnings.some((w) => w.includes("switched the server the other way"))).toBe(true);
+    expect(toggles(one.backup)).toEqual({ disabledMcpServers: [], enabledMcpServers: ["srv"] });
+
+    // Switched back to the original: nothing left to do, nothing to report.
+    const two = await claudePair("toggle-restore-same");
+    setToggles(two.primary, { enabledMcpServers: ["srv"] });
+    setToggles(two.backup, { disabledMcpServers: ["srv"] });
+    await mirror.mirrorStack(two.stack, {});
+    setToggles(two.backup, { disabledMcpServers: ["srv"], enabledMcpServers: [] });
+    const done = await mirror.restoreMirror(two.b);
+    expect(done.kept).toEqual([]);
+    expect(done.warnings).toEqual([]);
+    expect(toggles(two.backup)).toEqual({ disabledMcpServers: ["srv"], enabledMcpServers: [] });
+    expect(await (await provs()).list(two.b)).toEqual([]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a switch made on a backup and claimed for the mirror follows the primary; an unclaimed one is the account's own", async () => {
+    const p = await provs();
+    const key = keyOf("disabledMcpServers", "srv");
+    for (const claimed of [true, false]) {
+      const { primary, backup, b, stack } = await claudePair(`claim-${claimed}`);
+      setToggles(primary, {});
+      await mirror.mirrorStack(stack, {});
+      // Off in a session on the backup, and the same switch on the primary.
+      setToggles(backup, { disabledMcpServers: ["mine", "srv"] });
+      setToggles(primary, { disabledMcpServers: ["srv"] });
+      const text = readFileSync(path.join(backup, ".claude.json"), "utf8");
+      if (claimed) await mirror.claimServerSwitch(b, repo, "srv");
+      expect(readFileSync(path.join(backup, ".claude.json"), "utf8")).toBe(text);
+      await mirror.mirrorStack(stack, {});
+      expect((await p.get(b, ".claude.json", key))?.preexisted).toBe(claimed ? false : undefined);
+      expect(await p.get(b, ".claude.json", keyOf("disabledMcpServers", "mine"))).toBeNull();
+      // On again from the primary.
+      setToggles(primary, { disabledMcpServers: [] });
+      await mirror.mirrorStack(stack, {});
+      expect(toggles(backup).disabledMcpServers).toEqual(claimed ? ["mine"] : ["mine", "srv"]);
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a claim replaces a preexisted row, and Restore then removes the entry", async () => {
+    const { primary, backup, a, b, stack } = await claudePair("claim-restore");
+    const p = await provs();
+    const key = keyOf("disabledMcpServers", "srv");
+    setToggles(primary, { enabledMcpServers: ["srv"] });
+    setToggles(backup, { disabledMcpServers: ["srv"] });
+    await mirror.mirrorStack(stack, {});
+    expect((await p.get(b, ".claude.json", key))?.preexisted).toBe(true);
+    for (const root of [backup, primary]) setToggles(root, { disabledMcpServers: ["srv"], enabledMcpServers: [] });
+    await mirror.claimServerSwitch(b, repo, "srv");
+    expect(await p.get(b, ".claude.json", key)).toMatchObject({ preexisted: false, backupRef: null, stackId: stack.id });
+    const { readKeyBackup } = await import("./harness-mirror-backup.ts");
+    expect(await readKeyBackup(b, ".claude.json", key)).toEqual({ found: false });
+    await mirror.mirrorStack(stack, {});
+    const restored = await mirror.restoreMirror(b);
+    expect(restored.removed).toEqual([`.claude.json:${key}`]);
+    expect(restored.warnings).toEqual([]);
+    expect(toggles(backup)).toEqual({ disabledMcpServers: [], enabledMcpServers: [] });
+
+    // Nothing to claim: the primary, an unstacked account, another repository
+    // or server, and an entry that is not there.
+    const lone = alias(unique("claim-lone"), mkdtempSync(path.join(tmpdir(), "agetor-claim-lone-")));
+    setToggles(dbm.harnesses.get(lone)!.home!, { disabledMcpServers: ["srv"] });
+    setToggles(backup, { disabledMcpServers: ["srv"] });
+    await mirror.claimServerSwitch(a, repo, "srv");
+    await mirror.claimServerSwitch(lone, repo, "srv");
+    await mirror.claimServerSwitch(b, "/work/other", "srv");
+    await mirror.claimServerSwitch(b, repo, "missing");
+    for (const id of [a, lone, b]) expect(await p.list(id)).toEqual([]);
+    await mirror.claimServerSwitch(b, repo, "srv");
+    expect((await p.list(b)).map((r) => r.key)).toEqual([key]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("withAccountConfigLock is the chain the mirror and Restore run on", async () => {
+    const { primary, backup, b, stack } = await claudePair("account-lock");
+    const other = await claudePair("account-lock-other");
+    write(path.join(primary, "settings.json"), JSON.stringify({ skillOverrides: { one: "off" } }));
+    write(path.join(other.primary, "settings.json"), JSON.stringify({ skillOverrides: { two: "off" } }));
+    const order: string[] = [];
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const locked = mirror.withAccountConfigLock(b, async () => {
+      await released;
+      order.push("lock");
+      return 7;
+    });
+    const mirrored = mirror.mirrorStack(stack, {}).then(() => order.push("mirror"));
+    const restored = mirror.restoreMirror(b).then(() => order.push("restore"));
+    // Another account is not held up: its whole mirror is the sign that this
+    // one had its chance to run.
+    await mirror.mirrorStack(other.stack, {});
+    expect(existsSync(path.join(other.backup, "settings.json"))).toBe(true);
+    expect(order).toEqual([]);
+    expect(existsSync(path.join(backup, "settings.json"))).toBe(false);
+    release();
+    expect(await locked).toBe(7);
+    await Promise.all([mirrored, restored]);
+    expect(order[0]).toBe("lock");
+    expect([...order].sort()).toEqual(["lock", "mirror", "restore"]);
+
+    // The other way round: the lock waits for a mirror in the middle of its run.
+    write(path.join(primary, "settings.json"), JSON.stringify({ skillOverrides: { three: "off" } }));
+    const hold = mirror.holdMirrorForTests(b, "after-copy");
+    const running = mirror.mirrorStack(stack, {});
+    await hold.reached;
+    let seen: unknown;
+    const after = mirror.withAccountConfigLock(b, async () => { seen = readJson(backup, "settings.json").skillOverrides; });
+    await mirror.mirrorStack(other.stack, {});
+    expect(seen).toBeUndefined();
+    hold.release();
+    await Promise.all([running, after]);
+    expect(seen).toMatchObject({ three: "off" });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a change under the primary's lock followed by a mirror reaches the backup, and a failed change frees the lock", async () => {
+    const { primary, backup, a, stack } = await claudePair("account-lock-then-mirror");
+    await expect(mirror.withAccountConfigLock(a, async () => { throw new Error("claude refused"); })).rejects.toThrow("claude refused");
+    await mirror.withAccountConfigLock(a, async () => { setToggles(primary, { disabledMcpServers: ["srv"] }); });
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup)).toEqual({ disabledMcpServers: ["srv"] });
+  });
+});

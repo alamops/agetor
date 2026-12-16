@@ -12,11 +12,12 @@
  * Safe mode skips settings hooks, permissions and every command setting
  * (status lines, file suggestion, process wrapper, policy and credential
  * helpers; Codex: notify) and every env var that runs a command
- * (`NODE_OPTIONS`, `BASH_ENV`, `*_HELPER`, …); plugins and MCP servers are
- * still mirrored. Full mode copies them, and the primary's `hooks`/
- * `permissions` objects replace the backup's. Login and login-selecting
- * settings (`apiKeyHelper`, `forceLoginMethod`, the AWS/GCP/proxy auth
- * helpers, …) never cross in either mode.
+ * (`NODE_OPTIONS`, `BASH_ENV`, `*_HELPER`, …); plugins, MCP servers, skill
+ * switches and the per-repository server on/off lists are still mirrored. Full
+ * mode copies them, and the primary's `hooks`/`permissions` objects replace the
+ * backup's. Login and login-selecting settings (`apiKeyHelper`,
+ * `forceLoginMethod`, the AWS/GCP/proxy auth helpers, …) never cross in either
+ * mode.
  *
  * Every account root is resolved lexically before the mirror touches it, and a
  * root that now resolves into a macOS-protected home folder it was not saved
@@ -144,7 +145,7 @@ import {
   type MirrorProvenanceRow,
 } from "./harness-mirror-provenance.ts";
 import { nonBlankRootValue, ROOT_ENV_KEYS } from "../shared/harness-config-root.ts";
-import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor } from "./harness-stacks.ts";
+import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor, harnessStacks } from "./harness-stacks.ts";
 import { dataDir, harnesses } from "./db-async.ts";
 
 export interface MirrorResult {
@@ -353,6 +354,25 @@ function emptyPlan(harnessId: string, label: string): MirrorPlan {
  *  write to one account runs after the previous one settled, so a stack save
  *  and a swap (or two swaps) never interleave writes into the same files. */
 const destinationTails = new Map<string, Promise<void>>();
+
+/**
+ * Run `fn` alone in one account's queue: the same promise chain
+ * ({@link serializeForDestination}) every mirror write, preview and Restore of
+ * that account runs on, so a change Agetor itself makes to the account's
+ * configuration never overlaps one of them. Pass the resolved account's own id
+ * (`harness.id`), the key the mirror uses.
+ *
+ * It must not be re-entered. A call for the same account from inside `fn`
+ * waits for `fn` itself and never returns, and `mirrorStack`, `mirrorForSwap`,
+ * `previewMirror`, `restoreMirror`, `claimServerSwitch` and
+ * `deleteMirrorStateForHarness` are all such calls for every account they write. Do the change under the lock, let it
+ * go, then mirror: the mirror reads the primary without any lock and takes the
+ * backups' locks one at a time, so nothing here holds one account while waiting
+ * for another.
+ */
+export function withAccountConfigLock<T>(harnessId: string, fn: () => Promise<T>): Promise<T> {
+  return serializeForDestination(harnessId, fn);
+}
 
 function serializeForDestination<T>(harnessId: string, work: () => Promise<T>): Promise<T> {
   const previous = destinationTails.get(harnessId) ?? Promise.resolve();
@@ -1862,10 +1882,11 @@ const MAX_MIRROR_FILE_BYTES = 8 * 1024 * 1024;
  *
  * Per-key rules for every caller (see the callers' own comments):
  * - `settings.json`: this function, except that `env`, `mcpServers`,
- *   `enabledPlugins` and `extraKnownMarketplaces` entries are replaced whole
- *   per name (`SETTINGS_NAMED_CONTAINERS`), and (full mode)
+ *   `enabledPlugins`, `extraKnownMarketplaces` and `skillOverrides` entries are
+ *   replaced whole per name (`SETTINGS_NAMED_CONTAINERS`), and (full mode)
  *   `hooks`/`permissions` replace outright;
- * - `.claude.json`: only per-name replacement of the three owned structures;
+ * - `.claude.json`: only per-name replacement of the owned structures, and the
+ *   per-repository on/off lists merged name by name (`PROJECT_TOGGLE_LISTS`);
  * - plugin registries: this function for flat registries; install records by
  *   identity ({@link mergeInstallRecords}) for `installed_plugins.json`.
  */
@@ -1886,7 +1907,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** `{...backup, ...primary}` for the entries of a named structure
- *  (`mcpServers`, `enabledPlugins`, `env`): each entry is replaced whole. */
+ *  (`mcpServers`, `enabledPlugins`, `skillOverrides`, `env`): each entry is
+ *  replaced whole. */
 function replaceEntries(primary: unknown, backup: unknown): Record<string, unknown> {
   return { ...(isPlainObject(backup) ? backup : {}), ...(isPlainObject(primary) ? primary : {}) };
 }
@@ -1923,6 +1945,37 @@ function setAt(doc: Record<string, unknown>, segs: readonly string[], value: unk
 function deleteAt(doc: Record<string, unknown>, segs: readonly string[]): void {
   const parent = segs.length === 1 ? { found: true, value: doc } : getAt(doc, segs.slice(0, -1));
   if (parent.found && isPlainObject(parent.value)) delete parent.value[segs[segs.length - 1]!];
+}
+
+/** The value a {@link JsonEntry} names in `doc`. A list member's value is
+ *  `true`: it is there or it is not. */
+function getEntry(doc: Record<string, unknown>, entry: JsonEntry): { found: boolean; value?: unknown } {
+  const at = getAt(doc, entry.segs);
+  if (entry.member === undefined) return at;
+  return Array.isArray(at.value) && at.value.includes(entry.member) ? { found: true, value: true } : { found: false };
+}
+
+function setEntry(doc: Record<string, unknown>, entry: JsonEntry, value: unknown): void {
+  if (entry.member === undefined) return setAt(doc, entry.segs, value);
+  const list = getAt(doc, entry.segs).value;
+  setAt(doc, entry.segs, withMembers(list, [entry.member]));
+}
+
+function deleteEntry(doc: Record<string, unknown>, entry: JsonEntry): void {
+  if (entry.member === undefined) return deleteAt(doc, entry.segs);
+  const list = getAt(doc, entry.segs).value;
+  if (Array.isArray(list)) setAt(doc, entry.segs, list.filter((item) => item !== entry.member));
+}
+
+/** `list` in its own order plus the `names` it lacks, at the end. */
+function withMembers(list: unknown, names: readonly string[]): unknown[] {
+  const own: unknown[] = Array.isArray(list) ? list : [];
+  return [...own, ...names.filter((name) => !own.includes(name))];
+}
+
+/** The distinct strings of a list; nothing for any other value. */
+function listedNames(list: unknown): string[] {
+  return Array.isArray(list) ? [...new Set(list.filter((item): item is string => typeof item === "string"))] : [];
 }
 
 function cloneJson<T>(value: T): T {
@@ -2057,6 +2110,9 @@ interface JsonEntry {
   key: string;
   /** The real object path, since a name may itself contain dots. */
   segs: string[];
+  /** Set when the key is one string of the list at `segs`
+   *  (`projects.<path>.disabledMcpServers.<name>`) rather than a value. */
+  member?: string;
 }
 
 interface JsonMerge {
@@ -2069,6 +2125,9 @@ interface JsonMerge {
   backup: Record<string, unknown>;
   mergeDoc(filtered: Record<string, unknown>, backup: Record<string, unknown>): Record<string, unknown>;
   enumerate(doc: Record<string, unknown>): JsonEntry[];
+  /** Entries of the merged document that contradict what the primary says under
+   *  another key, so the merge takes them out, saving the account's own first. */
+  contradicted?(merged: Record<string, unknown>): JsonEntry[];
   /** A recorded key the current policy no longer mirrors: ownership is dropped
    *  and nothing is deleted on the backup (plan D11). */
   excluded(key: string): boolean;
@@ -2102,9 +2161,9 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
   const upserts: KeyUpsert[] = [];
   const refresh: KeyRefresh[] = [];
   for (const entry of owned) {
-    const next = getAt(merged, entry.segs);
+    const next = getEntry(merged, entry);
     if (!next.found) continue;
-    const old = getAt(m.backup, entry.segs);
+    const old = getEntry(m.backup, entry);
     const nextHash = hashValue(next.value);
     if (old.found && canonicalJson(old.value) === canonicalJson(next.value)) {
       const row = getRow(ctx, rel, entry.key);
@@ -2129,7 +2188,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
         continue;
       }
       const loc = backupIndex.get(row.key);
-      const current = loc ? getAt(m.backup, loc.segs) : { found: false };
+      const current = loc ? getEntry(m.backup, loc) : { found: false };
       if (!loc || !current.found || row.preexisted) {
         drops.push(row.key);
         continue;
@@ -2141,8 +2200,14 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
         continue;
       }
       removals.push(row.key);
-      deleteAt(merged, loc.segs);
+      deleteEntry(merged, loc);
     }
+  }
+  const foreign: ForeignRemoval[] = [];
+  for (const entry of m.contradicted?.(merged) ?? []) {
+    const row = getRow(ctx, rel, entry.key);
+    foreign.push({ key: entry.key, oldValue: getEntry(merged, entry).value, needsBackup: !row || row.preexisted });
+    deleteEntry(merged, entry);
   }
   await commitMerged(ctx, {
     rel,
@@ -2160,7 +2225,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     upserts,
     removals,
     drops,
-    foreign: [],
+    foreign,
     refresh,
   });
 }
@@ -2202,8 +2267,9 @@ interface MergedCommit {
   /** Rows to drop without touching the document. */
   drops: string[];
   /** Backup content the merge removes that the mirror never wrote (a stale
-   *  Codex subtable); saved under keys/ first and kept as a `preexisted` row
-   *  so Restore can put it back. */
+   *  Codex subtable, a server's on/off entry the primary contradicts); saved
+   *  under keys/ first and kept as a `preexisted` row so Restore can put it
+   *  back. */
   foreign: ForeignRemoval[];
   refresh: KeyRefresh[];
 }
@@ -2302,7 +2368,7 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
     if (row) await putRow(ctx, { ...row, valueHash: r.valueHash, srcMtimeMs: null, srcSize: null });
   }
   for (const key of [...c.removals, ...c.drops]) await dropRow(ctx, c.rel, key);
-  // A stale subtable that was the mirror's own and unedited just goes away; one
+  // A removed item that was the mirror's own and unedited just goes away; one
   // that was not stays as a `preexisted` row until Restore.
   for (const f of c.foreign) if (!f.needsBackup) await dropRow(ctx, c.rel, f.key);
 }
@@ -2330,8 +2396,11 @@ function renderJsonLike(doc: unknown, like: string | null): string {
 
 /** `settings.json` objects whose entries are owned, replaced and propagated
  *  per name. `extraKnownMarketplaces` is one: deep-merged as a whole key, a
- *  marketplace the primary removed stayed on every backup forever. */
-const SETTINGS_NAMED_CONTAINERS: readonly string[] = ["env", "mcpServers", "enabledPlugins", "extraKnownMarketplaces"];
+ *  marketplace the primary removed stayed on every backup forever. So is
+ *  `skillOverrides` (skill name -> on/off state), for the same reason. */
+const SETTINGS_NAMED_CONTAINERS: readonly string[] = [
+  "env", "mcpServers", "enabledPlugins", "extraKnownMarketplaces", "skillOverrides",
+];
 
 /** Merge Claude's `settings.json`, stripping the primary's provider
  *  credential and provider-selector env keys and login-bearing settings while
@@ -2341,8 +2410,9 @@ const SETTINGS_NAMED_CONTAINERS: readonly string[] = ["env", "mcpServers", "enab
  *  `hooks`/`permissions` replace the backup's (no array union — an edited hook
  *  would otherwise run twice and a revoked permission survive forever). Every
  *  other array the primary defines replaces the backup's value too, and
- *  `env`, `mcpServers`, `enabledPlugins` and `extraKnownMarketplaces` entries
- *  replace (and are owned, so a primary removal propagates) per name. */
+ *  `env`, `mcpServers`, `enabledPlugins`, `extraKnownMarketplaces` and
+ *  `skillOverrides` entries replace (and are owned, so a primary removal
+ *  propagates) per name. */
 async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
   const rel = "settings.json";
   const toPath = path.join(ctx.toRoot, rel);
@@ -2352,6 +2422,8 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
   const backup = parseJsonObject(texts.backupText ?? "{}");
   if (!raw) return void warn(ctx, "settings.json: primary file is not a JSON object — left alone");
   if (!backup) return void warn(ctx, "settings.json: backup file is not a JSON object — left alone");
+
+  await splitWholeKeyRow(ctx, rel, "skillOverrides", backup);
 
   const safe = ctx.safe;
   const filtered: Record<string, unknown> = { ...raw };
@@ -2446,16 +2518,68 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
   });
 }
 
+/**
+ * Turn the one row an earlier build recorded for a whole object into a row per
+ * name. Without it the names that build copied would have no owner: switched
+ * back on the primary, a skill would stay off on the backup for good. Only an
+ * unedited object is split, since only there is it known who wrote each name;
+ * any other row keeps its own rules.
+ */
+async function splitWholeKeyRow(ctx: MirrorCtx, rel: string, container: string, backup: Record<string, unknown>): Promise<void> {
+  const whole = getRow(ctx, rel, container);
+  const current = ownProp(backup, container) ? backup[container] : undefined;
+  if (!whole || isUnownedRow(whole) || !isPlainObject(current) || hashValue(current) !== whole.valueHash) return;
+  let original: Record<string, unknown> = {};
+  if (whole.preexisted) {
+    const saved = await readKeyBackup(ctx.harnessId, rel, container);
+    if (!saved.found || !isPlainObject(saved.value)) return;
+    original = saved.value;
+  }
+  for (const [name, value] of Object.entries(current)) {
+    const key = `${container}.${name}`;
+    const had = ownProp(original, name);
+    // The account's own, untouched by the mirror: no row, like any other.
+    if (had && canonicalJson(original[name]) === canonicalJson(value)) continue;
+    const row = {
+      scope: "key" as const, path: rel, key, valueHash: hashValue(value),
+      srcMtimeMs: null, srcSize: null, preexisted: had, backupRef: had ? whole.backupRef : null,
+    };
+    if (ctx.dry) {
+      // The plan must decide on the same rows a real run would have.
+      ctx.rows.set(rowId(rel, key), { ...row, harnessId: ctx.harnessId, stackId: ctx.stackId, updatedAt: whole.updatedAt });
+      continue;
+    }
+    if (!(await accountAlive(ctx))) return;
+    if (had) row.backupRef = await backupKeyOriginal(ctx.harnessId, rel, key, original[name], { force: true });
+    await putRow(ctx, row);
+  }
+  if (ctx.dry) ctx.rows.delete(rowId(rel, container));
+  else await dropRow(ctx, rel, container, true);
+}
+
 // ---- .claude.json ----------------------------------------------------------
+
+/** The two lists of server names in a `projects.<path>` entry where Claude
+ *  stores a server switched off or on for that repository. A name belongs in
+ *  one of them at most. */
+const PROJECT_TOGGLE_LISTS = ["disabledMcpServers", "enabledMcpServers"] as const;
+
+/** The other list of the pair. */
+function oppositeToggleList(list: string): string {
+  return list === PROJECT_TOGGLE_LISTS[0] ? PROJECT_TOGGLE_LISTS[1] : PROJECT_TOGGLE_LISTS[0];
+}
 
 /**
  * Merge only the user-level keys of Claude's `.claude.json` blob that carry
- * configuration: `mcpServers`, `enabledPlugins`, and the `mcpServers` of each
- * project path (`claude mcp add` defaults to project scope). The blob also
- * holds session/project state (trust dialogs, history, allowed tools) and an
- * account id; none of it is copied. Every server entry is replaced whole by
+ * configuration: `mcpServers`, `enabledPlugins`, and for each project path its
+ * `mcpServers` (`claude mcp add` defaults to project scope) and its server
+ * on/off lists ({@link PROJECT_TOGGLE_LISTS}). The blob also holds
+ * session/project state (trust dialogs, history, allowed tools) and an account
+ * id; none of it is copied. Every server entry is replaced whole by
  * name — a union would leave the old and new `args` of a server side by side —
- * and backup-only entries survive.
+ * and backup-only entries survive. The lists merge name by name, and a name the
+ * primary has in one list leaves the backup's other one, whoever put it there:
+ * a server both on and off would mean whatever Claude checks first.
  */
 async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness): Promise<void> {
   const rel = ".claude.json";
@@ -2491,10 +2615,14 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
       if (isPlainObject(f.projects)) {
         const projects: Record<string, unknown> = isPlainObject(b.projects) ? { ...b.projects } : {};
         for (const [projectPath, value] of Object.entries(f.projects)) {
-          if (!isPlainObject(value) || !isPlainObject(value.mcpServers)) continue;
+          if (!isPlainObject(value)) continue;
           const existing = ownProp(projects, projectPath) ? projects[projectPath] : undefined;
           const project: Record<string, unknown> = isPlainObject(existing) ? { ...existing } : {};
-          setOwn(project, "mcpServers", replaceEntries(value.mcpServers, project.mcpServers));
+          if (isPlainObject(value.mcpServers)) setOwn(project, "mcpServers", replaceEntries(value.mcpServers, project.mcpServers));
+          for (const list of PROJECT_TOGGLE_LISTS) {
+            const names = listedNames(value[list]);
+            if (names.length > 0) setOwn(project, list, withMembers(project[list], names));
+          }
           setOwn(projects, projectPath, project);
         }
         setOwn(merged, "projects", projects);
@@ -2502,12 +2630,74 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
       return merged;
     },
     enumerate: enumerateClaudeJson,
+    contradicted: (merged) => enumerateClaudeJson(merged).filter((entry) => {
+      if (entry.member === undefined) return false;
+      const [, projectPath, list] = entry.segs;
+      const other = { ...entry, segs: ["projects", projectPath!, oppositeToggleList(list!)] };
+      return getEntry(filtered, other).found && !getEntry(filtered, entry).found;
+    }),
     excluded: () => false,
   });
 }
 
-/** The importable slice of a `.claude.json`: the three owned structures and
- *  nothing else, so no other per-project field can cross. */
+/**
+ * Make the mirror the owner of a server switch Claude itself stored in a
+ * backup's `.claude.json`. Switching a server from a session on a backup writes
+ * the entry there, and Agetor makes the same switch on the primary; the next
+ * mirror then finds the two equal, takes the entry for the account's own and
+ * would keep it after the primary switches back. `name`'s entries under
+ * `repoKey` get the row a mirror that had added them would have written, and an
+ * original saved for one goes: the switch is the stack's now, so Restore
+ * removes it.
+ *
+ * Call it after the switch is on both accounts and before the mirror, which
+ * removes an owned entry the primary does not have. It does nothing for a
+ * primary, an unstacked account or an entry that is not there, and never edits
+ * the file. It takes the account's lock ({@link withAccountConfigLock}), so
+ * never call it under that lock.
+ */
+export async function claimServerSwitch(harnessId: string, repoKey: string, name: string): Promise<void> {
+  const id = (await harnesses.getByIdOrKind(harnessId))?.id ?? harnessId;
+  await serializeForDestination(id, () => claimSwitchOf(id, repoKey, name));
+}
+
+async function claimSwitchOf(harnessId: string, repoKey: string, name: string): Promise<void> {
+  const rel = ".claude.json";
+  const harness = await harnesses.getByIdOrKind(harnessId);
+  if (harness?.kind !== "claude-code") return;
+  const stack = await harnessStacks.getByMember(harnessId);
+  if (!stack || stack.members[0]?.harnessId === harnessId) return;
+  const skip = (reason: string) => console.warn(`[harness-mirror] could not record a server switch as the mirror's: ${reason}`);
+  const root = mirrorRootFor(harness);
+  const base = claudeJsonDirFor(harness);
+  const redirected = rootsRedirectRefusal([[base, "this account's .claude.json directory"]]);
+  if (redirected) return skip(redirected);
+  // A row describes the folder the mirror last wrote into (see mirrorOne).
+  const recorded = await mirrorSources.get(harnessId);
+  if (recorded !== null && recorded.backupRoot !== ""
+    && folderDifferences(recorded.backupRoot, folderSourceOf(harness, root).root).some((d) => d.line === 1)) {
+    return skip("this account's .claude.json folder is not the one the mirror last wrote into");
+  }
+  const file = path.join(base, rel);
+  const state = destinationState(base, file);
+  if (state === "absent") return;
+  // The read refuses a symlinked file itself.
+  const read = state === "unsafe" ? null : readTextIfRegular(file, MAX_MIRROR_FILE_BYTES);
+  const doc = read?.ok ? parseJsonObject(read.text) : null;
+  if (!doc) return skip(`${rel} could not be read safely as a JSON object`);
+  for (const entry of enumerateClaudeJson(doc)) {
+    if (entry.member !== name || entry.segs[1] !== repoKey) continue;
+    const { value } = getEntry(doc, entry);
+    await mirrorProvenance.upsert({
+      harnessId, stackId: stack.id, scope: "key", path: rel, key: entry.key, valueHash: hashValue(value),
+      srcMtimeMs: null, srcSize: null, preexisted: false, backupRef: null, updatedAt: Date.now(),
+    });
+    await removeBackupEntry(harnessId, "key", rel, entry.key);
+  }
+}
+
+/** The importable slice of a `.claude.json`: the owned structures and nothing
+ *  else, so no other per-project field can cross. */
 function claudeJsonOwned(raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const container of ["mcpServers", "enabledPlugins"]) {
@@ -2516,9 +2706,14 @@ function claudeJsonOwned(raw: Record<string, unknown>): Record<string, unknown> 
   if (isPlainObject(raw.projects)) {
     const projects: Record<string, unknown> = {};
     for (const [projectPath, value] of Object.entries(raw.projects)) {
-      if (isPlainObject(value) && isPlainObject(value.mcpServers)) {
-        setOwn(projects, projectPath, { mcpServers: value.mcpServers });
+      if (!isPlainObject(value)) continue;
+      const project: Record<string, unknown> = {};
+      if (isPlainObject(value.mcpServers)) project.mcpServers = value.mcpServers;
+      for (const list of PROJECT_TOGGLE_LISTS) {
+        const names = listedNames(value[list]);
+        if (names.length > 0) project[list] = names;
       }
+      if (Object.keys(project).length > 0) setOwn(projects, projectPath, project);
     }
     if (Object.keys(projects).length > 0) setOwn(out, "projects", projects);
   }
@@ -2529,9 +2724,14 @@ function enumerateClaudeJson(doc: Record<string, unknown>): JsonEntry[] {
   const out = enumerateNamed(doc, ["mcpServers", "enabledPlugins"], false);
   if (isPlainObject(doc.projects)) {
     for (const [projectPath, value] of Object.entries(doc.projects)) {
-      if (!isPlainObject(value) || !isPlainObject(value.mcpServers)) continue;
-      for (const name of Object.keys(value.mcpServers)) {
+      if (!isPlainObject(value)) continue;
+      for (const name of isPlainObject(value.mcpServers) ? Object.keys(value.mcpServers) : []) {
         out.push({ key: `projects.${projectPath}.mcpServers.${name}`, segs: ["projects", projectPath, "mcpServers", name] });
+      }
+      for (const list of PROJECT_TOGGLE_LISTS) {
+        for (const name of listedNames(value[list])) {
+          out.push({ key: `projects.${projectPath}.${list}.${name}`, segs: ["projects", projectPath, list], member: name });
+        }
       }
     }
   }
@@ -3439,21 +3639,27 @@ function replaceTomlKey(text: string, key: string, replacement: string | null): 
   return `${[top, ...rest].filter(Boolean).join("\n\n")}\n`;
 }
 
-/** The object path of a provenance key in a JSON file (the key string joins
- *  names with dots, and a name may itself contain dots). */
-function segsForKey(rel: string, key: string, doc: Record<string, unknown>): string[] {
-  if (rel === ".claude.json" && key.startsWith("projects.") && isPlainObject(doc.projects)) {
-    for (const projectPath of Object.keys(doc.projects)) {
-      const prefix = `projects.${projectPath}.mcpServers.`;
-      if (key.startsWith(prefix)) return ["projects", projectPath, "mcpServers", key.slice(prefix.length)];
+/** Where a provenance key that a JSON file no longer holds belongs (the key
+ *  string joins names with dots, and a name may itself contain dots). */
+function entryForKey(rel: string, key: string, doc: Record<string, unknown>): JsonEntry {
+  if (rel === ".claude.json" && key.startsWith("projects.")) {
+    const inProject = (projectPath: string, container: string, name: string): JsonEntry => container === "mcpServers"
+      ? { key, segs: ["projects", projectPath, container, name] }
+      : { key, segs: ["projects", projectPath, container], member: name };
+    const containers = ["mcpServers", ...PROJECT_TOGGLE_LISTS];
+    for (const projectPath of isPlainObject(doc.projects) ? Object.keys(doc.projects) : []) {
+      for (const container of containers) {
+        const prefix = `projects.${projectPath}.${container}.`;
+        if (key.startsWith(prefix)) return inProject(projectPath, container, key.slice(prefix.length));
+      }
     }
-    const m = /^projects\.(.*)\.mcpServers\.(.*)$/.exec(key);
-    if (m) return ["projects", m[1]!, "mcpServers", m[2]!];
+    const m = new RegExp(`^projects\\.(.*)\\.(${containers.join("|")})\\.(.*)$`).exec(key);
+    if (m) return inProject(m[1]!, m[2]!, m[3]!);
   }
   for (const container of [...SETTINGS_NAMED_CONTAINERS, "plugins"]) {
-    if (key.startsWith(`${container}.`)) return [container, key.slice(container.length + 1)];
+    if (key.startsWith(`${container}.`)) return { key, segs: [container, key.slice(container.length + 1)] };
   }
-  return [key];
+  return { key, segs: [key] };
 }
 
 function enumeratorFor(rel: string): ((doc: Record<string, unknown>) => JsonEntry[]) | null {
@@ -3754,6 +3960,13 @@ interface KeyRestore {
   done: MirrorProvenanceRow[];
 }
 
+/** True for an on/off entry whose server `doc` has in the pair's other list. */
+function switchedTheOtherWay(doc: Record<string, unknown>, entry: JsonEntry): boolean {
+  if (entry.member === undefined) return false;
+  const list = entry.segs[entry.segs.length - 1]!;
+  return getEntry(doc, { ...entry, segs: [...entry.segs.slice(0, -1), oppositeToggleList(list)] }).found;
+}
+
 async function restoreJsonKeys(
   harnessId: string,
   rel: string,
@@ -3771,20 +3984,30 @@ async function restoreJsonKeys(
   const index = new Map(enumerate(doc).map((e) => [e.key, e] as const));
   const done: MirrorProvenanceRow[] = [];
   let changed = false;
-  for (const row of rows) {
-    const loc = index.get(row.key);
-    const current = loc ? getAt(doc, loc.segs) : { found: false };
+  // What the mirror added goes first: a server it switched the other way must
+  // be out of one on/off list before the original goes back into the other.
+  for (const row of [...rows.filter((r) => !r.preexisted), ...rows.filter((r) => r.preexisted)]) {
+    // A row an earlier build wrote for a whole object that is per name now.
+    const wholeObject = rel === "settings.json" && SETTINGS_NAMED_CONTAINERS.includes(row.key);
+    const loc = index.get(row.key) ?? (wholeObject ? { key: row.key, segs: [row.key] } : undefined);
+    const current = loc ? getEntry(doc, loc) : { found: false };
     const name = `${rel}:${row.key}`;
     const untouched = current.found && row.valueHash !== null && hashValue(current.value) === row.valueHash;
     if (row.preexisted) {
       const original = await readKeyBackup(harnessId, rel, row.key);
       if (!original.found) {
         failed(`${name}: the saved original is missing — left alone`);
+      } else if (current.found && loc?.member !== undefined) {
+        // The account put the name back itself: the original is in place.
+        done.push(row);
       } else if (current.found && !untouched) {
         result.kept.push(name);
         failed(`${name}: edited since the mirror wrote it — kept, original not restored`);
+      } else if (switchedTheOtherWay(doc, entryForKey(rel, row.key, doc))) {
+        result.kept.push(name);
+        failed(`${name}: this account has since switched the server the other way — kept, original not restored`);
       } else {
-        setAt(doc, loc?.segs ?? segsForKey(rel, row.key, doc), original.value);
+        setEntry(doc, loc ?? entryForKey(rel, row.key, doc), original.value);
         result.restored.push(name);
         done.push(row);
         changed = true;
@@ -3792,7 +4015,7 @@ async function restoreJsonKeys(
     } else if (!loc || !current.found) {
       done.push(row);
     } else if (untouched) {
-      deleteAt(doc, loc.segs);
+      deleteEntry(doc, loc);
       result.removed.push(name);
       done.push(row);
       changed = true;

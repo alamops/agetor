@@ -13,6 +13,8 @@
  * a signed answer, like a permission card). Its two labels, "Trust" and "Don't trust", are accepted ONLY when the prompt text
  * is that card's (`isClaudeTrustCard`): on any other card they stay `unknown`. On the trust card nothing else is accepted,
  * not even "Yes": the card offers exactly two rows.
+ *
+ * The MCP link card (`isClaudeLinkCard`) is recognised here too, for the webview's "Open link"; its rows stay `unknown` to a phone.
  * Pure: no imports from either process.
  */
 
@@ -45,6 +47,10 @@ export const CLAUDE_TRUST_CARD_TITLE = "Trust these folders for Claude Code?";
 /** The trust card's two rows, exactly as the card (and the phone) shows them. */
 export const CLAUDE_TRUST_LABEL_TRUST = "Trust";
 export const CLAUDE_TRUST_LABEL_DONT_TRUST = "Don't trust";
+
+/** The MCP link card's two rows, exactly as `buildLinkCard` (src/bun/claude-cards.ts) writes them. */
+export const CLAUDE_LINK_LABEL_CONTINUE = "I opened the link";
+export const CLAUDE_LINK_LABEL_DECLINE = "Decline";
 
 const PLAN_AUTO = "Yes, and use auto mode";
 const PLAN_MANUAL = "Yes, manually approve edits";
@@ -84,6 +90,31 @@ export function isClaudeTrustCard(promptText: string): boolean {
   const lines = promptText.split("\n");
   if (lines.length < 2 || lines[0] !== CLAUDE_TRUST_CARD_TITLE) return false;
   return lines.slice(1).every((l) => l.startsWith("  ") && CARD_PATH_RE.test(l.slice(2)));
+}
+
+/**
+ * The address of an MCP link card, or `null` when the card is not one. The card's title and message are the server's own words,
+ * so it is known by its two rows, which no other card has, and the address is its last line. Only `http` and `https` count:
+ * any other scheme has nothing a browser should open.
+ */
+export function claudeLinkCardUrl(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): string | null {
+  const [yes, no] = card.choices;
+  if (card.choices.length !== 2 || yes?.label !== CLAUDE_LINK_LABEL_CONTINUE || no?.label !== CLAUDE_LINK_LABEL_DECLINE) return null;
+  const lines = card.paneText.split("\n");
+  const last = lines[lines.length - 1]!;
+  // Line 0 is always the title; a card with no address ends with that or with the message.
+  if (lines.length < 2 || !/^https?:\/\/\S+$/i.test(last)) return null;
+  try {
+    new URL(last);
+    return last;
+  } catch {
+    return null;
+  }
+}
+
+/** True for an MCP server's link card with an address that can be opened. */
+export function isClaudeLinkCard(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): boolean {
+  return claudeLinkCardUrl(card) !== null;
 }
 
 /** True when the prompt text is the ExitPlanMode approval modal: its first two rows are both on screen. */

@@ -914,6 +914,50 @@ export const HARNESS_SWAP_STATUS_PREFIX = `${HARNESS_SWAP_STATUS_TOKEN} `;
  */
 export const HARNESS_STACK_CONTINUATION_TAG = "harness-stack-continuation";
 
+/**
+ * Where an entry comes from, for UI badging and dedupe precedence:
+ *  - `user`    — the user's global config (`~/.claude`, harnessHome, …)
+ *  - `project` — the workdir's repo (`.claude/…`); wins over `user` on a name clash
+ *  - `plugin`  — contributed by an enabled plugin (namespaced `<plugin>:<name>`)
+ *  - `builtin` — baked into the harness binary; only ever fills a gap (a same-named
+ *    user/project/plugin entry always shadows it, matching the CLI)
+ */
+export type EntrySource = "user" | "project" | "plugin" | "builtin";
+
+/**
+ * A single slash-invokable entry surfaced to the new-task prompt autocomplete.
+ *
+ * `name` includes the leading `/` so the UI can drop it into the textarea
+ * verbatim. `source` lets the UI badge user-level vs project-level entries
+ * (project wins on duplicate names — same precedence the CLIs use at runtime).
+ */
+export interface AvailableCommand {
+  name: string;
+  description: string;
+  source: EntrySource;
+  kind: "command" | "skill";
+}
+
+/**
+ * A non-command extension the user can reference from the prompt: an MCP
+ * server, a skill, an installed plugin, or a custom agent (GitHub Copilot). Surfaced by the "Extensions" picker
+ * that sits above the prompt / message field (distinct from the `/` slash
+ * autocomplete, which only covers slash-invokable commands + skills).
+ *
+ * `insert` is the literal token dropped into the textarea at the caret:
+ *  - skills    → `/name`  (slash-invokable, same as the autocomplete)
+ *  - mcp / plugin / agent → `@name` (a mention nudging the agent to use it;
+ *    MCP servers, plugins and custom agents aren't slash-invokable, so the
+ *    mention is the lightest-weight way to point the agent at them).
+ */
+export interface AvailableExtension {
+  name: string;
+  insert: string;
+  description: string;
+  source: EntrySource;
+  kind: "mcp" | "skill" | "plugin" | "agent";
+}
+
 /** A user-global reusable prompt snippet — not tied to any task or project. */
 export interface SavedPrompt {
   id: string;
@@ -7342,6 +7386,10 @@ export const QUIT_TASKS_CHOICES: readonly QuitTasksChoice[] = ["keep", "stop"];
  *                  already sanitized/length-capped and never carries a
  *                  credential (docs/plans/clone-repository-all-providers.md
  *                  Addendum A).
+ *   claude_ext_changed — something the Claude extensions manager shows
+ *                  changed for an account, or for one task's session when
+ *                  `taskId` is set, or a job it started ended. Webview reads
+ *                  `GET /claude-ext/overview` and the open tab again.
  *   background_changed — the "Keep Agetor running in the background" state
  *                  or the remote-access preview switch changed (a Settings
  *                  toggle, the native Remote Access… box, a CLI call). The
@@ -7435,6 +7483,11 @@ export type AppEvent =
       receivedBytes: number;
       totalBytes: number;
       error?: DictationErrorCode;
+    }
+  | {
+      type: "claude_ext_changed";
+      harnessId: string;
+      taskId?: string;
     };
 
 /**

@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { buildLinkCard, buildPermissionCard, buildPlanCard } from "../bun/claude-cards.ts";
 import {
   CLAUDE_TRUST_CARD_TITLE,
   CLAUDE_TRUST_LABEL_DONT_TRUST,
   CLAUDE_TRUST_LABEL_TRUST,
+  claudeLinkCardUrl,
   claudeTrustPromptText,
   classifyTmuxChoice,
+  isClaudeLinkCard,
   isClaudePlanModal,
   isClaudeTrustCard,
   normalizeChoiceLabel,
@@ -183,5 +186,44 @@ describe("the Claude folder-trust card (7.3: the phone answers it with a signed 
   test("the existing labels keep their classes outside the trust card (no change to the table)", () => {
     expect(classifyTmuxChoice("Do you want to proceed?", { label: "Yes" })).toBe("once");
     expect(classifyTmuxChoice("Do you want to proceed?", { label: "No" })).toBe("reject");
+  });
+});
+
+describe("the MCP link card", () => {
+  const url = "https://sign-in.example/start?state=abc";
+
+  test("every card buildLinkCard writes with an http(s) address gives that address", () => {
+    for (const payload of [
+      { url },
+      { serverName: "example", url },
+      { title: "Sign in", message: "Two\nlines, and https://other.example/ in one of them", url },
+      { serverName: "example", message: "Local", url: "http://127.0.0.1:8080/x" },
+    ]) {
+      const card = buildLinkCard(payload);
+      expect(claudeLinkCardUrl(card)).toBe(payload.url);
+      expect(isClaudeLinkCard(card)).toBe(true);
+      // The phone still refuses both rows ("Answer on your Mac").
+      for (const c of card.choices) expect(classifyTmuxChoice(card.paneText, c)).toBe("unknown");
+    }
+  });
+
+  test("a link card whose address a browser should not open, or that has none", () => {
+    for (const payload of [
+      { serverName: "example", url: "javascript:alert(1)" },
+      { serverName: "example", url: "file:///etc/hosts" },
+      { serverName: "example", url: "https://" },
+      { serverName: "example", url: "https://h.example/a b" },
+      { serverName: "example", message: "No address" },
+      { title: url },
+    ]) expect(claudeLinkCardUrl(buildLinkCard(payload))).toBeNull();
+  });
+
+  test("no other card is one, even with an address as its last line", () => {
+    const trust = { paneText: `${claudeTrustPromptText(["/a/b"])}\n${url}`, choices: [{ label: CLAUDE_TRUST_LABEL_TRUST }, { label: CLAUDE_TRUST_LABEL_DONT_TRUST }] };
+    const plan = buildPlanCard({ input: { plan: "p" } });
+    const permission = buildPermissionCard({ toolName: "WebFetch", input: { url } });
+    expect(permission.paneText.endsWith(url)).toBe(true);
+    const declined = { paneText: `Share this?\n${url}`, choices: [{ label: "Yes" }, { label: "Decline" }] };
+    for (const card of [trust, declined, plan, { ...plan, paneText: `${plan.paneText}\n${url}` }, permission]) expect(isClaudeLinkCard(card)).toBe(false);
   });
 });

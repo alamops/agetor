@@ -286,7 +286,7 @@ A pending row shows the file's entry as written, values included: the user appro
 
 1. `caps = capabilities`, `status`, the chain and its classification.
 2. For each entry of `caps.dynamic`: Agetor's row is `rejected`, or the name left the chain → `dynamic-remove`.
-3. (As changed by E2, §11.2.) On a strict session nothing is wanted. Otherwise a name is **wanted** when it is in `caps.held` (the launch list and every later `hold`) or absent from `status`, exactly one file of the chain defines it, that entry is `approved`, and it holds no `${` (F29: Claude would not expand it). Other approved-but-held names load from the next session, and the overview says "Restart session to load it".
+3. (As changed by E2, E4 and E5, §11.2.) On a strict session nothing is wanted. Otherwise a name is **wanted** when `status` has no row of that name with scope `project`, exactly one file of the chain defines it, that entry is `approved`, and it holds no `${` (F29: Claude would not expand it). Other approved-but-held names load from the next session, and the overview says "Restart session to load it".
 4. For each wanted name that is not in `caps.dynamic`, or is there with another fingerprint, or is there but absent from `status`: `dynamic-add` with the entry and its fingerprint **when** `userAsked`, or the session has no finished turn yet (nothing is cached). Otherwise it counts in `waitingChanges` until the user picks "Apply now" (owner (grill) D31).
 5. A dynamic entry whose file entry became `pending-changed` is left alone: the approved definition keeps running, and the notice says the file changed.
 
@@ -876,20 +876,20 @@ The specs use `backendEnv: {AGETOR_E2E_AGENT_HOST: "1", AGETOR_E2E_HARNESS_SEAMS
 | I5.5 A server name holding an escape sequence is printed escaped | TI5 | not done |
 | I5.6 `restart`, `reload`, `undo` | TI5 | not done |
 | I6.1 One secret string given as a header, an environment value, a URL query value and a plugin option is absent from: every route answer, the app events, `core.log`, the host log, the stub's argv record, an error forwarded from a failing `claude` command, and the CLI's output | TI6 | not done |
-| LF1 Hold, "Server not found", and `setMcpServers` (F3–F6) | TL1 | not done |
-| LF2 `.mcp.json` in parent folders (F7) | TL1 | not done |
-| LF3 The guarded reload and the changed definition (F8, F9) | TL1 | not done |
-| LF4 Settings edits reach a running session; the worktree and the main checkout's local file (F19, F20) | TL1 | not done |
-| LF5 `add-json -` on stdin; plugin `--json` shapes from a local marketplace (F21, F22) | TL1 | not done |
-| LF6 Strict launch starts nothing, and the launch hold beats a repository's own enable list (F27, F28); a `--mcp-config` server under strict | TL1 | not done |
-| LF7 `setMcpServers` keeps `${VAR}` literal; `add-json` refuses an existing name and refuses stdin inside a Claude session (F29–F31) | TL1 | not done |
-| LF8 **Not measured yet:** `setMcpServers` while a turn is open | TL1 | not done |
-| LF9 **Not measured yet:** a dynamic server's name inside the hold list, then a reload: the dynamic copy stays connected | TL1 | not done |
-| LF10 **Not measured yet:** a changed project server switched off and on: which definition starts | TL1 | not done |
-| LF11 **Not measured yet:** the `shownCommand` JSON of an install that runs a command (F23) | TL1 | not done |
-| LF12 **Not measured yet:** `getHooksListing` with hooks disabled, and its event catalog | TL1 | not done |
-| LF13 **Not measured yet:** a `.mcp.json` probe in a parent of a task under Documents, Desktop or a cloud folder: denied, a prompt, or readable | TL1 | not done |
-| LF14 **Not measured yet:** an entry removed from `.mcp.json` while its server runs, then a guarded reload | TL1 | not done |
+| LF1 Hold, "Server not found", and `setMcpServers` (F3–F6) | TL1 | pass on 2.1.350 and 2.1.348 (`scripts/claude-ext-facts.ts`) |
+| LF2 `.mcp.json` in parent folders (F7) | TL1 | pass on both; when two folders define one name, the nearest folder's entry runs |
+| LF3 The guarded reload and the changed definition (F8, F9) | TL1 | pass on both |
+| LF4 Settings edits reach a running session; the worktree and the main checkout's local file (F19, F20) | TL1 | pass on both; permission rules took 1.1 to 3.0 s (§11.3) |
+| LF5 `add-json -` on stdin; plugin `--json` shapes from a local marketplace (F21, F22) | TL1 | pass on both; shapes corrected in §11.3 |
+| LF6 Strict launch starts nothing, and the launch hold beats a repository's own enable list (F27, F28); a `--mcp-config` server under strict | TL1 | pass on both; a `--mcp-config` server does start under a strict launch |
+| LF7 `setMcpServers` keeps `${VAR}` literal; `add-json` refuses an existing name and refuses stdin inside a Claude session (F29–F31) | TL1 | pass on both; the marker is `CLAUDE_CODE_CHILD_SESSION` (§11.3). `--client-secret` not run on the real binary (it may write to the keychain) |
+| LF8 **Not measured yet:** `setMcpServers` while a turn is open | TL1 | pass on both: connects in about 60 ms during an open turn and the turn stays open. The design still waits for the turn's end |
+| LF9 **Not measured yet:** a dynamic server's name inside the hold list, then a reload: the dynamic copy stays connected | TL1 | pass on both: the dynamic copy survives the guarded reload, and a reconnect restarts the dynamic definition |
+| LF10 **Not measured yet:** a changed project server switched off and on: which definition starts | TL1 | measured on both: off then on starts the **new** definition, so `mayEnable` is needed |
+| LF11 **Not measured yet:** the `shownCommand` JSON of an install that runs a command (F23) | TL1 | measured on both; JSON in §11.3 |
+| LF12 **Not measured yet:** `getHooksListing` with hooks disabled, and its event catalog | TL1 | measured on both: hooks are still listed, each `disabled: true`, and the catalog has all 35 events |
+| LF13 **Not measured yet:** a `.mcp.json` probe in a parent of a task under Documents, Desktop or a cloud folder: denied, a prompt, or readable | TL1 | not measured: needs a person (it can raise a system permission prompt) |
+| LF14 **Not measured yet:** an entry removed from `.mcp.json` while its server runs, then a guarded reload | TL1 | measured on both: the server stays connected through the reload; reconnect answers "Server not found" |
 | LF15 The same script against the stub passes every measured case | TL1 | not done |
 | E1.1 The manager button is in the header of a Claude task only, with the badge | TE1 | not done |
 | E1.2 A pending project server shows the notice; Approve in the manager makes the row connected and the notice go | TE1 | not done |
@@ -1310,6 +1310,34 @@ Walked cold before any code was written. Line anchors in §2.1 are from `10a894b
 | E1 | `src/bun/claude-ext/index.ts` (composition) is built at the end of wave 4, as T16a, before T14 and the routes | two wave-5 tasks would otherwise depend on each other's unfinished file |
 | E2 | The host keeps one `held` set: the launch list plus every name a later `hold` op carried, reported as `capabilities.held`. In §3.7 step 3 a name is **wanted** when it is in `held` **or** absent from `status`, the other conditions unchanged, and never on a strict session | a server added to `.mcp.json` after launch is held by `guardSession`, not by the launch; with the rule as written, approving it would never connect it (C5) |
 | E3 | When the cached `claude` version is unknown and something would be held, `claudeExtLaunchHold` asks for the version once (bounded) before it falls back to strict | right after a boot the version cache can be empty, and the first task of the day would start with no MCP servers for no reason |
+| E4 | Step 3 of §3.7, final wording: a name is **wanted** when the session is not strict, exactly one file of the chain defines it, that entry is `approved`, it holds no `${`, and `status` has no row of that name with scope `project` (Claude already loaded it). It is sent with `dynamic-add` when it is not in `caps.dynamic`, has another fingerprint there, or is absent from `status` | E2 as first written would also have added a copy of a server that a guarded reload had loaded itself |
+| E5 | **Approving a changed definition whose old copy Claude loaded itself** (row scope `project`): send `hold` with the recomputed list, then `reconnect`, which starts the file's current definition (F9). Every `guardedReconnect` and every switch-on sends the recomputed `hold` first when the host's hold is not already that list. In another session of the repository, a loaded row whose redacted `command`, `args` or `url` differs from the approved entry's (entries with `${` excepted) counts as a waiting change, and "Apply now" does the same two calls | measured (§11.3): while a connected server's name is in a hold made by `applyFlagSettings`, switching it on and reconnecting it fail with "Server not found", so an approval would have led to an error |
+| E6 | The hold-violation check compares with the launch list (`caps.launch.disabledMcpjsonServers`), not with `caps.held` | a hold made after launch can be lifted on purpose |
+| E7 | Built-in plugins (`…@builtin`, listed by `claude plugin list` although nobody installed them) are shown with on/off and options only | measured: enable and disable work, uninstall answers `not_installed` |
+| E8 | `ClaudeLaunch` gains optional `extHoldReason`, set by `buildClaudeLaunch` from `extHold.reason` and reported in `capabilities.launch.reason` | the host had no way to report why a launch was strict, so `overview.strict` would be wrong after a core restart |
+| E9 | `ExtChange` `config` carries optional `reconnect: string[]`: after the guarded reload, `guardedReconnect` runs for each name. An edit of a server sends its name | a reload keeps a connected server on its old definition (F9), so an edited server would keep running the old one |
 
-### 11.3 Wave barriers
+### 11.3 Facts corrected by TL1 (2.1.350 and 2.1.348)
 
+| Fact | Correction or addition |
+| --- | --- |
+| F10 | Both reload flags together during a turn answer `reload_plugins_busy` |
+| F16 | A rule's `description` is an object `{prefix, emphasis, suffix?}`; `workspaceDirectories` is `[{path, source}]` |
+| F17 | With hooks off, hooks are still listed, each `disabled: true`; `events` lists only events that have hooks, `eventCatalog` all 35; a `policy` object says why nothing runs |
+| F19 | Permission edits reach a session in 1.1 to 3.0 s; hooks and skill switches show within 60 ms |
+| F22 | `plugin list`, `marketplace list` and a `plugin configure` read have no `{command, outcome, message}` wrapper; saving options prints `{pluginId, displayName, saved, unconfigured}`; `installed` also holds `…@builtin` rows with no `installPath` |
+| F23 | Two kinds: `failureCode: "command_source_refused"` with `shownCommand {kind: "command_source", pluginId, command, mode, catalogRevision, sha256}`, and `"entry_helper_unconfirmed"` with `{kind: "entry_helper", pluginId, command, archiveUrl, catalogRevision, sha256}`. Exit 1, nothing ran. A stale hash is refused again with `acceptCommandMatched: false` |
+| F30 | The marker is `CLAUDE_CODE_CHILD_SESSION`; `CLAUDECODE` alone is accepted |
+| new | A launch hold is never lifted on that session. A hold sent by `applyFlagSettings` is replaced by the next one, so `hold` must always carry the whole list. While it names a connected server, off works; on and reconnect answer "Server not found" |
+| new | A held project server does not stop the user's own server of the same name: that one loads, scope `user` |
+| new | Status rows return HTTP header values as stored, so redaction in `claude-ext-ops.ts` is required; stdio rows omit `env` |
+| new | Unknown and held names: `Server not found: <name>`. Unknown request: `Unsupported control request subtype: <subtype>`, `errorCode: "unsupported_request"` |
+
+No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact gate is passed.
+
+### 11.4 Wave barriers
+
+
+| Wave | Barrier | Review |
+| --- | --- | --- |
+| 1 | typecheck and `lint:async` clean; `bun test` on `src/shared`, the stub, the mirror, the database, migration, route-policy and guard tests: 3504 pass, 0 fail; `scripts/claude-ext-facts.ts` on 2.1.350, 2.1.348 and the stub: 18 cases as recorded. One test failed once in five runs and could not be reproduced (the failing name was not captured) | one reviewer: 1 must-fix (secrets in escaped JSON arguments and in URL passwords with a raw `/`, `#`, `?`), 8 should-fix, all fixed and re-checked by the coordinator with its own probes. The fixes added `mergeMaskedDefinition`, `claimServerSwitch` and two stub knobs |

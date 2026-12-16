@@ -1,0 +1,172 @@
+import { describe, expect, test } from "bun:test";
+import type { ManagerSlashTarget } from "./claude-ext.ts";
+import { isValidMcpServerName, managerSlashTarget, parseClaudeMcpAddLine, parseMcpJsonPaste } from "./claude-ext-parse.ts";
+
+describe("managerSlashTarget", () => {
+  const ROWS: [string, ManagerSlashTarget | null][] = [
+    ["/mcp", { tab: "servers" }],
+    ["/mcp ", { tab: "servers" }],
+    ["/mcp\n", { tab: "servers" }],
+    ["/mcp reconnect x", { tab: "servers", focus: "x", intent: "reconnect" }],
+    ["/mcp enable x", { tab: "servers", focus: "x", intent: "enable" }],
+    ["/mcp disable claude.ai Example", { tab: "servers", focus: "claude.ai Example", intent: "disable" }],
+    ["/mcp reconnect", { tab: "servers" }],
+    ["/mcp something else", { tab: "servers" }],
+    ["/plugin", { tab: "plugins" }],
+    ["/plugins", { tab: "plugins" }],
+    ["/plugin install a@b", { tab: "plugins", intent: "install", argument: "a@b" }],
+    ["/plugin install a@b --scope project", { tab: "plugins", intent: "install", argument: "a@b" }],
+    ["/plugin install --scope project a@b", { tab: "plugins", intent: "install", argument: "a@b" }],
+    ["/plugin install", { tab: "plugins" }],
+    ["/plugin marketplace add src", { tab: "plugins", intent: "marketplace-add", argument: "src" }],
+    ["/plugin marketplace", { tab: "plugins" }],
+    ["/plugin uninstall a@b", { tab: "plugins", focus: "a@b" }],
+    ["/skills", { tab: "skills" }],
+    ["/permissions", { tab: "permissions" }],
+    ["/allowed-tools", { tab: "permissions" }],
+    ["/hooks", { tab: "hooks" }],
+    ["/status", { tab: "account" }],
+    ["/login", { tab: "account", intent: "login" }],
+    ["/reload-plugins", { tab: "plugins", intent: "reload" }],
+    ["/mcpx", null],
+    ["/mcp-x", null],
+    ["run /mcp", null],
+    ["/model", null],
+    ["", null],
+    ["/", null],
+    ["/mcp\nplease fix the first server", null],
+    ["/mcp reconnect x\nand then go on", null],
+  ];
+  for (const [text, want] of ROWS) test(JSON.stringify(text), () => expect(managerSlashTarget(text)).toEqual(want));
+});
+
+describe("isValidMcpServerName", () => {
+  test("what claude takes, and never an option", () => {
+    for (const n of ["a", "my-server", "My_Server2", "_x"]) expect(isValidMcpServerName(n)).toBe(true);
+    for (const n of ["", "-s", "--scope", "a b", "a.b", "plugin:a:b", "a\n", "__proto__", "constructor", "prototype"]) expect(isValidMcpServerName(n)).toBe(false);
+  });
+});
+
+describe("parseClaudeMcpAddLine", () => {
+  // The five examples `claude mcp add --help` prints (2.1.348), with other names.
+  const server = (name: string, definition: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+    ({ ok: true, kind: "server", name, definition, needsClientSecret: false, ...more });
+  const ROWS: [string, Record<string, unknown>][] = [
+    ["claude mcp add --transport http errors https://mcp.errors.example/mcp", server("errors", { type: "http", url: "https://mcp.errors.example/mcp" })],
+    [
+      'claude mcp add --transport http scan https://app.scan.example/api/mcp --header "Authorization: Bearer ..."',
+      server("scan", { type: "http", url: "https://app.scan.example/api/mcp", headers: { Authorization: "Bearer ..." } }),
+    ],
+    ["claude mcp add my-server -e API_KEY=xxx -- node ./my-server.js", server("my-server", { type: "stdio", command: "node", args: ["./my-server.js"], env: { API_KEY: "xxx" } })],
+    ["claude mcp add my-server -- my-command --some-flag arg1", server("my-server", { type: "stdio", command: "my-command", args: ["--some-flag", "arg1"] })],
+    ["claude mcp add --web notes https://mcp.notes.example/mcp", { ok: true, kind: "connector", name: "notes", url: "https://mcp.notes.example/mcp" }],
+
+    ["claude mcp add -s user -e A=1 -e 'B=two words' --scope-less", { ok: false, error: 'Unknown option --scope-less. Put "--" before the server\'s own command and its options.' }],
+    ["claude mcp add --env A=1 B=2 name -- npx -y pkg", server("name", { type: "stdio", command: "npx", args: ["-y", "pkg"], env: { A: "1", B: "2" } })],
+    ["claude mcp add --scope=project name cmd", server("name", { type: "stdio", command: "cmd" }, { scope: "project" })],
+    ["claude mcp add -slocal name cmd", server("name", { type: "stdio", command: "cmd" }, { scope: "local" })],
+    ["$ claude mcp add name -- sh -c 'echo \"$HOME\" | cat'", server("name", { type: "stdio", command: "sh", args: ["-c", 'echo "$HOME" | cat'] })],
+    ['claude mcp add name -- cmd "a \\"b\\" \\n" c\\ d ""', server("name", { type: "stdio", command: "cmd", args: ['a "b" \\n', "c d", ""] })],
+    ["claude mcp add \\\n  --transport sse \\\n  name https://h.example/sse", server("name", { type: "sse", url: "https://h.example/sse" })],
+    [
+      "claude mcp add -t http -H 'A: b:c' 'X-D:e' --client-id cid --client-secret --callback-port 8080 name https://h.example",
+      server("name", { type: "http", url: "https://h.example", headers: { A: "b:c", "X-D": "e" }, oauth: { clientId: "cid", callbackPort: 8080 } }, { needsClientSecret: true }),
+    ],
+    ["claude mcp add name -t http 'https://${HOST}/mcp'", server("name", { type: "http", url: "https://${HOST}/mcp" })],
+    ["/opt/bin/claude mcp add name cmd --", server("name", { type: "stdio", command: "cmd" })],
+  ];
+  for (const [line, want] of ROWS) test(line, () => expect(parseClaudeMcpAddLine(line) as Record<string, unknown>).toEqual(want));
+
+  const ERRORS: [string, RegExp][] = [
+    ["", /starts with "claude mcp add"/],
+    ["npx server", /starts with "claude mcp add"/],
+    ["claude mcp list", /not "claude mcp list"/],
+    ["claude mcp add-json a '{}'", /Paste its JSON/],
+    ["claude mcp add", /name is missing/],
+    ["claude mcp add name", /command that starts the server is missing/],
+    ["claude mcp add name npx -y pkg", /Unknown option -y/],
+    ["claude mcp add --xaa name cmd", /Unknown option --xaa/],
+    ["claude mcp add -s team name cmd", /Unknown scope "team"/],
+    ["claude mcp add -t ws name https://h.example", /Unknown transport "ws"/],
+    ["claude mcp add -t http name", /address is missing/],
+    ["claude mcp add -t http name h.example", /must start with http/],
+    ["claude mcp add -t http name https://h.example extra", /Unexpected "extra"/],
+    ["claude mcp add name https://h.example", /Add --transport http/],
+    ["claude mcp add -t http -e A=1 name https://h.example", /-e works only with a command/],
+    ["claude mcp add -H 'A: b' name cmd", /--header works only with/],
+    ["claude mcp add --web -s user name https://h.example", /--scope cannot be used with --web/],
+    ["claude mcp add --web name", /--web needs/],
+    ["claude mcp add -- --name cmd", /"--name" is not a valid server name/],
+    ["claude mcp add name cmd --scope", /--scope needs a value/],
+    ["claude mcp add -s user -s local name cmd", /--scope is given twice/],
+    ["claude mcp add -t http --callback-port 70000 name https://h.example", /from 1 to 65535/],
+    ["claude mcp add name 'cmd", /single quote is not closed/],
+    ["claude mcp add name cmd && rm x", /"&" needs a shell/],
+    ['claude mcp add -t http name https://h.example -H "A: $MY_VALUE"', /\$MY_VALUE/],
+    ["claude mcp add name -- ~/bin/x", /fill in ~/],
+    ["claude mcp add a cmd\nclaude mcp add b cmd", /Two lines/],
+  ];
+  for (const [line, want] of ERRORS) {
+    test(`refused: ${line}`, () => {
+      const got = parseClaudeMcpAddLine(line);
+      expect(got.ok).toBe(false);
+      expect(got.ok ? "" : got.error).toMatch(want);
+    });
+  }
+
+  test("an error never repeats an option's value", () => {
+    for (const line of [
+      "claude mcp add -t http name https://h.example -H X-Api-Key: hunter2value",
+      "claude mcp add -t http name https://h.example -H hunter2value",
+      "claude mcp add name -e hunter2value -- cmd",
+      "claude mcp add --token=hunter2value name cmd",
+    ]) {
+      const got = parseClaudeMcpAddLine(line);
+      expect(got.ok).toBe(false);
+      expect(JSON.stringify(got)).not.toContain("hunter2value");
+    }
+  });
+});
+
+describe("parseMcpJsonPaste", () => {
+  test("one definition, kept whole", () => {
+    const definition = { type: "stdio", command: "c", args: ["a"], env: { K: "v" }, timeout: 5 };
+    expect(parseMcpJsonPaste(JSON.stringify(definition)) as unknown).toEqual({ ok: true, servers: [{ name: null, definition }] });
+  });
+  test("named servers, with and without the mcpServers wrapper", () => {
+    const map = { a: { command: "c" }, b: { type: "http", url: "https://h.example", headersHelper: "./h.sh" } };
+    const want = { ok: true, servers: [{ name: "a", definition: map.a }, { name: "b", definition: map.b }] };
+    expect(parseMcpJsonPaste(JSON.stringify(map)) as unknown).toEqual(want);
+    expect(parseMcpJsonPaste(JSON.stringify({ other: 1, mcpServers: map })) as unknown).toEqual(want);
+  });
+  test("an address with no type is http, which Claude would refuse to guess", () => {
+    expect(parseMcpJsonPaste('{"url":"https://h.example"}') as unknown).toEqual({ ok: true, servers: [{ name: null, definition: { type: "http", url: "https://h.example" } }] });
+  });
+  test("servers that are called like a definition's keys", () => {
+    const got = parseMcpJsonPaste('{"url":{"command":"c"},"type":{"command":"d"}}');
+    expect(got.ok && got.servers.map((s) => s.name)).toEqual(["url", "type"]);
+  });
+  const ERRORS: [string, RegExp][] = [
+    ['{"a": hunter2value}', /not valid JSON/],
+    ["[]", /JSON object/],
+    ["{}", /no server/],
+    ['{"mcpServers":{}}', /no server/],
+    ['{"mcpServers":[]}', /"mcpServers" is not an object/],
+    ['{"a b":{"command":"c"}}', /"a b" is not a valid server name/],
+    ['{"__proto__":{"command":"c"}}', /not a valid server name/],
+    ['{"--scope":{"command":"c"}}', /"--scope" is not a valid server name/],
+    ['{"a":{"command":"c"},"b":{}}', /"b" needs a "command" or a "url"/],
+    ['{"a":{"type":"http"}}', /"a" needs a "url"/],
+    ['{"type":"claudeai-proxy","url":"https://h"}', /unknown "type"/],
+    ['{"command":"c","args":"x"}', /"args"/],
+    ['{"command":"c","env":{"K":1}}', /"env"/],
+    ['{"type":"http","url":"https://h","headers":["hunter2value"]}', /"headers"/],
+  ];
+  for (const [text, want] of ERRORS) {
+    test(`refused: ${text}`, () => {
+      const got = parseMcpJsonPaste(text);
+      expect(got.ok ? "" : got.error).toMatch(want);
+      expect(JSON.stringify(got)).not.toContain("hunter2value");
+    });
+  }
+});

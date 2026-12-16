@@ -782,14 +782,14 @@ describe("F33: session_state_changed", () => {
 });
 
 describe("P19: the CLI's version and capabilities", () => {
-  t("by default init and initialize report 2.1.339 with interrupt_receipt_v1, and --version agrees", async () => {
+  t("by default init and initialize report 2.1.350 with interrupt_receipt_v1, and --version agrees", async () => {
     const v = coreSpawnSync(process.execPath, [claudeStubPath(), "--version"], { encoding: "utf8" });
-    expect(String(v.stdout)).toBe("2.1.339 (Claude Code)\n");
+    expect(String(v.stdout)).toBe("2.1.350 (Claude Code)\n");
     const stub = new StubProc(dirs());
-    expect((await stub.request("initialize")).response?.claude_code_version).toBe("2.1.339");
+    expect((await stub.request("initialize")).response?.claude_code_version).toBe("2.1.350");
     stub.user("hi");
     await stub.result();
-    expect(stub.of("system", "init")[0]).toMatchObject({ claude_code_version: "2.1.339", capabilities: ["interrupt_receipt_v1"] });
+    expect(stub.of("system", "init")[0]).toMatchObject({ claude_code_version: "2.1.350", capabilities: ["interrupt_receipt_v1"] });
     await stub.finish();
   });
 
