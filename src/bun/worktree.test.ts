@@ -1010,6 +1010,42 @@ test("getTaskDiffBlob: unreadable 403s, a FIFO 404s, an over-cap file 413s (both
   }
 }, 30_000);
 
+test("isGitAccessDeniedText only matches macOS permission-denial wording", async () => {
+  const { isGitAccessDeniedText, gitAccessDeniedMessage } = await import("./worktree.ts");
+  expect(isGitAccessDeniedText("fatal: Unable to read current working directory: Operation not permitted")).toBe(true);
+  expect(isGitAccessDeniedText("fatal: cannot open '.git/HEAD': Permission denied")).toBe(true);
+  expect(isGitAccessDeniedText("fatal: not a git repository (or any of the parent directories): .git")).toBe(false);
+  const message = gitAccessDeniedMessage("Operation not permitted");
+  expect(message).toContain("Files & Folders");
+  expect(message).toContain("Removable Volumes");
+  expect(message).toContain("Operation not permitted");
+});
+
+test.skipIf(process.platform === "win32")(
+  "listBranches throws an actionable error when git reports a macOS permission denial",
+  async () => {
+    const { listBranches, GitAccessError } = await import("./worktree.ts");
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-wt-denied-"));
+    const shimDir = mkdtempSync(path.join(tmpdir(), "agetor-wt-git-shim-"));
+    const shim = path.join(shimDir, "git");
+    writeFileSync(
+      shim,
+      "#!/bin/sh\nprintf '%s\\n' 'fatal: Unable to read current working directory: Operation not permitted' >&2\nexit 128\n",
+      { mode: 0o755 },
+    );
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${shimDir}${path.delimiter}${savedPath ?? ""}`;
+    try {
+      await expect(listBranches(dir)).rejects.toBeInstanceOf(GitAccessError);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      rmSync(shimDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("removeWorktree tears down both the worktree and the branch", async () => {
   const { prepareWorkdir, removeWorktree } = await import("./worktree.ts");
   const repo = await makeRepo();

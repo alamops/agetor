@@ -144,6 +144,7 @@ import {
 import { formatAnswersMessage, planAskAnswers } from "./claude-questions.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
+  GitAccessError,
   MULTI_REPO_CONCURRENCY,
   getAheadCount,
   getTaskDiff,
@@ -2453,7 +2454,17 @@ export function startApiServer(
               if (repo.branch) managed.add(repo.branch);
             }
           }
-          return json(await listBranches(dir, { exclude: managed }), { headers: corsHeaders(req) });
+          try {
+            return json(await listBranches(dir, { exclude: managed }), { headers: corsHeaders(req) });
+          } catch (err) {
+            if (err instanceof GitAccessError) {
+              return json(
+                { error: err.message, code: "git-access-denied" },
+                { status: 403, headers: corsHeaders(req) },
+              );
+            }
+            throw err;
+          }
         }),
       },
 

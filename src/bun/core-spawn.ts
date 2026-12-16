@@ -24,11 +24,17 @@
 //      never an undisclaimed fall-through spawn.
 //   3. When disclaim is off, unavailable or non-darwin, it is a plain
 //      `Bun.spawn` / `spawnSync` with the scrubbed env.
+//   4. A `git` target on macOS is wrapped through AgetorGit.app when that
+//      helper is available (`git-helper.ts`): TCC never prompts for Apple's
+//      platform `/usr/bin/git`, so the signed third-party app bundle becomes
+//      responsible for itself and forks git under its own identity. Git hooks
+//      stay isolated from Agetor's TCC grants.
 
 import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { disclaimEnabled, resolveDisclaimBin } from "./disclaim.ts";
+import { gitHelperAvailable, isGitExecutable, resolveGitHelperBin } from "./git-helper.ts";
 
 /** Env vars no child process may inherit. The API token is the core's master
  *  credential; a child (an agent, a probe, a git hook) that could read it
@@ -151,6 +157,35 @@ function spawnError(
 type SpawnOpts = Parameters<typeof Bun.spawn>[1];
 
 /**
+ * Build the argv handed to the disclaim helper for an already-resolved target.
+ * A `git` target is routed through AgetorGit.app when that third-party helper
+ * is available: macOS TCC refuses to prompt for Apple's platform `/usr/bin/git`,
+ * so a directly disclaimed git is silently denied on removable volumes. The
+ * helper becomes TCC-responsible for itself (disclaim) and forks git as its
+ * child, allowing the one-time prompt and keeping git's hooks under the
+ * helper's identity instead of Agetor's. Everything else — and git when the
+ * helper is absent — keeps the direct disclaim form. Pure and exported so the
+ * wrapping contract is unit-testable on every platform.
+ */
+export function disclaimedArgvFor(
+  resolved: string,
+  rest: readonly string[],
+  opts?: { disclaimBin?: string; gitHelper?: string | null },
+): string[] {
+  const disclaimBin = opts?.disclaimBin ?? resolveDisclaimBin();
+  const gitHelper = isGitExecutable(resolved)
+    ? opts && "gitHelper" in opts
+      ? opts.gitHelper
+      : gitHelperAvailable()
+        ? resolveGitHelperBin()
+        : null
+    : null;
+  return gitHelper
+    ? [disclaimBin, gitHelper, resolved, ...rest]
+    : [disclaimBin, resolved, ...rest];
+}
+
+/**
  * Spawn `argv` with the scrubbed live env, through the disclaim helper when
  * that is enabled.
  *
@@ -170,7 +205,7 @@ export function coreSpawn(argv: string[], opts: SpawnOpts = {}): ReturnType<type
     if (cwdProblem(opts.cwd)) throw spawnError(file, "ENOENT", "cwd", "async");
     const resolved = resolveExecutable(file, env, opts.cwd);
     if (!resolved) throw spawnError(file, unresolvedCode(file, opts.cwd), "exec", "async");
-    return Bun.spawn([resolveDisclaimBin(), resolved, ...argv.slice(1)], options);
+    return Bun.spawn(disclaimedArgvFor(resolved, argv.slice(1)), options);
   }
   return Bun.spawn(argv, options);
 }
@@ -206,7 +241,8 @@ export function coreSpawnSync(
     if (cwdProblem(cwd)) return failed(spawnError(file, "ENOENT", "cwd", "sync"));
     const resolved = resolveExecutable(file, env, cwd);
     if (!resolved) return failed(spawnError(file, unresolvedCode(file, cwd), "exec", "sync"));
-    return spawnSync(resolveDisclaimBin(), [resolved, ...args], options);
+    const wrapped = disclaimedArgvFor(resolved, args);
+    return spawnSync(wrapped[0]!, wrapped.slice(1), options);
   }
   return spawnSync(file, args, options);
 }

@@ -447,27 +447,57 @@ export function planTeardownBranches(input: {
 const repoRootCache = new Map<string, string>();
 
 /**
- * Return the absolute path of the repo root for `dir`, or null if `dir`
- * isn't a git working tree. We base worktrees off the root, not subdirectories.
+ * macOS privacy denial of a git command on a removable volume (or another
+ * protected folder). A disclaimed platform binary gets a silent EPERM from
+ * TCC when the AgetorGit helper is not available or the user denied its
+ * prompt; matching git's wording lets `listBranches` report the actionable
+ * cause instead of pretending the repository has no branches.
  */
-export async function repoRoot(dir: string): Promise<string | null> {
+const GIT_ACCESS_DENIED_RE = /operation not permitted|permission denied|unable to read current working directory/i;
+
+export function isGitAccessDeniedText(text: string): boolean {
+  return GIT_ACCESS_DENIED_RE.test(text);
+}
+
+export function gitAccessDeniedMessage(detail?: string): string {
+  const raw = detail?.trim();
+  const suffix = raw ? ` (Git: ${raw})` : "";
+  return `macOS denied Git access to this repository. Allow Agetor access to Files & Folders — including Removable Volumes for an external disk — in System Settings → Privacy & Security, then try again.${suffix}`;
+}
+
+export class GitAccessError extends Error {
+  constructor(detail?: string) {
+    super(gitAccessDeniedMessage(detail));
+    this.name = "GitAccessError";
+  }
+}
+
+async function repoRootLookup(dir: string): Promise<{ root: string | null; failure: GitResult | null }> {
   // A repository deleted after its first lookup must not keep answering from
   // the cache: every caller then runs git with that root as its cwd, and a
   // spawn in a missing cwd throws (ENOENT) instead of failing, which aborted
   // whole teardown jobs. Re-check the disk before trusting a cached root.
   if (!existsSync(dir)) {
     repoRootCache.delete(dir);
-    return null;
+    return { root: null, failure: null };
   }
   const cached = repoRootCache.get(dir);
   if (cached !== undefined) {
-    if (existsSync(cached)) return cached;
+    if (existsSync(cached)) return { root: cached, failure: null };
     repoRootCache.delete(dir);
   }
   const res = await git(["rev-parse", "--show-toplevel"], dir);
-  if (!res.ok) return null;
+  if (!res.ok) return { root: null, failure: res };
   repoRootCache.set(dir, res.stdout);
-  return res.stdout;
+  return { root: res.stdout, failure: null };
+}
+
+/**
+ * Return the absolute path of the repo root for `dir`, or null if `dir`
+ * isn't a git working tree. We base worktrees off the root, not subdirectories.
+ */
+export async function repoRoot(dir: string): Promise<string | null> {
+  return (await repoRootLookup(dir)).root;
 }
 
 /**
@@ -792,8 +822,15 @@ export async function listBranches(
   opts?: { exclude?: Set<string> },
 ): Promise<BranchInfo[]> {
   const exclude = opts?.exclude;
-  const root = await repoRoot(dir);
-  if (!root) return [];
+  const lookup = await repoRootLookup(dir);
+  if (!lookup.root) {
+    const failure = lookup.failure;
+    if (failure && isGitAccessDeniedText(`${failure.stderr}\n${failure.stdout}`)) {
+      throw new GitAccessError(failure.stderr || failure.stdout);
+    }
+    return [];
+  }
+  const root = lookup.root;
   const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root);
   const currentName = head.ok ? head.stdout : null;
   // Tab-separated to keep parsing simple — branch names can't contain tabs.
@@ -812,7 +849,12 @@ export async function listBranches(
     ],
     root,
   );
-  if (!res.ok) return [];
+  if (!res.ok) {
+    if (isGitAccessDeniedText(`${res.stderr}\n${res.stdout}`)) {
+      throw new GitAccessError(res.stderr || res.stdout);
+    }
+    return [];
+  }
 
   // First pass: collect the local head short-names. A remote-tracking ref is
   // only surfaced when it has no local counterpart — and we decide that up front

@@ -3,13 +3,20 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn, coreSpawnSync } from "./core-spawn.ts";
+import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn, coreSpawnSync, disclaimedArgvFor } from "./core-spawn.ts";
 import { getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
+import {
+  bundledGitHelperPath,
+  gitHelperAvailable,
+  isGitExecutable,
+  resolveGitHelperBin,
+} from "./git-helper.ts";
 
 // Every env var and the in-memory switch this file touches is restored after
 // each case — bun runs all test files in one process.
 const ORIGINAL = {
   AGETOR_DISCLAIM_BIN: process.env.AGETOR_DISCLAIM_BIN,
+  AGETOR_GIT_HELPER_BIN: process.env.AGETOR_GIT_HELPER_BIN,
   AGETOR_API_TOKEN: process.env.AGETOR_API_TOKEN,
 };
 const ORIGINAL_SWITCH = getDisclaimSwitch();
@@ -93,6 +100,58 @@ describe("childEnv", () => {
     } finally {
       delete process.env.CORE_SPAWN_LIVE_PROBE;
     }
+  });
+});
+
+describe("git helper wrapping", () => {
+  test("a git target runs through AgetorGit inside the disclaim helper", () => {
+    expect(
+      disclaimedArgvFor("/usr/bin/git", ["status", "--porcelain"], {
+        disclaimBin: "/helpers/disclaim",
+        gitHelper: "/helpers/AgetorGit",
+      }),
+    ).toEqual([
+      "/helpers/disclaim",
+      "/helpers/AgetorGit",
+      "/usr/bin/git",
+      "status",
+      "--porcelain",
+    ]);
+  });
+
+  test("non-git targets keep the direct disclaim form", () => {
+    expect(
+      disclaimedArgvFor("/bin/echo", ["hello"], {
+        disclaimBin: "/helpers/disclaim",
+        gitHelper: "/helpers/AgetorGit",
+      }),
+    ).toEqual(["/helpers/disclaim", "/bin/echo", "hello"]);
+  });
+
+  test("git falls back to the direct disclaim form when the helper is absent", () => {
+    expect(
+      disclaimedArgvFor("/usr/bin/git", ["rev-parse"], {
+        disclaimBin: "/helpers/disclaim",
+        gitHelper: null,
+      }),
+    ).toEqual(["/helpers/disclaim", "/usr/bin/git", "rev-parse"]);
+  });
+
+  test("only a resolved command named git is treated as git", () => {
+    expect(isGitExecutable("/usr/bin/git")).toBe(true);
+    expect(isGitExecutable("/opt/homebrew/bin/git")).toBe(true);
+    expect(isGitExecutable("/usr/bin/git-credential-osxkeychain")).toBe(false);
+    expect(isGitExecutable("/usr/bin/gh")).toBe(false);
+  });
+
+  test("git helper resolution honors AGETOR_GIT_HELPER_BIN and never auto-discovers under test", () => {
+    const fakeExists = (p: string) => p === "/custom/git-helper" || p === "/bundled/git-helper";
+    expect(gitHelperAvailable({ AGETOR_GIT_HELPER_BIN: "/custom/git-helper" }, fakeExists)).toBe(true);
+    expect(gitHelperAvailable({ AGETOR_GIT_HELPER_BIN: "/missing" }, fakeExists)).toBe(false);
+    expect(gitHelperAvailable({ NODE_ENV: "test" }, () => true)).toBe(false);
+    expect(gitHelperAvailable({ NODE_ENV: "production" }, () => true)).toBe(true);
+    expect(resolveGitHelperBin({ AGETOR_GIT_HELPER_BIN: "/custom/git-helper" })).toBe("/custom/git-helper");
+    expect(bundledGitHelperPath()).toContain("AgetorGit.app");
   });
 });
 
@@ -241,6 +300,34 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     } finally {
       chmodSync(parent, 0o700);
     }
+  });
+
+  test("a git target runs through the Git helper before the resolved git binary", async () => {
+    const { bin, log } = recordingHelper("git-disclaim-helper");
+    const helper = path.join(scratch, "git-helper-stub");
+    writeFileSync(helper, "#!/bin/sh\nexec \"$@\"\n", { mode: 0o755 });
+    process.env.AGETOR_DISCLAIM_BIN = bin;
+    process.env.AGETOR_GIT_HELPER_BIN = helper;
+    setDisclaimSwitch(true);
+    const proc = coreSpawn(["git", "--version"], { stdout: "pipe" });
+    const out = await new Response(proc.stdout as ReadableStream).text();
+    await proc.exited;
+    expect(out).toContain("git version");
+    const gitPath = Bun.which("git")!;
+    expect(recorded(log)).toEqual([[helper, gitPath, "--version"]]);
+  });
+
+  test("a non-git target is not routed through the Git helper", async () => {
+    const { bin, log } = recordingHelper("nongit-disclaim-helper");
+    const helper = path.join(scratch, "unused-git-helper-stub");
+    writeFileSync(helper, "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+    process.env.AGETOR_DISCLAIM_BIN = bin;
+    process.env.AGETOR_GIT_HELPER_BIN = helper;
+    setDisclaimSwitch(true);
+    const proc = coreSpawn(["/bin/echo", "hello"], { stdout: "pipe" });
+    expect(await new Response(proc.stdout as ReadableStream).text()).toBe("hello\n");
+    await proc.exited;
+    expect(recorded(log)).toEqual([["/bin/echo", "hello"]]);
   });
 
   test("a non-executable file is not handed to the helper", () => {
