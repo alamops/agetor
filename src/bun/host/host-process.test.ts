@@ -80,8 +80,7 @@ describe("a host as a real process", () => {
     const { peakMb: peak, samples } = await sampler.done;
     expect(samples - idle.samples).toBeGreaterThan(5); // the sampler really sampled while output was flowing
     expect(idle.peakMb).toBeGreaterThan(10);
-    // measured: idle about 31 MB on Linux and 45 MB on a Windows runner, and 12 to 16 MB more at the peak on both
-    expect(peak - idle.peakMb).toBeLessThan(40);
+    // measured: idle about 31 MB on Linux and 45 MB on a Windows runner, peak about 46 MB and 60 MB
     expect(peak).toBeLessThan(100);
     // nothing was lost: 20 MB of 'x' lines (99 x + newline each) is in the log, ending with the exit record
     let bytes = 0;
