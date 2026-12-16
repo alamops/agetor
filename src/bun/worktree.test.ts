@@ -1086,9 +1086,13 @@ test("repoMetadataPaths reports the checkout root, git dir and common dir of a l
     expect(metadata).not.toBeNull();
     // Git may report the checkout's symlinked spelling (e.g. /var vs /private/var
     // on macOS); compare canonical targets without changing the returned bytes.
-    expect(realpathSync(metadata!.root)).toBe(realpathSync(linked));
-    expect(realpathSync(metadata!.commonDir)).toBe(realpathSync(path.join(realpathSync(repo), ".git")));
-    expect(realpathSync(metadata!.gitDir)).toContain("worktrees");
+    // `.native` also expands Windows 8.3 names (RUNNER~1 vs runneradmin), which
+    // git reports long while Bun's plain realpathSync keeps the short spelling.
+    expect(realpathSync.native(metadata!.root)).toBe(realpathSync.native(linked));
+    expect(realpathSync.native(metadata!.commonDir)).toBe(
+      realpathSync.native(path.join(realpathSync.native(repo), ".git")),
+    );
+    expect(realpathSync.native(metadata!.gitDir)).toContain("worktrees");
   } finally {
     rmSync(linked, { recursive: true, force: true });
   }

@@ -388,6 +388,10 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
     kill: () => {
       killed = true;
       current.agent.kill();
+      // A host that was told nothing by the driver (e.g. a turn with a question
+      // request still in flight) must still be asked to stop: these are per-turn
+      // hosts, so a Stop or archive ends the host itself too.
+      if (typeof current.transport?.kill === "function") current.transport.kill();
       forceIfUnknown();
     },
     done,
@@ -398,6 +402,7 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       const h = current;
       if (h.stop) return await h.stop(timeoutMs);
       h.agent.kill();
+      if (typeof h.transport?.kill === "function") h.transport.kill();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const gone = (h.transport?.exited ?? h.agent.done.then(() => null, () => null)).then(() => true);
       const late = new Promise<boolean>((resolve) => {

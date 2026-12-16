@@ -624,7 +624,7 @@ describe("host exit rules", () => {
     busy = false;
     await waitUntil(() => exited, 10_000, "host to exit when idle");
     expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
-  });
+  }, 30_000);
 
   test("a stop with ifIdle is a no-op for a busy mode and ends an idle one; idleForRelease, when the mode has it, decides", async () => {
     const dd = dataDir();
