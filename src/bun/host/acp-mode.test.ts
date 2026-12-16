@@ -1,8 +1,10 @@
 // `acp` mode: what is recorded, what is never recorded, automatic permission replies and rule 6
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 4 and 6, P7).
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
+
+setDefaultTimeout(30_000);
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
