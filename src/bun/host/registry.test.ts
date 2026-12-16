@@ -286,6 +286,18 @@ describe("§3.2 rows 5 to 7: no `.json`", () => {
     writeFileSync(hostPaths(dd, id2).log, `${JSON.stringify({ seq: 1, at: 1, k: "starting" })}\n`, { mode: 0o600 });
     expect(await hostLiveness(dd, id2, { table: fakeTable([]) })).toMatchObject({ kind: "unknown", reason: "starting" });
   });
+
+  test("a `.json` state file plus a `fail` record is dead even while the host process is still exiting", async () => {
+    const dd = makeDataDir("r7e-");
+    dirs.push(dd);
+    const id = newId();
+    writeState(dd, id);
+    writeFileSync(hostPaths(dd, id).log, `${JSON.stringify({ seq: 1, at: 1, k: "fail", message: "no such program" })}\n`, { mode: 0o600 });
+    writeFileSync(hostPaths(dd, id).launch, "{}", { mode: 0o600 });
+    const live = await hostLiveness(dd, id, { table: fakeTable([hostProc(id)]), probeTimeoutMs: 300 });
+    expect(live).toMatchObject({ kind: "dead", reason: "failed-to-start", taskId: "task-1" });
+    expect(existsSync(hostPaths(dd, id).launch)).toBe(false);
+  });
 });
 
 describe("reading state without trusting it", () => {
