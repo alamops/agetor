@@ -2,6 +2,8 @@
 
 Agetor holds the operating system's sleep assertion while it is working, so a laptop cannot idle-suspend in the middle of an agent turn (a Claude Code turn resumed from sleep reports `Your computer went to sleep mid-response`). The feature is best-effort: if no platform tool can be found, or a spawn fails, the core logs once and boots normally.
 
+The same setting decides how long idle Claude sessions stay: "While Agetor is open" keeps up to 8 of them until the quit, the other two end a session as soon as it is idle ([agent-host.md § Idle Claude sessions](agent-host.md#idle-claude-sessions)). An idle session never holds the computer awake: only a running turn or work a host holds does.
+
 Code: [`src/bun/keep-awake.ts`](../../src/bun/keep-awake.ts) (the controller and per-OS commands), [`src/shared/keep-awake.ts`](../../src/shared/keep-awake.ts) (the preference, parser and picker options), the boot wiring in [`index.ts`](../../src/bun/index.ts) and [`headless.ts`](../../src/bun/headless.ts), and the [`SettingsDialog`](../../src/mainview/components/settings/SettingsDialog.tsx) General page.
 
 ## Preference

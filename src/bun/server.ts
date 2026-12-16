@@ -1,4 +1,4 @@
-import { answerHostPrompt, answerHostQuestions, hostCardOf } from "./claude-sdk-driver.ts";
+import { answerHostPrompt, answerHostQuestions, hostCardOf, noteSdkTaskColumnChanged, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -4769,6 +4769,8 @@ export function startApiServer(
             const next = parseKeepAwakePreference(body.value);
             await preferences.set(KEEP_AWAKE_PREF, next);
             applyKeepAwakePreferenceWrite(next, (m) => console.log(m));
+            // Idle Claude sessions follow it too: "tasks" and "off" end the idle ones now (docs/architecture/agent-host.md).
+            setIdleSessionsFollow(next);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
           await preferences.set(req.params.key, body.value);
@@ -7056,6 +7058,9 @@ export function startApiServer(
             if (before.column === "blocked" && updated.column !== "blocked") {
               removeTaskNotification(req.params.id, UNBLOCKED_REMOVAL_KINDS);
             }
+            // A card moved to Done keeps no idle Claude session: an idle one ends now, a working one once it is idle
+            // (docs/architecture/agent-host.md, "Idle Claude sessions").
+            if (updated.column === "done" && before.column !== "done") noteSdkTaskColumnChanged(req.params.id);
             // Moving a card out of `blocked` (or off an all-exhausted stack)
             // is the user taking the task back: an armed quota-reset retry
             // must not fire later and pull it into `running` again. Cancels

@@ -1,7 +1,7 @@
 import pkg from "../../package.json" with { type: "json" };
 import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } from "./api-config.ts";
 import { dataDir } from "./db-path.ts";
-import { disposeSdkSessions } from "./claude-sdk-driver.ts";
+import { disposeSdkSessions, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
 import {
   freezeLaunches,
   keepAwakeWorkActive,
@@ -28,7 +28,7 @@ import { requestPreviewTwinSweep } from "./preview-twins.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
-import { KEEP_AWAKE_PREF } from "../shared/keep-awake.ts";
+import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
@@ -584,6 +584,8 @@ export async function runDaemon(): Promise<void> {
   } catch (err) {
     daemonLog(`couldn't read ${KEEP_AWAKE_PREF}, using the default: ${String(err)}`);
   }
+  // Idle Claude sessions follow the same setting (docs/architecture/agent-host.md, "Idle Claude sessions").
+  setIdleSessionsFollow(parseKeepAwakePreference(keepAwakePref));
   initKeepAwake({
     role: "headless",
     pref: keepAwakePref,

@@ -563,6 +563,22 @@ describe("isBusy is false only with nothing running, open, listed, scheduled or 
     await s.h.stop();
   });
 
+  test("idleForRelease (a stop with ifIdle): an ambient background task keeps the session, though it does not make it busy", async () => {
+    const s = setup();
+    s.q.feed(init());
+    s.q.feed(state("idle"));
+    await waitUntil(() => !s.h.isBusy());
+    expect(s.h.idleForRelease?.()).toBe(true);
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "amb", task_type: "monitor", description: "d", ambient: true }] });
+    await waitUntil(() => s.h.idleForRelease?.() === false);
+    expect(s.h.isBusy()).toBe(false);
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    await waitUntil(() => s.h.idleForRelease?.() === true);
+    s.q.feed(state("running"));
+    await waitUntil(() => s.h.idleForRelease?.() === false);
+    await s.h.stop();
+  });
+
   test("end_turn is not a guess of idleness: an assistant end_turn does not clear busy, only the `idle` state does", async () => {
     const s = setup();
     s.q.feed(init());

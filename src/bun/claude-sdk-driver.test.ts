@@ -752,6 +752,53 @@ describe.skipIf(WINDOWS_SKIP)("review M4: a continuation run that was open when 
   }, 90_000);
 });
 
+describe.skipIf(WINDOWS_SKIP)("idle sessions (docs/architecture/agent-host.md, \"Idle Claude sessions\")", () => {
+  test("no idle clock: the host stays after its turn; following keep awake \"While tasks are running\" ends it, and the next message resumes", async () => {
+    const id = await newTask("idle1", "stay idle");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const hostId = await hostIdOf(runId);
+    const pid = await hostPidOf(hostId);
+    const session = driver.__sdkSessionForTest(id)!;
+    await until(async () => session.idleSince !== null, 20_000, "the session to count as idle");
+    await new Promise((r) => setTimeout(r, 1_000)); // the host's own idle check runs every second or less (FAST_HOST)
+    expect(pidAlive(pid)).toBe(true);
+    try {
+      driver.setIdleSessionsFollow("tasks");
+      await until(async () => !pidAlive(pid), 30_000, "the idle host to end");
+      expect(readRecords(DATA, hostId).some((r) => r.k === "cmd" && (r as { type?: string }).type === "stop")).toBe(true);
+      expect(readRecords(DATA, hostId).at(-1)).toMatchObject({ k: "exit" });
+    } finally {
+      driver.setIdleSessionsFollow("app");
+    }
+    expect(await columnOf(id)).toBe("review"); // the card is not touched: the session ends, the task does not
+    const launches = stubLaunches().length;
+    expect((await orchestrator.sendInput(runId, "back again")).delivered).toBe(true);
+    await until(async () => stubLaunches().length > launches, 30_000, "the next agent to start");
+    expect((readStubLog(STUB_LOG).filter((e) => e.dir === "argv").at(-1)!.argv as string[]).some((a) => a.startsWith("--resume="))).toBe(true);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 120_000);
+
+  test("a card moved to Done ends its idle session; one in Review keeps it", async () => {
+    const keep = await newTask("idle2", "stay in review");
+    const done = await newTask("idle3", "go to done");
+    const keepRun = await start(keep);
+    const doneRun = await start(done);
+    await waitColumn(keep, "review");
+    await waitColumn(done, "review");
+    const keepPid = await hostPidOf(await hostIdOf(keepRun));
+    const donePid = await hostPidOf(await hostIdOf(doneRun));
+    await until(async () => driver.__sdkSessionForTest(done)?.idleSince != null, 20_000, "the session to count as idle");
+    await tasks.update(done, { column: "done" });
+    driver.noteSdkTaskColumnChanged(done);
+    await until(async () => !pidAlive(donePid), 30_000, "the Done task's host to end");
+    expect(pidAlive(keepPid)).toBe(true);
+    await orchestrator.deleteTask(keep);
+    await orchestrator.deleteTask(done);
+  }, 120_000);
+});
+
 describe.skipIf(WINDOWS_SKIP)("review M5: after /clear the next host resumes the new conversation", () => {
   test("the run that sent /clear holds the new session id; the host exits; the next message resumes it, not the one before /clear", async () => {
     const id = await newTask("m5", "before the clear");
@@ -768,7 +815,7 @@ describe.skipIf(WINDOWS_SKIP)("review M5: after /clear the next host resumes the
     }, 30_000, "the new session id on the run that sent /clear"); // old code: it kept the id from before /clear
     const after = (await runs.get(cleared.id))!.claudeSessionId!;
     await waitColumn(id, "review");
-    // the host exits (killed here: the 30 s idle exit is the same end), and the next message launches a new one
+    // the host exits (killed here: an idle session ended by its cap, Done or a quit is the same end), and the next message launches a new one
     const hostId = await hostIdOf(runId);
     process.kill(await hostPidOf(hostId), "SIGKILL");
     await until(async () => !(driver.__sdkSessionForTest(id)?.usable ?? false), 30_000, "the host to be gone");

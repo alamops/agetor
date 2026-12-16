@@ -98,15 +98,24 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Stop all and quit", () => {
 
 describe.skipIf(WINDOWS_SKIP)("7.2 row Quit, keep", () => {
   for (const state of ["A", "B", "C", "D"] as const) {
-    test(`Quit keep x ${STATE_NAMES[state]} (the core stays in this process; the real quit is K11 in kill-claude-host-death.it.test.ts): connection closed, nothing stopped; the next core finds the run where it was`, async () => {
+    test(`Quit keep x ${STATE_NAMES[state]} (the core stays in this process; the real quit is K11 in kill-claude-host-death.it.test.ts): ${state === "D" ? "the idle session is asked to end and does" : "the working session is kept, the connection closed; the next core finds the run where it was"}`, async () => {
       const c = await setup(state);
       const launches = stubLaunches().length;
-      // What "keep" does: the connections close (`disposeSdkSessions`), nothing is told to stop.
+      // What "keep" does: the idle sessions are asked to end (`releaseIdleSessionsOnQuit`, the host decides), then the
+      // connections close (`disposeSdkSessions`); nothing that works is told to stop.
+      await driver.releaseIdleSessionsOnQuit();
+      if (state === "D") {
+        await until(() => !pidAlive(c.hostPid!), 20_000, "the idle host to end");
+        await until(() => !pidAlive(c.agentPid!), 20_000, "the idle agent to end");
+        driver.__disposeSdkDriverForTest();
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 500)); // a host that wrongly took it would be on its way out by now
       driver.__disposeSdkDriverForTest();
       expect(pidAlive(c.hostPid!)).toBe(true);
       expect(pidAlive(c.agentPid!)).toBe(true);
       expect((await registry.hostLiveness(DATA, c.hostId)).kind).toBe("alive");
-      if (state !== "D") expect(dbm.runs.get(c.runId)?.status).toBe(state === "C" ? "succeeded" : "running");
+      expect(dbm.runs.get(c.runId)?.status).toBe(state === "C" ? "succeeded" : "running");
       // The reopened core: the same host, the same run, no second agent.
       await orch.reconcileOrphans();
       await until(() => driver.sdkSessionOpen(c.taskId), 20_000, "the new core to reconnect");

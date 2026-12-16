@@ -26,6 +26,10 @@ export interface HostModeHandle {
    *  question, a listed background task, a scheduled wake-up, an unread message. The host's
    *  idle exit (`launch.idleMs`) counts only while this is false. */
   isBusy(): boolean;
+  /** Whether a `stop` with `ifIdle` (the core ending an idle session: past the idle-session cap, or a quit that keeps tasks)
+   *  may end this agent now. Stricter than `!isBusy()` where the mode can say more (Claude: an ambient background task the
+   *  SDK lists counts too). Absent: `!isBusy()`. */
+  idleForRelease?(): boolean;
   /** End the agent, gracefully where its mode knows how, and resolve when it has gone. `leaderOnly` (a one-shot agent
    *  that lingers after its turn): signal the agent's own process only and leave what it started running (nothing of Agetor's ends it once the host has left). */
   stop(opts?: { leaderOnly?: boolean }): Promise<void>;

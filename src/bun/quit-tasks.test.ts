@@ -8,6 +8,7 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-quit-tasks-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 const { applyQuitTasks, createQuitAgents, decideWhileQuitting, drainQuitCore, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } = await import("./quit-tasks.ts");
+const { QUIT_IDLE_RELEASE_MAX_MS } = await import("./quit-budget.ts");
 const { createQuitSequencer, runQuitSequence } = await import("./boot-db.ts");
 const { createQuitLaunchGate, decideBeforeQuit } = await import("./quit-launch-gate.ts");
 const guard = await import("./quit-guard.ts");
@@ -82,6 +83,29 @@ describe("applyQuitTasks", () => {
     expect(took).toBeGreaterThanOrEqual(QUIT_STOP_ALL_MAX_MS - 50);
     expect(took).toBeLessThan(QUIT_STOP_ALL_MAX_MS + 1_500);
     expect(h.calls).toEqual(["detach", "endLegacy:true"]);
+  });
+
+  test("keep: the idle Claude sessions are asked to end first; stop does not ask (Stop all ends every session)", async () => {
+    const keep = harness({ releaseIdle: async () => void keep.calls.push("releaseIdle") });
+    await applyQuitTasks("keep", keep.deps);
+    expect(keep.calls).toEqual(["releaseIdle", "detach", "endLegacy:false"]);
+    const stop = harness({ releaseIdle: async () => void stop.calls.push("releaseIdle") });
+    await applyQuitTasks("stop", stop.deps);
+    expect(stop.calls).toEqual(["stopAll", "detach", "endLegacy:true"]);
+  });
+
+  test("asking the idle sessions to end that never returns is cut at its bound, and a failure is logged", async () => {
+    const h = harness({ releaseIdle: () => new Promise<void>(() => undefined) });
+    const started = Date.now();
+    await applyQuitTasks("keep", h.deps);
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(QUIT_IDLE_RELEASE_MAX_MS - 50);
+    expect(took).toBeLessThan(QUIT_IDLE_RELEASE_MAX_MS + 1_500);
+    expect(h.calls).toEqual(["detach", "endLegacy:false"]);
+    const f = harness({ releaseIdle: async () => Promise.reject(new Error("boom")) });
+    await applyQuitTasks("keep", f.deps);
+    expect(f.logs.length).toBe(1);
+    expect(f.calls).toEqual(["detach", "endLegacy:false"]);
   });
 
   test("ending the old sessions that never returns is cut at its bound", async () => {

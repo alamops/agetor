@@ -1009,6 +1009,12 @@ class ClaudeSdkSession {
     return this.asks.size > 0 || this.state !== "idle" || this.outstanding.size > 0 || live || this.wakeups.ids.length > 0;
   }
 
+  /** May a `stop` with `ifIdle` end this session now: nothing `isBusy` counts, and no background task at all, an ambient one
+   *  included (a watcher the user asked Claude for is ambient to the SDK; it does not hold the card, but it keeps the session). */
+  idleForRelease(): boolean {
+    return !this.isBusy() && this.tasks.length === 0;
+  }
+
   async stop(): Promise<void> {
     await this.endSession("stop");
     // `close()` ends `claude` through the SDK; whatever it leaves is ended here through the one verified path.
@@ -1043,6 +1049,7 @@ export function createClaudeSdkMode(deps: ClaudeSdkDeps = {}): HostModeFactory {
     return {
       command: (cmd) => session.command(cmd),
       isBusy: () => session.isBusy(),
+      idleForRelease: () => session.idleForRelease(),
       stop: () => session.stop(),
       done: session.done,
     };

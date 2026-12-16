@@ -50,8 +50,8 @@
 //                                  claude-sdk-driver-boot-stack.test.ts "the run is held and nothing switches before
 //                                  markBootReady(); then exactly one switch, and the successor runs on account 2 resuming the
 //                                  conversation" (the lone-account case is claude-sdk-driver-boot.test.ts, the run just fails).
-//   Row Quit, keep              A B C D   this file: "Quit keep x <state>": the connection closes and the host goes on;
-//                               D's "host exits after 30 s" is host/claude-sdk-mode.stub.test.ts "an idle host exits by itself after idleMs, with a clean exit record" (a clock);
+//   Row Quit, keep              A B C D   this file: "Quit keep x <state>": A B C, the connection closes and the host goes on;
+//                               D, the idle session is asked to end (`stop` with `ifIdle`) and ends (no clock: there is no idle exit);
 //                               E, F  "quit waits up to 8 s" / "nothing": quit-tasks.test.ts "keep: connections are detached and the old sessions
 //                                  are kept; nothing is stopped" (the sequence, with hosts as stubs); "quit waits up to 8 s for a host
 //                                  that is starting" is a clock in quit-guard/quit-launch-gate: quit-launch-gate.test.ts.

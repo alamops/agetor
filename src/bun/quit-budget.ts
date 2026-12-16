@@ -31,8 +31,11 @@ export const QUIT_GATEWAY_STOP_MS = 1_000;
 export const QUIT_DRAIN_MAX_MS = 5_000;
 /** The wait for voice dictation to close (a helper slower than this is killed by its own timer, or sees EOF when the core goes). */
 export const QUIT_DICTATION_MS = 2_000;
-/** A keeping pass of `applyQuitTasks` waits for the old build's sessions only. A "Stop all" asked for during it follows. */
-export const QUIT_KEEP_PASS_MAX_MS = QUIT_LEGACY_MAX_MS;
+/** Asking the idle Claude sessions to end on a quit that keeps the tasks (the hosts acknowledge; the working ones go on). */
+export const QUIT_IDLE_RELEASE_MAX_MS = 1_500;
+/** A keeping pass of `applyQuitTasks`: the idle Claude sessions are asked to end, then the old build's sessions. A "Stop
+ *  all" asked for during it follows. */
+export const QUIT_KEEP_PASS_MAX_MS = QUIT_IDLE_RELEASE_MAX_MS + QUIT_LEGACY_MAX_MS;
 /** The effects of a quit (everything before the drain), all bounded steps one after the other. */
 export const QUIT_EFFECTS_MAX_MS =
   QUIT_FREEZE_WAIT_MS + QUIT_GATEWAY_STOP_MS + QUIT_DICTATION_MS + QUIT_KEEP_PASS_MAX_MS + QUIT_TASKS_MAX_MS;

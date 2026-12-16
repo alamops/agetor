@@ -625,6 +625,39 @@ describe("host exit rules", () => {
     await waitUntil(() => exited, 10_000, "host to exit when idle");
     expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
   });
+
+  test("a stop with ifIdle is a no-op for a busy mode and ends an idle one; idleForRelease, when the mode has it, decides", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep"), idleMs: null }));
+    let busy = true;
+    let releasable = false;
+    const modes = {
+      server: async (ctx: Parameters<typeof HOST_MODES.server & Function>[0]) => {
+        const base = await HOST_MODES.server!(ctx);
+        return { ...base, isBusy: () => busy, idleForRelease: () => !busy && releasable };
+      },
+    };
+    const host = await startHost({ dataDir: dd, id, config: FAST, modes });
+    let exited = false;
+    void host.done.then(() => {
+      exited = true;
+    });
+    const c = await connectAndHello(host, makeLaunch(id).key);
+    await waitUntil(() => c.messages.some((m) => m.t === "ready"), 5000, "ready");
+    c.cmd("idle-1", "stop", { ifIdle: true });
+    await waitUntil(() => c.acks().includes("idle-1"), 5000, "ack of the first stop");
+    busy = false; // not busy, but the mode's own check (an ambient task, say) still keeps it
+    c.cmd("idle-2", "stop", { ifIdle: true });
+    await waitUntil(() => c.acks().includes("idle-2"), 5000, "ack of the second stop");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(exited).toBe(false);
+    releasable = true;
+    c.cmd("idle-3", "stop", { ifIdle: true });
+    await waitUntil(() => exited, 10_000, "host to end on a stop with ifIdle once idle");
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
+    c.close();
+  });
 });
 
 describe("log files", () => {

@@ -24,7 +24,7 @@ import { readAccountFileText } from "./no-follow.ts";
 import { isImagePath } from "../shared/attachments.ts";
 import { REFS_HEADING } from "../shared/refs.ts";
 import { neutralizeHarnessStackContinuationTags, wrapHarnessStackContinuation } from "../shared/harness-stack.ts";
-import { queuedInputs, runs } from "./db-async.ts";
+import { queuedInputs, runs, tasks as taskRows } from "./db-async.ts";
 import { buildClaudeLaunch, CLAUDE_REJECT_MESSAGE, claudeLimits, type BuildClaudeLaunchInput } from "./claude-sdk-options.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import {
@@ -269,6 +269,110 @@ export function disposeSdkSessions(): void {
   for (const s of [...sessions.values()]) s.disposeWithoutStopping();
   sessions.clear();
   hostCards.clear();
+}
+
+// -- idle sessions (docs/architecture/agent-host.md, "Idle Claude sessions") ------------------------------------------------
+
+/** How many idle sessions stay running while they follow the keep-awake setting "While Agetor is open"; past it the one idle
+ *  the longest ends, and its next message resumes it. */
+export const IDLE_SESSION_CAP = 8;
+
+/**
+ * What happens to a session that is idle, set from the keep-awake preference (`setIdleSessionsFollow`): "keep" (While
+ * Agetor is open, the default) keeps up to `IDLE_SESSION_CAP` of them; "end" (While tasks are running, Off) ends a session
+ * as soon as it is idle. In both, a task in Done keeps no idle session, and a quit ends the idle ones
+ * (`releaseIdleSessionsOnQuit`).
+ */
+let idleSessionPolicy: "keep" | "end" = "keep";
+
+/** Follow the keep-awake preference ("app" keeps idle sessions, "tasks" and "off" end them); a change reviews them at once. */
+export function setIdleSessionsFollow(keepAwake: "app" | "tasks" | "off"): void {
+  const next = keepAwake === "app" ? "keep" : "end";
+  if (next === idleSessionPolicy) return;
+  idleSessionPolicy = next;
+  void reviewIdleSessions();
+}
+
+let idleReview: Promise<void> = Promise.resolve();
+let idleReviewAgain = false;
+let idleReviewRunning = false;
+
+/**
+ * End the idle sessions that should not stay: all of them under "end", the ones of a task in Done, and past the cap the
+ * ones idle the longest. Runs one at a time (a call during a review runs it once more after). Never ends work: the host
+ * is sent `stop` with `ifIdle`, and a host that is busy by then ignores it.
+ */
+export function reviewIdleSessions(): Promise<void> {
+  if (idleReviewRunning) {
+    idleReviewAgain = true;
+    return idleReview;
+  }
+  idleReviewRunning = true;
+  idleReview = (async () => {
+    try {
+      do {
+        idleReviewAgain = false;
+        await reviewIdleSessionsOnce();
+      } while (idleReviewAgain);
+    } catch (e) {
+      console.warn(`[claude-sdk-driver] reviewing the idle sessions failed:`, e);
+    } finally {
+      idleReviewRunning = false;
+    }
+  })();
+  return idleReview;
+}
+
+/** One idle session, as `pickIdleSessionsToRelease` sees it. */
+export interface IdleSessionView {
+  taskId: string;
+  idleSince: number;
+  /** The task's card is in Done. */
+  done: boolean;
+}
+
+/**
+ * The idle sessions to end: every one under "end", the ones of a task in Done, and of the rest the ones idle the longest
+ * past `cap` (0 keeps none). The order of the answer is the order of `idle`.
+ */
+export function pickIdleSessionsToRelease(idle: readonly IdleSessionView[], policy: "keep" | "end", cap: number = IDLE_SESSION_CAP): string[] {
+  const release = new Set<string>();
+  for (const s of idle) if (policy === "end" || s.done) release.add(s.taskId);
+  const kept = idle.filter((s) => !release.has(s.taskId)).sort((a, b) => a.idleSince - b.idleSince);
+  for (const s of kept.slice(0, Math.max(0, kept.length - Math.max(0, cap)))) release.add(s.taskId);
+  return idle.filter((s) => release.has(s.taskId)).map((s) => s.taskId);
+}
+
+async function reviewIdleSessionsOnce(): Promise<void> {
+  const idle = [...sessions.values()].filter((s) => s.isIdle() && s.idleSince !== null);
+  if (idle.length === 0) return;
+  const views: IdleSessionView[] = [];
+  for (const s of idle) {
+    // A message waiting to go to this session (`queued`, `sending`) is about to make it busy: it is not idle. A read that
+    // fails keeps the session too.
+    const waiting = await queuedInputs.list(s.taskId).then((rows) => rows.some((r) => r.state === "queued" || r.state === "sending"), () => true);
+    if (waiting) continue;
+    // A task row that cannot be read counts as not Done: the cap still bounds it.
+    const done = idleSessionPolicy === "keep" && (await taskRows.get(s.taskId).catch(() => null))?.column === "done";
+    views.push({ taskId: s.taskId, idleSince: s.idleSince ?? 0, done });
+  }
+  const release = new Set(pickIdleSessionsToRelease(views, idleSessionPolicy));
+  await Promise.all(idle.filter((s) => release.has(s.taskId)).map((s) => s.releaseIfIdle()));
+}
+
+/** The task's card moved (to Done, say): a session of it that is idle may have to end now. */
+export function noteSdkTaskColumnChanged(taskId: string): void {
+  if (sessions.get(taskId)?.isIdle()) void reviewIdleSessions();
+}
+
+/**
+ * A quit that keeps the tasks: every idle session is asked to end (`stop` with `ifIdle`, the host decides), and the ones
+ * working go on. Resolves once the hosts acknowledged the commands, bounded by the caller.
+ */
+export async function releaseIdleSessionsOnQuit(): Promise<number> {
+  const idle = [...sessions.values()].filter((s) => s.isIdle());
+  await Promise.all(idle.map((s) => s.releaseIfIdle()));
+  return idle.length;
 }
 
 // -- card ids and labels: claude-cards.ts ------------------------------------------------------------------------------
@@ -526,7 +630,7 @@ export class SdkSession {
         for (const run of this.runs) if (!run.settled) run.onChunk("status", "reconnecting to the agent host");
       }),
       this.client.on("record", (r) => {
-        this.chain = this.chain.then(() => this.handle(r)).catch((e: unknown) => {
+        this.chain = this.chain.then(() => this.handle(r)).then(() => this.noteIdle()).catch((e: unknown) => {
           console.warn(`[claude-sdk-driver] handling a record of host ${this.hostId} failed:`, e);
         });
       }),
@@ -557,9 +661,42 @@ export class SdkSession {
       await this.flushParkedAsks();
       await this.sweepNeverSent();
       this.kick();
+      this.noteIdle();
     }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
     if (!this.ended) this.watchForFile();
     this.noteHold(true);
+  }
+
+  /** Since when the session has been idle (`isIdle`), or null while it is not: the idle-session review ends the longest idle first. */
+  idleSince: number | null = null;
+
+  /**
+   * Idle as the idle-session review counts it (docs/architecture/agent-host.md, "Idle Claude sessions"): the host is up and
+   * followed live, no turn runs, no run of ours is open, no question or permission card waits, and the host holds no work
+   * (`holdsWork`). The host decides again when it gets the `stop` with `ifIdle`, from its own state, which also counts an
+   * ambient background task.
+   */
+  isIdle(): boolean {
+    if (this.ended || this.disposed || this.stopping || !this.replayFinished || !this.sawSession) return false;
+    if (this.hostTurnRunning || this.runs.length > 0 || this.holdsWork()) return false;
+    for (const info of hostCards.values()) if (info.session === this) return false;
+    return true;
+  }
+
+  /** Re-read `isIdle` after a record was handled; a session that just went idle has the idle sessions reviewed. */
+  noteIdle(): void {
+    const idle = this.isIdle();
+    if (idle === (this.idleSince !== null)) return;
+    this.idleSince = idle ? Date.now() : null;
+    if (idle) void reviewIdleSessions();
+  }
+
+  /** Ask the host to end if it is still idle when it reads the command (the host decides; a busy host ignores it). */
+  releaseIfIdle(): Promise<void> {
+    if (!this.isIdle() || !this.client.connected) return Promise.resolve();
+    return this.send("stop", { ifIdle: true }, `stop-idle-${this.hostId}-${this.idleSince ?? 0}`).catch((e: unknown) => {
+      console.warn(`[claude-sdk-driver] asking idle host ${this.hostId} to end failed:`, e);
+    });
   }
 
   /**
@@ -1553,6 +1690,7 @@ export class SdkSession {
   private markEnded(): void {
     if (this.ended) return;
     this.ended = true;
+    this.idleSince = null;
     this.tasksNow = [];
     this.wakeupCount = 0;
     this.resolveExited();
@@ -1745,7 +1883,8 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     first: { msg: a.messageId, text: a.prompt },
     driver: { v: 1, kind: "claude-sdk" },
     claude,
-    idleMs: claudeLimits.idleMs,
+    // No idle clock: an idle session stays until the user ends it or the idle-session review does (`reviewIdleSessions`).
+    idleMs: null,
     ...(testHostEnv ? { hostEnv: testHostEnv } : {}),
   };
 }

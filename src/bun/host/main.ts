@@ -320,6 +320,14 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
       config: { handshakeMs: config.handshakeMs },
       onCommand: async (cmd: HostCommand) => {
         lastActive = (opts.now ?? Date.now)();
+        if (cmd.type === "stop" && cmd.ifIdle === true) {
+          // The core ends a session that is idle (past its idle-session cap, or a quit that keeps tasks). Decided here, as this
+          // command is handled, from the mode's own state: a message, question or background task the core had not seen yet
+          // keeps the session, and the command is then a no-op (it is logged and acked like any other).
+          const h = await modeReady;
+          if (h && (h.idleForRelease ? h.idleForRelease() : !h.isBusy())) await requestStop();
+          return;
+        }
         if (cmd.type === "stop") {
           // Not awaited when it is a lingering agent's own process only: the command queue must stay free for the user's Stop.
           if (cmd.leaderOnly === true) void requestStop({ leaderOnly: true });

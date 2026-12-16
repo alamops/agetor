@@ -1,8 +1,9 @@
 // What a quit does about the agents that are working (docs/plans/agent-host-claude-sdk.md T62, §7.2, §7.5). One place, called
 // by the app's quit sequence (`index.ts`) and the headless core's shutdown (`headless.ts`), so both do the same:
 //
-//   "keep"  the connections to the agent hosts close and nothing else; every agent goes on in its host, and a session an
-//           earlier build left in a terminal is kept for the next core to follow (§7.5: a plain quit never ends it);
+//   "keep"  every idle Claude session is asked to end (the host decides; one that is working goes on), then the connections
+//           to the agent hosts close; every agent that is working goes on in its host, and a session an earlier build left
+//           in a terminal is kept for the next core to follow (§7.5: a plain quit never ends it);
 //   "stop"  "Stop all and quit": every task with a live run is stopped as its Stop button does it, `stop` is sent to every
 //           host of this data folder (≤ 2 s, then a verified forced end of any that did not answer), runs still running are
 //           marked cancelled, and the old build's sessions are ended (verified, never by name).
@@ -11,7 +12,8 @@
 
 import type { QuitTasksChoice } from "../shared/types.ts";
 import { detachOneshotHostsOnQuit, stopAllOnQuit } from "./orchestrator.ts";
-import { QUIT_DRAIN_MAX_MS, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS, QUIT_TASKS_MAX_MS } from "./quit-budget.ts";
+import { releaseIdleSessionsOnQuit } from "./claude-sdk-driver.ts";
+import { QUIT_DRAIN_MAX_MS, QUIT_IDLE_RELEASE_MAX_MS, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS, QUIT_TASKS_MAX_MS } from "./quit-budget.ts";
 import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
 import { drainCoreForQuit, type QuitDrainDeps } from "./boot-db.ts";
 import type { BeforeQuitDecision, BeforeQuitDeps } from "./quit-launch-gate.ts";
@@ -24,6 +26,8 @@ export interface QuitTasksDeps {
   stopAll(): Promise<unknown>;
   /** `detachOneshotHostsOnQuit`: close the connections to the one-shot and ACP hosts. */
   detach(): unknown;
+  /** `releaseIdleSessionsOnQuit`: ask every idle Claude session to end (a quit that keeps the tasks). Optional for a test. */
+  releaseIdle?(): Promise<unknown>;
   /** `endLegacyOnQuit`. */
   endLegacy(opts: { stopTasks: boolean }): Promise<boolean>;
   log(msg: string): void;
@@ -32,6 +36,7 @@ export interface QuitTasksDeps {
 const realDeps: QuitTasksDeps = {
   stopAll: () => stopAllOnQuit(),
   detach: () => detachOneshotHostsOnQuit(),
+  releaseIdle: () => releaseIdleSessionsOnQuit(),
   endLegacy: (opts) => endLegacyOnQuit(opts),
   log: (msg) => console.warn(msg),
 };
@@ -109,6 +114,9 @@ export async function applyQuitTasks(choice: QuitTasksChoice, deps: QuitTasksDep
   const stopTasks = choice === "stop";
   if (stopTasks) {
     await bounded(deps.stopAll(), QUIT_STOP_ALL_MAX_MS).catch((err: unknown) => deps.log(`[agetor] stopping the tasks on quit failed: ${String(err)}`));
+  } else if (deps.releaseIdle) {
+    // Idle Claude sessions end with the app; the working ones keep running (docs/architecture/agent-host.md, "Idle Claude sessions").
+    await bounded(deps.releaseIdle(), QUIT_IDLE_RELEASE_MAX_MS).catch((err: unknown) => deps.log(`[agetor] asking the idle sessions to end on quit failed: ${String(err)}`));
   }
   try {
     deps.detach();
