@@ -437,7 +437,10 @@ describe.skipIf(WINDOWS_SKIP)("§3.4: which run a turn ends", () => {
     const first = (await messagesOf(id)).find((m) => m.raw === "hang here __stub_hang__")!;
     await untilFolded(session, id, "never read: folded behind the hang");
     session.runs[0]!.stopRequested = true;
+    const folded = (await messagesOf(id)).find((m) => m.raw === "never read: folded behind the hang")!;
     await session.__injectRecordForTest(turnRecord({ uuids: [first.id] }));
+    // what the host records once the turn Stop interrupted has ended (`doEnd`): the run settles with its unread list
+    await session.__injectRecordForTest({ seq: nextSeq(), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [folded.id] } } as never);
     await until(async () => (await runs.get(runId))?.status !== "running", 10_000, "the stopped run to end");
     await until(async () => (await trayTexts(id)).includes("never read: folded behind the hang"), 10_000, "the unread message in the tray");
     // the host is alive: only what waited moved (hostMayRead), nothing was delivered by the move
@@ -507,6 +510,121 @@ describe.skipIf(WINDOWS_SKIP)("§7.4: when a message waits", () => {
     await waitColumn(id, "review");
     expect((await messagesOf(id)).find((m) => m.raw === "sent while disconnected")?.state).toBe("delivered");
     expect(stubLaunches().length).toBe(launches);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("Stop is ending the host: a new message does not join the stopped run or start one there, it goes to the next host", async () => {
+    const id = await newTask("s-stopping", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    const launches = stubLaunches().length;
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let tries = 0;
+    let failing = true;
+    // The stopped run is held in the middle of its settlement: its messages were read, a write has not gone through.
+    rpc.op = async (name, args) => {
+      if (failing && name === "queuedInputs.markDelivered") {
+        tries += 1;
+        throw new Error("database is busy");
+      }
+      return op(name, args);
+    };
+    try {
+      session.runs[0]!.stopRequested = true;
+      const first = (await messagesOf(id))[0]!;
+      await session.__injectRecordForTest(turnRecord({ uuids: [first.id] }));
+      tries = 0; // the turn's own record tried once: from here on it is the settlement
+      void session.__injectRecordForTest({ seq: nextSeq(), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [] } } as never);
+      await until(async () => tries > 0, 10_000, "the settlement to start");
+      const sent = await orchestrator.sendInput(runId, "typed while it was settling");
+      expect(sent.delivered).toBe(true);
+      const row = (await messagesOf(id)).find((m) => m.raw === "typed while it was settling")!;
+      expect(row.state).toBe("queued"); // without the fix: folded into the run after its messages were read
+      expect(session.runs[0]!.msgIds.has(row.id)).toBe(false);
+      expect(await driver.foldIntoSdkRun(id, { msg: row.id, text: row.raw })).toBeNull();
+    } finally {
+      failing = false;
+      rpc.op = op;
+    }
+    await until(async () => (await runs.get(runId))?.status !== "running", 10_000, "the stopped run to end");
+    expect(await trayTexts(id)).toEqual(["typed while it was settling"]); // the tray took what waited, before the run ended
+    // Settled, and the host has not ended yet: no new run on it.
+    expect(session.ended).toBe(false);
+    await orchestrator.sendInput(runId, "for the next host");
+    expect((await messagesOf(id)).find((m) => m.raw === "for the next host")?.state).toBe("queued");
+    expect(stubLaunches().length).toBe(launches);
+    await session.stopAndConfirm();
+    await until(async () => (await messagesOf(id)).find((m) => m.raw === "for the next host")?.state === "delivered", 20_000, "the message to be read by the next host");
+    expect(stubLaunches().length).toBe(launches + 1);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("a teardown does not wait for a settlement the database refuses: the host ends, and the run settles once the writes go through", async () => {
+    const id = await newTask("s-teardown", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    await orchestrator.sendInput(runId, "never read: folded behind the hang");
+    const session = driver.__sdkSessionForTest(id)!;
+    await untilFolded(session, id, "never read: folded behind the hang");
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let tries = 0;
+    rpc.op = async (name, args) => {
+      if (name === "queuedInputs.moveToBacklog") {
+        tries += 1;
+        throw new Error("database is busy");
+      }
+      return op(name, args);
+    };
+    try {
+      await forceDisconnect(id); // a host that cannot be reached is ended by force, the path that waited for the settlement
+      const stopped = driver.stopSdkTask(id, { withTask: false }).then(() => "stopped" as const);
+      expect(await Promise.race([stopped, Bun.sleep(20_000).then(() => "still waiting" as const)])).toBe("stopped"); // without the fix: never
+      expect(session.disposed).toBe(true);
+      expect(tries).toBeGreaterThan(0);
+      expect((await runs.get(runId))?.status).toBe("running"); // not settled over a message that is nowhere
+      expect(await trayTexts(id)).toEqual([]);
+    } finally {
+      rpc.op = op;
+    }
+    // The session that was taken down still owns the settlement.
+    await until(async () => (await runs.get(runId))?.status !== "running", 15_000, "the run to settle");
+    expect(await trayTexts(id)).toEqual(["never read: folded behind the hang"]);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("a settlement that goes on after a teardown moves only its own run's messages: one sent since stays in the queue", async () => {
+    const { enqueueMessage } = await import("./queued-inputs.ts");
+    const id = await newTask("s-teardown-later", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    await orchestrator.sendInput(runId, "never read: folded behind the hang");
+    const session = driver.__sdkSessionForTest(id)!;
+    await untilFolded(session, id, "never read: folded behind the hang");
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let failing = true;
+    rpc.op = async (name, args) => {
+      if (failing && name === "queuedInputs.moveToBacklog") throw new Error("database is busy");
+      return op(name, args);
+    };
+    let later: string;
+    try {
+      await forceDisconnect(id);
+      await driver.stopSdkTask(id, { withTask: false });
+      expect(session.disposed).toBe(true);
+      // The task is used again before the old settlement's tray write goes through.
+      later = (await enqueueMessage({ taskId: id, harnessId: null, source: "turn", raw: "sent after the teardown", expanded: "sent after the teardown" }))!.id;
+    } finally {
+      failing = false;
+      rpc.op = op;
+    }
+    await until(async () => (await runs.get(runId))?.status !== "running", 15_000, "the run to settle");
+    expect(await trayTexts(id)).toEqual(["never read: folded behind the hang"]); // without the fix: the later message too
+    expect((await messagesOf(id)).map((m) => m.id)).toContain(later);
     await orchestrator.deleteTask(id);
   }, 60_000);
 
