@@ -334,6 +334,12 @@ export interface TailerDriver {
    * own line for it must be the same row, not a second one.
    */
   ownsMessageId?(uuid: string): boolean;
+  /**
+   * A transcript line shows Claude read the message with this id (`messageIdReadBy`): a `user` line that starts a turn
+   * with it, or a `queued_command` attachment that folds it into the running turn. Called for every such line, replayed
+   * ones too, before the line is deduplicated; the driver decides whether the id is one of its own.
+   */
+  onMessageRead?(uuid: string): void;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -951,6 +957,9 @@ export function dispatchLine(state: TailerState, line: string): void {
  *  calls this directly for lines it has already parsed to read their
  *  timestamp. */
 function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
+  // Read before the line's uuid is tagged with its file: a message's id is its bare uuid.
+  const readId = messageIdReadBy(evt);
+  if (readId !== null) state.driver.onMessageRead?.(readId);
   // After a `switchFile`, a line's dedupe id carries the file it came from.
   if (state.fileTag !== null && !(typeof evt.uuid === "string" && state.driver.ownsMessageId?.(evt.uuid))) tagLineUuid(state, evt);
   const rawUuid = typeof evt.uuid === "string" ? evt.uuid : undefined;
@@ -1817,6 +1826,17 @@ interface ReadMarkerLine {
  *     early and left the next turn with no run).
  */
 export type ReadMarker = "any" | "folded";
+
+/** The id of the message one parsed transcript line shows Claude read (`any` in `ReadMarker`'s terms), or null. */
+export function messageIdReadBy(evt: unknown): string | null {
+  if (!evt || typeof evt !== "object") return null;
+  const line = evt as ReadMarkerLine;
+  if (line.type === "user" && typeof line.uuid === "string" && line.uuid) return line.uuid;
+  if (line.type === "attachment" && line.attachment?.type === "queued_command" && typeof line.attachment.source_uuid === "string" && line.attachment.source_uuid) {
+    return line.attachment.source_uuid;
+  }
+  return null;
+}
 
 /** Whether one parsed transcript line shows that Claude read the message with this id, as `marker` says. */
 export function lineReadsMessage(evt: unknown, messageUuid: string, marker: ReadMarker = "any"): boolean {

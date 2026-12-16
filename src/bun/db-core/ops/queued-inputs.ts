@@ -11,7 +11,8 @@
 //   sending ──requeue──▶ queued               sending ──markSending──▶ sending (a retry)
 //   uncertain ──markDelivered──▶ delivered    uncertain ──requeue──▶ queued
 //   uncertain ──markSending──▶ sending
-//   delivered: final (the row is pruned, newest DELIVERED_KEPT per task stay)
+//   delivered: final (the row is pruned, newest DELIVERED_KEPT per task stay,
+//   and those whose delivering run is still running), but for `revokeDelivery`
 //
 // The states mean: `queued` waiting for a turn; `sending` handed to a run with
 // delivery not confirmed; `delivered` the agent got it; `uncertain` it may or
@@ -131,10 +132,16 @@ function taskRows(ctx: OpCtx, taskId: string, includeDelivered: boolean): Queued
   return ctx.conn.query<QueuedInputRow, [string]>(sql).all(taskId).map(toQueuedInput);
 }
 
+/**
+ * Keep the newest `DELIVERED_KEPT` delivered rows of a task, and every one whose delivering run is still `running`: a Claude
+ * message is delivered as soon as its transcript line shows it read, and the Stop of that run may still hand it back
+ * (`revokeDelivery`), which needs the row.
+ */
 function pruneDelivered(ctx: OpCtx, taskId: string): void {
   ctx.conn.run(
     `DELETE FROM queued_inputs
       WHERE task_id = ?1 AND state = 'delivered'
+        AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.id = queued_inputs.delivered_run_id AND runs.status = 'running')
         AND id NOT IN (
           SELECT id FROM queued_inputs WHERE task_id = ?1 AND state = 'delivered'
            ORDER BY created_at DESC, id DESC LIMIT ?2)`,

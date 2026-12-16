@@ -38,10 +38,22 @@ export async function spawnDaemon(opts: EnsureOptions = {}): Promise<CoreInfo> {
   // lines to, so a crash on boot leaves a trace the user can read.
   const logFd = openSync(path.join(dataDir, "daemon.log"), "a");
 
+  // The compiled standalone CLI lives outside the app bundle and may borrow the
+  // installed app's helpers (when present); a source checkout running from
+  // `src/` must not inherit the release app's TCC identity, so it stays on its
+  // own dev helpers.
+  const headless = path.resolve(
+    fileURLToPath(new URL("../../bun/headless.ts", import.meta.url)),
+  );
+  const sourceRun = existsSync(headless);
   const env: Record<string, string> = { ...process.env, AGETOR_DATA_DIR: dataDir };
+  if (!sourceRun) {
+    env.AGETOR_DISCLAIM_USE_INSTALLED_APP = "1";
+    env.AGETOR_GIT_HELPER_USE_INSTALLED_APP = "1";
+  }
   if (opts.port) env.AGETOR_API_PORT = String(opts.port);
 
-  const proc = Bun.spawn(daemonCommand(), {
+  const proc = Bun.spawn(daemonCommand(headless, sourceRun), {
     env,
     stdin: "ignore",
     stdout: logFd,
@@ -68,11 +80,8 @@ export async function spawnDaemon(opts: EnsureOptions = {}): Promise<CoreInfo> {
  * re-exec ourselves with the hidden `__daemon` subcommand (the binary carries
  * the server stack and boots it lazily — see `src/cli/index.ts`).
  */
-function daemonCommand(): string[] {
-  const headless = path.resolve(
-    fileURLToPath(new URL("../../bun/headless.ts", import.meta.url)),
-  );
-  if (existsSync(headless)) return [process.execPath, headless];
+function daemonCommand(headless: string, sourceRun: boolean): string[] {
+  if (sourceRun) return [process.execPath, headless];
   return [process.execPath, "__daemon"];
 }
 

@@ -652,7 +652,7 @@ async function verifyArtifacts() {
     console.log("    codesign:  app satisfies its Designated Requirement");
 
     // The nested binaries we ship under Contents/Resources/app/bin/ (AgetorNotifier.app,
-    // AgetorKeyHelper.app, disclaim) are NOT signed by electrobun — its
+    // AgetorKeyHelper.app, disclaim, AgetorGit.app) are NOT signed by electrobun — its
     // codesign pass covers Frameworks, Contents/MacOS/**, Resources/app/bun/
     // *.node, the launcher and the outer bundle, without --deep. They must
     // therefore be Developer ID + hardened runtime + secure timestamp before the

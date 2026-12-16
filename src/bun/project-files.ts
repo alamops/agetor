@@ -5,6 +5,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { coreSpawn } from "./core-spawn.ts";
+import type { ApiCaller } from "./route-policy.ts";
 import { isSafeRelPath } from "./worktree.ts";
 import { expandAtTokens, findAtTokens, MAX_PROJECT_FILES } from "../shared/at-refs.ts";
 import { buildFileEntries, filterFileEntries, type FileEntry } from "../shared/at-file-filter.ts";
@@ -61,6 +62,9 @@ export interface FileScope {
   /** q-mode only: max ranked entries to return. Clamped to 1..200; defaults
    *  to 50 when omitted or not a finite number. Ignored when `q` is absent. */
   limit?: number;
+  /** Request caller authority: only `app` may use AgetorGit.app's macOS TCC
+   *  grant; every other caller runs Git on the direct disclaim path. */
+  caller?: ApiCaller | null;
 }
 
 export type ProjectFilesResult = { files: string[]; truncated: boolean } | { error: string };
@@ -81,16 +85,24 @@ const GIT_TIMEOUT_MS = 30_000;
  * local to each file (see worktree.ts's own comment on the same helper)
  * instead of growing a shared "git utils" module every file depends on.
  */
-async function git(args: string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS): Promise<GitResult> {
+async function git(
+  args: string[],
+  cwd: string,
+  opts: { caller?: ApiCaller | null; timeoutMs?: number } = {},
+): Promise<GitResult> {
   // coreSpawn: the repo's own git config is agent-plantable (P2/P3).
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
-    proc = coreSpawn(["git", ...args], {
-      cwd,
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+    proc = coreSpawn(
+      ["git", ...args],
+      {
+        cwd,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+      { gitHelper: opts.caller === "app" },
+    ) as Bun.Subprocess<"ignore", "pipe", "pipe">;
   } catch (err) {
     // The spawn itself throws synchronously when `cwd` can't be entered
     // (e.g. a mode-000 directory → EACCES) or git is missing — keep the
@@ -98,7 +110,7 @@ async function git(args: string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS): Pro
     // of an unhandled rejection.
     return { ok: false, stdout: "", stderr: err instanceof Error ? err.message : String(err), exitCode: -1 };
   }
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const timer = setTimeout(() => proc.kill(), opts.timeoutMs ?? GIT_TIMEOUT_MS);
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -165,14 +177,18 @@ function capScan(files: string[]): { files: string[]; scanCapped: boolean } {
  * (deduped, NOT capped or sorted) file list, or `{ error }`. Callers apply
  * whatever cap/sort fits their mode (see `finalize` and `capScan`).
  */
-async function rawListing(dir: string, ref: string | null | undefined): Promise<RawListing | { error: string }> {
+async function rawListing(
+  dir: string,
+  ref: string | null | undefined,
+  caller: ApiCaller | null | undefined,
+): Promise<RawListing | { error: string }> {
   if (ref) {
     // Defense-in-depth: a "-"-leading ref would otherwise be read as a git
     // flag rather than a revision — mirrors the leading-dash guards
     // throughout worktree.ts (gitPull/gitPush/getAheadCount).
     if (ref.startsWith("-")) return { error: `unknown ref: ${ref}` };
 
-    const lsTree = (r: string) => git(["ls-tree", "-r", "--name-only", "--full-tree", "-z", r], dir);
+    const lsTree = (r: string) => git(["ls-tree", "-r", "--name-only", "--full-tree", "-z", r], dir, { caller });
     let res = await lsTree(ref);
     if (!res.ok && !ref.startsWith("refs/") && !ref.startsWith("origin/")) {
       // PR head branches (and other refs never checked out locally) often
@@ -185,8 +201,8 @@ async function rawListing(dir: string, ref: string | null | undefined): Promise<
   }
 
   const [listed, deleted] = await Promise.all([
-    git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], dir),
-    git(["ls-files", "-z", "--deleted"], dir),
+    git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], dir, { caller }),
+    git(["ls-files", "-z", "--deleted"], dir, { caller }),
   ]);
   if (!listed.ok) return { error: "git ls-files failed" };
   // A tracked file deleted from the working tree (but not yet committed as a
@@ -201,7 +217,10 @@ async function rawListing(dir: string, ref: string | null | undefined): Promise<
  *  an absolute path to an existing directory inside a git repo. Returns
  *  `{ error }` on any failure, `null` when everything checks out. Never
  *  throws. */
-async function validateScope(dir: string): Promise<{ error: string } | null> {
+async function validateScope(
+  dir: string,
+  caller: ApiCaller | null | undefined,
+): Promise<{ error: string } | null> {
   if (!path.isAbsolute(dir)) return { error: "dir must be an absolute path" };
   let st;
   try {
@@ -211,7 +230,7 @@ async function validateScope(dir: string): Promise<{ error: string } | null> {
   }
   if (!st.isDirectory()) return { error: "directory does not exist" };
 
-  const inside = await git(["rev-parse", "--is-inside-work-tree"], dir);
+  const inside = await git(["rev-parse", "--is-inside-work-tree"], dir, { caller });
   if (!inside.ok || inside.stdout.trim() !== "true") return { error: "not a git repository" };
   return null;
 }
@@ -266,9 +285,10 @@ export function __setQModeCacheTtlForTest(ms: number): void {
  *  realistic session touches at most a handful of scopes at once anyway. */
 const MAX_CACHED_SCOPES = 4;
 
-/** Keyed on `dir` + `ref` (never on `q`/`limit` — those are re-ranked fresh
- *  every call against the cached listing). No-q mode never reads or writes
- *  this cache, so its behavior (and the tests pinning it) is untouched. */
+/** Keyed on `dir` + `ref` + caller authority (never on `q`/`limit` — those
+ *  are re-ranked fresh every call against the cached listing). No-q mode never
+ *  reads or writes this cache, so its behavior (and the tests pinning it) is
+ *  untouched. */
 const qModeCache = new Map<string, QModeCacheEntry>();
 
 /**
@@ -294,8 +314,14 @@ export function __getQModeListingRunsForTest(): number {
   return qModeListingRuns;
 }
 
-function qModeCacheKey(dir: string, ref: string | null | undefined): string {
-  return `${dir}\0${ref ?? ""}`;
+function qModeCacheKey(
+  dir: string,
+  ref: string | null | undefined,
+  caller: ApiCaller | null | undefined,
+): string {
+  // Keep app-fetched listings (which may use AgetorGit's TCC grant) apart
+  // from listings fetched under non-app caller authority.
+  return `${dir}\0${ref ?? ""}\0${caller === "app" ? "app" : "caller"}`;
 }
 
 /** Test-only: drop every cached q-mode listing so a test can force the next
@@ -336,13 +362,14 @@ function pruneQModeCache(): void {
 async function loadQModeEntry(
   dir: string,
   ref: string | null | undefined,
+  caller: ApiCaller | null | undefined,
 ): Promise<QModeCacheEntry | { error: string }> {
   qModeListingRuns++;
 
-  const validationError = await validateScope(dir);
+  const validationError = await validateScope(dir, caller);
   if (validationError) return validationError;
 
-  const raw = await rawListing(dir, ref);
+  const raw = await rawListing(dir, ref, caller);
   if ("error" in raw) return raw;
 
   const capped = capScan(raw.files);
@@ -365,6 +392,10 @@ function clampLimit(limit: number | undefined): number {
  * `dir` must be an absolute path to an existing directory inside a git repo,
  * else `{ error }`. Never throws.
  *
+ * `scope.caller` is the request caller's authority: only `app` lets git run
+ * through AgetorGit.app's macOS TCC grant; any other caller (or an omitted
+ * caller) uses the direct disclaim path.
+ *
  * When `scope.q` is present (including `""`), switches to search mode: ranks
  * the full listing — files plus every derived directory prefix — via the
  * shared `filterFileEntries` scorer and returns up to `scope.limit` matches;
@@ -376,11 +407,11 @@ function clampLimit(limit: number | undefined): number {
  * instead of each spawning `git` — see `qModeCache`/`qModeInflight` above.
  */
 export async function listProjectFiles(scope: FileScope): Promise<ProjectFilesResult> {
-  const { dir, ref } = scope;
+  const { dir, ref, caller } = scope;
   const qPresent = typeof scope.q === "string";
 
   if (qPresent) {
-    const key = qModeCacheKey(dir, ref);
+    const key = qModeCacheKey(dir, ref, caller);
     const cached = qModeCache.get(key);
     if (cached && Date.now() - cached.at < qModeCacheTtlMs) {
       // Finding 5: a cache hit must not paper over a `dir` that vanished
@@ -396,7 +427,7 @@ export async function listProjectFiles(scope: FileScope): Promise<ProjectFilesRe
 
     let pending = qModeInflight.get(key);
     if (!pending) {
-      pending = loadQModeEntry(dir, ref).finally(() => qModeInflight.delete(key));
+      pending = loadQModeEntry(dir, ref, caller).finally(() => qModeInflight.delete(key));
       qModeInflight.set(key, pending);
     }
     const loaded = await pending;
@@ -408,10 +439,10 @@ export async function listProjectFiles(scope: FileScope): Promise<ProjectFilesRe
     return { files: ranked.map((e) => e.path), truncated: loaded.scanCapped };
   }
 
-  const validationError = await validateScope(dir);
+  const validationError = await validateScope(dir, caller);
   if (validationError) return validationError;
 
-  const raw = await rawListing(dir, ref);
+  const raw = await rawListing(dir, ref, caller);
   if ("error" in raw) return raw;
   return finalize(raw.files);
 }
