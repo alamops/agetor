@@ -2703,7 +2703,8 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
 }
 
 /** Whether host `id`'s process is gone within `ms`: `hostLiveness` says dead (its pid is gone, or is another process now). */
-async function hostGoneWithin(id: string, ms: number): Promise<boolean> {
+/** Whether the host's process is gone within `ms`, read through its `.json` (never forced). */
+export async function hostGoneWithin(id: string, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
   for (;;) {
     const live = await hostLiveness(dataDir, id, { connectFailed: true }).catch(() => null);
