@@ -536,8 +536,11 @@ async function repoRootLookup(
  * Return the absolute path of the repo root for `dir`, or null if `dir`
  * isn't a git working tree. We base worktrees off the root, not subdirectories.
  */
-export async function repoRoot(dir: string): Promise<string | null> {
-  return (await repoRootLookup(dir)).root;
+export async function repoRoot(
+  dir: string,
+  opts: { gitHelper?: boolean } = {},
+): Promise<string | null> {
+  return (await repoRootLookup(dir, opts)).root;
 }
 
 export interface RepoMetadataPaths {

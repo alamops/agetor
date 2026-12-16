@@ -14,6 +14,7 @@ import {
 import { diskProjectTree, emptyProjectTree, loadRefProjectTree, type ProjectTree } from "./ref-tree.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor } from "./harness-config-root.ts";
+import type { ApiCaller } from "./route-policy.ts";
 import { repoRoot } from "./worktree.ts";
 
 // `safeReadJsonCached` lives in discovery-fs.ts (the in-process half of the
@@ -369,6 +370,7 @@ export async function resolveProjectTree(
   branch: string | null | undefined,
   root: string | null,
   projectTreeLoader?: ProjectTreeLoader,
+  caller?: ApiCaller | null,
 ): Promise<ProjectTree | null> {
   if (root == null) return null;
   const trimmedBranch = branch?.trim();
@@ -380,7 +382,10 @@ export async function resolveProjectTree(
     // discovery parses are loaded as content.
     return projectTreeLoader ? projectTreeLoader(root, isDiscoveredCapabilityPath) : diskProjectTree(root);
   }
-  const tree = await loadRefProjectTree(root, trimmedBranch, { shouldRead: isDiscoveredCapabilityPath });
+  const tree = await loadRefProjectTree(root, trimmedBranch, {
+    shouldRead: isDiscoveredCapabilityPath,
+    caller,
+  });
   return tree ?? emptyProjectTree();
 }
 
@@ -554,13 +559,15 @@ function pluginSelectors(active: ActivePlugin[]): DiscoverySelector[] {
  */
 async function prepareDiscovery(opts: DiscoveryOpts, want: { claudeJson: boolean }): Promise<DiscoveryData> {
   const dfs = discoveryFs();
-  const root = opts.workdir ? (await repoRoot(opts.workdir)) ?? opts.workdir : null;
+  const root = opts.workdir
+    ? (await repoRoot(opts.workdir, { gitHelper: opts.caller === "app" })) ?? opts.workdir
+    : null;
   const liveViaFs = dfs.disclaimed && root != null && !opts.branch?.trim();
   const selectors = [...userSelectors(opts), ...(liveViaFs ? projectSelectors(opts.agent, root!) : [])];
   const [reader, claudeJson, otherProject] = await Promise.all([
     dfs.load(selectors),
     want.claudeJson && opts.agent === "claude-code" ? dfs.readJsonCached(claudeJsonPath(opts)) : Promise.resolve(null),
-    liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader),
+    liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader, opts.caller),
   ]);
   const projectTree = liveViaFs ? reader.tree(root!) : otherProject;
   const active = resolveActivePlugins(opts, root, projectTree, reader);
@@ -1097,6 +1104,12 @@ interface DiscoveryOpts {
    * the working tree.
    */
   projectTreeLoader?: ProjectTreeLoader;
+  /**
+   * Request caller authority. Only the `app` caller may let Git ref reads and
+   * the repo-root probe use AgetorGit.app's macOS TCC grant; CLI/device
+   * callers stay on the direct disclaim path.
+   */
+  caller?: ApiCaller | null;
 }
 
 /**

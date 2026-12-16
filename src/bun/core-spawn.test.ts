@@ -341,6 +341,21 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     expect(recorded(log)).toEqual([[helper, gitPath, "--version"]]);
   });
 
+  test("caller policy { gitHelper: false } runs a git target directly through the disclaim helper", async () => {
+    const { bin, log } = recordingHelper("git-nohelper-disclaim-helper");
+    const helper = path.join(scratch, "unused-git-helper-policy");
+    writeFileSync(helper, "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+    process.env.AGETOR_DISCLAIM_BIN = bin;
+    process.env.AGETOR_GIT_HELPER_BIN = helper;
+    setDisclaimSwitch(true);
+    const gitPath = "/usr/bin/git";
+    const proc = coreSpawn([gitPath, "--version"], { stdout: "pipe" }, { gitHelper: false });
+    const out = await new Response(proc.stdout as ReadableStream).text();
+    await proc.exited;
+    expect(out).toContain("git version");
+    expect(recorded(log)).toEqual([[gitPath, "--version"]]);
+  });
+
   test("a non-git target is not routed through the Git helper", async () => {
     const { bin, log } = recordingHelper("nongit-disclaim-helper");
     const helper = path.join(scratch, "unused-git-helper-stub");

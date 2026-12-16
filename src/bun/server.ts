@@ -6629,6 +6629,7 @@ export function startApiServer(
               branch,
               harnessHome: harness.home,
               harnessEnv: harness.env,
+              caller,
               // Live-disk project capability files of a CLI caller's workdir are
               // read through a disclaimed `tar` child (D24); a ref (`branch`) is
               // read from git objects and needs no loader.
@@ -8276,7 +8277,13 @@ export function startApiServer(
           const q = url.searchParams.has("q") ? (url.searchParams.get("q") ?? "") : undefined;
           const limitParam = url.searchParams.get("limit");
           const limit = limitParam === null ? undefined : Number.parseInt(limitParam, 10);
-          const result = await listProjectFiles({ dir, ref: refParam ? refParam : undefined, q, limit });
+          const result = await listProjectFiles({
+            dir,
+            ref: refParam ? refParam : undefined,
+            q,
+            limit,
+            caller: callerOf(req),
+          });
           if ("error" in result) {
             return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           }
