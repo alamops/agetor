@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
-import { coreSpawn } from "./core-spawn.ts";
+import { childEnv, coreSpawn, currentGitHelperAuthority } from "./core-spawn.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { readFileBytes } from "./core-file-read.ts";
 import { removeTaskDirWorkspaceIfOnlyScratch, taskDirLexists, taskDirRealpath, taskDirWorkspaceHasOnlyScratch } from "./task-dir-fs.ts";
@@ -13,6 +13,7 @@ import type { BranchInfo, Task, TaskDiff, TaskRepository, WorktreeTeardownResult
 import { MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
 import { lexicallyInsideRoot, pinnedBranchesFor } from "./task-repos.ts";
+import type { ApiCaller } from "./route-policy.ts";
 
 export type { BranchInfo };
 
@@ -39,16 +40,35 @@ const GIT_TIMEOUT_MS = 30_000;
  * A hard kill fires after `timeoutMs` (default 30 s) so a hung credential
  * prompt or a stalled pack-objects can't block agetor indefinitely.
  */
-async function git(args: string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS): Promise<GitResult> {
+interface GitOptions {
+  /** Extra child env, overlaid on the scrubbed live env. */
+  env?: Record<string, string | undefined>;
+  /** False keeps this git call on the direct disclaim path (caller authority). */
+  gitHelper?: boolean;
+  /** Preserve stdout bytes, including trailing spaces and embedded newlines. */
+  rawStdout?: boolean;
+}
+
+async function git(
+  args: string[],
+  cwd: string,
+  timeoutMs = GIT_TIMEOUT_MS,
+  opts: GitOptions = {},
+): Promise<GitResult> {
   // Through the disclaim wrapper: a repo's own config (`core.fsmonitor`, hooks,
   // filters) is agent-plantable and must not run with Agetor's macOS identity
   // (docs/plans/master-token-agent-read.md, P2/P3).
-  const proc = coreSpawn(["git", ...args], {
-    cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+  const proc = coreSpawn(
+    ["git", ...args],
+    {
+      cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      ...(opts.env ? { env: { ...childEnv(), ...opts.env } } : {}),
+    },
+    opts.gitHelper === undefined ? undefined : { gitHelper: opts.gitHelper },
+  ) as Bun.Subprocess<"ignore", "pipe", "pipe">;
   const timer = setTimeout(() => proc.kill(), timeoutMs);
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
@@ -56,7 +76,12 @@ async function git(args: string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS): Pro
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { ok: exitCode === 0, stdout: stdout.trim(), stderr: stderr.trim(), exitCode };
+    return {
+      ok: exitCode === 0,
+      stdout: opts.rawStdout ? stdout : stdout.trim(),
+      stderr: stderr.trim(),
+      exitCode,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -74,16 +99,21 @@ async function gitRaw(
   args: string[],
   cwd: string,
   timeoutMs = GIT_TIMEOUT_MS,
+  opts: GitOptions = {},
 ): Promise<{ ok: boolean; exitCode: number; bytes: Uint8Array<ArrayBuffer>; stderr: string }> {
   // Through the disclaim wrapper: a repo's own config (`core.fsmonitor`, hooks,
   // filters) is agent-plantable and must not run with Agetor's macOS identity
   // (docs/plans/master-token-agent-read.md, P2/P3).
-  const proc = coreSpawn(["git", ...args], {
-    cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+  const proc = coreSpawn(
+    ["git", ...args],
+    {
+      cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+    opts.gitHelper === undefined ? undefined : { gitHelper: opts.gitHelper },
+  ) as Bun.Subprocess<"ignore", "pipe", "pipe">;
   const timer = setTimeout(() => proc.kill(), timeoutMs);
   try {
     const [buf, stderr, exitCode] = await Promise.all([
@@ -97,9 +127,9 @@ async function gitRaw(
   }
 }
 
-export async function isGitRepo(dir: string): Promise<boolean> {
+export async function isGitRepo(dir: string, opts: { gitHelper?: boolean } = {}): Promise<boolean> {
   if (!existsSync(dir)) return false;
-  const res = await git(["rev-parse", "--is-inside-work-tree"], dir);
+  const res = await git(["rev-parse", "--is-inside-work-tree"], dir, GIT_TIMEOUT_MS, opts);
   return res.ok && res.stdout === "true";
 }
 
@@ -446,28 +476,157 @@ export function planTeardownBranches(input: {
 // still picked up on the next call.
 const repoRootCache = new Map<string, string>();
 
+/** Cache keys are per caller authority: an app-resolved root cannot answer a non-app lookup (or vice versa). */
+function repoRootCacheKey(dir: string, gitHelper: boolean): string {
+  return `${gitHelper ? "app" : "direct"}\0${dir}`;
+}
+
 /**
- * Return the absolute path of the repo root for `dir`, or null if `dir`
- * isn't a git working tree. We base worktrees off the root, not subdirectories.
+ * macOS privacy denial of a git command on a removable volume (or another
+ * protected folder). A disclaimed platform binary gets a silent EPERM from
+ * TCC when the AgetorGit helper is not available or the user denied its
+ * prompt; matching git's wording lets `listBranches` report the actionable
+ * cause instead of pretending the repository has no branches.
  */
-export async function repoRoot(dir: string): Promise<string | null> {
+const GIT_ACCESS_DENIED_RE = /operation not permitted|permission denied|unable to read current working directory/i;
+
+export function isGitAccessDeniedText(text: string): boolean {
+  return GIT_ACCESS_DENIED_RE.test(text);
+}
+
+export function gitAccessDeniedMessage(
+  detail?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const raw = detail?.trim();
+  const suffix = raw ? ` (Git: ${raw})` : "";
+  if (platform === "darwin") {
+    return `Git could not access this repository. If macOS blocked Git, allow Agetor access to Files & Folders — including Removable Volumes for an external disk — in System Settings → Privacy & Security, then try again.${suffix}`;
+  }
+  return `Git could not access this repository: permission denied.${suffix}`;
+}
+
+export class GitAccessError extends Error {
+  constructor(detail?: string) {
+    super(gitAccessDeniedMessage(detail));
+    this.name = "GitAccessError";
+  }
+}
+
+async function repoRootLookup(
+  dir: string,
+  opts: { fresh?: boolean; gitHelper?: boolean } = {},
+): Promise<{ root: string | null; failure: GitResult | null }> {
+  const gitHelper = opts.gitHelper ?? currentGitHelperAuthority();
+  const cacheKey = repoRootCacheKey(dir, gitHelper);
   // A repository deleted after its first lookup must not keep answering from
   // the cache: every caller then runs git with that root as its cwd, and a
   // spawn in a missing cwd throws (ENOENT) instead of failing, which aborted
   // whole teardown jobs. Re-check the disk before trusting a cached root.
   if (!existsSync(dir)) {
-    repoRootCache.delete(dir);
-    return null;
+    repoRootCache.delete(cacheKey);
+    return { root: null, failure: null };
   }
-  const cached = repoRootCache.get(dir);
-  if (cached !== undefined) {
-    if (existsSync(cached)) return cached;
-    repoRootCache.delete(dir);
+  if (!opts.fresh) {
+    const cached = repoRootCache.get(cacheKey);
+    if (cached !== undefined) {
+      if (existsSync(cached)) return { root: cached, failure: null };
+      repoRootCache.delete(cacheKey);
+    }
   }
-  const res = await git(["rev-parse", "--show-toplevel"], dir);
-  if (!res.ok) return null;
-  repoRootCache.set(dir, res.stdout);
-  return res.stdout;
+  const res = await git(
+    ["rev-parse", "--show-toplevel"],
+    dir,
+    GIT_TIMEOUT_MS,
+    { gitHelper },
+  );
+  if (!res.ok) return { root: null, failure: res };
+  repoRootCache.set(cacheKey, res.stdout);
+  return { root: res.stdout, failure: null };
+}
+
+/**
+ * Return the absolute path of the repo root for `dir`, or null if `dir`
+ * isn't a git working tree. We base worktrees off the root, not subdirectories.
+ */
+export async function repoRoot(
+  dir: string,
+  opts: { gitHelper?: boolean } = {},
+): Promise<string | null> {
+  return (await repoRootLookup(dir, opts)).root;
+}
+
+export interface RepoMetadataPaths {
+  root: string;
+  gitDir: string;
+  commonDir: string;
+}
+
+/**
+ * Decode one path printed by `git rev-parse`: Git writes the path followed by
+ * one LF. Strip only that terminator so trailing spaces and embedded newlines
+ * survive; reject missing/NUL output and C-style quoted output, whose decoded
+ * spelling would name a different path than the one we would probe.
+ */
+export function parseGitPathOutput(raw: string): string | null {
+  if (!raw.endsWith("\n") || raw.includes("\0")) return null;
+  const value = raw.slice(0, -1);
+  if (value.length === 0) return null;
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return null;
+  return value;
+}
+
+type GitPathResult =
+  | { kind: "ok"; value: string }
+  | { kind: "none" }
+  | { kind: "denied"; failure: GitResult }
+  | { kind: "ambiguous" };
+
+async function gitPathValue(
+  args: string[],
+  dir: string,
+  opts: { gitHelper?: boolean },
+): Promise<GitPathResult> {
+  const res = await git(args, dir, GIT_TIMEOUT_MS, { ...opts, rawStdout: true });
+  if (!res.ok) {
+    const text = `${res.stderr}\n${res.stdout}`;
+    return isGitAccessDeniedText(text) ? { kind: "denied", failure: res } : { kind: "none" };
+  }
+  const value = parseGitPathOutput(res.stdout);
+  return value === null ? { kind: "ambiguous" } : { kind: "ok", value };
+}
+
+/**
+ * The filesystem roots a git command for `dir` may read: the checkout root,
+ * its (worktree-specific) git dir and the shared common dir. Each path is
+ * resolved by its own `rev-parse` invocation with raw stdout so path bytes and
+ * field boundaries are preserved. A linked worktree's `.git` pointer can leave
+ * the authorized directory for a protected backing repository; the CLI path
+ * gate probes these resolved paths before branch listing so AgetorGit's grant
+ * cannot disclose refs outside the caller's permitted tree.
+ */
+export async function repoMetadataPaths(
+  dir: string,
+  opts: { gitHelper?: boolean } = {},
+): Promise<RepoMetadataPaths | null> {
+  if (!existsSync(dir)) return null;
+  const values: string[] = [];
+  for (const flag of ["--show-toplevel", "--git-dir", "--git-common-dir"]) {
+    const result = await gitPathValue(
+      ["rev-parse", "--path-format=absolute", flag],
+      dir,
+      opts,
+    );
+    if (result.kind === "denied") throw new GitAccessError(result.failure.stderr || result.failure.stdout);
+    if (result.kind === "ambiguous") throw new GitAccessError("ambiguous repository metadata path output");
+    if (result.kind === "none") return null;
+    values.push(result.value);
+  }
+  return {
+    root: path.resolve(dir, values[0]!),
+    gitDir: path.resolve(dir, values[1]!),
+    commonDir: path.resolve(dir, values[2]!),
+  };
 }
 
 /**
@@ -790,12 +949,31 @@ export async function pinMissingRepositoryBaseRefs(
  */
 export async function listBranches(
   dir: string,
-  opts?: { exclude?: Set<string> },
+  opts?: { exclude?: Set<string>; repo?: RepoMetadataPaths; gitHelper?: boolean },
 ): Promise<BranchInfo[]> {
   const exclude = opts?.exclude;
-  const root = await repoRoot(dir);
-  if (!root) return [];
-  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root);
+  let root: string;
+  let gitOpts: GitOptions = opts?.gitHelper === undefined ? {} : { gitHelper: opts.gitHelper };
+  if (opts?.repo) {
+    // Caller already resolved and gated these paths; pin ref/HEAD reads to
+    // them so a later .git change cannot redirect the enumeration.
+    root = opts.repo.root;
+    gitOpts = {
+      ...gitOpts,
+      env: { GIT_DIR: opts.repo.gitDir, GIT_COMMON_DIR: opts.repo.commonDir },
+    };
+  } else {
+    const lookup = await repoRootLookup(dir, { fresh: true, gitHelper: opts?.gitHelper });
+    if (!lookup.root) {
+      const failure = lookup.failure;
+      if (failure && isGitAccessDeniedText(`${failure.stderr}\n${failure.stdout}`)) {
+        throw new GitAccessError(failure.stderr || failure.stdout);
+      }
+      return [];
+    }
+    root = lookup.root;
+  }
+  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root, GIT_TIMEOUT_MS, gitOpts);
   const currentName = head.ok ? head.stdout : null;
   // Tab-separated to keep parsing simple — branch names can't contain tabs.
   // `%(HEAD)` marks the current branch with `*`. Querying both heads and
@@ -812,8 +990,15 @@ export async function listBranches(
       "refs/remotes/",
     ],
     root,
+    GIT_TIMEOUT_MS,
+    gitOpts,
   );
-  if (!res.ok) return [];
+  if (!res.ok) {
+    if (isGitAccessDeniedText(`${res.stderr}\n${res.stdout}`)) {
+      throw new GitAccessError(res.stderr || res.stdout);
+    }
+    return [];
+  }
 
   // First pass: collect the local head short-names. A remote-tracking ref is
   // only surfaced when it has no local counterpart — and we decide that up front
@@ -904,10 +1089,14 @@ export async function listBranches(
  * `{ ok: false, error }` when `dir` isn't a git repo or the fetch failed — the
  * stderr (where git writes auth/network errors) is surfaced for the UI.
  */
-export async function gitFetch(dir: string): Promise<{ ok: boolean; error?: string }> {
-  const root = await repoRoot(dir);
+export async function gitFetch(
+  dir: string,
+  opts: { caller?: ApiCaller | null } = {},
+): Promise<{ ok: boolean; error?: string }> {
+  const gitOpts: GitOptions = { gitHelper: opts.caller === "app" };
+  const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
-  const res = await git(["fetch", "--all", "--prune"], root, 120_000);
+  const res = await git(["fetch", "--all", "--prune"], root, 120_000, gitOpts);
   if (!res.ok) return { ok: false, error: res.stderr || `git fetch failed (exit ${res.exitCode})` };
   return { ok: true };
 }
@@ -946,29 +1135,34 @@ export async function fetchBranch(dir: string, branch: string): Promise<{ ok: bo
  * upstream, the fetch failed, or the branch has diverged (non-ff). The stderr
  * (where git writes auth/network/ff errors) is surfaced for the UI.
  */
-export async function gitPull(dir: string, branch: string): Promise<{ ok: boolean; error?: string }> {
+export async function gitPull(
+  dir: string,
+  branch: string,
+  opts: { caller?: ApiCaller | null } = {},
+): Promise<{ ok: boolean; error?: string }> {
   // Defense-in-depth: branch names from listBranches can never start with "-"
   // (git's ref-format rules forbid it), but guard anyway so a "-"-leading value
   // can't be read as a flag by the git invocations below. (We avoid git's
   // `--end-of-options` here because `git rev-parse` echoes it back into stdout
   // rather than consuming it, which would corrupt the upstream parse.)
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
-  const root = await repoRoot(dir);
+  const gitOpts: GitOptions = { gitHelper: opts.caller === "app" };
+  const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
-  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root, 5_000);
+  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root, 5_000, gitOpts);
   const current = head.ok ? head.stdout : null;
 
   if (branch === current) {
     // Checked-out branch: fetch + fast-forward in place (also updates tracking refs).
-    const res = await git(["pull", "--ff-only"], root, 120_000);
+    const res = await git(["pull", "--ff-only"], root, 120_000, gitOpts);
     if (!res.ok) return { ok: false, error: res.stderr || res.stdout || `git pull failed (exit ${res.exitCode})` };
     return { ok: true };
   }
 
   // Non-checked-out local branch: resolve its upstream, refresh the tracking ref
   // from the network, then fast-forward the local ref from the tracking ref.
-  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000);
+  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000, gitOpts);
   if (!up.ok) return { ok: false, error: `"${branch}" has no upstream to pull from` };
   const upstream = up.stdout; // e.g. "origin/main"
   const slash = upstream.indexOf("/");
@@ -977,7 +1171,7 @@ export async function gitPull(dir: string, branch: string): Promise<{ ok: boolea
   const remoteBranch = upstream.slice(slash + 1);
 
   // Update refs/remotes/<remote>/<remoteBranch> from the network.
-  const fetched = await git(["fetch", remote, remoteBranch], root, 120_000);
+  const fetched = await git(["fetch", remote, remoteBranch], root, 120_000, gitOpts);
   if (!fetched.ok) return { ok: false, error: fetched.stderr || `git fetch failed (exit ${fetched.exitCode})` };
 
   // `git fetch .` from the local repo is fast-forward-only — it refuses a non-ff
@@ -988,6 +1182,7 @@ export async function gitPull(dir: string, branch: string): Promise<{ ok: boolea
     ["fetch", ".", `refs/remotes/${remote}/${remoteBranch}:refs/heads/${branch}`],
     root,
     10_000,
+    gitOpts,
   );
   if (!ff.ok) {
     return { ok: false, error: ff.stderr || `"${branch}" has diverged from ${upstream}; fast-forward not possible` };
@@ -1009,21 +1204,23 @@ export async function gitPull(dir: string, branch: string): Promise<{ ok: boolea
 export async function gitPush(
   dir: string,
   branch: string,
+  opts: { caller?: ApiCaller | null } = {},
 ): Promise<{ ok: boolean; error?: string; remote?: string }> {
   // Defense-in-depth against a "-"-leading value being read as a git flag,
   // mirroring gitPull's guard.
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
-  const root = await repoRoot(dir);
+  const gitOpts: GitOptions = { gitHelper: opts.caller === "app" };
+  const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
   // Prefer the branch's existing upstream remote; fall back to `origin`, then the
   // first configured remote. No remotes → nothing to push to.
   let remote: string;
-  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000);
+  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000, gitOpts);
   if (up.ok && up.stdout.includes("/")) {
     remote = up.stdout.slice(0, up.stdout.indexOf("/"));
   } else {
-    const remotes = await git(["remote"], root, 5_000);
+    const remotes = await git(["remote"], root, 5_000, gitOpts);
     const list = remotes.ok ? remotes.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
     if (list.length === 0) return { ok: false, error: "no git remote configured to push to" };
     remote = list.includes("origin") ? "origin" : list[0]!;
@@ -1032,7 +1229,7 @@ export async function gitPush(
   // `--set-upstream` so subsequent PR creation and the behind indicator have a
   // tracking ref to work against. The leading-dash guard above is what keeps the
   // branch arg from being read as a flag (git push has no `--end-of-options`).
-  const res = await git(["push", "--set-upstream", remote, branch], root, 120_000);
+  const res = await git(["push", "--set-upstream", remote, branch], root, 120_000, gitOpts);
   if (!res.ok) return { ok: false, error: res.stderr || res.stdout || `git push failed (exit ${res.exitCode})` };
   return { ok: true, remote };
 }
@@ -2070,7 +2267,13 @@ const MAX_UNTRACKED = 200;
  * Returns a friendly `note` (and empty `files`) when there's nothing to show.
  * Never throws.
  */
-export async function getTaskDiff(task: Task, repoName?: string | null): Promise<TaskDiff> {
+export async function getTaskDiff(
+  task: Task,
+  repoName?: string | null,
+  opts: { caller?: ApiCaller | null } = {},
+): Promise<TaskDiff> {
+  const gitHelper = opts.caller === "app";
+  const gitOpts: GitOptions = { gitHelper };
   let cwd: string;
   let base: string;
   let shortBase: string | null;
@@ -2106,13 +2309,13 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
     shortBase = task.baseRef ? task.baseRef.slice(0, 7) : null;
     emptyNote = "No changes yet — the worktree matches its base.";
   } else {
-    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir))) {
+    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir, { gitHelper }))) {
       return { base: null, files: [], note: "Diff isn't available — the task's workdir isn't a git repo." };
     }
     // A fresh `git init` has no HEAD yet — `git diff HEAD` would fail with
     // "ambiguous argument 'HEAD'". Short-circuit with a friendlier note
     // instead of leaking the raw git error.
-    const head = await git(["rev-parse", "--verify", "HEAD"], task.workdir, 5_000);
+    const head = await git(["rev-parse", "--verify", "HEAD"], task.workdir, 5_000, gitOpts);
     if (!head.ok) {
       return { base: null, files: [], note: "Diff isn't available yet — the workdir has no commits to diff against." };
     }
@@ -2123,7 +2326,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
   }
 
   // Tracked changes (committed + working-tree) vs the base.
-  const tracked = await git(["diff", "--no-color", base], cwd);
+  const tracked = await git(["diff", "--no-color", base], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (!tracked.ok) {
     return { base: shortBase, files: [], repo, note: `Could not compute diff: ${tracked.stderr || tracked.stdout || "git diff failed"}` };
   }
@@ -2131,7 +2334,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
 
   // Newly created files aren't part of `git diff <base>`; surface them as
   // full additions via --no-index (which exits 1 when content differs).
-  const listed = await git(["ls-files", "--others", "--exclude-standard", "-z"], cwd);
+  const listed = await git(["ls-files", "--others", "--exclude-standard", "-z"], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (listed.ok) {
     const rels = listed.stdout.split("\0").filter(Boolean).slice(0, MAX_UNTRACKED);
     // `ls-files` (and the `--no-index` diff below) run in `cwd`, so `rel` is
@@ -2157,7 +2360,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
     // spawn + a resolving child in the common zero-untracked case.
     let prefix = "";
     if (rels.length > 0) {
-      const root = await repoRoot(cwd);
+      const root = await repoRoot(cwd, { gitHelper });
       const realCwd = (await taskDirRealpath(cwd)) ?? cwd; // as in gitWritableRoots: never resolved in this process
       const rawPrefix = root ? path.relative(root, realCwd).split(path.sep).join("/") : "";
       // GIT_WORK_TREE/bind-mount exotics can leave git's toplevel not a
@@ -2172,7 +2375,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
       // Git for Windows treats the POSIX device path differently; `NUL` is its
       // null device. `rel` stays a repo path (forward slashes are accepted).
       const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
-      const res = await git(["diff", "--no-color", "--no-index", "--", nullDevice, rel], cwd);
+      const res = await git(["diff", "--no-color", "--no-index", "--", nullDevice, rel], cwd, GIT_TIMEOUT_MS, gitOpts);
       if (res.exitCode !== 0 && res.exitCode !== 1) continue;
       const [parsed] = parseGitDiff(res.stdout);
       const emittedPath = prefix ? `${prefix}/${rel}` : rel;
@@ -2252,7 +2455,10 @@ export async function getTaskDiffBlob(
   relPath: string,
   side: "old" | "new",
   repoName?: string | null,
+  opts: { caller?: ApiCaller | null } = {},
 ): Promise<{ ok: true; bytes: Uint8Array<ArrayBuffer>; etag: string } | { ok: false; error: string; status: number }> {
+  const gitHelper = opts.caller === "app";
+  const gitOpts: GitOptions = { gitHelper };
   let cwd: string;
   let base: string;
 
@@ -2273,7 +2479,7 @@ export async function getTaskDiffBlob(
     cwd = task.worktreePath;
     base = task.baseRef ?? "HEAD";
   } else {
-    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir))) {
+    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir, { gitHelper }))) {
       return { ok: false, error: "the task's workdir isn't a git repo", status: 404 };
     }
     cwd = task.workdir;
@@ -2300,7 +2506,7 @@ export async function getTaskDiffBlob(
     // always hits and this fallback is vestigial. It stays anyway: a stale
     // client (open DiffDialog tab, cached response) may still hold a
     // pre-normalization cwd-relative path, and falling back is free.
-    const root = await repoRoot(cwd);
+    const root = await repoRoot(cwd, { gitHelper });
     const rootAbs = root ? path.join(root, relPath) : null;
     const cwdAbs = path.join(cwd, relPath);
     // The file is the agent's, so it is read through `readFileBytes`: a
@@ -2328,14 +2534,14 @@ export async function getTaskDiffBlob(
   }
 
   // side === "old"
-  const rev = await git(["rev-parse", "--verify", `${base}^{commit}`], cwd, 10_000);
+  const rev = await git(["rev-parse", "--verify", `${base}^{commit}`], cwd, 10_000, gitOpts);
   if (!rev.ok || !rev.stdout) {
     return { ok: false, error: "could not resolve base", status: 404 };
   }
   const sha = rev.stdout;
 
   // Check the blob's size before reading it whole into memory.
-  const sizeRes = await git(["cat-file", "-s", `${sha}:${relPath}`], cwd, 10_000);
+  const sizeRes = await git(["cat-file", "-s", `${sha}:${relPath}`], cwd, 10_000, gitOpts);
   if (!sizeRes.ok) {
     return { ok: false, error: "not present at base", status: 404 };
   }
@@ -2352,7 +2558,7 @@ export async function getTaskDiffBlob(
     return { ok: false, error: "too large to preview", status: 413 };
   }
 
-  const blob = await gitRaw(["show", `${sha}:${relPath}`], cwd);
+  const blob = await gitRaw(["show", `${sha}:${relPath}`], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (!blob.ok) {
     return { ok: false, error: "not present at base", status: 404 };
   }

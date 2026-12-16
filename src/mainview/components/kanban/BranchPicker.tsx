@@ -302,6 +302,11 @@ export function BranchPicker({ workdir, value, onChange, onAutoSelect, className
         leadingIcon={<GitBranch className="size-3.5" />}
         displayValue={(v) => (v === HEAD_VALUE ? "HEAD" : v)}
       />
+      {error && (
+        <p className="text-2xs text-warning" role="alert" data-testid="branch-picker-error">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
