@@ -596,6 +596,38 @@ describe.skipIf(WINDOWS_SKIP)("§7.4: when a message waits", () => {
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  test("a settlement that goes on after a teardown moves only its own run's messages: one sent since stays in the queue", async () => {
+    const { enqueueMessage } = await import("./queued-inputs.ts");
+    const id = await newTask("s-teardown-later", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    await orchestrator.sendInput(runId, "never read: folded behind the hang");
+    const session = driver.__sdkSessionForTest(id)!;
+    await untilFolded(session, id, "never read: folded behind the hang");
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let failing = true;
+    rpc.op = async (name, args) => {
+      if (failing && name === "queuedInputs.moveToBacklog") throw new Error("database is busy");
+      return op(name, args);
+    };
+    let later: string;
+    try {
+      await forceDisconnect(id);
+      await driver.stopSdkTask(id, { withTask: false });
+      expect(session.disposed).toBe(true);
+      // The task is used again before the old settlement's tray write goes through.
+      later = (await enqueueMessage({ taskId: id, harnessId: null, source: "turn", raw: "sent after the teardown", expanded: "sent after the teardown" }))!.id;
+    } finally {
+      failing = false;
+      rpc.op = op;
+    }
+    await until(async () => (await runs.get(runId))?.status !== "running", 15_000, "the run to settle");
+    expect(await trayTexts(id)).toEqual(["never read: folded behind the hang"]); // without the fix: the later message too
+    expect((await messagesOf(id)).map((m) => m.id)).toContain(later);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
   test("a question is open: a new message waits in the queue (no fold) until the card is answered, then it is sent", async () => {
     const id = await newTask("s11", "ask me __stub_ask__", "ask");
     const runId = await start(id);

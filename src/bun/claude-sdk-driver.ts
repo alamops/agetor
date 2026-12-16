@@ -1588,7 +1588,7 @@ export class SdkSession {
     const ids = [...run.msgIds];
     await this.settleRun(run, 1);
     await this.settleMessages(run.runId, ids);
-    await this.trayUnread();
+    await this.trayUnread(ids);
   }
 
   /**
@@ -1627,10 +1627,12 @@ export class SdkSession {
   /**
    * The messages that wait go to the tray. While the host is alive it may still read the queue: only what waits moves (every
    * unread message was put back to waiting by `settleMessages`). Once the host has ended nothing can deliver, so everything
-   * left moves, except for a session that was taken down: the task may have another host by then. False when the write failed.
+   * left moves, except for a session that was taken down: the task may have another host by then, and messages sent to it
+   * since, so only `ids` (the settled run's own) that wait move. False when the write failed.
    */
-  private trayUnread(): Promise<boolean> {
-    return moveToTray(this.taskId, { hostMayRead: !this.ended || this.disposed }).then(
+  private trayUnread(ids: readonly string[]): Promise<boolean> {
+    const opts = this.disposed ? { hostMayRead: true, only: ids } : { hostMayRead: !this.ended };
+    return moveToTray(this.taskId, opts).then(
       () => true,
       (e: unknown) => {
         console.warn(`[claude-sdk-driver] moving unread messages to the tray failed:`, e);
@@ -1810,7 +1812,7 @@ export class SdkSession {
       try {
         // The tray only once every message is put away: a read one whose delivery is not written yet would become a draft.
         if (!(await this.settleMessages(run.runId, [...run.msgIds], run.stopTurn ?? undefined, written))) return false;
-        if (!(await this.trayUnread())) return false;
+        if (!(await this.trayUnread([...run.msgIds]))) return false;
         await this.settleRun(run, 130);
       } catch (e) {
         console.warn(`[claude-sdk-driver] settling stopped run ${run.runId} failed:`, e);
