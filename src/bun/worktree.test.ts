@@ -1,4 +1,8 @@
-import { test, expect, beforeAll, describe } from "bun:test";
+import { test, expect, beforeAll, describe, setDefaultTimeout } from "bun:test";
+
+// These tests run real git against temporary repositories. On a hosted Windows runner several take 3.4 to 3.9 s, so the 5 s
+// default failed on a slow one ("gitPull fast-forwards the checked-out branch", 1.7 s on another run).
+setDefaultTimeout(30_000);
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, symlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
