@@ -61,7 +61,12 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
       const first = (await messagesOf(id))[0]!;
       process.env.CLAUDE_STUB_READ_DELAY_MS = "0"; // the new agent reads at once
       // The host says it did not give the message to claude (its session was ending): the core need not wait for an `exit`.
-      await driver.__sdkSessionForTest(id)!.__injectRecordForTest({ seq: 7_000_001, at: Date.now(), k: "sdk", ev: { ev: "dropped", msg: first.id, reason: "ended" } } as never);
+      const injected = driver.__sdkSessionForTest(id)!.__injectRecordForTest({ seq: 7_000_001, at: Date.now(), k: "sdk", ev: { ev: "dropped", msg: first.id, reason: "ended" } } as never);
+      // A real `dropped` (ended) comes from a host whose session is ending, so that host leaves: end the old host as it would.
+      // A Claude host has no idle exit, and the resent message's new host is not started beside a live one (one agent per
+      // conversation), so the handling of the record waits for it.
+      await registry.stopHost(DATA, hostId, { force: false, exitWaitMs: 10_000 });
+      await injected;
       await waitColumn(id, "review");
       expect(stubLaunches().length).toBe(before + 2);
       expect((await runs.listForTask(id)).length).toBe(1);

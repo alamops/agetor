@@ -46,7 +46,7 @@ writeFileSync(
   FAKE,
   `import { writeFileSync } from "node:fs";
 const [mode, arg] = process.argv.slice(2);
-if (mode === "env") { writeFileSync(arg, JSON.stringify({ env: process.env, pid: process.pid })); process.stdout.write("hello\\n"); }
+if (mode === "env") { writeFileSync(arg, JSON.stringify({ env: process.env, pid: process.pid })); process.stdout.write("hello\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); }
 if (mode === "stderr") { for (let i = 1; i <= Number(arg); i++) process.stderr.write("stderr line " + i + "\\n"); }
 if (mode === "echo") { process.stdin.on("data", (d) => process.stdout.write(String(d).toUpperCase())); process.stdin.on("end", () => process.exit(3)); }
 if (mode === "hang") { process.stdout.write("up\\n"); setInterval(() => {}, 1000); }
@@ -103,7 +103,13 @@ describe("the spawn hook", () => {
     launch.claude = { unsetEnv: ["DROP_ME"] } as never;
     const out = path.join(ROOT, "env.json");
     const child = proc.spawn(opts(ac, ["env", out], { PATH: process.env.PATH, KEEP: "1", DROP_ME: "x", SKIPPED: undefined }));
-    expect(await readAll(child.stdout)).toBe("hello\n");
+    const stdout = readAll(child.stdout);
+    // The fake stays until its stdin closes, as claude does: its identity is read while it runs (an agent that has exited
+    // reads as `<defunct>`, which is what a loaded CI machine saw when the fake left at once).
+    const until = Date.now() + 10_000;
+    while (!recs().some((r) => r.k === "launched") && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    child.stdin.end();
+    expect(await stdout).toBe("hello\n");
     await proc.exited;
     const seen = JSON.parse(readFileSync(out, "utf8")) as { env: Record<string, string>; pid: number };
     expect(seen.env.KEEP).toBe("1");
