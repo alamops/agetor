@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { invalidatesRebuiltSnapshot, type RebuiltSnapshotMeta } from "./rebuilt-mask.ts";
+import { arrivedPastRebuildBoundary, invalidatesRebuiltSnapshot, type RebuiltSnapshotMeta } from "./rebuilt-mask.ts";
 
 const snapshot = (maxLiveEventIdAtSnapshot: number): RebuiltSnapshotMeta => ({
   maxLiveEventIdAtSnapshot,
@@ -79,5 +79,19 @@ describe("invalidatesRebuiltSnapshot", () => {
     expect(
       invalidatesRebuiltSnapshot(snapshot(5), { id: 6, runId: "run-2" }, masked),
     ).toBe(true);
+  });
+});
+
+describe("arrivedPastRebuildBoundary", () => {
+  const masked = new Set(["run-1"]);
+  test("a main-stream event of a masked run received after the request keeps the live stream", () => {
+    expect(arrivedPastRebuildBoundary(snapshot(10), [{ id: 9, runId: "run-1" }, { id: 11, runId: "run-1" }], masked)).toBe(true);
+  });
+  test("events received before the request, subagent events and other runs' events do not", () => {
+    expect(arrivedPastRebuildBoundary(snapshot(10), [
+      { id: 10, runId: "run-1" },
+      { id: 12, runId: "run-1", subagentId: "sub-1" },
+      { id: 13, runId: "run-2" },
+    ], masked)).toBe(false);
   });
 });

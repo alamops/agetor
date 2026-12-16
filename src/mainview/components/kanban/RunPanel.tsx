@@ -195,7 +195,7 @@ import {
   classifyReplayMeta,
   createIdHighWater,
 } from "../../../shared/task-stream-resume.ts";
-import { invalidatesRebuiltSnapshot } from "@/lib/rebuilt-mask";
+import { arrivedPastRebuildBoundary, invalidatesRebuiltSnapshot } from "@/lib/rebuilt-mask";
 import { cleanPromptPane } from "@/lib/prompt-noise";
 import { parseUserMessage, splitReferences, parseMessageSegments, normalizeDeliveredUserText, type MessageSegment } from "../../../shared/user-message.ts";
 import { isHandoffReminderMarker, mapTextOutsideHandoffSpans } from "../../../shared/pipeline.ts";
@@ -1383,6 +1383,20 @@ function RunPanelBody({
   // Latest run for this task — drives the send button, indicator, and
   // JSONL rebuild target. Newest first in `runs`.
   const latestRun = runs[0] ?? null;
+  // Read when a rebuild answers, after the effect or handler that asked closed over `runs`.
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+
+  /** Install a rebuild's events as the snapshot, unless output it may not
+   *  cover was already received (`arrivedPastRebuildBoundary`). `boundary` is
+   *  the last event id received when the rebuild was asked for. */
+  const installRebuild = (sessionId: string, rebuiltEvents: RunEvent[], boundary: number): boolean => {
+    const snapshot = { maxLiveEventIdAtSnapshot: boundary };
+    const masked = new Set(runsRef.current.filter((r) => r.claudeSessionId === sessionId).map((r) => r.id));
+    if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
+    setRebuilt({ sessionId, events: rebuiltEvents, ...snapshot });
+    return true;
+  };
 
   const rebuildFromJsonl = async () => {
     if (!latestRun || !latestRun.claudeSessionId || rebuildBusy) return;
@@ -1390,6 +1404,9 @@ function RunPanelBody({
     const sentTaskId = task.id;
     setRebuildBusy(true);
     setRebuildNote(null);
+    const sessionId = latestRun.claudeSessionId;
+    // The coverage boundary: everything received before the request is in the transcript the core reads.
+    const boundary = nextEventIdRef.current - 1;
     try {
       const res = await api.rebuildRunEvents(latestRun.id);
       if (currentTaskIdRef.current !== sentTaskId) return;
@@ -1397,12 +1414,10 @@ function RunPanelBody({
         setRebuildNote(res.reason ?? "no events found in JSONL");
         return;
       }
-      setRebuilt({
-        sessionId: latestRun.claudeSessionId,
-        events: res.events,
-        // "Everything observed so far" — see `nextEventIdRef`.
-        maxLiveEventIdAtSnapshot: nextEventIdRef.current - 1,
-      });
+      if (!installRebuild(sessionId, res.events, boundary)) {
+        setRebuildNote("New output arrived during the rebuild, so the live stream is shown. Rebuild again once it is quiet.");
+        return;
+      }
       // The route byte-budgets the snapshot (newest events first); when it
       // had to cut older ones it says so, and "Load earlier" pages the rest
       // — same handling as the auto-rebuild effect below.
@@ -2254,6 +2269,8 @@ function RunPanelBody({
     if (!latestRun.claudeSessionId) return;
     const sessionId = latestRun.claudeSessionId;
     let cancelled = false;
+    // The coverage boundary: everything received before the request is in the transcript the core reads.
+    const boundary = nextEventIdRef.current - 1;
     // Bounded to EVENTS_WINDOW_MAX — the same cap the live stream itself is
     // held to (see the SSE batch-flush trim above). Without a limit here, the
     // auto-rebuild silently replaced the panel's bounded window with an
@@ -2262,12 +2279,8 @@ function RunPanelBody({
     void api.rebuildRunEvents(latestRun.id, EVENTS_WINDOW_MAX).then((res) => {
       if (cancelled) return;
       if (res.events.length > 0) {
-        setRebuilt({
-          sessionId,
-          events: res.events,
-          // "Everything observed so far" — see `nextEventIdRef`.
-          maxLiveEventIdAtSnapshot: nextEventIdRef.current - 1,
-        });
+        // Output received during the rebuild may be missing from it: stay on the live stream.
+        if (!installRebuild(sessionId, res.events, boundary)) return;
         setRebuildNote(`Loaded ${res.events.length} events from session JSONL.`);
         // The rebuild itself has no DB row ids to page from (JSONL events are
         // synthesized, not persisted `run_events` rows), so this only ever
