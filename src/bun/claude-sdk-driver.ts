@@ -1142,6 +1142,13 @@ export class SdkSession {
           this.cmdMsgs.add(r.msg);
           this.noteFirstSent(r.msg, r.at);
         }
+        // The user's Stop (`stop-<host>`; not an idle release, which has its own id). The host logs it before the turn it
+        // interrupts ends and before its `stop` event, so a core that replays the log after a restart learns of the Stop here,
+        // and settles the open runs as stopped (with Stop's unread list), not as an ordinary turn or a failure.
+        if (r.type === "stop" && r.id === `stop-${this.hostId}`) {
+          this.stopping = true;
+          for (const run of this.runs) if (!run.settled) run.stopRequested = true;
+        }
         return;
       case "session":
         await this.onSession(r.id);

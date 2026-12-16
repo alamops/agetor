@@ -479,6 +479,34 @@ describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before
     await t.orchestrator.deleteTask(t.taskId);
   });
 
+  test("after a restart: a Stop this core never saw is read from the host's log, and the stopped turn settles with Stop's unread list", async () => {
+    const { queuedInputs, tasks } = await import("./db-async.ts");
+    const t = await sendingMessages("run-stop-replayed", ["read, then cancelled by a Stop before the restart"]);
+    const [m1] = t.ids as [string];
+    appendFileSync(t.file, `${JSON.stringify(user(m1))}\n`);
+    await tailer.drainTranscript(t.s.tailer, {});
+    await waitFor(() => (db.query("SELECT state FROM queued_inputs WHERE id = ?").get(m1) as { state: string } | null)?.state === "delivered", "M1 delivered");
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    // The core that pressed Stop is gone: this one has only the host's records, in the host's order.
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "cmd", id: "stop-0123456789ab", type: "stop" } as never);
+    expect(t.entry.stopRequested).toBe(true);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [], ok: false } as never);
+    expect(t.entry.settled).toBe(false); // without the fix: settled as an ordinary turn, M1 left delivered
+    await t.s.__injectRecordForTest(stopEvent([m1]));
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(130);
+    expect(await queuedInputs.get(m1)).toBeNull();
+    expect((await tasks.get(t.taskId))?.backlog.map((m) => m.text)).toEqual(["read, then cancelled by a Stop before the restart"]);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("an idle release logged by the host does not count as the user's Stop", async () => {
+    const t = await sendingMessages("run-stop-idle", ["a running turn"]);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "cmd", id: "stop-idle-0123456789ab-1", type: "stop" } as never);
+    expect(t.entry.stopRequested).toBe(false);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
   test("after a restart: a message an earlier core delivered from its line, that Stop lists as unread, still goes to the tray", async () => {
     const { queuedInputs, tasks } = await import("./db-async.ts");
     const { markDelivered } = await import("./queued-inputs.ts");
