@@ -24,11 +24,14 @@
 // observe what the app asked for and seed a starting registration or `info`
 // override. `failNext` injects one failure for the next call of `command`.
 
-import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { coreSpawn } from "./core-spawn.ts";
 import { resolveDataDir } from "./core-creds.ts";
+import { readBundleChannel } from "./channel-defaults.ts";
+import { liveSupervisor, requestSupervisorStop } from "./login-daemon-state.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import type { BackgroundRegistration } from "../shared/types.ts";
 
 export interface HelperInfo {
@@ -154,6 +157,16 @@ export function loginItemHelper(
   opts: { forCli?: boolean } = {},
 ): LoginItemHelper | null {
   if (process.env.AGETOR_FAKE_LOGIN_ITEM === "1") return fakeHelper(dataDir);
+  // An explicit helper override wins on every platform (tests, debugging, a
+  // future alternative host). On Windows it is checked before the built-in
+  // Startup-folder implementation.
+  if (process.env.AGETOR_LOGIN_ITEM_HELPER) {
+    const overridden = resolveLoginItemHelperPath();
+    return overridden ? realHelper(overridden) : null;
+  }
+  // Windows has no SMAppService; the same contract is backed by a Startup
+  // folder command that runs the cross-platform login-daemon supervisor.
+  if (IS_WINDOWS) return windowsLoginItemHelper(dataDir ?? resolveDataDir());
   // `forCli`: the CLI is not inside the app bundle, so it also looks for the
   // installed app's helper (resolveLoginItemHelperPath).
   const bin = resolveLoginItemHelperPath({ forCli: opts.forCli });
@@ -299,6 +312,144 @@ function realHelper(bin: string): LoginItemHelper {
       const raw = await runHelper(bin, "open-settings");
       if (!isObject(raw) || raw.ok !== true) throw badShape("open-settings");
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Windows: a Startup-folder command that runs the same login-daemon supervisor
+// that launchd runs on macOS. It carries the data dir, API port, core entry and
+// `AGETOR_LAUNCHED_BY=login-item`, so the supervisor/core code is unchanged.
+
+function windowsStartupCmd(): string {
+  const appData = process.env.APPDATA || path.join(homedir(), "AppData", "Roaming");
+  return path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Agetor.cmd");
+}
+
+function windowsInstallRoot(): string {
+  // Packaged layout: <root>\bin\bun.exe.
+  return path.resolve(path.dirname(process.execPath), "..");
+}
+
+function windowsHelperPaths() {
+  const root = windowsInstallRoot();
+  return {
+    root,
+    bun: process.execPath,
+    loginDaemon: path.join(root, "Resources", "app", "daemon", "login-daemon.js"),
+    coreEntry: path.join(root, "Resources", "app", "daemon", "headless.js"),
+    startupCmd: windowsStartupCmd(),
+  };
+}
+
+/** Quote a value for `set "NAME=value"` in a .cmd file. `%` is the only
+ *  character cmd expands inside the quotes, so double it. */
+function cmdSet(name: string, value: string): string {
+  return `set "${name}=${value.replace(/%/g, "%%")}"`;
+}
+
+function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
+  const paths = windowsHelperPaths();
+  const channel = readBundleChannel() ?? "dev";
+  const port = process.env.AGETOR_API_PORT ?? (channel === "stable" ? "4317" : "4318");
+
+  const info = (): HelperInfo => ({
+    bundlePath: paths.root,
+    bundleId: "sh.alamops.agetor",
+    channel,
+    label: "Agetor",
+    plist: paths.startupCmd,
+    // Windows has no Developer ID/notarization gate; the Startup command is
+    // user-writable, like the app itself.
+    signed: true,
+    teamId: null,
+    location: "applications",
+  });
+
+  const spawnSupervisor = (): void => {
+    try {
+      const proc = coreSpawn([paths.bun, paths.loginDaemon], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        detached: true,
+        env: childEnvForWindowsSupervisor(dataDir, paths.coreEntry, port),
+      });
+      proc.unref();
+    } catch {
+      // Registration still succeeds: the next login runs the command. The
+      // status probe reports `stopped` until it does.
+    }
+  };
+
+  const register = (): HelperResult => {
+    mkdirSync(path.dirname(paths.startupCmd), { recursive: true });
+    const body = [
+      "@echo off",
+      cmdSet("AGETOR_DATA_DIR", dataDir),
+      cmdSet("AGETOR_API_PORT", port),
+      cmdSet("AGETOR_LAUNCHED_BY", "login-item"),
+      cmdSet("AGETOR_LOGIN_DAEMON_CORE", paths.coreEntry),
+      `"${paths.bun.replace(/%/g, "%%")}" "${paths.loginDaemon.replace(/%/g, "%%")}"`,
+      "",
+    ].join("\r\n");
+    writeFileSync(paths.startupCmd, body, "utf8");
+    spawnSupervisor();
+    return { ok: true, registration: "enabled" };
+  };
+
+  const unregister = (): HelperResult => {
+    try { unlinkSync(paths.startupCmd); } catch { /* already absent */ }
+    // Removing the Startup entry only affects the next login; stop a supervisor
+    // already running under this user now (the Windows counterpart of launchd
+    // tearing the job down).
+    try {
+      requestSupervisorStop(dataDir);
+      const sup = liveSupervisor(dataDir);
+      if (sup?.pid) {
+        try { process.kill(sup.pid); } catch { /* already gone */ }
+      }
+    } catch {
+      /* best-effort */
+    }
+    return { ok: true, registration: "notRegistered" };
+  };
+
+  return {
+    async info() { return info(); },
+    async status() {
+      return existsSync(paths.startupCmd) ? "enabled" : "notRegistered";
+    },
+    async register() { return register(); },
+    async unregister() { return unregister(); },
+    async reregister() {
+      unregister();
+      return register();
+    },
+    async openSettings() {
+      try {
+        coreSpawn(["cmd.exe", "/d", "/c", "start", "", "ms-settings:startupapps"], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+      } catch {
+        /* Settings unavailable: the caller surfaces nothing else */
+      }
+    },
+  };
+}
+
+function childEnvForWindowsSupervisor(
+  dataDir: string,
+  coreEntry: string,
+  port: string,
+): Record<string, string | undefined> {
+  return {
+    ...process.env,
+    AGETOR_DATA_DIR: dataDir,
+    AGETOR_API_PORT: port,
+    AGETOR_LAUNCHED_BY: "login-item",
+    AGETOR_LOGIN_DAEMON_CORE: coreEntry,
   };
 }
 

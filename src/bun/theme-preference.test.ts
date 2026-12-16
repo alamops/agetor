@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +19,7 @@ let preferences: typeof import("./db.ts").preferences;
 let resolveThemePreference: typeof import("./window-url.ts").resolveThemePreference;
 let buildWindowHash: typeof import("./window-url.ts").buildWindowHash;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ preferences } = await import("./db.ts"));
   ({ resolveThemePreference, buildWindowHash } = await import("./window-url.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
@@ -22,7 +27,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 
@@ -32,14 +37,14 @@ const auth = () => ({ authorization: `Bearer ${token}` });
 
 // --- /preferences + /preferences/:key over HTTP ---------------------------
 
-test("GET /preferences omits the theme key entirely when nothing has been set", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /preferences omits the theme key entirely when nothing has been set", async () => {
   const res = await fetch(url("/preferences"), { headers: auth() });
   expect(res.status).toBe(200);
   const body = (await res.json()) as Record<string, string>;
   expect(Object.prototype.hasOwnProperty.call(body, "theme")).toBe(false);
 });
 
-test("PUT /preferences/theme persists 'light' and GET reflects it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/theme persists 'light' and GET reflects it", async () => {
   const put = await fetch(url("/preferences/theme"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -52,7 +57,7 @@ test("PUT /preferences/theme persists 'light' and GET reflects it", async () => 
   expect(body.theme).toBe("light");
 });
 
-test("PUT /preferences/theme persists 'dark' and GET reflects it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/theme persists 'dark' and GET reflects it", async () => {
   const put = await fetch(url("/preferences/theme"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -65,7 +70,7 @@ test("PUT /preferences/theme persists 'dark' and GET reflects it", async () => {
   expect(body.theme).toBe("dark");
 });
 
-test("PUT /preferences/theme persists 'auto' and GET reflects it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/theme persists 'auto' and GET reflects it", async () => {
   const put = await fetch(url("/preferences/theme"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -78,7 +83,7 @@ test("PUT /preferences/theme persists 'auto' and GET reflects it", async () => {
   expect(body.theme).toBe("auto");
 });
 
-test("overwriting theme replaces the value rather than duplicating it (ON CONFLICT DO UPDATE)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("overwriting theme replaces the value rather than duplicating it (ON CONFLICT DO UPDATE)", async () => {
   await fetch(url("/preferences/theme"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -100,7 +105,7 @@ test("overwriting theme replaces the value rather than duplicating it (ON CONFLI
   expect(preferences.get("theme")).toBe("dark");
 });
 
-test("PUT /preferences/theme with a non-string body ({ value: 123 }) is rejected with 400 and leaves the stored value unchanged", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/theme with a non-string body ({ value: 123 }) is rejected with 400 and leaves the stored value unchanged", async () => {
   await fetch(url("/preferences/theme"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -116,7 +121,7 @@ test("PUT /preferences/theme with a non-string body ({ value: 123 }) is rejected
   expect(preferences.get("theme")).toBe("light");
 });
 
-test("PUT /preferences/theme with an empty body ({}) is rejected with 400 and leaves the stored value unchanged", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/theme with an empty body ({}) is rejected with 400 and leaves the stored value unchanged", async () => {
   await fetch(url("/preferences/theme"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -132,7 +137,7 @@ test("PUT /preferences/theme with an empty body ({}) is rejected with 400 and le
   expect(preferences.get("theme")).toBe("dark");
 });
 
-test("requests without a bearer token are rejected with 401", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("requests without a bearer token are rejected with 401", async () => {
   const getRes = await fetch(url("/preferences"));
   expect(getRes.status).toBe(401);
 
@@ -144,7 +149,7 @@ test("requests without a bearer token are rejected with 401", async () => {
   expect(putRes.status).toBe(401);
 });
 
-test("writing theme does not disturb other preference keys, and vice versa", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("writing theme does not disturb other preference keys, and vice versa", async () => {
   await fetch(url("/preferences/defaultHarness"), {
     method: "PUT",
     headers: { ...auth(), "content-type": "application/json" },
@@ -162,7 +167,7 @@ test("writing theme does not disturb other preference keys, and vice versa", asy
   expect(body.defaultHarness).toBe("claude-code");
 });
 
-test("the server stores theme as an opaque string — no server-side validation of the three known values", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the server stores theme as an opaque string — no server-side validation of the three known values", async () => {
   // Contrast with src/mainview/lib/theme.ts's parseThemePreference, which is
   // the actual defense against a garbage value — the server itself performs
   // no such check and will happily round-trip anything that's a string.
@@ -180,7 +185,7 @@ test("the server stores theme as an opaque string — no server-side validation 
 
 // --- window-url.ts: resolveThemePreference + buildWindowHash --------------
 
-test("resolveThemePreference falls back to 'auto' when nothing is stored", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveThemePreference falls back to 'auto' when nothing is stored", async () => {
   // Use a key namespace independent of the HTTP tests above: reach for the
   // store directly and confirm the current state, since resolveThemePreference
   // reads through the same `preferences` module those tests mutate. Reset
@@ -192,7 +197,7 @@ test("resolveThemePreference falls back to 'auto' when nothing is stored", async
   expect(await resolveThemePreference()).toBe("auto");
 });
 
-test("resolveThemePreference passes through 'dark' and 'light' exactly, and normalizes everything else to 'auto'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveThemePreference passes through 'dark' and 'light' exactly, and normalizes everything else to 'auto'", async () => {
   preferences.set("theme", "dark");
   expect(await resolveThemePreference()).toBe("dark");
 
@@ -206,7 +211,7 @@ test("resolveThemePreference passes through 'dark' and 'light' exactly, and norm
   expect(await resolveThemePreference()).toBe("auto");
 });
 
-test("resolveThemePreference falls back to 'auto' (instead of throwing) when the DB read itself throws", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveThemePreference falls back to 'auto' (instead of throwing) when the DB read itself throws", async () => {
   // Regression coverage for the window-build path: buildWindow in
   // src/bun/index.ts awaits resolveThemePreference() before constructing
   // the BrowserWindow — an uncaught throw here (e.g. a locked/corrupt
@@ -228,14 +233,14 @@ test("resolveThemePreference falls back to 'auto' (instead of throwing) when the
   expect(await resolveThemePreference()).toBe("dark");
 });
 
-test("buildWindowHash includes api, token, and theme as a hash fragment (not a query string)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildWindowHash includes api, token, and theme as a hash fragment (not a query string)", () => {
   const hash = buildWindowHash({ port: "4317", token: "sekrit-token", theme: "dark", fontSize: 100 });
   expect(hash).toBe("#api=4317&token=sekrit-token&theme=dark");
   expect(hash.startsWith("#")).toBe(true);
   expect(hash.includes("?")).toBe(false);
 });
 
-test("buildWindowHash passes an unknown/garbage theme value through verbatim (it does not normalize)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildWindowHash passes an unknown/garbage theme value through verbatim (it does not normalize)", () => {
   // buildWindowHash is a pure string template — normalization is
   // resolveThemePreference's job, not buildWindowHash's. Cast to bypass the
   // ThemePreference type at the call site, mirroring how a caller could in
@@ -249,7 +254,7 @@ test("buildWindowHash passes an unknown/garbage theme value through verbatim (it
   expect(hash).toBe("#api=4317&token=tok&theme=not-a-real-theme");
 });
 
-test("buildWindowHash appends &fontSize=<n> only when fontSize is not the 100 default", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildWindowHash appends &fontSize=<n> only when fontSize is not the 100 default", () => {
   const atDefault = buildWindowHash({ port: "4317", token: "tok", theme: "auto", fontSize: 100 });
   expect(atDefault).toBe("#api=4317&token=tok&theme=auto");
 

@@ -485,6 +485,25 @@ export async function planNextMember(
 }
 
 /**
+ * Whether `member` can genuinely take the task's next turn *now*: enabled,
+ * installed, logged in, the task's model offered, AND neither cooling nor
+ * quota-blocked. Shared by the retry planner and the manual primary-return so
+ * both judge "available again" the same way.
+ */
+async function memberUsableNow(
+  member: HarnessStackMember,
+  task: Pick<Task, "model">,
+  now: number,
+): Promise<boolean> {
+  if ((await memberUnusableReason(member, task)) !== null) return false;
+  const [cool, usage] = await Promise.all([
+    cooldownModelFor(task, member.harnessId).then((model) => harnessStacks.isCooling(member.harnessId, now, model)),
+    harnessUsage.get(member.harnessId),
+  ]);
+  return cool === null && !harnessQuotaLooksExhausted(usage, now, HARNESS_QUOTA_STALE_MS);
+}
+
+/**
  * Pick the member an all-exhausted retry should start on. The current
  * account is eligible only when it is genuinely usable *now* — installed,
  * logged in, the task's model offered, AND no longer cooling / quota-blocked.
@@ -492,6 +511,13 @@ export async function planNextMember(
  * or another task can record a fresh limit on the same account while this one
  * waits, and retrying there would fail immediately and throw away the
  * conversation.
+ *
+ * The head of the stack wins whenever it can serve the turn: a task parked on
+ * a backup whose own cooldown has since expired still goes back to the primary
+ * once the primary is available (docs/architecture/harness-stacks.md). Staying
+ * on a healthy backup after the primary recovered was the reported "never
+ * returns to the primary" bug. A same-account retry on the primary keeps its
+ * session in place, as before.
  */
 export async function planRetryMember(
   task: Pick<Task, "id" | "agent" | "model" | "harnessState">,
@@ -502,16 +528,28 @@ export async function planRetryMember(
   if (!resolved) {
     return { kind: "none-usable", reasons: [{ harnessId: task.agent, reason: "not in a stack" }], earliestResetAtMs: null, skipped: [] };
   }
+  // A stack of fewer than two accounts is inert: it behaves exactly like a
+  // lone account, so a retry must never target its only member.
+  if (resolved.stack.members.length < 2) {
+    return {
+      kind: "none-usable",
+      reasons: [{ harnessId: task.agent, reason: "stack has fewer than two accounts" }],
+      earliestResetAtMs: null,
+      skipped: [],
+    };
+  }
   const { stack, current } = resolved;
   const currentMember = stack.members.find((m) => m.harnessId === current);
-  let currentUsable = false;
-  if (currentMember && (await memberUnusableReason(currentMember, task)) === null) {
-    const [cool, usage] = await Promise.all([
-      cooldownModelFor(task, current).then((model) => harnessStacks.isCooling(current, now, model)),
-      harnessUsage.get(current),
-    ]);
-    currentUsable = cool === null && !harnessQuotaLooksExhausted(usage, now, HARNESS_QUOTA_STALE_MS);
+  const primary = stack.members[0];
+  // Primary-first: the head of the stack is the preferred account, so a retry
+  // on a backup returns there as soon as it is usable. This covers both "the
+  // primary was re-enabled" and "the backup's reset arrived while the primary
+  // was already available".
+  if (primary && primary.harnessId !== current && (await memberUsableNow(primary, task, now))) {
+    return { kind: "next", member: primary, skipped: [] };
   }
+  let currentUsable = false;
+  if (currentMember && (await memberUsableNow(currentMember, task, now))) currentUsable = true;
   if (currentUsable) return { kind: "next", member: currentMember!, skipped: [] };
   // A retry starts a fresh lap: accounts tried in the previous lap are
   // eligible again once their reset has expired.
@@ -543,6 +581,11 @@ export function planExhausted(
      *  unread follow-ups. `undefined` carries the existing marker, `null`
      *  clears it. */
     cleanRetryOf?: string | null;
+    /** An unspent one-shot grant from re-enabling the account. A replan that
+     *  finds only cooling accounts must keep it while it arms the next timer,
+     *  so the cooldown expiry starts the granted retry. Honored only when no
+     *  retry started (`startedThisAttempt !== true`). */
+    capBypass?: boolean;
   } = {},
 ): Promise<TaskHarnessState | null> {
   return updateTaskState(taskId, async (state, task) => {
@@ -555,7 +598,14 @@ export function planExhausted(
     const cleanRetryOf = opts.cleanRetryOf === undefined ? base.allExhausted?.cleanRetryOf : opts.cleanRetryOf ?? undefined;
     const priorAttempts = base.allExhausted?.attempts ?? 0;
     const attempts = opts.startedThisAttempt === false ? priorAttempts : priorAttempts + 1;
-    const capReached = attempts >= HARNESS_STACK_RETRY_MAX;
+    // A grant only covers a retry that has not started yet; once it starts,
+    // the normal attempt cap applies to everything after it. An unspent grant
+    // already on the state is inherited, so any replan (a fired retry finding
+    // only cooling accounts, a limit settlement) keeps it.
+    const granted = opts.capBypass ?? (base.allExhausted?.capBypass === true);
+    const capBypass = granted === true && opts.startedThisAttempt !== true;
+    const capReached = attempts >= HARNESS_STACK_RETRY_MAX && !capBypass;
+    const bypassField = capBypass ? { capBypass: true } : {};
     const earliest = plan.earliestResetAtMs;
     // A `none-usable` with only disabled/logged-out/model reasons has no reset
     // to wait for — no timer, block until the user fixes it.
@@ -570,6 +620,7 @@ export function planExhausted(
           nextAttemptAt: 0,
           earliestResetAtMs: null,
           reason: "no-usable-member",
+          ...bypassField,
           ...reasonsField,
         },
       };
@@ -602,6 +653,7 @@ export function planExhausted(
         earliestResetAtMs: earliest,
         reason: plan.kind === "none-usable" ? "no-usable-member" : "quota",
         ...(cleanRetryOf ? { cleanRetryOf } : {}),
+        ...bypassField,
         ...reasonsField,
       },
     };
@@ -623,7 +675,7 @@ async function deferAutoRetry(taskId: string, firedAt: number): Promise<boolean>
     const persisted = state?.allExhausted;
     if (!state || !persisted) return KEEP_TASK_STATE;
     if (persisted.nextAttemptAt !== firedAt || persisted.inFlight) return KEEP_TASK_STATE;
-    if (persisted.attempts >= HARNESS_STACK_RETRY_MAX) return KEEP_TASK_STATE;
+    if (persisted.attempts >= HARNESS_STACK_RETRY_MAX && !persisted.capBypass) return KEEP_TASK_STATE;
     at = Date.now() + retryMinMs();
     return { ...state, allExhausted: { ...persisted, nextAttemptAt: at } };
   });
@@ -765,14 +817,14 @@ export async function rearmAutoRetries(now = Date.now()): Promise<number> {
           // the run's own visible outcome stand.
           return { ...state, allExhausted: null };
         }
-        if (attempts >= HARNESS_STACK_RETRY_MAX) {
+        if (attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) {
           return { ...state, allExhausted: { ...exhausted, inFlight: false, nextAttemptAt: 0 } };
         }
         const at = now + HARNESS_STACK_RETRY_BACKOFF_MS;
         out.arm = at;
         return { ...state, allExhausted: { ...exhausted, inFlight: false, nextAttemptAt: at } };
       }
-      if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX) return KEEP_TASK_STATE;
+      if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) return KEEP_TASK_STATE;
       if (exhausted.nextAttemptAt <= 0) return KEEP_TASK_STATE;
       // A missed timer is staggered (see the doc above) AND the new instant is
       // persisted, so the armed timer's identity check matches the state it
@@ -1037,7 +1089,34 @@ async function prepareTaskHarnessPass(
   if (opts.manual && !freshAuth && unusable === NOT_LOGGED_IN_REASON) {
     return prepareTaskHarnessPass(taskId, opts, true);
   }
-  if (!unusable) {
+  const now = Date.now();
+  const primary = stack.members[0];
+  // Primary-first: once the head of the stack can serve the task again, a
+  // user-driven turn returns to it instead of staying on a backup. This is the
+  // reported "never reverts to the primary" case: a task left on a backup by
+  // an earlier limit (or because the primary was disabled) goes back on its
+  // next Run/message as soon as the primary is genuinely usable. It never
+  // forces a cooling or quota-blocked primary (pressing Run must not walk into
+  // another limit) and a live run/held task returned above untouched. An
+  // explicit user switch to this account ("Switch to next account" or the
+  // picker) is a deliberate choice and is not undone.
+  const userChoseCurrent =
+    task.harnessState?.lastMove?.reason === "manual-switch"
+    || task.harnessState?.lastMove?.reason === "switch-now";
+  const returnToPrimary = opts.manual
+    && !userChoseCurrent
+    && !opts.forceOffCurrent
+    // Only a task an AUTOMATIC move left on a backup returns: a task created
+    // or edited onto a backup (or switched there by hand) is the user's
+    // choice, and the provenance is recorded on the failover state. The
+    // current backup may itself be unusable — the recovered primary is still
+    // the right destination instead of the next usable member forward.
+    && task.harnessState?.autoFailover === true
+    && primary !== undefined
+    && primary.harnessId !== current
+    && (await memberUsableNow(primary, task, now));
+
+  if (!unusable && !returnToPrimary) {
     if (opts.manual) {
       // A manual turn is a fresh lap and clears the exhausted countdown. It
       // deliberately does NOT clear the account-global cooldown: forcing one
@@ -1051,6 +1130,9 @@ async function prepareTaskHarnessPass(
         pendingSwap: null,
         allExhausted: null,
         lastMove: state?.lastMove ?? null,
+        // A task an automatic move placed here stays eligible to return once
+        // the primary is usable; an explicit choice keeps no provenance.
+        ...(state?.autoFailover ? { autoFailover: true } : {}),
         // A requested "switch to next account" is not part of the lap.
         ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
       }));
@@ -1059,37 +1141,47 @@ async function prepareTaskHarnessPass(
     return { ok: true };
   }
 
-  const now = Date.now();
-  const facts = await loadMemberFacts(stack.members, task, now, { ignoreLimits: true });
-  const plan = pickNextMember({
-    members: stack.members,
-    currentId: current,
-    // A forced move must never pick the account that just failed pre-flight.
-    tried: opts.forceOffCurrent ? [current] : [],
-    now,
-    // A manual start may force a member whose cooldown is still running —
-    // the user explicitly asked to run now.
-    cooling: () => null,
-    exhaustedByQuota: () => false,
-    usable: (m) => facts.unusable.get(m.harnessId) ?? null,
-  });
-  if (plan.kind !== "next") {
-    // Every account refused for the same reason: the login. Say how to fix it.
-    if (plan.kind === "none-usable" && plan.reasons.length > 0 && plan.reasons.every((r) => r.reason === NOT_LOGGED_IN_REASON)) {
-      // The cache may predate a login the user just did: ask again before refusing.
-      if (opts.manual && !freshAuth) return prepareTaskHarnessPass(taskId, opts, true);
-      return { ok: false, error: `every account in this stack is ${NOT_LOGGED_IN_REASON} — ${CLAUDE_LOGIN_HINT}` };
+  let plan: Extract<NextMemberPlan, { kind: "next" }>;
+  let reason: NonNullable<TaskHarnessState["lastMove"]>["reason"];
+  let historyTrigger: "unavailable" | "return-primary";
+  if (returnToPrimary) {
+    plan = { kind: "next", member: primary!, skipped: [] };
+    reason = "primary-return";
+    historyTrigger = "return-primary";
+  } else {
+    const facts = await loadMemberFacts(stack.members, task, now, { ignoreLimits: true });
+    const picked = pickNextMember({
+      members: stack.members,
+      currentId: current,
+      // A forced move must never pick the account that just failed pre-flight.
+      tried: opts.forceOffCurrent ? [current] : [],
+      now,
+      // A manual start may force a member whose cooldown is still running —
+      // the user explicitly asked to run now.
+      cooling: () => null,
+      exhaustedByQuota: () => false,
+      usable: (m) => facts.unusable.get(m.harnessId) ?? null,
+    });
+    if (picked.kind !== "next") {
+      // Every account refused for the same reason: the login. Say how to fix it.
+      if (picked.kind === "none-usable" && picked.reasons.length > 0 && picked.reasons.every((r) => r.reason === NOT_LOGGED_IN_REASON)) {
+        // The cache may predate a login the user just did: ask again before refusing.
+        if (opts.manual && !freshAuth) return prepareTaskHarnessPass(taskId, opts, true);
+        return { ok: false, error: `every account in this stack is ${NOT_LOGGED_IN_REASON} — ${CLAUDE_LOGIN_HINT}` };
+      }
+      return { ok: false, error: "no usable account in this stack — enable, install or log in to one" };
     }
-    return { ok: false, error: "no usable account in this stack — enable, install or log in to one" };
+    plan = picked;
+    reason = unusable!.includes("disabled")
+      ? "member-disabled"
+      : member ? "member-unavailable" : "member-removed";
+    historyTrigger = "unavailable";
   }
   const to = plan.member.harnessId;
   const fromHarness = await harnesses.getByIdOrKind(current);
   const toHarness = await harnesses.getByIdOrKind(to);
   if (!fromHarness || !toHarness) return { ok: false, error: "account no longer exists" };
 
-  const reason: NonNullable<TaskHarnessState["lastMove"]>["reason"] = unusable.includes("disabled")
-    ? "member-disabled"
-    : member ? "member-unavailable" : "member-removed";
   const moved = await moveTaskToMember({
     taskId,
     stack,
@@ -1097,7 +1189,7 @@ async function prepareTaskHarnessPass(
     to,
     sessionId: await latestSessionForAccount(task, fromHarness.kind, current),
     cwd: task.worktreePath ?? task.workdir,
-    history: { trigger: "unavailable", reason },
+    history: { trigger: historyTrigger, reason: reason === "primary-return" ? "user" : reason },
     // Re-checked after the mirror and transfer awaits: a task that went live
     // or got held meanwhile keeps its account (the message queues behind it).
     beforeCommit: async () => !(await busy()),
@@ -1109,6 +1201,7 @@ async function prepareTaskHarnessPass(
       pendingSwap: null,
       allExhausted: null,
       lastMove: { from: current, to, at: Date.now(), reason },
+      autoFailover: true,
     }),
   });
   if (moved.kind === "transfer-failed") {

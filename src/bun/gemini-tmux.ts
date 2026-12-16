@@ -12,6 +12,7 @@ import {
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
+import { buildCaptureTail } from "./capture-command.ts";
 import { resolveTmuxBin, tmuxSocketArgs, spawnTmuxNewSession } from "./tmux-resolution.ts";
 import {
   createAdaptiveDeathWatch,
@@ -450,6 +451,10 @@ export async function spawnGeminiViaTmux(opts: GeminiLaunchOptions): Promise<Spa
   // No stdin redirect — unlike codex, gemini's prompt is already an argv
   // token (`-p <prompt>`) baked into `opts.argv` by buildCommand.
   const inner = `exec ${opts.argv.map(sq).join(" ")} > ${sq(logPath)} 2>&1`;
+  const captureTail = buildCaptureTail(
+    { argv: opts.argv, stdoutPath: logPath, stderrPath: logPath },
+    inner,
+  );
   const envArgs: string[] = [];
   // Forward PATH so gemini's own shell-tool invocations resolve dev binaries,
   // plus the harness env (GEMINI_CLI_HOME) that controls gemini's login/history.
@@ -462,7 +467,7 @@ export async function spawnGeminiViaTmux(opts: GeminiLaunchOptions): Promise<Spa
     "-x", "200", "-y", "50",
     "-c", opts.cwd,
     ...envArgs,
-    "--", "sh", "-c", inner,
+    "--", ...captureTail,
   ];
   const res = await spawnTmuxNewSession(tmux, args);
 

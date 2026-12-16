@@ -62,10 +62,12 @@ const WRAP_UP_STOPPED_PANE = livePane([
 ]);
 
 type CaptureFn = Parameters<typeof __forTest.setCaptureScrapePane>[0];
-let previousCapture: CaptureFn | null = null;
+/** The reader this file found on load, put back at the end: `bun test` runs every file
+ *  in one process, so a stub left installed reaches the next file's `scrapeOnce`. */
+let originalCapture: CaptureFn | null = null;
 
 function installPane(text: string): void {
-  previousCapture = __forTest.setCaptureScrapePane(async () => ({
+  __forTest.setCaptureScrapePane(async () => ({
     ok: true,
     stdout: text,
     stderr: "",
@@ -76,14 +78,15 @@ function installPane(text: string): void {
 const NO_SESSION: CaptureFn = async () => ({ ok: false, stdout: "", stderr: "" });
 
 beforeAll(() => {
-  previousCapture = __forTest.setCaptureScrapePane(NO_SESSION);
+  originalCapture = __forTest.setCaptureScrapePane(NO_SESSION);
 });
 
 afterEach(() => {
-  __forTest.setCaptureScrapePane(previousCapture ?? NO_SESSION);
+  __forTest.setCaptureScrapePane(NO_SESSION);
 });
 
 afterAll(() => {
+  if (originalCapture) __forTest.setCaptureScrapePane(originalCapture);
   rmTestDataDir(DATA_DIR);
 });
 
@@ -532,7 +535,7 @@ describe("claude pane usage-limit notice", () => {
 
   test("scrapeOnce skips captureScrapePane while claude is actively writing JSONL and resets pending stability streaks", async () => {
     let captures = 0;
-    previousCapture = __forTest.setCaptureScrapePane(async () => {
+    __forTest.setCaptureScrapePane(async () => {
       captures++;
       return { ok: true, stdout: PLAIN_PANE, stderr: "" };
     });

@@ -3,6 +3,7 @@ import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } fr
 import { dataDir } from "./db-path.ts";
 import {
   freezeLaunches,
+  keepAwakeWorkActive,
   launchesInFlight,
   startOpencodeServerDriver,
   stopIdleOpencodeServersOnRealStop,
@@ -14,6 +15,8 @@ import {
   reapIdleSessions,
   stopFxAutoResumeTimers,
   stopPostTurnHibernateTimers,
+  subscribeGlobal,
+  subscribeKeepAwakeActivity,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
@@ -26,7 +29,9 @@ import { ensureDisclaimedServer } from "./tmux-resolution.ts";
 import { closeTmuxControlClient } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
-import { startApiServer, attachedClientCount } from "./server.ts";
+import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
+import { KEEP_AWAKE_PREF } from "../shared/keep-awake.ts";
+import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
@@ -201,6 +206,9 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // the lag sampler. Trimmed rows stay trimmed, the next boot resumes.
   stopRetentionTimers();
   stopLagMonitor();
+  // Release the sleep assertion now; the helper self-terminates too, but this
+  // is the prompt path (a handoff's next core arms its own).
+  stopKeepAwake();
   // A real stop (`agetor daemon stop`, the CLI daemon's idle exit) also stops the
   // OpenCode servers nothing is using; a hand-over to the app does not. Before
   // the driver is stopped: its turns and probe results say what is in use.
@@ -217,6 +225,9 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   const closingTmuxControl = closeTmuxControlClient({
     killControlIfSole: Boolean(opts.realStop),
   }).catch(() => undefined);
+  // Voice dictation: model downloads stop (their `.partial` files stay), then the helper closes. Awaited with the tmux client below,
+  // inside the same bound, before the process exits.
+  const closingDictation = closeDictation().catch(() => undefined);
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {
@@ -230,7 +241,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
   void Promise.race([
-    Promise.all([freezing, closingTmuxControl]),
+    Promise.all([freezing, closingTmuxControl, closingDictation]),
     Bun.sleep(SHUTDOWN_FREEZE_WAIT_MS),
   ])
     .then(() => drainCoreForQuit())
@@ -493,6 +504,34 @@ export async function runDaemon(): Promise<void> {
   usageIntervalTimer.unref();
 
 
+
+  // Keep the computer awake while this core has agent work (Settings →
+  // General → Power; src/bun/keep-awake.ts). A headless core — the login-item
+  // background host above all — can run for days, so it holds the assertion
+  // only while a run or launch is live, never merely because the core exists.
+  // The preference is read each boot; `PUT /preferences/keepAwake` re-applies
+  // a change without one. A failed read keeps the default (on). Set up before
+  // the gate opens, so the preference route always finds a live controller.
+  let keepAwakePref: string | null = null;
+  try {
+    keepAwakePref = await preferences.get(KEEP_AWAKE_PREF);
+  } catch (err) {
+    daemonLog(`couldn't read ${KEEP_AWAKE_PREF}, using the default: ${String(err)}`);
+  }
+  initKeepAwake({
+    role: "headless",
+    pref: keepAwakePref,
+    isActive: () => keepAwakeWorkActive(),
+    subscribe: (onChange) => {
+      const offGlobal = subscribeGlobal(() => onChange());
+      const offActivity = subscribeKeepAwakeActivity(() => onChange());
+      return () => {
+        offGlobal();
+        offActivity();
+      };
+    },
+    log: daemonLog,
+  });
 
   // The boot restore is done: let the routes through.
   markBootReady();

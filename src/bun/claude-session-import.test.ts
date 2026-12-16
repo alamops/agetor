@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -23,7 +28,7 @@ const { db, projects, runs, subagents, tasks, IMPORTED_CLAUDE_HELD_ELSEWHERE } =
 const { subscribe, teardownBranchesForTask } = await import("./orchestrator.ts");
 
 const scratch: string[] = [];
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -101,7 +106,7 @@ function baseOpts(home: string, config: string, extra: Record<string, unknown> =
   };
 }
 
-test("import persists an in-place task, ask for default/missing/unknown, and plan for plan", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("import persists an in-place task, ask for default/missing/unknown, and plan for plan", async () => {
   const home = scratchDir("cc-import-home-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -157,7 +162,7 @@ test("import persists an in-place task, ask for default/missing/unknown, and pla
   expect(plan.branches).toEqual([]);
 });
 
-test("overlapping imports of one session bind a single task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("overlapping imports of one session bind a single task", async () => {
   const home = scratchDir("cc-import-race-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -179,7 +184,7 @@ test("overlapping imports of one session bind a single task", async () => {
   expect(runs.listForTask(owners[0]!.id).filter((r) => r.claudeSessionId === "race-one")).toHaveLength(1);
 });
 
-test("a session that becomes live during the transcript read is refused", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a session that becomes live during the transcript read is refused", async () => {
   const home = scratchDir("cc-import-live-race-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -202,7 +207,7 @@ test("a session that becomes live during the transcript read is refused", async 
   expect(runs.hasClaudeSessionId(sessionId)).toBe(false);
 });
 
-test("a registry record that appears during the transcript read refuses the import", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a registry record that appears during the transcript read refuses the import", async () => {
   const home = scratchDir("cc-import-reg-race-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -229,7 +234,7 @@ test("a registry record that appears during the transcript read refuses the impo
   expect(runs.hasClaudeSessionId(sessionId)).toBe(false);
 });
 
-test("a session that closes during the transcript read is imported", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a session that closes during the transcript read is imported", async () => {
   const home = scratchDir("cc-import-live-gone-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -254,7 +259,7 @@ test("a session that closes during the transcript read is imported", async () =>
   expect(task.importedClaude?.sessionId).toBe(sessionId);
 });
 
-test("a live session and a long path write no task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a live session and a long path write no task", async () => {
   const home = scratchDir("cc-import-live-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -289,7 +294,7 @@ test("a live session and a long path write no task", async () => {
   await pendingImportBackfill(open.results[0]!.taskId!);
 });
 
-test("dirty checkout is refused and a clean repo switches to the recorded branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dirty checkout is refused and a clean repo switches to the recorded branch", async () => {
   const home = scratchDir("cc-import-git-");
   const repo = path.join(home, "repo");
   mkdirSync(repo, { recursive: true });
@@ -322,7 +327,7 @@ test("dirty checkout is refused and a clean repo switches to the recorded branch
   expect(await git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("feature");
 });
 
-test("checkout switches to the branch the caller showed, not the transcript's latest", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("checkout switches to the branch the caller showed, not the transcript's latest", async () => {
   const home = scratchDir("cc-import-git-asked-");
   const repo = path.join(home, "repo");
   mkdirSync(repo, { recursive: true });
@@ -353,7 +358,7 @@ test("checkout switches to the branch the caller showed, not the transcript's la
   expect(await git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("main");
 });
 
-test("a session whose folder is gone imports nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a session whose folder is gone imports nothing", async () => {
   const home = scratchDir("cc-import-gone-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -366,7 +371,7 @@ test("a session whose folder is gone imports nothing", async () => {
   expect(projects.list().some((p) => p.path === cwd)).toBe(false);
 });
 
-test("a folder removed during the commit's transcript read imports nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a folder removed during the commit's transcript read imports nothing", async () => {
   const home = scratchDir("cc-import-gone-late-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -388,7 +393,7 @@ test("a folder removed during the commit's transcript read imports nothing", asy
   expect(tasks.list()).toHaveLength(before);
 });
 
-test("retry reports a backfill failure instead of succeeding quietly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("retry reports a backfill failure instead of succeeding quietly", async () => {
   const home = scratchDir("cc-import-retry-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -407,7 +412,7 @@ test("retry reports a backfill failure instead of succeeding quietly", async () 
   expect(tasks.get(id)?.importedClaude?.error).toBe("session transcript is gone");
 });
 
-test("retry refuses a duplicate whose session claim belongs to another task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("retry refuses a duplicate whose session claim belongs to another task", async () => {
   const winnerId = randomUUID();
   const loserId = randomUUID();
   const sessionId = `retry-dup-${winnerId.slice(0, 8)}`;
@@ -506,7 +511,7 @@ function importedRow(id: string, now: number): Task {
   };
 }
 
-test("a claim-less duplicate left importing is marked failed without taking the session", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a claim-less duplicate left importing is marked failed without taking the session", async () => {
   const winnerId = randomUUID();
   const loserId = randomUUID();
   const sessionId = `boot-dup-${winnerId.slice(0, 8)}`;
@@ -547,7 +552,7 @@ test("a claim-less duplicate left importing is marked failed without taking the 
   }
 });
 
-test("a claim write that loses the unique index still records the import as failed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a claim write that loses the unique index still records the import as failed", async () => {
   const winnerId = randomUUID();
   const loserId = randomUUID();
   const sessionId = `race-dup-${winnerId.slice(0, 8)}`;
@@ -594,7 +599,7 @@ test("a claim write that loses the unique index still records the import as fail
   }
 });
 
-test("deleting the task mid-backfill does not throw, and a crashed import can resume", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleting the task mid-backfill does not throw, and a crashed import can resume", async () => {
   const home = scratchDir("cc-import-resume-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -624,7 +629,7 @@ function jsonlPath(config: string, cwd: string, sessionId: string): string {
   return path.join(config, "projects", plainEncodedProjectPath(cwd), `${sessionId}.jsonl`);
 }
 
-test("a batch parses each transcript once and backfill emits live events", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a batch parses each transcript once and backfill emits live events", async () => {
   const home = scratchDir("cc-import-once-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -650,7 +655,7 @@ test("a batch parses each transcript once and backfill emits live events", async
   }
 });
 
-test("backfill sends each imported row with its stored id and ts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("backfill sends each imported row with its stored id and ts", async () => {
   // Forward resume (docs/plans/event-stream-forward-resume.md D11): a panel
   // opened mid-import resumes by these ids, so the live frame must equal its row.
   const home = scratchDir("cc-import-ids-");
@@ -683,7 +688,7 @@ test("backfill sends each imported row with its stored id and ts", async () => {
   }
 });
 
-test("backfill persists its offset and a later resume continues from there", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("backfill persists its offset and a later resume continues from there", async () => {
   const home = scratchDir("cc-import-offset-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -714,7 +719,7 @@ test("backfill persists its offset and a later resume continues from there", asy
   expect(runs.seenLineUuidsForRun(runId).has("slice-one-assistant")).toBe(true);
 });
 
-test("provenance is stored before the seed run so a crash there can resume", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("provenance is stored before the seed run so a crash there can resume", async () => {
   const home = scratchDir("cc-import-order-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -750,7 +755,7 @@ test("provenance is stored before the seed run so a crash there can resume", asy
   expect(runs.seenLineUuidsForRun(done.runId!).has("order-one-user")).toBe(true);
 });
 
-test("bytes appended during the read are imported before the task is ready", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bytes appended during the read are imported before the task is ready", async () => {
   const home = scratchDir("cc-import-grow-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -781,7 +786,7 @@ test("bytes appended during the read are imported before the task is ready", asy
   expect(runs.seenLineUuidsForRun(task.runId!).has("grow-one-tail")).toBe(true);
 });
 
-test("a short read fails the import instead of marking the full transcript ready", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a short read fails the import instead of marking the full transcript ready", async () => {
   const home = scratchDir("cc-import-short-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -808,7 +813,7 @@ test("a short read fails the import instead of marking the full transcript ready
   expect(runs.seenLineUuidsForRun(task.runId!).size).toBe(0);
 });
 
-test("backfill yields before a large transcript is fully read", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("backfill yields before a large transcript is fully read", async () => {
   const home = scratchDir("cc-import-stream-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -867,7 +872,7 @@ test("backfill yields before a large transcript is fully read", async () => {
   expect(runs.seenLineUuidsForRun(task.runId!).has("stream-one-assistant")).toBe(true);
 });
 
-test("a transcript read one byte at a time still finishes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a transcript read one byte at a time still finishes", async () => {
   const home = scratchDir("cc-import-bytes-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -885,7 +890,7 @@ test("a transcript read one byte at a time still finishes", async () => {
   expect(runs.seenLineUuidsForRun(task.runId!).has("byte-one-assistant")).toBe(true);
 });
 
-test("a resume from a full offset does not replay, and a missing seed run is recreated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a resume from a full offset does not replay, and a missing seed run is recreated", async () => {
   const home = scratchDir("cc-import-seed-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -910,7 +915,7 @@ test("a resume from a full offset does not replay, and a missing seed run is rec
   expect(runs.seenLineUuidsForRun(done.runId!).has("skip-one-user")).toBe(false);
 });
 
-test("a session a harness-stack clean retry started imports with the user's words as its prompt (N4)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a session a harness-stack clean retry started imports with the user's words as its prompt (N4)", async () => {
   const home = scratchDir("cc-import-continuation-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -946,7 +951,7 @@ test("a session a harness-stack clean retry started imports with the user's word
   expect(tasks.get(result.taskId!)!.prompt).toBe("please fix the login");
 });
 
-test("importedTaskPrompt unwraps the hidden continuation as sent and as claude delivered it (N4)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("importedTaskPrompt unwraps the hidden continuation as sent and as claude delivered it (N4)", () => {
   const wrapped = wrapHarnessStackContinuation("rename the helper");
   expect(importedTaskPrompt(wrapped, "title")).toBe("rename the helper");
   // The JSONL twin of a pasted prompt: claude's delivery wrapper around it.
@@ -961,7 +966,7 @@ test("importedTaskPrompt unwraps the hidden continuation as sent and as claude d
   expect(importedTaskPrompt(null, "the title")).toBe("the title");
 });
 
-test("a long transcript is stored a slice at a time: batched appendEvents calls, never one appendEvent per line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a long transcript is stored a slice at a time: batched appendEvents calls, never one appendEvent per line", async () => {
   const home = scratchDir("cc-import-batch-home-");
   const cwd = path.join(home, "repo");
   mkdirSync(cwd, { recursive: true });

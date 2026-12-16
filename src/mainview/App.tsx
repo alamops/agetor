@@ -15,6 +15,7 @@ import {
   GitPullRequest,
   Mail,
   MailOpen,
+  Pencil,
   Play,
   PlayCircle,
   Square,
@@ -31,6 +32,7 @@ import { parseIssueUrl } from "../shared/issue-task.ts";
 import { Column } from "@/components/kanban/Column";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
 import { DiffDialog } from "@/components/kanban/DiffDialog";
+import { EditTaskDialog } from "@/components/kanban/EditTaskDialog";
 import { GitHubDialog, type GitHubItemDetailPrefill, type GitHubPullPrefill } from "@/components/kanban/GitHubDialog";
 import { AppBar } from "@/components/app-bar/AppBar";
 import { isAppMenuAction, isSettingsShortcut, MENU_ACTION_BLOCKING_LAYERS } from "@/lib/app-menu";
@@ -68,6 +70,8 @@ import { runStatusToastKind } from "@/lib/run-status-toast";
 import { OwedPipelineAlerts } from "@/lib/owed-pipeline-alerts";
 import { findTaskById } from "@/lib/notification-open";
 import { publishCloneProgress } from "@/lib/clone-progress";
+import { DictationProvider } from "@/components/dictation/DictationProvider";
+import { applyDictationModelEvent } from "@/lib/dictation/store";
 import { publishBackgroundStatus } from "@/lib/background";
 import { publishRemoteChanged, remoteActionToast } from "@/lib/remote-access-store";
 import { applyPhoneTerminalEvent, seedPhoneTerminals } from "@/lib/phone-terminal";
@@ -184,6 +188,7 @@ const EMPTY_COLUMN_HINT: Partial<Record<ColumnId, string>> = {
  *  as a type error here instead of rendering an icon-less menu item. */
 const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
   open: FolderOpen,
+  edit: Pencil,
   "open-pipeline": Workflow,
   "review-pipeline": UserCheck,
   start: Play,
@@ -293,6 +298,10 @@ function AppInner() {
   // Full-page view — see `AppView`'s doc comment above.
   const [view, setView] = useState<AppView>({ kind: "board" });
   const [diffTask, setDiffTask] = useState<Task | null>(null);
+  // Task opening in the Edit details dialog (title / prompt / type). Kept as
+  // a snapshot like `diffTask`: the dialog seeds once, and a poll updating the
+  // row underneath must not overwrite an in-progress edit.
+  const [editTask, setEditTask] = useState<Task | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [textQuery, setTextQuery] = useState("");
@@ -1424,6 +1433,12 @@ function AppInner() {
         // Forwarded to the module store CloneProjectDialog subscribes to —
         // never opens its own event stream (see clone-progress.ts for why).
         publishCloneProgress(ev);
+        return;
+      }
+      if (ev.type === "dictation_model") {
+        // A dictation model's download progress: folded into the dictation
+        // store the setup panel reads, never a stream of its own.
+        applyDictationModelEvent(ev);
         return;
       }
       if (ev.type === "agent_models_changed") {
@@ -2681,6 +2696,7 @@ function AppInner() {
     selected?.id,
     view.kind === "pipeline-run" ? view.taskId : undefined,
     diffTask?.id,
+    editTask?.id,
     taskMenu?.task.id,
   ].filter((id): id is string => !!id);
   const keepTaskIdsKey = keepTaskIds.join(",");
@@ -2716,6 +2732,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     switch (action) {
       case "open":
         setSelected(t);
+        break;
+      case "edit":
+        setEditTask(t);
         break;
       case "open-pipeline":
         openPipelineRun(t.id, { fromBoardCard: true });
@@ -2991,6 +3010,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           <CoreBusyBanner />
           <ErrorToast error={error} onDismiss={() => setError(null)} />
           <Toaster panelOpen={panelMounted} />
+          <DictationProvider />
           <AnimatePresence mode="wait">
             {view.kind === "board" && (
               <motion.div
@@ -3085,8 +3105,12 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       visually centered over the viewport regardless of how far
                       the board is scrolled horizontally. */}
                   {onboardingVisibility.showChecklist && tasks.length === 0 && (
-                    <div className="pointer-events-none absolute inset-x-0 top-6 z-10 flex justify-center px-4">
-                      <div className="pointer-events-auto">
+                    <div className="pointer-events-none absolute inset-x-0 top-6 bottom-6 z-10 flex justify-center px-4">
+                      {/* A short window (or the full harness/login guidance)
+                          must scroll inside the card, never push the board past
+                          the viewport. `max-h-full` resolves against the
+                          fixed top/bottom wrapper. */}
+                      <div className="pointer-events-auto max-h-full overflow-y-auto overscroll-contain">
                         <OnboardingChecklist
                           steps={onboardingSteps}
                           statuses={agents}
@@ -3107,6 +3131,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             {view.kind === "pipelines" && !view.editing && (
               <motion.div
                 key={viewMountKey(view)}
+                // The page's Escape goes back to the board (the listener above), so a recording in another field yields that key to
+                // it unless focus is in a text field (lib/dictation/escape-layer.ts, R6-M1).
+                data-escape-page=""
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
@@ -3165,6 +3192,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             {view.kind === "pipeline-run" && (
               <motion.div
                 key={viewMountKey(view)}
+                data-escape-page=""
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
@@ -3217,6 +3245,22 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           open
           task={tasks.find((t) => t.id === diffTask.id) ?? diffTask}
           onClose={handleCloseDiffDialog}
+        />
+      )}
+      {editTask && (
+        <EditTaskDialog
+          task={tasks.find((t) => t.id === editTask.id) ?? editTask}
+          onClose={() => setEditTask(null)}
+          onSaved={(updated) => {
+            // Merge only the fields this dialog owns, so a concurrent
+            // optimistic patch elsewhere (column, unread, profiles…) survives.
+            mergeTaskFields(updated.id, {
+              title: updated.title,
+              prompt: updated.prompt,
+              taskType: updated.taskType,
+              updatedAt: updated.updatedAt,
+            });
+          }}
         />
       )}
       <ContextMenu

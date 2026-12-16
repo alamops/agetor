@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Safety contracts of the multi-repository worktree engine (issue #291,
 // docs/architecture/multi-repo-tasks.md): what may be granted to a codex
 // sandbox, what prepare may clear or adopt, per-task serialization, teardown
@@ -123,11 +128,11 @@ function shimGit(body: (realGit: string) => string): { dir: string; restore: () 
   };
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { WORKTREES_DIR } = await import("./worktree.ts");
   for (const d of cleanup) rmSync(d, { recursive: true, force: true });
   rmSync(WORKTREES_DIR, { recursive: true, force: true });
@@ -137,8 +142,8 @@ afterAll(async () => {
 
 // ── M1: codex writable roots come from the task row, never from the disk ──
 
-describe("gitWritableRoots (M1)", () => {
-  test("a non-git cwd with a planted separate-git-dir child grants nothing", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("gitWritableRoots (M1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-git cwd with a planted separate-git-dir child grants nothing", async () => {
     const { gitWritableRoots } = await import("./worktree.ts");
     const cwd = tmp("agetor-safety-plant-");
     await git(["init", "-q", `--separate-git-dir=${path.join(cwd, "g")}`, "a"], cwd);
@@ -148,7 +153,7 @@ describe("gitWritableRoots (M1)", () => {
     expect(await gitWritableRoots(cwd, [])).toEqual([]);
   });
 
-  test("an isolation:none folder holding a worktree of some repository grants nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an isolation:none folder holding a worktree of some repository grants nothing", async () => {
     const { gitWritableRoots } = await import("./worktree.ts");
     const repo = await makeRepo();
     const folder = tmp("agetor-safety-folder-");
@@ -156,7 +161,7 @@ describe("gitWritableRoots (M1)", () => {
     expect(await gitWritableRoots(folder)).toEqual([]);
   });
 
-  test("a workspace entry whose checkout belongs to a different repository is excluded", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a workspace entry whose checkout belongs to a different repository is excluded", async () => {
     const { gitWritableRoots } = await import("./worktree.ts");
     const claimed = await makeRepo();
     const other = await makeRepo();
@@ -171,7 +176,7 @@ describe("gitWritableRoots (M1)", () => {
     expect(roots).toEqual([]);
   });
 
-  test("an entry outside the cwd is never granted, even when it is genuine", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an entry outside the cwd is never granted, even when it is genuine", async () => {
     const { gitWritableRoots } = await import("./worktree.ts");
     const repo = await makeRepo();
     const elsewhere = tmp("agetor-safety-elsewhere-");
@@ -181,7 +186,7 @@ describe("gitWritableRoots (M1)", () => {
     expect(await gitWritableRoots(cwd, [{ worktreePath: wt, repoPath: repo }])).toEqual([]);
   });
 
-  test("genuine multi-repository checkouts grant exactly their source repositories' common dirs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("genuine multi-repository checkouts grant exactly their source repositories' common dirs", async () => {
     const { gitWritableRoots, prepareTaskWorkdir } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -195,8 +200,8 @@ describe("gitWritableRoots (M1)", () => {
 
 // ── M2: prepare never clears a directory that holds a .git it can't prove ──
 
-describe("prepareTaskWorkdir reuse guard (M2)", () => {
-  test("adopts an unrecorded checkout when the selected repository is itself a linked worktree", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prepareTaskWorkdir reuse guard (M2)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("adopts an unrecorded checkout when the selected repository is itself a linked worktree", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const main = await makeRepo();
     const linked = path.join(tmp("agetor-safety-linkedparent-"), "linked");
@@ -217,7 +222,7 @@ describe("prepareTaskWorkdir reuse guard (M2)", () => {
     expect(r.note).toContain(`reusing worktree at ${frontend}`);
   });
 
-  test("adopts an unrecorded checkout when the selected repository is a worktree of a bare repository", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("adopts an unrecorded checkout when the selected repository is a worktree of a bare repository", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const seed = await makeRepo();
     const bare = tmp("agetor-safety-bare-");
@@ -239,7 +244,7 @@ describe("prepareTaskWorkdir reuse guard (M2)", () => {
     expect(r.repositories?.[0]?.worktreePath).toBe(frontend);
   });
 
-  test("a recorded checkout whose branch read fails is left untouched and the prepare errors", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a recorded checkout whose branch read fails is left untouched and the prepare errors", async () => {
     const { prepareTaskWorkdir } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -261,7 +266,7 @@ describe("prepareTaskWorkdir reuse guard (M2)", () => {
     expect(readFileSync(path.join(frontend, ".git"), "utf8")).toContain("/nonexistent/agetor-safety");
   });
 
-  test("a checkout of some OTHER repository at the target is refused, not cleared", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a checkout of some OTHER repository at the target is refused, not cleared", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -279,7 +284,7 @@ describe("prepareTaskWorkdir reuse guard (M2)", () => {
 
 // ── M3: overlapping prepares of one task are serialized ──
 
-test("an overlapping failing prepare cannot roll back the checkout a concurrent prepare returned (M3)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an overlapping failing prepare cannot roll back the checkout a concurrent prepare returned (M3)", async () => {
   const { prepareTaskWorkdir, readCheckoutBranch, WORKTREES_DIR } = await import("./worktree.ts");
   const a = await makeRepo();
   const b = await makeRepo();
@@ -318,7 +323,7 @@ test("an overlapping failing prepare cannot roll back the checkout a concurrent 
 
 // ── N9: a throwing worker still triggers the rollback ──
 
-test("a worker that throws becomes a failed repository and the others are rolled back (N9)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a worker that throws becomes a failed repository and the others are rolled back (N9)", async () => {
   const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
   const a = await makeRepo();
   const b = await makeRepo();
@@ -332,7 +337,7 @@ test("a worker that throws becomes a failed repository and the others are rolled
 
 // ── S1: a workdir pointing at another task's workspace is not adopted ──
 
-test("workspacePathFor ignores another task's workspace (S1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("workspacePathFor ignores another task's workspace (S1)", async () => {
   const { workspacePathFor, worktreePath, WORKTREES_DIR } = await import("./worktree.ts");
   const victim = randomUUID();
   const other = path.join(WORKTREES_DIR, victim);
@@ -346,8 +351,8 @@ test("workspacePathFor ignores another task's workspace (S1)", async () => {
 
 // ── S3: teardown and adoption of checkouts the row never recorded ──
 
-describe("unrecorded checkouts (S3)", () => {
-  test("removeWorktree tears down a materialized checkout whose path was never persisted", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("unrecorded checkouts (S3)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("removeWorktree tears down a materialized checkout whose path was never persisted", async () => {
     const { prepareTaskWorkdir, removeWorktree, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -368,7 +373,7 @@ describe("unrecorded checkouts (S3)", () => {
     expect(existsSync(path.join(docs, ".git"))).toBe(true);
   });
 
-  test("detachWorktree also finds the unrecorded checkout", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("detachWorktree also finds the unrecorded checkout", async () => {
     const { prepareTaskWorkdir, detachWorktree, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -381,7 +386,7 @@ describe("unrecorded checkouts (S3)", () => {
     expect(await branchExists(a, "feature/auth")).toBe(true);
   });
 
-  test("adopting an unrecorded checkout records the branch it is actually on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("adopting an unrecorded checkout records the branch it is actually on", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -399,7 +404,7 @@ describe("unrecorded checkouts (S3)", () => {
 
 // ── S4: per-repository base-ref pinning is bounded ──
 
-test("pinMissingRepositoryBaseRefs runs at most MULTI_REPO_CONCURRENCY git calls at once (S4)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pinMissingRepositoryBaseRefs runs at most MULTI_REPO_CONCURRENCY git calls at once (S4)", async () => {
   const { pinMissingRepositoryBaseRefs, MULTI_REPO_CONCURRENCY } = await import("./worktree.ts");
   const repos: TaskRepository[] = [];
   for (let i = 0; i < 8; i++) repos.push(entry(await makeRepo(), `r${i}`));
@@ -427,8 +432,8 @@ test("pinMissingRepositoryBaseRefs runs at most MULTI_REPO_CONCURRENCY git calls
 
 // ── S7: per-repository warnings and unknown reads ──
 
-describe("prepare result labelling (S7)", () => {
-  test("each warning is prefixed with its repository name", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prepare result labelling (S7)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("each warning is prefixed with its repository name", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -450,7 +455,7 @@ describe("prepare result labelling (S7)", () => {
     expect(r.warning).toBe("frontend: recorded checkout gone-branch no longer exists — restored on feature/auth");
   });
 
-  test("a repository whose live read failed is reported in unknownCheckouts", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a repository whose live read failed is reported in unknownCheckouts", async () => {
     const { prepareTaskWorkdir } = await import("./worktree.ts");
     const a = await makeRepo();
     const b = await makeRepo();
@@ -483,7 +488,7 @@ describe("prepare result labelling (S7)", () => {
 
 // ── S8: teardown confinement on stored paths ──
 
-describe("teardown confinement (S8)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown confinement (S8)", () => {
   async function victimSetup() {
     const { WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
@@ -503,14 +508,14 @@ describe("teardown confinement (S8)", () => {
     return { task, victimDir };
   }
 
-  test("removeWorktree refuses a stored path that leaves the task's workspace", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("removeWorktree refuses a stored path that leaves the task's workspace", async () => {
     const { removeWorktree } = await import("./worktree.ts");
     const { task, victimDir } = await victimSetup();
     await removeWorktree(task);
     expect(readFileSync(path.join(victimDir, "precious.txt"), "utf8")).toBe("keep\n");
   });
 
-  test("detachWorktree (forced) refuses it too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("detachWorktree (forced) refuses it too", async () => {
     const { detachWorktree } = await import("./worktree.ts");
     const { task, victimDir } = await victimSetup();
     const res = await detachWorktree(task, { force: true });
@@ -519,7 +524,7 @@ describe("teardown confinement (S8)", () => {
     expect(readFileSync(path.join(victimDir, "precious.txt"), "utf8")).toBe("keep\n");
   });
 
-  test("isOwnedRepositoryCheckoutPath accepts only the exact owned shape", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("isOwnedRepositoryCheckoutPath accepts only the exact owned shape", async () => {
     const { isOwnedRepositoryCheckoutPath, WORKTREES_DIR } = await import("./worktree.ts");
     const t = { id: "task-1", pipelineParentId: "parent-1" };
     expect(isOwnedRepositoryCheckoutPath(t, "fe", path.join(WORKTREES_DIR, "task-1", "fe"))).toBe(true);
@@ -534,7 +539,7 @@ describe("teardown confinement (S8)", () => {
 
 // ── M6: workspace-root scratch cleanup goes through task-dir-fs (D25) ──
 
-describe("workspace scratch cleanup (M6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("workspace scratch cleanup (M6)", () => {
   let stubBin = "";
   let stubLog = "";
   const savedBin = process.env.AGETOR_DISCLAIM_BIN;
@@ -574,7 +579,7 @@ describe("workspace scratch cleanup (M6)", () => {
     return existsSync(stubLog) ? readFileSync(stubLog, "utf8").split("\n").filter(Boolean) : [];
   }
 
-  test("with the switch on, both the check and the delete run in a disclaimed child", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the switch on, both the check and the delete run in a disclaimed child", async () => {
     const { removeWorkspaceIfEmpty, workspaceHasOnlyAgetorScratch } = await import("./worktree.ts");
     await useMode("disclaimed");
     const ws = tmp("agetor-safety-wsd-");
@@ -588,8 +593,8 @@ describe("workspace scratch cleanup (M6)", () => {
   });
 
   for (const mode of ["in-process", "disclaimed"] as const) {
-    describe(mode, () => {
-      test("a symlinked .claude never redirects the delete outside the workspace", async () => {
+    describe.skipIf(AGETOR_WINDOWS_SKIP)(mode, () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked .claude never redirects the delete outside the workspace", async () => {
         const { removeWorkspaceIfEmpty, workspaceHasOnlyAgetorScratch } = await import("./worktree.ts");
         await useMode(mode);
         const outside = tmp("agetor-safety-outside-");
@@ -602,7 +607,7 @@ describe("workspace scratch cleanup (M6)", () => {
         expect(existsSync(ws)).toBe(true);
       });
 
-      test("a symlinked workspace root is neither read through nor removed", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked workspace root is neither read through nor removed", async () => {
         const { removeWorkspaceIfEmpty, workspaceHasOnlyAgetorScratch } = await import("./worktree.ts");
         await useMode(mode);
         const outside = tmp("agetor-safety-outside2-");
@@ -614,7 +619,7 @@ describe("workspace scratch cleanup (M6)", () => {
         expect(existsSync(outside)).toBe(true);
       });
 
-      test("a symlinked settings.local.json keeps the workspace and its target", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked settings.local.json keeps the workspace and its target", async () => {
         const { removeWorkspaceIfEmpty } = await import("./worktree.ts");
         await useMode(mode);
         const outside = tmp("agetor-safety-outside3-");
@@ -628,7 +633,7 @@ describe("workspace scratch cleanup (M6)", () => {
         expect(existsSync(ws)).toBe(true);
       });
 
-      test("scratch-only and empty workspaces are removed; any other content keeps them", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("scratch-only and empty workspaces are removed; any other content keeps them", async () => {
         const { removeWorkspaceIfEmpty, workspaceHasOnlyAgetorScratch } = await import("./worktree.ts");
         await useMode(mode);
         const empty = tmp("agetor-safety-empty-");

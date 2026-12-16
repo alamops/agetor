@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -20,8 +25,8 @@ function parse(json: unknown) {
   return parseClaudeUsage(json, HARNESS_ID, KIND, SOURCE, FETCHED_AT_MS);
 }
 
-describe("parseClaudeUsage — scalar shape", () => {
-  test("maps all five scalar fields with correct percent, resetsAtMs, and scope", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — scalar shape", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maps all five scalar fields with correct percent, resetsAtMs, and scope", () => {
     const json = {
       five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
       seven_day: { utilization: 0.55, resets_at: "2026-08-15T00:00:00Z" },
@@ -58,15 +63,15 @@ describe("parseClaudeUsage — scalar shape", () => {
     expect(routines?.scope).toBeUndefined();
   });
 
-  test("rounds utilization (0..1) to a 0..100 percent", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rounds utilization (0..1) to a 0..100 percent", () => {
     const meters = parse({ five_hour: { utilization: 0.284, resets_at: "2026-08-12T17:00:00Z" } });
     expect(meters).toHaveLength(1);
     expect(meters[0]?.usedPercent).toBe(28); // Math.round(28.4)
   });
 });
 
-describe("parseClaudeUsage — extra_usage", () => {
-  test("is_enabled:true produces a credit/extra meter", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — extra_usage", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is_enabled:true produces a credit/extra meter", () => {
     const meters = parse({
       extra_usage: { is_enabled: true, utilization: 0.42, resets_at: "2026-09-01T00:00:00Z" },
     });
@@ -79,14 +84,14 @@ describe("parseClaudeUsage — extra_usage", () => {
     });
   });
 
-  test("is_enabled:false produces no meter", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is_enabled:false produces no meter", () => {
     const meters = parse({
       extra_usage: { is_enabled: false, utilization: 0.9, resets_at: "2026-09-01T00:00:00Z" },
     });
     expect(meters).toHaveLength(0);
   });
 
-  test("extra_usage combines alongside scalar meters", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("extra_usage combines alongside scalar meters", () => {
     const meters = parse({
       five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
       extra_usage: { is_enabled: true, utilization: 0.1, resets_at: "2026-09-01T00:00:00Z" },
@@ -96,8 +101,8 @@ describe("parseClaudeUsage — extra_usage", () => {
   });
 });
 
-describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
-  test("limits[] alone maps to meters with derived id/label/scope", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("limits[] alone maps to meters with derived id/label/scope", () => {
     const meters = parse({
       limits: [
         {
@@ -121,7 +126,7 @@ describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
     });
   });
 
-  test("a limits[] entry whose kind matches a known scalar id reuses its label", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a limits[] entry whose kind matches a known scalar id reuses its label", () => {
     const meters = parse({
       limits: [{ kind: "seven_day_opus", group: "weekly", percent: 12, resets_at: "2026-08-15T00:00:00Z" }],
     });
@@ -129,7 +134,7 @@ describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
     expect(meters[0]).toMatchObject({ id: "seven_day_opus", label: "Weekly Opus", usedPercent: 12 });
   });
 
-  test("when both scalar fields and a non-empty limits[] are present, only limits[]-derived meters are used (plus extra_usage)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("when both scalar fields and a non-empty limits[] are present, only limits[]-derived meters are used (plus extra_usage)", () => {
     const json = {
       // Scalar fields — must be entirely ignored once limits[] is non-empty.
       five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
@@ -160,7 +165,7 @@ describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
     expect(meters).toHaveLength(2);
   });
 
-  test("an empty limits[] array falls back to the scalar fields", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an empty limits[] array falls back to the scalar fields", () => {
     const meters = parse({
       limits: [],
       five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
@@ -169,39 +174,39 @@ describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
     expect(meters[0]?.id).toBe("five_hour");
   });
 
-  test("a limits[] entry with no kind/group falls back to a positional id", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a limits[] entry with no kind/group falls back to a positional id", () => {
     const meters = parse({ limits: [{ percent: 50, resets_at: "2026-08-15T00:00:00Z" }] });
     expect(meters).toHaveLength(1);
     expect(meters[0]?.id).toBe("limit_0");
   });
 });
 
-describe("parseClaudeUsage — defensive handling", () => {
-  test("null input returns []", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — defensive handling", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("null input returns []", () => {
     expect(parse(null)).toEqual([]);
   });
 
-  test("undefined input returns []", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("undefined input returns []", () => {
     expect(parse(undefined)).toEqual([]);
   });
 
-  test("empty object returns []", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("empty object returns []", () => {
     expect(parse({})).toEqual([]);
   });
 
-  test("a non-object top-level value (string/number/array) returns []", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-object top-level value (string/number/array) returns []", () => {
     expect(parse("not json")).toEqual([]);
     expect(parse(42)).toEqual([]);
     expect(parse([1, 2, 3])).toEqual([]);
   });
 
-  test("a field with a non-number utilization is skipped, not thrown", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a field with a non-number utilization is skipped, not thrown", () => {
     expect(() => parse({ five_hour: { utilization: "high", resets_at: "2026-08-12T17:00:00Z" } })).not.toThrow();
     const meters = parse({ five_hour: { utilization: "high", resets_at: "2026-08-12T17:00:00Z" } });
     expect(meters).toEqual([]);
   });
 
-  test("a mix of one valid and one malformed scalar field keeps only the valid one", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a mix of one valid and one malformed scalar field keeps only the valid one", () => {
     const meters = parse({
       five_hour: { utilization: 0.5, resets_at: "2026-08-12T17:00:00Z" },
       seven_day: { utilization: "bad" },
@@ -210,20 +215,20 @@ describe("parseClaudeUsage — defensive handling", () => {
     expect(meters[0]?.id).toBe("five_hour");
   });
 
-  test("a missing/malformed resets_at yields resetsAtMs: null without throwing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing/malformed resets_at yields resetsAtMs: null without throwing", () => {
     const meters = parse({ five_hour: { utilization: 0.5, resets_at: "not-a-date" } });
     expect(meters).toHaveLength(1);
     expect(meters[0]?.resetsAtMs).toBeNull();
   });
 
-  test("a malformed limits[] entry (non-object) is skipped, not thrown", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed limits[] entry (non-object) is skipped, not thrown", () => {
     expect(() => parse({ limits: [null, "oops", 42, { percent: 10, resets_at: "2026-08-15T00:00:00Z" }] })).not.toThrow();
     const meters = parse({ limits: [null, "oops", 42, { percent: 10, resets_at: "2026-08-15T00:00:00Z" }] });
     expect(meters).toHaveLength(1);
   });
 });
 
-describe("fetchClaudeQuota — agent-writable .claude.json", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fetchClaudeQuota — agent-writable .claude.json", () => {
   // An alias harness with no `.credentials.json` never reaches the network,
   // so the quota comes from the `.claude.json` cache alone.
   const alias = (home: string): Harness => ({
@@ -244,7 +249,7 @@ describe("fetchClaudeQuota — agent-writable .claude.json", () => {
     },
   });
 
-  test("a regular .claude.json feeds the cache meters and the plan label", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a regular .claude.json feeds the cache meters and the plan label", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
     writeFileSync(path.join(home, ".claude.json"), blob);
     const quota = await fetchClaudeQuota(alias(home));
@@ -252,7 +257,7 @@ describe("fetchClaudeQuota — agent-writable .claude.json", () => {
     expect(quota.meters.map((m) => m.id)).toEqual(["five_hour"]);
   });
 
-  test.skipIf(process.platform !== "darwin")(
+  test.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")(
     "a .claude.json swapped for a symlink is not read while disclaiming (but is with the switch off)",
     async () => {
       const home = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
@@ -267,7 +272,7 @@ describe("fetchClaudeQuota — agent-writable .claude.json", () => {
     },
   );
 
-  test("a .claude.json that is a named pipe resolves at once to no data", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a .claude.json that is a named pipe resolves at once to no data", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
     expect(spawnSync("/usr/bin/mkfifo", [path.join(home, ".claude.json")]).status).toBe(0);
     const started = Date.now();

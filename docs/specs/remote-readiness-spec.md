@@ -32,7 +32,7 @@ This change is Mac-side only: everything the core needs before a v1 app can pair
 | Protocol code | `packages/remote-protocol`: the core's TypeScript implementation, message schemas and test vectors | The Swift (iOS) and Kotlin (Android) implementations, in the app work |
 | Quality | Headless test client, security suite, a CI gate for both, ~~an external review~~ an internal adversarial review and a SECURITY.md (Amended, owner decision, 2026-11-25) | Full-suite CI baseline; demo core and canary channel before App Review |
 
-Not in any phase of this spec: keep-awake (deferred), ~~a terminal on the phone~~ (a configure-level terminal is now in scope, see Terminal), lock-screen approvals, commands sent while no session exists, and tailcat.
+Not in any phase of this spec: keep-awake (a separate feature, [keep-awake.md](../architecture/keep-awake.md)), ~~a terminal on the phone~~ (a configure-level terminal is now in scope, see Terminal), lock-screen approvals, commands sent while no session exists, and tailcat.
 
 
 > **Amended (grill D17, 2026-11-25):** A phone with the `configure` level can attach to a task's tmux session. See the Terminal section.
@@ -407,7 +407,7 @@ Two spikes gate the work; the rest are decisions for later specs.
 | Remote access turns on only natively; off over HTTP or the CLI | Repo rules, #286 |
 | No folder limit on `/files/preview`; phones get a per-task check | Owner, 24 Nov |
 | The legacy `?token=` on three streams stays for older CLIs | Master-token grill D13 |
-| Keep-awake is deferred | Always-on host grill |
+| Keep-awake is a separate feature | Always-on host grill |
 | No accounts; pairing by QR code | Blueprint |
 | Relay first; iroh direct link in v1.x | Blueprint |
 | No approvals on the lock screen | Blueprint |

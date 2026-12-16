@@ -100,8 +100,8 @@ beforeEach(async () => {
   // background.ts keeps a short "just registered → starting" grace in memory;
   // a registration from an earlier test must not leak into this one.
   (await import("./background.ts")).__testing.resetStartGrace();
-  rmSync(FAKE_FILE, { force: true });
-  rmSync(SUPERVISOR_FILE, { force: true });
+  if (FAKE_FILE) rmSync(FAKE_FILE, { force: true });
+  if (SUPERVISOR_FILE) rmSync(SUPERVISOR_FILE, { force: true });
   preferences.set(REMOTE_ACCESS_PREF_KEY, "off");
   shutdownRequests.length = 0;
   nativeQuits = 0;
@@ -111,7 +111,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  rmSync(SUPERVISOR_FILE, { force: true });
+  if (SUPERVISOR_FILE) rmSync(SUPERVISOR_FILE, { force: true });
 });
 
 // -- helpers ----------------------------------------------------------------

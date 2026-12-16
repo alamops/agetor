@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertCircle, ClipboardList, Info, Loader2, X } from "lucide-react";
@@ -15,6 +15,9 @@ import {
   MdImageScopeContext,
   type MdImageScope,
 } from "./md-components";
+import { registerSink } from "../../lib/dictation/controller.ts";
+import { useSubmitScope } from "../../lib/dictation/submit-scope.ts";
+import { formatTranscript } from "../../../shared/dictation.ts";
 import type { AgentKind, Task, TaskPlan } from "../../../shared/types.ts";
 
 /** Status pill for a plan card / the PlanDialog header — same four-state
@@ -134,6 +137,12 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
   // truth until an explicit Save action writes them out).
   const [text, setText] = useState(plan.editedContent ?? plan.content);
   const [mode, setMode] = useState<"preview" | "edit">("preview");
+  // One sink per plan AND per mounted dialog: a transcript still being placed
+  // when plan A closes must not land in plan B's edit box and be approved with
+  // it (R-S1). Once this dialog is gone its sink is gone: a recording or a
+  // transcription still running is cancelled with a notice, and a transcript
+  // that had already arrived (held for a submit) is offered behind a Copy button.
+  const editSinkId = `plan-dialog-edit:${plan.id}:${useId()}`;
 
   // A plan can transition pending -> superseded WHILE this dialog is open
   // (a newer run lands another plan) since `plan` re-resolves from the live
@@ -213,7 +222,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
     afterClose?.();
   };
 
-  const saveAndClose = async () => {
+  const saveAndCloseNow = async () => {
     // Defensive — `dirty` is now gated on `!claude` so this shouldn't be
     // reachable for a claude plan, but `api.savePlanEdit` is a cursor/copilot-only
     // route (rejected by `planKindGuard`), so guard the mutation
@@ -266,7 +275,18 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
     setError(e instanceof Error ? e.message : String(e));
   };
 
-  const doApprove = async () => {
+  // Approve, Save & Approve and Save & close finish by closing the dialog, which
+  // takes the edit box with it. A transcript that lands while one of them is in
+  // flight waits for it (R-M2): after a failure it joins the text still in the
+  // box, after a success it is offered behind a Copy button instead of being
+  // thrown away with the dialog.
+  const submitScope = useSubmitScope();
+  const submitKeys = () => [editSinkId];
+  const doApprove = (): Promise<void> => submitScope.track(doApproveNow, submitKeys());
+  const doSaveAndApprove = (): Promise<void> => submitScope.track(doSaveAndApproveNow, submitKeys());
+  const saveAndClose = (): Promise<void> => submitScope.track(saveAndCloseNow, submitKeys());
+
+  const doApproveNow = async () => {
     // Defensive — the Approve button is never rendered for a claude plan
     // (gated on `editable` below), but guard the mutation itself too: these
     // are cursor-only routes (`api.approvePlan` writes a `.plan.md` file and
@@ -302,7 +322,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
     }
   };
 
-  const doSaveAndApprove = async () => {
+  const doSaveAndApproveNow = async () => {
     // Same guard as `doApprove` — cursor/copilot-only mutation route.
     if (readOnlyHistory || saving || sentButUnconfirmed) return;
     setSaving(true);
@@ -348,6 +368,16 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
 
   const busy = saving || closeSaving;
 
+  // The edit box unmounts when the user flips to Preview mid-recording; `text`
+  // outlives it, so a transcript that lands then is appended to the draft.
+  useEffect(
+    () =>
+      registerSink(editSinkId, (spoken) =>
+        setText((prev) => prev + formatTranscript(spoken, "prose", prev)),
+      ),
+    [editSinkId],
+  );
+
   return (
     <Dialog
       open
@@ -380,7 +410,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div ref={submitScope.ref} className="min-h-0 flex-1 overflow-y-auto p-3">
         {editable && (
           <div className="mb-2 flex items-center gap-1">
             <button
@@ -412,6 +442,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
             onChange={(e) => setText(e.target.value)}
             disabled={busy}
             className="min-h-[320px] font-mono text-xs"
+            dictate={{ kind: "prose", sinkId: editSinkId }}
           />
         ) : (
           <MdImageScopeContext.Provider value={mdImageScope}>

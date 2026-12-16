@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,7 +42,7 @@ async function makeRepo(): Promise<string> {
   return repo;
 }
 
-test("startTask refuses to run when the harness is disabled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask refuses to run when the harness is disabled", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { db, harnesses } = await import("./db.ts");
 
@@ -66,7 +71,7 @@ test("startTask refuses to run when the harness is disabled", async () => {
   }
 });
 
-test("createTask + startTask runs to completion and emits stdout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask + startTask runs to completion and emits stdout", async () => {
   const { createTask, startTask, subscribe } = await import("./orchestrator.ts");
 
   const created = await createTask({
@@ -98,7 +103,7 @@ test("createTask + startTask runs to completion and emits stdout", async () => {
   expect(statuses.some((s) => s.startsWith("exit:"))).toBe(true);
 });
 
-test("task.runId survives the resolve-to-review transition (so a question raised in review can still register)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("task.runId survives the resolve-to-review transition (so a question raised in review can still register)", async () => {
   // Regression guard for the post-review AskUserQuestion fix: the scraper's
   // collectAndRegisterAskCard (claude-tmux.ts) bails with `if (!runId) return`,
   // so if the review transition cleared task.runId, a question raised after the
@@ -132,7 +137,7 @@ test("task.runId survives the resolve-to-review transition (so a question raised
   db.run(`DELETE FROM tasks WHERE id = ?`, [task.id]);
 });
 
-test("sendInput folds a follow-up into the in-flight run instead of stranding a new one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput folds a follow-up into the in-flight run instead of stranding a new one", async () => {
   // Regression for the "queue status never recovers" bug: a message sent
   // while a claude turn is in flight must fold into the active run (same
   // runId, no new row), not spawn a second run row + turn slot that could
@@ -208,7 +213,7 @@ test("sendInput folds a follow-up into the in-flight run instead of stranding a 
   }
 });
 
-test("archiveTask refuses tasks that aren't in the Done column", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask refuses tasks that aren't in the Done column", async () => {
   const { createTask, archiveTask } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
 
@@ -229,7 +234,7 @@ test("archiveTask refuses tasks that aren't in the Done column", async () => {
   }
 });
 
-test("archiveTask stamps archivedAt and unarchiveTask clears it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask stamps archivedAt and unarchiveTask clears it", async () => {
   const { createTask, archiveTask, unarchiveTask } = await import("./orchestrator.ts");
   const { db, tasks } = await import("./db.ts");
 
@@ -270,7 +275,7 @@ test("archiveTask stamps archivedAt and unarchiveTask clears it", async () => {
   }
 });
 
-test("archiveTask detaches the worktree from disk but keeps branch + DB pointers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask detaches the worktree from disk but keeps branch + DB pointers", async () => {
   const { createTask, archiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -328,7 +333,7 @@ test("archiveTask detaches the worktree from disk but keeps branch + DB pointers
   }
 });
 
-test("archiveTask refuses a dirty worktree until confirmed, then removes it from disk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask refuses a dirty worktree until confirmed, then removes it from disk", async () => {
   // Same flow as the desktop's "Discard & archive" confirm
   // (docs/architecture/task-lifecycle.md item 7): a plain archive is refused
   // before anything changes, and the confirmed retry (forceWorktree) removes
@@ -374,7 +379,7 @@ test("archiveTask refuses a dirty worktree until confirmed, then removes it from
   }
 });
 
-test("unarchiveTask rematerializes a worktree that archive detached", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unarchiveTask rematerializes a worktree that archive detached", async () => {
   const { createTask, archiveTask, unarchiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -415,7 +420,7 @@ test("unarchiveTask rematerializes a worktree that archive detached", async () =
   }
 });
 
-test("sendInput to an archived task auto-unarchives it and restores the worktree", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput to an archived task auto-unarchives it and restores the worktree", async () => {
   const { createTask, archiveTask, sendInput, pendingTeardown } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks, runs } = await import("./db.ts");
@@ -484,7 +489,7 @@ test("sendInput to an archived task auto-unarchives it and restores the worktree
   }
 });
 
-test("startTask auto-unarchives an archived task before running it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask auto-unarchives an archived task before running it", async () => {
   const { createTask, archiveTask, startTask } = await import("./orchestrator.ts");
   const { db, tasks } = await import("./db.ts");
 
@@ -520,7 +525,7 @@ test("startTask auto-unarchives an archived task before running it", async () =>
 
 // ── Human steps at create time ──────────────────────────────────────────
 
-test("createTask accepts a pipeline with a human step (no agent) and rejects a human step carrying an agent or a human start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask accepts a pipeline with a human step (no agent) and rejects a human step carrying an agent or a human start", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { db, agentProfiles, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");

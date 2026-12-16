@@ -31,6 +31,7 @@ const REPO_ROOT = path.resolve(import.meta.dir, "..");
 /** Measured CI durations (seconds, `macos-15`) for slow files so LPT sharding
  *  balances shards evenly. Unlisted files default to `DEFAULT_FILE_WEIGHT_S`. */
 export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
+  "src/bun/claude-tmux-askdrive.test.ts": 60,
   "src/bun/orchestrator-opencode-server.test.ts": 52,
   "src/bun/pipeline-runner.test.ts": 50,
   "src/bun/orchestrator-fx.test.ts": 49,
@@ -62,7 +63,6 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/remote/gateway.test.ts": 12,
   "src/bun/agents.test.ts": 12,
   "src/bun/task-dir-fs.test.ts": 12,
-  "src/bun/claude-tmux-askdrive.test.ts": 12,
   "src/bun/server-keepalive.test.ts": 11,
   "src/bun/orchestrator-copilot.test.ts": 11,
   "src/bun/orchestrator-send-budget.test.ts": 10,

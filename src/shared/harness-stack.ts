@@ -72,6 +72,7 @@ export function harnessMoveNote(
   toLabel: string,
 ): string {
   if (move.reason === "switch-now") return "Switched to the next account — continuing this conversation.";
+  if (move.reason === "primary-return") return `Back on ${toLabel} — the primary account is available again.`;
   return move.reason === "manual-switch"
     ? `Switched to ${toLabel} — continuing this conversation.`
     : `Moved to ${toLabel} — the previous account left the stack or was unavailable.`;
@@ -419,6 +420,8 @@ export function formatHarnessSwapEvent(e: HarnessSwapEvent): string {
       return `manual switch: ${from} → ${to}`;
     case "scheduled":
       return `scheduled switch: ${from} → ${to}`;
+    case "return-primary":
+      return `back to the primary account: ${from} → ${to}`;
     case "unavailable": {
       const why = typeof e.reason === "string" && Object.hasOwn(MEMBER_EVENT_REASON_TEXT, e.reason)
         ? MEMBER_EVENT_REASON_TEXT[e.reason]

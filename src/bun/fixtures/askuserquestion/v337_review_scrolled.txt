@@ -1,0 +1,8 @@
+   row 20 has text;
+   row 21 has text;
+   row 22 has text;
+   row 2
+   END
+ ↑ 17 more lines
+❯ 1. Submit answers
+  2. Cancel

@@ -2,20 +2,35 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { dataDir, preferences } from "./db-async.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
+import { IS_WINDOWS, pathListSeparator } from "./platform.ts";
 
 export const TMUX_SOURCE_KEY = "tmux_source";
 export type TmuxSource = "system" | "bundled";
 
+/** The executable name of the tmux-compatible binary on this host. Windows
+ *  has no native tmux; psmux (https://github.com/psmux/psmux) speaks tmux's
+ *  command language over ConPTY and ships `tmux.exe`/`psmux.exe` aliases, so
+ *  the same drivers run unchanged. */
+export const TMUX_BIN_NAME = IS_WINDOWS ? "tmux.exe" : "tmux";
+
 /**
  * Where the bundled tmux lives at runtime. Two locations:
- *   - packaged: <bun>/../Resources/app/bin/tmux (inside the .app)
- *   - dev:     <repo>/vendor/tmux/arm64/tmux
+ *   - packaged: <bun>/../Resources/app/bin/tmux(.exe)
+ *   - dev:     <repo>/vendor/tmux/<arch>/tmux(.exe)
  * The first match wins; if neither exists we still return the packaged path
  * so callers get a deterministic, debuggable error ("ENOENT <expected path>")
  * instead of a generic "tmux: command not found".
+ *
+ * The Windows vendor directory is `win32-x64` (Electrobun's official Windows
+ * target) and holds psmux's `tmux.exe`; the file itself is named `tmux.exe`
+ * so the rest of the drivers don't need a platform branch.
  */
 let cachedBundledTmuxKey: string | null = null;
 let cachedBundledTmuxValue = "";
+
+function bundledVendorDir(): string {
+  return IS_WINDOWS ? "win32-x64" : "arm64";
+}
 
 export function bundledTmuxPath(): string {
   const key = `${process.execPath}\0${process.cwd()}`;
@@ -29,14 +44,14 @@ export function bundledTmuxPath(): string {
     "Resources",
     "app",
     "bin",
-    "tmux",
+    TMUX_BIN_NAME,
   );
   if (existsSync(packaged)) {
     cachedBundledTmuxKey = key;
     cachedBundledTmuxValue = packaged;
     return packaged;
   }
-  const dev = path.join(process.cwd(), "vendor", "tmux", "arm64", "tmux");
+  const dev = path.join(process.cwd(), "vendor", "tmux", bundledVendorDir(), TMUX_BIN_NAME);
   if (existsSync(dev)) {
     cachedBundledTmuxKey = key;
     cachedBundledTmuxValue = dev;
@@ -124,11 +139,16 @@ export function resolveTmuxBin(): string {
     if (existsSync(cachedSystemTmuxBin)) return cachedSystemTmuxBin;
     cachedSystemTmuxBin = null;
   }
-  const found = Bun.which("tmux", { PATH: pathEnv });
-  if (found) {
-    cachedSystemTmuxPathEnv = pathEnv;
-    cachedSystemTmuxBin = found;
-    return found;
+  // On Windows the binary may be installed as either `tmux.exe` or `psmux.exe`
+  // (psmux's installer adds both aliases); try `tmux` first so an actual tmux
+  // from MSYS2/Cygwin still wins, then psmux.
+  for (const name of IS_WINDOWS ? ["tmux", "psmux"] : ["tmux"]) {
+    const found = Bun.which(name, { PATH: pathEnv });
+    if (found) {
+      cachedSystemTmuxPathEnv = pathEnv;
+      cachedSystemTmuxBin = found;
+      return found;
+    }
   }
   return "tmux";
 }
@@ -139,10 +159,10 @@ export function bundledTmuxAvailable(): boolean {
 }
 
 /**
- * macOS's system terminfo database. Present on every supported macOS and the
+ * The system terminfo database. Present on every supported macOS/Linux; the
  * second — fallback — entry of the runtime `TERMINFO_DIRS` built below, so a
  * `TERM` the vendored five-entry DB doesn't carry (a custom Terminal profile)
- * still resolves.
+ * still resolves. Windows has no terminfo database and psmux does not use one.
  */
 export const SYSTEM_TERMINFO_DIR = "/usr/share/terminfo";
 
@@ -165,8 +185,9 @@ export const SYSTEM_TERMINFO_DIR = "/usr/share/terminfo";
  * shell command (where the env must live, not on osascript).
  */
 export function terminfoDirsFor(binPath: string, systemDir = SYSTEM_TERMINFO_DIR): string | null {
+  if (IS_WINDOWS) return null;
   const dirs = [path.join(path.dirname(binPath), "terminfo"), systemDir].filter((d) => existsSync(d));
-  return dirs.length ? dirs.join(":") : null;
+  return dirs.length ? dirs.join(pathListSeparator()) : null;
 }
 
 /** True when `bin` resolves to the same file as `bundledTmuxPath()` (packaged
@@ -178,9 +199,9 @@ export function isBundledTmuxBin(bin: string): boolean {
 
 /**
  * Env for a tmux CLIENT spawn: `childEnv()` semantics (the live environment,
- * master API token scrubbed) plus a `TERMINFO_DIRS` override —
- * but ONLY when the resolved binary is the bundled one. System tmux keeps its
- * own lookup untouched.
+ * master API token scrubbed) plus a `TERMINFO_DIRS` override — but ONLY when
+ * the resolved binary is the bundled one. System tmux keeps its own lookup
+ * untouched.
  *
  * The computed dirs are PREPENDED to any existing `TERMINFO_DIRS`, which is
  * never replaced, so a user's own setting stays further down the search path.
@@ -199,16 +220,16 @@ export function tmuxEnv(
   if (!isBundledTmuxBin(bin)) return env;
   const dirs = terminfoDirsFor(bin);
   if (!dirs) return env;
-  env.TERMINFO_DIRS = env.TERMINFO_DIRS ? `${dirs}:${env.TERMINFO_DIRS}` : dirs;
+  env.TERMINFO_DIRS = env.TERMINFO_DIRS ? `${dirs}${pathListSeparator()}${env.TERMINFO_DIRS}` : dirs;
   return env;
 }
 
 /**
  * Derive a stable per-instance tmux socket name from the data dir — pure so
- * it's unit-testable without touching env/preferences. `~/.agetor` ->
- * `"agetor"`, `~/.agetor-dev` -> `"agetor-dev"`: strip leading dot(s) off
- * the basename, replace any char outside `[A-Za-z0-9_-]` with `-`, and fall
- * back to `"agetor"` if that leaves nothing.
+ * it's unit-testable without touching env/preferences. `~/.agetor` -> `"agetor"`,
+ * `~/.agetor-dev` -> `"agetor-dev"`: strip leading dot(s) off the basename,
+ * replace any char outside `[A-Za-z0-9_-]` with `-`, and fall back to
+ * `"agetor"` if that leaves nothing.
  */
 export function deriveTmuxSocketName(dataDirPath: string): string {
   const base = path.basename(dataDirPath).replace(/^\.+/, "");
@@ -221,7 +242,7 @@ export function deriveTmuxSocketName(dataDirPath: string): string {
 
 /**
  * Which tmux server socket to talk to, or `null` for tmux's own default
- * socket (`/tmp/tmux-<uid>/default`).
+ * socket (on Windows, psmux's default under `%USERPROFILE%\.psmux`).
  *
  * This exists because of a real incident: `bun test` (including a zombie
  * agent dogfooding agetor on itself) ran on the user's shared default tmux
@@ -336,11 +357,17 @@ export async function ensureDisclaimedServer(): Promise<void> {
       // drops it (a no-op when absent). Once per process: the server is
       // long-lived, so repeating it before every new session would only add
       // an exec per launch. Best effort like the rest of this function.
-      const clear = coreSpawn(
-        [bin, ...tmuxSocketArgs(), "set-environment", "-g", "-u", "AGETOR_API_TOKEN"],
-        { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: tmuxEnv(bin) },
-      );
-      await clear.exited;
+      //
+      // psmux has no *global* environment (`set-environment -g` targets a
+      // session named "default" and fails); the API token is already absent
+      // from the server because every core spawn goes through `childEnv`.
+      if (!IS_WINDOWS) {
+        const clear = coreSpawn(
+          [bin, ...tmuxSocketArgs(), "set-environment", "-g", "-u", "AGETOR_API_TOKEN"],
+          { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: tmuxEnv(bin) },
+        );
+        await clear.exited;
+      }
     }
   } catch {
     // Best-effort — swallow. See doc comment above.

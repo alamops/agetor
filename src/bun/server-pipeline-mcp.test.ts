@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `POST /mcp/pipeline/:stepTaskId` over HTTP, against the real server, the real
 // pipeline runner and the fake codex/claude drivers (docs/architecture/security.md):
 // who the route lets in, how much of a body it reads, and what `delegate` does
@@ -50,7 +55,7 @@ let finishedStep: Task;
 /** A step the run still waits on, with no turn in flight: it ended with no handoff. */
 let idleStep: Task;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
   restoreHarnesses = snapshotHarnessState();
@@ -85,7 +90,7 @@ beforeAll(async () => {
   idleStep = db.tasks.get(idle.step.id)!;
 }, 60_000);
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask } = await import("./orchestrator.ts");
   for (const id of parents) await deleteTask(id).catch(() => {});
   server?.stop(true);
@@ -189,8 +194,8 @@ function paddedRequest(bytes: number): string {
   return rpc("tools/list", { pad: "x".repeat(bytes - Buffer.byteLength(bare)) });
 }
 
-describe("who the MCP route lets in", () => {
-  test("the step's own token gets tools/list as one JSON reply", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("who the MCP route lets in", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the step's own token gets tools/list as one JSON reply", async () => {
     const res = await send(running.step.id, mcp.stepTokenFor(running.step.id));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toStartWith("application/json");
@@ -198,7 +203,7 @@ describe("who the MCP route lets in", () => {
     expect(body.result.tools.map((t) => t.name).sort()).toEqual(["delegate", "helper_status"]);
   });
 
-  test("the master token, the CLI token, another step's token and no token are 401", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the master token, the CLI token, another step's token and no token are 401", async () => {
     const other = mcp.stepTokenFor(finishedStep.id);
     for (const [label, token] of [["master", master], ["cli", cli], ["another step", other], ["none", null]] as const) {
       for (const method of ["POST", "GET", "DELETE"]) {
@@ -209,19 +214,19 @@ describe("who the MCP route lets in", () => {
     }
   });
 
-  test("no token rides the query string", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no token rides the query string", async () => {
     const res = await send(running.step.id, null, { query: `?token=${mcp.stepTokenFor(running.step.id)}` });
     expect(res.status).toBe(401);
   });
 
-  test("a step token opens nothing else", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a step token opens nothing else", async () => {
     const res = await fetch(`http://127.0.0.1:${PORT}/tasks/${running.parentId}/pipeline`, {
       headers: { authorization: `Bearer ${mcp.stepTokenFor(running.step.id)}` },
     });
     expect(res.status).toBe(401);
   });
 
-  test("GET and DELETE with the step's token are 405: no server stream, no session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("GET and DELETE with the step's token are 405: no server stream, no session", async () => {
     for (const method of ["GET", "DELETE"]) {
       const res = await send(running.step.id, mcp.stepTokenFor(running.step.id), { method });
       expect(res.status, method).toBe(405);
@@ -229,7 +234,7 @@ describe("who the MCP route lets in", () => {
     }
   });
 
-  test("a phone is refused, whatever its level, before any handler runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a phone is refused, whatever its level, before any handler runs", async () => {
     const { createRouter, createLiveLookups } = await import("./remote/router.ts");
     const { createAudit } = await import("./remote/audit.ts");
     const { createDecisions } = await import("./remote/decisions.ts");
@@ -257,7 +262,7 @@ describe("who the MCP route lets in", () => {
     }
   });
 
-  test("a request that arrives before the boot restore is done waits for it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request that arrives before the boot restore is done waits for it", async () => {
     const { startApiServer } = await import("./server.ts");
     const { bootReadySignal } = await import("./boot-gate.ts");
     const { ready, markReady } = bootReadySignal();
@@ -283,8 +288,8 @@ describe("who the MCP route lets in", () => {
   });
 });
 
-describe("how much of a body the MCP route reads", () => {
-  test("a body of exactly the limit is handled; one byte more is 413", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("how much of a body the MCP route reads", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body of exactly the limit is handled; one byte more is 413", async () => {
     const token = mcp.stepTokenFor(running.step.id);
     const atLimit = paddedRequest(MAX_BODY);
     expect(Buffer.byteLength(atLimit)).toBe(MAX_BODY);
@@ -303,7 +308,7 @@ describe("how much of a body the MCP route reads", () => {
 
   // A chunked upload that passes the limit and never ends. A route that read
   // the whole body before measuring it would never answer.
-  test("an endless chunked body is refused without being read whole", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an endless chunked body is refused without being read whole", async () => {
     const token = mcp.stepTokenFor(running.step.id);
     let answer = "";
     const socket = await Bun.connect({
@@ -337,8 +342,8 @@ describe("how much of a body the MCP route reads", () => {
   }, 15_000);
 });
 
-describe("what the tools do to a run", () => {
-  test("a step that is finished, or has no turn in flight, cannot delegate", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what the tools do to a run", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a step that is finished, or has no turn in flight, cannot delegate", async () => {
     for (const [step, reason] of [[finishedStep, "step is not active"], [idleStep, "step is not running"]] as const) {
       const before = db.tasks.stepsForParent(step.pipelineParentId!).length;
       const result = await callTool(step.id, "delegate", {
@@ -350,7 +355,7 @@ describe("what the tools do to a run", () => {
     }
   });
 
-  test("delegate starts a helper that the pipeline payload shows, and only a step may delegate", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("delegate starts a helper that the pipeline payload shows, and only a step may delegate", async () => {
     const before = db.tasks.stepsForParent(running.parentId).length;
     const result = await callTool(running.step.id, "delegate", {
       requests: [{ persona: running.persona.id, task: "review the change" }],
@@ -399,7 +404,7 @@ describe("what the tools do to a run", () => {
     expect(db.tasks.stepsForParent(running.parentId)).toHaveLength(before + 1);
   });
 
-  test("the step acted on is the one in the path, never one named in the body", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the step acted on is the one in the path, never one named in the body", async () => {
     const result = await callTool(finishedStep.id, "delegate", {
       stepTaskId: running.step.id,
       requests: [{ persona: running.persona.id, task: "borrow another step" }],

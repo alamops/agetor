@@ -19,6 +19,21 @@ import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile, readFile, copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 
+if (process.platform === "win32") {
+  // Windows' WinRT-toast helper is bundled as a TS string inside the Bun main
+  // bundle (src/bun/windows-notifier-script.ts) and run with
+  // `powershell -EncodedCommand`; there is no `.ps1` file to vendor or sign.
+  // See notifier.ts.
+  console.log("[build-notifier] Windows notifier is inlined in the Bun bundle — nothing to vendor");
+  process.exit(0);
+}
+if (process.platform !== "darwin") {
+  // Linux has no native notification helper; Electrobun's plain notification
+  // is the fallback (see src/bun/notifier.ts).
+  console.log("[build-notifier] non-darwin host — skipping the macOS notifier bundle");
+  process.exit(0);
+}
+
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const SRC = path.join(REPO_ROOT, "native", "notifier", "notifier.swift");
 const PLIST = path.join(REPO_ROOT, "native", "notifier", "Info.plist");

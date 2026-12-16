@@ -243,6 +243,30 @@ describe("task-header banner precedence", () => {
     expect(legacy?.lastMove?.reason).toBe("member-unavailable");
   });
 
+  test("autoFailover and allExhausted.capBypass survive the parser only as true", () => {
+    const parsed = parseTaskHarnessState(JSON.stringify({
+      stackId: "s",
+      position: 0,
+      autoFailover: true,
+      allExhausted: {
+        at: 1, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null, reason: "quota", capBypass: true,
+      },
+    }));
+    expect(parsed?.autoFailover).toBe(true);
+    expect(parsed?.allExhausted?.capBypass).toBe(true);
+
+    const falsey = parseTaskHarnessState(JSON.stringify({
+      stackId: "s",
+      position: 0,
+      autoFailover: false,
+      allExhausted: {
+        at: 1, attempts: 3, max: 3, nextAttemptAt: 0, earliestResetAtMs: null, reason: "quota", capBypass: "yes",
+      },
+    }));
+    expect(falsey?.autoFailover).toBeUndefined();
+    expect(falsey?.allExhausted?.capBypass).toBeUndefined();
+  });
+
   test("pendingSwap.switchNow survives the parser only on a manual intent with a known value", () => {
     const pending = (extra: Record<string, unknown>) =>
       parseTaskHarnessState(JSON.stringify({
@@ -427,6 +451,8 @@ describe("TT-A: findings 6, helpers and surfaces", () => {
       .toBe("Switched to the next account — continuing this conversation.");
     expect(harnessMoveNote({ at: 1, reason: "manual-switch" } as never, "B")).toBe("Switched to B — continuing this conversation.");
     expect(harnessMoveNote({ at: 1, reason: "member-removed" } as never, "B")).toContain("Moved to B");
+    expect(harnessMoveNote({ at: 1, reason: "primary-return" } as never, "A"))
+      .toBe("Back on A — the primary account is available again.");
   });
 
   test("stackPositionText: fewer than two members is null for member and non-member", () => {
@@ -460,6 +486,8 @@ describe("TT-A: findings 6, helpers and surfaces", () => {
     expect(formatHarnessSwapEvent(ev({ trigger: "retry" }))).toBe("retry on Beta after the reset");
     expect(formatHarnessSwapEvent(ev({ trigger: "manual" }))).toBe("manual switch: Alpha → Beta");
     expect(formatHarnessSwapEvent(ev({ trigger: "scheduled" }))).toBe("scheduled switch: Alpha → Beta");
+    expect(formatHarnessSwapEvent(ev({ trigger: "return-primary", reason: "user" })))
+      .toBe("back to the primary account: Alpha → Beta");
     expect(formatHarnessSwapEvent(ev({ trigger: "unavailable", reason: "member-removed" })))
       .toBe("moved off Alpha (removed from the stack) → Beta");
     expect(formatHarnessSwapEvent(ev({ trigger: "unavailable", reason: "member-disabled" }))).toContain("(disabled)");

@@ -148,7 +148,10 @@ test.describe("onboarding: progressive check-off", () => {
     await expect(checklist(page)).toBeVisible();
     await expect(step(page, "project")).toHaveAttribute("data-done", "false");
 
+    // Registered behind the webview's back, so the app learns of it when the
+    // window regains focus (App.tsx `onVisible`); the poll is a 60 s backstop.
     await registerProject(request, freshBackend);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(step(page, "project")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
 
     const task = await createTask(request, freshBackend, `onboarding-e2e-${Date.now()}`);

@@ -34,7 +34,7 @@ import { disclaimEnabled } from "./disclaim.ts";
 
 /** `open(2)` flags for reading a file whose final component must not be a
  *  symlink, without blocking on a FIFO. */
-export const READ_NOFOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+export const READ_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 function errnoError(code: string, message: string, p: string): NodeJS.ErrnoException {
   const err = new Error(`${code}: ${message}, open '${p}'`) as NodeJS.ErrnoException;
@@ -51,10 +51,21 @@ const READ_NONBLOCK = constants.O_RDONLY | constants.O_NONBLOCK;
 /** `openSync(p, "r")`, refusing a symlink at `p` (ELOOP), a non-regular file
  *  (EINVAL) and — with `maxBytes` — a file larger than that (EFBIG). */
 export function openReadNoFollow(p: string, opts: { maxBytes?: number } = {}): number {
-  return openRegular(p, READ_NOFOLLOW, opts);
+  return openRegular(p, READ_NOFOLLOW, opts, true);
 }
 
-function openRegular(p: string, flags: number, opts: { maxBytes?: number }): number {
+function openRegular(p: string, flags: number, opts: { maxBytes?: number }, noFollow = false): number {
+  // Windows has no O_NOFOLLOW (the constant is undefined and the CRT would
+  // ignore it). Refuse a reparse point explicitly so the "never follow an
+  // agent-planted link" contract is the same as macOS/Linux.
+  if (process.platform === "win32" && noFollow) {
+    try {
+      if (lstatSync(p).isSymbolicLink()) throw errnoError("ELOOP", "too many symbolic links encountered", p);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ELOOP") throw e;
+      // ENOENT falls through to openSync for the same error shape.
+    }
+  }
   const fd = openSync(p, flags);
   try {
     const st = fstatSync(fd);

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,7 +79,7 @@ async function makeWorktreeTask(repo: string, title: string) {
   return { taskId, worktreePath: prepared.worktreePath!, branch: prepared.branch! };
 }
 
-test("isMergedIntoDefaultBranch: fresh worktree at main's tip is merged", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isMergedIntoDefaultBranch: fresh worktree at main's tip is merged", async () => {
   const { isMergedIntoDefaultBranch } = await import("./worktree.ts");
   const { db } = await import("./db.ts");
 
@@ -88,7 +93,7 @@ test("isMergedIntoDefaultBranch: fresh worktree at main's tip is merged", async 
   }
 });
 
-test("isMergedIntoDefaultBranch: worktree branch with a new commit is not merged", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isMergedIntoDefaultBranch: worktree branch with a new commit is not merged", async () => {
   const { isMergedIntoDefaultBranch } = await import("./worktree.ts");
   const { db } = await import("./db.ts");
 
@@ -106,7 +111,7 @@ test("isMergedIntoDefaultBranch: worktree branch with a new commit is not merged
   }
 });
 
-test("isMergedIntoDefaultBranch: master-named default branch (no main) still resolves", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isMergedIntoDefaultBranch: master-named default branch (no main) still resolves", async () => {
   const { isMergedIntoDefaultBranch } = await import("./worktree.ts");
   const { db } = await import("./db.ts");
 
@@ -126,7 +131,7 @@ test("isMergedIntoDefaultBranch: master-named default branch (no main) still res
   }
 });
 
-test("isMergedIntoDefaultBranch: non-repo dir returns null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isMergedIntoDefaultBranch: non-repo dir returns null", async () => {
   const { isMergedIntoDefaultBranch } = await import("./worktree.ts");
 
   const plainDir = mkdtempSync(path.join(tmpdir(), "agetor-worktree-git-status-nonrepo-"));
@@ -140,7 +145,7 @@ test("isMergedIntoDefaultBranch: non-repo dir returns null", async () => {
   }
 });
 
-test("worktreeGitStatus: clean task-backed worktree reports dirty=false, merged=true, not an error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("worktreeGitStatus: clean task-backed worktree reports dirty=false, merged=true, not an error", async () => {
   const { worktreeGitStatus } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
 
@@ -162,7 +167,7 @@ test("worktreeGitStatus: clean task-backed worktree reports dirty=false, merged=
   }
 });
 
-test("worktreeGitStatus: dirty worktree (untracked file) reports dirty=true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("worktreeGitStatus: dirty worktree (untracked file) reports dirty=true", async () => {
   const { worktreeGitStatus } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
 
@@ -183,7 +188,7 @@ test("worktreeGitStatus: dirty worktree (untracked file) reports dirty=true", as
   }
 });
 
-test("worktreeGitStatus: orphan dir (task row deleted, dir left behind) still resolves via WORKTREES_DIR/id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("worktreeGitStatus: orphan dir (task row deleted, dir left behind) still resolves via WORKTREES_DIR/id", async () => {
   const { worktreeGitStatus } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
 
@@ -210,7 +215,7 @@ test("worktreeGitStatus: orphan dir (task row deleted, dir left behind) still re
   }
 });
 
-test("worktreeGitStatus + deleteOrphanWorktree: \".\" and \"..\" are refused, WORKTREES_DIR confinement holds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("worktreeGitStatus + deleteOrphanWorktree: \".\" and \"..\" are refused, WORKTREES_DIR confinement holds", async () => {
   const { worktreeGitStatus, deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");
 
@@ -238,7 +243,7 @@ test("worktreeGitStatus + deleteOrphanWorktree: \".\" and \"..\" are refused, WO
   }
 });
 
-test("deleteOrphanWorktree still works with the queued prune", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree still works with the queued prune", async () => {
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");
 
@@ -252,7 +257,7 @@ test("deleteOrphanWorktree still works with the queued prune", async () => {
   expect(existsSync(orphanDir)).toBe(false);
 });
 
-test("deleteOrphanWorktree: two back-to-back orphan deletes in the same source repo both settle", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteOrphanWorktree: two back-to-back orphan deletes in the same source repo both settle", async () => {
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");
 
@@ -278,7 +283,7 @@ test("deleteOrphanWorktree: two back-to-back orphan deletes in the same source r
   expect(existsSync(dirB)).toBe(false);
 });
 
-test("worktreeGitStatus resolves a nested multi-repository id to that repo's worktree", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("worktreeGitStatus resolves a nested multi-repository id to that repo's worktree", async () => {
   const { createTask, worktreeGitStatus } = await import("./orchestrator.ts");
   const { prepareTaskWorkdir } = await import("./worktree.ts");
   const { tasks, db } = await import("./db.ts");

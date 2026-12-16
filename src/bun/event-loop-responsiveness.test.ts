@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { rmSync } from "node:fs";
@@ -69,7 +74,7 @@ const { killSessionByName, sessionExists } = await import("./claude-tmux.ts");
 // resolves cleanly to `void`.
 const { dropCodexSession } = await import("./codex-tmux.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(testDataDir);
   rmSync(tmuxStubDir, { recursive: true, force: true });
 });
@@ -95,7 +100,7 @@ async function measureLoopDrift<T>(op: () => Promise<T>): Promise<{ elapsed: num
   return { elapsed, result };
 }
 
-test("killSessionByName (claude-tmux.ts, T1) does not block the event loop while its tmux child sleeps", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("killSessionByName (claude-tmux.ts, T1) does not block the event loop while its tmux child sleeps", async () => {
   const { elapsed, result } = await measureLoopDrift(() =>
     killSessionByName("agetor-nonexistent-test")
   );
@@ -107,7 +112,7 @@ test("killSessionByName (claude-tmux.ts, T1) does not block the event loop while
   expect(result).toBeUndefined();
 });
 
-test("sessionExists (claude-tmux.ts, T1) does not block the event loop while its tmux child sleeps", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionExists (claude-tmux.ts, T1) does not block the event loop while its tmux child sleeps", async () => {
   const taskId = `evloop-${randomUUID()}`;
   const { elapsed, result } = await measureLoopDrift(() => sessionExists(taskId));
   expect(elapsed).toBeLessThan(RESPONSIVENESS_BUDGET_MS);
@@ -117,7 +122,7 @@ test("sessionExists (claude-tmux.ts, T1) does not block the event loop while its
   expect(result).toBe(true);
 });
 
-test("dropCodexSession (codex-tmux.ts, T2 one-shot driver) does not block the event loop while its tmux child sleeps", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dropCodexSession (codex-tmux.ts, T2 one-shot driver) does not block the event loop while its tmux child sleeps", async () => {
   const taskId = `evloop-${randomUUID()}`;
   const { elapsed, result } = await measureLoopDrift(() => dropCodexSession(taskId));
   expect(elapsed).toBeLessThan(RESPONSIVENESS_BUDGET_MS);

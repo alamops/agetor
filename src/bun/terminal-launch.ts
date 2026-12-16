@@ -20,14 +20,57 @@
 //     non-zero exit is logged instead, so a denial after the ceiling still
 //     leaves a breadcrumb.
 
+import { childEnv, coreSpawn } from "./core-spawn.ts";
+import { IS_WINDOWS, quoteWindowsArg, windowsPauseOnErrorCommandLine } from "./platform.ts";
+
 /** How long a route waits for osascript before answering `pending`. */
 export const TERMINAL_LAUNCH_WAIT_MS = 5000;
+
+/**
+ * Open `command` in a new Windows terminal window. Prefers Windows Terminal
+ * (`wt.exe`, installed by default on Windows 11); falls back to a new
+ * `cmd.exe` console via `start`, which keeps the window open on an attach
+ * failure so the user can read the error. Exported for the route and tests.
+ */
+export function spawnWindowsTerminal(
+  command: readonly string[],
+  opts: { env?: Record<string, string | undefined> } = {},
+): ReturnType<typeof coreSpawn> {
+  const env = childEnv(opts.env);
+  const comspec = process.env.COMSPEC || "cmd.exe";
+  const wt = Bun.which("wt.exe", { PATH: process.env.PATH }) ?? Bun.which("wt", { PATH: process.env.PATH });
+  if (wt) {
+    try {
+      return coreSpawn([wt, "-w", "0", "new-tab", "--title", "Agetor", "--", ...command], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+        env,
+      });
+    } catch {
+      // The WindowsApps execution alias can exist on PATH without being
+      // launchable (Store app not installed); fall through to conhost.
+    }
+  }
+  const inner = windowsPauseOnErrorCommandLine(command);
+  return coreSpawn(
+    [comspec, "/d", "/s", "/c", `start "" ${quoteWindowsArg(comspec)} /d /k ${quoteWindowsArg(inner)}`],
+    { stdin: "ignore", stdout: "ignore", stderr: "pipe", env },
+  );
+}
+
+/** True when the host opens terminal windows with {@link spawnWindowsTerminal} instead of osascript. */
+export function usesWindowsTerminalLauncher(): boolean {
+  return IS_WINDOWS;
+}
 
 /** The subset of a `Bun.spawn` child this module reads. */
 export interface TerminalLaunchChild {
   exited: Promise<number>;
-  /** `stderr: "pipe"` on the spawn; read only after the child exits. */
-  stderr: ReadableStream<Uint8Array>;
+  /** `stderr: "pipe"` on the spawn; read only after the child exits. Bun's
+   *  subprocess type also admits an fd number / undefined, so those are
+   *  accepted and read as "no detail". */
+  stderr?: ReadableStream<Uint8Array> | number | null;
 }
 
 export type TerminalLaunchOutcome =
@@ -36,6 +79,7 @@ export type TerminalLaunchOutcome =
   | { kind: "failed"; code: number; detail: string };
 
 async function readDetail(child: TerminalLaunchChild): Promise<string> {
+  if (!child.stderr || typeof child.stderr === "number") return "";
   try {
     return (await new Response(child.stderr).text()).trim();
   } catch {

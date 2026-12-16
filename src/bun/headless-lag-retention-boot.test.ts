@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * Boot wiring of the event-loop lag monitor and the archived-history retention
  * scheduler (docs/plans/non-blocking-session-restore.md, decisions C and G):
@@ -160,7 +165,7 @@ async function shutdown(d: Daemon): Promise<void> {
   expect(await d.proc.exited).toBe(0);
 }
 
-test("headless boot arms retention (first pass trims + records) and the lag monitor (a stall is reported)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("headless boot arms retention (first pass trims + records) and the lag monitor (a stall is reported)", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-boot-retention-"));
   const seeded = await seedDataDir(dir);
   const d = await bootDaemon(dir, 4641, {
@@ -216,7 +221,7 @@ test("headless boot arms retention (first pass trims + records) and the lag moni
   rmSync(dir, { recursive: true, force: true });
 }, 60_000);
 
-test("headless boot honors the kill switches: no retention pass with AGETOR_ARCHIVED_HISTORY_RETENTION=0, no lag report under NODE_ENV=test", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("headless boot honors the kill switches: no retention pass with AGETOR_ARCHIVED_HISTORY_RETENTION=0, no lag report under NODE_ENV=test", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-boot-retention-off-"));
   await seedDataDir(dir);
   const d = await bootDaemon(dir, 4642, {

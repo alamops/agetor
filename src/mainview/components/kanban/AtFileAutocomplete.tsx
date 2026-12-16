@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { iconForRef } from "@/lib/file-icons";
 import { cn } from "@/lib/utils";
@@ -378,7 +379,7 @@ export function AtFileAutocomplete({ entries, truncated, value, onChange, textar
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setActive((i) => (i - 1 + rows.length) % rows.length);
-      } else if (e.key === "Enter") {
+      } else if (e.key === "Enter" && !isImeKey(e)) {
         e.preventDefault();
         const entry = rows[active];
         if (entry) commit(entry);

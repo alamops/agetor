@@ -16,7 +16,7 @@ const ROOT = path.resolve(import.meta.dir, "..", "..");
 const SCAN_DIRS = ["src", "e2e", "scripts", "native"];
 const SKIP_DIRS = new Set(["node_modules", "build", "dist", ".build"]);
 const EXTENSIONS = [".ts", ".tsx", ".js", ".mjs", ".cjs", ".css", ".html", ".sql", ".sh", ".swift", ".c", ".m", ".h"];
-const SELF = path.relative(ROOT, import.meta.path);
+const SELF = path.relative(ROOT, import.meta.path).split(path.sep).join("/");
 
 /** `CLAUDE.md` (or `CLAUDE.md's`), up to two words, then item/§/section and a digit. */
 const NUMBERED_CITATION = /CLAUDE\.md(?:'s)?\s+(?:[\w-]+\s+){0,2}(?:items?|§|section)\s*\d/g;

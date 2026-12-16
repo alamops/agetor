@@ -21,8 +21,8 @@
  * is documented inline so a future claude version that changes the bindings can
  * be re-validated against fresh captures.
  *
- * Observed state machine (claude 2.1.284)
- * ───────────────────────────────────────
+ * Observed state machine (claude 2.1.284, re-checked on 2.1.337)
+ * ───────────────────────────────────────────────────────────────
  * Every modal starts with a full-width `─` rule; the footer is
  * `Enter to select · ↑/↓ to navigate · Esc to cancel` (flat) or
  * `Enter to select · Tab/Arrow keys to navigate · Esc to cancel` (tabbed). With
@@ -66,16 +66,30 @@
  *          Review your answers
  *           ● <question>
  *             → <answer, answer>
- *          Ready to submit your answers?
- *          ❯ 1. Submit answers
- *            2. Cancel
+ *          Ready to submit your answers?      ← gone on 2.1.333+ (measured on
+ *          ❯ 1. Submit answers                  2.1.337): the screen now ends
+ *            2. Cancel                          on the two choices alone
  *      Enter (cursor defaults to "1. Submit answers") submits everything.
+ *      `detectAskModal` recognises the review screen by either signature.
  *      `planAskAnswers` marks this shape with `confirmsReview: true`, so the
  *      driver (`driveAskAnswers` in claude-tmux.ts) withholds that final
  *      Enter until the review screen is actually rendered — and, once sent,
  *      re-verifies the modal actually closed rather than trusting the
  *      keystroke's exit code, since the review screen's full-summary repaint
- *      is Ink's heaviest and can swallow a keystroke arriving mid-repaint.
+ *      is Ink's heaviest and can swallow a keystroke arriving mid-repaint. A
+ *      modal that vanishes before the confirm Enter was ever sent is NOT a
+ *      success (the user declined, or the screen was not recognised).
+ *
+ * Claude 2.1.337 additions (measured, Haiku, 80x24):
+ *    - the footer wraps `… · Esc` / `to cancel` as well as `… · Esc to` /
+ *      `cancel`, notably while the preview layout's notes field has focus;
+ *    - the preview layout (options with a `preview`) has a native notes row,
+ *      `Notes: press n to add notes` (closed) → `Notes: Add notes on this
+ *      design…` (open, empty) → `Notes: <text>`. It exists only in that layout.
+ *      `n` opens it (from option 1 only after `Down, Up`), `Escape` inside it
+ *      leaves it and keeps the text, `Escape` outside it declines the question.
+ *      Text left in the field is sent with a later plain pick, even of another
+ *      option.
  *
  * The "Type something." row (the Other / custom entry) is an INLINE TEXT INPUT
  * in 2.1.284: typing fills it (`❯ 4. purple`, the row keeps its number), and
@@ -87,14 +101,15 @@
  *      on that row would UN-check it — so the advance goes Down onto the real
  *      `Next`/`Submit` row and Enter there;
  *    - Enter on an EMPTY Type row declines the whole modal — never send it.
- * A custom answer that can't be typed safely (multi-line, containing control
- * characters, over `ASK_TYPED_ANSWER_MAX_CHARS`, or for a question with no Type
+ * A custom answer that can't be typed safely (containing control characters other
+ * than a line break, over `ASK_TYPED_ANSWER_MAX_CHARS`, or for a question with no Type
  * row — the preview layout, where typed characters would be hotkeys) falls back
  * to `mode: "message"`: Esc to dismiss the modal, then send the formatted answer
  * as a normal follow-up.
  */
 
 import { createHash } from "node:crypto";
+import { joinAnswerNote } from "../shared/answer-note.ts";
 import type { AskQuestion } from "./interactions.ts";
 
 /** A tmux key name we send via `send-keys` (no `-l`, so these are keys). */
@@ -119,18 +134,32 @@ export interface AskQuestionSpec {
 export interface AskAnswer {
   /** Picked option labels (must be a subset of the spec's `options`). */
   selected: string[];
-  /** Free-text "Other" answer. Typed into the modal's native "Type something"
-   *  row and driven like any pick — unless it is multiline, contains control
-   *  characters, is over {@link ASK_TYPED_ANSWER_MAX_CHARS}, or the question has
-   *  no Type row (`spec.hasTypeRow === false`), in which case the whole submit
-   *  falls back to message mode. */
+  /** Free text. Beside a pick on a single-select question it is a NOTE: in the
+   *  ordinary layout it is joined to the option (`Red. Notes: …`, see
+   *  `joinAnswerNote`) and typed into the "Type something" row; in the preview
+   *  layout it goes into claude's own notes field and the option is picked
+   *  normally. Alone it is a custom ("Other") answer typed into the Type row.
+   *  Line breaks are allowed. Control characters other than a line break, text
+   *  over {@link ASK_TYPED_ANSWER_MAX_CHARS} (the joined text, in the ordinary
+   *  layout) and a custom answer for a question with no Type row
+   *  (`spec.hasTypeRow === false`) fall the whole submit back to message mode. */
   custom?: string;
 }
 
-/** One driver action for a `drive` plan: a tmux key, or literal text typed into
- *  the modal's inline "Type something" input (`send-keys -l`, never a key
- *  name — so the type system stops a text step being sent as a key). */
-export type DriveStep = NavKey | { type: "text"; text: string };
+/** One driver action for a `drive` plan: a tmux key, literal text typed into
+ *  the modal's inline "Type something" input (`send-keys -l`, or a bracketed
+ *  paste when it has line breaks — never a key name, so the type system stops a
+ *  text step being sent as a key), or the preview layout's native notes field:
+ *  `{type:"notes-settle"}` leaves it closed and empty (claude ignores Up/Down while
+ *  it has focus, so this runs BEFORE the moves), `{type:"note", text, index}` opens
+ *  it and enters the text, `{type:"note", text:null, index}` makes sure it holds
+ *  nothing (leftover text there would be sent with the pick). A note step first
+ *  checks that the cursor is on option `index`, and refuses to go on if it is not. */
+export type DriveStep =
+  | NavKey
+  | { type: "text"; text: string }
+  | { type: "notes-settle" }
+  | { type: "note"; text: string | null; index: number };
 
 /**
  * How to deliver the answer back to claude:
@@ -165,9 +194,18 @@ export type SubmitPlan =
 const QUESTION_SIGNATURE = /Chat about this/;
 const REVIEW_SIGNATURE = /Ready to submit your answers\?/;
 const SUBMIT_CHOICE = /\bSubmit answers\b/;
-/** `Esc to cancel` — at 80 cols the tabbed footer with the `ctrl+g to edit in
- *  Vim` hint WRAPS as `… · Esc to` / `cancel`, so tolerate one line break. */
-const FOOTER_SIGNATURE = /Esc to[ \t]*\n?[ \t]*cancel/;
+/** `Esc to cancel` — at 80 cols the footer WRAPS whenever it carries the `ctrl+g
+ *  to edit in Vim` hint or the notes hint (`… · Esc to` / `cancel`, and on 2.1.337
+ *  with the notes field focused `… · Esc` / `to cancel`), so tolerate a line break
+ *  after `Esc` and after `to`. */
+const FOOTER_SIGNATURE = /Esc[ \t]*\n?[ \t]*to[ \t]*\n?[ \t]*cancel/;
+/** 2.1.333+: the review screen no longer says "Ready to submit your answers?", so
+ *  it is recognised by its last two rows, `1. Submit answers` / `2. Cancel`, with
+ *  nothing after them. The old signature still counts (2.1.284–2.1.332). */
+const REVIEW_CHOICES = /(?:^|\n)[ \t]*[❯›]?[ \t]*1\.[ \t]*Submit answers[ \t]*\n[ \t]*[❯›]?[ \t]*2\.[ \t]*Cancel\s*$/;
+/** The first row of every question footer (`Enter to select · …`). It is never
+ *  part of an option's description, whether or not the rest of the footer wrapped. */
+const FOOTER_FIRST_ROW = /^Enter to (?:select|submit)\b/;
 
 /** Tab bar line, e.g. `←  ☐ Toppings  ☒ Size  ✔ Submit  →`. Its presence (or
  *  any `[ ]`/`[✔]` checkbox option) marks the multi-question / multiSelect
@@ -196,8 +234,17 @@ export interface ParsedAskModal {
  */
 export function detectAskModal(tail: string): AskModalKind | null {
   if (REVIEW_SIGNATURE.test(tail) && SUBMIT_CHOICE.test(tail)) return "review";
+  if (REVIEW_CHOICES.test(tail)) return "review";
   if (QUESTION_SIGNATURE.test(tail) && FOOTER_SIGNATURE.test(tail)) return "question";
   return null;
+}
+
+/** Whether the review screen's cursor is on `1. Submit answers` (its lowest such
+ *  row: an answer in the summary may hold the same words). `Enter` on `2. Cancel`
+ *  would decline the question. */
+export function reviewCursorOnSubmit(tail: string): boolean {
+  const row = tail.split("\n").findLast((l) => /^\s*[❯›]?\s*1\.\s*Submit answers\s*$/.test(l));
+  return row !== undefined && /^\s*[❯›]/.test(row);
 }
 
 /** Whether the question screen is the tabbed (multiSelect / multi-question)
@@ -263,6 +310,11 @@ export interface ParsedQuestionPane {
   /** 0-based cursor position among `options`, or -1 when the cursor is elsewhere
    *  (including on the Type row, which is not an option). */
   cursorIndex: number;
+  /** The 0-based option NUMBER of the cursor row — its own rendered `❯ N.` minus
+   *  one — or -1 when the cursor is not on a real option. Unlike
+   *  {@link cursorIndex} (a position among the VISIBLE rows) it stays right when
+   *  option rows scrolled off the top of a short pane. */
+  cursorOptionIndex: number;
   /** True when the modal has an inline "Type something" row. Detected
    *  structurally: the numbered row directly above the numbered `Chat about
    *  this` row IS the Type row whatever its label (once text is typed it reads
@@ -468,6 +520,7 @@ export function parseModalPane(tail: string): ParsedQuestionPane | null {
   if (kept.length === 0) return null;
   const multiSelect = kept.some((r) => r.checkbox !== null);
   const cursorIndex = kept.findIndex((r) => r.cursor);
+  const cursorOptionIndex = cursorIndex >= 0 ? kept[cursorIndex]!.num - 1 : -1;
   const windowed = raw.some((r) => r.edge);
 
   // A per-option description renders on the line right below it (e.g. "Add
@@ -478,7 +531,7 @@ export function parseModalPane(tail: string): ParsedQuestionPane | null {
     // The preview layout renders "Chat about this" as a bare, unnumbered row
     // directly under the last option — never part of that option's description.
     || l.trim() === "Chat about this"
-    || /^(Next|Submit)$/.test(l.trim()) || /Esc to cancel/.test(l) || OPTION_RE.test(l)
+    || /^(Next|Submit)$/.test(l.trim()) || /Esc to cancel/.test(l) || FOOTER_FIRST_ROW.test(l.trim()) || OPTION_RE.test(l)
     // TUI chrome that the pane sometimes interleaves with options: an option's
     // multi-line `preview`/description collapsed to "✂ N lines hidden" / "── N
     // lines hidden ──", and the "press n to add notes" hint. Never part of a
@@ -569,6 +622,7 @@ export function parseModalPane(tail: string): ParsedQuestionPane | null {
     multiSelect,
     options,
     cursorIndex,
+    cursorOptionIndex,
     hasTypeRow,
     complete,
     windowed,
@@ -636,7 +690,7 @@ export function paneWrapRisk(tail: string): boolean {
   const isNoiseRow = (l: string): boolean => {
     const t = l.trim();
     return t === "" || /^[─-]{3,}$/.test(t) || t === "Chat about this" || /^(Next|Submit)$/.test(t)
-      || /Esc to cancel/.test(l) || /✂|\blines hidden\b/.test(l) || /^Notes:|press n to add notes/i.test(t);
+      || /Esc to cancel/.test(l) || FOOTER_FIRST_ROW.test(t) || /✂|\blines hidden\b/.test(l) || /^Notes:|press n to add notes/i.test(t);
   };
   for (let i = scanStart; i < lines.length; i++) {
     const l = lines[i]!;
@@ -679,6 +733,104 @@ export function isLossyAskPane(tail: string): boolean {
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
+ * The preview layout's native notes field (claude 2.1.337)
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** What the pane shows in the notes field: `closed` (`Notes: press n to add
+ *  notes`), `empty` (open, `Notes: Add notes on this design…`) or the text. */
+export type NotesField = { state: "closed" | "empty" } | { state: "text"; text: string };
+
+const NOTES_ROW_RE = /^(.*?\s{2,})Notes: ?(.*)$/;
+/** `Notes: ` is 7 columns wide; the text (and its continuation rows) start there. */
+const NOTES_LABEL_COLS = 7;
+const NOTES_CLOSED_RE = /^press n to add notes$/i;
+const NOTES_EMPTY_RE = /^Add notes on this design…?$/;
+/** The modal's separator under the field: it starts at column 0 and spans the pane
+ *  (see `modalRuleWidth`). A rule the user typed in the note is indented. */
+const MODAL_RULE_RE = /^─{20,}$/;
+/** The bottom border of the preview box, which sits right above the field. */
+const PREVIEW_BOTTOM_RE = /^(.*?)└─+┘$/;
+/** How far above the field's row the preview box may end (one blank row in every capture). */
+const PREVIEW_BOTTOM_MAX_ROWS = 3;
+
+/** The row holding the field's own `Notes:` label, or -1. A note line can itself
+ *  read `Notes: …`, so the label is the lowest one directly under the preview box
+ *  and in line with its left border. With the box off screen it is the lowest
+ *  `Notes:` row. Either way, a row exactly one label to the right of a higher
+ *  such row of the same modal (no separator between them) is that field's text,
+ *  not a field. Known limit: with the box off screen, a note line that reads
+ *  `Notes: …` after extra indentation or other text is taken for the field. */
+function findNotesRow(rows: string[]): number {
+  const labelColumn = (i: number): number => {
+    const m = NOTES_ROW_RE.exec(rows[i]!);
+    return m ? Bun.stringWidth(m[1]!) : -1;
+  };
+  const underPreview = (i: number): boolean => {
+    for (let j = i - 1; j >= 0 && j >= i - PREVIEW_BOTTOM_MAX_ROWS; j--) {
+      const box = PREVIEW_BOTTOM_RE.exec(rows[j]!);
+      if (box) return Bun.stringWidth(box[1]!) === labelColumn(i);
+    }
+    return false;
+  };
+  const labels = rows.map((_, i) => i).filter((i) => labelColumn(i) >= 0).reverse();
+  const anchored = labels.filter(underPreview);
+  const candidates = anchored.length > 0 ? anchored : labels;
+  let row = candidates[0] ?? -1;
+  for (const i of candidates) {
+    if (
+      i < row && labelColumn(i) + NOTES_LABEL_COLS === labelColumn(row)
+      && !rows.slice(i, row).some((r) => MODAL_RULE_RE.test(r))
+    ) row = i;
+  }
+  return row;
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** The part of `row` from display column `column` on. Counted per grapheme, as
+ *  `Bun.stringWidth` does: a joined emoji is 2 columns, not the sum of its parts. */
+function sliceFromColumn(row: string, column: number): string {
+  let width = 0;
+  for (const { segment, index } of graphemes.segment(row)) {
+    if (width >= column) return row.slice(index);
+    width += Bun.stringWidth(segment);
+  }
+  return "";
+}
+
+/**
+ * Read the notes field off a pane capture, or null when the pane has no notes row
+ * (an ordinary layout, or an older claude). The text of the field's row
+ * ({@link findNotesRow}) starts at the column after the label, and every row below
+ * it down to the modal's separator continues it (the field wraps, and a long note
+ * shows only its last rows). Whatever sits left of that column (the option list
+ * shares these rows) is ignored.
+ */
+export function readNotesField(pane: string): NotesField | null {
+  const rows = pane.split("\n").map((r) => r.replace(/\s+$/, ""));
+  const row = findNotesRow(rows);
+  if (row < 0) return null;
+  const m = NOTES_ROW_RE.exec(rows[row]!)!;
+  const column = Bun.stringWidth(m[1]!) + NOTES_LABEL_COLS;
+  const parts = [m[2]!];
+  for (let j = row + 1; j < rows.length && !MODAL_RULE_RE.test(rows[j]!); j++) parts.push(sliceFromColumn(rows[j]!, column));
+  const text = parts.join("\n").trim();
+  if (NOTES_CLOSED_RE.test(text)) return { state: "closed" };
+  if (NOTES_EMPTY_RE.test(text) || text === "") return { state: "empty" };
+  return { state: "text", text };
+}
+
+/**
+ * {@link readNotesField}, but only while a question is on screen: an indented
+ * `Notes:` row in ordinary REPL output (or on a screen that is not the question)
+ * is not claude's field, and the driver must never type, clear or `Escape` into it.
+ * Every driver read goes through this one.
+ */
+export function readQuestionNotesField(pane: string): NotesField | null {
+  return detectAskModal(pane) === "question" ? readNotesField(pane) : null;
+}
+
+/* ────────────────────────────────────────────────────────────────────────── *
  * Answer-keystroke planning
  * ────────────────────────────────────────────────────────────────────────── */
 
@@ -692,12 +844,18 @@ export function isLossyAskPane(tail: string): boolean {
 export function formatAnswersMessage(specs: AskQuestionSpec[], answers: AskAnswer[]): string {
   const parts = specs.map((spec, i) => {
     const a = answers[i] ?? { selected: [] as string[] };
-    const custom = a.custom && a.custom.trim() ? a.custom.trim() : null;
-    // A single-select question has exactly one answer, and the typed drive lets
-    // the custom text win over any pick — the message must say the same.
-    const pieces = custom !== null && !spec.multiSelect ? [] : [...a.selected];
-    if (custom !== null) pieces.push(custom);
-    const value = pieces.length ? pieces.join(", ") : "(no answer)";
+    const custom = a.custom && a.custom.trim() ? a.custom.trim().replace(/\r\n?/g, "\n") : null;
+    // A single-select question has exactly one answer: a pick with text is the
+    // option plus its note (`Red. Notes: …`, the same words the typed drive
+    // sends), text alone is the custom answer.
+    let value: string;
+    if (!spec.multiSelect && custom !== null) {
+      value = a.selected[0] !== undefined ? joinAnswerNote(a.selected[0], custom) : custom;
+    } else {
+      const pieces = [...a.selected];
+      if (custom !== null) pieces.push(custom);
+      value = pieces.length ? pieces.join(", ") : "(no answer)";
+    }
     const escape = (s: string) => s.replace(/"/g, '\\"');
     return `"${escape(spec.question)}"="${escape(value)}"`;
   });
@@ -712,13 +870,17 @@ export const ASK_TYPED_ANSWER_MAX_CHARS = 400;
 
 /** Reasons a submit falls back to message-mode. Exported for assertions. */
 export type MessageFallbackReason =
-  | "multiline-custom"
   | "unsafe-custom"
   | "custom-too-long"
   | "no-type-row"
+  | "placeholder-note"
   | "empty-answer"
   | "unknown-option"
   | "arity-mismatch";
+
+/** Control characters other than a line break (`\n`, 0x0a): a tab, ESC or any other
+ *  C0/C1 char would act as a key (focus move, dismiss…), not text. */
+const UNSAFE_TYPED_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
 
 /**
  * Plan how to deliver `answers` for `specs` to the native modal.
@@ -729,26 +891,47 @@ export type MessageFallbackReason =
  * Every question is validated up-front; any fallback reason aborts the whole
  * plan to message mode before a single step is emitted.
  *
- * The drive sequence follows the observed 2.1.284 state machine (see the header
- * comment). Per question the cursor starts on option 1, the Type row sits at
- * index `options.length`, and the `Next`/`Submit` row is one below it:
- *   - single-select WITH custom text: `Down × options.length`, type the text,
- *     `Enter` (auto-advances). The Type row is one choice, so custom wins over
- *     any `selected` pick for that question;
- *   - single-select without custom: `Down × idx`, `Enter` (auto-advances);
- *   - multiSelect: for each picked option in ascending index order, arrow to
- *     it and Enter (toggle). Then, with custom text: `Down` onto the Type row,
- *     type the text (which auto-checks it), `Down` onto `Next`/`Submit`,
- *     `Enter` — never `Enter` on the Type row (it un-checks the typed text) and
- *     never on an empty Type row (it declines the modal). Without custom text:
- *     `Right` to advance to the next tab;
- *   - a single single-select question resolves on that Enter (no review
- *     screen); every other shape ends on the review screen, so a trailing Enter
- *     confirms "1. Submit answers". `confirmsReview` mirrors that split (`false`
- *     for the singleFlat case, `true` otherwise) so the driver knows whether the
- *     last step needs to wait for the review screen to render before it's safe
- *     to send.
- * Custom text is trimmed; an empty/whitespace custom counts as absent.
+ * The drive sequence follows the observed 2.1.284 / 2.1.337 state machine (see
+ * the header comment). Per question the cursor starts on option 1, the Type row
+ * sits at index `options.length`, and the `Next`/`Submit` row is one below it.
+ * Text is trimmed and `\r\n` / `\r` become `\n`; an empty/whitespace text counts as
+ * absent. A single-select question, in order (the first row that applies wins):
+ *   1. an unknown label, or more than one pick → message `unknown-option`
+ *      (checked before any text is typed);
+ *   2. no pick and no text → `empty-answer`;
+ *   3. control characters other than `\n` in what would be typed (the option
+ *      label included, in the ordinary layout) → `unsafe-custom`;
+ *   4. no pick, text, preview layout (`hasTypeRow === false`: typed characters
+ *      would be hotkeys) → `no-type-row`;
+ *   5. pick + text, preview layout → the note goes to claude's own notes field:
+ *      `notes-settle` (claude ignores Up/Down while the notes field has focus, so a
+ *      field left open would swallow the moves), the moves (`Down × idx`, or
+ *      `Down, Up` for option 1, because `n` on a freshly opened modal records
+ *      "(no option selected)"), `{note: text, index: idx}`, `Enter`. Over
+ *      {@link ASK_TYPED_ANSWER_MAX_CHARS} → `custom-too-long`. A note that is word
+ *      for word one of the field's own placeholders → `placeholder-note`: the pane
+ *      would look the same with and without it, so it could never be confirmed;
+ *   6. pick, no text, preview layout → `notes-settle`, `Down × idx`,
+ *      `{note: null, index: idx}`, `Enter`: the driver still checks the notes
+ *      field, because text left in it would be sent with this pick, and checks
+ *      the cursor is on `idx` before that Enter;
+ *   7. pick + text, ordinary layout → one answer typed into the Type row,
+ *      `joinAnswerNote(label, text)` (`Red. Notes: …`), so `Down × options`,
+ *      `{text: joined}`, `Enter`. The joined text over the limit → `custom-too-long`;
+ *   8. no pick, text, ordinary layout → `Down × options`, `{text}`, `Enter`;
+ *   9. pick, no text, ordinary layout → `Down × idx`, `Enter` (auto-advances).
+ * multiSelect: for each picked option in ascending index order, arrow to it and
+ * Enter (toggle). Then, with text: `Down` onto the Type row, type it (which
+ * auto-checks it), `Down` onto `Next`/`Submit`, `Enter` — never `Enter` on the
+ * Type row (it un-checks the typed text) and never on an empty Type row (it
+ * declines the modal). Without text: `Right` to advance to the next tab. The
+ * text is one more item, never prefixed with `Notes:`; line breaks are allowed.
+ *
+ * A single single-select question resolves on its Enter (no review screen);
+ * every other shape ends on the review screen, so a trailing Enter confirms
+ * "1. Submit answers". `confirmsReview` mirrors that split (`false` for the
+ * singleFlat case, `true` otherwise) so the driver knows whether the last step
+ * needs to wait for the review screen to render before it's safe to send.
  */
 export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): SubmitPlan {
   const fallback = (reason: MessageFallbackReason): SubmitPlan => ({
@@ -759,52 +942,66 @@ export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): 
 
   if (specs.length !== answers.length) return fallback("arity-mismatch");
 
+  type Planned =
+    | { kind: "multi"; idxs: number[]; custom: string | null }
+    | { kind: "single"; idx: number; text: string | null; layout: "ordinary" | "preview" };
+  const perQuestion: Planned[] = [];
+
   // Validate every question up-front: resolve picks to option indexes and vet
-  // the custom text. Bail to message-mode on any empty answer, unplaceable
-  // label or untypeable custom text (defensive — the card only ever submits
-  // labels from the spec, but an unknown label must never be driven as a blind
-  // keypress, and a multi-line/over-long text must never be typed).
-  const perQuestion: Array<{ idxs: number[]; custom: string | null }> = [];
+  // the text. Bail to message-mode on any empty answer, unplaceable label or
+  // untypeable text (defensive — the card only ever submits labels from the
+  // spec, but an unknown label must never be driven as a blind keypress, and
+  // unsafe or over-long text must never be typed).
   for (let qi = 0; qi < specs.length; qi++) {
     const spec = specs[qi]!;
     const answer = answers[qi]!;
-    const custom = answer.custom != null && answer.custom.trim() !== "" ? answer.custom.trim() : null;
-    if (custom !== null) {
-      if (/[\r\n]/.test(custom)) return fallback("multiline-custom");
-      // Typed text is sent as literal keystrokes: a tab, ESC or any other C0/C1
-      // control char would act as a key (focus move, dismiss…), not text.
-      if (/[\u0000-\u001f\u007f-\u009f]/.test(custom)) return fallback("unsafe-custom");
-      if (custom.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
-      // No inline Type row (preview layout): typed characters would be hotkeys.
-      if (spec.hasTypeRow === false) return fallback("no-type-row");
-      if (!spec.multiSelect) {
-        // The Type row is one choice: typed text replaces any highlighted pick.
-        perQuestion.push({ idxs: [], custom });
-        continue;
+    const raw = answer.custom != null ? answer.custom.replace(/\r\n?/g, "\n").trim() : "";
+    const text = raw !== "" ? raw : null;
+    const sel = answer.selected ?? [];
+
+    if (spec.multiSelect) {
+      if (text !== null) {
+        if (UNSAFE_TYPED_CHARS.test(text)) return fallback("unsafe-custom");
+        if (text.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
+        // No inline Type row: typed characters would be hotkeys.
+        if (spec.hasTypeRow === false) return fallback("no-type-row");
       }
+      if (text === null && sel.length === 0) return fallback("empty-answer");
+      const idxs = new Set<number>();
+      for (const label of sel) {
+        const idx = spec.options.indexOf(label);
+        if (idx < 0) return fallback("unknown-option");
+        idxs.add(idx);
+      }
+      perQuestion.push({ kind: "multi", idxs: [...idxs].sort((a, b) => a - b), custom: text });
+      continue;
     }
-    const sel = answer.selected;
-    if (custom === null && (!sel || sel.length === 0)) return fallback("empty-answer");
-    const idxs = new Set<number>();
-    for (const label of sel ?? []) {
-      const idx = spec.options.indexOf(label);
+
+    // Single-select.
+    if (sel.length > 1) return fallback("unknown-option");
+    let idx = -1;
+    if (sel.length === 1) {
+      idx = spec.options.indexOf(sel[0]!);
       if (idx < 0) return fallback("unknown-option");
-      idxs.add(idx);
     }
-    if (!spec.multiSelect && idxs.size !== 1) {
-      // A single-select question can only carry one pick; more than one means
-      // the card and spec disagree — don't guess, fall back.
-      return fallback("unknown-option");
-    }
-    perQuestion.push({ idxs: [...idxs].sort((a, b) => a - b), custom });
+    if (idx < 0 && text === null) return fallback("empty-answer");
+    const layout = spec.hasTypeRow === false ? "preview" : "ordinary";
+    const joined = idx >= 0 && text !== null && layout === "ordinary" ? joinAnswerNote(spec.options[idx]!, text) : null;
+    const typed = joined ?? text;
+    if (typed !== null && UNSAFE_TYPED_CHARS.test(typed)) return fallback("unsafe-custom");
+    if (idx < 0 && text !== null && layout === "preview") return fallback("no-type-row");
+    if (typed !== null && typed.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
+    if (text !== null && layout === "preview" && (NOTES_CLOSED_RE.test(text) || NOTES_EMPTY_RE.test(text))) return fallback("placeholder-note");
+    perQuestion.push({ kind: "single", idx, text, layout });
   }
 
   const steps: DriveStep[] = [];
   const singleFlat = specs.length === 1 && !specs[0]!.multiSelect;
 
   specs.forEach((spec, qi) => {
-    const { idxs, custom } = perQuestion[qi]!;
-    if (spec.multiSelect) {
+    const planned = perQuestion[qi]!;
+    if (planned.kind === "multi") {
+      const { idxs, custom } = planned;
       let cursor = 0;
       for (const idx of idxs) {
         const delta = idx - cursor;
@@ -824,12 +1021,23 @@ export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): 
         // multiSelect Enter only toggles — advance to the next tab explicitly.
         steps.push("Right");
       }
-    } else if (custom !== null) {
+      return;
+    }
+    const { idx, text, layout } = planned;
+    if (layout === "preview") {
+      // idx >= 0 here (a text-only answer was refused above). The field is
+      // settled first: arrow keys do nothing while it has focus. `n` on option 1
+      // needs a `Down, Up` first, or claude records "(no option selected)".
+      steps.push({ type: "notes-settle" });
+      if (text !== null && idx === 0) steps.push("Down", "Up");
+      else for (let i = 0; i < idx; i++) steps.push("Down");
+      steps.push({ type: "note", text, index: idx });
+      steps.push("Enter"); // selects the focused option AND auto-advances one tab (except singleFlat)
+    } else if (text !== null) {
       for (let i = 0; i < spec.options.length; i++) steps.push("Down");
-      steps.push({ type: "text", text: custom });
+      steps.push({ type: "text", text: idx >= 0 ? joinAnswerNote(spec.options[idx]!, text) : text });
       steps.push("Enter"); // submits the typed text AND auto-advances one tab (except singleFlat)
     } else {
-      const idx = idxs[0]!;
       for (let i = 0; i < idx; i++) steps.push("Down");
       steps.push("Enter"); // selects AND auto-advances one tab (except singleFlat)
     }

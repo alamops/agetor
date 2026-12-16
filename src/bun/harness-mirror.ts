@@ -374,13 +374,13 @@ function serializeForDestination<T>(harnessId: string, work: () => Promise<T>): 
  *  file's rename and its final provenance row (where a crash would land);
  *  `primary-deletion-recheck` where a merged file the primary seems to have
  *  deleted is about to be looked at again ({@link loadMergeTexts}). */
-export type MirrorHoldPoint = "after-copy" | "file-copied" | "primary-deletion-recheck";
+export type MirrorHoldPoint = "after-copy" | "file-copied" | "primary-deletion-recheck" | "restore-file-written";
 
 const mirrorHolds = new Map<string, { reached: () => void; released: Promise<void> }>();
 
 /**
  * Tests only (like `holdTransferForTests` in harness-session-transfer.ts):
- * the next mirror run (real or dry) into `harnessId` that gets to `point`
+ * the next mirror or restore run into `harnessId` that gets to `point`
  * resolves `reached` and waits there until `release()`. One-shot; `release()`
  * also cancels a hold no run reached, so a later run never hangs on it.
  */
@@ -3597,6 +3597,10 @@ async function restoreOne(requestedId: string): Promise<MirrorRestoreResult> {
             // final path afterwards would follow a symlink swapped in there.
             const mode = await readBackupMode(harnessId, rel);
             await atomicWriteFile(abs, original, { root, ...(mode !== null ? { mode } : {}) });
+            // Test seam: pause after the restored original is in place (and
+            // before any later bookkeeping), so a test can deterministically
+            // swap in a link and prove nothing chmods through it.
+            await mirrorHoldPoint(harnessId, "restore-file-written");
             result.restored.push(rel);
             await finish(row);
           }

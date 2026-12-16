@@ -2,6 +2,7 @@ import { coreSpawn } from "./core-spawn.ts";
 import { existsSync, readdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
+import { IS_WINDOWS, pathListSeparator, splitPathList } from "./platform.ts";
 
 /**
  * When agetor is launched as a packaged .app (Finder, Spotlight, Dock,
@@ -204,6 +205,10 @@ async function probeCommandDir(
  *  /sbin/nologin). Cheap to add; absent entries are simply ignored by lookups.
  *  Exported for unit tests. */
 export function defaultDevPaths(): string[] {
+  // Windows inherits the full user+system PATH from Explorer/the Start menu;
+  // there is no launchd-minimal-PATH problem to compensate for, and none of
+  // the POSIX version-manager layouts below exist there.
+  if (IS_WINDOWS) return [];
   const home = process.env.HOME ?? "";
   if (!home) return [];
   const candidates = [
@@ -278,7 +283,8 @@ export function defaultDevPaths(): string[] {
  * PATH so callers can log it during debugging.
  */
 export async function rehydratePath(): Promise<string> {
-  const current = (process.env.PATH ?? "").split(":").filter(Boolean);
+  if (IS_WINDOWS) return process.env.PATH ?? "";
+  const current = splitPathList(process.env.PATH ?? "").filter(Boolean);
   const login = await readLoginShellPath();
   // Adopt the login shell's FNM_DIR when our (possibly Finder-minimal) env
   // lacks it, so defaultDevPaths() can enumerate fnm's node versions. Only fnm
@@ -289,7 +295,7 @@ export async function rehydratePath(): Promise<string> {
     process.env.FNM_DIR = login.fnmDir;
   }
   const extras = [
-    ...(login.path ? login.path.split(":").filter(Boolean) : []),
+    ...(login.path ? splitPathList(login.path).filter(Boolean) : []),
     ...defaultDevPaths(),
   ];
 
@@ -305,7 +311,7 @@ export async function rehydratePath(): Promise<string> {
     }
   }
 
-  let next = merged.join(":");
+  let next = merged.join(pathListSeparator());
   process.env.PATH = next;
 
   // Last-ditch: if `claude` still isn't resolvable after the merge, ask the
