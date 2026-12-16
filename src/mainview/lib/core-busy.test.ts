@@ -470,6 +470,23 @@ describe("core-busy monitor: heartbeat on the global event stream", () => {
     req.resolve("done");
   });
 
+  test("a probe still in flight when heartbeats come back never shows the core banner", async () => {
+    const { clock, health, monitor } = setup("hang");
+    const req = deferred();
+    void monitor.trackRequest(req.promise);
+    // First probe times out (one miss), the second one is in flight.
+    await clock.advance(PENDING_THRESHOLD_MS + PROBE_TIMEOUT_MS + REPROBE_INTERVAL_MS + 10);
+    expect(health.calls.length).toBe(FAILED_PROBES_TO_SHOW);
+    const shown: Array<string | null> = [];
+    monitor.subscribe(() => shown.push(monitor.getReason()));
+    monitor.setHeartbeatConnected(true);
+    beats(clock, monitor).start();
+    await clock.advance(PROBE_TIMEOUT_MS + 3 * HEARTBEAT_CHECK_MS);
+    expect(shown).not.toContain("core");
+    expect(monitor.getBusy()).toBe(false);
+    req.resolve("done");
+  });
+
   test("a small database backlog shows nothing", async () => {
     const { clock, monitor, beats: b } = setupBeating("ok");
     const req = deferred();

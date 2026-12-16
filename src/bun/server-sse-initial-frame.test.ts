@@ -95,8 +95,9 @@ async function readUntil(url: string, done: (text: string) => boolean, timeoutMs
 }
 
 function dataFrames(text: string): unknown[] {
-  return text
-    .split("\n\n")
+  const frames = text.split("\n\n");
+  frames.pop(); // the last piece is empty or a frame not yet read to its end
+  return frames
     .filter((f) => f.startsWith("data: "))
     .map((f) => JSON.parse(f.slice("data: ".length)) as unknown);
 }

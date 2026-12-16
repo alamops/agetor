@@ -503,6 +503,38 @@ test("a result behind the replay window is still found: the first late key rewin
   w.detach();
 });
 
+test("a result the replay window cut through is found by the full rewind, not by re-reading its fragment", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const agentB = `cut-b-${randomUUID()}`;
+  const toolUseB = `toolu_B_${randomUUID()}`;
+  const window = 4 * 1024 * 1024;
+  const head = fillerLines(64 * 1024);
+  const tr = toolResultLine(toolUseB);
+  // The window starts 5 bytes into B's result line: the fragment still holds "tool_result" and B's id.
+  const tail = fillerLines(window - tr.length - 2000);
+  const padLen = window - tr.length + 5 - tail.length;
+  const padJson = JSON.stringify({ type: "system", pad: "" });
+  const pad = JSON.stringify({ type: "system", pad: "p".repeat(padLen - padJson.length - 1) }) + "\n";
+  expect(pad.length).toBe(padLen);
+  writeFileSync(jsonlPath, head + tr + tail + pad);
+  expect(Bun.file(jsonlPath).size - window).toBe(head.length + 5);
+
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  const t0 = Date.now();
+  await w.pump(t0); // no subagent yet: only the window is read
+
+  writeSubagent(subagentsDir, agentB, toolUseB);
+  await w.pump(t0 + 1);
+  expect(subagents.get(agentB)!.status).toBe("completed");
+
+  w.detach();
+});
+
 test("a tool_result settle whose write failed lands on the next pass, with no new subagent to rewind the scan", async () => {
   const { subagents } = await import("./db.ts");
   const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");

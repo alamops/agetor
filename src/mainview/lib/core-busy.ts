@@ -264,6 +264,14 @@ export function createCoreBusyMonitor(deps: CoreBusyDeps): CoreBusyMonitor {
     // A suspension that began mid-probe wins: the expected block it covers
     // must not flip the banner on (nor count toward it).
     if (suspendCount > 0) return;
+    // Heartbeats that came back while the probe ran decide instead: an
+    // obsolete probe must not raise the core banner over a live core.
+    if (heartbeatLive()) {
+      failedProbes = 0;
+      timerDueAt = deps.now();
+      schedule();
+      return;
+    }
     // An answer clears the banner and enough misses show it. A single miss
     // changes nothing: a banner the heartbeat raised stays up when the stream
     // drops, until a probe answers.

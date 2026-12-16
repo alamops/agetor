@@ -347,6 +347,58 @@ describe("a new row whose insert fails", () => {
   });
 });
 
+describe("a settle made outside the watcher while it writes the row again", () => {
+  test("a receipt settle that lands between the two writes of an owed insert is written again, not overwritten", async () => {
+    const { subagents } = await import("./db.ts");
+    const m = await import("./claude-subagents.ts");
+    const s = await seed();
+    const id = `monitor-${randomUUID().slice(0, 8)}`;
+    await listen(s.taskId);
+    const w = await watch(s);
+    await w.pass();
+    await failCalls("insertIfAbsent", isRow(id));
+    appendFileSync(s.jsonlPath, LAUNCHES.monitor(id, s.subagentsDir));
+    await w.pass(); // the insert fails: the running row is owed
+
+    // The retry inserts the row; before its status write, a receipt settles it
+    // in the database, and reads the row back only after the retry is done.
+    // Sequenced on the database client, which every caller goes through.
+    const { getDbRpc } = await import("./db-rpc.ts");
+    const rpc = getDbRpc();
+    const realCall = rpc.call;
+    let marked!: () => void;
+    const markedP = new Promise<void>((r) => { marked = r; });
+    let openGet!: () => void;
+    const getGate = new Promise<void>((r) => { openGet = r; });
+    let settle: Promise<boolean> | null = null;
+    rpc.call = (async (module: string, prop: string, args: unknown[]) => {
+      if (module === "subagents" && args[0] === id) {
+        if (prop === "setStatus" && args[1] === "running" && !settle) {
+          settle = m.settleSubagentById(id, "completed", "receipt");
+          await markedP;
+        } else if (prop === "markSettledById") {
+          const r = await realCall.call(rpc, module, prop, args);
+          marked();
+          return r;
+        } else if (prop === "get" && settle) {
+          await getGate;
+        }
+      }
+      return realCall.call(rpc, module, prop, args);
+    }) as typeof rpc.call;
+    undo.push(() => { rpc.call = realCall; });
+
+    await w.pass();
+    expect(settle).not.toBeNull();
+    openGet();
+    await settle;
+    rpc.call = realCall;
+    await w.pass();
+    expect(subagents.get(id)!.status).toBe("completed");
+    expect(subagents.hasRunning(s.taskId)).toBe(false);
+  });
+});
+
 describe("a status the watcher decided on itself", () => {
   test("a finished transcript's settle lands on the next pass", async () => {
     const { subagents } = await import("./db.ts");

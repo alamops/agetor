@@ -1232,6 +1232,11 @@ export interface SubagentWatcherHandle {
   /** Write the row of `id` from memory on the next pass, and on every pass
    *  after it until the write lands. A no-op for an id it does not track. */
   oweRow(id: string): void;
+  /** Counts this watcher's row writes of `id`, one at the start and one at the
+   *  end of each: odd while one is in flight. A settle made outside the watcher
+   *  compares it before and after, since such a write may have put back the
+   *  status it replaced (`settleSubagent`). */
+  rowWrites(id: string): number;
   /** True when this watcher currently tracks `id` in its own `monitors` map
    *  (running or already settled) — used by `handleBackgroundTaskNotification`
    *  to decide whether to delegate to `applyMonitorNotification` below (the
@@ -2113,6 +2118,7 @@ export function attachSubagentWatcher(opts: {
       runningIds() { return []; },
       owesRow() { return false; },
       oweRow() { /* disabled */ },
+      rowWrites: () => 0,
     };
   }
 
@@ -2181,6 +2187,10 @@ export function attachSubagentWatcher(opts: {
   // read. Above 0 when the replay window (`applyReplayWindowClamp`) skipped
   // older history, whose results `toolResultChunkAt` never saw.
   let mainScannedFrom = Number.POSITIVE_INFINITY;
+  // Where the replay window cut the transcript, or -1. The first line read
+  // there is likely a fragment: a result id on it is not put on record, so a
+  // late key falls back to the full rewind instead of re-reading the fragment.
+  let windowCutAt = -1;
   // The main-scan chunk a line failed in last, and how many passes in a row it
   // failed (`retryMainChunk`).
   let mainFailedChunk = -1;
@@ -2256,6 +2266,8 @@ export function attachSubagentWatcher(opts: {
   // are idempotent, so a write that landed and only lost its reply can be
   // repeated, and that repeat is what sends the frame and fires the hook.
   const owedRows = new Map<string, () => Subagent>();
+  const rowWriteCount = new Map<string, number>();
+  const bumpRowWrites = (id: string) => rowWriteCount.set(id, (rowWriteCount.get(id) ?? 0) + 1);
 
   /** How to read the row of a tracked `id` from memory, or null. */
   function rowInMemory(id: string): (() => Subagent) | null {
@@ -2279,14 +2291,21 @@ export function attachSubagentWatcher(opts: {
     const written = shape();
     const { id } = written;
     const owed = owedRows.has(id);
+    bumpRowWrites(id);
     try {
       // An owed row may be missing, out of date or both.
+      // A detached watcher writes nothing more: the session's cleanup
+      // (`orphanRunning`) has the last word on its rows.
+      if (detached) return;
       if (kind === "new" || owed) await subagentsDb.insertIfAbsent(written);
+      if (detached) return;
       if (kind === "status" || owed) await subagentsDb.setStatus(id, written.status, written.endedAt);
     } catch (e) {
       if (!owed) console.error(`[claude-subagents] saving subagent ${id} failed; every pass writes it again until it lands:`, e);
       owedRows.set(id, shape);
       return;
+    } finally {
+      bumpRowWrites(id);
     }
     const row = shape();
     const running = row.status === "running";
@@ -2549,7 +2568,10 @@ export function attachSubagentWatcher(opts: {
       if (!needsFullReplay) {
         try {
           const size = statSync(opts.jsonlPath).size;
-          if (size > REPLAY_WINDOW_BYTES) mainOffset = size - REPLAY_WINDOW_BYTES;
+          if (size > REPLAY_WINDOW_BYTES) {
+            mainOffset = size - REPLAY_WINDOW_BYTES;
+            windowCutAt = mainOffset;
+          }
         } catch { /* no main JSONL yet — offset 0 is already right */ }
       }
     }
@@ -4443,9 +4465,10 @@ export function attachSubagentWatcher(opts: {
       if (scan.idx >= scan.lines.length && (!scan.more || !readMainChunk(scan))) return true;
       const { lines, pending } = scan;
       while (scan.idx < lines.length) {
+        const fragment = scan.idx === 0 && scan.chunkStart === windowCutAt;
         const line = lines[scan.idx++]!;
         if (line) {
-          noteToolResults(line, scan.chunkStart);
+          if (!fragment) noteToolResults(line, scan.chunkStart);
           try {
             await scanMainLine(line, pending);
           } catch (e) {
@@ -4999,6 +5022,9 @@ export function attachSubagentWatcher(opts: {
       const shape = rowInMemory(id);
       if (shape) owedRows.set(id, shape);
     },
+    rowWrites(id: string): number {
+      return rowWriteCount.get(id) ?? 0;
+    },
   };
   watchers.set(taskId, handle);
   if (opts.manual) {
@@ -5094,6 +5120,13 @@ async function cascadeWorkflowAgents(taskId: string, container: Subagent, depth:
   }
 }
 
+/** Every watcher's write count for row `id` (`SubagentWatcherHandle.rowWrites`). */
+function rowWritesOf(id: string): number {
+  let n = 0;
+  for (const w of watchers.values()) n += w.rowWrites(id);
+  return n;
+}
+
 /** Settle `id` in the memory of the watcher that holds it as `running`, and
  *  leave the database write to that watcher's passes (`oweRow`), which also
  *  send the frame and fire the hook once it lands. For a settle whose own write
@@ -5134,6 +5167,9 @@ async function settleSubagent(
   source: "receipt" | "inferred" = "inferred",
 ): Promise<boolean> {
   let result: { changed: boolean; taskId: string | null };
+  // A watcher write of this row in flight now, or started before memory is
+  // settled below, may land after this settle with the status it replaced.
+  const writesBefore = rowWritesOf(id);
   try {
     result = await subagentsDb.markSettledById(id, status);
   } catch (e) {
@@ -5163,7 +5199,10 @@ async function settleSubagent(
       console.error(`[claude-subagents] settle lifecycle emit failed for subagent ${id}:`, e);
     }
   }
-  watchers.get(taskId)?.syncSettled(id, status, row?.endedAt ?? now, source);
+  const watcher = watchers.get(taskId);
+  watcher?.syncSettled(id, status, row?.endedAt ?? now, source);
+  // Then memory, now settled, is written again by the watcher's next pass.
+  if (watcher && (writesBefore % 2 === 1 || rowWritesOf(id) !== writesBefore)) watcher.oweRow(id);
   // Cascade BEFORE the hook (and the hook only at depth 0), so the
   // orchestrator's release predicate (`subagents.hasRunning`) runs exactly once
   // per settle event, against a workflow that is settled in full.
