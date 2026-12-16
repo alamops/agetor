@@ -159,6 +159,7 @@ import {
   headBranchState,
   listBranches,
   remoteSyncState,
+  repoMetadataPaths,
   repoRoot,
 } from "./worktree.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
@@ -2533,6 +2534,19 @@ export function startApiServer(
             }
           }
           try {
+            const caller = callerOf(req);
+            if (caller !== "app") {
+              // A linked worktree's .git pointer can name a protected backing
+              // repository; probe every metadata path Git will read before
+              // AgetorGit's grant can use it for a CLI/device caller.
+              const metadata = await repoMetadataPaths(dir);
+              if (metadata) {
+                for (const p of new Set([metadata.root, metadata.gitDir, metadata.commonDir])) {
+                  const refusal = await gateCallerPath(p, caller ?? "cli", "exists");
+                  if (refusal) return gateRefusalResponse(req, refusal);
+                }
+              }
+            }
             return json(await listBranches(dir, { exclude: managed }), { headers: corsHeaders(req) });
           } catch (err) {
             if (err instanceof GitAccessError) {

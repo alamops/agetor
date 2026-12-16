@@ -507,6 +507,40 @@ export async function repoRoot(dir: string): Promise<string | null> {
 }
 
 /**
+ * The filesystem roots a git command for `dir` may read: the checkout root,
+ * its (worktree-specific) git dir and the shared common dir. A linked
+ * worktree's `.git` pointer can leave the authorized directory for a protected
+ * backing repository; the CLI path gate probes these resolved paths before
+ * branch listing so AgetorGit's grant cannot disclose refs outside the
+ * caller's permitted tree.
+ */
+export async function repoMetadataPaths(
+  dir: string,
+): Promise<{ root: string; gitDir: string; commonDir: string } | null> {
+  if (!existsSync(dir)) return null;
+  const res = await git(
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+    dir,
+  );
+  if (!res.ok) {
+    if (isGitAccessDeniedText(`${res.stderr}\n${res.stdout}`)) {
+      throw new GitAccessError(res.stderr || res.stdout);
+    }
+    return null;
+  }
+  const lines = res.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length < 3) return null;
+  return {
+    root: path.resolve(lines[0]!),
+    gitDir: path.resolve(lines[1]!),
+    commonDir: path.resolve(lines[2]!),
+  };
+}
+
+/**
  * Git directories that live OUTSIDE `cwd` and therefore must be granted to a
  * codex `workspace-write` sandbox's writable roots for `git commit` (and any
  * other ref/object-writing command) to succeed.

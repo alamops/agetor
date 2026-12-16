@@ -1065,6 +1065,23 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test("repoMetadataPaths reports the checkout root, git dir and common dir of a linked worktree", async () => {
+  const { repoMetadataPaths } = await import("./worktree.ts");
+  const repo = await makeRepo();
+  const linked = mkdtempSync(path.join(tmpdir(), "agetor-wt-meta-linked-"));
+  rmSync(linked, { recursive: true, force: true });
+  try {
+    await git(["worktree", "add", "-q", "-b", "meta-linked", linked], repo);
+    const metadata = await repoMetadataPaths(linked);
+    expect(metadata).not.toBeNull();
+    expect(metadata!.root).toBe(realpathSync(linked));
+    expect(metadata!.commonDir).toBe(path.join(realpathSync(repo), ".git"));
+    expect(metadata!.gitDir).toContain(".git");
+  } finally {
+    rmSync(linked, { recursive: true, force: true });
+  }
+});
+
 test("removeWorktree tears down both the worktree and the branch", async () => {
   const { prepareWorkdir, removeWorktree } = await import("./worktree.ts");
   const repo = await makeRepo();
