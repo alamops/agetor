@@ -1482,6 +1482,9 @@
                 "cleanRetryOf": {
                   "type": "string"
                 },
+                "capBypass": {
+                  "type": "boolean"
+                },
                 "memberReasons": {
                   "type": "array",
                   "items": {
@@ -1525,7 +1528,8 @@
                     "member-disabled",
                     "member-unavailable",
                     "manual-switch",
-                    "switch-now"
+                    "switch-now",
+                    "primary-return"
                   ]
                 }
               },
@@ -1541,6 +1545,9 @@
               "type": "null"
             }
           ]
+        },
+        "autoFailover": {
+          "type": "boolean"
         },
         "scheduledSwitch": {
           "anyOf": [

@@ -25,6 +25,8 @@ import { PROJECT_CAPABILITY_PATHSPECS } from "./ref-tree.ts";
 import { taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
 import { DISCLAIM_PREF_KEY, isDisclaimOffValue } from "./disclaim.ts";
 import { applyDisclaimPreferenceWrite } from "./disclaim-switch.ts";
+import { applyKeepAwakePreferenceWrite } from "./keep-awake.ts";
+import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { childEnv } from "./core-spawn.ts";
 import {
   tasks,
@@ -58,7 +60,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -3417,6 +3419,23 @@ export function startApiServer(
         }),
       },
 
+      "/github/pull-reviews": {
+        GET: authed(async (req) => {
+          const url = new URL(req.url);
+          const dir = url.searchParams.get("path");
+          const number = Number(url.searchParams.get("number"));
+          if (!dir) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
+          if (!Number.isInteger(number) || number <= 0) {
+            return json({ error: "valid pull request number required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const result = await gitHost.pullReviews({ dir, number });
+          if (!result.ok) {
+            return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
+          }
+          return json(result, { headers: corsHeaders(req) });
+        }),
+      },
+
       "/github/pull-review-threads": {
         GET: authed(async (req) => {
           const url = new URL(req.url);
@@ -4741,6 +4760,17 @@ export function startApiServer(
             await preferences.set(req.params.key, cleaned);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
+          if (req.params.key === KEEP_AWAKE_PREF) {
+            // Validated and normalized rather than stored opaquely: the value
+            // selects a behavior, and the in-memory controller applies it now
+            // (the setting's hint promises "no relaunch needed"). An unknown
+            // value falls back to the default instead of pinning the machine
+            // awake or asleep by accident.
+            const next = parseKeepAwakePreference(body.value);
+            await preferences.set(KEEP_AWAKE_PREF, next);
+            applyKeepAwakePreferenceWrite(next, (m) => console.log(m));
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }
           await preferences.set(req.params.key, body.value);
           return new Response(null, { status: 204, headers: corsHeaders(req) });
         }),
@@ -5394,7 +5424,16 @@ export function startApiServer(
             // Disabling needs no such trigger: getHarnessModelMap already
             // skips disabled harnesses, so it drops out of the picker
             // immediately with no probe required.
-            if (body.enabled) void refreshHarnessModels(req.params.id);
+            if (body.enabled) {
+              void refreshHarnessModels(req.params.id);
+              // A stack task blocked because this account was disabled (or
+              // because the retry cap was reached while it was away) can run
+              // again now: re-arm its countdown instead of leaving it parked
+              // until another member's reset or a manual Run.
+              void rearmRetriesAfterHarnessEnable(req.params.id).catch((err) => {
+                console.warn(`[agetor] re-arming stack retries after enabling ${req.params.id} failed:`, err);
+              });
+            }
           };
           if (!hasConfigPatch) {
             await applyEnabled();

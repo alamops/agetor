@@ -250,8 +250,8 @@ The plan's inventory (D5) as shipped. A dictated field always carries `data-dict
 
 | Kind | Where |
 |---|---|
-| prose | the four `PromptComposer` surfaces (New Task, the run panel's send box, "Work on this with Agetor", Resolve conflicts); run panel: backlog edit, custom answer, skip reason, OpenCode reject reason; `PlanDialog` edit, `DiffDialog` compose box, agent instructions (`AgentProfileFormDialog`), pipeline step instructions (`StepPanel`), human step comment (`HumanStepPanel`), two boxes in `PipelineRunView`, saved prompt text (`SavedPromptsSection`), and the multi-line boxes in `GitHubDialog` except code suggestions |
-| title | New Task title, `CreatePrsDialog` titles, `GitHubDialog` titles and one-line descriptions, `PipelineEditor` one-line description |
+| prose | the four `PromptComposer` surfaces (New Task, the run panel's send box, "Work on this with Agetor", Resolve conflicts); run panel: backlog edit, custom answer, skip reason, OpenCode reject reason; `PlanDialog` edit, `DiffDialog` compose box, the task details editor's prompt (`EditTaskDialog`), agent instructions (`AgentProfileFormDialog`), pipeline step instructions (`StepPanel`), human step comment (`HumanStepPanel`), two boxes in `PipelineRunView`, saved prompt text (`SavedPromptsSection`), and the multi-line boxes in `GitHubDialog` except code suggestions |
+| title | New Task title, `CreatePrsDialog` titles, the task details editor's title (`EditTaskDialog`), `GitHubDialog` titles and one-line descriptions, `PipelineEditor` one-line description |
 | search | the board filter (`KanbanFilters`), run panel message search, Worktrees, GitHub, Agents (`AgentProfilesSection`), Select projects |
 | no mic | harness environment, bundle JSON, OAuth codes, tokens, branches, paths, numbers, dates, names and labels, picker filters, terminal tabs, and the Settings expected-words box (speaking into the vocabulary list is not wanted) |
 

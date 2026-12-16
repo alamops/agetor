@@ -652,6 +652,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     const nextAttemptAt = Date.now();
     db.tasks.setHarnessState(task.id, {
       ...state,
+      // The user explicitly chose A earlier; the same-account retry must not
+      // turn that into an automatic-move provenance (which a later turn would
+      // use to send the task back to the primary).
+      lastMove: { from: idB, to: idA, at: Date.now(), reason: "manual-switch" },
       allExhausted: { ...state.allExhausted!, nextAttemptAt },
     });
     failover.armAutoRetry(task.id, nextAttemptAt);
@@ -665,6 +669,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(runs[1]!.agent).toBe(idA);
     expect(runs[1]!.origin).toBe("harness-swap");
     expect(runs[1]!.claudeSessionId).toBe(`fake-swap-${task.id}`);
+    // Same account: the explicit move note survives the retry and its settle.
+    const after = db.tasks.get(task.id)!;
+    expect(after.harnessState?.autoFailover).toBeUndefined();
+    expect(after.harnessState?.lastMove?.reason).toBe("manual-switch");
     await stacks.harnessStacks.clearLimitState(idA);
     await stacks.harnessStacks.clearLimitState(idB);
     await stacks.harnessStacks.delete(stack.id);

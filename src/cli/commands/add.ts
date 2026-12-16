@@ -357,7 +357,14 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
     issueSnapshot = renderIssueThreadMarkdown(thread);
     if (thread.commentsError) {
       issueWarning = thread.commentsError;
-      if (!flags.json) out(c.yellow("⚠ comments not fetched — " + thread.commentsError));
+      if (!flags.json) {
+        const partial = thread.comments.length > 0;
+        out(c.yellow(
+          partial
+            ? `⚠ comments partial — ${thread.comments.length} loaded, some could not be fetched — ${thread.commentsError}`
+            : "⚠ comments not fetched — " + thread.commentsError,
+        ));
+      }
     }
   }
 

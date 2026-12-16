@@ -178,6 +178,11 @@ multiplexer on Windows any more. What differs on Windows:
 
 ## Feature scope
 
+- **Keeping the computer awake.** **Settings → General → Power** (`keepAwake`)
+  holds sleep prevention through in-box `powershell.exe -EncodedCommand` (the
+  notifier's fixed `%SystemRoot%` path, no `.ps1` on disk) calling
+  `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` while the app
+  is open or while tasks run; see [keep-awake.md](keep-awake.md).
 - **Companion / remote access.** Official release builds compile the Companion
   dark (`COMPANION_ENABLED` is false unless `AGETOR_COMPANION_BUILD=1`), so the
   macOS-only Secure Enclave key helper is not a dependency of the Windows
@@ -204,7 +209,7 @@ multiplexer on Windows any more. What differs on Windows:
 macOS keeps the full suite. Windows has two layers:
 
 - `bun run test:win` is the Windows gate: platform/command resolution, core
-  spawn, worktrees, agents, notifier, the in-app terminal (`terminal-launch`,
+  spawn, keep-awake, worktrees, agents, notifier, the in-app terminal (`terminal-launch`,
   `terminals`), the whole agent host folder (`src/bun/host/`), background
   derivation, route policy and the app bar. It must stay green. CI runs it on `windows-latest` in the
   `windows (test:win)` job; `Release Windows` builds the installer there.

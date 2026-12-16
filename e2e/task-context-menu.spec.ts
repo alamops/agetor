@@ -250,9 +250,10 @@ test.describe("task context menu", () => {
     await expect(panel).toHaveAttribute("role", "menu");
 
     // A fresh, never-started, isolation="none" backlog task: only Open,
-    // Run, View changes, Open in Finder, and Delete apply — no branch, no
-    // PR, no active run, not in review/done, no assistant messages yet.
-    for (const action of ["open", "start", "diff", "open-in-finder", "delete"]) {
+    // Edit details, Run, View changes, Open in Finder, and Delete apply — no
+    // branch, no PR, no active run, not in review/done, no assistant messages
+    // yet.
+    for (const action of ["open", "edit", "start", "diff", "open-in-finder", "delete"]) {
       await expect(menuItem(page, action)).toBeVisible();
     }
     for (const action of [
@@ -272,7 +273,7 @@ test.describe("task context menu", () => {
     await expect(page.locator('[data-testid^="task-context-menu-view-pr"]')).toHaveCount(0);
 
     const items = panel.locator('[role="menuitem"]');
-    await expect(items).toHaveCount(5);
+    await expect(items).toHaveCount(6);
     await expect(items.last()).toHaveAttribute("data-testid", "task-context-menu-delete");
 
     await expect(menuItem(page, "open")).toBeFocused();
@@ -450,10 +451,10 @@ test.describe("task context menu", () => {
     await expect(menuItem(page, "open")).toBeFocused();
 
     // Roving focus over the fresh-backlog entry order from case (a) —
-    // open, start, diff, open-in-finder, delete: Down → second, End → last,
-    // Home → first, Up from the first wraps to the last.
+    // open, edit, start, diff, open-in-finder, delete: Down → second, End →
+    // last, Home → first, Up from the first wraps to the last.
     await page.keyboard.press("ArrowDown");
-    await expect(menuItem(page, "start")).toBeFocused();
+    await expect(menuItem(page, "edit")).toBeFocused();
     await page.keyboard.press("End");
     await expect(menuItem(page, "delete")).toBeFocused();
     await page.keyboard.press("Home");
@@ -469,9 +470,12 @@ test.describe("task context menu", () => {
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 
     // Enter activates the FOCUSED entry, not the first one: Down lands on
-    // "Run", Enter starts the task (fake driver), and it leaves Backlog.
+    // "Edit details", so a second Down lands on "Run"; Enter starts the task
+    // (fake driver), and it leaves Backlog.
     await rightClickCard(page, title);
     await expect(menuItem(page, "open")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menuItem(page, "edit")).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(menuItem(page, "start")).toBeFocused();
     await page.keyboard.press("Enter");

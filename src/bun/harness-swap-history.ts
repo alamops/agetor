@@ -14,7 +14,7 @@ export const SWAP_HISTORY_DEFAULT_LIMIT = 50;
 export const SWAP_HISTORY_MAX_LIMIT = 200;
 
 const TRIGGERS: ReadonlySet<string> = new Set<HarnessSwapTrigger>([
-  "limit", "retry", "manual", "scheduled", "unavailable", "boot-resume", "blocked",
+  "limit", "retry", "manual", "scheduled", "unavailable", "return-primary", "boot-resume", "blocked",
 ]);
 const REASONS: ReadonlySet<string> = new Set([
   "quota", "rate_limit", "insufficient_credits", "no-usable-member", "member-removed",

@@ -25,6 +25,7 @@ import { pidFilePath, dataDir } from "./db-path.ts";
 import { createRunningTasksSnapshot, quitRunningTasks } from "./running-tasks-snapshot.ts";
 import {
   freezeLaunches,
+  keepAwakeWorkActive,
   startOpencodeServerDriver,
   stopOpencodeServersOnQuit,
   stopOpencodeServerDriver,
@@ -38,6 +39,7 @@ import {
   sweepArchivedTeardowns,
   stopFxAutoResumeTimers,
   subscribeGlobal,
+  subscribeKeepAwakeActivity,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
@@ -59,6 +61,8 @@ import { requestPreviewTwinSweep } from "./preview-twins.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { coreSpawn } from "./core-spawn.ts";
+import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
+import { KEEP_AWAKE_PREF } from "../shared/keep-awake.ts";
 import { USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX, type QuitTasksChoice } from "../shared/types.ts";
 import { pollAllUsage } from "./usage/poller.ts";
 import { resolveThemePreference, resolveFontSizePreference, buildWindowHash } from "./window-url.ts";
@@ -486,6 +490,33 @@ try {
   // reconcile, whose reattach of a `server=agetor` run needs the adopted server.
   await adoptOpencodeServers();
   await dbBoot;
+  // Keep this computer awake while the app is open (Settings → General →
+  // Power; src/bun/keep-awake.ts). The preference read is best-effort: the
+  // default is on, so a failed read must neither disable the feature nor fail
+  // boot. Starting here — after the database is up, before the long restore
+  // below — covers the whole window in which the user can run agents.
+  let keepAwakePref: string | null = null;
+  try {
+    keepAwakePref = await preferences.get(KEEP_AWAKE_PREF);
+  } catch (err) {
+    console.warn("[agetor] could not read the keep-awake preference:", err);
+  }
+  // `isActive` matters in "while tasks are running" mode (and is ignored in
+  // the default "while Agetor is open" mode, which holds unconditionally).
+  initKeepAwake({
+    role: "app",
+    pref: keepAwakePref,
+    isActive: () => keepAwakeWorkActive(),
+    subscribe: (onChange) => {
+      const offGlobal = subscribeGlobal(() => onChange());
+      const offActivity = subscribeKeepAwakeActivity(() => onChange());
+      return () => {
+        offGlobal();
+        offActivity();
+      };
+    },
+    log: (m) => console.log(m),
+  });
   // Before the gate opens: every live step's parent is known when its first card registers.
   await preloadPipelineParents();
   await reconcileOrphans();
@@ -899,6 +930,10 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 process.on("exit", stopFxAutoResumeTimers);
 // A direct `fx acp` child dies with the core (an fx on an agent host is not touched).
 process.on("exit", reapLiveFxProcs);
+// Release the sleep assertion synchronously on the way out (the helper also
+// self-terminates — caffeinate waits on this pid, Linux reads EOF — but this
+// closes the gap on a normal quit).
+process.on("exit", stopKeepAwake);
 // Same for the harness-stack all-exhausted retry timers: the persisted
 // schedules stay, and the next boot re-arms them.
 process.on("exit", () => {

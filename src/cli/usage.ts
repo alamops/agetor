@@ -386,9 +386,9 @@ export const USAGE: Record<string, string> = {
   "harness stack history": `usage: agetor harness stack history <stack> [--limit <n>] [--before <cursor>]
 
   List the stack's account moves and blocked outcomes, newest first (limit,
-  retry, manual, scheduled, unavailable, resumed after restart, blocked), each
-  with its task. When more remain, the last line gives the --before cursor.
-  --json prints the page { events, nextCursor }.`,
+  retry, manual, scheduled, unavailable, back to primary, resumed after
+  restart, blocked), each with its task. When more remain, the last line gives
+  the --before cursor. --json prints the page { events, nextCursor }.`,
 
   "harness stack rm": `usage: agetor harness stack rm <stack>
 

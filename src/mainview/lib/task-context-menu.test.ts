@@ -46,6 +46,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
  *  Used to assert every entry lands in the group the plan assigns it. */
 const ACTION_GROUP: Record<TaskMenuAction, TaskMenuGroup> = {
   open: "primary",
+  edit: "primary",
   "open-pipeline": "primary",
   "review-pipeline": "primary",
   start: "primary",
@@ -72,11 +73,11 @@ const ACTION_GROUP: Record<TaskMenuAction, TaskMenuGroup> = {
 const actions = (entries: ReturnType<typeof buildTaskContextMenu>) => entries.map((e) => e.action);
 
 describe("buildTaskContextMenu", () => {
-  test("backlog task, nothing set -> open, start, diff, open-in-finder, delete", () => {
+  test("backlog task, nothing set -> open, edit, start, diff, open-in-finder, delete", () => {
     const task = makeTask();
     const entries = buildTaskContextMenu(task, { isOpen: false });
 
-    expect(actions(entries)).toEqual(["open", "start", "diff", "open-in-finder", "delete"]);
+    expect(actions(entries)).toEqual(["open", "edit", "start", "diff", "open-in-finder", "delete"]);
 
     // delete is last and danger-styled.
     const last = entries[entries.length - 1]!;
@@ -94,7 +95,7 @@ describe("buildTaskContextMenu", () => {
     const task = makeTask({ column: "review", hasOpenableRun: true });
     const entries = buildTaskContextMenu(task, { isOpen: false });
 
-    expect(actions(entries)).toEqual(["open", "mark-done", "diff", "open-in-finder", "delete"]);
+    expect(actions(entries)).toEqual(["open", "edit", "mark-done", "diff", "open-in-finder", "delete"]);
     expect(actions(entries)).not.toContain("start");
     expect(entries.find((e) => e.action === "mark-done")?.label).toBe("Mark done");
   });
@@ -121,7 +122,7 @@ describe("buildTaskContextMenu", () => {
     const task = makeTask({ column: "ready", pendingInteractionCount: 1 });
     const entries = buildTaskContextMenu(task, { isOpen: false });
 
-    expect(actions(entries)).toEqual(["open", "diff", "open-in-finder", "delete"]);
+    expect(actions(entries)).toEqual(["open", "edit", "diff", "open-in-finder", "delete"]);
     expect(actions(entries)).not.toContain("start");
     expect(actions(entries)).not.toContain("stop");
   });
@@ -130,7 +131,7 @@ describe("buildTaskContextMenu", () => {
     const task = makeTask({ column: "done", hasOpenableRun: true });
     const entries = buildTaskContextMenu(task, { isOpen: false });
 
-    expect(actions(entries)).toEqual(["open", "archive", "diff", "open-in-finder", "delete"]);
+    expect(actions(entries)).toEqual(["open", "edit", "archive", "diff", "open-in-finder", "delete"]);
     expect(actions(entries)).not.toContain("mark-done");
     expect(entries.find((e) => e.action === "archive")?.label).toBe("Archive");
   });
@@ -157,6 +158,7 @@ describe("buildTaskContextMenu", () => {
 
     expect(actions(entries)).toEqual([
       "open",
+      "edit",
       "start",
       "diff",
       "open-in-finder",
@@ -238,7 +240,7 @@ describe("buildTaskContextMenu", () => {
       const task = makeTask({ issueUrl: "https://github.com/o/r/issues/9" });
       const entries = buildTaskContextMenu(task, { isOpen: false });
 
-      expect(actions(entries)).toEqual(["open", "start", "diff", "open-in-finder", "view-issue", "delete"]);
+      expect(actions(entries)).toEqual(["open", "edit", "start", "diff", "open-in-finder", "view-issue", "delete"]);
       const openInFinderIdx = actions(entries).indexOf("open-in-finder");
       const viewIssueIdx = actions(entries).indexOf("view-issue");
       expect(viewIssueIdx).toBe(openInFinderIdx + 1);
@@ -257,6 +259,7 @@ describe("buildTaskContextMenu", () => {
 
       expect(actions(entries)).toEqual([
         "open",
+        "edit",
         "start",
         "diff",
         "open-in-finder",
@@ -305,7 +308,7 @@ describe("buildTaskContextMenu", () => {
       const task = makeTask({ column: "ready", fxRecovery: pausedFxRecovery() });
       const entries = buildTaskContextMenu(task, { isOpen: false });
 
-      expect(actions(entries)).toEqual(["open", "start", "resume-recovery", "diff", "open-in-finder", "delete"]);
+      expect(actions(entries)).toEqual(["open", "edit", "start", "resume-recovery", "diff", "open-in-finder", "delete"]);
       const entry = entries.find((e) => e.action === "resume-recovery")!;
       expect(entry.label).toBe("Resume paused response");
       expect(entry.group).toBe("primary");
@@ -365,6 +368,7 @@ describe("buildTaskContextMenu", () => {
 
       expect(actions(entries)).toEqual([
         "open",
+        "edit",
         "start",
         "resume-recovery",
         "cancel-auto-resume",
@@ -409,6 +413,7 @@ describe("buildTaskContextMenu", () => {
 
     expect(actions(entries)).toEqual([
       "open",
+      "edit",
       "mark-done",
       "diff",
       "open-in-finder",

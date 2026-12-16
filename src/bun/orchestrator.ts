@@ -225,6 +225,7 @@ import {
   dropDeferredOpencodeWake,
   forgetOpencodeServerTurn,
   hasDeferredOpencodeWake,
+  hasLingeringOpencodeTurns,
   hasOpencodeServerTurn,
   initOpencodeServerOrchestrator,
   interruptOpencodeSessionsOfDroppedTask,
@@ -1066,6 +1067,29 @@ export function subscribeGlobal(fn: GlobalListener): () => void {
 }
 
 /**
+ * Keep-awake-only activity edges (docs/architecture/keep-awake.md): a
+ * background agent settling (the last one included), a parked background
+ * agent appearing, or a done handler leaving `active` while its settle work
+ * continues. Not a `GlobalEvent`: no SSE client, toast, OS notification or
+ * TUI sees it; it only prompts the keep-awake controller to re-check.
+ */
+type KeepAwakeActivityListener = () => void;
+const keepAwakeActivityListeners = new Set<KeepAwakeActivityListener>();
+export function subscribeKeepAwakeActivity(fn: KeepAwakeActivityListener): () => void {
+  keepAwakeActivityListeners.add(fn);
+  return () => keepAwakeActivityListeners.delete(fn);
+}
+function noteKeepAwakeActivityChanged(): void {
+  for (const fn of keepAwakeActivityListeners) {
+    try {
+      fn();
+    } catch (err) {
+      console.error("[agetor] keep-awake activity listener threw:", err);
+    }
+  }
+}
+
+/**
  * Pipeline-runner-only report of a settle the global bus deliberately never
  * carries: a STEP task's run that finished after it was displaced as the
  * task's current run (`task.runId !== runId` — e.g. a continuation a
@@ -1461,6 +1485,11 @@ const userStoppedHeldTasks = new Set<string>();
 
 async function maybeReleaseHeldTask(taskId: string, optsIn: { stopped?: boolean } = {}): Promise<void> {
   const opts = { stopped: optsIn.stopped === true || userStoppedHeldTasks.has(taskId) };
+  // Every background-agent settle, including the last one, re-checks the
+  // keep-awake activity signal (docs/architecture/keep-awake.md). The caller
+  // already settled the row before firing this hook; an early return still
+  // means that row is no longer running.
+  noteKeepAwakeActivityChanged();
   // A delete or archive tearing the task's session down settles its subagent
   // rows on the way out; moving the card to `review` then would fire a column
   // event, a toast, an OS notification and the pipeline runner's column
@@ -1525,6 +1554,10 @@ async function maybeReleaseHeldTask(taskId: string, optsIn: { stopped?: boolean 
  * override.
  */
 async function pullBackParkedTask(taskId: string): Promise<void> {
+  // A background agent discovered on a parked card is new work the keep-awake
+  // assertion should see even when the card stays where it is (the failed,
+  // blocked case), so refresh before the narrow review→running move below.
+  noteKeepAwakeActivityChanged();
   const task = await tasks.get(taskId);
   if (!task || task.column !== "review" || task.runId == null) return;
   // A task on an agent host is pulled back by its host's task list alone: a transcript row that says running while the
@@ -6557,6 +6590,9 @@ async function executeStackSwap(args: {
     pendingSwap,
     allExhausted: carried,
     lastMove: null,
+    // A provider limit moved the task here automatically; only such a move is
+    // eligible to return to the primary later (`prepareTaskHarness`).
+    autoFailover: true,
     // A request scheduled before this state write must survive it; it is
     // consumed by the limit settle (or the successor's turn end), never lost.
     ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
@@ -6900,7 +6936,18 @@ async function spawnSwapContinuation(args: {
   const retryMarker = (await tasks.get(taskId))?.harnessState?.allExhausted;
   if (retryMarker) {
     await patchTaskState(taskId, (state) => (
-      state.allExhausted ? { allExhausted: { ...state.allExhausted, inFlight: true, attemptRunId: newRunId } } : {}
+      state.allExhausted
+        ? {
+          allExhausted: {
+            ...state.allExhausted,
+            inFlight: true,
+            attemptRunId: newRunId,
+            // The successor is now durably identified: the one-shot grant has
+            // been spent, so a later failure keeps the normal cap.
+            capBypass: undefined,
+          },
+        }
+        : {}
     ));
   }
   // The move committed and its successor run exists: one history row, with both
@@ -7493,7 +7540,52 @@ async function endTurnSettle(runId: string, taskId: string): Promise<void> {
     if ((await tasks.get(taskId))?.harnessState?.scheduledSwitch) settleWaitingScheduledSwitch(taskId);
   } catch (err) {
     console.warn(`[agetor] settling a waiting account switch for ${taskId} failed:`, err);
+  } finally {
+    // The main-turn handle has been out of `active` for the whole settle
+    // chain; re-check now that the chain is over. Background agents may still
+    // hold the task, and that is exactly what keep-awake must keep counting.
+    noteKeepAwakeActivityChanged();
   }
+}
+
+/**
+ * Whether this core has agent work that should keep the computer awake
+ * (docs/architecture/keep-awake.md): a live or starting run, a done handler
+ * still settling after leaving `active`, an OpenCode turn lingering for
+ * background children, or background agents still holding a task.
+ *
+ * Deliberately separate from `activeRunCount()`: that counts the runs this
+ * process drives (Compact, quit prompts) and must not include settled turns
+ * or DB-held background work. This signal is used only by the keep-awake
+ * controller's "while tasks are running" and headless behavior.
+ *
+ * Returns a boolean synchronously when in-memory work settles the answer;
+ * otherwise returns the background-hold read as a promise, so a probe never
+ * blocks the event loop.
+ */
+export function keepAwakeWorkActive(): boolean | Promise<boolean> {
+  if (activeRunCount() > 0 || launchesInFlight() > 0 || settlingTurnRuns.size > 0) return true;
+  if (hasLingeringOpencodeTurns()) return true;
+  if (hasHostHeldWork()) return true;
+  return hasBackgroundAgentHolds();
+}
+
+/** Any task whose agent host reports held background work (its SDK task list, a wake-up Claude scheduled), or whose
+ *  host the boot could not attach yet: work an agent host runs without a subagent row, read from memory like
+ *  {@link hostHoldOf}. */
+function hasHostHeldWork(): boolean {
+  if (heldHostRetries.size > 0) return true;
+  for (const taskId of hostBackedTasks) if (hostHoldOf(taskId) === true) return true;
+  return false;
+}
+
+/** Any task whose background agents still hold it — the #92 hold or a failed
+ *  turn's blocked card — using the same predicate account switches use. */
+async function hasBackgroundAgentHolds(): Promise<boolean> {
+  for (const taskId of await subagents.taskIdsWithRunning()) {
+    if (await backgroundAgentsHoldTask(taskId)) return true;
+  }
+  return false;
 }
 
 /**
@@ -8772,7 +8864,10 @@ async function recoverFailedHarnessAutoRetry(taskId: string): Promise<void> {
     if (!state || !live) return KEEP_TASK_STATE;
     exhausted = live;
     attempts = Math.min(live.attempts + 1, HARNESS_STACK_RETRY_MAX);
-    return { ...state, allExhausted: { ...live, attempts, inFlight: false, nextAttemptAt: 0 } };
+    return {
+      ...state,
+      allExhausted: { ...live, attempts, capBypass: undefined, inFlight: false, nextAttemptAt: 0 },
+    };
   });
   if (!exhausted) return;
   const spent = exhausted as NonNullable<TaskHarnessState["allExhausted"]>;
@@ -8895,7 +8990,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   }
   const exhausted = task.harnessState?.allExhausted;
   if (!exhausted) return;
-  if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX) return;
+  if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) return;
   if (await runs.hasRunning(taskId) || await backgroundAgentsHoldTask(taskId)) {
     // A turn is live (an adopted continuation, a reattached run), or background
     // agents (after a succeeded or a failed turn) still run in the REPL a
@@ -8939,16 +9034,25 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
     return;
   }
   const liveResolved = await harnessStacks.resolveForTask(live);
-  if (!liveResolved) {
+  if (!liveResolved || liveResolved.stack.members.length < 2) {
+    // The stack is gone, or an edit cut it to one account: that behaves like a
+    // lone account (no failover), so this retry must never start. Drop the
+    // countdown/state instead of letting a one-member stack retry in place.
     await endCleanRetry(taskId);
     await patchTaskState(taskId, { allExhausted: null });
+    cancelAutoRetry(taskId);
     return;
   }
   const { stack, current } = liveResolved;
   const now = Date.now();
   const plan = await planRetryMember(live, { now });
   if (plan.kind !== "next") {
-    await planExhaustedTracked(taskId, plan, now, { startedThisAttempt: false });
+    // The granted cap bypass has not been spent: keep it while re-arming for
+    // the cooling accounts, so their cooldown expiry starts that retry.
+    await planExhaustedTracked(taskId, plan, now, {
+      startedThisAttempt: false,
+      capBypass: live.harnessState?.allExhausted?.capBypass === true,
+    });
     return;
   }
   const toHarness = await resolveHarness(plan.member.harnessId);
@@ -9019,9 +9123,24 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
       // exhausted, so the cap counts started retries rather than timer
       // firings. No `attemptRunId` yet — the successor stamps it right after
       // its run row exists, and a crash before that is a mid-spawn
-      // interruption to re-arm, not a settle.
-      allExhausted: { ...(state?.allExhausted ?? exhausted), inFlight: true, attemptRunId: undefined, nextAttemptAt: 0 },
-      lastMove: null,
+      // interruption to re-arm, not a settle. An unspent `capBypass` grant
+      // stays set through this pre-insertion window; `spawnSwapContinuation`
+      // consumes it when it stamps the successor's `attemptRunId`, so a crash
+      // here can still recover the granted retry.
+      allExhausted: {
+        ...(state?.allExhausted ?? exhausted),
+        inFlight: true,
+        attemptRunId: undefined,
+        nextAttemptAt: 0,
+      },
+      lastMove: sameAccount ? (state?.lastMove ?? null) : null,
+      // A same-account retry does not change which account the task is on:
+      // preserve the move provenance so an explicit backup choice stays
+      // explicit (and an automatic move stays eligible to return). Only a
+      // retry that actually moves the task records a new automatic move.
+      ...(sameAccount
+        ? (state?.autoFailover ? { autoFailover: true } : {})
+        : { autoFailover: true }),
       ...(state?.scheduledSwitch ? { scheduledSwitch: state.scheduledSwitch } : {}),
     }),
   });
@@ -9161,22 +9280,31 @@ setHarnessFailoverHooks({
 });
 
 /**
- * A cooldown row of `harnessId` was cleared by the user: every blocked stack
- * task waiting on a limit gets its member reasons refreshed and its retry
- * countdown re-armed a short backoff out, so the cleared account is tried
- * soon instead of at the old reset time. An attempt is not spent. A task that
- * is mid-retry, blocked for lack of any usable member (nothing a cooldown
- * clear fixes), past the attempt cap, or archived is left alone. Returns how
- * many tasks were re-armed.
+ * Re-arm blocked stack tasks that can be helped by a change to `harnessId`.
+ * Shared by the two user actions that make an account usable again: clearing
+ * its cooldown and enabling it. An attempt is not spent; a live retry
+ * (`inFlight`) and an archived task are left alone.
  */
-export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise<number> {
+async function rearmBlockedStackTasks(
+  harnessId: string,
+  opts: {
+    /** A no-usable-member block is a missing/broken account; only an enable fixes it. */
+    includeNoUsableMember: boolean;
+    /** An enable is new evidence: let even a task at the retry cap try once more. */
+    bypassAttemptCap: boolean;
+    line: (label: string) => string;
+  },
+): Promise<number> {
   let count = 0;
   for (const task of await tasks.list()) {
     const ex = task.harnessState?.allExhausted;
-    if (!ex || ex.inFlight || ex.reason === "no-usable-member") continue;
-    if (task.archivedAt != null || ex.attempts >= HARNESS_STACK_RETRY_MAX) continue;
+    if (!ex || ex.inFlight) continue;
+    if (!opts.includeNoUsableMember && ex.reason === "no-usable-member") continue;
+    if (task.archivedAt != null) continue;
+    if (!opts.bypassAttemptCap && ex.attempts >= HARNESS_STACK_RETRY_MAX) continue;
     const resolved = await harnessStacks.resolveForTask(task);
-    if (!resolved || !resolved.stack.members.some((m) => m.harnessId === harnessId)) continue;
+    if (!resolved || resolved.stack.members.length < 2) continue;
+    if (!resolved.stack.members.some((m) => m.harnessId === harnessId)) continue;
     const now = Date.now();
     const at = now + retryMinMs();
     const memberReasons = await memberReasonsFor(resolved.stack, task, now, { includeCurrent: true });
@@ -9186,6 +9314,11 @@ export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise
           allExhausted: {
             ...state.allExhausted,
             nextAttemptAt: at,
+            // At the cap, this user action grants exactly one more start;
+            // `fireHarnessAutoRetryInner` clears the marker when it begins.
+            ...(opts.bypassAttemptCap && state.allExhausted.attempts >= HARNESS_STACK_RETRY_MAX
+              ? { capBypass: true }
+              : {}),
             ...(memberReasons.length > 0 ? { memberReasons } : {}),
           },
         }
@@ -9194,10 +9327,42 @@ export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise
     armAutoRetry(task.id, at);
     const label = (await harnesses.getByIdOrKind(harnessId))?.label ?? harnessId;
     const runId = await noteRunIdOf(task.id);
-    if (runId) await saveStatusLineQuietly(runId, task.id, `cooldown cleared on ${label} — retrying soon`);
+    if (runId) await saveStatusLineQuietly(runId, task.id, opts.line(label));
     count++;
   }
   return count;
+}
+
+/**
+ * A cooldown row of `harnessId` was cleared by the user: every blocked stack
+ * task waiting on a limit gets its member reasons refreshed and its retry
+ * countdown re-armed a short backoff out, so the cleared account is tried
+ * soon instead of at the old reset time. An attempt is not spent. A task that
+ * is mid-retry, blocked for lack of any usable member (nothing a cooldown
+ * clear fixes), past the attempt cap, or archived is left alone. Returns how
+ * many tasks were re-armed.
+ */
+export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise<number> {
+  return rearmBlockedStackTasks(harnessId, {
+    includeNoUsableMember: false,
+    bypassAttemptCap: false,
+    line: (label) => `cooldown cleared on ${label} — retrying soon`,
+  });
+}
+
+/**
+ * `harnessId` was enabled again: a blocked stack task that was waiting for it
+ * (a `no-usable-member` block, a capped retry, or a countdown at another
+ * member's later reset) is re-armed immediately, so enabling the primary
+ * really returns its tasks to it instead of leaving them parked on a backup
+ * until that backup's own reset. Returns how many tasks were re-armed.
+ */
+export async function rearmRetriesAfterHarnessEnable(harnessId: string): Promise<number> {
+  return rearmBlockedStackTasks(harnessId, {
+    includeNoUsableMember: true,
+    bypassAttemptCap: true,
+    line: (label) => `${label} is available again — retrying soon`,
+  });
 }
 
 /**

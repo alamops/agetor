@@ -178,6 +178,7 @@ function auxiliaryRoutes(): StubRoute[] {
     },
     { method: "GET", path: new RegExp(`^${REPO_PATH}/pulls/42/commits$`), body: [] },
     { method: "GET", path: new RegExp(`^${REPO_PATH}/pulls/42/comments$`), body: [] },
+    { method: "GET", path: new RegExp(`^${REPO_PATH}/pulls/42/reviews$`), body: [] },
     { method: "GET", path: new RegExp(`^${REPO_PATH}/issues/42/comments$`), body: [] },
     { method: "GET", path: new RegExp(`^${REPO_PATH}/commits/[^/]+/check-runs$`), body: { check_runs: [] } },
     { method: "GET", path: new RegExp(`^${REPO_PATH}/commits/[^/]+/status$`), body: { state: "success", statuses: [] } },
