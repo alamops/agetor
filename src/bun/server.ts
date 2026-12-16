@@ -6746,12 +6746,14 @@ export function startApiServer(
             prompt: body.prompt,
             references,
             ...(repositories.value ? { repositories: repositories.value } : {}),
-          }, { createdByCli: callerOf(req) === "cli" });
+          }, {
+            createdByCli: callerOf(req) === "cli",
+            // The person typed this prompt; `createTask` drops it for an issue-seeded prompt, which carries the issue's text.
+            ...(typedByPerson(req, promptTyped) && typeof body.prompt === "string" ? { typedPrompt: body.prompt } : {}),
+          });
           if ("error" in result) {
             return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           }
-          // The person typed this prompt (an issue-seeded prompt carries the issue's text, so it never counts).
-          if (typedByPerson(req, promptTyped) && !result.task.issueUrl) await tasks.markPromptTyped(result.task.id, body.prompt);
           return json(await withRunningSubagents(result.task), { headers: corsHeaders(req) });
         }),
       },
@@ -7067,15 +7069,13 @@ export function startApiServer(
           try {
             // An edit the person typed keeps a prompt theirs, but never makes one theirs that was not: a word changed in a
             // prompt a program wrote leaves the rest of it in place.
-            const keepsTyped = typeof patch.prompt === "string" && patch.prompt !== before.prompt
-              && typedByPerson(req, rawPatch?.promptTyped) && await tasks.promptTyped(before.id, before.prompt);
-            const updated = await tasks.update(req.params.id, { ...patch, ...pickReset });
+            // `tasks.update` decides from the flag the row holds when it writes, in the same statement (migration 104).
+            const keepPromptTyped = typeof patch.prompt === "string" && typedByPerson(req, rawPatch?.promptTyped);
+            const updated = await tasks.update(req.params.id, { ...patch, ...pickReset }, { keepPromptTyped });
             if (!updated) {
               await clearManualAccountSwitch(before.id);
               return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
             }
-            // `tasks.update` cleared the flag with the changed prompt (migration 104).
-            if (keepsTyped && typeof patch.prompt === "string") await tasks.markPromptTyped(req.params.id, patch.prompt);
             // A manual move (drag, `agetor move`) emits no global `column` event,
             // so the notification hooks never see a card leave `blocked` this
             // way. Its reason-family OS entry goes with the block.

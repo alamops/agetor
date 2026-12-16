@@ -13594,6 +13594,8 @@ export interface CreateTaskInternal {
   resolvedAgentProfile?: AgentProfile;
   /** The request came with the CLI token, so a program may have made it (`tasks.attended`). Set from the authorized caller. */
   createdByCli?: boolean;
+  /** The prompt text the person typed (migration 104), recorded in the same INSERT. Ignored for an issue-seeded task. */
+  typedPrompt?: string;
 }
 
 /**
@@ -14197,7 +14199,10 @@ export async function createTask(
     createdAt: now,
     updatedAt: now,
     archivedAt: null,
-  }, { createdByCli: internal.createdByCli === true });
+  }, {
+    createdByCli: internal.createdByCli === true,
+    ...(internal.typedPrompt !== undefined && !validatedIssueUrl ? { typedPrompt: internal.typedPrompt } : {}),
+  });
 
   // Write the full thread snapshot (issue body + every fetched comment) to
   // its own per-task directory and reference it, so the agent can read the

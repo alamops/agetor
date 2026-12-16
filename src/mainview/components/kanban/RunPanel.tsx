@@ -2758,7 +2758,15 @@ function RunPanelBody({
   // once the box is empty. A ref: nothing renders from it. Every place that
   // sets `input` from a draft or clears it writes this too.
   const insertedTextRef = useRef(false);
-  const noteTextInserted = useCallback(() => { insertedTextRef.current = true; }, []);
+  // Bumped when the marker turns on, so the debounced autosave below runs even
+  // when the text did not change (a past message identical to the composer's
+  // text): the saved draft must carry `inserted` before a crash can lose it.
+  const [insertedRev, setInsertedRev] = useState(0);
+  const noteTextInserted = useCallback(() => {
+    if (insertedTextRef.current) return;
+    insertedTextRef.current = true;
+    setInsertedRev((n) => n + 1);
+  }, []);
   const onComposerChange = useCallback((next: string) => {
     if (!next.trim()) insertedTextRef.current = false;
     setInput(next);
@@ -2983,7 +2991,7 @@ function RunPanelBody({
       writeDraft(task.id, next);
     }, 600);
     return cancelDraftSaveTimer;
-  }, [input, sendRefs, task.id]);
+  }, [input, sendRefs, insertedRev, task.id]);
 
   // Flush on unmount (close of the details modal, after the 250ms exit
   // animation drops `mountedTask`) — a crash or an abrupt close shouldn't

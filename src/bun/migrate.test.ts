@@ -3394,3 +3394,21 @@ test("104: every message and prompt already stored counts as not typed by the pe
   expect(db.query(`SELECT typed FROM queued_inputs WHERE id = 'q1'`).get()).toEqual({ typed: 0 });
   db.close();
 });
+
+test("104 marks every non-empty draft saved before the inserted flag as inserted, and keeps its text and references", () => {
+  const db = new Database(":memory:");
+  migrateThrough(db, "103_trusted_repositories_not_imported");
+  const insert = db.prepare(`INSERT INTO tasks (id, title, prompt, "column", agent, workdir, draft, created_at, updated_at) VALUES (?, 't', 'p', 'ready', 'claude-code', '/w', ?, 1, 1)`);
+  const refs = [{ path: "/w/a.ts", kind: "file" }];
+  insert.run("legacy", JSON.stringify({ text: "from a script", references: refs }));
+  insert.run("empty", JSON.stringify({ text: "", references: [] }));
+  insert.run("none", null);
+  insert.run("broken", "not json");
+  migrate(db, migrations);
+  const draft = (id: string) => db.query<{ d: string | null }, [string]>(`SELECT draft AS d FROM tasks WHERE id = ?`).get(id)?.d ?? null;
+  expect(JSON.parse(draft("legacy") ?? "null")).toEqual({ text: "from a script", references: refs, inserted: true });
+  expect(JSON.parse(draft("empty") ?? "null")).toEqual({ text: "", references: [] });
+  expect(draft("none")).toBeNull();
+  expect(draft("broken")).toBe("not json");
+  db.close();
+});

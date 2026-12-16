@@ -267,8 +267,10 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       ).all(parentId);
       return rows.map((r) => toTask(r));
     },
-    /** `createdByCli` (migration 104): the CLI token asked for this task. Written here only; never part of `Task`. */
-    insert(t: Task, opts: { createdByCli?: boolean } = {}): Task {
+    /** `createdByCli` (migration 104): the CLI token asked for this task. Written here only; never part of `Task`.
+     *  `typedPrompt`: the prompt text the person typed; the row's `prompt_typed` is set in this same INSERT when it is
+     *  exactly `t.prompt`, so there is no moment when the task exists without its flag. */
+    insert(t: Task, opts: { createdByCli?: boolean; typedPrompt?: string } = {}): Task {
       conn.run(
         `INSERT INTO tasks
          (id, title, prompt, "column", agent, workdir, isolation, task_type,
@@ -279,8 +281,8 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           checkout_branch,
           repositories, issue_repo_path,
           last_assistant_event_id, last_seen_event_id,
-          run_id, created_at, updated_at, archived_at, created_by_cli)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          run_id, created_at, updated_at, archived_at, created_by_cli, prompt_typed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           t.id, t.title, t.prompt, t.column, t.agent, t.workdir, t.isolation,
           t.taskType,
@@ -317,6 +319,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           null, null,
           t.runId, t.createdAt, t.updatedAt, t.archivedAt ?? null,
           opts.createdByCli === true ? 1 : 0,
+          opts.typedPrompt !== undefined && opts.typedPrompt === t.prompt ? 1 : 0,
         ],
       );
       // Round-trip via `get` so the returned shape carries the computed
@@ -327,7 +330,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
     /** `fast` is excluded from the patch type: it is only the derived echo of
      *  `speed` (the column migration 072 dropped), so a caller changes the tier
      *  through `speed` alone. */
-    update(id: string, patch: Partial<Omit<Task, "fast">>): Task | null {
+    update(id: string, patch: Partial<Omit<Task, "fast">>, opts: { keepPromptTyped?: boolean } = {}): Task | null {
       const current = this.get(id);
       if (!current) return null;
       const next: Task = { ...current, ...patch, id, updatedAt: Date.now() };
@@ -403,7 +406,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
          title=?, prompt=?, "column"=?, agent=?, workdir=?, isolation=?, task_type=?,
          branch=?, branch_source=?, worktree_path=?, base_ref=?, issue_url=?, mode=?, model=?, effort=?, speed=?, max_mode=?, opencode_server=?, refs=?, backlog=?, draft=?, plans=?, todo_progress=?,
          run_id=?, updated_at=?, archived_at=?,
-         prompt_typed = CASE WHEN prompt IS ? AND refs IS ? THEN prompt_typed ELSE 0 END
+         prompt_typed = CASE WHEN ? = 1 OR (prompt IS ? AND refs IS ?) THEN prompt_typed ELSE 0 END
        WHERE id=?`,
         [
           next.title, next.prompt, next.column, next.agent, next.workdir, next.isolation,
@@ -417,7 +420,11 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           next.todoProgress ? JSON.stringify(next.todoProgress) : null,
           next.runId, next.updatedAt, next.archivedAt ?? null,
           // `prompt_typed` (migration 104): a prompt or references this UPDATE changes are no longer what the person saved,
-          // so the flag is cleared (SQLite reads the old values on the right-hand side). Only `markPromptTyped` sets it.
+          // so the flag is cleared (SQLite reads the old values on the right-hand side). Only `markPromptTyped` and
+          // `insert` set it. `keepPromptTyped`: the person typed this edit, so the row keeps the flag it holds at the moment
+          // of this write (never sets one it lacks), in this one statement, so no other write can land between the
+          // check and the change.
+          opts.keepPromptTyped === true ? 1 : 0,
           next.prompt,
           JSON.stringify(next.references ?? []),
           id,
