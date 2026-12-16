@@ -7182,7 +7182,7 @@ export function startApiServer(
           // the next owner, not a bad request.
           const status = !("error" in result)
             ? 200
-            : result.code === "imported-session"
+            : result.code === "imported-session" || result.code === "legacy-session"
             ? 409
             : result.code === "launches-frozen"
             ? 503

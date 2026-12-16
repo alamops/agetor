@@ -1,4 +1,4 @@
-import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
+import { test, expect, beforeEach, afterEach, afterAll, beforeAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -77,6 +77,12 @@ const ENV_KEYS_RESET_PER_TEST = [
   "AGETOR_FX_ARGS", "AGETOR_ANTIGRAVITY_ARGS", "AGETOR_OPENCODE_ARGS", "AGETOR_FX_DRIVER",
 ] as const;
 const envBeforeFile = new Map(ENV_KEYS_RESET_PER_TEST.map((k) => [k, process.env[k]] as const));
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 afterAll(() => {
   for (const [k, v] of envBeforeFile) {
     if (v === undefined) delete process.env[k];
@@ -3741,3 +3747,6 @@ test("the fake MCP delegate turn calls the registered server with its token, and
     else process.env.AGETOR_CLAUDE_DRIVER = prevDriver;
   }
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

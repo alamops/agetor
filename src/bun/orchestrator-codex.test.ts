@@ -3,7 +3,7 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect, beforeAll } from "bun:test";
+import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,6 +18,12 @@ process.env.AGETOR_CODEX_DRIVER = "fake";
 // Availability probe (`checkHarness`) still runs in startTask; point the codex
 // bin at /bin/echo so `--version` succeeds on CI hosts without codex.
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // These tests rely on the fake's default ~20ms resolve window; another file
@@ -152,3 +158,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (codex, busy) queues the follow-up; 
     delete process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS;
   }
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

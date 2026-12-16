@@ -1726,6 +1726,7 @@ async function retryActiveExecutions(
   if (retryable.length === 0) return { error: RESULTS_SENDING_ERROR };
 
   let first: { runId: string; pending?: true } | null = null;
+  let heldByOldSession: string | null = null;
   for (const t of retryable) {
     const owedRunId = await undeliveredResultsRunId(run, t);
     if (owedRunId !== null) {
@@ -1740,6 +1741,7 @@ async function retryActiveExecutions(
       first ??= { runId: owedRunId, pending: true };
       continue;
     }
+    const blockedBefore = run.blocked;
     run.blocked = run.blocked.filter((b) => b.taskId !== t.taskId);
     // D11: the attempt window starts here. Taken just BEFORE `startTask` (the
     // new run's `startedAt` is therefore at or after it) and recorded only on
@@ -1756,6 +1758,12 @@ async function retryActiveExecutions(
       // above (no block, left alone) rather than recording a step-failed
       // block against a turn that's actually in flight.
       if (isStartTaskLiveRefusal(started.error)) continue;
+      // A session an earlier build left still works on the step: nothing failed. What was blocked stays, and the click says why.
+      if (started.code === "legacy-session") {
+        run.blocked = blockedBefore;
+        heldByOldSession = started.error;
+        continue;
+      }
       upsertBlocked(run, { taskId: t.taskId, stepId: t.stepId, kind: "step-failed", message: started.error });
     } else {
       // The new attempt starts without the old one's helpers. Only now that it
@@ -1774,7 +1782,7 @@ async function retryActiveExecutions(
   }
   checkJoinIncomplete(run);
   await persist(parent.id, run);
-  return first ?? { error: "retry failed for every blocked step" };
+  return first ?? { error: heldByOldSession ?? "retry failed for every blocked step" };
 }
 
 /** Re-attempt every run-level `pending` block (`step-cap`/`profile-missing`/

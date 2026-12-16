@@ -5,11 +5,14 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "csdk-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "CLAUDE_AGENT_SDK_VERSION", "NoDefaultCurrentDirectoryInExePath"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -21,7 +24,8 @@ const { waitUntil } = await import("./host-test-util.ts");
 const { pidAlive } = await import("./host-test-util.ts");
 
 afterAll(() => {
-  rmSync(ROOT, { recursive: true, force: true });
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
+  restoreEnv();
 });
 
 const t = test.skipIf(AGETOR_WINDOWS_SKIP);

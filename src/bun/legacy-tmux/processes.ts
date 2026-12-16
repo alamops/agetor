@@ -427,8 +427,19 @@ export function systemProcessDeps(dataDirPath: string): ProcessDeps {
 
 export const procIdOf = (p: ProcInfo): ProcId => ({ pid: p.pid, start: p.start, cmd: p.cmd });
 
+/** What has been noted already: a process that is asked about again every second is noted once (N30). */
+const notedLeftAlone = new Set<string>();
+
+/** Test seam: forget what was noted, so a test's expectations don't depend on which file ran first (S78). */
+export function __resetNotedLeftAloneForTest(): void {
+  notedLeftAlone.clear();
+}
+
 /** One line in core.log about a process that was left alone: its pid and why, never its command line (F38). */
-export function noteLeftAlone(pid: number, reason: string): void {
+export function noteLeftAlone(pid: number, reason: string, start = ""): void {
+  const key = `${pid} ${start} ${reason}`;
+  if (notedLeftAlone.has(key)) return;
+  notedLeftAlone.add(key);
   console.warn(`[agetor] left an old tmux-era process alone (pid ${pid}): ${reason}`);
 }
 
@@ -452,7 +463,7 @@ export async function endLegacyProcess(proc: ProcInfo, deps: ProcessDeps): Promi
       now: deps.now,
     });
   } catch (err) {
-    noteLeftAlone(proc.pid, `ending it failed (${err instanceof Error ? err.name : "error"})`);
+    noteLeftAlone(proc.pid, `ending it failed (${err instanceof Error ? err.name : "error"})`, proc.start);
     return "left-alone";
   }
   switch (result.kind) {
@@ -462,10 +473,10 @@ export async function endLegacyProcess(proc: ProcInfo, deps: ProcessDeps): Promi
     case "ended":
       return "ended";
     case "still-there":
-      noteLeftAlone(proc.pid, `its identity could not be confirmed (${result.reason})`);
+      noteLeftAlone(proc.pid, `its identity could not be confirmed (${result.reason})`, proc.start);
       return "left-alone";
     case "refused":
-      noteLeftAlone(proc.pid, `its pid is not one that may be signalled (${result.reason})`);
+      noteLeftAlone(proc.pid, `its pid is not one that may be signalled (${result.reason})`, proc.start);
       return "left-alone";
   }
 }

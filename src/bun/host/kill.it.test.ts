@@ -86,6 +86,14 @@ function coreEnv(extra: Record<string, string> = {}): Record<string, string> {
     AGETOR_DAEMON_IDLE_MS: "0", // never idle-exit while a test thinks
     AGETOR_E2E_HARNESS_SEAMS: "1", // lets the host take its short clocks from the environment
     AGETOR_CLAUDE_BIN: claudeStubPath(),
+    // No other agent CLI either: unpinned, the core's harness checks would run whatever is on PATH.
+    AGETOR_CODEX_BIN: "/nonexistent/agetor-test-codex",
+    AGETOR_GEMINI_BIN: "/nonexistent/agetor-test-gemini",
+    AGETOR_CURSOR_BIN: "/nonexistent/agetor-test-cursor",
+    AGETOR_FX_BIN: "/nonexistent/agetor-test-fx",
+    AGETOR_ANTIGRAVITY_BIN: "/nonexistent/agetor-test-agy",
+    AGETOR_COPILOT_BIN: "/nonexistent/agetor-test-copilot",
+    AGETOR_OPENCODE_BIN: "/nonexistent/agetor-test-opencode",
     AGETOR_CLAUDE_ARGS: "",
     AGETOR_HARNESS_AUTO_ENABLE: "0",
     AGETOR_HEADLESS_NOTIFICATIONS: "1",
@@ -287,7 +295,9 @@ async function untilHostLaunched(taskId: string): Promise<{ id: string; hostPid:
   let found: { id: string; hostPid: number; agentPid: number | null } | null = null;
   await until(() => {
     found = hostOfTask(taskId);
-    return found !== null && found.agentPid !== null && readRecords(DATA, found.id).some((r) => r.k === "launched");
+    return found !== null && found.agentPid !== null && readRecords(DATA, found.id).some((r) => r.k === "launched")
+      // The stub writes its own launch line a moment after the host has logged `launched`, so the wait covers both.
+      && readStubLog(STUB_LOG).some((e) => e.dir === "argv" && e.pid === found!.agentPid);
   }, 30_000, `the host of ${taskId} with its agent launched`);
   return found as unknown as { id: string; hostPid: number; agentPid: number };
 }
@@ -634,7 +644,7 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
 
   // The cells of docs/plans/agent-host-claude-sdk.md section 7.2, row "Core crash, reopen", that need a real kill and are not K1 to K5:
   // C (the turn is over and a background command runs), D (an idle host) and F (the host is frozen, so the new core cannot ask it).
-  // E is K4b. The same cells restarted inside one process (`restartCore()`) are claude-sdk-driver.test.ts and say so.
+  // E is K4b. The same cells restarted inside one process (`restartCore()`) are in the claude-sdk-driver*.test.ts files and say so.
   test(
     "Core crash x C: the turn is over, a background command runs: the new core keeps the card in Running, the same run, no second agent",
     async () => {

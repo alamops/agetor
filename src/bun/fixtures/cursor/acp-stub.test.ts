@@ -3,13 +3,16 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { cursorAcpStubArgv, cursorAcpStubEnv, readCursorAcpCapture } from "./acp-stub.ts";
+import { snapshotTestEnv, rmTestRoot } from "../../test-data-dir.ts";
 
 // Pinned before anything is spawned: the stub never touches a real home, config or data folder.
 const root = mkdtempSync(path.join(tmpdir(), "agetor-cursor-stub-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
 process.env.CODEX_HOME = path.join(root, "codex");
@@ -18,7 +21,8 @@ process.env.AGETOR_DATA_DIR = path.join(root, "data");
 const { coreSpawn } = await import("../../core-spawn.ts");
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmTestRoot(root, path.join(root, "data"));
+  restoreEnv();
 });
 
 type Msg = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: unknown };

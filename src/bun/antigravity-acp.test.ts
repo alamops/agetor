@@ -13,7 +13,15 @@ import path from "node:path";
 const dataRoot = mkdtempSync(path.join(tmpdir(), "agt-agy-acp-data-"));
 process.env.AGETOR_DATA_DIR = dataRoot;
 
-const { rmTestDataDir } = await import("./test-data-dir.ts");
+const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
+// The `spawnAgent` case runs the stub on a real agent host: HOME and the other agents' folders are this file's own (S40).
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  process.env.HOME = path.join(dataRoot, "pinned-home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(dataRoot, "pinned-claude");
+  process.env.CODEX_HOME = path.join(dataRoot, "pinned-codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+}
 const acp = await import("./antigravity-acp.ts");
 const interactions = await import("./interactions.ts");
 const { AGY_INTERNAL_FLAGS } = await import("../shared/antigravity-gate.ts");
@@ -34,6 +42,7 @@ if (process.platform !== "win32") chmodSync(wrapper, 0o755);
 const restoreGrace = acp.__testing.setGraceMs(150, 150);
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreGrace();
+  restorePins();
   rmSync(work, { recursive: true, force: true });
   rmTestDataDir(dataRoot);
 });
@@ -448,6 +457,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     expect(r.log.calls().some((c) => c.method === "stub:late-update")).toBe(true);
     expect(r.chunks.slice(settledAt)).toEqual([{ stream: "stderr", data: "late updates sent", uuid: expect.stringMatching(new RegExp(`^stderr:${r.runId}:\\d+:0$`)) }]);
     expect(r.chunks.some((c) => c.data.includes("LATE AFTER SETTLE") || c.data.includes("777") || c.data.includes("Run late"))).toBe(false);
+  });
+});
+
+// S31: a child with no host in front of it has only the driver's own pass over the joined text.
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a key the model quotes back in two chunks (no host)", () => {
+  test("is redacted once the chunks are joined", async () => {
+    const key = "AIzaSyTEST-key-0123456789abcdef";
+    const r = await runTurn({ prompt: "__stub_split_key__", cls: "api-key", env: { GEMINI_API_KEY: key } });
+    expect(r.code).toBe(0);
+    const said = text(r.chunks, "assistant").join("");
+    expect(said).toContain("the key is [redacted] and that is all");
+    for (const c of r.chunks) expect(c.data).not.toContain(key);
   });
 });
 

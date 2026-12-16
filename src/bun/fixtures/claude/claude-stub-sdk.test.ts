@@ -4,11 +4,13 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 const root = mkdtempSync(path.join(tmpdir(), "cstub-sdk-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "CLAUDE_AGENT_SDK_VERSION", "NoDefaultCurrentDirectoryInExePath"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
@@ -18,9 +20,11 @@ import { query, type Options, type SDKMessage, type SDKResultMessage, type SDKUs
 import { childEnv, coreSpawn } from "../../core-spawn.ts";
 import { claudeStubEnv, claudeStubPath, readStubLog, readTranscript, STUB_MARKERS, STUB_QUESTION, transcriptPath } from "./index.ts";
 import { makeStubDirs, type StubDirs } from "./claude-stub-test-util.ts";
+import { snapshotTestEnv, rmTestRoot } from "../../test-data-dir.ts";
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmTestRoot(root, path.join(root, "data"));
+  restoreEnv();
 });
 
 let counter = 0;

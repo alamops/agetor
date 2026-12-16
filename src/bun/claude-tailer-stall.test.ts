@@ -19,7 +19,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
  *      waiting on live background agents is normal, not a wedge).
  * ────────────────────────────────────────────────────────────────────────── */
 
-import { test, expect, afterEach } from "bun:test";
+import { test, expect, afterEach, afterAll, beforeAll } from "bun:test";
 import { mkdtempSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -57,6 +57,12 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
 });
 
 /* ── 1. stallTickOutcome ─────────────────────────────────────────────────── */
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("stallTickOutcome: quiet in-flight turn past threshold fires once, then holds", () => {
   const base = { turnInFlight: true, thresholdMs: 100, subagentsFresh: never };
@@ -257,3 +263,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("subagentActivityWithin: fresh running subagent
   // No rows at all.
   expect(await subagentActivityWithin(randomUUID(), 60_000)).toBe(false);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

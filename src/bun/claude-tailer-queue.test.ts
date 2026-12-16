@@ -3,14 +3,18 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect } from "bun:test";
+import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, appendFileSync, openSync, writeSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // Pre-set AGETOR_DATA_DIR before the tailer's transitive db.ts import.
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tailer-queue-"));
+afterAll(restoreEnv);
 
 const { __forTest } = await import("./claude-tailer-test-util.ts");
 

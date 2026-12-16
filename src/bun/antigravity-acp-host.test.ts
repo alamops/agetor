@@ -12,7 +12,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
+import { rmTestRoot, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 // Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
 // CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
@@ -24,6 +24,8 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { db, runs, tasks } = await import("./db.ts");
+// The rows this file adds would be read by later files of the same process (S60).
+const dropNewTasks = snapshotTestTasks(db);
 const { makeTask } = await import("../cli/test-fixtures.ts");
 const { appendAndEmit } = await import("./run-emit-queue.ts");
 const { readHostLog } = await import("./host/log.ts");
@@ -61,6 +63,7 @@ afterAll(() => {
       /* gone */
     }
   }
+  dropNewTasks();
   restoreEnv();
   for (const d of dirs) {
     if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
@@ -1113,14 +1116,23 @@ describe.skipIf(WINDOWS_SKIP)("the Antigravity key never reaches a host log", ()
     expect(JSON.stringify(st.kind === "ok" ? st.state : {})).not.toContain(KEY);
   }, 60_000);
 
-  test("S31: a key the model quotes back in two message chunks is redacted once the chunks are joined, in the saved row and what the handler saw", async () => {
+  test("S31: a key the model quotes back in two message chunks reaches no host file in either half, and the saved row reads whole", async () => {
     const run = await startOnHost("splitKey", { cls: "api-key", env: { GEMINI_API_KEY: KEY } });
     expect(await finish(run)).toBe(0);
     run.agent.dispose();
-    // Positive control: the host's per-line redaction saw only halves, so the log holds the halves and no line the whole key.
+    const half = Math.floor(KEY.length / 2);
+    for (const f of readdirSync(hostsDir(run.dataDir))) {
+      if (f.endsWith(".sock")) continue;
+      const bytes = readFileSync(path.join(hostsDir(run.dataDir), f), "utf8");
+      expect(bytes).not.toContain(KEY.slice(0, half));
+      expect(bytes).not.toContain(KEY.slice(half));
+    }
+    // Positive control: the stub printed the key in two chunks, and the host logged both chunks.
     const outs = hostRecords(run.dataDir, run.hostId).filter((r) => r.k === "out").map((r) => (r as { line: string }).line);
-    expect(outs.some((l) => l.includes(`the key is ${KEY.slice(0, Math.floor(KEY.length / 2))}`))).toBe(true);
-    expect(outs.some((l) => l.includes(KEY))).toBe(false);
+    expect(outs.some((l) => l.includes("the key is [redacted]"))).toBe(true);
+    expect(outs.some((l) => l.includes(" and that is all"))).toBe(true);
+    // Ordinary text of the same turn is as the agent wrote it.
+    expect(outs.some((l) => l.includes('"text":"thinking about it"'))).toBe(true);
     const assistant = rowsOf(run.runId).filter((r) => r.stream === "assistant").map((r) => r.data).join("");
     expect(assistant).toContain("the key is [redacted] and that is all");
     expect(assistant).not.toContain(KEY);

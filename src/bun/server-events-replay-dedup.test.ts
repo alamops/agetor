@@ -34,6 +34,12 @@ let server: { stop: (force?: boolean) => void };
 let token: string;
 const BASE = "http://127.0.0.1:4644";
 
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
   orchestrator = await import("./orchestrator.ts");
@@ -242,3 +248,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a live duplicate of a replayed row (same id, s
   }
   expect(frames.map((f) => f.data)).toEqual(["once"]);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

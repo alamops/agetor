@@ -5,13 +5,17 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test } from "bun:test";
+import { expect, test, afterAll } from "bun:test";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // db.ts captures the data folder at its first import: set it before the dynamic import below.
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]);
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-headless-shutdown-"));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
+afterAll(restoreEnv);
 
 function recorder(applyTasks: (order: string[]) => Promise<void>) {
   const order: string[] = [];
@@ -68,3 +72,20 @@ test("a detach that throws does not stop the shutdown", async () => {
   expect(r.order.some((x) => x.startsWith("log:detaching the OpenCode driver failed"))).toBe(true);
   expect(r.order.at(-1)).toBe("dispose");
 });
+
+// S46: `shutdown()` keeps a later `--stop-tasks` in `upgradeToStopTasks` and ends in `drainAfterLateStop`. One that arrives
+// while the core drains used to be awaited by nobody, so `process.exit` cut it off.
+for (const during of ["flush", "close"] as const) {
+  test(`a --stop-tasks that arrives during the drain's ${during} is finished before the core exits`, async () => {
+    const { drainAfterLateStop } = await import("./headless.ts");
+    const order: string[] = [];
+    let upgrade: Promise<void> | null = null;
+    const arrives = (step: string) => async () => {
+      if (step === during) upgrade ??= Bun.sleep(30).then(() => void order.push("stop-done"));
+      order.push(step);
+    };
+    await drainAfterLateStop(() => upgrade, 1_000, { flush: arrives("flush"), close: arrives("close") });
+    // Chosen while the log flushed: stopped before the database closes. Chosen while it closed: still waited for.
+    expect(order).toEqual(during === "flush" ? ["flush", "stop-done", "close"] : ["flush", "close", "stop-done"]);
+  });
+}

@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeRun, makeTask } from "./db-rpc-test-util.ts";
-import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 // Top level, before any import that opens the database.
 // Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
@@ -24,8 +24,12 @@ process.env.HOME = DATA_DIR;
 const dbm = await import("./db.ts");
 const qm = await import("./queued-inputs.ts");
 const { tasks, runs } = dbm;
+// The rows this file adds (runs still `running`, messages still waiting) would be read by the boot reconcile of a
+// later file in the same process (S60).
+const dropNewTasks = snapshotTestTasks(dbm.db);
 
 afterAll(() => {
+  dropNewTasks();
   restoreEnv();
   rmTestDataDir(DATA_DIR);
 });

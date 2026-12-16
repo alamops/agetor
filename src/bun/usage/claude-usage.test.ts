@@ -13,9 +13,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkS
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Harness } from "../../shared/types.ts";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
 // Top-level, before any db.ts-touching import: the reader reaches db-async through agents.ts.
 const root = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
@@ -41,7 +44,10 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (prevApiToken === undefined) delete process.env.AGETOR_API_TOKEN;
   else process.env.AGETOR_API_TOKEN = prevApiToken;
   rmTestDataDir(process.env.AGETOR_DATA_DIR ?? "");
+  restoreEnv();
 });
+// The suite is skipped on Windows and so is the hook above; the pins still have to go back.
+if (AGETOR_WINDOWS_SKIP) afterAll(restoreEnv);
 
 const FAKE_HOST = path.join(import.meta.dir, "fixtures", "fake-usage-host.ts");
 const CACHE_AT_MS = 1_796_700_000_000;

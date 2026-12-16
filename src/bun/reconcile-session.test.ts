@@ -137,7 +137,7 @@ function readMatcher(cwd: string): string | undefined {
   return undefined;
 }
 
-// A mode change on a task reconciles through the agent host (see claude-sdk-driver.test.ts), and no tool-approval hook
+// A mode change on a task reconciles through the agent host (see claude-sdk-driver-holds.test.ts), and no tool-approval hook
 // is installed into the task's settings: the reconcile must leave no agetor matcher behind, whichever way the mode moves.
 for (const [name, from, to] of [
   ["ask → auto", "ask", "auto"],

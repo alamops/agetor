@@ -1,23 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DEFAULT_UPDATE_BASE_URL, STOCK_BUN_WAIT_LINE, UPDATE_SCRIPT_FALLBACK_LINE, UPDATE_SCRIPT_MARKER, WINDOWS_BUN_VERSION } from "./build-channel.ts";
-import {
-  COMPANION_MARKER,
-  RELEASE_FORBIDDEN_STRINGS,
-  profileTeamId,
-  verifyBackgroundLayout,
-  verifyKeyHelperLayout,
-  verifyReleaseBundles,
-  verifyNoMultiplexer,
-  verifyUpdateAddress,
-  verifyUpdateScriptPatch,
-  verifyWindowsApp,
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_UPDATE_BASE_URL, STOCK_BUN_WAIT_LINE, UPDATE_SCRIPT_FALLBACK_LINE, UPDATE_SCRIPT_MARKER, WINDOWS_BUN_VERSION } from "./build-channel.ts";
 import { DICTATION_MIN_OS, DICTATION_USAGE_TEXT, patchInfoPlist, type PlistValues } from "./patch-dictation-plist.ts";
 import {
   BUILD_PATH_MARKERS,
@@ -33,10 +19,15 @@ import {
   minOsAtMost,
   parseMinOs,
   profileTeamId,
+  verifyBackgroundLayout,
   verifyDictationLayout,
   verifyDictationWrapper,
   verifyKeyHelperLayout,
+  verifyNoMultiplexer,
   verifyReleaseBundles,
+  verifyUpdateAddress,
+  verifyUpdateScriptPatch,
+  verifyWindowsApp,
 } from "./verify-release.ts";
 import { checkKeyHelperSigning, shouldSkipKeyHelper } from "./verify-vendor-signing.ts";
 
@@ -425,6 +416,9 @@ describe("the repository's pins (T13)", () => {
     const updater = readFileSync(join(root, "node_modules/electrobun/dist/api/bun/core/Updater.ts"), "utf8");
     expect(updater).toContain(UPDATE_SCRIPT_MARKER);
     expect(updater).not.toContain(STOCK_BUN_WAIT_LINE);
+  });
+});
+
 // =====================================================================================================================
 // The dictation helper's release checks (docs/plans/agetor-whisper.md T2 / TT6). Each check is shown to PASS on a good fixture and
 // to FAIL, alone, on a copy broken in exactly that one way: the fixtures are built here, the signing tools are scripted.

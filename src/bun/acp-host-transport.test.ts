@@ -11,7 +11,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
+import { rmTestRoot, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 // Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
 // CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
@@ -24,6 +24,8 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { cursorAcpStubArgv, cursorAcpStubEnv, readCursorAcpCapture } = await import("./fixtures/cursor/acp-stub.ts");
 const { db, runs, tasks } = await import("./db.ts");
+// The rows this file adds would be read by later files of the same process (S60).
+const dropNewTasks = snapshotTestTasks(db);
 const { makeTask } = await import("../cli/test-fixtures.ts");
 const { appendAndEmit } = await import("./run-emit-queue.ts");
 const { readHostLog } = await import("./host/log.ts");
@@ -58,6 +60,7 @@ afterAll(() => {
       /* gone */
     }
   }
+  dropNewTasks();
   restoreEnv();
   for (const d of dirs) {
     if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
@@ -1415,5 +1418,27 @@ describe("classifying a line too big to parse (S28)", () => {
   });
   test("a small line is classified exactly as before", () => {
     expect(__testing.classify(`{"jsonrpc":"2.0","id":1,"result":{}}`)).toEqual({ id: 1, isReply: true });
+  });
+  test("N15: a reply whose `result` or `error` is a string is a reply, short or huge", () => {
+    expect(__testing.classify(`{"jsonrpc":"2.0","id":4,"result":"${pad}"}`)).toEqual({ id: 4, isReply: true });
+    expect(__testing.classify(`{"jsonrpc":"2.0","result":"ok","pad":"${pad}","id":5}`)).toEqual({ id: 5, isReply: true });
+    expect(__testing.classify(`{"jsonrpc":"2.0","id":6,"error":"${pad}"}`)).toEqual({ id: 6, isReply: true });
+  });
+  test("N15: nothing but `id` and `method` is parsed: the strings of a skipped value and of other members are walked over", () => {
+    const nested = Array.from({ length: 200 }, (_, n) => `"k${n}":"v${n}"`).join(",");
+    const line = `{"jsonrpc":"2.0","id":"r-1","result":{${nested},"blob":"${pad}"},"trace":"short"}`;
+    const real = JSON.parse;
+    const parsed: string[] = [];
+    JSON.parse = ((text: string) => {
+      parsed.push(text);
+      return real(text);
+    }) as typeof JSON.parse;
+    try {
+      expect(__testing.classify(line)).toEqual({ id: "r-1", isReply: true });
+    } finally {
+      JSON.parse = real;
+    }
+    // Keys of the top level are read to be told apart; no value but the id.
+    expect(parsed).toEqual(['"jsonrpc"', '"id"', '"r-1"', '"result"', '"trace"']);
   });
 });

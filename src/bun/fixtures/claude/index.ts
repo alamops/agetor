@@ -66,7 +66,7 @@ export type StubLogEntry =
   | { t: number; dir: "argv"; argv: string[]; cwd: string; pid: number; configDir: string | null }
   | { t: number; dir: "in"; line: string }
   | { t: number; dir: "out"; msg: Record<string, unknown> }
-  | { t: number; dir: "exit"; code: number; reason: string };
+  | { t: number; dir: "exit"; code: number; reason: string; pid: number };
 
 export function readStubLog(file: string): StubLogEntry[] {
   if (!existsSync(file)) return [];

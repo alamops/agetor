@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 const restoreEnv = snapshotTestEnv([
   "AGETOR_DATA_DIR",
@@ -46,11 +46,14 @@ let dbm: typeof import("./db.ts");
 let qm: typeof import("./queued-inputs.ts");
 let server: { stop: () => void } | null = null;
 let token = "";
+// The messages left waiting here would be read by the boot sweep of a later file in the same process (S60).
+let dropNewTasks = () => {};
 
 if (!AGETOR_WINDOWS_SKIP) {
   beforeAll(async () => {
     orch = await import("./orchestrator.ts");
     dbm = await import("./db.ts");
+    dropNewTasks = snapshotTestTasks(dbm.db);
     qm = await import("./queued-inputs.ts");
     for (const k of ["codex", "gemini", "cursor"] as const) dbm.harnesses.setEnabled(k, true);
     const { startApiServer, API_TOKEN } = await import("./server.ts");
@@ -59,6 +62,7 @@ if (!AGETOR_WINDOWS_SKIP) {
   });
   afterAll(() => {
     server?.stop?.();
+    dropNewTasks();
     restoreEnv();
     rmTestDataDir(DATA_DIR);
   });
@@ -277,6 +281,37 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the queue routes", () => {
     const row = (await allRows(taskId)).find((r) => r.id === unsure!.id)!;
     expect(row.state).toBe("delivered");
     expect((await dbm.runs.listForTask(taskId)).length).toBe(2);
+  }, 30_000);
+
+  test("wrong owner: another task's message is not reachable through this task's routes; it stays where it was", async () => {
+    // Two settled tasks. B holds a message that may not have been delivered: nothing sends it by itself, so any change to it
+    // below could only come from a route.
+    const a = await newTask("gemini", "pump owner a");
+    const b = await newTask("gemini", "pump owner b");
+    const startedA = await orch.startTask(a);
+    const startedB = await orch.startTask(b);
+    if ("error" in startedA) throw new Error(startedA.error);
+    if ("error" in startedB) throw new Error(startedB.error);
+    await settled(a, 1);
+    await settled(b, 1);
+    const theirs = await qm.enqueueMessage({ taskId: b, harnessId: "gemini", source: "turn", raw: "b's message", expanded: "b's message" });
+    await dbm.queuedInputs.markSending(theirs!.id, startedB.runId);
+    await qm.markUncertain(theirs!.id, "gemini");
+    const before = (await allRows(b)).map((r) => [r.id, r.state]);
+    expect(before).toContainEqual([theirs!.id, "uncertain"]);
+
+    // Through task A's routes: dismissed, sent again or reordered, B's message is "not found" (or not A's to reorder).
+    expect((await call(`/tasks/${a}/queue/${theirs!.id}`, { method: "DELETE" })).status).toBe(404);
+    expect((await call(`/tasks/${a}/queue/${theirs!.id}/send-again`, { method: "POST" })).status).toBe(404);
+    expect((await call(`/tasks/${a}/queue`, { method: "PUT", body: JSON.stringify({ order: [theirs!.id] }) })).status).toBe(409);
+
+    // Nothing changed for B, and nothing was written on A's run.
+    expect((await allRows(b)).map((r) => [r.id, r.state])).toEqual(before);
+    expect((await dbm.runs.listForTask(b)).length).toBe(1);
+    expect((await dbm.runs.events(startedA.runId)).filter((e) => e.stream === "status" && e.data.includes("b's message"))).toEqual([]);
+    // Its owner's route reaches it (the id is real): dismissed through B, with B's status line.
+    expect((await call(`/tasks/${b}/queue/${theirs!.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await orch.queuedInputViews(b)).map((v) => v.id)).not.toContain(theirs!.id);
   }, 30_000);
 });
 

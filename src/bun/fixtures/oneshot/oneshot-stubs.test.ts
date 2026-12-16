@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestDataDir } from "../../test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "../../test-data-dir.ts";
 import { childEnv, coreSpawn } from "../../core-spawn.ts";
 import type { RunEventStream } from "../../../shared/types.ts";
 import type { OneshotKind } from "./index.ts";
@@ -28,6 +28,8 @@ const pinned = {
   ONESHOT_STUB_STATE_DIR: path.join(root, "stub-state"),
 };
 for (const dir of Object.values(pinned)) mkdirSync(dir, { recursive: true });
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR = dataDir;
 
 const { codexExitLimitSignal, mapCodexEvent } = await import("../../codex-events.ts");
@@ -43,6 +45,7 @@ afterAll(() => {
   // The data dir holds the shared sqlite once agent-status has loaded db.ts: keep it then.
   rmTestDataDir(dataDir);
   for (const name of readdirSync(root)) if (name !== "data") rmSync(path.join(root, name), { recursive: true, force: true });
+  restoreEnv();
 });
 
 interface Ran {

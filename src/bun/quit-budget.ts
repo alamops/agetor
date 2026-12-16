@@ -5,8 +5,12 @@
 //
 //   freeze        the follow-ups a freeze moved to the trays are written before the worker closes   QUIT_FREEZE_WAIT_MS
 //   gateway       the Companion's sessions end and the relay link closes                            QUIT_GATEWAY_STOP_MS
-//   tasks         `applyQuitTasks`: Stop all (own bound) and the old build's sessions               QUIT_TASKS_MAX_MS
+//   dictation     model downloads stop and the dictation helper closes                              QUIT_DICTATION_MS
+//   tasks         `applyQuitTasks`: a keeping pass, and the "Stop all" that may follow it            QUIT_KEEP_PASS_MAX_MS
+//                 (Stop all with its own bound, then the old build's sessions)                       + QUIT_TASKS_MAX_MS
 //   drain         flush core.log, close the database worker                                         QUIT_DRAIN_MAX_MS
+//
+// A "Stop all" chosen late runs inside the drain instead of the tasks step; it runs once either way, so the sum holds.
 //
 // Each step is bounded on its own, so a wedged one costs its bound and the next still runs; the cap only has to be
 // the sum, the point at which the quit goes on regardless.
@@ -25,7 +29,12 @@ export const QUIT_FREEZE_WAIT_MS = 3_000;
 export const QUIT_GATEWAY_STOP_MS = 1_000;
 /** Ceiling on the quit drain: the log flush plus the worker close. */
 export const QUIT_DRAIN_MAX_MS = 5_000;
+/** The wait for voice dictation to close (a helper slower than this is killed by its own timer, or sees EOF when the core goes). */
+export const QUIT_DICTATION_MS = 2_000;
+/** A keeping pass of `applyQuitTasks` waits for the old build's sessions only. A "Stop all" asked for during it follows. */
+export const QUIT_KEEP_PASS_MAX_MS = QUIT_LEGACY_MAX_MS;
 /** The effects of a quit (everything before the drain), all bounded steps one after the other. */
-export const QUIT_EFFECTS_MAX_MS = QUIT_FREEZE_WAIT_MS + QUIT_GATEWAY_STOP_MS + QUIT_TASKS_MAX_MS;
+export const QUIT_EFFECTS_MAX_MS =
+  QUIT_FREEZE_WAIT_MS + QUIT_GATEWAY_STOP_MS + QUIT_DICTATION_MS + QUIT_KEEP_PASS_MAX_MS + QUIT_TASKS_MAX_MS;
 /** Ceiling on the whole desktop quit sequence: the quit effects plus the drain. */
 export const QUIT_SEQUENCE_MAX_MS = QUIT_EFFECTS_MAX_MS + QUIT_DRAIN_MAX_MS;

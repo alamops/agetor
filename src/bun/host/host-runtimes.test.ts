@@ -11,8 +11,11 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSyn
 import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "ahr-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -42,7 +45,11 @@ afterAll(() => {
       /* gone */
     }
   }
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 async function run(argv: string[], cwd: string): Promise<{ code: number; out: string; err: string }> {

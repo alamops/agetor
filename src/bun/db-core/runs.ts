@@ -1154,6 +1154,13 @@ export function makeRuns(conn: Database) {
         .all(sessionId)
         .map((r) => r.task_id);
     },
+    /** Tasks with a Claude run of an earlier, tmux-based build (`legacy-tmux/`): what waits while old sessions cannot be looked for. */
+    taskIdsWithLegacyClaudeSession(): string[] {
+      return conn
+        .query<{ task_id: string }, []>(`SELECT DISTINCT task_id FROM runs WHERE tmux_session IS NOT NULL AND claude_session_id IS NOT NULL`)
+        .all()
+        .map((r) => r.task_id);
+    },
     /** True when any run already records this Claude session id. Not a
      *  uniqueness check — several runs on one task share an id. */
     hasClaudeSessionId(sessionId: string): boolean {

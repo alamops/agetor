@@ -24,12 +24,20 @@
 //   K10  the host is killed: with the core alive (leftovers ended, run failed, card Blocked, the next message resumes) and with
 //        the core closed (row 8: leftovers ended, run orphaned, card Ready, nothing sent again)
 //   K11  a quit that keeps the tasks, then reopen: the same rows as an uninterrupted run
+//   F    core crash x "host unknown" (section 7.2, section 3.3 row 5): the host is FROZEN (SIGSTOP on the pid its own state file
+//        names; the agent keeps running) while the core is killed. The new core boots, cannot ask the host and must keep the run
+//        `running` (never orphaned on a timeout, never failed), start no second agent, settle nothing, post nothing. Asserted only
+//        after positive signals: the boot gate is open, the run carries boot's "reconnecting" note, and (macOS) the frozen host's
+//        socket holds four unanswered connection attempts of the core's client (each failed, the registry said unknown, it tried
+//        again: more than 15 s, longer than any clock of a reattach).
+//        Then the host is thawed, the core connects (row 5 becomes row 4), the turn ends: the rows equal an uninterrupted run apart
+//        from that one note; one settle, one notification. The host is always thawed (finally, and afterEach).
 //
 // Not tested here, and why: a notification from the APP core (the Electrobun main process posts it through its native sink, there is
 // no way to run one in a test; the same policy code runs in both, covered by notification-policy / headless-notifications tests and
 // e2e/one-notification-per-task.spec.ts); the Windows rows (T86, packaged). POSIX only: shell shims, SIGKILL.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setupKill2 } from "./kill2-test-util.ts";
@@ -65,6 +73,9 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
     answer(card: { id: string; kind: string }): Promise<void>;
     /** The methods the stub received, in order (its own capture format). */
     methods(capture: string): string[];
+    /** The variable that makes the stub outlive its closed stdin, and how each exit it captured then went (`EOF` or `SIGTERM`). */
+    lingerVar: string;
+    exitReasons(capture: string): string[];
     /** The `session/*` calls the stub received, in order, with the session id each one named (`new` names none). */
     sessionCalls(capture: string): Array<{ method: string; sessionId: string | null }>;
   }
@@ -89,6 +100,8 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
       cardKind: () => "ask_questions",
       answer: (card) => answerQuestion(card, "Alpha"),
       methods: (cap) => k.readJsonl(cap).filter((e) => e.label === "in").map((e) => String(e.msg?.method ?? "")).filter(Boolean),
+      lingerVar: "CURSOR_FAKE_EOF_LINGER_MS",
+      exitReasons: (cap) => k.readJsonl(cap).filter((e) => e.label === "exit").map((e) => String(e.msg?.reason)),
       sessionCalls: (cap) => k.readJsonl(cap).filter((e) => e.label === "in" && String(e.msg?.method ?? "").startsWith("session/")).map((e) => ({ method: String(e.msg.method), sessionId: sessionIdIn(e.msg.params) })),
     },
     {
@@ -103,6 +116,8 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
         expect(res.status).toBe(200);
       },
       methods: (cap) => k.readJsonl(cap).map((e) => String(e.label)).filter((l) => l.startsWith("initialize") || l.startsWith("session/")),
+      lingerVar: "FX_FAKE_EOF_LINGER_MS",
+      exitReasons: (cap) => k.readJsonl(cap).filter((e) => e.label === "exit").map((e) => String(e.msg?.reason)),
       sessionCalls: (cap) => k.readJsonl(cap).filter((e) => String(e.label).startsWith("session/")).map((e) => ({ method: String(e.label), sessionId: sessionIdIn(e.msg) })),
     },
     {
@@ -114,6 +129,8 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
       cardKind: () => "ask_questions",
       answer: (card) => answerQuestion(card, "Blue"),
       methods: (cap) => k.readJsonl(cap).map((e) => String(e.method ?? "")).filter((m) => m === "initialize" || m.startsWith("session/")),
+      lingerVar: "AGY_STUB_EOF_LINGER_MS",
+      exitReasons: (cap) => k.readJsonl(cap).filter((e) => e.method === "stub:exit").map((e) => String(e.params?.reason)),
       sessionCalls: (cap) => k.readJsonl(cap).filter((e) => String(e.method ?? "").startsWith("session/")).map((e) => ({ method: String(e.method), sessionId: sessionIdIn(e.params) })),
     },
   ];
@@ -148,11 +165,11 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
     open(): void;
   }
 
-  function arm(spec: Spec, variant: Variant, gate: Gate): Armed {
+  function arm(spec: Spec, variant: Variant, gate: Gate, extra: Record<string, string> = {}): Armed {
     caseNo++;
     const capture = path.join(k.ROOT, `capture-${caseNo}.jsonl`);
     const release = path.join(k.ROOT, `release-${caseNo}`);
-    const env: Record<string, string> = {};
+    const env: Record<string, string> = { ...extra };
     for (const l of spec.env(variant, capture)) env[l.slice(0, l.indexOf("="))] = l.slice(l.indexOf("=") + 1);
     if (gate !== "none") {
       env.KILL2_GATE_RELEASE = release;
@@ -161,6 +178,9 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
     writeFileSync(SCEN, JSON.stringify(env));
     return { capture, release, open: () => writeFileSync(release, "") };
   }
+
+  /** K10: the stub outlives the pipes its dead host leaves behind for this long, so only the core's cleanup can end it in the case's waits. */
+  const leftover = (spec: Spec): Record<string, string> => ({ [spec.lingerVar]: "60000" });
 
   const promptsOf = (spec: Spec, a: Armed): number => spec.methods(a.capture).filter((m) => m === "session/prompt").length;
   const launchesOf = (spec: Spec, a: Armed): number => spec.methods(a.capture).filter((m) => m === "initialize").length;
@@ -233,9 +253,100 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
 
   const hostLogHasReply = (hostId: string): boolean => k.hostRecords(hostId).some((r) => r.k === "out" && r.line.includes('"stopReason"'));
 
-  describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: ACP agents on a real host (K1-K5, K10, K11)", () => {
+  // -- F: a frozen host --------------------------------------------------------------------------------------------------
+
+  const { readHostState } = await import("./registry.ts");
+  const { encodeCoreMessage, HOST_PROTOCOL, parseEndpoint } = await import("./protocol.ts");
+
+  /** Pids this file stopped, with the host id each belongs to; each is thawed exactly once. */
+  const frozen = new Map<number, string>();
+  const psField = (pid: number, field: string): string => Bun.spawnSync(["/bin/ps", "-o", `${field}=`, "-p", String(pid)]).stdout.toString().trim();
+  /** Is this pid still the host `hostId` of this data folder (never a reused pid)? */
+  const isOurHost = (pid: number, hostId: string): boolean => {
+    const cmd = psField(pid, "command");
+    return cmd.includes(`--data-dir ${k.DATA}`) && cmd.includes(`--id ${hostId}`);
+  };
+  /** `T` while a process is stopped. */
+  const stateOf = (pid: number): string => psField(pid, "state").slice(0, 1);
+
+  /** SIGSTOP the host: its pid is read back from its own state file and its command line must name this data folder and host id. */
+  function freezeHost(host: { id: string; hostPid: number }): void {
+    const st = readHostState(k.DATA, host.id);
+    expect(st.kind).toBe("ok");
+    const pid = st.kind === "ok" ? st.state.host.pid : -1;
+    expect(pid).toBe(host.hostPid);
+    expect(isOurHost(pid, host.id)).toBe(true);
+    frozen.set(pid, host.id);
+    process.kill(pid, "SIGSTOP");
+  }
+
+  function thawAll(): void {
+    for (const [pid, hostId] of [...frozen]) {
+      frozen.delete(pid);
+      // A stopped process cannot exit, so the pid is still the host; checked anyway before the signal.
+      if (isOurHost(pid, hostId)) process.kill(pid, "SIGCONT");
+    }
+  }
+
+  // The host's socket, seen from the OS (macOS `netstat -an -f unix`). A frozen host accepts nothing, but the kernel completes a
+  // connection to its listening socket and keeps it queued with the bytes the client wrote (Recv-Q). A registry probe's hello
+  // (`probe: true`, the largest `afterSeq`) is longer than the hello of the core's client, so the two are told apart by that size.
+  // After the thaw the host reads every queued hello; an accepted connection whose peer is still open is the core's live one.
+  const OS_SOCKETS = process.platform === "darwin";
+
+  function socketOf(hostId: string): { path: string; probeHelloBytes: number } {
+    const st = readHostState(k.DATA, hostId);
+    if (st.kind !== "ok") throw new Error(`no state file for host ${hostId}`);
+    const ep = parseEndpoint(st.state.endpoint);
+    if (!ep || ep.kind !== "unix") throw new Error(`host ${hostId} does not listen on a unix socket (${st.state.endpoint})`);
+    const probe = encodeCoreMessage({ t: "hello", v: HOST_PROTOCOL, key: st.state.key, afterSeq: Number.MAX_SAFE_INTEGER, probe: true });
+    return { path: ep.path, probeHelloBytes: Buffer.byteLength(probe) };
+  }
+
+  function connectionsOf(sockPath: string): Array<{ recvQ: number; listening: boolean; peerOpen: boolean }> {
+    const ps = Bun.spawnSync(["/usr/sbin/netstat", "-an", "-f", "unix"]);
+    if (ps.exitCode !== 0) throw new Error(`netstat failed: ${ps.stderr.toString()}`);
+    const base = `/${path.basename(sockPath)}`;
+    const out: Array<{ recvQ: number; listening: boolean; peerOpen: boolean }> = [];
+    for (const line of ps.stdout.toString().split("\n")) {
+      const p = line.trim().split(/\s+/); // Address Type Recv-Q Send-Q Inode Conn Refs Nextref Addr
+      if (p.length < 9 || p[1] !== "stream") continue;
+      const addr = p.slice(8).join(" ");
+      if (addr !== sockPath && !addr.endsWith(base)) continue;
+      out.push({ recvQ: Number(p[2]), listening: p[4] !== "0", peerOpen: p[5] !== "0" });
+    }
+    return out;
+  }
+
+  /** Connections of the core's client (not a registry probe) that the frozen host has not taken: one per attempt. */
+  const clientAttemptsQueued = (sock: { path: string; probeHelloBytes: number }): number =>
+    connectionsOf(sock.path).filter((c) => !c.listening && c.recvQ > 0 && c.recvQ < sock.probeHelloBytes).length;
+  /**
+   * How many attempts of the core's client the host stays frozen for. Each fails only after the client's hello timeout (5 s), then the
+   * client asks the registry and pauses (100 ms growing), so the fourth comes more than 15 s after the first: longer than any clock that
+   * applies to a reattach (the replay's 10 s stall, `REPLAY_STALL_MS`; the 15 s a caller waits for a command's acknowledgement). A core
+   * that gave the host up on a timer, or whose client stopped on "unknown", is caught while the host is still frozen.
+   */
+  const CLIENT_ATTEMPTS_WHILE_FROZEN = 4;
+
+  /** The host took every queued hello and holds an open connection: the core's client is connected. */
+  const hostHoldsConnection = (sock: { path: string }): boolean => {
+    const conns = connectionsOf(sock.path).filter((c) => !c.listening);
+    return conns.every((c) => c.recvQ === 0) && conns.some((c) => c.peerOpen);
+  };
+
+  /** The note boot writes on a run whose host it cannot ask (registry: unknown); it carries the "reconnecting" marker. */
+  const UNKNOWN_NOTE = /\breconnecting\b/i;
+  /** The notes of a host found alive (the reconnect breadcrumb) or dead (its log read): neither may appear for a frozen host. */
+  const ALIVE_OR_DEAD_NOTE = /reconnected to the agent host|reading what the agent host logged while agetor was away/;
+  const statusRows = (id: string, re: RegExp): string[] => k.eventsRawOf(id).filter((e) => e.stream === "status" && re.test(e.data)).map((e) => e.data);
+
+  describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: ACP agents on a real host (K1-K5, K10, K11, core crash x F)", () => {
     for (const spec of SPECS.filter((s) => s.kind === o.kind)) {
       describe(spec.kind, () => {
+        // An inner afterEach runs before the file's cleanup (cores, leak check): a case that failed while its host was frozen thaws it first.
+        afterEach(() => thawAll());
+
         test(
           "K1: kill mid-turn: host and agent keep running, the new core reattaches the same run; the rows equal an uninterrupted run; one notification",
           async () => {
@@ -485,9 +596,75 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
         );
 
         test(
+          "Core crash x F (host unknown): the host is frozen while the core is killed: the new core keeps the run running, starts no second agent and settles nothing; once the host answers it connects and the turn ends like an uninterrupted one, one settle, one notification",
+          async () => {
+            const base = await baselineOf(spec, "turn");
+            const a = arm(spec, "turn", "prompt");
+            const first = await boot(spec);
+            const id = await newTask(spec, "turn");
+            await k.startTask(id);
+            const host = await k.untilHost(id);
+            await waitTurnOpen(spec, a, id);
+            await k.until(() => k.messagesOf(id)[0]?.state === "delivered", 30_000, "the prompt to be marked delivered");
+            const runId = (await k.runsOf(id))[0]!.id;
+            const sock = socketOf(host.id);
+
+            await k.killCore(first);
+            try {
+              k.expectRunningWithoutCore(host);
+              freezeHost(host);
+              await k.until(() => stateOf(host.hostPid) === "T", 10_000, "the host to be stopped");
+
+              await k.startCore(); // returns once the boot gate is open: reconcile has handled every running run
+              // Positive: boot handled the run as "host unknown" (section 3.3 row 5): it wrote its note, not the alive or dead one.
+              await k.until(() => statusRows(id, UNKNOWN_NOTE).length > 0, 30_000, "boot's note for a host it cannot ask").catch((e: Error) => {
+                throw new Error(`${e.message} (runs ${JSON.stringify(k.runRowsOf(id).map((r) => r.status))}, status rows ${JSON.stringify(statusRows(id, /./))})`);
+              });
+              // Positive: the core's client failed attempt after attempt (no `ready` from a frozen host), asked the registry each time, heard
+              // "unknown" and tried again.
+              if (OS_SOCKETS) {
+                await k.until(() => clientAttemptsQueued(sock) >= CLIENT_ATTEMPTS_WHILE_FROZEN, 60_000, `${CLIENT_ATTEMPTS_WHILE_FROZEN} connection attempts of the core's client on the frozen host`).catch((e: Error) => {
+                  throw new Error(`${e.message} (queued ${JSON.stringify(connectionsOf(sock.path))}, runs ${JSON.stringify(k.runRowsOf(id).map((r) => r.status))})`);
+                });
+              }
+              expect(stateOf(host.hostPid)).toBe("T"); // still frozen: everything below was decided without the host
+              expect(k.pidAlive(host.agentPid)).toBe(true);
+              expect(k.runRowsOf(id).map((r) => [r.id, r.status, r.host_id])).toEqual([[runId, "running", host.id]]); // never orphaned, never failed
+              expect(await k.columnOf(id)).toBe("running");
+              expect(k.messagesOf(id).map((m) => [m.state, m.attempts])).toEqual([["delivered", 1]]);
+              expect(promptsOf(spec, a)).toBe(1);
+              expect(launchesOf(spec, a)).toBe(1); // no second agent
+              expect(statusRows(id, /^exit:/)).toEqual([]); // nothing settled
+              expect(k.notifierPosts(id)).toEqual([]); // nothing announced
+              expect(statusRows(id, UNKNOWN_NOTE)).toHaveLength(1);
+              expect(statusRows(id, ALIVE_OR_DEAD_NOTE)).toEqual([]);
+            } finally {
+              thawAll();
+            }
+
+            // The host answers again: the new core connects to it (row 5 becomes row 4), and only then does the turn go on.
+            if (OS_SOCKETS) await k.until(() => hostHoldsConnection(sock), 45_000, "the thawed host to hold the core's connection");
+            expect(k.runRowsOf(id)[0]!.status).toBe("running");
+            a.open();
+            await k.untilSettled(id);
+            expect((await k.runsOf(id)).map((r) => [r.id, r.status])).toEqual([[runId, "succeeded"]]);
+            const snap = k.snapshotOf(id, (d) => UNKNOWN_NOTE.test(d) || ALIVE_OR_DEAD_NOTE.test(d));
+            expect(snap.dropped).toHaveLength(1); // boot's one note, and nothing else differs from an uninterrupted run
+            expect(snap.dropped[0]).toMatch(UNKNOWN_NOTE);
+            expect(snap.view).toEqual(base);
+            expect(statusRows(id, /^exit:/)).toHaveLength(1); // one settle
+            expect(promptsOf(spec, a)).toBe(1);
+            expect(launchesOf(spec, a)).toBe(1);
+            expect(await endPosts(id)).toEqual(["succeeded"]); // one notification
+            await k.removeTask(id, [host]);
+          },
+          150_000,
+        );
+
+        test(
           "K10 (core alive): the host is killed: leftovers ended, the run fails, the card goes to Blocked, the next message resumes",
           async () => {
-            const a = arm(spec, "turn", "prompt");
+            const a = arm(spec, "turn", "prompt", leftover(spec));
             await boot(spec);
             const id = await newTask(spec, "turn");
             await k.startTask(id);
@@ -501,6 +678,9 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
             await k.until(() => (k.runRowsOf(id)[0]!.status !== "running"), 90_000, "the run to settle after its host died");
             expect(k.runRowsOf(id)[0]!.status).toBe("failed");
             await k.until(() => !k.pidAlive(host.agentPid), 30_000, "the leftover agent to be ended");
+            // The stub lingers 60 s past its end of stdin: it left because the core ended it, not by itself.
+            await k.until(() => spec.exitReasons(a.capture).length > 0, 10_000, "the old agent's exit line");
+            expect(spec.exitReasons(a.capture)).toEqual(["SIGTERM"]);
             expect(await k.columnOf(id)).toBe("blocked");
             // A host that died is the run's failure and the card's "session ended" block: two events, one notification id (the second replaces the first on screen).
             expect((await endPosts(id)).sort()).toEqual(["failed", "session-ended"]);
@@ -532,7 +712,7 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
         test(
           "K10 (core closed): the core is killed, then the host: boot orphans the run (row 8), ends the leftover agent, the card goes to Ready, nothing is sent again",
           async () => {
-            const a = arm(spec, "turn", "prompt");
+            const a = arm(spec, "turn", "prompt", leftover(spec));
             const first = await boot(spec);
             const id = await newTask(spec, "turn");
             await k.startTask(id);
@@ -543,12 +723,15 @@ export async function defineAcpKillCases(o: { kind: AcpKillKind; prefix: string;
             killHost(host);
             await k.waitUntil(() => !k.pidAlive(host.hostPid), 15_000, "the host to be gone");
             const promptsBefore = promptsOf(spec, a);
+            expect(k.pidAlive(host.agentPid), "the agent outlives its host: nothing but the next boot may end it now").toBe(true);
 
             await k.startCore();
             await k.until(() => k.runRowsOf(id)[0]!.status !== "running", 90_000, "boot to settle the run");
             expect(k.runRowsOf(id)[0]!.status).toBe("orphaned");
             expect(await k.columnOf(id)).toBe("ready");
             await k.until(() => !k.pidAlive(host.agentPid), 30_000, "the leftover agent to be ended");
+            await k.until(() => spec.exitReasons(a.capture).length > 0, 10_000, "the old agent's exit line");
+            expect(spec.exitReasons(a.capture)).toEqual(["SIGTERM"]);
             expect(promptsOf(spec, a)).toBe(promptsBefore); // nothing was sent again
             expect(launchesOf(spec, a)).toBe(1);
             expect((await k.runsOf(id)).length).toBe(1);

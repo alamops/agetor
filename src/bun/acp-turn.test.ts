@@ -5,11 +5,11 @@
  * Handles and transports are plain objects: no host process, the real in-process database for the messages.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeRun, makeTask } from "./db-rpc-test-util.ts";
-import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 // Top level, before any import that opens the database.
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"]);
@@ -20,6 +20,8 @@ process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
 process.env.HOME = DATA_DIR;
 
 const dbm = await import("./db.ts");
+// The rows this file adds would be read by later files of the same process (S60).
+const dropNewTasks = snapshotTestTasks(dbm.db);
 const qm = await import("./queued-inputs.ts");
 const turn = await import("./acp-turn.ts");
 const { openHostLog } = await import("./host/log.ts");
@@ -29,6 +31,7 @@ const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 type RunEventStream = import("../shared/types.ts").RunEventStream;
 
 afterAll(() => {
+  dropNewTasks();
   restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
@@ -103,6 +106,14 @@ async function savedSteer(taskId: string, runId: string, raw: string) {
 
 const dd = (): string => DATA_DIR;
 const never = (ms = 60): Promise<"pending"> => new Promise((r) => setTimeout(() => r("pending"), ms));
+
+async function waitUntil(cond: () => boolean, timeoutMs: number, what: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() >= deadline) throw new Error(`waitUntil: ${what} not met within ${timeoutMs}ms`);
+    await Bun.sleep(10);
+  }
+}
 
 describe("superviseAcp", () => {
   test("a driver's end is the run's end, with its code", async () => {
@@ -208,6 +219,115 @@ describe("superviseAcp", () => {
     expect(await Promise.race([stuck.done, never(150)])).toBe("pending");
   });
 
+  /** A live process the host's log names as its agent under another command line: it cannot be verified or ended. */
+  async function unverifiedAgentOf(hostId: string): Promise<ReturnType<typeof Bun.spawn>> {
+    const child = Bun.spawn(["sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    const { readProcId } = await import("./host/process-tree.ts");
+    let got: Awaited<ReturnType<typeof readProcId>> = null;
+    for (let i = 0; i < 100 && (got === null || got === "lookup-failed" || !got.cmd.includes("sleep")); i += 1) {
+      await Bun.sleep(20);
+      got = await readProcId(child.pid);
+    }
+    if (got === null || got === "lookup-failed") throw new Error("cannot read the sleeper");
+    ensureHostsDir(DATA_DIR);
+    writeFileSync(hostPaths(DATA_DIR, hostId).log, `${JSON.stringify({ seq: 1, at: Date.now(), k: "launched", agent: { pid: got.pid, start: got.start, cmd: "claude --recorded" } })}\n`, { mode: 0o600 });
+    return child;
+  }
+
+  /** Poll `check` until it holds (N54: a step of a test is placed by what the supervisor did, never by the clock). */
+  async function waitFor(check: () => boolean, what: string, ms = 10_000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  /** The status a stopped run says when it waits for an agent it cannot verify gone (`settleStopped`). */
+  const waitsForAgent = (rows: Array<{ stream: RunEventStream; data: string }>): boolean => rows.some((r) => r.stream === "status" && r.data.includes("it may still be working"));
+
+  test("N50: a Stop pressed while the leftovers of a host that never read its prompt are ended starts nothing, and settles once the agent is gone", async () => {
+    const { run, msg } = await sendingMessage();
+    const agent = await unverifiedAgentOf("bbbbbbbbbb31");
+    try {
+      const first = fakeAgent();
+      const t = fakeTransport();
+      const c = chunks();
+      let restarts = 0;
+      let settled = false;
+      // The leftovers wait polls through `sleep`: its first call is the positive signal that the wait has begun (N54).
+      let leftoverWaitBegan = false;
+      const leftoverWait = {
+        unverifiedWaitMs: 1_200,
+        retryMs: 50,
+        sleep: (ms: number): Promise<void> => {
+          leftoverWaitBegan = true;
+          return new Promise((r) => setTimeout(r, ms));
+        },
+      };
+      const sup = turn.superviseAcp({
+        kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+        first: { agent: first, transport: t.transport as never, hostId: "bbbbbbbbbb31" }, onChunk: c.onChunk, steerShape: "sync",
+        leftoverWait, forceEnd: async () => false,
+        restart: async () => {
+          restarts += 1;
+          return null;
+        },
+      });
+      void sup.done.then(() => (settled = true), () => (settled = true));
+      t.restart(); // startAgain begins: it waits (up to 1.2 s) for the agent it cannot verify
+      await waitFor(() => leftoverWaitBegan, "the leftovers wait of startAgain to begin");
+      sup.kill(); // the Stop comes in during that wait
+      // The wait ends (the agent is still not verified), and the run says it waits for its agent, or (a regression) settles.
+      await waitFor(() => waitsForAgent(c.rows) || settled || restarts > 0, "startAgain to pass its leftovers wait");
+      // Nothing is started for a stopped run, and it is not settled while its agent may be working.
+      expect({ restarts, done: await Promise.race([sup.done, never(50)]) }).toEqual({ restarts: 0, done: "pending" });
+      agent.kill();
+      await agent.exited;
+      expect(await Promise.race([sup.done, never(3_000)])).toBe(1);
+    } finally {
+      agent.kill();
+    }
+  }, 20_000);
+
+  test("N50: a Stop pressed while the new host starts, when it fails to start, settles only once the old agent is gone", async () => {
+    const { run, msg } = await sendingMessage();
+    const agent = await unverifiedAgentOf("bbbbbbbbbb32");
+    try {
+      const first = fakeAgent();
+      const t = fakeTransport();
+      const c = chunks();
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      let restarts = 0;
+      let settled = false;
+      const sup = turn.superviseAcp({
+        kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+        first: { agent: first, transport: t.transport as never, hostId: "bbbbbbbbbb32" }, onChunk: c.onChunk, steerShape: "sync",
+        leftoverWait: { unverifiedWaitMs: 100, retryMs: 50 }, forceEnd: async () => false,
+        restart: async () => {
+          restarts += 1; // the leftovers wait is over and no Stop had come in: the new host is starting
+          await gate;
+          return null; // the start failed
+        },
+      });
+      void sup.done.then(() => (settled = true), () => (settled = true));
+      t.restart();
+      await waitFor(() => restarts === 1, "the new host to start (the leftovers wait is over, the start is held)"); // N54: not a sleep
+      sup.kill();
+      release();
+      // The failed start with a Stop pending waits for the old agent (it says so), or (a regression) settles at once.
+      await waitFor(() => waitsForAgent(c.rows) || settled, "the stopped run to wait for its agent");
+      expect({ restarts, done: await Promise.race([sup.done, never(50)]) }).toEqual({ restarts: 1, done: "pending" });
+      agent.kill();
+      await agent.exited;
+      expect(await Promise.race([sup.done, never(3_000)])).toBe(1);
+    } finally {
+      agent.kill();
+    }
+  }, 20_000);
+
   test("a host verified dead with no end in its log, and a prompt never sent, is started again; one that was sent is not, and a run at boot is orphaned instead of failed", async () => {
     // Sent: the log holds no `sent` record in these tests (no host files), so a message the log never shows is "not read".
     const a = await sendingMessage();
@@ -256,6 +376,64 @@ describe("superviseAcp", () => {
     td.gone();
     expect(await live.done).toBe(1);
     expect(cd.rows.some((r) => r.stream === "status" && r.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(true);
+  });
+
+  test("N55 (sibling): a dead host whose log cannot be read never has its message started again; a log that reads again within the retries is judged by what it says", async () => {
+    ensureHostsDir(dd());
+    // Stays unreadable (the log path is a directory: it opens, then fails to read with EISDIR, as in the registry N37 tests).
+    const a = await sendingMessage();
+    const ta = fakeTransport();
+    const ca = chunks();
+    let restartsA = 0;
+    const hostA = "55aa00000001";
+    mkdirSync(hostPaths(dd(), hostA).log, { recursive: true });
+    const supA = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: a.run.taskId, runId: a.run.id, messageId: a.msg.id,
+      first: { agent: fakeAgent(), transport: ta.transport as never, hostId: hostA }, onChunk: ca.onChunk, steerShape: null,
+      leftoverWait: { unverifiedWaitMs: 0, retryMs: 5 },
+      restart: async () => {
+        restartsA += 1;
+        return { agent: fakeAgent(), transport: fakeTransport().transport as never, hostId: "55aa00000002" };
+      },
+    });
+    ta.gone();
+    // Given up (the "session ended" failure of a live core), never started again: the log may hold the message as sent.
+    let codeA = null as number | null;
+    void supA.done.then((code) => {
+      codeA = code;
+    });
+    await waitUntil(() => codeA !== null || restartsA > 0, 5_000, "the run to be given up, or started again");
+    expect({ restartsA, codeA }).toEqual({ restartsA: 0, codeA: 1 });
+    expect(ca.rows.some((r) => r.stream === "status" && r.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(true);
+
+    // Unreadable when the host is found gone, readable (and without a `sent` record) at the next read: started again, once.
+    const b = await sendingMessage();
+    const tb = fakeTransport();
+    let restartsB = 0;
+    const hostB = "55aa00000003";
+    const logB = hostPaths(dd(), hostB).log;
+    mkdirSync(logB, { recursive: true });
+    const inner = fakeAgent();
+    const supB = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: b.run.taskId, runId: b.run.id, messageId: b.msg.id,
+      first: { agent: fakeAgent(), transport: tb.transport as never, hostId: hostB }, onChunk: chunks().onChunk, steerShape: null,
+      leftoverWait: { unverifiedWaitMs: 0, retryMs: 40 },
+      restart: async () => {
+        restartsB += 1;
+        return { agent: inner, transport: fakeTransport().transport as never, hostId: "55aa00000004" };
+      },
+    });
+    tb.gone();
+    await Bun.sleep(10);
+    rmSync(logB, { recursive: true });
+    writeFileSync(logB, "", { mode: 0o600 });
+    await waitUntil(() => restartsB === 1, 5_000, "the run to be started again once the log reads");
+    expect(supB.hostId).toBe("55aa00000004");
+    inner.resolve(0);
+    expect(await supB.done).toBe(0);
+    expect(restartsB).toBe(1);
+    rmSync(hostPaths(dd(), hostA).log, { recursive: true, force: true });
+    rmSync(logB, { force: true });
   });
 
   test("a steer is declined without its saved message; one fx keeps is delivered when the turn ends and one it handed back is not", async () => {
@@ -342,6 +520,50 @@ describe("superviseAcp", () => {
     await Bun.sleep(20);
     expect(oneshot.oneshotTaskActive(run.taskId)).toBe(false);
   });
+});
+
+// S53, as for a one-shot run: a Stop on a lost host settles the run once the agent that host started is verified gone.
+describe.skipIf(process.platform === "win32")("superviseAcp: a Stop on a lost host", () => {
+  for (const [name, stopFirst] of [["pressed before the host is found gone", true], ["pressed while the dead host's leftovers are ended", false]] as const) {
+    test(`${name}: the run stays open while the agent may be working, then settles`, async () => {
+      const { readProcId } = await import("./host/process-tree.ts");
+      const hostId = stopFirst ? "bbbbbbbbbbc1" : "bbbbbbbbbbc2";
+      const child = Bun.spawn(["sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      try {
+        await Bun.sleep(100);
+        const real = await readProcId(child.pid);
+        if (real === null || real === "lookup-failed") throw new Error("cannot read the sleeper");
+        mkdirSync(path.join(dd(), "hosts"), { recursive: true, mode: 0o700 });
+        // The recorded command line is not the process's: it cannot be verified, so it is never signalled.
+        writeFileSync(path.join(dd(), "hosts", `${hostId}.log`), `${JSON.stringify({ seq: 1, at: Date.now(), k: "launched", agent: { pid: child.pid, start: real.start, cmd: "fx --recorded" } })}\n`, { mode: 0o600 });
+        const { run } = await sendingMessage();
+        const agent = fakeAgent();
+        const t = fakeTransport();
+        const c = chunks();
+        const sup = turn.superviseAcp({
+          kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: null,
+          first: { agent, transport: t.transport as never, hostId }, onChunk: c.onChunk, steerShape: "sync",
+          leftoverWait: { unverifiedWaitMs: 500, retryMs: 100 },
+        } as never);
+        let code: number | "pending" = "pending";
+        void sup.done.then((n) => (code = n));
+        if (stopFirst) sup.kill();
+        t.gone();
+        if (!stopFirst) {
+          await Bun.sleep(100);
+          sup.kill();
+        }
+        await Bun.sleep(1_500);
+        expect(code as number | "pending").toBe("pending");
+        expect(c.rows.map((r) => r.data).join("\n")).toContain("may still be working");
+        child.kill();
+        await child.exited;
+        expect(await Promise.race([sup.done, never(5_000)])).toBe(1);
+      } finally {
+        child.kill();
+      }
+    }, 15_000);
+  }
 });
 
 describe("a message whose command failed on the host after it was acked", () => {

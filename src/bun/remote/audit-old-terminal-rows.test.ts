@@ -5,9 +5,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestDataDir } from "../test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agt-audit-old-terminal-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.HOME = mkdtempSync(path.join(tmpdir(), "agt-audit-old-terminal-home-"));
 process.env.CLAUDE_CONFIG_DIR = mkdtempSync(path.join(tmpdir(), "agt-audit-old-terminal-claude-"));
@@ -28,7 +30,10 @@ beforeAll(async () => {
   ({ createAudit } = await import("./audit.ts"));
   ({ readLog } = await import("./remote-status.ts"));
 });
-afterAll(() => rmTestDataDir(DATA_DIR));
+afterAll(() => {
+  rmTestDataDir(DATA_DIR);
+  restoreEnv();
+});
 afterEach(() => {
   db.run(`DROP TRIGGER IF EXISTS remote_audit_no_update`);
   db.run(`DROP TRIGGER IF EXISTS remote_audit_no_delete`);

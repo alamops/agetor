@@ -4,8 +4,8 @@
 // does it. Everything platform-specific sits behind `ProcessTable`, so tests inject a fake
 // table of processes.
 //
-//   macOS, Linux   `ps -axww -o pid=,ppid=,pgid=,lstart=,command=`, signals through process.kill
-//   Windows        PowerShell `Get-CimInstance Win32_Process`, one checked pid at a time (never `taskkill /T`)
+//   macOS, Linux   `ps -axww -o pid=,ppid=,pgid=,state=,lstart=,command=`, signals through process.kill
+//   Windows        PowerShell `Get-CimInstance Win32_Process`; verified pids ended by one command that checks each (never `taskkill`)
 //
 // `start` is the start time as UTC `YYYY-MM-DDTHH:MM:SSZ` (ps runs with TZ=UTC), so a
 // daylight-saving change can't make a running process look like a different one.
@@ -20,6 +20,8 @@ export interface ProcInfo {
   pgid?: number;
   start: string;
   cmd: string;
+  /** `ps`'s process state ("S", "R+", "Z"); absent where the table can't say (Windows, a table that predates it). */
+  state?: string;
 }
 
 export interface ProcessTable {
@@ -32,11 +34,14 @@ export interface ProcessTable {
   listSync?(): ProcInfo[] | "lookup-failed";
   /** Send `signal` to the process with this pid. The caller has checked it. */
   signal(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
-  /** Windows: end this one pid (`taskkill /F /PID`, never `/T`: that follows the parent links of whatever hangs off the pid at kill time,
-   *  which is not the set `endVerified` checked). `expectStart` is the start time the caller verified: the kill then runs only if the pid
-   *  still has it, decided in the same PowerShell command that kills, so a pid reused after the listing is not touched.
-   *  Other platforms: not used. */
+  /** Windows: end this one pid, never the tree under it (that would follow the parent links of whatever hangs off the pid at kill
+   *  time, which is not the set `endVerified` checked). `expectStart` is the start time the caller verified: the kill runs only if the
+   *  pid still has it, decided in the same PowerShell command that kills, so a pid reused after the listing is not touched. Without
+   *  one that can be checked, nothing is killed. Other platforms: not used. */
   killTree(pid: number, opts?: { expectStart?: string }): Promise<void>;
+  /** Windows: `killTree` for several pids in one command, in the order given, each checked against its own start time. A table
+   *  without it is asked one pid at a time. */
+  killMany?(targets: ReadonlyArray<{ pid: number; start: string }>): Promise<void>;
 }
 
 /** What a recorded `ProcId` is, compared with what the table says now (plan §3.2, §3.5). */
@@ -48,10 +53,12 @@ export type ProcClass =
   | "lookup-failed"; // the lookup itself failed
 
 /** Pure: compare an expected `ProcId` with what was read. */
-export function classifyProcess(expected: ProcId, actual: ProcId | null | "lookup-failed"): ProcClass {
+export function classifyProcess(expected: ProcId, actual: (ProcId & { state?: string }) | null | "lookup-failed"): ProcClass {
   if (actual === "lookup-failed") return "lookup-failed";
   if (actual === null) return "gone";
   if (actual.pid !== expected.pid || actual.start !== expected.start) return "reused";
+  // A zombie has lost its command line: it is the same process, and it runs nothing.
+  if (isZombie(actual)) return "gone";
   return actual.cmd === expected.cmd ? "match" : "cmd-differs";
 }
 
@@ -79,7 +86,17 @@ export function treeOf(root: number, procs: readonly ProcInfo[]): ProcInfo[] {
   return out;
 }
 
-/** Pure: the descendants of `root` (children, their children, ...), nearest first, from a process list. */
+/** Windows' own processes (Idle, System and friends): never a member of anything this code ends. */
+const LAST_SYSTEM_PID = 4;
+
+/**
+ * Pure: the descendants of `root` (children, their children, ...), nearest first, from a process list.
+ *
+ * Without a process group column (Windows) a parent id proves little: the system never re-parents and reuses pids, so a
+ * process can name a long-dead parent whose pid now belongs to someone else. A link is followed only to a process that did
+ * not start before the one it names (a start time has whole seconds, so an equal one stands). This process is never a
+ * descendant, so neither is anything only it leads to.
+ */
 export function descendantsOf(root: number, procs: readonly ProcInfo[]): ProcInfo[] {
   const byParent = new Map<number, ProcInfo[]>();
   for (const p of procs) {
@@ -87,6 +104,7 @@ export function descendantsOf(root: number, procs: readonly ProcInfo[]): ProcInf
     if (list) list.push(p);
     else byParent.set(p.ppid, [p]);
   }
+  const started = new Map<number, string>(procs.map((p) => [p.pid, p.start]));
   const out: ProcInfo[] = [];
   const seen = new Set<number>([root]);
   let frontier = [root];
@@ -94,7 +112,8 @@ export function descendantsOf(root: number, procs: readonly ProcInfo[]): ProcInf
     const next: number[] = [];
     for (const parent of frontier) {
       for (const child of byParent.get(parent) ?? []) {
-        if (seen.has(child.pid)) continue;
+        if (seen.has(child.pid) || child.pid === process.pid) continue;
+        if (child.pgid === undefined && (child.pid <= LAST_SYSTEM_PID || child.start < (started.get(parent) ?? ""))) continue;
         seen.add(child.pid);
         out.push(child);
         next.push(child.pid);
@@ -122,20 +141,27 @@ export function lstartToIso(lstart: string): string | null {
   return `${d.toISOString().slice(0, 19)}Z`;
 }
 
-const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
-const PS_COLUMNS = "pid=,ppid=,pgid=,lstart=,command=";
+const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+)?(?:([A-Za-z?][A-Za-z<>+]{0,7})\s+)?(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
+const PS_COLUMNS = "pid=,ppid=,pgid=,state=,lstart=,command=";
 
 /**
- * Parse the output of `ps -axww -o pid=,ppid=,pgid=,lstart=,command=` (the pgid column may be absent). A line that doesn't start a
+ * Parse the output of `ps -axww -o pid=,ppid=,pgid=,state=,lstart=,command=` (the pgid and state columns may be absent). A line that doesn't start a
  * process is the continuation of the previous command line (a command may hold a newline).
  */
 export function parsePsOutput(text: string): ProcInfo[] {
   const out: ProcInfo[] = [];
   for (const raw of text.split("\n")) {
     const m = PS_LINE.exec(raw);
-    const start = m ? lstartToIso(m[4]!) : null;
+    const start = m ? lstartToIso(m[5]!) : null;
     if (m && start) {
-      out.push({ pid: Number(m[1]), ppid: Number(m[2]), ...(m[3] !== undefined ? { pgid: Number(m[3]) } : {}), start, cmd: m[5]!.trimStart().trimEnd() });
+      out.push({
+        pid: Number(m[1]),
+        ppid: Number(m[2]),
+        ...(m[3] !== undefined ? { pgid: Number(m[3]) } : {}),
+        start,
+        cmd: m[6]!.trimStart().trimEnd(),
+        ...(m[4] !== undefined ? { state: m[4] } : {}),
+      });
     } else if (out.length > 0 && raw !== "") {
       out[out.length - 1]!.cmd += `\n${raw}`;
     }
@@ -169,6 +195,9 @@ export function parseCimOutput(text: string): ProcInfo[] {
 const PS_BIN = "/bin/ps";
 /** A process listing that takes longer than this is a failed lookup, not an answer. */
 const LOOKUP_TIMEOUT_MS = 10_000;
+
+/** Run a program and read its output; a failed or timed-out start is "lookup-failed". */
+export type RunCapture = (argv: string[]) => Promise<{ code: number | null; out: string } | "lookup-failed">;
 
 async function runCapture(argv: string[]): Promise<{ code: number | null; out: string } | "lookup-failed"> {
   try {
@@ -240,16 +269,36 @@ function posixTable(): ProcessTable {
   };
 }
 
+/** A creation date as `ProcInfo.start` holds it. The culture is pinned: in a format string `:` stands for the culture's time
+ *  separator (`.` in Finnish) and the year for its calendar's, and a start time written either way could never be checked. */
+const CIM_START = "ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)";
+/** The only form of a start time that is put into a kill command. */
+const CHECKABLE_START = /^[0-9T:Z-]+$/;
+/** How many pids one kill command checks and ends: bounded so its command line stays far below Windows' 32767 characters. */
+const KILL_BATCH = 100;
+
+// `-ErrorAction Stop`: a refused query ends the script with a failure instead of printing nothing.
 const CIM_SCRIPT =
-  "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ ProcessId = [int]$_.ProcessId; " +
+  "Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ ProcessId = [int]$_.ProcessId; " +
   "ParentProcessId = [int]$_.ParentProcessId; " +
-  "Start = $_.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); CommandLine = $_.CommandLine } } " +
+  `Start = $_.CreationDate.${CIM_START}; CommandLine = $_.CommandLine } } ` +
   "| ConvertTo-Json -Compress";
 
-function windowsTable(): ProcessTable {
+/**
+ * PowerShell: end a pid only if the process that has it now started when the caller verified. Taking `Handle` first holds
+ * that one process: the start time is read through the same handle and the kill goes to it, so a pid freed and taken again
+ * meanwhile is never touched (S74). No WMI query per pid, which on a big tree can outlast the command's time limit (N25).
+ * A process that cannot be opened or read is left alone.
+ */
+const CIM_STOP_IF_SAME =
+  "function Stop-IfSame($id, $start) { try { $p = Get-Process -Id $id -ErrorAction Stop; $null = $p.Handle; " +
+  `if ($p.StartTime.${CIM_START} -eq $start) { $p.Kill() } } catch {} }`;
+
+/** The Windows table. `run` is the test seam: it stands in for PowerShell. */
+export function windowsProcessTable(run: RunCapture = runCapture): ProcessTable {
   const query = async (filter: string): Promise<ProcInfo[] | "lookup-failed"> => {
-    const script = filter ? CIM_SCRIPT.replace("Get-CimInstance Win32_Process", `Get-CimInstance Win32_Process -Filter '${filter}'`) : CIM_SCRIPT;
-    const r = await runCapture(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
+    const script = filter ? CIM_SCRIPT.replace("Get-CimInstance Win32_Process", `Get-CimInstance Win32_Process -Filter ${filter}`) : CIM_SCRIPT;
+    const r = await run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
     if (r === "lookup-failed" || r.code !== 0) return "lookup-failed";
     try {
       return parseCimOutput(r.out);
@@ -257,13 +306,31 @@ function windowsTable(): ProcessTable {
       return "lookup-failed";
     }
   };
+  // One command checks and ends every target: each check and its kill go through one process handle (`CIM_STOP_IF_SAME`), with no
+  // await in the core between them, and a whole tree costs one PowerShell start. A target with no start time that can be checked is not killed at all.
+  const killMany = async (targets: ReadonlyArray<{ pid: number; start?: string }>): Promise<void> => {
+    const calls = targets.flatMap(({ pid, start }) => {
+      const n = Math.trunc(pid);
+      return start !== undefined && CHECKABLE_START.test(start) && Number.isSafeInteger(n) ? [`Stop-IfSame ${n} '${start}'`] : [];
+    });
+    for (let i = 0; i < calls.length; i += KILL_BATCH) {
+      const script = [CIM_STOP_IF_SAME, ...calls.slice(i, i + KILL_BATCH)].join("; ");
+      await run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
+    }
+  };
   return {
     async read(pid) {
-      const procs = await query(`ProcessId=${Math.trunc(pid)}`);
-      if (procs === "lookup-failed") return "lookup-failed";
+      // The query asks for this PowerShell too: an answer with no row at all is a query that was not made, not a pid that
+      // is gone (as `list` treats it).
+      const procs = await query(`('ProcessId=${Math.trunc(pid)} or ProcessId=' + $PID)`);
+      if (procs === "lookup-failed" || procs.length === 0) return "lookup-failed";
       return procs.find((p) => p.pid === pid) ?? null;
     },
-    list: () => query(""),
+    async list() {
+      const procs = await query("");
+      // No process at all is not an answer (this PowerShell is one): as with `ps`, it means the listing could not be made.
+      return procs !== "lookup-failed" && procs.length === 0 ? "lookup-failed" : procs;
+    },
     signal(pid, signal) {
       try {
         process.kill(pid, signal);
@@ -271,19 +338,8 @@ function windowsTable(): ProcessTable {
         /* gone already */
       }
     },
-    async killTree(pid, opts) {
-      const n = Math.trunc(pid);
-      const start = opts?.expectStart;
-      if (start !== undefined && /^[0-9T:Z-]+$/.test(start) && Number.isInteger(n)) {
-        // Check and kill in one command: the window between them is the length of one PowerShell statement, not an await in the core.
-        const script =
-          `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${n}'; ` +
-          `if ($p -and $p.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') -eq '${start}') { Stop-Process -Id ${n} -Force }`;
-        await runCapture(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
-        return;
-      }
-      await runCapture(["taskkill", "/F", "/PID", String(n)]);
-    },
+    killMany,
+    killTree: (pid, opts) => killMany([{ pid, start: opts?.expectStart }]),
   };
 }
 
@@ -291,7 +347,7 @@ let defaultTable: ProcessTable | null = null;
 
 /** The process table of this platform. */
 export function systemProcessTable(): ProcessTable {
-  defaultTable ??= process.platform === "win32" ? windowsTable() : posixTable();
+  defaultTable ??= process.platform === "win32" ? windowsProcessTable() : posixTable();
   return defaultTable;
 }
 
@@ -405,17 +461,26 @@ export type EndVerifiedResult =
   /** A check failed or couldn't be read, nothing was signalled, and the process went by itself. */
   | { kind: "went-by-itself" }
   /** A check failed or couldn't be read, nothing was signalled, and it was still there after the wait. */
-  | { kind: "still-there"; reason: "cmd-differs" | "lookup-failed" }
+  | { kind: "still-there"; reason: "cmd-differs" | "lookup-failed" | "survived" }
   /** The pid can never be signalled: not a real process id, pid 1 or this process itself. */
   | { kind: "refused"; reason: "unsafe-pid" };
 
 export const TERM_WAIT_MS = 5_000;
 export const UNVERIFIED_WAIT_MS = 90_000;
 const END_POLL_MS = 100;
+/** The least time SIGKILL is given to work before what is left is reported, whatever wait the caller asked for. */
+const KILL_SETTLE_MS = 2_000;
+/**
+ * A process that ended and was not yet collected by its parent: it runs nothing, and nothing can kill it. Told by its
+ * state; a command line is the process's own to write (N38), so it is asked only where a table has no state, and then only
+ * in the shape `ps` itself writes for one.
+ */
+export const isZombie = (p: { cmd: string; state?: string }): boolean =>
+  p.state !== undefined ? p.state.startsWith("Z") : /^(\[[^\]]*\] )?<defunct>$/.test(p.cmd);
 
 function classifyIn(expected: ProcId, snap: readonly ProcInfo[]): ProcClass {
   const p = snap.find((x) => x.pid === expected.pid);
-  return classifyProcess(expected, p ? { pid: p.pid, start: p.start, cmd: p.cmd } : null);
+  return classifyProcess(expected, p ?? null);
 }
 
 /**
@@ -424,8 +489,9 @@ function classifyIn(expected: ProcId, snap: readonly ProcInfo[]): ProcClass {
  *  - gone: nothing to do.
  *  - pid, start time and command line all match: list its descendants with their start times,
  *    send SIGTERM, wait up to 5 seconds, then SIGKILL whatever still matches its own pid and
- *    start time. On Windows each verified pid is ended on its own, its start time re-checked in the
- *    kill command itself (never `taskkill /T`).
+ *    start time. On Windows the verified pids are ended, the root first, by one command that re-checks each
+ *    start time (never a tree kill), and what is left is read from one listing. What is still there
+ *    after SIGKILL is reported as `still-there`, never as ended.
  *  - `alone`: only the pid, none of its descendants or group.
  *  - any check fails or can't be read: signal nothing; wait up to 90 seconds for the pid to go.
  *
@@ -446,7 +512,13 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
   const sleep = opts.sleep ?? sleepMs;
   const now = opts.now ?? Date.now;
 
-  const check = async (): Promise<ProcClass> => classifyProcess(expected, await readProcId(expected.pid, table));
+  const check = async (): Promise<ProcClass> => classifyProcess(expected, await table.read(expected.pid));
+
+  /** Windows: end these verified pids in this order, each only while it still has its start time. */
+  const endChecked = async (list: ReadonlyArray<ProcInfo>): Promise<void> => {
+    if (table.killMany) return table.killMany(list.map((p) => ({ pid: p.pid, start: p.start })));
+    for (const p of list) await table.killTree(p.pid, { expectStart: p.start });
+  };
 
   // One deadline for the whole call: a check that goes unverified again after a match (the snapshot disagreeing with the read) does not
   // start the 90 seconds over.
@@ -483,10 +555,10 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
     if (verdict !== "match") return waitUnverified(verdict);
     const tree = opts.alone ? [] : treeOf(expected.pid, snap);
     if (process.platform === "win32") {
-      // One pid at a time, leaves first, never `taskkill /T`: a tree kill would end whatever hangs off a pid at kill time, not the
-      // processes the snapshot above verified. Each kill re-checks the start time itself (`expectStart`).
-      for (const p of [...tree].reverse()) await table.killTree(p.pid, { expectStart: p.start });
-      await table.killTree(expected.pid, { expectStart: expected.start });
+      // The root first, so a command cut short has ended what matters most, and never a tree kill: that would end whatever
+      // hangs off a pid at kill time, not the processes the snapshot above verified. Each pid's start time is re-checked by
+      // the command that kills it.
+      await endChecked([{ pid: expected.pid, ppid: 0, start: expected.start, cmd: expected.cmd }, ...tree]);
     } else {
       for (const p of [...tree].reverse()) table.signal(p.pid, "SIGTERM"); // leaves first
       table.signal(expected.pid, "SIGTERM");
@@ -494,16 +566,28 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
 
     const alive = async (p: ProcInfo): Promise<boolean> => {
       const cur = await table.read(p.pid);
-      return cur !== null && cur !== "lookup-failed" && cur.start === p.start;
+      // A read that failed says nothing: the process is still waited on.
+      return cur === "lookup-failed" || (cur !== null && cur.start === p.start && !isZombie(cur));
+    };
+    /** Which of `list` is still the process it was. */
+    const stillAlive = async (list: ProcInfo[]): Promise<ProcInfo[]> => {
+      // Windows answers from one listing: a read per pid starts a PowerShell each. A listing that fails says nothing about
+      // any of them, so all of them are still waited on.
+      if (!table.listSync) {
+        const cur = await table.list();
+        if (cur === "lookup-failed") return list;
+        return list.filter((p) => cur.some((x) => x.pid === p.pid && x.start === p.start && !isZombie(x)));
+      }
+      const next: ProcInfo[] = [];
+      for (const p of list) if (await alive(p)) next.push(p);
+      return next;
     };
     const rootInfo: ProcInfo = { pid: expected.pid, ppid: 0, start: expected.start, cmd: expected.cmd };
     let survivors: ProcInfo[] = [rootInfo, ...tree];
     const deadline = now() + termWait;
     while (survivors.length > 0 && now() < deadline) {
       await sleep(Math.min(poll, 50));
-      const next: ProcInfo[] = [];
-      for (const p of survivors) if (await alive(p)) next.push(p);
-      survivors = next;
+      survivors = await stillAlive(survivors);
     }
     let killed = 0;
     if (survivors.length > 0) {
@@ -519,17 +603,19 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
         if (!opts.alone) for (const d of treeOf(cur.pid, snap2)) targets.set(d.pid, d);
       }
       if (process.platform === "win32") {
-        for (const p of [...targets.values()].reverse()) await table.killTree(p.pid, { expectStart: p.start });
+        await endChecked([...targets.values()]);
       } else {
         for (const p of [...targets.values()].reverse()) table.signal(p.pid, "SIGKILL");
       }
       killed = targets.size;
       survivors = [...targets.values()];
-      const killDeadline = now() + termWait;
-      while (now() < killDeadline) {
-        let any = false;
-        for (const p of survivors) if (await alive(p)) any = true;
-        if (!any) break;
+      const killDeadline = now() + Math.max(termWait, KILL_SETTLE_MS);
+      for (;;) {
+        survivors = await stillAlive(survivors);
+        if (survivors.length === 0) break;
+        // S68: a kill that was skipped or refused, or a process stuck in the kernel: not ended, and the caller must not
+        // hear that it was.
+        if (now() >= killDeadline) return { kind: "still-there", reason: "survived" };
         await sleep(Math.min(poll, 50));
       }
     }

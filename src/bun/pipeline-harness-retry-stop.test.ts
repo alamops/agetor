@@ -29,6 +29,12 @@ let failover: typeof import("./harness-failover.ts");
 let runner: typeof import("./pipeline-runner.ts");
 let restore: () => void;
 
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   stacks = await import("./harness-stacks.ts");
@@ -354,3 +360,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline Stop and a pending harness-stack 
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

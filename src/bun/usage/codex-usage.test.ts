@@ -15,9 +15,12 @@ import path from "node:path";
 import type { Harness } from "../../shared/types.ts";
 import { HARNESS_QUOTA_STALE_MS } from "../../shared/harness-limits.ts";
 import { quotaSummary } from "../../shared/harness-stack.ts";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
 // Top-level, before any db.ts-touching import: the reader reaches db-async through agents.ts.
 const root = mkdtempSync(path.join(tmpdir(), "agetor-codex-usage-root-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
@@ -35,7 +38,10 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => codex.__testing.setAppServerTimeoutMs(
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(process.env.AGETOR_DATA_DIR ?? "");
+  restoreEnv();
 });
+// The suite is skipped on Windows and so is the hook above; the pins still have to go back.
+if (AGETOR_WINDOWS_SKIP) afterAll(restoreEnv);
 
 const FAKE_APP_SERVER = path.join(import.meta.dir, "fixtures", "fake-codex-app-server.ts");
 const FETCHED_AT_MS = 1_700_000_000_000;

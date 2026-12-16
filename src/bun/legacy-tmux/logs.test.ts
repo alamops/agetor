@@ -1,12 +1,15 @@
 // T54, plan §7.5 rows 1 to 3 (one-shot runs: Codex, Gemini, Copilot, OpenCode 1.x) over fake processes and real files.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
 // Pinned before anything that reads them is loaded (the old drivers read the data folder at import).
 const ROOT = mkdtempSync(path.join(tmpdir(), "agt-t54-logs-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 process.env.HOME = ROOT;
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
@@ -19,7 +22,10 @@ const { SESSION_DIED_STATUS_PREFIX } = await import("../../shared/types.ts");
 type Follow = Awaited<ReturnType<typeof followOneShot>>;
 
 const { rmTestRoot } = await import("../test-data-dir.ts");
-afterAll(() => { rmTestRoot(ROOT, DATA); });
+afterAll(() => {
+  rmTestRoot(ROOT, DATA);
+  restoreEnv();
+});
 
 type Chunk = [string, string, string | undefined];
 let chunks: Chunk[];

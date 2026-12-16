@@ -62,11 +62,15 @@ const TURN_T = 120_000;
 suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
   let provider: FakeProvider;
   let prevCopilotBin: string | undefined;
+  let prevGuard: string | undefined;
   const hosted: Array<{ kill(): void }> = [];
 
   beforeAll(() => {
     prevCopilotBin = process.env.AGETOR_COPILOT_BIN;
     process.env.AGETOR_COPILOT_BIN = REAL_BIN;
+    // This opt-in suite runs a real CLI on purpose, against the fake provider below.
+    prevGuard = process.env.AGETOR_TEST_NO_REAL_AGENTS;
+    delete process.env.AGETOR_TEST_NO_REAL_AGENTS;
     provider = startFakeCopilotProvider({ slowMs: 60_000 });
   });
 
@@ -74,6 +78,7 @@ suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
     await provider.stop();
     if (prevCopilotBin === undefined) delete process.env.AGETOR_COPILOT_BIN;
     else process.env.AGETOR_COPILOT_BIN = prevCopilotBin;
+    if (prevGuard !== undefined) process.env.AGETOR_TEST_NO_REAL_AGENTS = prevGuard;
     rmSync(scratch, { recursive: true, force: true });
   });
 

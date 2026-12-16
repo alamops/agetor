@@ -13,6 +13,12 @@ let server: { stop: () => void } | null = null;
 let token: string;
 const url = (p: string) => `http://127.0.0.1:4491${p}`;
 
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 beforeAll(async () => {
   const db = await import("./db.ts");
   db.harnesses.setEnabled("cursor", true);
@@ -630,3 +636,6 @@ test("a second submit while the restart follow-up is in flight is 409", async ()
   const statuses = [first.status, second.status].sort();
   expect(statuses).toEqual([200, 409]);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

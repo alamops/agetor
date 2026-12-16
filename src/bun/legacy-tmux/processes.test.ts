@@ -24,17 +24,24 @@ import {
   serverHoldsOnlyControl,
   systemProcessDeps,
   tokenizeCommand,
+  __resetNotedLeftAloneForTest,
 } from "./processes.ts";
 import { FakeProcs, OUR_SOCKET, T0 } from "./test-table.ts";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
 // Pinned before anything that reads them is loaded.
 const HOME_DIR = mkdtempSync(path.join(tmpdir(), "agt-t54-home-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 process.env.HOME = HOME_DIR;
 process.env.AGETOR_DATA_DIR = path.join(HOME_DIR, "data");
 process.env.CLAUDE_CONFIG_DIR = path.join(HOME_DIR, "claude");
 process.env.CODEX_HOME = path.join(HOME_DIR, "codex");
 const { rmTestRoot } = await import("../test-data-dir.ts");
-afterAll(() => { rmTestRoot(HOME_DIR, process.env.AGETOR_DATA_DIR!); });
+afterAll(() => {
+  rmTestRoot(HOME_DIR, process.env.AGETOR_DATA_DIR!);
+  restoreEnv();
+});
 
 const SID = "5b0e2a52-6f6a-4a64-9d8a-0c4d4a8f1c11";
 
@@ -224,7 +231,10 @@ describe("noteFollowerFailure", () => {
 
 describe("ending a process (§7.5: a process failing a check is left alone, noted without its command line)", () => {
   let warn: ReturnType<typeof spyOn>;
-  beforeEach(() => { warn = spyOn(console, "warn").mockImplementation(() => undefined); });
+  beforeEach(() => {
+    __resetNotedLeftAloneForTest();
+    warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  });
   afterEach(() => { warn.mockRestore(); });
 
   test("a verified process and its children are signalled, leaves first", async () => {
@@ -243,6 +253,14 @@ describe("ending a process (§7.5: a process failing a check is left alone, note
     f.add(200, 1, "something-else", "2026-12-08T10:00:00Z");
     expect(await endLegacyProcess(agent, f.deps())).toBe("gone");
     expect(f.signals).toEqual([]);
+  });
+
+  test("a process left alone is noted once, however often it is asked again (N30)", async () => {
+    const f = new FakeProcs();
+    const agent = { pid: 4321, ppid: 100, start: T0, cmd: "claude --session-id " + SID };
+    f.add(4321, 100, "claude --session-id something-else");
+    for (let i = 0; i < 3; i++) expect(await endLegacyProcess(agent, f.deps())).toBe("left-alone");
+    expect(warn.mock.calls.filter((c: unknown[]) => c.join(" ").includes("pid 4321"))).toHaveLength(1);
   });
 
   test("a changed command line is left alone and noted by pid only, never with the command line", async () => {
@@ -454,13 +472,15 @@ describe(`real tmux on a private socket${realSkip ? " (SKIPPED: " + (WINDOWS ? "
     for (const m of found.matches) expect(await endLegacyProcess(m.proc, deps())).toBe("ended");
     // the pane died; the server (with remain-on-exit it keeps the dead panes) holds only the control session now
     await waitFor(async () => (await findRunProcesses(deps(), { sessionId: SID, logPaths: [] })).matches.length === 0);
-    // wait for the process table to show exactly what the end check looks for (a loaded machine takes a while to
-    // reap the dead pane's processes): the server holds only the control pane
+    // wait for the process table to show exactly what the end check looks for, with nothing left to change under it: the server
+    // holds only the control session, and no child of it is still alive or unreaped. The control pane's own `sleep 0.5` can outlive
+    // all of the above on a fast machine, and one that exits during the check leaves a zombie the check rightly refuses.
     expect(
       await waitFor(async () => {
         const list = await systemProcessTable().list();
         const server = list === "lookup-failed" ? undefined : list.find((p) => p.pid === serverPid);
-        return list !== "lookup-failed" && server !== undefined && serverHoldsOnlyControl(server, list, mySocket);
+        return list !== "lookup-failed" && server !== undefined && serverHoldsOnlyControl(server, list, mySocket)
+          && !list.some((p) => p.ppid === serverPid);
       }, 15000),
     ).toBe(true);
     const result = await endIdleLegacyServers(deps());

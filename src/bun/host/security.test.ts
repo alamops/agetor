@@ -13,9 +13,14 @@
 // Plan: docs/plans/agent-host-claude-sdk.md §3.1 rules 2, 3, 8; §3.2; §3.5; §7.1; P18; T84.
 
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rejectionMessage, rejectionOf } from "../rejection-test-util.ts";
+
+// The hosts this file runs in-process set the process-wide disclaim switch.
+const restoreDisclaimSwitch = snapshotDisclaimSwitch();
 
 const { rmTestRoot, snapshotTestEnv } = await import("../test-data-dir.ts");
 const PINNED_ENV = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "AGETOR_API_TOKEN", "AGETOR_LAUNCHED_BY", "AGETOR_LOGIN_ITEM_LABEL"] as const;
@@ -358,7 +363,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
       const idLink = newId();
       const link = hostPaths(dd, idLink).launch;
       symlinkSync(victim, link);
-      await expect(writeLaunchFileExclusive(link, makeLaunch(idLink, { env: { SECRET: FAKE_STEP_TOKEN } }))).rejects.toMatchObject({ code: "EEXIST" });
+      expect(await rejectionOf(writeLaunchFileExclusive(link, makeLaunch(idLink, { env: { SECRET: FAKE_STEP_TOKEN } })))).toMatchObject({ code: "EEXIST" });
       expect(readFileSync(victim, "utf8")).toBe("precious");
       expect(lstatSync(link).isSymbolicLink()).toBe(true); // left as found
 
@@ -366,7 +371,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
       const idDangling = newId();
       const outside = path.join(dd, "created-through-link.txt");
       symlinkSync(outside, hostPaths(dd, idDangling).launch);
-      await expect(writeLaunchFileExclusive(hostPaths(dd, idDangling).launch, makeLaunch(idDangling))).rejects.toMatchObject({ code: "EEXIST" });
+      expect(await rejectionOf(writeLaunchFileExclusive(hostPaths(dd, idDangling).launch, makeLaunch(idDangling)))).toMatchObject({ code: "EEXIST" });
       expect(existsSync(outside)).toBe(false);
 
       // a file somebody pre-created with loose permissions is not reused for the secret handoff
@@ -374,7 +379,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
       const pre = hostPaths(dd, idFile).launch;
       writeFileSync(pre, "mine", { mode: 0o666 });
       chmodSync(pre, 0o666);
-      await expect(writeLaunchFileExclusive(pre, makeLaunch(idFile, { env: { SECRET: FAKE_STEP_TOKEN } }))).rejects.toMatchObject({ code: "EEXIST" });
+      expect(await rejectionOf(writeLaunchFileExclusive(pre, makeLaunch(idFile, { env: { SECRET: FAKE_STEP_TOKEN } })))).toMatchObject({ code: "EEXIST" });
       expect(readFileSync(pre, "utf8")).toBe("mine");
       expect(statSync(pre).mode & 0o777).toBe(0o666);
       // positive control: a free name is written, 0600
@@ -396,7 +401,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
         calls.push(a);
         throw new Error("must not spawn");
       }) as unknown as NonNullable<LaunchHostOptions["spawn"]>;
-      await expect(launchHost(baseOptions(dd, { spawn, taskId: "sec-hosts-link" }))).rejects.toThrow("the hosts folder is not a real directory");
+      expect(await rejectionMessage(launchHost(baseOptions(dd, { spawn, taskId: "sec-hosts-link" })))).toContain("the hosts folder is not a real directory");
       expect(calls).toHaveLength(0);
       expect(readdirSync(elsewhere)).toEqual([`${hid}.log`]); // nothing was written through the link
       expect(await listHosts(dd)).toEqual([]);
@@ -417,7 +422,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
       const live = await hostLiveness(dd, id, { connectFailed: true, startingGraceMs: 0 });
       expect(live).toMatchObject({ kind: "dead", reason: "no-process", taskId: null });
       // a stop does not signal the process the linked file names
-      await expect(stopHost(dd, id, { force: true })).resolves.toEqual({ kind: "not-running" });
+      expect(await stopHost(dd, id, { force: true })).toEqual({ kind: "not-running" });
       expect(pidAlive(by.pid)).toBe(true);
       expect(readFileSync(real, "utf8")).toContain(state.key); // the target is as it was
       expect((await listHosts(dd)).find((h) => h.id === id)?.hasState ?? false).toBe(false); // listed as no state file
@@ -449,7 +454,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
       const victim = victimIn(dd, "log-target.txt", "keep");
       symlinkSync(victim, hostPaths(dd, id).log);
       writeLaunchFile(dd, makeLaunch(id, { env: { SECRET: FAKE_STEP_TOKEN } }));
-      await expect(startHost({ dataDir: dd, id, config: FAST })).rejects.toMatchObject({ code: "ELOOP" });
+      expect(await rejectionOf(startHost({ dataDir: dd, id, config: FAST }))).toMatchObject({ code: "ELOOP" });
       expect(readFileSync(victim, "utf8")).toBe("keep");
       expect(() => openHostLog(hostPaths(dd, id).log)).toThrow(/ELOOP|symbolic/i);
 
@@ -458,7 +463,7 @@ describe.skipIf(!POSIX)("(c) a link planted in hosts/ is never followed", () => 
       const outside = path.join(dd, "created-by-log.txt");
       symlinkSync(outside, hostPaths(dd, id2).log);
       writeLaunchFile(dd, makeLaunch(id2));
-      await expect(startHost({ dataDir: dd, id: id2, config: FAST })).rejects.toMatchObject({ code: "ELOOP" });
+      expect(await rejectionOf(startHost({ dataDir: dd, id: id2, config: FAST }))).toMatchObject({ code: "ELOOP" });
       expect(existsSync(outside)).toBe(false);
     });
 
@@ -1009,7 +1014,7 @@ describe.skipIf(!POSIX)("(f) the 0600 launch file is gone after a launch, after 
     const boom = (() => {
       throw new Error("posix_spawn: ENOENT");
     }) as unknown as NonNullable<LaunchHostOptions["spawn"]>;
-    await expect(launchHost(baseOptions(dd, { spawn: boom, taskId: "sec-f3c", env: { PATH: "/bin", AGETOR_STEP_TOKEN: FAKE_STEP_TOKEN } }))).rejects.toThrow("posix_spawn: ENOENT");
+    expect(await rejectionMessage(launchHost(baseOptions(dd, { spawn: boom, taskId: "sec-f3c", env: { PATH: "/bin", AGETOR_STEP_TOKEN: FAKE_STEP_TOKEN } })))).toContain("posix_spawn: ENOENT");
     expect(filesUnder(path.join(dd, "hosts")).filter((f) => f.endsWith(".launch"))).toEqual([]);
   }, 60_000);
 
@@ -1018,7 +1023,7 @@ describe.skipIf(!POSIX)("(f) the 0600 launch file is gone after a launch, after 
     const id = newId();
     writeRecords(dd, id, [{ k: "starting" }]);
     writeLaunchFile(dd, makeLaunch(id, { env: { SECRET: FAKE_STEP_TOKEN } }));
-    await expect(startHost({ dataDir: dd, id, config: FAST })).rejects.toThrow(`host ${id} already has a log; it will not start again`);
+    expect(await rejectionMessage(startHost({ dataDir: dd, id, config: FAST }))).toContain(`host ${id} already has a log; it will not start again`);
     expect(existsSync(hostPaths(dd, id).launch)).toBe(false);
     expect(readRecords(dd, id).map((r) => r.k)).toEqual(["starting"]); // nothing was recorded, no agent started
   });
@@ -1081,10 +1086,12 @@ describe.skipIf(!POSIX)("(f) the 0600 launch file is gone after a launch, after 
     expect(readdirSync(path.join(dd, "hosts")).filter((n) => n.startsWith(id2))).toEqual([]);
   });
 
-  test("the boot pass that sweeps a stray `.launch` for the orchestrator is claude-sdk-driver.test.ts \"second pass: a stray .launch file with no state and no log is deleted\"", () => {
+  test("the boot pass that sweeps a stray `.launch` for the orchestrator is claude-sdk-driver-boot.test.ts \"second pass: a stray .launch file with no state and no log is deleted\"", () => {
     // Not run again here: it needs a whole core. This file pins the primitive (hostLiveness's no-process row and
     // cleanupHostFiles) with the real files; that test pins the call from `reconcileSdkHostFiles`.
     expect(typeof cleanupHostFiles).toBe("function");
     expect(Object.keys(HOST_MODES).sort()).toEqual(["acp", "claude-sdk", "oneshot", "server"]);
   });
 });
+
+afterAll(() => restoreDisclaimSwitch());

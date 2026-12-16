@@ -237,6 +237,29 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the adopted continuation resolves via the norm
   }
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("N32: the factory is told when the line that opens a continuation was written", async () => {
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    const seen: Array<number | undefined> = [];
+    const prev = setContinuationRunFactory(((_taskId: string, _trigger: unknown, lineAt?: number) => {
+      seen.push(lineAt);
+      return null;
+    }) as never);
+    try {
+      const line = JSON.parse(assistantLineId("continuing", "msg-9", "uuid-9")) as Record<string, unknown>;
+      appendFileSync(jsonlPath, `${JSON.stringify({ ...line, timestamp: "2026-01-02T03:04:05.000Z" })}\n`);
+      __forTest.flushSync(state);
+      expect(seen).toEqual([Date.parse("2026-01-02T03:04:05.000Z")]);
+    } finally {
+      setContinuationRunFactory(prev);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("replayed (deduped) lines do not trigger the factory even when they'd otherwise qualify as new content", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);

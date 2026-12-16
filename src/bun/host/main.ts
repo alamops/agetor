@@ -13,6 +13,7 @@
 // Any mode with no entry in `HOST_MODES` fails the launch with a `fail` record.
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { setDisclaimSwitch } from "../disclaim.ts";
 import { openReadNoFollow } from "../no-follow.ts";
 import { acpMode } from "./acp-mode.ts";
 import { resolveHostConfig, type HostConfig } from "./host-config.ts";
@@ -478,7 +479,11 @@ export function installCrashHandlers(events: CrashEvents, current: () => Running
 /** Run a host as this process: parse the arguments, start, end the agent on SIGTERM. Returns the exit code. */
 export async function hostMain(argv: string[]): Promise<number> {
   // `usage`: a one-shot subcommand of the host binary (answers on stdout, starts no host).
-  if (argv[0] === "usage") return await (await import("./claude-usage.ts")).runClaudeUsage(argv.slice(1));
+  if (argv[0] === "usage") {
+    // The core disclaimed this process by its own switch already: `claude` inherits that, and is not disclaimed again.
+    setDisclaimSwitch(false);
+    return await (await import("./claude-usage.ts")).runClaudeUsage(argv.slice(1));
+  }
   const args = parseHostArgv(argv);
   if (typeof args === "string") {
     process.stderr.write(`agent host: ${args}\n`);

@@ -172,6 +172,126 @@ export function makeRedactor(strings: readonly string[]): (line: string) => stri
   };
 }
 
+/** A secret cut between two records is hidden from the record that brings what has arrived of it to this many characters.
+ *  Less than this is left as it is: ordinary text that happens to begin like a key would be mangled. */
+export const MIN_SPLIT_SECRET_CHARS = 8;
+
+/** A URL or a path is no key, though its variable may be named like one (`…_TOKEN_URL`): it is replaced whole only, or
+ *  every text that ends in `https://` would be hidden. A leading `/` alone says nothing (base64 begins with it too): an
+ *  absolute path is one under a usual root, or one that ends in a file extension. */
+const NOT_A_KEY = /^(?:[a-z][a-z0-9+.-]*:\/\/|~\/|\.{1,2}\/|[a-z]:\\|\/(?:Applications|Library|Users|Volumes|app|data|dev|etc|home|mnt|opt|private|proc|root|run|srv|tmp|usr|var|workspace)(?:\/|$)|\/.*\.[a-z0-9]{1,8}$)/i;
+
+/** Whether a value is looked for in pieces: it looks like a generated key (long, with a digit or both letter cases), and
+ *  is no URL or path. Anything else is replaced whole only. */
+const isKeyLike = (s: string): boolean => s.length >= MIN_KEY_CHARS && (/\d/.test(s) || (/[a-z]/.test(s) && /[A-Z]/.test(s))) && !NOT_A_KEY.test(s);
+const MIN_KEY_CHARS = 16;
+
+/** A beginning that reads as one word is left as it is: a password a person chose often begins with one (N39). */
+const ORDINARY_WORD = /^[A-Z]?[a-z]+$/;
+
+/** How many texts in progress are remembered at once; the one written to longest ago is forgotten first. */
+const MAX_SPLIT_TEXTS = 256;
+
+/** Where in `raw` a `secret` begins that `raw` ends before finishing, with at least `min` characters of it; -1 for none. */
+function unfinishedSecretAt(raw: string, secret: string, min: number): number {
+  const first = secret[0]!;
+  for (let at = raw.indexOf(first, Math.max(0, raw.length - secret.length + 1)); at >= 0 && at <= raw.length - min; at = raw.indexOf(first, at + 1)) {
+    if (secret.startsWith(raw.slice(at))) return at;
+  }
+  return -1;
+}
+
+/**
+ * The redactor of one output stream, fed every line of it in order: `makeRedactor`, plus secrets cut across records (a
+ * model quoting a key back streams it in pieces, so no single line holds it). Each string of a JSON line continues the
+ * string at the same place of the last line of the same kind (`method`, `type`, `sessionUpdate`, `sessionId`), and a
+ * line that is not JSON continues the last such line. A piece that ends with the beginning of a secret
+ * (`MIN_SPLIT_SECRET_CHARS` or more of it) is hidden at once, and what follows of that secret is hidden in the records
+ * after it, so the pieces read back as one `[redacted]`. Only a line that holds a piece is rewritten: every other line
+ * comes out byte for byte. What can remain: a beginning shorter than the minimum, written before the rest arrived; the
+ * later pieces of a secret whose pieces arrive as different kinds of text (a thought, then a reply; a raw line, then a
+ * parsed one), of which only the first is hidden; a beginning that reads as one word (`ORDINARY_WORD`); and any piece of
+ * a value that is not key-like (`isKeyLike`).
+ */
+export function makeStreamRedactor(strings: readonly string[]): (line: string) => string {
+  const whole = makeRedactor(strings);
+  // What is looked for in pieces; `whole` still replaces every string where one line holds it all.
+  const secrets = [...new Set(strings.filter((s) => typeof s === "string" && isKeyLike(s)))];
+  if (secrets.length === 0) return whole;
+
+  /** By place: the end of the last text there that may be the beginning of a secret, and whether it was hidden. */
+  const carried = new Map<string, { tail: string; hidden: boolean }>();
+
+  const redactText = (place: string, text: string): string => {
+    if (text === "") return text;
+    const carry = carried.get(place);
+    const head = carry?.tail ?? "";
+    const raw = head + text;
+    const spans: Array<[number, number]> = [];
+    for (const s of secrets) {
+      for (let at = raw.indexOf(s, Math.max(0, head.length - s.length + 1)); at >= 0; at = raw.indexOf(s, at + 1)) {
+        if (at + s.length > head.length) spans.push([at, at + s.length]);
+      }
+      const open = unfinishedSecretAt(raw, s, MIN_SPLIT_SECRET_CHARS);
+      if (open >= 0 && !ORDINARY_WORD.test(raw.slice(open))) spans.push([open, raw.length]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+
+    let out = "";
+    let done = head.length; // how far into `raw` the output has got
+    let hiddenToEnd = false;
+    for (let i = 0; i < spans.length; ) {
+      const from = spans[i]![0];
+      let to = spans[i]![1];
+      for (i += 1; i < spans.length && spans[i]![0] <= to; i += 1) to = Math.max(to, spans[i]![1]);
+      if (to <= head.length) continue;
+      // A secret whose beginning is already hidden needs no second marker.
+      out += raw.slice(done, Math.max(from, head.length)) + (from < head.length && carry?.hidden ? "" : "[redacted]");
+      done = to;
+      hiddenToEnd = to === raw.length;
+    }
+    out += raw.slice(done);
+
+    let keepFrom = -1;
+    for (const s of secrets) {
+      const open = unfinishedSecretAt(raw, s, 1);
+      if (open >= 0 && (keepFrom < 0 || open < keepFrom)) keepFrom = open;
+    }
+    carried.delete(place);
+    if (keepFrom >= 0) {
+      carried.set(place, { tail: raw.slice(keepFrom), hidden: hiddenToEnd });
+      if (carried.size > MAX_SPLIT_TEXTS) carried.delete(carried.keys().next().value!);
+    }
+    return out;
+  };
+
+  return (line) => {
+    const once = whole(line);
+    if (!once.startsWith("{")) return redactText("", once);
+    let changed = false;
+    const walk = (value: unknown, place: string): unknown => {
+      if (typeof value === "string") {
+        const next = redactText(place, value);
+        if (next !== value) changed = true;
+        return next;
+      }
+      if (typeof value !== "object" || value === null) return value;
+      const o = value as Record<string, unknown>;
+      // A thought and a reply sit at the same path: what kind of message this is keeps their pieces apart.
+      const kind = Array.isArray(value) ? "" : [o.method, o.type, o.sessionUpdate, o.sessionId].filter((v) => typeof v === "string").join(" ");
+      for (const key of Object.keys(o)) o[key] = walk(o[key], `${place}/${kind}/${Array.isArray(value) ? "" : key}`);
+      return value;
+    };
+    try {
+      const parsed: unknown = JSON.parse(once);
+      walk(parsed, "");
+      return changed ? JSON.stringify(parsed) : once;
+    } catch {
+      return redactText("", once); // not JSON after all (or nested past what a walk can follow)
+    }
+  };
+}
+
 export interface PipeAgentOptions {
   /** `pipe`: the host writes to the agent; `ignore`: it doesn't. */
   stdin: "pipe" | "ignore";
@@ -447,7 +567,7 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
     stop,
     async stopGroup(stopOpts) {
       if (stopOpts?.leaderOnly === true) {
-        // The agent lingers after its turn: end it, and only it. What it started is the user's to stop.
+        // The agent lingers after its turn: end it, and only it. What it started keeps running; nothing of Agetor's ends it afterwards.
         closeStdin();
         await escalateStop(leaderOnlySteps(proc), config.termWaitMs);
         await exited;
@@ -479,12 +599,13 @@ function unsupported(ctx: HostModeContext, mode: string, cmd: HostCommand): void
 
 /** `oneshot`: feed the first prompt on stdin, record output lines and the exit code. */
 export const oneshotMode: HostModeFactory = async (ctx) => {
-  const redact = makeRedactor(ctx.launch.acp?.redact ?? []);
+  const redactOut = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
+  const redactErr = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
   const agent = await startPipeAgent(ctx, {
     stdin: "pipe",
     ownGroup: true,
-    onOut: (line) => appendOutput(ctx.log, "out", redact(line)),
-    onErr: (line) => appendOutput(ctx.log, "err", redact(line)),
+    onOut: (line) => appendOutput(ctx.log, "out", redactOut(line)),
+    onErr: (line) => appendOutput(ctx.log, "err", redactErr(line)),
   });
   if (!agent) return failedHandle();
   const first = ctx.launch.first;
@@ -512,11 +633,12 @@ export const oneshotMode: HostModeFactory = async (ctx) => {
 
 /** `server`: a long-lived process; the output is recorded and nothing else is done with it. */
 export const serverMode: HostModeFactory = async (ctx) => {
-  const redact = makeRedactor(ctx.launch.acp?.redact ?? []);
+  const redactOut = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
+  const redactErr = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
   const agent = await startPipeAgent(ctx, {
     stdin: "ignore",
-    onOut: (line) => appendOutput(ctx.log, "out", redact(line)),
-    onErr: (line) => appendOutput(ctx.log, "err", redact(line)),
+    onOut: (line) => appendOutput(ctx.log, "out", redactOut(line)),
+    onErr: (line) => appendOutput(ctx.log, "err", redactErr(line)),
   });
   if (!agent) return failedHandle();
   return {

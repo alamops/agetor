@@ -206,6 +206,58 @@ describe.skipIf(WINDOWS_SKIP)("POST /tasks/:id/subagents/:subId/stop", () => {
     await orchestrator.cancelRun((await runs.listForTask(id))[0]!.id);
     await orchestrator.deleteTask(id);
   }, 90_000);
+
+  test("wrong owner: task A's routes never stop task B's work, by B's item id or by B's subagent row (404); both keep running", async () => {
+    // Two tasks, each with one background command on its own host. The stub gives both the same description and type, so a
+    // lookup that found B's row anywhere would match A's own command by description and stop it.
+    const a = await taskWithCommand("owner-a");
+    const b = await taskWithCommand("owner-b");
+    expect(a.cmd.taskId).not.toBe(b.cmd.taskId);
+    const bRow = subagentRow(b.id, { description: b.cmd.description ?? "", agentType: null });
+    subagents.insertIfAbsent(bRow);
+    const listed = (taskId: string, itemId: string): boolean => driver.__sdkSessionForTest(taskId)?.tasksNow.some((t) => t.taskId === itemId) ?? false;
+
+    expect((await call("POST", `/tasks/${a.id}/background-tasks/${encodeURIComponent(b.cmd.taskId)}/stop`)).status).toBe(404);
+    expect((await call("POST", `/tasks/${a.id}/subagents/${encodeURIComponent(b.cmd.taskId)}/stop`)).status).toBe(404);
+    expect((await call("POST", `/tasks/${a.id}/subagents/${(bRow as { id: string }).id}/stop`)).status).toBe(404);
+    // Every answer above came back before anything was sent: nothing left either host's list.
+    expect({ a: listed(a.id, a.cmd.taskId), b: listed(b.id, b.cmd.taskId) }).toEqual({ a: true, b: true });
+
+    // The same item through its owner's route is stopped (the ids are real).
+    expect((await call("POST", `/tasks/${b.id}/background-tasks/${encodeURIComponent(b.cmd.taskId)}/stop`)).status).toBe(200);
+    expect({ a: listed(a.id, a.cmd.taskId), b: listed(b.id, b.cmd.taskId) }).toEqual({ a: true, b: false });
+    for (const id of [a.id, b.id]) {
+      await orchestrator.cancelRun((await runs.listForTask(id))[0]!.id);
+      await orchestrator.deleteTask(id);
+    }
+  }, 120_000);
+});
+
+// S49: an OpenCode turn that runs through `opencode run` (1.x, or AGETOR_OPENCODE_TRANSPORT=run) has no server, ever. Its
+// subagent rows are written by the real writers of each transport, so the two kinds differ exactly as they do in production.
+describe.skipIf(WINDOWS_SKIP)("POST /tasks/:id/subagents/:subId/stop for an OpenCode subagent", () => {
+  test("a subagent of an `opencode run` turn answers 409 with the real reason, never the 503 of a reconnecting server", async () => {
+    const { registerOpencodeSubagent, registerOpencodeChildSession, opencodeSubagentId } = await import("./opencode-subagents.ts");
+    const created = await orchestrator.createTask({ title: "oc-sub", prompt: "p", agent: "opencode", workdir: workdir("w"), isolation: "none" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    const runId = crypto.randomUUID();
+    await runs.insert({ id: runId, taskId: id, agent: "opencode", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null, pid: null } as never);
+
+    const fromRun = `ses_run_${crypto.randomUUID().slice(0, 8)}`;
+    await registerOpencodeSubagent({ taskId: id, runId, notice: { childSessionId: fromRun, description: "look", agentType: "explore", toolUseId: "call_1", background: false } });
+    const res = await call("POST", `/tasks/${id}/subagents/${opencodeSubagentId(fromRun)}/stop`);
+    const body = (await res.json()) as { error?: string };
+    expect(res.status).toBe(409);
+    expect(body.error).toContain("opencode run");
+
+    // Control: a child of the agetor-owned server, with no server registered in this core, is still "being reconnected".
+    const fromServer = `ses_srv_${crypto.randomUUID().slice(0, 8)}`;
+    await registerOpencodeChildSession({ taskId: id, runId, parentSessionId: "ses_parent", childSessionId: fromServer, depth: 1 });
+    expect((await call("POST", `/tasks/${id}/subagents/${opencodeSubagentId(fromServer)}/stop`)).status).toBe(503);
+    await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
+    await orchestrator.deleteTask(id);
+  }, 60_000);
 });
 
 describe.skipIf(WINDOWS_SKIP)("GET /app/quit-info", () => {

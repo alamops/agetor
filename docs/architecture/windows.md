@@ -129,7 +129,7 @@ multiplexer on Windows any more. What differs on Windows:
   capped number of slots (the oldest unauthenticated connection is dropped for a new one).
 - **The Electrobun updater patch.** `patches/electrobun@1.18.1.patch` replaces the update script's wait for
   any `bun.exe` on the machine (with no limit) with a wait for programs whose executable path is inside the app's
-  own folder (a PowerShell check, falling back to Electrobun's own wait for `launcher.exe` when the check cannot run, and
+  own folder (a PowerShell check, falling back to a wait for `launcher.exe` by name only (not this app's `bun.exe` or helpers) when the check cannot run, and
   giving up after 180 checks). A developer's own `bun.exe`, a host in the data folder and the data folder's
   runtime copy never block an update. The patch carries the marker `agetor-update-wait-by-app-folder`.
 - **The supervisor and its core are stopped before an update.** The background supervisor is a `bun.exe` in the app folder,

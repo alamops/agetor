@@ -220,6 +220,21 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archiving a task through archiveTask stops the
   expect(realFactory!(taskId)).toBeNull();
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("N32: a continuation opened late is dated by the line that opened it, not by when the core got to it", async () => {
+  const taskId = await createTaskWithAgent("continuation-late", "claude-code");
+  await seedPriorRun(taskId, { claudeSessionId: `sess-${randomUUID()}`, column: "review" });
+  const { tasks, runs } = await import("./db.ts");
+  const lineAt = Date.now() - 60_000;
+  const open = realFactory! as (taskId: string, trigger: "notification", lineAt?: number) => ContinuationHooks | null;
+  expect(open(taskId, "notification", lineAt)).not.toBeNull();
+  const { __continuationOpenedForTest } = await import("./orchestrator.ts");
+  await __continuationOpenedForTest(taskId);
+  const startedAt = runs.get(tasks.get(taskId)!.runId!)!.startedAt;
+  // its own turn, recorded after the line, is not "older than the run"; the turn before it, stamped within ms of the line, is
+  expect(startedAt).toBeLessThanOrEqual(lineAt + 1_000);
+  expect(startedAt).toBeGreaterThan(lineAt);
+});
+
 // ── 2. Happy path ────────────────────────────────────────────────────────────
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("happy path: new run row (origin continuation, inherited session, running) + column pulled back from review", async () => {

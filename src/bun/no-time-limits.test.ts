@@ -5,10 +5,11 @@
 // Source scans only: nothing is launched, so the data folders are pinned to a temp folder for the one import it needs.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
+import { rmTestRoot } from "./test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "ntl-"));
 const SAVED = new Map(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"].map((k) => [k, process.env[k]]));
@@ -21,7 +22,8 @@ afterAll(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  rmSync(ROOT, { recursive: true, force: true });
+  // Never a plain recursive remove: the data folder stays when the process's one database was opened in it.
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
 });
 
 const HERE = import.meta.dir;
@@ -140,7 +142,9 @@ describe("no clock that ends working work", () => {
     { ms: null, why: "the wait for the host's own result of a command (claudeLimits.commandResultMs, 10 s): the answer is 'unconfirmed', nothing is ended" },
     { ms: 100, why: "polls for the transcript file to appear: no deadline, it ends only when the file is there or the session is disposed" },
     { ms: 15_000, why: "how long a caller waits for a host's answer to one prompt (sendTimeoutMs) before it returns with the message still waiting: the command stays with the client, which sends it again after every reconnect; the host and the run are not touched" },
+    { ms: null, why: "awaitStoppedAgent (S53): the pause between two looks for the agent of a gone host before a stopped run settles; it waits without end and only keeps a run open longer, it ends no work" },
     { ms: null, why: "stopAndConfirm's wait (its own argument, 5 s) for the host to exit after Stop: the run already ended" },
+    { ms: null, why: "askAgainLater (S79): the pause (0.5 s doubling to 30 s) before a live host is asked again about a message whose read failed; it ends nothing, the message stays queued until the host answers or ends" },
     { ms: 100, why: "awaitDeadHostReplays: the pause between two looks at a dead host's replay that boot waits for before the routes open; a replay that is moving is waited for without end, one that has not moved for 20 s is let go of (it ends no work, boot goes on)" },
     { ms: 100, why: "cleanupHostFilesWhenDead: the pause between two looks at whether an exited host's process is gone (its own waitMs bounds the loop; it deletes files, it ends no work)" },
   ];
@@ -183,7 +187,7 @@ describe("no clock that ends working work", () => {
   // The watcher's clocks (a quiet period, a bg-shell ceiling, a monitor ceiling) are off for a task a host serves: proved at
   // runtime by "no ceiling settles a shell of a task an agent host serves" in claude-subagents-bgshell.test.ts (three hours of
   // silence, with the terminal path as the positive control). The hold of such a task is decided by the host's list: proved by
-  // the F-D tests of claude-sdk-driver.test.ts (a held card stays Running across a restart and is released only by the host's
+  // the F-D tests of claude-sdk-driver-holds.test.ts (a held card stays Running across a restart and is released only by the host's
   // list; the predicate of `setSdkOwnedTaskPredicate` is the one the orchestrator injected).
 
   test("the host never ends itself while it has work: its idle exit asks isBusy, which counts tasks, wake-ups, questions and a running turn", () => {

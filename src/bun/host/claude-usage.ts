@@ -17,12 +17,17 @@
 // `argv[0] === "usage"`, and exits with its return value. Only that subcommand loads it (and with it the SDK), so
 // the SDK is a normal static import here.
 
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { query as sdkQuery, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { PassThrough, Readable, Writable } from "node:stream";
+import type { ReadableStream as NodeWebReadable } from "node:stream/web";
+import { query as sdkQuery, type Query, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import type { QuotaMeter } from "../../shared/types.ts";
+import { coreSpawn } from "../core-spawn.ts";
 import { parseClaudeUsage } from "../usage/claude-meters.ts";
+import { killOwnChild } from "./process-tree.ts";
 
 /** The whole call takes about 2 s; the budget covers a cold start. The core waits a little longer than this. */
 export const CLAUDE_USAGE_TIMEOUT_MS = 20_000;
@@ -90,6 +95,64 @@ function outputFromResponse(response: unknown): ClaudeUsageOutput {
 }
 
 /**
+ * The SDK starts `claude` through this, so it is started like every other child: `coreSpawn`, with its scrubbed
+ * environment and the refusal of a real agent CLI under test (S75). The SDK's own spawn has neither.
+ */
+function spawnThroughCore(o: SpawnOptions): SpawnedProcess {
+  const proc = coreSpawn([o.command, ...o.args], {
+    ...(o.cwd ? { cwd: o.cwd } : {}),
+    env: o.env as Record<string, string>,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const events = new EventEmitter();
+  let killed = false;
+  void proc.exited.then(() => events.emit("exit", proc.exitCode, proc.signalCode ?? null));
+  o.signal.addEventListener("abort", () => killOwnChild(proc), { once: true });
+  const sink = proc.stdin as unknown as { write(d: Uint8Array): number; flush(): number | Promise<number>; end(): number | Promise<number> };
+  const stdin = new Writable({
+    write(chunk: Buffer, _enc, cb) {
+      try {
+        sink.write(chunk);
+        void Promise.resolve(sink.flush()).catch(() => {});
+        cb();
+      } catch (e) {
+        cb(e as Error);
+      }
+    },
+    final(cb) {
+      try {
+        void Promise.resolve(sink.end()).catch(() => {});
+        cb();
+      } catch (e) {
+        cb(e as Error);
+      }
+    },
+  });
+  const stdout = new PassThrough();
+  Readable.fromWeb(proc.stdout as unknown as NodeWebReadable).pipe(stdout);
+  return {
+    stdin,
+    stdout,
+    get killed() {
+      return killed;
+    },
+    get exitCode() {
+      return proc.exitCode;
+    },
+    kill() {
+      killed = true;
+      killOwnChild(proc);
+      return true;
+    },
+    on: ((event: string, listener: (...a: unknown[]) => void) => void events.on(event, listener)) as SpawnedProcess["on"],
+    once: ((event: string, listener: (...a: unknown[]) => void) => void events.once(event, listener)) as SpawnedProcess["once"],
+    off: ((event: string, listener: (...a: unknown[]) => void) => void events.off(event, listener)) as SpawnedProcess["off"],
+  };
+}
+
+/**
  * Ask `bin` for the plan usage through the SDK. Resolves, never rejects; the child `claude` is closed before it
  * returns, on every path.
  */
@@ -109,6 +172,7 @@ export async function fetchClaudeUsage(opts: ClaudeUsageOptions): Promise<Claude
       prompt: idlePrompt(abort.signal),
       options: {
         pathToClaudeCodeExecutable: opts.bin,
+        spawnClaudeCodeProcess: spawnThroughCore,
         cwd,
         ...(opts.env ? { env: opts.env as Record<string, string> } : {}),
         abortController: abort,

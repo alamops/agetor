@@ -311,7 +311,8 @@ describe.skipIf(WINDOWS_SKIP)("a real leaked host fails the check and is cleaned
       expect(process.exitCode).toBe(1); // the run fails
     } finally {
       console.error = realError;
-      process.exitCode = before; // this file's own run is not the failure
+      // Bun 1.3.10 ignores `process.exitCode = undefined`: only a number takes the 1 back.
+      process.exitCode = before ?? 0; // this file's own run is not the failure
     }
     expect(logged.join("\n")).toContain(`host pid ${h.hostPid}`);
     expect(existsSync(root)).toBe(false);

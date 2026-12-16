@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { HostLaunchRefusedError } from "./host/launcher.ts";
 import { LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_FREE_STEP_MS, LAUNCH_FREE_WAIT_MS, LaunchCancelledError, launchWhenFree } from "./launch-wait.ts";
+import { rejectionMessage, rejectionOf } from "./rejection-test-util.ts";
 
 const refused = (reason: "host-alive" | "host-unverified" = "host-unverified") => new HostLaunchRefusedError(reason, null);
 
@@ -46,19 +47,30 @@ describe("launchWhenFree", () => {
   test("cancelled ends the wait between two tries with LaunchCancelledError, and starts nothing more", async () => {
     let calls = 0;
     let stop = false;
-    await expect(launchWhenFree(
+    expect(await rejectionOf(launchWhenFree(
       async () => { calls += 1; if (calls === 2) stop = true; throw refused(); },
       // A wait that is never cancelled would spin on microtasks forever (no timer could fire): the seam gives up first.
       { sleep: async () => { if (calls > 50) throw new Error("the wait was not cancelled"); }, cancelled: () => stop },
-    )).rejects.toBeInstanceOf(LaunchCancelledError);
+    ))).toBeInstanceOf(LaunchCancelledError);
     expect(calls).toBe(2);
+  });
+
+  test("a Stop made during a pause launches nothing, even when the host in the way has gone by then", async () => {
+    let calls = 0;
+    let stop = false;
+    const out = launchWhenFree(
+      async () => { calls += 1; if (calls === 1) throw refused(); return "launched"; },
+      { sleep: async () => { stop = true; }, cancelled: () => stop },
+    ).then(() => "launched", (e: unknown) => (e instanceof LaunchCancelledError ? "cancelled" : "other"));
+    expect(await out).toBe("cancelled");
+    expect(calls).toBe(1);
   });
 
   test("any other failure goes up at once, and only a test's maxMs bounds the wait", async () => {
     let calls = 0;
-    await expect(launchWhenFree(async () => { calls += 1; throw new Error("spawn failed"); }, { sleep: async () => {} })).rejects.toThrow("spawn failed");
+    expect(await rejectionMessage(launchWhenFree(async () => { calls += 1; throw new Error("spawn failed"); }, { sleep: async () => {} }))).toContain("spawn failed");
     expect(calls).toBe(1);
     let clock = 0;
-    await expect(launchWhenFree(async () => { throw refused(); }, { maxMs: 1_000, sleep: async (ms) => { clock += ms; }, now: () => clock })).rejects.toBeInstanceOf(HostLaunchRefusedError);
+    expect(await rejectionOf(launchWhenFree(async () => { throw refused(); }, { maxMs: 1_000, sleep: async (ms) => { clock += ms; }, now: () => clock }))).toBeInstanceOf(HostLaunchRefusedError);
   });
 });

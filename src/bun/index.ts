@@ -43,8 +43,8 @@ import {
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
-import { applyQuitTasksStrongest } from "./quit-tasks.ts";
-import { QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
+import { createQuitAgents, decideWhileQuitting, drainQuitCore } from "./quit-tasks.ts";
+import { QUIT_DICTATION_MS, QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
 import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
@@ -764,11 +764,16 @@ let quitDecision: { completely: boolean; stopSupervisor: boolean; backgroundArme
   backgroundArmed: false,
   tasks: "keep",
 };
+// True from the start of the quit sequence until it re-issues the quit: a `before-quit` in between asks nothing (S59).
+let quitSequenceRunning = false;
 const quitSequencer = createQuitSequencer({
   run: (wanted) => {
+    quitSequenceRunning = true;
     // The sequence acts on the decision of the pass that started it; a later pass (a second Cmd+Q) does not change it, except
-    // that a "Stop all" it asks for is never lost: the sequencer keeps the strongest tasks choice (S46).
+    // that a "Stop all" it asks for is never lost: the sequencer keeps the strongest tasks choice, and the agents' step
+    // applies it in the effects or, when it comes later, from the drain (S46).
     const decision = { ...quitDecision };
+    const agents = createQuitAgents(() => wanted.tasks());
     return runQuitSequence({
       // Every effect is synchronous today; the sequence awaits whatever one
       // returns, so an effect that becomes async (a db-async write) is awaited
@@ -783,7 +788,7 @@ const quitSequencer = createQuitSequencer({
         await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(QUIT_GATEWAY_STOP_MS)]).catch(() => undefined);
         // Voice dictation: model downloads stop (their `.partial` files stay), then the helper's stdin closes so it frees its model
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
-        await Promise.race([closeDictation(), Bun.sleep(2_000)]).catch(() => undefined);
+        await Promise.race([closeDictation(), Bun.sleep(QUIT_DICTATION_MS)]).catch(() => undefined);
         const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request
         // written with none running would otherwise linger for the next supervisor
@@ -809,12 +814,14 @@ const quitSequencer = createQuitSequencer({
         // The agents. "keep": only the connections to the agent hosts close, every agent goes on in its host, and what an earlier
         // version left in terminal sessions is kept for the next core to follow (§7.5). "stop" is "Stop all and quit": every
         // task is stopped, `stop` goes to every host of this data folder (2 s), the old sessions are ended (verified).
-        await applyQuitTasksStrongest(() => wanted.tasks());
+        await agents.apply();
         removeCoreCreds(dataDir);
       },
+      drain: () => drainQuitCore(() => agents.apply()),
     });
   },
   requeue: ({ completely }) => {
+    quitSequenceRunning = false;
     armForceQuit({ completely });
     Utils.quit();
   },
@@ -828,7 +835,7 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
   // Both one-shots are consumed inside: a vetoed quit loses nothing, since
   // when the user confirms in the webview `POST /app/force-quit {completely}`
   // carries the intent again (quit-launch-gate.ts `decideBeforeQuit`).
-  const decision = decideBeforeQuit({
+  const deps: Parameters<typeof decideBeforeQuit>[0] = {
     consumeForceQuit,
     consumeQuitCompletely,
     consumeQuitStopTasks,
@@ -840,7 +847,9 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
     // process is driving or starting right now (`liveRunTaskIds`, read
     // synchronously): a run started just before Quit is always named.
     runningTaskIds: () => quitRunningTasks(runningTasksSnapshot.current(), liveRunTaskIds()).map((t) => t.taskId),
-  });
+  };
+  // While the sequence runs nothing is asked: the sequencer absorbs the quit and keeps the stronger choice.
+  const decision = quitSequenceRunning ? decideWhileQuitting(deps) : decideBeforeQuit(deps);
   if (decision.kind === "veto") {
     event.response = { allow: false };
     return;

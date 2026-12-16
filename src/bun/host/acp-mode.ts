@@ -2,7 +2,7 @@
 // probe), one JSON object per line (docs/plans/agent-host-claude-sdk.md §3.1 rules 4 and 6).
 //
 //  - Every line the agent writes is recorded in full as `out`/`err`, after every `launch.acp.redact`
-//    string has been replaced. The core's driver replays them.
+//    string has been replaced, one cut across two records included (`makeStreamRedactor`). The core's driver replays them.
 //  - A line the core sends (`cmd stdin-line`) is written to the agent and recorded as a `sent`
 //    record that holds only the request id, the method, the session id and the outcome of an
 //    answer: never a body. `session/cancel` is recorded too. The record follows the write: a crash
@@ -15,7 +15,7 @@
 
 import { PERMISSION_REQUEST_METHOD, isAcpAutoReply, selectAutoReply } from "./acp-auto-reply.ts";
 import type { HostModeContext, HostModeFactory, HostModeHandle } from "./mode.ts";
-import { appendOutput, errText, failedHandle, makeRedactor, startPipeAgent, type PipeAgent } from "./pipe-mode.ts";
+import { appendOutput, errText, failedHandle, makeStreamRedactor, startPipeAgent, type PipeAgent } from "./pipe-mode.ts";
 import type { HostCommand } from "./protocol.ts";
 
 type RpcId = number | string;
@@ -79,7 +79,8 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
     ctx.log.append({ k: "fail", message: "the launch file holds an auto-reply policy this host does not know" });
     return failedHandle();
   }
-  const redact = makeRedactor(ctx.launch.acp?.redact ?? []);
+  const redactOut = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
+  const redactErr = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
 
   const pendingPrompts = new Set<string>();
   let stopped = false; // a session/cancel was sent and no session/prompt since
@@ -124,7 +125,7 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
   const onInbound = (line: string): void => {
     const rpc = parseRpc(line);
     // The record comes first: the core must see a request before whatever answers it.
-    appendOutput(ctx.log, "out", redact(line));
+    appendOutput(ctx.log, "out", redactOut(line));
     if (!rpc || !agent) return;
     if (rpc.id !== undefined && rpc.method === undefined && (rpc.result !== undefined || rpc.error !== undefined)) {
       if (pendingPrompts.delete(rpcKey(rpc.id))) reevaluate();
@@ -146,7 +147,7 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
   agent = await startPipeAgent(ctx, {
     stdin: "pipe",
     onOut: onInbound,
-    onErr: (line) => appendOutput(ctx.log, "err", redact(line)),
+    onErr: (line) => appendOutput(ctx.log, "err", redactErr(line)),
   });
   if (!agent) return failedHandle();
   const running = agent;

@@ -24,7 +24,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  *
  * Drives the REAL orchestrator and the REAL subagent settle path
  * (`settleSubagentById`). The positive case (a notification line on disk
- * adopts the continuation) is pinned on an agent host in claude-sdk-driver.test.ts.
+ * adopts the continuation) is pinned on an agent host in claude-sdk-driver-boot.test.ts.
  */
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-release-drain-"));

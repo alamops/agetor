@@ -23,8 +23,8 @@ export class LaunchCancelledError extends Error {
  * Run `start` (one launch of a host) and try it again while the launcher refuses it because a host of the task is still
  * alive, not yet verified dead, or a launch of the task is in progress. Waiting for a host is never a failure (§7.8,
  * §3.2: an unverified host is not a dead one): the wait has no end of its own, only a pause that grows from
- * `LAUNCH_FREE_STEP_MS` to `LAUNCH_FREE_SLOW_STEP_MS` after `LAUNCH_FREE_WAIT_MS`. `cancelled` is asked between two tries
- * and ends the wait with `LaunchCancelledError` (the caller's Stop). A test may pass `maxMs`: after it the last refusal
+ * `LAUNCH_FREE_STEP_MS` to `LAUNCH_FREE_SLOW_STEP_MS` after `LAUNCH_FREE_WAIT_MS`. `cancelled` is asked before and after
+ * each pause and ends the wait with `LaunchCancelledError` (the caller's Stop). A test may pass `maxMs`: after it the last refusal
  * goes up. Any other failure goes up at once.
  */
 export async function launchWhenFree<T>(
@@ -59,5 +59,7 @@ export async function launchWhenFree<T>(
     }
     if (o.cancelled && (await o.cancelled())) throw new LaunchCancelledError();
     await sleep(now() - began >= LAUNCH_FREE_WAIT_MS ? slowStepMs : stepMs);
+    // Asked again after the pause: the host in the way may have left during it, and the next try would then launch.
+    if (o.cancelled && (await o.cancelled())) throw new LaunchCancelledError();
   }
 }

@@ -146,6 +146,29 @@ export async function untilGone(host: { hostPid: number; agentPid: number }): Pr
   await expect.poll(() => alive(host.hostPid) || alive(host.agentPid), { timeout: 30_000, message: "the host and its agent to end" }).toBe(false);
 }
 
+/**
+ * How many Claude sessions the stub was started for in `cwd`: one per launch of the agent. It reads the stub's own log
+ * (`CLAUDE_STUB_LOG`, `<dataDir>/claude-stub.log`, set by `writeAgentHostEnv`), whose first line of each process is its
+ * argv and cwd. A session is `--input-format stream-json`; the model probe uses the same flags but runs in an empty
+ * folder of its own, so filtering by the task's folder counts only that task's launches. A line still being written
+ * is skipped.
+ */
+export function claudeLaunches(backend: E2EBackend, cwd: string): number {
+  const file = path.join(backend.dataDir, "claude-stub.log");
+  if (!existsSync(file)) return 0;
+  let n = 0;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (line.trim() === "") continue;
+    try {
+      const e = JSON.parse(line) as { dir?: string; argv?: unknown; cwd?: string };
+      if (e.dir === "argv" && Array.isArray(e.argv) && e.argv.includes("--input-format") && e.cwd === cwd) n++;
+    } catch {
+      /* being written */
+    }
+  }
+  return n;
+}
+
 export function taskCard(page: Page, id: string): Locator {
   return page.locator(`[data-task-id="${id}"]`);
 }

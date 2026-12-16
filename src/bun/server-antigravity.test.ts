@@ -14,10 +14,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestDataDir } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-server-agy-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
+// Turns here run the stub on real agent hosts: HOME and the other agents' folders are this file's own (S40).
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  process.env.HOME = path.join(DATA_DIR, "pinned-home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "pinned-claude");
+  process.env.CODEX_HOME = path.join(DATA_DIR, "pinned-codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+}
 const PORT = 4790;
 const BASE = `http://127.0.0.1:${PORT}`;
 const savedPort = process.env.AGETOR_API_PORT;
@@ -179,6 +187,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   else process.env.AGETOR_ANTIGRAVITY_BIN = savedBin;
   if (savedPort === undefined) delete process.env.AGETOR_API_PORT;
   else process.env.AGETOR_API_PORT = savedPort;
+  restorePins();
   rmTestDataDir(DATA_DIR);
 });
 

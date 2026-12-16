@@ -108,25 +108,55 @@ export function upgradeHintFor(kind: AgentKind, binPath: string | null): string 
   return INSTALL_HINTS[kind];
 }
 
-async function probeVersion(bin: string, env: Record<string, string>): Promise<string | null> {
+/**
+ * What a probe tells its caller about whether the CLI could be started: `true` once a process of it started, `false` when
+ * `coreSpawn` threw or the launcher exited 126/127. The caller keeps the answer under its own key (`startKey`): whether a
+ * CLI can start depends on the env of the harness that runs it, so two harnesses on one binary are two answers (S82).
+ */
+type StartNote = (startable: boolean) => void;
+
+/**
+ * Start a probe, or `null` when it cannot be started: `coreSpawn` throws before there is a process for a CLI that
+ * resolves but will not run (its interpreter is gone, it was removed since it resolved, the test guard refused it). A
+ * probe that cannot start found nothing out; it must not fail the status of every harness. The CLI itself is noted as one
+ * that can't be started (S77) until a start of it succeeds.
+ */
+function startProbe(argv: string[], env: Record<string, string | undefined>, note?: StartNote): Bun.Subprocess<"ignore", "pipe", "pipe"> | null {
+  try {
+    const proc = coreSpawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+    note?.(true);
+    return proc;
+  } catch {
+    note?.(false);
+    return null;
+  }
+}
+
+/** Harness, CLI path and probe env whose last start failed: the key of the version cache's entry, without the stat. */
+const cannotStart = new Set<string>();
+const startKey = (harness: Harness, bin: string, env: Record<string, string>): string => `${harness.id}:${bin}:${probeEnvKey(env)}`;
+const startNoteFor = (key: string): StartNote => (startable) => {
+  if (startable) cannotStart.delete(key);
+  else cannotStart.add(key);
+};
+/** The exit codes of a launcher whose program or interpreter cannot be run (`/usr/bin/env node` with no node). */
+const NOT_RUNNABLE_EXITS: ReadonlySet<number> = new Set([126, 127]);
+
+async function probeVersion(bin: string, env: Record<string, string>, note?: StartNote): Promise<string | null> {
   // coreSpawn (here and in the other probes): the harness binary, or anything
   // earlier on PATH, is agent-plantable, so it must not inherit Agetor's macOS
   // identity (P2/P3).
-  const proc = coreSpawn([bin, "--version"], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    // Merge the harness env on top of the process env so e.g. an alias with
-    // a custom HOME still finds its node binary on PATH. We don't override
-    // PATH here — bin resolution already happened via resolveBinPath().
-    env: { ...process.env, ...env },
-  }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+  // Merge the harness env on top of the process env so e.g. an alias with a custom HOME still finds its node binary on
+  // PATH. We don't override PATH here — bin resolution already happened via resolveBinPath().
+  const proc = startProbe([bin, "--version"], { ...process.env, ...env }, note);
+  if (!proc) return null;
 
   // The deadline bounds the whole probe, reads included: a grandchild that
   // keeps the pipe open would otherwise hang the read (and every caller
   // sharing this probe's in-flight promise) after the child is killed.
   return withProbeDeadline(proc, async () => {
     const code = await proc.exited;
+    if (NOT_RUNNABLE_EXITS.has(code)) note?.(false);
     if (code !== 0) return null;
     const out = await new Response(proc.stdout).text();
     return out.trim().split("\n")[0]?.trim() || null;
@@ -171,13 +201,9 @@ async function withProbeDeadline<T>(
  * which this probe reads. Doesn't gate on exit code — some CLIs exit
  * non-zero for --help.
  */
-async function probeHelp(bin: string, env: Record<string, string>): Promise<string | null> {
-  const proc = coreSpawn([bin, "--help"], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: { ...process.env, ...env },
-  }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+async function probeHelp(bin: string, env: Record<string, string>, note?: StartNote): Promise<string | null> {
+  const proc = startProbe([bin, "--help"], { ...process.env, ...env }, note);
+  if (!proc) return null;
 
   return withProbeDeadline(proc, async () => {
     await proc.exited;
@@ -205,15 +231,12 @@ async function probeJson(
   args: string[],
   env: Record<string, string>,
   omitEnv: readonly string[] = [],
+  note?: StartNote,
 ): Promise<string | null> {
   const merged: Record<string, string | undefined> = { ...process.env, ...env };
   for (const key of omitEnv) delete merged[key];
-  const proc = coreSpawn([bin, ...args], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: merged,
-  }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+  const proc = startProbe([bin, ...args], merged, note);
+  if (!proc) return null;
 
   const timer = setTimeout(() => {
     try { proc.kill(); } catch { /* already gone */ }
@@ -349,9 +372,9 @@ async function probeJson(
  * the auth fields: a payload whose `auth` can't be parsed still reports it.
  * `status --json` still writes nothing under an empty `HOME`.
  */
-async function probeStatus(bin: string, env: Record<string, string>): Promise<StatusProbeResult> {
+async function probeStatus(bin: string, env: Record<string, string>, note?: StartNote): Promise<StatusProbeResult> {
   const failed: StatusProbeResult = { loggedIn: null, authHelp: null, permissionMode: null };
-  const out = await probeJson(bin, ["status", "--json"], env, ["FX_PERMISSION_MODE"]);
+  const out = await probeJson(bin, ["status", "--json"], env, ["FX_PERMISSION_MODE"], note);
   if (!out) return failed;
 
   let parsed: unknown;
@@ -460,7 +483,7 @@ async function getCachedStatus(
     const cached = statusCache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.value;
   }
-  const value = await probeStatus(path, env);
+  const value = await probeStatus(path, env, startNoteFor(startKey(harness, path, env)));
   statusCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
@@ -689,7 +712,7 @@ async function getCachedVersion(
     return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
   }
   const p = (async () => {
-    const value = await probeVersion(binPath, env);
+    const value = await probeVersion(binPath, env, startNoteFor(startKey(harness, binPath, env)));
     if (value !== null) {
       versionCache.set(key, {
         value,
@@ -734,7 +757,7 @@ async function getCachedHelp(
   const existing = helpInFlight.get(flightKey);
   if (existing) return existing;
   const p = (async () => {
-    const value = await probeHelp(binPath, env);
+    const value = await probeHelp(binPath, env, startNoteFor(startKey(harness, binPath, env)));
     // Never cache failed/timed-out help probes so checkHarness retries on the
     // next call. `probeHelp` joins stdout and stderr with a newline, so an
     // empty answer is whitespace, not "": test the trimmed text.
@@ -1050,9 +1073,27 @@ export async function checkHarness(
   }
 
   const env = probeEnvFor(harness);
+  // A CLI that resolves and will not run is not available (S77): it says so instead of reading as ready.
+  const unstartable = (version: string | null): HarnessStatus | null =>
+    !cannotStart.has(startKey(harness, path, env)) && existsSync(path)
+      ? null
+      : {
+          harnessId: harness.id,
+          kind: harness.kind,
+          bin,
+          available: false,
+          path,
+          version,
+          reason: `\`${bin}\` can't be started`,
+          installHint: INSTALL_HINTS[harness.kind],
+          loggedIn: null,
+          authHelp: null,
+          fxProfilePermissionMode: null,
+          ...accountFields,
+        };
   // Started now, awaited below: the OpenCode credential probe overlaps it.
   const versionProbe = getCachedVersion(harness, path, env, {
-    fresh: opts?.freshAuth === true || opts?.freshVersion === true,
+    fresh: opts?.freshAuth === true || opts?.freshVersion === true || cannotStart.has(startKey(harness, path, env)),
   });
   const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe) : null;
   const version = await versionProbe;
@@ -1103,6 +1144,8 @@ export async function checkHarness(
       getCachedHelp(harness, path, env),
       getCachedStatus(harness, path, env, opts),
     ]);
+    const gone = unstartable(version);
+    if (gone) return gone;
     const looksLikeFx = helpOutput?.toLowerCase().includes(FX_HELP_MARKER) ?? false;
     if (!looksLikeFx) {
       // `status` was still fetched (and cached) above, but this binary isn't
@@ -1153,6 +1196,9 @@ export async function checkHarness(
     };
   }
 
+  const gone = unstartable(version);
+  if (gone) return gone;
+
   return {
     harnessId: harness.id,
     kind: harness.kind,
@@ -1192,5 +1238,6 @@ export const __testing = {
     helpCache.clear();
     helpInFlight.clear();
     authCache.clear();
+    cannotStart.clear();
   },
 };

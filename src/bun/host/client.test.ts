@@ -7,8 +7,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
+import { rejectionMessage, rejectionOf } from "../rejection-test-util.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "cli-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -46,7 +50,11 @@ afterAll(() => {
       /* gone */
     }
   }
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 const T0 = "2026-01-01T00:00:00Z";
@@ -221,7 +229,7 @@ describe("one connection", () => {
     const client = new HostClient({ dataDir: "/nonexistent-agetor-data-dir", id: "0123456789ab" });
     expect(() => client.close()).not.toThrow();
     expect(client.connected).toBe(false);
-    await expect(client.send({ id: "c1", type: "stdin-line" } as never)).rejects.toBeDefined();
+    expect(await rejectionOf(client.send({ id: "c1", type: "stdin-line" } as never))).toBeDefined();
   });
 
   test("a client started with afterSeq 5 asks for records after 5 and ignores older ones", async () => {
@@ -259,8 +267,8 @@ describe("one connection", () => {
       await client.send({ id: "ok", type: "prompt", text: "hi", msg: "q1" });
       expect(h.cmds[0]).toMatchObject({ t: "cmd", id: "ok", type: "prompt", text: "hi", msg: "q1" });
       const rejected = client.send({ id: "bad", type: "prompt" });
-      await expect(rejected).rejects.toBeInstanceOf(HostCommandError);
-      await expect(rejected).rejects.toThrow(/unknown command type/);
+      expect(await rejectionOf(rejected)).toBeInstanceOf(HostCommandError);
+      expect(await rejectionMessage(rejected)).toMatch(/unknown command type/);
       // an id that is still pending is the same promise, and is sent once
       const p1 = client.send({ id: "slow", type: "interrupt" });
       const p2 = client.send({ id: "slow", type: "interrupt" });
@@ -268,7 +276,7 @@ describe("one connection", () => {
       await waitUntil(() => h.cmds.some((m) => m.id === "slow"), 5000);
       expect(h.cmds.filter((m) => m.id === "slow")).toHaveLength(1);
       client.close();
-      await expect(p1).rejects.toBeInstanceOf(HostClientClosedError);
+      expect(await rejectionOf(p1)).toBeInstanceOf(HostClientClosedError);
     } finally {
       client.close();
       h.stop();
@@ -378,7 +386,7 @@ describe("a lost connection", () => {
       const n = delays.length;
       await new Promise((r) => setTimeout(r, 100));
       expect(delays.length).toBe(n); // and it stopped
-      await expect(client.send({ id: "x", type: "stop" })).rejects.toBeInstanceOf(HostGoneError);
+      expect(await rejectionOf(client.send({ id: "x", type: "stop" }))).toBeInstanceOf(HostGoneError);
     } finally {
       client.close();
     }
@@ -467,7 +475,7 @@ describe("a lost connection", () => {
     const n = asked;
     await new Promise((r) => setTimeout(r, 400));
     expect(asked).toBeLessThanOrEqual(n + 1);
-    await expect(client.connect(0)).rejects.toBeInstanceOf(HostClientClosedError);
+    expect(await rejectionOf(client.connect(0))).toBeInstanceOf(HostClientClosedError);
   });
 });
 

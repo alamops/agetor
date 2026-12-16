@@ -172,10 +172,11 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
       const id = await newTask("k4", "start of the world");
       await H.startTask(id);
       // The host is up and has spawned the agent (`launched` is in its log); the agent has told it no session id, and the run row has none.
+      // The stub writes its own launch line a moment after the host has logged `launched`, so the wait covers both.
       await H.until(() => {
         const rid = H.runsOf(id)[0]?.id;
         const h = rid ? H.hostOfRun(rid) : null;
-        return h !== null && h.agentPid !== null && H.hostRecords(h.id).some((r) => r.k === "launched");
+        return h !== null && h.agentPid !== null && H.hostRecords(h.id).some((r) => r.k === "launched") && H.claudeAgentLaunches() === launches + 1;
       }, 40_000, "the host with its agent launched");
       const runId = H.runsOf(id)[0]!.id;
       const host = H.hostOfRun(runId)!;
@@ -246,7 +247,8 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
 
   // F10: a real `claude` whose host was SIGKILLed lives 20 to 60 s on its own. The stub does the same (60 s here), so the agent can only be gone
   // quickly because the core ended it (section 3.5: SIGTERM, verified), never because the stub left by itself. Its SIGTERM takes 1.5 s, a window in
-  // which the next message can race the old claude: rule 5, "a resume of that conversation waits for this to finish".
+  // which the next message can race the old claude: rule 5, "a resume of that conversation waits for this to finish". So the next message is
+  // sent as soon as the run has left `running`, before anything here has seen the old agent gone.
   const LEFTOVER = { CLAUDE_STUB_EOF_LINGER_MS: "60000", CLAUDE_STUB_TERM_DELAY_MS: "1500" };
 
   for (const [key, label, coreAlive] of [
@@ -277,6 +279,9 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
         // Exactly one outcome per variant (plan section 7.2 "Host crash, core alive" and section 3.3 row 8): never a success for a turn that did not finish.
         expect(H.runsOf(id)[0]!.status).toBe(coreAlive ? "failed" : "orphaned");
         expect(await H.columnOf(id)).toBe(coreAlive ? "blocked" : "ready");
+        // The next message resumes the same conversation on a new host, and (rule 5) only after the old claude has gone: it is sent now,
+        // with no wait for the old agent here, so only the core's own wait keeps the two apart.
+        await sendFollowUp(id, 0, "second part");
         await H.until(() => !H.pidAlive(host.agentPid), 40_000, "the agent left behind to be ended (plan section 3.5)");
         // The stub's linger is 60 s: it was ended by the core's SIGTERM, not by its own end of stdin.
         const agentExit = H.claudeStubLog().find((e) => e.dir === "exit" && e.pid === host.agentPid);
@@ -286,20 +291,17 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
         // it (before or after the run settled): that line ends a turn, it never opens one, so no "Claude continued on its own" run opens
         // on the dead host's id (claude-sdk-driver `cannotStartTurn`). The line is awaited as a positive signal, not slept on.
         await H.until(() => H.transcriptHas(id, "[Request interrupted by user]"), 40_000, "the dying agent's interrupt line in the transcript");
-        expect(H.runsOf(id), "a run opened for the dead host's last transcript line").toHaveLength(1); // no second run for the one start
-        expect(H.runsOf(id).map((r) => r.status)).not.toContain("running"); // nothing left running on the dead host
-        expect(H.claudeAgentLaunches()).toBe(launches + 1); // nothing started the turn again
-        // One notification entry (every post carries the task's own id, so the OS entry is replaced): never "succeeded".
-        const kinds = (await H.settledPosts(id)).map((p) => p.kind);
-        expect(kinds.length).toBeGreaterThan(0);
-        expect(kinds).not.toContain("succeeded");
-
-        // The next message resumes the same conversation on a new host, and (rule 5) only after the old claude has gone.
-        await sendFollowUp(id, 0, "second part");
         await H.untilReview(id, 90_000);
+        // One notification entry (every post carries the task's own id, so the OS entry is replaced): the dead turn's is never "succeeded".
+        const kinds = (await H.settledPosts(id)).map((p) => p.kind);
+        expect(kinds.length).toBeGreaterThan(1);
+        expect(kinds[0]).not.toBe("succeeded");
+        expect(kinds.filter((k) => k === "succeeded")).toHaveLength(1); // the resumed turn's
+        expect(H.claudeAgentLaunches()).toBe(launches + 2); // the dead turn's and the resumed one: nothing started the turn again
         const runs = H.runsOf(id);
         expect(runs).toHaveLength(2);
         expect(runs[1]!.status).toBe("succeeded");
+        expect(runs.map((r) => r.status)).not.toContain("running"); // nothing left running on the dead host
         expect(H.sessionIdOf("claude", runs[1]!.id)).toBe(session);
         const log = H.claudeStubLog();
         const resumedLaunch = log.filter((e) => e.dir === "argv" && e.argv.includes("--input-format") && !e.argv.includes("-p") && e.argv.includes(`--resume=${session}`)).at(-1);

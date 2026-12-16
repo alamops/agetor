@@ -4,7 +4,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { test, expect, beforeAll, afterAll, setDefaultTimeout } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Run } from "../shared/types.ts";
@@ -19,7 +19,7 @@ setDefaultTimeout(60_000);
 // db.ts captures AGETOR_DATA_DIR at first import.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-oneshot-host-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
+const { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } = await import("./test-data-dir.ts");
 const restoreEnv = snapshotTestEnv([
   "AGETOR_CODEX_BIN", "AGETOR_GEMINI_BIN", "AGETOR_COPILOT_BIN", "AGETOR_OPENCODE_BIN",
   "AGETOR_CODEX_DRIVER", "AGETOR_GEMINI_DRIVER", "AGETOR_COPILOT_DRIVER", "AGETOR_OPENCODE_DRIVER",
@@ -52,14 +52,18 @@ const KINDS = [
   { kind: "opencode", stub: "opencode1", sessionColumn: "opencodeSessionId" },
 ] as const;
 
+// The messages left waiting here would be read by the boot sweep of a later file in the same process (S60).
+let dropNewTasks = () => {};
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
-  const { harnesses } = await import("./db.ts");
+  const { db, harnesses } = await import("./db.ts");
+  dropNewTasks = snapshotTestTasks(db);
   for (const k of KINDS) harnesses.setEnabled(k.kind, true);
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const orch = await import("./orchestrator.ts");
   await orch.stopAllOnQuit({ waitMs: 2000 }).catch(() => undefined);
+  dropNewTasks();
   restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
@@ -619,4 +623,88 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("delete ends a host this core is not following 
   expect(await tasks.get(taskId)).toBeNull();
   expect(await hostIsDead(hostId)).toBe(true);
   await waitFor(async () => (await hostFilesOf(hostId)).length === 0, 20_000, "the host's files to be removed");
+}, 60_000);
+
+// -- review fix round: what a launch that has to wait may not hold --------------------------------------------------------
+
+/**
+ * A host of the task (or, with `taskId: null`, of nobody this core can name) that is not verified dead: its file, and a
+ * process of this test with its id in the command line. A launch for the task waits for as long as both are there.
+ */
+async function unverifiedHost(taskId: string | null): Promise<{ id: string; end: () => Promise<void> }> {
+  const { ensureHostsDir, hostPaths, newHostId } = await import("./host/paths.ts");
+  const { dataDir } = await import("./db-path.ts");
+  ensureHostsDir(dataDir);
+  const id = newHostId();
+  const file = taskId === null ? hostPaths(dataDir, id).state : hostPaths(dataDir, id).launch;
+  writeFileSync(file, taskId === null ? "not a state file" : JSON.stringify({ taskId, runId: "a-run-of-before" }), { mode: 0o600 });
+  const child = Bun.spawn(["sh", "-c", "sleep 60; :", id], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  return {
+    id,
+    end: async () => {
+      rmSync(file, { force: true });
+      child.kill(); // ours, by its own handle
+      await child.exited;
+    },
+  };
+}
+
+const within = <T>(p: Promise<T>, ms: number): Promise<T | "still waiting"> => Promise.race([p, Bun.sleep(ms).then(() => "still waiting" as const)]);
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S50: a queued follow-up whose launch is refused does not hold the boot: boot waits for the settle only", async () => {
+  const { reconcileOrphans, detachOneshotHostsOnQuit, __testing } = await import("./orchestrator.ts");
+  const { enqueueMessage } = await import("./queued-inputs.ts");
+  const { runs } = await import("./db.ts");
+  const taskId = await newTask("codex", "drain-held-marker");
+  const runId = await startTaskRun(taskId);
+  // The core lets go as soon as the run names its host: the turn ends with nobody listening.
+  while (((await runOf(runId)) as Run & { hostId?: string | null }).hostId == null) await Bun.sleep(1);
+  detachOneshotHostsOnQuit();
+  __testing.dropActiveRunForTest(runId);
+  const hostId = ((await runOf(runId)) as Run & { hostId?: string | null }).hostId!;
+  await waitFor(() => hostIsDead(hostId), 30_000, "the host to end after its turn");
+  expect((await runOf(runId)).status).toBe("running");
+  await enqueueMessage({ taskId, harnessId: "codex", source: "turn", raw: "queued behind the ended turn", expanded: "queued behind the ended turn" });
+  const blocker = await unverifiedHost(taskId);
+  const boot = reconcileOrphans();
+  try {
+    expect(await within(boot.then(() => "booted"), 10_000)).toBe("booted");
+    expect((await runOf(runId)).status).toBe("succeeded");
+    expect((await runs.listForTask(taskId)).filter((r) => r.status === "succeeded")).toHaveLength(1);
+  } finally {
+    await blocker.end();
+    await boot;
+  }
+  // Once the other host is gone the message goes out, as the next run.
+  await waitFor(async () => (await messagesOf(taskId)).some((m) => m.raw === "queued behind the ended turn" && m.state === "delivered"), 30_000, "the queued message to be delivered");
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review N13: a Stop while the boot's relaunch waits behind another host ends the wait: the run is cancelled with that host still there, and nothing is launched", async () => {
+  const { reconcileOrphans, cancelRun } = await import("./orchestrator.ts");
+  const { getDbRpc } = await import("./db-rpc.ts");
+  const { runId } = await seedRunOfMessage("codex", "relaunch-wait-marker");
+  const rpc = getDbRpc() as { op: (name: string, args: unknown) => Promise<unknown> };
+  const original = rpc.op;
+  let blocker: Awaited<ReturnType<typeof unverifiedHost>> | null = null;
+  // The other host appears after boot looked for one: between the message being taken for the relaunch and the launch.
+  rpc.op = async (name, args) => {
+    const out = await original.call(rpc, name, args);
+    if (blocker === null && name === "queuedInputs.markSending") blocker = await unverifiedHost(null);
+    return out;
+  };
+  const boot = reconcileOrphans();
+  try {
+    await waitFor(() => blocker !== null, 20_000, "the relaunch to be under way");
+    await Bun.sleep(300); // it is waiting now
+    expect((await runOf(runId)).status).toBe("running");
+    expect(await cancelRun(runId)).toBe(true);
+    // The launcher waits `LAUNCH_WAIT_MS` for a host it can't attribute before it refuses; the Stop is read then.
+    await waitFor(async () => (await runOf(runId)).status !== "running", 25_000, "the Stop to be applied").catch(() => undefined);
+    expect((await runOf(runId)).status).toBe("cancelled");
+    expect(promptsSeen().filter((p) => p.includes("relaunch-wait-marker"))).toHaveLength(0);
+  } finally {
+    rpc.op = original;
+    await (blocker as Awaited<ReturnType<typeof unverifiedHost>> | null)?.end();
+    await boot;
+  }
 }, 60_000);

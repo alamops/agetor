@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { tasks } from "./db-async.ts";
 import {
   attachSubagentWatcher,
@@ -885,7 +886,8 @@ function maybeAdoptContinuation(
   const trigger: ContinuationTrigger = isNotification
     ? "notification"
     : evt.type === "user" && userLineHasHumanContent(evt) ? "user" : "assistant";
-  const hooks = continuationRunFactory(state.taskId, trigger);
+  const lineAt = typeof evt.timestamp === "string" ? Date.parse(evt.timestamp) : NaN;
+  const hooks = continuationRunFactory(state.taskId, trigger, Number.isFinite(lineAt) ? lineAt : undefined);
   // A null factory result (unknown/archived task) intentionally falls
   // through to the pre-existing `lastChunk` routing in `dispatchLine` —
   // unchanged.
@@ -913,13 +915,24 @@ function maybeAdoptContinuation(
   if (isNotification && state.backend.kind !== "sdk-host") armContinuationWatchdog(state, adopted);
 }
 
+/**
+ * A failure line of the tailer, saved once (S47): its id is the session's file and what failed (the broken line's own
+ * hash, or the offset that could not be read), so a replay after a restart finds the row it already saved.
+ */
+function sayTailerFailure(state: TailerState, onChunk: NonNullable<TailerState["lastChunk"]>, what: string, message: string): void {
+  const id = `tailerr:${path.basename(state.jsonlPath, ".jsonl")}:${what}`;
+  if (state.seenLineUuids.has(id)) return;
+  state.seenLineUuids.add(id);
+  onChunk("stderr", message, id);
+}
+
 export function dispatchLine(state: TailerState, line: string): void {
   let evt: ParsedJsonlEvent;
   try {
     evt = JSON.parse(line);
   } catch (e) {
     const handler = state.turnQueue[0]?.onChunk ?? state.lastChunk;
-    handler?.("stderr", `jsonl parse error: ${(e as Error).message}`);
+    if (handler) sayTailerFailure(state, handler, `parse:${createHash("sha256").update(line).digest("hex").slice(0, 16)}`, `jsonl parse error: ${(e as Error).message}`);
     return;
   }
   dispatchEvent(state, evt);
@@ -1397,7 +1410,8 @@ export async function flush(state: TailerState): Promise<void> {
   } catch (e) {
     // The file a `switchFile` moved to is written late: not yet there is not an error.
     if (state.awaitingFile && state.fileEpoch === startEpoch && (e as NodeJS.ErrnoException).code === "ENOENT") return;
-    state.turnQueue[0]?.onChunk("stderr", `jsonl read error: ${(e as Error).message}`);
+    const handler = state.turnQueue[0]?.onChunk;
+    if (handler) sayTailerFailure(state, handler, `read:${startOffset}`, `jsonl read error: ${(e as Error).message}`);
     return;
   }
   if (state.fileEpoch !== startEpoch) return;

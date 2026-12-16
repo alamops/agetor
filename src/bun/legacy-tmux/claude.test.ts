@@ -4,9 +4,12 @@ import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
 // Pinned before anything that reads them is loaded (the tailer reaches the database through db-async).
 const ROOT = mkdtempSync(path.join(tmpdir(), "agt-t54-claude-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 process.env.HOME = ROOT;
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
@@ -22,6 +25,7 @@ type Follow = Awaited<ReturnType<typeof followClaudeRun>>;
 
 afterAll(() => {
   rmTestRoot(ROOT, process.env.AGETOR_DATA_DIR!);
+  restoreEnv();
 });
 
 const SID = "5b0e2a52-6f6a-4a64-9d8a-0c4d4a8f1c11";
@@ -297,7 +301,8 @@ describe("§7.5 Claude gone at the start", () => {
     rmSync(file, { force: true });
     (await import("node:fs")).symlinkSync(real, file);
     const out = await follow();
-    expect(out.kind).toBe("orphan");
+    // The reason, not only the kind: "unreadable" orphans with its own text at boot, never as "no end" (an unread file proves no end).
+    expect(out).toEqual({ kind: "orphan", reason: "unreadable" });
     expect(chunks).toEqual([]);
   });
 

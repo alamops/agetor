@@ -15,17 +15,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeRun, makeTask } from "../../db-rpc-test-util.ts";
+import { snapshotTestEnv } from "../../test-data-dir.ts";
 import { createCoreWorker } from "../../worker-entry.ts";
 import type { Run, Task } from "../../../shared/types.ts";
 import type { QueuedInput } from "./queued-inputs.ts";
 
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_DB_MODE", "AGETOR_CORE_WORKER_ENTRY"]);
 const dataDir = process.env.AGETOR_DATA_DIR ?? mkdtempSync(path.join(tmpdir(), "agetor-qi-worker-data-"));
 process.env.AGETOR_DATA_DIR = dataDir;
-
-const savedEnv = {
-  AGETOR_DB_MODE: process.env.AGETOR_DB_MODE,
-  AGETOR_CORE_WORKER_ENTRY: process.env.AGETOR_CORE_WORKER_ENTRY,
-};
 process.env.AGETOR_DB_MODE = "worker";
 process.env.AGETOR_CORE_WORKER_ENTRY = path.join(import.meta.dir, "../../core-worker.ts");
 
@@ -47,13 +45,11 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   facade = asyncm.createDbAsync(() => rpc);
 });
 
+if (AGETOR_WINDOWS_SKIP) afterAll(restoreEnv);
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   await rpc.closeDb({ timeoutMs: 1000 }).catch(() => {});
   rmSync(tmpDir, { recursive: true, force: true });
-  for (const [k, v] of Object.entries(savedEnv)) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
+  restoreEnv();
 });
 
 async function insertTask(overrides: Partial<Task> = {}): Promise<Task> {

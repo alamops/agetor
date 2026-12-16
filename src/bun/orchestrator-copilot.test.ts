@@ -12,8 +12,17 @@ import type { Run } from "../shared/types.ts";
 // db.ts captures AGETOR_DATA_DIR at first import — mkdtemp BEFORE any import
 // that could pull db.ts in transitively.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-copilot-orch-"));
-const { rmTestDataDir } = await import("./test-data-dir.ts");
+const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
 const dataDirForCleanup = process.env.AGETOR_DATA_DIR;
+// One case below runs the real driver, on a real agent host: HOME and the other agents' folders are this file's own (S40).
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  const pinRoot = mkdtempSync(path.join(tmpdir(), "agetor-copilot-orch-pins-"));
+  process.env.HOME = path.join(pinRoot, "home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(pinRoot, "claude");
+  process.env.CODEX_HOME = path.join(pinRoot, "codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+}
 
 // Drive copilot through the in-process fake (no real CLI). The fake
 // calls `onSessionId` synchronously (`fake-copilot-session-<taskId>` on a
@@ -54,6 +63,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
+  restorePins();
   rmTestDataDir(dataDirForCleanup);
 });
 

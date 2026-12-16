@@ -18,7 +18,7 @@ import { SESSION_DIED_STATUS_PREFIX, type AgentKind } from "../shared/types.ts";
 import type { ChunkHandler } from "./agent-types.ts";
 import type { AcpHostTransport } from "./acp-host-transport.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
-import { endHostLeftovers, listHosts, readHostState } from "./host/registry.ts";
+import { endHostLeftovers, hostAgentGone, listHosts, readHostState } from "./host/registry.ts";
 import { forceEndUnknownHost, forgetHostedRun, scheduleSettledHostCleanup, trackHostedRun, type SupervisedOneshot } from "./oneshot-turn.ts";
 import { markDelivered, requeue } from "./queued-inputs.ts";
 
@@ -29,7 +29,6 @@ export interface AcpDriverAgent {
   /** Let go of the host without ending it (the driver drops what is half done and settles nothing). */
   dispose(): void;
   steer?: (line: string, msg?: string) => boolean | Promise<boolean>;
-  settledInReplay?: () => boolean;
 }
 
 /**
@@ -55,7 +54,6 @@ export function acpHandleOf(a: SupervisedAcp): AcpHandle {
       kill: () => a.kill(),
       done: a.done,
       dispose: () => a.detach(),
-      settledInReplay: () => a.settledInReplay(),
       steer: a.steerAcked ? (line, msg) => a.steerAcked!(line, msg) : a.steer ? (line, msg) => a.steer!(line, msg) : undefined,
     },
   };
@@ -67,8 +65,6 @@ export interface SupervisedAcp extends SupervisedOneshot {
   steer?: (line: string, msg?: string) => boolean;
   /** Antigravity: the same, answered once the agent took the text. */
   steerAcked?: (line: string, msg?: string) => Promise<boolean>;
-  /** The run ended in the log before this core read it (fx: its end's effects are not this core's to run again). */
-  settledInReplay(): boolean;
   /**
    * The turn is over and every steer the agent handed back has been put back in the queue: the steers it kept are delivered
    * now. (The host's log shows a steer was WRITTEN, not that the agent took it: a steer fx drops answers an error after
@@ -103,6 +99,8 @@ export interface AcpSuperviseOptions {
   pendingSteers?: readonly string[];
   /** Test seam: the pause between two reads of the log while a message waits to be seen sent. */
   deliveryPollMs?: number;
+  /** Test seam: how the end of a lost host's leftovers waits for a process it cannot verify, and how often it asks again. */
+  leftoverWait?: { unverifiedWaitMs?: number; retryMs: number };
 }
 
 /** What a host's log says about the run: whether it holds an end, and which messages were sent to the agent. */
@@ -113,11 +111,17 @@ export interface AcpLogFacts {
   failed: Set<string>;
   /** The newest record read. */
   lastSeq: number;
+  /** The last read failed on a log that exists (not ENOENT): what it holds past `lastSeq` is not known (N55). */
+  unreadable?: boolean;
 }
 
-/** Read a host's log after `from` (all of it with 0). A log that cannot be read yields what was read. */
+/**
+ * Read a host's log after `from` (all of it with 0). A log that cannot be read yields what was read, with `unreadable` set
+ * unless the log does not exist (no log: nothing was written).
+ */
 export async function readAcpLogFacts(dataDir: string, hostId: string, from = 0, into?: AcpLogFacts): Promise<AcpLogFacts> {
   const facts: AcpLogFacts = into ?? { ended: false, sent: new Set(), failed: new Set(), lastSeq: from };
+  facts.unreadable = false;
   try {
     await forEachLogFromAsync(dataDir, hostId, from, (rec) => {
       if (rec.seq > facts.lastSeq) facts.lastSeq = rec.seq;
@@ -125,11 +129,15 @@ export async function readAcpLogFacts(dataDir: string, hostId: string, from = 0,
       else if (rec.k === "sent" && rec.msg !== undefined) facts.sent.add(rec.msg);
       else if (rec.k === "err" && rec.msg !== undefined) facts.failed.add(rec.msg);
     });
-  } catch {
-    /* no log: nothing was written */
+  } catch (e) {
+    // No log: nothing was written. Any other failure says nothing about what the host did (N55).
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") facts.unreadable = true;
   }
   return facts;
 }
+
+/** How many times a dead host's log that cannot be read is read again before the run is given up instead of started again. */
+const UNREADABLE_LOG_TRIES = 5;
 
 const DELIVERY_POLL_MS = 150;
 const DELIVERY_POLL_MAX_MS = 2_000;
@@ -250,11 +258,32 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       .catch(() => undefined);
   };
 
+  /**
+   * S53: a stopped run whose host is gone settles only once the agent that host started is verified gone. No time limit:
+   * it may still be working. The host's driver is not told a host is gone, so nothing else ends such a run.
+   */
+  let settlingStop = false;
+  const settleStopped = async (h: AcpHandle): Promise<void> => {
+    if (settlingStop) return;
+    settlingStop = true;
+    try {
+      for (let said = false; !settled && !detached && current === h; said = true) {
+        if (await hostAgentGone(o.dataDir, h.hostId).catch(() => false)) return settle(1);
+        if (!said) o.onChunk("status", "Stop could not end the agent or check that it is gone: it may still be working. The run stays open until that can be checked; deleting the task gives up on it.");
+        await new Promise((r) => setTimeout(r, o.leftoverWait?.retryMs ?? 2_000));
+        await Promise.resolve().then(() => endHostLeftovers(o.dataDir, h.hostId, { unverifiedWaitMs: 0, quiet: true })).catch(() => undefined);
+      }
+    } finally {
+      settlingStop = false;
+    }
+  };
+
   /** Give the run up: orphaned at boot, failed while the core lives. */
   const giveUp = async (h: AcpHandle): Promise<void> => {
     // Whatever the agent left running is ended first (§3.5).
-    await Promise.resolve().then(() => endHostLeftovers(o.dataDir, h.hostId)).catch(() => undefined);
-    if (settled || killed || detached || current !== h) return;
+    await Promise.resolve().then(() => endHostLeftovers(o.dataDir, h.hostId, o.leftoverWait)).catch(() => undefined);
+    if (killed) return await settleStopped(h); // a Stop pressed while the leftovers were ended
+    if (settled || detached || current !== h) return;
     if (o.onOrphan) {
       forgetHostedRun(o.runId, agent);
       o.onOrphan();
@@ -270,7 +299,8 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
   const startAgain = async (h: AcpHandle): Promise<void> => {
     if (settled || killed || detached || current !== h) return;
     h.agent.dispose();
-    await Promise.resolve().then(() => endHostLeftovers(o.dataDir, h.hostId)).catch(() => undefined);
+    await Promise.resolve().then(() => endHostLeftovers(o.dataDir, h.hostId, o.leftoverWait)).catch(() => undefined);
+    if (killed) return await settleStopped(h); // a Stop pressed while the leftovers were ended: nothing is started
     const started = o.restart
       ? await o.restart().catch((e: unknown) => {
           console.warn(`[agetor] starting run ${o.runId} again failed:`, e);
@@ -285,10 +315,9 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
     if (killed) {
       // A Stop landed while the new host started: that host is already on the run's row and running the prompt, so it is
       // ended here (never left unobserved), and the run settles stopped.
-      if (next) {
-        current = next;
-        await (next.stop ? next.stop() : Promise.resolve(next.agent.kill())).catch(() => undefined);
-      }
+      if (!next) return await settleStopped(h);
+      current = next;
+      await (next.stop ? next.stop() : Promise.resolve(next.agent.kill())).catch(() => undefined);
       settle(1);
       return;
     }
@@ -320,9 +349,19 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       if (current !== h) return;
       void (async () => {
         // Every record of the dead host was delivered. An end in the log settles the run through the driver.
-        const facts = await readAcpLogFacts(o.dataDir, h.hostId);
-        if (settled || killed || detached || current !== h || facts.ended) return;
-        if (o.restart && o.messageId !== null && !facts.sent.has(o.messageId)) await startAgain(h);
+        let facts = await readAcpLogFacts(o.dataDir, h.hostId);
+        // A log that cannot be read says nothing about whether the message was sent (N55): it is read again a few times (an
+        // EMFILE passes), and a log that stays unreadable never starts the message again: the run is given up.
+        for (let tries = 0; facts.unreadable && tries < UNREADABLE_LOG_TRIES && !settled && !detached && current === h; tries++) {
+          await new Promise((r) => setTimeout(r, o.leftoverWait?.retryMs ?? 2_000));
+          facts = await readAcpLogFacts(o.dataDir, h.hostId);
+        }
+        if (settled || detached || current !== h || facts.ended) return;
+        if (killed) {
+          await Promise.resolve().then(() => endHostLeftovers(o.dataDir, h.hostId, o.leftoverWait)).catch(() => undefined);
+          return await settleStopped(h);
+        }
+        if (o.restart && o.messageId !== null && !facts.unreadable && !facts.sent.has(o.messageId)) await startAgain(h);
         else await giveUp(h);
       })().catch((err: unknown) => console.warn(`[agetor] judging the ended agent host of run ${o.runId} failed:`, err));
     });
@@ -374,7 +413,6 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       detached = true;
       current.agent.dispose();
     },
-    settledInReplay: () => current.agent.settledInReplay?.() === true,
     deliverSteers: async (): Promise<void> => {
       const msgs = [...heldSteers];
       heldSteers.clear();
@@ -417,7 +455,6 @@ export function refusedAcpAgent(kind: AgentKind): SupervisedAcp {
     done: Promise.resolve(1),
     stop: () => Promise.resolve(true),
     detach: () => undefined,
-    settledInReplay: () => false,
     deliverSteers: () => Promise.resolve(),
   };
 }

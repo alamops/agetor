@@ -57,4 +57,28 @@ describe("the quit's time budget", () => {
     expect(src).toContain("Bun.sleep(QUIT_GATEWAY_STOP_MS)");
     expect(src).not.toMatch(/launchesFreezing, Bun\.sleep\(\d/);
   });
+
+  /** What each `Bun.sleep(...)` of the quit effects in index.ts waits for, in milliseconds, read from the source. */
+  async function effectWaits(): Promise<number[]> {
+    const src = readFileSync(path.join(import.meta.dir, "index.ts"), "utf8");
+    const start = src.indexOf("effects: async () => {");
+    const effects = src.slice(start, src.indexOf("removeCoreCreds(dataDir);", start));
+    const budget = (await import("./quit-budget.ts")) as unknown as Record<string, number | undefined>;
+    // A literal counts as itself; a name the budget doesn't export is NaN, which no comparison below accepts.
+    return [...effects.matchAll(/Bun\.sleep\(([^)]*)\)/g)].map((m) => budget[m[1]!] ?? Number(m[1]!.replaceAll("_", "")));
+  }
+
+  test("every step the quit effects wait on fits the cap, the dictation close included (S56)", async () => {
+    const waits = await effectWaits();
+    expect(waits.length).toBeGreaterThanOrEqual(3); // the freeze, the gateway and dictation: an empty scan must not pass
+    const sum = waits.reduce((a, b) => a + b, 0) + QUIT_TASKS_MAX_MS + QUIT_DRAIN_MAX_MS;
+    expect(sum).toBeLessThanOrEqual(QUIT_SEQUENCE_MAX_MS);
+  });
+
+  test("a Stop all asked for during a keeping quit still fits: the keep pass, then the whole stop pass (S46)", async () => {
+    const waits = await effectWaits();
+    const keepPass = QUIT_LEGACY_MAX_MS; // `applyQuitTasks("keep")` waits for the old sessions only
+    const sum = waits.reduce((a, b) => a + b, 0) + keepPass + QUIT_TASKS_MAX_MS + QUIT_DRAIN_MAX_MS;
+    expect(sum).toBeLessThanOrEqual(QUIT_SEQUENCE_MAX_MS);
+  });
 });

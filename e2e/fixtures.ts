@@ -743,6 +743,8 @@ async function provisionBackend(
     // fails to kill the child (crash, bug), the backend self-reaps
     // instead of squatting on its port forever.
     AGETOR_DAEMON_IDLE_MS: "600000",
+    // No spec may reach an installed, signed-in agent CLI, whatever a harness row or an unpinned variable resolves to.
+    AGETOR_TEST_NO_REAL_AGENTS: "1",
     // The headless core would otherwise post real macOS notifications
     // through the installed app's helper for every fake-driver event.
     AGETOR_HEADLESS_NOTIFICATIONS: "0",

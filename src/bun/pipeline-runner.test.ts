@@ -846,6 +846,61 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("M1: handoff status:\"blocked\" records a step-
   await waitUntilIdle(parentId);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("review N41: a step's Retry refused for a session of the old build records no failed step", async () => {
+  const { createTask, startTask } = await import("./orchestrator.ts");
+  const { tasks, pipelines, runs } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+  const { cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
+  const legacy = await import("./legacy-tmux/index.ts");
+  const { FakeProcs } = await import("./legacy-tmux/test-table.ts");
+
+  process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
+  try {
+    const profile = await makeProfile("legacy-retry");
+    const A = newStep({ name: "A", agentProfileId: profile.id, instructions: `${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+    const pipeline = pipelines.insert({ name: uniqueName("legacy-retry-pipeline"), graph: { steps: [A], edges: [], startStepId: A.id }, maxSteps: 25 });
+    const created = await createTask({ title: "legacy retry", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+    if ("error" in created) throw new Error(created.error);
+    const parentId = created.task.id;
+    liveParentIds.push(parentId);
+    const started = await startTask(parentId);
+    if ("error" in started) throw new Error(started.error);
+    await waitFor(() => (tasks.stepsForParent(parentId)[0]?.column === "running" ? true : undefined));
+    const stepId = tasks.stepsForParent(parentId)[0]!.id;
+    const cancelled = await cancelPipelineRun(parentId);
+    if ("error" in cancelled) throw new Error(cancelled.error);
+    await waitFor(() => {
+      const h = tasks.get(parentId)?.pipelineRun?.history.find((r) => r.taskId === stepId);
+      return h?.outcome === "cancelled" ? h : undefined;
+    });
+    await waitFor(() => (runs.listForTask(stepId).every((r) => r.status !== "running") ? true : undefined));
+    const blockedBefore = tasks.get(parentId)!.pipelineRun!.blocked.map((b) => b.kind);
+
+    // A session of the old build turns out to be at work on the step.
+    const session = crypto.randomUUID();
+    const procs = new FakeProcs();
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude"); // the legacy server
+    procs.add(200, 100, `claude --session-id ${session}`);
+    procs.add(300, 200, "/bin/zsh -c source /c/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 99'");
+    await legacy.sweepLegacyTmux({
+      process: procs.deps([]), dataDirPath: DATA_DIR, hasRunningSubagents: async () => false,
+      taskIdsForSession: async (sid) => (sid === session ? [stepId] : []), runLineUuids: async () => new Set(), transcriptsOf: async () => [],
+    });
+    expect(legacy.legacyBusy(stepId)).toBe(true);
+    try {
+      const retried = await retryPipelineStep(parentId);
+      expect("error" in retried ? retried.error : "started").toContain("started before the update");
+      expect(tasks.get(parentId)!.pipelineRun!.blocked.map((b) => b.kind)).toEqual(blockedBefore);
+    } finally {
+      await legacy.dropLegacyTask(stepId);
+      await legacy.whenLegacyGone(stepId);
+    }
+  } finally {
+    delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("M2: a step-cap block carries a pending launch; retryPipelineStep extends the cap and continues", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");

@@ -97,6 +97,11 @@ function userLines(runId: string): string[] {
   return db.runs.events(runId).filter((e) => e.stream === "user").map((e) => e.data);
 }
 /** Runs oldest-first (listForTask is newest-first). */
+/** The run that delivered the queued message `text`: the order messages were sent in. */
+function deliveringRun(taskId: string, text: string): string | null | undefined {
+  return db.queuedInputs.list(taskId, { includeDelivered: true }).find((m) => m.raw === text)?.deliveredRunId;
+}
+
 function runsOf(taskId: string): Run[] {
   return [...db.runs.listForTask(taskId)].reverse();
 }
@@ -149,13 +154,18 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("follow-ups sent while a turn is busy queue and
   expect(b.delivered && b.runId).toBe(firstRunId);
   expect(db.runs.listForTask(task.id)).toHaveLength(1);
   // The bubbles land on the active run right away.
-  expect(userLines(firstRunId)).toEqual(expect.arrayContaining(["queued A", "queued B"]));
+  expect(userLines(firstRunId)).toEqual(["first", "queued A", "queued B"]);
 
   await waitFor(() => db.runs.listForTask(task.id).length === 3 && allSettled(task.id));
   const list = runsOf(task.id);
   expect(list).toHaveLength(3);
-  expect(userLines(list[1]!.id)).toEqual(["queued A"]);
-  expect(userLines(list[2]!.id)).toEqual(["queued B"]);
+  // Each bubble is written once, on the run it was typed on; the turns that send them (runs 2 and 3) write none.
+  expect(userLines(firstRunId)).toEqual(["first", "queued A", "queued B"]);
+  expect(userLines(list[1]!.id)).toEqual([]);
+  expect(userLines(list[2]!.id)).toEqual([]);
+  // The send order: the second turn delivered A, the third B.
+  expect(deliveringRun(task.id, "queued A")).toBe(list[1]!.id);
+  expect(deliveringRun(task.id, "queued B")).toBe(list[2]!.id);
   const sessionId = list[0]!.opencodeSessionId;
   expect(list[1]!.opencodeSessionId).toBe(sessionId);
   expect(list[2]!.opencodeSessionId).toBe(sessionId);

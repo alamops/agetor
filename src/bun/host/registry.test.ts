@@ -3,11 +3,14 @@
 // need a process to look gone, reused or unreadable.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "reg-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -34,6 +37,7 @@ const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, rea
   await import("./host-test-util.ts");
 type ProcInfo = import("./process-tree.ts").ProcInfo;
 type ProcessTable = import("./process-tree.ts").ProcessTable;
+type EndVerifiedResult = import("./process-tree.ts").EndVerifiedResult;
 type HostState = import("./protocol.ts").HostState;
 
 const dirs: string[] = [ROOT];
@@ -46,7 +50,11 @@ afterAll(() => {
       /* gone */
     }
   }
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 const FAST_ENV = { AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" };
@@ -666,6 +674,56 @@ describe("cleanupHostFiles (P18)", () => {
     expect(existsSync(hostPaths(dd, other).log)).toBe(true);
   });
 
+  test("review S53: a dead host whose agent may still be working keeps its files, which are what names that agent", async () => {
+    const dd = makeDataDir("rc5-");
+    dirs.push(dd);
+    const id = newId();
+    const launched = `${JSON.stringify({ seq: 1, at: Date.now(), k: "launched", agent: { pid: 4243, start: T0, cmd: "claude --agent" } })}\n`;
+    const files = (): void => {
+      leave(dd, id);
+      writeFileSync(hostPaths(dd, id).log, launched, { mode: 0o600 });
+    };
+    for (const agent of [agentProc(), agentProc({ cmd: "another-command" })]) {
+      files();
+      const r = await cleanupHostFiles(dd, id, { allRunsSettled: true, table: fakeTable([agent]) });
+      expect(r).toEqual({ kind: "refused", reason: "agent-alive" });
+      expect(existsSync(hostPaths(dd, id).log)).toBe(true);
+    }
+    // Gone, a zombie, or another process that has the number now: the files go.
+    for (const table of [[], [agentProc({ cmd: "<defunct>" })], [agentProc({ start: "2026-02-02T00:00:00Z" })]]) {
+      files();
+      expect((await cleanupHostFiles(dd, id, { allRunsSettled: true, table: fakeTable(table) })).kind).toBe("deleted");
+    }
+    files();
+    expect((await cleanupHostFiles(dd, id, { allRunsSettled: false, withTask: true, table: fakeTable([agentProc()]) })).kind).toBe("deleted");
+  });
+
+  test("review N37: a host log that cannot be read does not say that no agent was started", async () => {
+    const { hostAgentGone } = await import("./registry.ts");
+    const dd = makeDataDir("rc7-");
+    dirs.push(dd);
+    const [unreadable, none] = [newId(), newId()];
+    mkdirSync(hostPaths(dd, unreadable).log, { recursive: true }); // it opens and then fails to read (EISDIR)
+    expect(await hostAgentGone(dd, unreadable, fakeTable([]))).toBe(false);
+    expect(await hostAgentGone(dd, none, fakeTable([]))).toBe(true); // no log at all: nothing was started
+  });
+
+  test("review N37 (rest): a host log that cannot be read is not 'no agent to end' for endHostLeftovers or a forced stopHost", async () => {
+    const { endHostLeftovers } = await import("./registry.ts");
+    const dd = makeDataDir("rc8-");
+    dirs.push(dd);
+    const id = newId();
+    mkdirSync(hostPaths(dd, id).log, { recursive: true }); // it opens and then fails to read (EISDIR)
+    const none = newId(); // no log at all: nothing was started, so there is nothing to end
+    expect((await endHostLeftovers(dd, none, { table: fakeTable([]) })).kind).toBe("gone");
+    const left = await endHostLeftovers(dd, id, { table: fakeTable([]), unverifiedWaitMs: 0 });
+    expect(left).toEqual({ kind: "still-there", reason: "lookup-failed" });
+    // A forced end of its host: the host is ended, the agent could not be looked for, so the end is `released`, not `ended`.
+    writeState(dd, id);
+    const table = fakeTable([hostProc(id)]);
+    expect(await stopHost(dd, id, { force: true, table, answerWaitMs: 100, exitWaitMs: 100 })).toEqual({ kind: "released" });
+  });
+
   test("with the task, the runs need not have settled; an alive host is still refused", async () => {
     const dd = makeDataDir("rc4-");
     dirs.push(dd);
@@ -676,6 +734,60 @@ describe("cleanupHostFiles (P18)", () => {
     expect(r.kind).toBe("deleted");
     expect(existsSync(hostPaths(dd, id).log)).toBe(false);
   });
+});
+
+// §3.5 rule 4: an agent that cannot be verified is waited for, up to `unverifiedWaitMs` (90 s). A log that cannot be read (an
+// EMFILE, a log that is not a file) says nothing about the agent, so it gets the same wait, spent reading the log again, not an
+// answer at once: the launcher and a restart that passed a wait would go ahead beside an agent that may still be working.
+describe("review N56: endHostLeftovers spends the unverifiedWaitMs wait on a host log it cannot read", () => {
+  const startingLog = `${JSON.stringify({ seq: 1, at: Date.now(), k: "starting" })}\n`;
+  const launchedLog = `${JSON.stringify({ seq: 1, at: Date.now(), k: "launched", agent: { pid: 4243, start: T0, cmd: "claude --agent" } })}\n`;
+
+  test("review N56: a host log that stays unreadable is not answered before unverifiedWaitMs is spent, then the answer is still-there", async () => {
+    const dd = makeDataDir("n56a-");
+    dirs.push(dd);
+    const id = newId();
+    mkdirSync(hostPaths(dd, id).log, { recursive: true }); // it opens and then fails to read (EISDIR), for the whole wait
+    const BUDGET = 800;
+    const started = Date.now();
+    const left = await endHostLeftovers(dd, id, { table: fakeTable([agentProc()]), unverifiedWaitMs: BUDGET, pollMs: 50 });
+    const waited = Date.now() - started;
+    // The whole budget (less a timer's granularity) went by before the answer.
+    expect(waited).toBeGreaterThanOrEqual(BUDGET * 0.95);
+    expect(left).toEqual({ kind: "still-there", reason: "lookup-failed" });
+  });
+
+  test("review N56: a host log that becomes readable within unverifiedWaitMs is read again, and the answer follows what it says", async () => {
+    const dd = makeDataDir("n56b-");
+    dirs.push(dd);
+    const cases: Array<{ log: string; answer: EndVerifiedResult; signals: Array<[number, string]> }> = [
+      // The host never started an agent: nothing to end.
+      { log: startingLog, answer: { kind: "gone" }, signals: [] },
+      // Its agent is there and all three checks match: it is ended, which only a read of the log can have said.
+      { log: launchedLog, answer: { kind: "ended", descendants: 0, killed: 1 }, signals: [[4243, "SIGTERM"], [4243, "SIGKILL"]] },
+    ];
+    for (const c of cases) {
+      const id = newId();
+      const file = hostPaths(dd, id).log;
+      mkdirSync(file, { recursive: true }); // unreadable (EISDIR) when the call starts
+      let readable = false;
+      // The wait's own pause (the `sleep` seam of EndLeftoversOptions): the call has found the log unreadable and waits, and
+      // the log becomes readable now, the way an EMFILE passes.
+      const sleep = async (ms: number): Promise<void> => {
+        if (!readable) {
+          readable = true;
+          rmdirSync(file);
+          writeFileSync(file, c.log, { mode: 0o600 });
+        }
+        await Bun.sleep(Math.min(ms, 20));
+      };
+      const table = fakeTable([agentProc()]);
+      const left = await endHostLeftovers(dd, id, { table, unverifiedWaitMs: 3_000, pollMs: 20, termWaitMs: 100, sleep });
+      expect(left).toEqual(c.answer);
+      expect(readable).toBe(true); // the answer came after a wait that began on the unreadable log
+      expect(table.signals).toEqual(c.signals);
+    }
+  }, 20_000);
 });
 
 describe("findHostsOfTask: hosts whose task can't be told", () => {

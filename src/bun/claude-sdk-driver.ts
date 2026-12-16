@@ -23,6 +23,7 @@ import { dataDir } from "./db-path.ts";
 import { readAccountFileText } from "./no-follow.ts";
 import { isImagePath } from "../shared/attachments.ts";
 import { REFS_HEADING } from "../shared/refs.ts";
+import { neutralizeHarnessStackContinuationTags, wrapHarnessStackContinuation } from "../shared/harness-stack.ts";
 import { queuedInputs, runs } from "./db-async.ts";
 import { buildClaudeLaunch, CLAUDE_REJECT_MESSAGE, claudeLimits, type BuildClaudeLaunchInput } from "./claude-sdk-options.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
@@ -53,7 +54,7 @@ import { HostClient, HostGoneError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
 import { launchWhenFree } from "./launch-wait.ts";
 import { isHostId, type ClaudeAnswer, type ClaudeControlEvent, type ClaudeTaskSummary, type HostRecord } from "./host/protocol.ts";
-import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostLiveness, readAgentProcId, stopHost, type HostLiveness } from "./host/registry.ts";
+import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostAgentGone, hostLiveness, readAgentProcIdOrUnreadable, readHostState, stopHost, type HostLiveness } from "./host/registry.ts";
 import {
   activeAskQuestionsForTask,
   answerTmuxPrompt,
@@ -175,6 +176,18 @@ export interface SdkSpawnArgs {
 
 let sendTimeoutMs = 15_000;
 /** Test seam: how long a caller waits for the answer to a `prompt` command before it returns with the message still waiting. */
+const STOP_UNVERIFIED_TEXT = "Stop could not end the agent host or check that it is gone: the agent may still be working. The run stays open until that can be checked; Stop can be pressed again, and deleting the task gives up on it.";
+const AGENT_UNVERIFIED_TEXT = "The agent host is gone but the agent it started could not be checked: it may still be working. The run stays open until that can be checked; deleting the task gives up on it.";
+
+const SWEEP_RETRY_MS = 500;
+const SWEEP_RETRY_MAX_MS = 30_000;
+
+let leftoverWait: { unverifiedWaitMs?: number; retryMs: number } = { retryMs: 2_000 };
+/** Test seam: how long the end of a dead host's leftovers waits on a process it cannot verify, and how often it asks again. */
+export function __setLeftoverWaitForTest(wait: { unverifiedWaitMs?: number; retryMs: number } | undefined): void {
+  leftoverWait = wait ?? { retryMs: 2_000 };
+}
+
 export function __setSendTimeoutForTest(ms: number): void {
   sendTimeoutMs = ms;
 }
@@ -185,10 +198,18 @@ interface RunEntry {
   onChunk: ChunkHandler;
   /** Messages this run carries: its first one and every one folded into it. */
   msgIds: Set<string>;
-  /** The message that started the run (null for a continuation): only the ones folded into it are asked about at a turn's end (rule 4). */
+  /** The message that started the run (null for a continuation, which no message started): every other one is asked about at a turn's end (rule 4). */
   firstMsg: string | null;
-  /** Folded messages whose own `user` line was seen at an earlier turn's end: they started a turn of their own, and the next turn that ends the run is theirs. */
+  /** Folded messages an earlier turn's end found unread: each starts a turn of its own, and reads as read once its `user` line is on disk at a later one. */
   ownTurn: Set<string>;
+  /** Messages a turn of this run has read (its record listed them, or their line showed it): none is waited for again. */
+  read: Set<string>;
+  /** When the run row was opened, for a run re-attached at boot: a replayed turn recorded before it is never its turn by rules 2 and 6. */
+  openedAt: number | null;
+  /** The messages a run re-attached at boot carried then, until `sweepNeverSent` has asked which of them the host received. */
+  unconfirmed: string[] | null;
+  /** The last `turn` that left the run open for a message it had not read (rule 4). */
+  held: Extract<HostRecord, { k: "turn" }> | null;
   /** Where this run's session id is saved (`/clear` gives the conversation a new one). */
   onSessionId: ((id: string) => void) | null;
   slot: TurnSlot | null;
@@ -201,6 +222,8 @@ interface RunEntry {
   continuation: boolean;
   /** Boot replay: a host that is dead with no end in its log orphans the run (§3.3 row 8) instead of failing it loudly. */
   bootReplay: boolean;
+  /** A replayed run's `firstMsg` was taken from the host's log (the first of its messages shown sent). */
+  firstSeen: boolean;
   /** Called (boot replay only) when the host is dead and its log holds no end for this run. */
   onOrphan: (() => void) | null;
 }
@@ -341,6 +364,12 @@ export class SdkSession {
   disposed = false;
   private sawLaunch = false;
   private sawEnd = false;
+  /** The one handling of the host's end (`onGone`): a second caller waits for the same one. */
+  private ending: Promise<void> | null = null;
+  /** The sweeps of never-sent messages run one at a time; a database that refused one is asked again later (N33). */
+  private sweeping: Promise<unknown> = Promise.resolve();
+  private sweepRetry: ReturnType<typeof setTimeout> | null = null;
+  private sweepRetryMs = SWEEP_RETRY_MS;
 
   constructor(init: SessionInit) {
     this.taskId = init.taskId;
@@ -526,6 +555,7 @@ export class SdkSession {
     // (`gate` reads the cards) between the end of the replay and the card of a question that was open (§7.4).
     this.chain = this.chain.then(async () => {
       await this.flushParkedAsks();
+      await this.sweepNeverSent();
       this.kick();
     }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
     if (!this.ended) this.watchForFile();
@@ -633,6 +663,7 @@ export class SdkSession {
     bootReplay?: boolean;
     onOrphan?: () => void;
     onSessionId?: (id: string) => void;
+    openedAt?: number;
   }): { entry: RunEntry; agent: SdkAgent } {
     let resolve!: (code: number) => void;
     let reject!: (err: Error) => void;
@@ -645,8 +676,12 @@ export class SdkSession {
       runId: a.runId,
       onChunk: a.onChunk,
       msgIds: new Set([...(a.msgId ? [a.msgId] : []), ...(a.msgIds ?? [])]),
-      firstMsg: a.msgId ?? a.msgIds?.[0] ?? null,
+      firstMsg: a.continuation === true ? null : a.msgId ?? a.msgIds?.[0] ?? null,
       ownTurn: new Set(),
+      read: new Set(),
+      openedAt: a.openedAt ?? null,
+      unconfirmed: a.bootReplay === true ? [...(a.msgIds ?? [])] : null,
+      held: null,
       onSessionId: a.onSessionId ?? null,
       slot: null,
       resolve,
@@ -655,6 +690,7 @@ export class SdkSession {
       stopRequested: false,
       continuation: a.continuation === true,
       bootReplay: a.bootReplay === true,
+      firstSeen: false,
       onOrphan: a.onOrphan ?? null,
     };
     this.runs.push(entry);
@@ -763,29 +799,106 @@ export class SdkSession {
     // is not a continuation; it would fail Blocked when the host exits).
     this.stopping = true;
     if (this.ended) {
+      // S53: a host that went without saying its agent ended proves nothing about it; `onGone` waits for it and settles.
+      if (!this.sawEnd && !(await hostAgentGone(dataDir, this.hostId).catch(() => false))) {
+        entry.onChunk("status", AGENT_UNVERIFIED_TEXT);
+        return;
+      }
       await this.finishStopped(entry);
       return;
     }
     if (!this.client.connected) {
       // The host is unknown: a forced end (§7.2 footnote 1).
-      await stopHost(dataDir, this.hostId, { force: true }).catch(() => undefined);
-      await this.onGone();
+      if (await this.forceStop()) await this.settleForcedEnd();
+      else this.stopUnverified([entry]);
       return;
     }
     await this.send("stop", {}, `stop-${this.hostId}`).catch(async (e: unknown) => {
       console.warn(`[claude-sdk-driver] stop of host ${this.hostId} was not acknowledged:`, e);
-      await stopHost(dataDir, this.hostId, { force: true }).catch(() => undefined);
+      if (!(await this.forceStop())) this.stopUnverified([entry]);
     });
   }
 
-  /** Ask the host to end and wait (`timeoutMs`) for its `exit`; a host that does not answer is ended by force. */
-  async stopAndConfirm(timeoutMs = 5000): Promise<void> {
+  /**
+   * End the host by force. False when nothing shows that no agent of it is still working: a state file that cannot be read
+   * ends nothing, and `released` means a process of it could not be verified or ended (S53; its `.json` was deleted, so the
+   * host ends itself within 30 s, §7.2 footnote 1, which says nothing about the agent). True for a host that was ended or
+   * is gone, and for one with no `.json` yet (the cancel marker keeps it from starting its agent).
+   */
+  private async forceStop(): Promise<boolean> {
+    try {
+      const res = await stopHost(dataDir, this.hostId, { force: true });
+      if (res.kind === "still-running" || res.kind === "released") return false;
+      return res.kind !== "starting" || readHostState(dataDir, this.hostId).kind === "missing";
+    } catch (e) {
+      console.warn(`[claude-sdk-driver] ending host ${this.hostId} by force failed:`, e);
+      return false;
+    }
+  }
+
+  /**
+   * A Stop that ended nothing settles nothing: the runs stay open and say so, and `stop` waits for the host (the client sends
+   * it again after every reconnect). The host's own records, or its proven death, end the runs as stopped.
+   */
+  private stopUnverified(open: readonly RunEntry[]): void {
+    for (const run of open) {
+      if (run.settled) continue;
+      run.onChunk("status", STOP_UNVERIFIED_TEXT);
+    }
+    void this.send("stop", {}, `stop-${this.hostId}`).catch((e: unknown) => console.warn(`[claude-sdk-driver] stop of host ${this.hostId} failed:`, e));
+  }
+
+  /**
+   * S53: the host is gone, and what the user stopped settles only once its agent is verified gone too. No time limit: the
+   * agent may still be working. True once it is; false when `pending` says nothing waits any more, or the session is disposed.
+   * A process that cannot be verified is noted by the first end of the host's leftovers, not by every look after it (S73).
+   */
+  private async awaitAgentGone(pending: () => boolean, say?: () => void): Promise<boolean> {
+    let said = false;
+    while (!this.disposed && pending()) {
+      if (await hostAgentGone(dataDir, this.hostId).catch(() => false)) return true;
+      if (!said) {
+        said = true;
+        say?.();
+      }
+      await new Promise((r) => setTimeout(r, leftoverWait.retryMs));
+      await endHostLeftovers(dataDir, this.hostId, { unverifiedWaitMs: 0, quiet: true }).catch(() => undefined);
+    }
+    return false;
+  }
+
+  private async awaitStoppedAgent(): Promise<void> {
+    const stopped = (): RunEntry[] => this.runs.filter((r) => r.stopRequested && !r.settled);
+    await this.awaitAgentGone(() => stopped().length > 0, () => {
+      for (const run of stopped()) run.onChunk("status", AGENT_UNVERIFIED_TEXT);
+    });
+  }
+
+  /**
+   * The host was just ended by force. When its agent is verified gone the runs settle now; otherwise the wait for it goes
+   * on by itself and nothing that asked for the end is held by it (S70). False: the agent may still be working.
+   */
+  private async settleForcedEnd(): Promise<boolean> {
+    await endHostLeftovers(dataDir, this.hostId, { unverifiedWaitMs: 0, quiet: true }).catch(() => undefined);
+    const gone = await hostAgentGone(dataDir, this.hostId).catch(() => false);
+    const ending = this.onGone();
+    if (gone) await ending;
+    else void ending.catch((e: unknown) => console.warn(`[claude-sdk-driver] handling the end of host ${this.hostId} failed:`, e));
+    return gone;
+  }
+
+  /**
+   * Ask the host to end and wait (`timeoutMs`) for its `exit`; a host that does not answer is ended by force. False when the
+   * forced end could not show the agent is over (`forceStop`, or an agent of a host that went without an `exit` that is not
+   * verified gone): the runs stay open and the session keeps following. Never waits for that agent.
+   */
+  async stopAndConfirm(timeoutMs = 5000): Promise<boolean> {
     // From here on nothing the transcript says opens a run: the notification of a task Stop just stopped is not a
     // continuation (T33 k13b: it opened one that ended with the host and left the card blocked).
     this.stopping = true;
     for (const r of this.runs) r.stopRequested = true;
     if (!this.ended) {
-      // A host that cannot be reached cannot confirm anything: it is ended by force at once (§7.2, never more than 5 s).
+      // A host that cannot be reached cannot confirm anything: it is ended by force at once (§7.2).
       const reachable = this.client.connected;
       // Not awaited: a command stays pending through a lost connection, and the wait below is the bound.
       if (reachable) void this.send("stop", {}, `stop-${this.hostId}`).catch(() => undefined);
@@ -796,10 +909,14 @@ export class SdkSession {
       const outcome = await Promise.race([this.exited.then(() => "exited" as const), timer]);
       clearTimeout(timeout);
       if (outcome === "timeout") {
-        await stopHost(dataDir, this.hostId, { force: true }).catch(() => undefined);
-        await this.onGone();
+        if (!(await this.forceStop())) {
+          this.stopUnverified(this.runs);
+          return false;
+        }
+        return await this.settleForcedEnd();
       }
     }
+    return this.sawEnd || (await hostAgentGone(dataDir, this.hostId).catch(() => false));
   }
 
   // -- the one parser ------------------------------------------------------------------------------------------------
@@ -837,7 +954,10 @@ export class SdkSession {
       case "sent":
         return;
       case "cmd":
-        if (r.type === "prompt" && r.msg) this.cmdMsgs.add(r.msg);
+        if (r.type === "prompt" && r.msg) {
+          this.cmdMsgs.add(r.msg);
+          this.noteFirstSent(r.msg, r.at);
+        }
         return;
       case "session":
         await this.onSession(r.id);
@@ -868,6 +988,20 @@ export class SdkSession {
   }
 
   /**
+   * M19: a re-attached run is told its messages oldest first, and the oldest is not always the one that started it: a
+   * message held during an account swap is created before the successor's launch message and sent after it. The log says
+   * which was sent first. A record from before the run was opened is an earlier run's sending of a message put back since.
+   */
+  private noteFirstSent(msg: string, at: number): void {
+    for (const run of this.runs) {
+      if (!run.bootReplay || run.continuation || run.firstSeen || !run.msgIds.has(msg)) continue;
+      if (run.openedAt !== null && at < run.openedAt) continue;
+      run.firstMsg = msg;
+      run.firstSeen = true;
+    }
+  }
+
+  /**
    * The host did not give a `prompt` to Claude because its session was ending or over. The message was never read: the
    * run that carries it is not going to be answered, and no `exit` may follow for a run added after the host ended. A
    * stopped run ends as a stop does (unread messages go to the tray); the run's first message starts the run again through
@@ -881,7 +1015,7 @@ export class SdkSession {
       await this.finishStopped(run);
       return;
     }
-    if ([...run.msgIds][0] !== msg) return;
+    if (run.firstMsg !== msg) return;
     if (await this.resendIfUnread(run)) return;
     await this.failRun(run, "the agent host dropped the message because its session was ending");
   }
@@ -1064,16 +1198,20 @@ export class SdkSession {
     }
     if (!run) {
       await drain();
+      // A replayed turn that was recorded before a run was opened is not that run's (rules 2 and 6 match "the" open run,
+      // with nothing else to say which turn of the log it was opened after). Matching by ids (above) needs no such bound.
+      const older = (x: RunEntry): boolean => replay && x.openedAt !== null && r.at < x.openedAt;
+      const continuation = (): RunEntry | undefined => this.runs.find((x) => !x.settled && x.continuation && !older(x));
       if (r.uuids.length === 0 && r.origin !== "task-notification" && !sentIdsBefore) {
         // Rule 2: a turn that read none of our messages and did not come from a finished background task ends the OLDEST open
         // run of ours, among the runs whose message the log already shows sent AT THIS POINT (a replay must not hand a turn that
         // came before a run's message to that run). Only a notification-origin turn (or ids that are not ours) belongs to a run
         // the transcript opened.
         const sent = (x: RunEntry): boolean => x.msgIds.size === 0 || [...x.msgIds].some((m) => this.cmdMsgs.has(m));
-        run = this.runs.find((x) => !x.settled && !x.continuation && sent(x)) ?? this.runs.find((x) => !x.settled && x.continuation);
+        run = this.runs.find((x) => !x.settled && !x.continuation && !older(x) && sent(x)) ?? continuation();
       } else {
         // A finished background task, a wake-up (rule 6): the continuation run the transcript opened (reading its lines opens it).
-        run = this.runs.find((x) => !x.settled && x.continuation);
+        run = continuation();
       }
       if (!run) return;
     } else {
@@ -1087,17 +1225,29 @@ export class SdkSession {
     }
     // 3. A message folded into the run that THIS turn has not read keeps the run open (rule 4): it starts a turn of its own. It is
     // read in this turn only when the turn's record lists it, or (a `claude` that sends no ids) a `queued_command` attachment
-    // carries it. Its own `user` line is never a read: that line starts the NEXT turn. A replay looks no further than this turn.
-    for (const m of run.msgIds) {
-      if (m === run.firstMsg || r.uuids.includes(m)) continue;
-      if (await hasRead(this.tailer, m, { marker: "folded", replay }).catch(() => false)) continue;
-      // Its `user` line is on disk already: it began a turn that is still to end. That turn's record is its read, also for a
-      // `claude` that lists no ids.
-      if (run.ownTurn.has(m)) continue;
-      if (await hasRead(this.tailer, m).catch(() => false)) run.ownTurn.add(m);
-      for (const u of r.uuids) await markDelivered(u, run.runId).catch(() => undefined);
-      return;
+    // carries it. Its own `user` line at the first turn end that finds it unread is never a read: that line starts the NEXT turn,
+    // and it may not even be written yet. From the turn after that one, the line on disk says its turn has come. A replay looks no
+    // further than this turn.
+    for (const u of r.uuids) run.read.add(u);
+    // The ones the log shows sent come first: the loop stops at the first unread one, and `sweepNeverSent` relies on every sent
+    // message having been asked about when what stopped it is one the host never received.
+    for (const m of [...run.msgIds].sort((a, b) => Number(this.cmdMsgs.has(b)) - Number(this.cmdMsgs.has(a)))) {
+      if (m === run.firstMsg || run.read.has(m)) continue;
+      const read = (await hasRead(this.tailer, m, { marker: "folded", replay }).catch(() => false))
+        || (run.ownTurn.has(m) && (await hasRead(this.tailer, m, { replay }).catch(() => false)));
+      if (!read) {
+        run.ownTurn.add(m);
+        run.held = r;
+        for (const u of r.uuids) await markDelivered(u, run.runId).catch(() => undefined);
+        return;
+      }
+      run.read.add(m);
     }
+    await this.finishTurn(run, r);
+  }
+
+  /** The turn ends the run: nothing it carries is waited for. */
+  private async finishTurn(run: RunEntry, r: Extract<HostRecord, { k: "turn" }>): Promise<void> {
     for (const m of new Set([...r.uuids, ...run.msgIds])) await markDelivered(m, run.runId).catch(() => undefined);
     if (!r.ok) {
       let text = r.error ?? "the turn failed";
@@ -1132,6 +1282,90 @@ export class SdkSession {
     await this.settleRun(run, 0);
   }
 
+  /**
+   * A core that ends between claiming a message and the host's `cmd` leaves a `sending` row the host never received, and a
+   * re-attached run would wait for a turn that cannot come. Asked once per run, when the log has been read to its end (a
+   * `cmd` further on means the host has the message, and it is never sent again): a folded message goes back to the front of
+   * the queue; the one that started the run is sent to this host under the same command id, or, when the host is over, left
+   * to rule 7 (`resendIfUnread`). A message the transcript shows read is delivered, whatever the log says.
+   */
+  private sweepNeverSent(): Promise<void> {
+    const sweep = this.sweeping.then(() => this.sweepOnce()).then(() => this.askAgainLater());
+    this.sweeping = sweep.catch(() => undefined);
+    return sweep;
+  }
+
+  /** A host that is over has its runs ended, which settles their messages; a live one is asked about what is left again. */
+  private askAgainLater(): void {
+    if (!this.runs.some((r) => !r.settled && r.unconfirmed?.length)) {
+      this.sweepRetryMs = SWEEP_RETRY_MS;
+      return;
+    }
+    if (this.sweepRetry || this.disposed || this.ended) return;
+    this.sweepRetry = setTimeout(() => {
+      this.sweepRetry = null;
+      this.chain = this.chain.then(() => this.sweepNeverSent()).catch((e: unknown) => console.warn(`[claude-sdk-driver] asking about unsent messages again failed:`, e));
+    }, this.sweepRetryMs);
+    this.sweepRetry.unref?.();
+    this.sweepRetryMs = Math.min(this.sweepRetryMs * 2, SWEEP_RETRY_MAX_MS);
+  }
+
+  private async sweepOnce(): Promise<void> {
+    for (const run of [...this.runs]) {
+      const carried = run.unconfirmed;
+      run.unconfirmed = null;
+      if (!carried || run.settled || run.stopRequested) continue; // a stopped run's unread messages go to the tray
+      let released = false;
+      // Newest first: each goes to the front, so they keep their order.
+      for (const m of carried.reverse()) {
+        if (this.cmdMsgs.has(m) || run.read.has(m)) continue;
+        let row: Awaited<ReturnType<typeof queuedInputs.get>>;
+        try {
+          row = await queuedInputs.get(m).catch(() => queuedInputs.get(m)); // a busy database is asked once more
+        } catch (e) {
+          console.warn(`[claude-sdk-driver] reading message ${m} failed:`, e);
+          (run.unconfirmed ??= []).unshift(m); // still unasked: a later sweep does (N33)
+          continue;
+        }
+        const waiting = row?.state === "sending";
+        if (waiting && (await hasRead(this.tailer, m).catch(() => false))) {
+          await markDelivered(m, run.runId).catch(() => undefined);
+          run.read.add(m);
+        } else if (m === run.firstMsg) {
+          if (row && waiting && !this.ended) this.sendAgain(run, row);
+          continue;
+        } else {
+          if (waiting) {
+            try {
+              await requeue(m, { front: true });
+            } catch (e) {
+              console.warn(`[claude-sdk-driver] putting message ${m} back failed:`, e);
+              (run.unconfirmed ??= []).unshift(m);
+              continue;
+            }
+          }
+          // This host never received it: it is not one of the run's any more, so the run's end says nothing about it.
+          run.msgIds.delete(m);
+        }
+        released = true;
+      }
+      if (released && run.held && [...run.msgIds].every((m) => m === run.firstMsg || run.read.has(m))) await this.finishTurn(run, run.held);
+    }
+  }
+
+  /** The message that started the run never reached this host: the same command goes to it, and it takes one id once. */
+  private sendAgain(run: RunEntry, row: { id: string; raw: string; expanded: string; hidden: boolean }): void {
+    // What the orchestrator sends for this row (`turnLineOf`).
+    const text = row.hidden ? wrapHarnessStackContinuation(neutralizeHarnessStackContinuationTags(row.raw)) : row.expanded;
+    void this.sendPrompt({ msg: row.id, text })
+      .then((sent) => sent.settled)
+      .catch(async (e: unknown) => {
+        // A host that is over is `exit`'s or `onGone`'s to settle, where rule 7 starts the message again.
+        if (this.disposed || this.ended || run.settled || e instanceof HostGoneError) return;
+        await this.failRun(run, `the agent host did not take the message: ${e instanceof Error ? e.message : String(e)}`);
+      });
+  }
+
   /** The typed result the "Sign in" action is shown for (T42), or null when the host reported no sign-in problem. The turn's own error line follows it. */
   private signInStatus(text: string): string | null {
     if (!this.authState) return null;
@@ -1155,8 +1389,9 @@ export class SdkSession {
 
   private async failRun(run: RunEntry, message: string): Promise<void> {
     if (run.settled) return;
-    run.onChunk("stderr", message);
-    run.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}${message} — task blocked`);
+    // Ids by host and run: a replay of the log after a crash between these lines and the settle saves neither twice.
+    run.onChunk("stderr", message, `sdkfail:${this.hostId}:${run.runId}:stderr`);
+    run.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}${message} — task blocked`, `sdkfail:${this.hostId}:${run.runId}`);
     const ids = [...run.msgIds];
     await this.settleRun(run, 1);
     await this.settleMessages(run.runId, ids);
@@ -1192,6 +1427,7 @@ export class SdkSession {
   private async onExit(r: Extract<HostRecord, { k: "exit" }>): Promise<void> {
     this.sawEnd = true;
     this.markEnded();
+    await this.sweepNeverSent(); // the log is complete
     const detail = [r.error, ...(r.stderr ?? []).slice(-6)].filter(Boolean).join("\n");
     for (const run of [...this.runs]) {
       if (run.stopRequested) {
@@ -1212,6 +1448,7 @@ export class SdkSession {
   private async onFail(r: Extract<HostRecord, { k: "fail" }>): Promise<void> {
     this.sawEnd = true;
     this.markEnded();
+    await this.sweepNeverSent();
     const detail = [r.message, ...(r.stderr ?? []).slice(-6)].filter(Boolean).join("\n");
     for (const run of [...this.runs]) {
       if (run.stopRequested) {
@@ -1232,8 +1469,8 @@ export class SdkSession {
    * run beyond the first attempt: the orchestrator counts `attempts` (row 8).
    */
   private async resendIfUnread(run: RunEntry): Promise<boolean> {
-    const first = [...run.msgIds][0];
-    if (!first || run.continuation) return false;
+    const first = run.firstMsg; // null for a continuation: no message started it
+    if (!first) return false;
     if (await hasRead(this.tailer, first).catch(() => true)) return false;
     const row = await queuedInputs.get(first).catch(() => null);
     if (!row || row.state === "delivered" || row.attempts >= 2) return false;
@@ -1245,8 +1482,15 @@ export class SdkSession {
     return true;
   }
 
-  /** The registry says the host is dead and every record its log holds was delivered. */
-  private async onGone(): Promise<void> {
+  /** The registry says the host is dead and every record its log holds was delivered. Handled once, however many ask. */
+  private onGone(): Promise<void> {
+    return (this.ending ??= this.handleGone().catch((e: unknown) => {
+      this.ending = null; // the next to ask tries again
+      throw e;
+    }));
+  }
+
+  private async handleGone(): Promise<void> {
     if (this.disposed) return;
     const hadEnd = this.sawEnd;
     this.markEnded();
@@ -1254,11 +1498,16 @@ export class SdkSession {
     if (!hadEnd) {
       // No `exit` record: the host was killed. Its agent may have outlived it (§3.5): end what is left, with a run open or not
       // (a host that died idle, or after the turn ended, leaves an agent too). Rule 5: the next message's new agent starts after it.
-      await endHostLeftovers(dataDir, this.hostId).catch(() => undefined);
+      await endHostLeftovers(dataDir, this.hostId, leftoverWait).catch(() => undefined);
+      await this.awaitStoppedAgent();
+      if (this.disposed) return;
+      await this.sweepNeverSent();
     }
     if (!hadEnd && this.runs.length > 0) {
       for (const run of [...this.runs]) {
         if (run.stopRequested) {
+          await this.awaitStoppedAgent(); // a Stop pressed after the wait above still waits for the agent
+          if (this.disposed) return;
           await this.finishStopped(run);
         } else if (await this.resendIfUnread(run)) {
           // §3.3 row 6 / rule 7: the host died before Claude read the message: the same run starts again, once.
@@ -1283,6 +1532,22 @@ export class SdkSession {
         /* the drain's own failures are the orchestrator's */
       }
     }
+  }
+
+  /** Call `cb` once the host has ended and, when it went without saying so, its agent is verified gone too (S53). */
+  whenStopped(cb: () => void): void {
+    this.whenGone(() => {
+      if (this.sawEnd) return cb();
+      void this.awaitAgentGone(() => true)
+        .then((gone) => gone && cb())
+        .catch((e: unknown) => console.warn(`[claude-sdk-driver] waiting for the agent of host ${this.hostId} failed:`, e));
+    });
+  }
+
+  /** Call `cb` once the host is known to have ended (at once when it already has). */
+  whenGone(cb: () => void): void {
+    if (this.ended) cb();
+    else this.goneListeners.add(cb);
   }
 
   private markEnded(): void {
@@ -1341,6 +1606,8 @@ export class SdkSession {
     this.unsubscribers = [];
     this.client.close();
     if (this.fileWait) clearTimeout(this.fileWait);
+    if (this.sweepRetry) clearTimeout(this.sweepRetry);
+    this.sweepRetry = null;
     // The tailer's slots are dropped without settling anything: the runs belong to the next process.
     this.tailer.turnQueue.splice(0);
     disposeTailerState(this.tailer, false);
@@ -1728,14 +1995,16 @@ export async function stopSdkBackgroundTask(taskId: string, backgroundTaskId: st
 
 /**
  * Stop for a task whose turn is over and whose host still holds work (P19): the host stops its background tasks and ends
- * the session, and this waits (at most 5 s, then by force) for its exit. The run itself already succeeded. No session
- * here: nothing to do.
+ * the session, and this waits up to 5 s for its exit, then ends it by force. The run itself already succeeded.
+ * `none`: no session here. `unverified`: the host took no stop and could not be checked, or it is gone and the agent it
+ * started could not be, so the work may still be running; `onGoneLater` is then called once both are known to be over.
  */
-export async function stopSdkHeldWork(taskId: string): Promise<boolean> {
+export async function stopSdkHeldWork(taskId: string, onGoneLater: () => void): Promise<"none" | "stopped" | "unverified"> {
   const s = sessions.get(taskId);
-  if (!s || s.disposed) return false;
-  await s.stopAndConfirm(5000);
-  return true;
+  if (!s || s.disposed) return "none";
+  if (await s.stopAndConfirm(5000)) return "stopped";
+  s.whenStopped(onGoneLater);
+  return "unverified";
 }
 
 // -- live changes of mode, model and effort (§7.4) ---------------------------------------------------------------------------
@@ -1834,8 +2103,13 @@ export interface SdkAttachArgs {
   readConfigDir: string;
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
-  /** Every message of the run (its first and the ones folded into it). */
+  /**
+   * Every message of the run, in any state (delivered ones too), oldest first. The one that started it is the first of
+   * them the host was sent (`noteFirstSent`, M19); a continuation has none: all of its messages were folded into it.
+   */
   msgIds: readonly string[];
+  /** When the run row was opened (`startedAt`): a replayed turn recorded before it is not this run's unless it lists one of its messages. */
+  openedAt?: number;
   /** The host is dead and replay found no end for the run: §3.3 row 8. */
   onOrphan: () => void;
   /** The run was a continuation the transcript opened (a finished task, a wake-up): its `turn` has no ids and is matched as one (rule 6). */
@@ -1845,7 +2119,9 @@ export interface SdkAttachArgs {
 export type SdkAttachResult =
   | { kind: "attached"; agent: SdkAgent; liveness: HostLiveness }
   /** The host is dead and its log has no start for the message: §3.3 row 6. */
-  | { kind: "never-started"; liveness: HostLiveness };
+  | { kind: "never-started"; liveness: HostLiveness }
+  /** The host is dead and its log exists but cannot be read: whether it started is not known (N55), so it is asked again later. */
+  | { kind: "unreadable"; liveness: HostLiveness };
 
 /**
  * Connect to a host that served a `running` run and replay its log from record 1: rows 4, 5, 7 and 8 of §3.3.
@@ -1853,7 +2129,11 @@ export type SdkAttachResult =
  */
 export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
   const liveness = await hostLiveness(dataDir, a.hostId);
-  if (liveness.kind === "dead" && !hostStarted(a.hostId)) return { kind: "never-started", liveness };
+  if (liveness.kind === "dead") {
+    const started = hostStarted(a.hostId);
+    if (started === "unreadable") return { kind: "unreadable", liveness };
+    if (!started) return { kind: "never-started", liveness };
+  }
   let session = sessions.get(a.taskId);
   if (!session || session.hostId !== a.hostId) {
     session?.disposeWithoutStopping();
@@ -1880,6 +2160,7 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
     onOrphan: a.onOrphan,
     ...(a.continuation ? { continuation: true } : {}),
     ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}),
+    ...(a.openedAt !== undefined ? { openedAt: a.openedAt } : {}),
   });
   if (liveness.kind === "dead") deadHostReplays.add(session);
   if (liveness.kind === "unknown") a.onChunk("status", "reconnecting to the agent host");
@@ -1988,9 +2269,11 @@ export function sdkHostIdOfTask(taskId: string): string | null {
   return sessions.get(taskId)?.hostId ?? null;
 }
 
-/** Whether the host's log shows the agent was ever started (`launched`). */
-function hostStarted(hostId: string): boolean {
-  return readAgentProcId(dataDir, hostId) !== null;
+/** Whether the host's log shows the agent was ever started (`launched`); "unreadable" when the state file names no agent and a log
+ *  that exists could not be read (N55). */
+function hostStarted(hostId: string): boolean | "unreadable" {
+  const found = readAgentProcIdOrUnreadable(dataDir, hostId);
+  return found === "unreadable" ? "unreadable" : found !== null;
 }
 
 /** The ids of the hosts in `<dataDir>/hosts` of a task, from their state files. */
@@ -2031,8 +2314,8 @@ export function cleanupHostFilesWhenDead(hostId: string, opts: { withTask: boole
 }
 
 /**
- * End every host of a task and confirm it before the caller removes the worktree (§7.2: never more than 5 s); the
- * files go with the task. Used by delete and archive; Stop uses `SpawnedAgent.kill`. A host that cannot be reached
+ * End every host of a task and confirm it before the caller removes the worktree (§7.2): up to 5 s for the host, then
+ * the forced end, which waits on no agent it cannot verify (S70). The files go with the task. Used by delete and archive; Stop uses `SpawnedAgent.kill`. A host that cannot be reached
  * (no connection) is not asked: it is ended by force at once.
  */
 export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): Promise<void> {
@@ -2040,8 +2323,10 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
   await withdrawClaudeTrustForTask(taskId).catch(() => []);
   const s = sessions.get(taskId);
   if (s) {
-    await s.stopAndConfirm(5000);
-    s.disposeWithoutStopping();
+    const ended = await s.stopAndConfirm(5000);
+    // An archive keeps following a host it could not end, so its open run ends when the host answers or is gone. A delete
+    // takes the run with it, and never waits.
+    if (ended || opts.withTask) s.disposeWithoutStopping();
   }
   const taskRuns = await runs.listForTask(taskId).catch(() => [] as Awaited<ReturnType<typeof runs.listForTask>>);
   // The hosts whose files name the task, and the hosts of its open runs: a host that has read its launch file and not yet written
@@ -2055,7 +2340,7 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
   for (const id of hostIds) {
     const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
     if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
-    await endHostLeftovers(dataDir, id).catch(() => undefined);
+    await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0 }).catch(() => undefined); // S70: a delete waits for no agent
     // A delete takes the files with the task; an archive keeps them only while a run served by this host is still open.
     const open = taskRuns.some((r) => (r as { hostId?: string | null }).hostId === id && r.status === "running");
     await cleanupHostFilesWhenDead(id, { withTask: opts.withTask, allRunsSettled: opts.withTask || !open, waitMs: 5000 });

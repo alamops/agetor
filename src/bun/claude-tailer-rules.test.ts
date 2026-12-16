@@ -11,6 +11,7 @@
  * ────────────────────────────────────────────────────────────────────────── */
 
 import { afterAll, expect, test } from "bun:test";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,8 +19,7 @@ import { randomUUID } from "node:crypto";
 
 // Pin every home the code under test could touch before any dynamic import: the tailer reaches db-async (and so db.ts)
 // through claude-subagents.
-const ENV_KEYS = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"] as const;
-const SAVED_ENV = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const root = mkdtempSync(path.join(tmpdir(), "agetor-tailer-rules-"));
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
@@ -35,10 +35,7 @@ const { rmTestDataDir } = await import("./test-data-dir.ts");
 afterAll(() => {
   // One db.ts singleton serves every file of a `bun test` process: keep the folder that holds the live sqlite.
   const dataDir = process.env.AGETOR_DATA_DIR!;
-  for (const [k, v] of SAVED_ENV) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
+  restoreEnv();
   const removed = rmTestDataDir(dataDir);
   for (const entry of readdirSync(root)) {
     if (!removed && path.join(root, entry) === dataDir) continue;

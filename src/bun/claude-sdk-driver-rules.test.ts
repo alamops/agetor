@@ -2,7 +2,7 @@
 // driver test file does not pin: the usage-limit signal of a failed turn (when it is raised, when it is dropped), the
 // plain API-error end, and where the transcript cursor of a resumed conversation starts.
 //
-// Same harness as claude-sdk-driver.test.ts: the real launcher, a real detached host, the real Agent SDK against the
+// Same harness as claude-sdk-driver-test-util.ts: the real launcher, a real detached host, the real Agent SDK against the
 // `claude` stub, the real orchestrator and database; the host's records the stub cannot produce on demand (a rejected
 // rate limit, a failed turn) are injected through `__injectRecordForTest`. The data folder is a temp one, never ~/.agetor.
 
@@ -35,7 +35,7 @@ process.env.CLAUDE_STUB_STEP_MS = "60";
 delete process.env.AGETOR_CLAUDE_DRIVER;
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
-// The API port is fixed by the first import of the config in a `bun test` process: the same one claude-sdk-driver.test.ts talks to, whichever file loads first.
+// The API port is fixed by the first import of the config in a `bun test` process: the same one claude-sdk-driver-test-util.ts sets, whichever file loads first.
 process.env.AGETOR_API_PORT = "4467";
 
 // Other files of the same `bun test` process set their own values when they load, which can be after this file's top

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   op,
@@ -398,11 +398,11 @@ import {
   whenLegacyGone as realWhenLegacyGone,
   type LegacyFollow,
 } from "./legacy-tmux/index.ts";
-import { endHostLeftovers, findHostsOfTask, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
+import { endHostLeftovers, findHostsOfTask, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness, hostAgentGone } from "./host/registry.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
 import { hostPaths } from "./host/paths.ts";
 import { pruneStaleHostRuntimes } from "./host/launcher.ts";
-import { HOST_LAUNCH_FILE_UNREADABLE, type HostMode } from "./host/protocol.ts";
+import { HOST_LAUNCH_FILE_UNREADABLE, isHostId, type HostMode } from "./host/protocol.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { isOpencodeServerHostState, stopAllOpencodeServers } from "./opencode-server.ts";
 import type { OpencodeFollowDeps } from "./legacy-tmux/logs.ts";
@@ -1683,6 +1683,24 @@ wireInteractionBroadcast();
  * Called once at boot from `src/bun/index.ts`.
  */
 export async function reconcileOrphans(): Promise<number> {
+  bootRestoring = true;
+  try {
+    // Kept when it fails: the next boot applies it.
+    await applyUnrecordedStopAll().catch((err: unknown) => console.warn("[agetor] applying the last Stop all failed:", err));
+    return await reconcileRunningRuns();
+  } finally {
+    bootRestoring = false;
+  }
+}
+
+/**
+ * Set while boot brings runs back. A turn that settles then drains no queue: the next turn's launch can wait without end
+ * (another host of the task not verified dead) with every route held behind boot, and the old build's sessions are not
+ * swept yet. `bootQueueSweep` sends what waits, without being waited for (S50).
+ */
+let bootRestoring = false;
+
+async function reconcileRunningRuns(): Promise<number> {
   // Sort newest-first so the at-most-one-reattach-per-task rule for per-turn
   // kinds below keeps the latest run row. If agetor crashed in the narrow
   // window between a follow-up inserting Run2 and `attachDoneHandler` marking
@@ -1881,6 +1899,7 @@ export async function reconcileOrphans(): Promise<number> {
   // (`legacy.busy`) so the queue below and the held-task pass after it wait for it (M17). Starts nothing; never throws.
   await legacy.sweep().catch((err: unknown) => console.warn("[agetor] sweeping the sessions of an earlier version failed:", err));
   // The message queue (P20): what a crash left `sending` is settled, and what waits is started again (behind a held old session).
+  bootRestoring = false;
   await bootQueueSweep().catch((err: unknown) => console.warn("[agetor] sweeping the message queue failed:", err));
 
   // Deliberately NO sweep by name here. Hosts and processes are shared across
@@ -2074,7 +2093,7 @@ async function bootQueueSweep(): Promise<void> {
     facts: async (row) => {
       const harness = await resolveHarness(row.harnessId ?? (row.echoedRunId ? (await runs.get(row.echoedRunId))?.agent ?? "" : ""));
       const agentKind = harness?.kind ?? null;
-      let hostServes = row.echoedRunId !== null && active.has(row.echoedRunId);
+      let hostServes = row.echoedRunId !== null && runIsLive(row.echoedRunId);
       // Claude's message is kept only while its run is still going: `running` (a restart in the background, a card that
       // waits for the trust answer) or registered. A run the boot orphaned (task or harness gone, restart refused, the
       // host did not boot) serves nothing, and its `sending` row would spin for ever.
@@ -2478,7 +2497,9 @@ const startingTaskIds = new Set<string>();
  * until it settles, so it counts too.
  */
 export function activeRunCount(): number {
-  return active.size + startingTaskIds.size;
+  let followed = 0;
+  for (const runId of bootFollowedRuns.keys()) if (!active.has(runId)) followed += 1;
+  return active.size + startingTaskIds.size + followed;
 }
 
 /**
@@ -2493,6 +2514,7 @@ export function activeRunCount(): number {
 export function liveRunTaskIds(): string[] {
   const ids = new Set(startingTaskIds);
   for (const run of active.values()) ids.add(run.taskId);
+  for (const taskId of bootFollowedRuns.values()) ids.add(taskId);
   return [...ids];
 }
 
@@ -2634,6 +2656,7 @@ function adoptPendingTaskCancel(taskId: string, runId: string): boolean {
  *  against the claim that no minted run adopted. */
 async function releaseStartingClaim(taskId: string): Promise<void> {
   startingTaskIds.delete(taskId);
+  if (heldBehindTrust.delete(taskId)) pumpTaskQueueSoon(taskId);
   const stopped = pendingCancelTaskIds.delete(taskId);
   // An OpenCode wake that arrived while the claim was held waits for this edge.
   if (hasDeferredOpencodeWake(taskId)) queueMicrotask(() => retryDeferredOpencodeWake(taskId));
@@ -2678,14 +2701,16 @@ async function consumePendingCancel(
   agent.done.catch(() => {});
   agent.kill();
   await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
-  if ((await tasks.get(taskId))?.runId === runId) {
+  const task = await tasks.get(taskId);
+  if (task?.runId === runId) {
     onChunk("status", "cancelled by user before the agent launched");
     // H1: no done handler will ever fire for this run (it never registered),
     // so emit the terminal transition here — gated exactly like the done
     // handler's `isTerminalRun` (re-checked with the move, in one
     // transaction) — or a pipeline step stopped mid-spawn would never reach
     // the runner and its run would sit `running` forever.
-    if (await updateColumn(taskId, runId, "ready", undefined, { runId })) {
+    // S52: a run ended by its task's archive leaves the archived card in the column it was archived in.
+    if (task.archivedAt != null || await updateColumn(taskId, runId, "ready", undefined, { runId })) {
       await emitGlobal({ kind: "run-status", taskId, runId, status: "cancelled", ts: Date.now() });
     }
   }
@@ -2917,7 +2942,9 @@ export async function startTask(
     throw err;
   }
   if (!task) return refuse({ error: "task not found" });
-  if (task.runId && active.has(task.runId)) return refuse({ error: "task already running" });
+  if (task.runId && runIsLive(task.runId)) return refuse({ error: "task already running" });
+  // §7.5: an earlier build's session still works on this task. One agent per conversation.
+  if (legacy.busy(taskId)) return refuse({ error: LEGACY_SESSION_REFUSAL, code: "legacy-session" });
   // The prompt becomes the run's first user message: one that is exactly the
   // hidden swap wrapper would be acted on by the agent while every renderer
   // hides it (review S1).
@@ -4458,6 +4485,7 @@ function registerActiveRun(
   agent: LaunchedAgent,
 ): void {
   registeredRunTasks.set(taskId, { agent: task.agent, mode: task.mode });
+  userStoppedHeldTasks.delete(taskId); // a new run: what it releases later is its own end, not an earlier Stop's
   if (isSdkAgent(agent)) hostBackedTasks.add(taskId);
   active.set(runId, {
     taskId,
@@ -4484,17 +4512,27 @@ function registerActiveRun(
  * and settles the run only after it. `after` runs once the write landed.
  */
 function queueRunPatch(runId: string, patch: Partial<Run>, after?: () => void): void {
-  appendAndEmit(runId, () => runs.update(runId, patch), () => after?.()).catch((err: unknown) => {
-    console.warn(`[agetor] recording a session id on run ${runId} failed:`, err);
-  });
+  void saveRunPatch(runId, patch, after);
 }
 
-/** {@link queueRunPatch} with the session-id column of `kind`. The patch is
- *  built synchronously, so an unknown kind still throws into the spawn. */
-function recordRunSessionId(runId: string, kind: AgentKind, sessionId: string): void {
+/** {@link queueRunPatch} for a caller that goes on only once the row is written. Never rejects: a failed write is logged. */
+function saveRunPatch(runId: string, patch: Partial<Run>, after?: () => void): Promise<void> {
+  return appendAndEmit(runId, () => runs.update(runId, patch), () => after?.()).then(
+    () => undefined,
+    (err: unknown) => {
+      console.warn(`[agetor] recording a session id on run ${runId} failed:`, err);
+    },
+  );
+}
+
+/** {@link saveRunPatch} with the session-id column of `kind`. The patch is
+ *  built synchronously, so an unknown kind still throws into the spawn. A spawn
+ *  hands the promise back to its driver: the OpenCode 2.x driver posts the
+ *  prompt only once it resolved (S10). */
+function recordRunSessionId(runId: string, kind: AgentKind, sessionId: string): Promise<void> {
   // opencode: a new session is a new wake-watch target (server driver only; a
   // no-op before boot).
-  queueRunPatch(runId, sessionIdPatchFor(kind, sessionId), kind === "opencode" ? scheduleOpencodeWatchRefresh : undefined);
+  return saveRunPatch(runId, sessionIdPatchFor(kind, sessionId), kind === "opencode" ? scheduleOpencodeWatchRefresh : undefined);
 }
 
 /**
@@ -5290,6 +5328,14 @@ async function switchTaskAccountNowClaimed(
   }
   if (liveTurn) {
     if (!task.harnessState?.scheduledSwitch) {
+      // A turn whose host is still starting or does not answer (it may never end on its own: lifecycle matrix, cells E and F of
+      // the Account switch row) is not one the request can wait for: it is refused, not scheduled behind it (F-LC-3).
+      if (taskHostStartingOrUnknown(taskId)) {
+        throw new SwitchAccountRefusedError({
+          error: "the agent host is still starting or not answering — try again once it is",
+          code: "busy",
+        });
+      }
       const requestedAt = Date.now();
       await updateTaskState(taskId, async (state, current) => {
         const resolved = await harnessStacks.resolveForTask(current);
@@ -5326,6 +5372,17 @@ async function switchTaskAccountNowClaimed(
     throw new SwitchAccountRefusedError({ error: "the account switch did not go through — try again", code: "busy" });
   }
   return { status: "switched", task: after };
+}
+
+/**
+ * Whether the task's turn runs on a host that is being started (`spawnClaudeSdk` between its call and its session), that does
+ * not answer (a Claude session whose connection is down: the registry cannot tell it from gone), or that a boot loop still
+ * follows in the background because it could not be attached yet (any kind).
+ */
+function taskHostStartingOrUnknown(taskId: string): boolean {
+  if (sdkLaunchInProgress(taskId) || sdkSendGate(taskId) === "reconnecting") return true;
+  for (const followed of bootFollowedRuns.values()) if (followed === taskId) return true;
+  return false;
 }
 
 /** Clear a scheduled switch (the user cancelled it). A no-op returning the task
@@ -5649,7 +5706,7 @@ async function drainSwapFollowUps(taskId: string): Promise<void> {
     return;
   }
   await releaseHold(taskId);
-  await pumpTaskQueue(taskId);
+  if (!bootRestoring) await pumpTaskQueue(taskId); // S50: at boot `bootQueueSweep` sends it
 }
 
 /**
@@ -5712,7 +5769,7 @@ async function stashSwapFollowUps(taskId: string): Promise<void> {
  */
 async function stashHeldFollowUpsUnlessLive(taskId: string): Promise<void> {
   const runId = (await tasks.get(taskId))?.runId;
-  if (runId && active.has(runId)) return;
+  if (runId && runIsLive(runId)) return;
   await stashSwapFollowUps(taskId);
 }
 
@@ -6962,7 +7019,7 @@ async function spawnSwapContinuation(args: {
       prompt,
       cwd,
       onChunk,
-      onSessionId: (sessionId) => queueRunPatch(newRunId, sessionIdPatchFor(kind, sessionId)),
+      onSessionId: (sessionId) => recordRunSessionId(newRunId, kind, sessionId),
       opts: {
         mode: args.task.mode,
         model: args.task.model ?? DEFAULT_MODEL[kind],
@@ -7024,7 +7081,7 @@ async function spawnSwapContinuation(args: {
     await runs.update(newRunId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
     // A replacement run that is live owns the queues; otherwise nothing will
     // drain what was queued or held for this successor.
-    if (!fresh || fresh.archivedAt != null || !fresh.runId || !active.has(fresh.runId)) {
+    if (!fresh || fresh.archivedAt != null || !fresh.runId || !runIsLive(fresh.runId)) {
       await stashFollowUpsWithoutSuccessor(taskId, newRunId);
     }
     if (fresh && fresh.runId === newRunId) {
@@ -7057,7 +7114,7 @@ function attachDoneHandler(
   // See `registerActiveRun`'s doc: `SpawnedAgent`, not
   // `ReturnType<typeof spawnAgent>` — every caller passes the already-awaited
   // agent handle, never the promise `spawnAgent` itself returns.
-  agent: SpawnedAgent & { settledInReplay?: () => boolean; deliverSteers?: () => Promise<void> },
+  agent: SpawnedAgent & { deliverSteers?: () => Promise<void> },
 ): void {
   // A run on an agent host reads nothing from its log until it is registered (so every record finds its run).
   beginSdkAgent(agent);
@@ -7483,7 +7540,7 @@ async function settleHarnessStateAndFollowUps(
     }
   }
   const current = await tasks.get(taskId);
-  if (!current?.runId || !active.has(current.runId)) {
+  if (!current?.runId || !runIsLive(current.runId)) {
     await drainSwapFollowUps(taskId);
   }
 }
@@ -7516,7 +7573,7 @@ async function drainFollowUpQueues(
     if (!claude) await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
     return;
   }
-  await pumpTaskQueue(taskId);
+  if (!bootRestoring) await pumpTaskQueue(taskId); // S50: at boot `bootQueueSweep` sends it
   // The messages held during a turn-end account move come last: they are newer
   // than everything the turn had queued.
   await drainHeldBehindQueue(taskId, false);
@@ -7629,7 +7686,7 @@ export async function sendQueuedInputAgain(taskId: string, messageId: string): P
   // this row back as its launch message). Refused before anything changes when the task cannot start now.
   if (row.source === "launch" && row.state === "uncertain") {
     if (task?.archivedAt != null) return { ok: false, status: 409, error: "the task is archived" };
-    if ((task?.runId && active.has(task.runId)) || startingTaskIds.has(taskId)) return { ok: false, status: 409, error: "the task is already running" };
+    if ((task?.runId && runIsLive(task.runId)) || startingTaskIds.has(taskId)) return { ok: false, status: 409, error: "the task is already running" };
     if (launchesFrozenFlag) return { ok: false, status: 409, error: LAUNCHES_FROZEN_REASON };
   }
   const again = await sendAgain(messageId);
@@ -8470,7 +8527,7 @@ async function reconcileHarnessSwapInClaim(task: Task, pending: PendingSwapState
     await resumeInterruptedSwap(task, pending);
     return;
   }
-  if (liveRunId && (active.has(liveRunId) || deferredLimitSettlements.get(taskId)?.runId === liveRunId)) {
+  if (liveRunId && (runIsLive(liveRunId) || deferredLimitSettlements.get(taskId)?.runId === liveRunId)) {
     // The successor registered before the restart: let its done handler settle.
     // One that already hit a limit while this claim was held has left `active`
     // but is still owned: its deferred settlement swaps (or blocks) it as soon
@@ -8701,7 +8758,7 @@ async function recoverFailedHarnessAutoRetry(taskId: string): Promise<void> {
   if (currentRunId) {
     const current = await runs.get(currentRunId);
     if (current?.status === "running") {
-      if (active.has(currentRunId)) return;
+      if (runIsLive(currentRunId)) return;
       await runs.update(currentRunId, { status: "failed", endedAt: Date.now(), exitCode: -1 });
       await tasks.update(taskId, { column: "blocked", runId: null });
     }
@@ -9173,169 +9230,235 @@ async function stopHeldTask(taskId: string, reason: string): Promise<void> {
   // with no host in this process (an earlier build's session a follower holds, or none at all) has nothing to interrupt:
   // its rows are retired below and the follower ends its own process (`dropLegacyTask`).
   userStoppedHeldTasks.add(taskId);
+  // The host is gone, and so is its hold: its rows are retired and a held card released, whichever of its exit and the
+  // Stop came first.
+  const retire = async (): Promise<void> => {
+    await orphanRunningSubagents(taskId);
+    await maybeReleaseHeldTask(taskId, { stopped: true });
+    userStoppedHeldTasks.delete(taskId);
+  };
+  let unverified = false;
   try {
-    if (await stopSdkHeldWork(taskId)) {
-      await orphanRunningSubagents(taskId);
-      // The host is gone, and so is its hold: release a held card now, whichever of its exit and this call came first.
-      await maybeReleaseHeldTask(taskId, { stopped: true });
+    const outcome = await stopSdkHeldWork(taskId, () => void retire().catch((err: unknown) => console.warn(`[agetor] releasing the stopped task ${taskId} failed:`, err)));
+    if (outcome === "stopped") {
+      await retire();
+      return;
+    }
+    if (outcome === "unverified") {
+      // Nothing is retired while the agent may still be working (S53). The host's later end is still the user's Stop, so
+      // the mark stays until then (or until a new run of the task).
+      unverified = true;
+      const runId = (await tasks.get(taskId))?.runId;
+      if (runId) await saveStatusLineQuietly(runId, taskId, "Stop could not end the agent host or check that it and its agent are gone: the agent may still be working. The task stays held until the host takes the stop, or both are gone; Stop can be pressed again.");
       return;
     }
   } finally {
-    userStoppedHeldTasks.delete(taskId);
+    if (!unverified) userStoppedHeldTasks.delete(taskId);
   }
   await dropLegacyTask(taskId);
   await orphanRunningSubagents(taskId);
 }
 
+/** Why a Run is refused while an earlier build's session still works on the task. */
+const LEGACY_SESSION_REFUSAL = "a session started before the update is still working on this task: wait for it to end, or press Stop";
+
+/**
+ * Stop on a task an earlier build's session holds (§7.5 row 10): every run of the task that is live here is stopped, then
+ * the old processes are ended (verified). What waits behind them goes once they are gone (`legacy.whenGone`).
+ */
+async function stopLegacySession(taskId: string, runId: string | null): Promise<void> {
+  const live = [...active.values()].find((h) => h.taskId === taskId);
+  if (live) await stopActiveHandle(live, "cancelled by user");
+  // A stopped pipeline step is not restarted by what was typed to it: that goes to the tray.
+  if (runId && await isPipelineStepTaskId(taskId)) await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
+  cancelPendingForTask(taskId, "cancelled by user");
+  await legacy.drop(taskId);
+  await orphanRunningSubagents(taskId);
+  if (runId) {
+    await saveStatusLineQuietly(runId, taskId, legacy.busy(taskId)
+      ? "the earlier version's session could not be ended yet (its process could not be checked): messages wait until it is gone"
+      : "the earlier version's session was ended");
+  }
+}
+
 export async function cancelRun(runId: string): Promise<boolean> {
   const h = active.get(runId);
-  if (!h) {
-    // A held task (turn succeeded, background agents still running) has no
-    // `active` handle — `attachDoneHandler` dropped it before parking the card
-    // in `running`. Its Stop button must still do something, or a background
-    // agent that wedges without dying leaves the user no way out short of a
-    // restart. Interrupt the live session and release the hold; the run itself
-    // already succeeded, so the card advances to `review`. A turn that FAILED
-    // with its background agents still running is stopped the same way (the
-    // card stays where its failure put it).
-    const taskId = (await runs.get(runId))?.taskId;
-    if (!taskId) return false;
-    // A run still waiting for the user's answer about a folder (§7.3): its card goes and the spawn ends as cancelled.
-    if (await withdrawClaudeTrust(runId)) {
-      cancelPendingForTask(taskId, "cancelled by user");
-      return true;
-    }
-    // This process is handing off (`freezeLaunches`) and the settlement
-    // already left its persisted swap for the next owner (no claim holds the
-    // task any more): nothing here would ever read a recorded Stop, and the
-    // next owner's boot would finish the swap the user just stopped. Settle
-    // the Stop now, as a Stop before the successor existed (review N1).
-    const leftSwap = (await tasks.get(taskId))?.harnessState?.pendingSwap;
-    if (leftSwap && !leftSwap.manual && launchesFrozenFlag && !startingTaskIds.has(taskId)) {
-      cancelPendingForTask(taskId, "cancelled by user");
-      await abortSwapForUserStop(taskId, leftSwap.runId);
-      return true;
-    }
-    // A swap between the old run's failure and the successor's spawn: record
-    // the stop so `spawnSwapContinuation` cancels the successor instead of
-    // launching it on the backup account.
-    //
-    // `swapWindowTaskIds` also covers the first stretch of the settlement —
-    // after `active.delete`, before `pendingSwap` is persisted — where
-    // `pendingCancelRunIds.add(oldRunId)` below would target a run nothing
-    // ever spawns again and silently lose the Stop.
-    const pendingSwapOfTask = (await tasks.get(taskId))?.harnessState?.pendingSwap;
-    if ((pendingSwapOfTask && !pendingSwapOfTask.manual) || swapWindowTaskIds.has(taskId)) {
-      swapCancelRequested.add(taskId);
-      await stashSwapFollowUps(taskId);
-      cancelPendingForTask(taskId, "cancelled by user");
-      return true;
-    }
-    // A manual / scheduled / switch-now account switch is copying the
-    // conversation. It is not aborted mid-copy (the move finishes), but what
-    // was queued or held for the task goes to the tray instead of draining
-    // onto the new account; the flag dies with the switch's claim.
-    if (accountSwitchTaskIds.has(taskId)) {
-      switchStopRequested.add(taskId);
-      await stashSwapFollowUps(taskId);
-      cancelPendingForTask(taskId, "cancelled by user");
-      return true;
-    }
-    if (await backgroundAgentsHoldTask(taskId)) {
-      // A start holds the task's claim and has not minted its run yet (a
-      // Run's pre-flight, a follow-up's spawn): the Stop is meant for the turn
-      // it is about to start. Record it against the claim, as
-      // `cancelLiveRunOfTask` does, so that turn is killed instead of
-      // registering. Interrupting the host here would land the interrupt just
-      // before the new turn's message and let the turn go ahead.
-      if (startingTaskIds.has(taskId)) {
-        pendingCancelTaskIds.add(taskId);
-        cancelPendingForTask(taskId, "cancelled by user");
-        return true;
-      }
-      // Before the interrupt: the runner queues its record of the stop
-      // ahead of the settle the hold's release triggers. A held SUCCEEDED
-      // step is still unsettled for the runner. A failed turn already settled
-      // its step, but not a helper whose continuation is still pending: this
-      // Stop is that helper's outcome, as in the branches below.
-      if (await isHeldByBackgroundAgents(taskId)) {
-        await reportHeldStepStopped(taskId);
-      } else if (fxAutoResumeTimers.has(taskId)
-        || (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId))) {
-        await reportHelperStopped(taskId);
-      }
-      await stopHeldTask(taskId, "cancelled by user");
-      // A failed turn can also have left an armed all-exhausted retry or an
-      // fx auto-resume: the Stop ends those too, as it would without agents.
-      if (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId)) await cancelHarnessRetryForTask(taskId);
-      if (fxAutoResumeTimers.has(taskId)) await cancelFxAutoResume(taskId, "stopped");
-      return true;
-    }
-    // A settled OpenCode turn may still be listening for its background
-    // subagents with the task not held: Stop with no run active ends that too,
-    // then goes on to the checks below: the Stop may also be meant for a
-    // follow-up turn whose spawn is still pending (its run row is minted
-    // before it registers). Awaited only when there is a linger, so any other
-    // harness reaches `pendingCancelRunIds.add` below without yielding first.
-    let endedLinger = false;
-    if (liveLingeringOpencodeTurns(taskId).length > 0) {
-      noteOpencodeStopRequested(taskId);
-      await disposeLingeringOpencodeTurns(taskId);
-      endedLinger = true;
-      // The pending spawn may have registered while the dispose was awaited.
-      const registered = active.get(runId);
-      if (registered) {
-        await stopActiveHandle(registered, "cancelled by user");
-        return true;
-      }
-    }
-    // A paused fx task has no `active` handle either — there's no live
-    // process to interrupt — but Stop should still do something when a
-    // pending auto-resume timer is what's left to act on (plan §3 T2 item 8):
-    // cancel the schedule rather than reporting failure.
-    if (fxAutoResumeTimers.has(taskId)) {
-      // A pipeline helper has no run left to settle `cancelled`: tell the
-      // runner it was stopped, before the schedule goes, so that is what its
-      // round records.
-      await reportHelperStopped(taskId);
-      return await cancelFxAutoResume(taskId, "stopped") || endedLinger;
-    }
-    // A blocked stack task waiting on an armed all-exhausted retry has no run
-    // to kill either: Stop cancels the countdown, so nothing starts after the
-    // user asked for silence (review M5). The card stays where it is.
-    if (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId)) {
-      // As for the fx schedule above, before the countdown goes.
-      await reportHelperStopped(taskId);
-      return (await cancelHarnessRetryForTask(taskId)) || endedLinger;
-    }
-    // Bounded-spawn pending window: the run is the task's current run and
-    // still `running`, but its agent hasn't registered yet. Record the
-    // cancel for the continuation (see `pendingCancelRunIds`) instead of
-    // reporting "nothing to stop".
-    const run = await runs.get(runId);
-    const currentRunId = (await tasks.get(taskId))?.runId;
-    // The spawn may have registered during the reads above: stop it now. The
-    // registration and the spawn's consumption of a recorded Stop happen with
-    // nothing awaited in between, so either this sees the handle or the spawn
-    // sees the record below.
-    const registeredNow = active.get(runId);
-    if (registeredNow) {
-      await stopActiveHandle(registeredNow, "cancelled by user");
-      return true;
-    }
-    if (run && run.status === "running" && currentRunId === runId) {
-      pendingCancelRunIds.add(runId);
-      dropDeferredOpencodeWake(taskId);
-      cancelPendingForTask(taskId, "cancelled by user");
-      // A host of the task that is still starting must not start its agent for a run the user just stopped (S2).
-      await cancelStartingHostsOfTask(taskId);
-      return true;
-    }
-    return endedLinger;
+  if (h) {
+    // Stop targets the whole task, not just one run.
+    await stopActiveHandle(h, "cancelled by user");
+    return true;
   }
-  // Stop targets the whole task, not just one run.
-  await stopActiveHandle(h, "cancelled by user");
+  const taskId = (await runs.get(runId))?.taskId;
+  if (!taskId) return false;
+  // M22: an earlier build's session holds the task (the boot sweep kept it). Nothing below reaches it, and the task's
+  // messages wait for it: Stop ends it. M23: then the Stop goes on, since it is for the task and not for that session
+  // alone (a follow-up still starting, a swap, a scheduled retry).
+  if (!legacy.busy(taskId)) return stopRunWithoutHandle(runId, taskId);
+  // A pipeline step held by background agents is reported stopped before anything ends: ending the session releases the
+  // hold, and the runner must not read that release as the step succeeding.
+  const held = !startingTaskIds.has(taskId) && await isHeldByBackgroundAgents(taskId);
+  if (held) {
+    await reportHeldStepStopped(taskId);
+    userStoppedHeldTasks.add(taskId);
+  }
+  try {
+    await stopLegacySession(taskId, runId);
+    if (held) await maybeReleaseHeldTask(taskId, { stopped: true });
+  } finally {
+    if (held) userStoppedHeldTasks.delete(taskId);
+  }
+  await stopRunWithoutHandle(runId, taskId);
   return true;
+}
+
+/** {@link cancelRun} for a run no handle serves: a held task, a swap or switch in progress, a pending spawn, a countdown. */
+async function stopRunWithoutHandle(runId: string, taskId: string): Promise<boolean> {
+  // A held task (turn succeeded, background agents still running) has no
+  // `active` handle — `attachDoneHandler` dropped it before parking the card
+  // in `running`. Its Stop button must still do something, or a background
+  // agent that wedges without dying leaves the user no way out short of a
+  // restart. Interrupt the live session and release the hold; the run itself
+  // already succeeded, so the card advances to `review`. A turn that FAILED
+  // with its background agents still running is stopped the same way (the
+  // card stays where its failure put it).
+  // A run still waiting for the user's answer about a folder (§7.3): its card goes and the spawn ends as cancelled.
+  if (await withdrawClaudeTrust(runId)) {
+    cancelPendingForTask(taskId, "cancelled by user");
+    return true;
+  }
+  // This process is handing off (`freezeLaunches`) and the settlement
+  // already left its persisted swap for the next owner (no claim holds the
+  // task any more): nothing here would ever read a recorded Stop, and the
+  // next owner's boot would finish the swap the user just stopped. Settle
+  // the Stop now, as a Stop before the successor existed (review N1).
+  const leftSwap = (await tasks.get(taskId))?.harnessState?.pendingSwap;
+  if (leftSwap && !leftSwap.manual && launchesFrozenFlag && !startingTaskIds.has(taskId)) {
+    cancelPendingForTask(taskId, "cancelled by user");
+    await abortSwapForUserStop(taskId, leftSwap.runId);
+    return true;
+  }
+  // A swap between the old run's failure and the successor's spawn: record
+  // the stop so `spawnSwapContinuation` cancels the successor instead of
+  // launching it on the backup account.
+  //
+  // `swapWindowTaskIds` also covers the first stretch of the settlement —
+  // after `active.delete`, before `pendingSwap` is persisted — where
+  // `pendingCancelRunIds.add(oldRunId)` below would target a run nothing
+  // ever spawns again and silently lose the Stop.
+  const pendingSwapOfTask = (await tasks.get(taskId))?.harnessState?.pendingSwap;
+  if ((pendingSwapOfTask && !pendingSwapOfTask.manual) || swapWindowTaskIds.has(taskId)) {
+    swapCancelRequested.add(taskId);
+    await stashSwapFollowUps(taskId);
+    cancelPendingForTask(taskId, "cancelled by user");
+    return true;
+  }
+  // A manual / scheduled / switch-now account switch is copying the
+  // conversation. It is not aborted mid-copy (the move finishes), but what
+  // was queued or held for the task goes to the tray instead of draining
+  // onto the new account; the flag dies with the switch's claim.
+  if (accountSwitchTaskIds.has(taskId)) {
+    switchStopRequested.add(taskId);
+    await stashSwapFollowUps(taskId);
+    cancelPendingForTask(taskId, "cancelled by user");
+    return true;
+  }
+  if (await backgroundAgentsHoldTask(taskId)) {
+    // A start holds the task's claim and has not minted its run yet (a
+    // Run's pre-flight, a follow-up's spawn): the Stop is meant for the turn
+    // it is about to start. Record it against the claim, as
+    // `cancelLiveRunOfTask` does, so that turn is killed instead of
+    // registering. Interrupting the host here would land the interrupt just
+    // before the new turn's message and let the turn go ahead.
+    if (startingTaskIds.has(taskId)) {
+      pendingCancelTaskIds.add(taskId);
+      cancelPendingForTask(taskId, "cancelled by user");
+      return true;
+    }
+    // Before the interrupt: the runner queues its record of the stop
+    // ahead of the settle the hold's release triggers. A held SUCCEEDED
+    // step is still unsettled for the runner. A failed turn already settled
+    // its step, but not a helper whose continuation is still pending: this
+    // Stop is that helper's outcome, as in the branches below.
+    if (await isHeldByBackgroundAgents(taskId)) {
+      await reportHeldStepStopped(taskId);
+    } else if (fxAutoResumeTimers.has(taskId)
+      || (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId))) {
+      await reportHelperStopped(taskId);
+    }
+    await stopHeldTask(taskId, "cancelled by user");
+    // A failed turn can also have left an armed all-exhausted retry or an
+    // fx auto-resume: the Stop ends those too, as it would without agents.
+    if (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId)) await cancelHarnessRetryForTask(taskId);
+    if (fxAutoResumeTimers.has(taskId)) await cancelFxAutoResume(taskId, "stopped");
+    return true;
+  }
+  // A settled OpenCode turn may still be listening for its background
+  // subagents with the task not held: Stop with no run active ends that too,
+  // then goes on to the checks below: the Stop may also be meant for a
+  // follow-up turn whose spawn is still pending (its run row is minted
+  // before it registers). Awaited only when there is a linger, so any other
+  // harness reaches `pendingCancelRunIds.add` below without yielding first.
+  let endedLinger = false;
+  if (liveLingeringOpencodeTurns(taskId).length > 0) {
+    noteOpencodeStopRequested(taskId);
+    await disposeLingeringOpencodeTurns(taskId);
+    endedLinger = true;
+    // The pending spawn may have registered while the dispose was awaited.
+    const registered = active.get(runId);
+    if (registered) {
+      await stopActiveHandle(registered, "cancelled by user");
+      return true;
+    }
+  }
+  // A paused fx task has no `active` handle either — there's no live
+  // process to interrupt — but Stop should still do something when a
+  // pending auto-resume timer is what's left to act on (plan §3 T2 item 8):
+  // cancel the schedule rather than reporting failure.
+  if (fxAutoResumeTimers.has(taskId)) {
+    // A pipeline helper has no run left to settle `cancelled`: tell the
+    // runner it was stopped, before the schedule goes, so that is what its
+    // round records.
+    await reportHelperStopped(taskId);
+    return await cancelFxAutoResume(taskId, "stopped") || endedLinger;
+  }
+  // A blocked stack task waiting on an armed all-exhausted retry has no run
+  // to kill either: Stop cancels the countdown, so nothing starts after the
+  // user asked for silence (review M5). The card stays where it is.
+  if (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId)) {
+    // As for the fx schedule above, before the countdown goes.
+    await reportHelperStopped(taskId);
+    return (await cancelHarnessRetryForTask(taskId)) || endedLinger;
+  }
+  // Bounded-spawn pending window: the run is the task's current run and
+  // still `running`, but its agent hasn't registered yet. Record the
+  // cancel for the continuation (see `pendingCancelRunIds`) instead of
+  // reporting "nothing to stop".
+  const run = await runs.get(runId);
+  const currentRunId = (await tasks.get(taskId))?.runId;
+  // S53: the Stop below removes a starting host's launch file, after which the task no longer lists that host: which
+  // hosts a followed run's Stop must see gone is noted first.
+  if (bootFollowedRuns.has(runId)) {
+    const { owned } = await findHostsOfTask(dataDir, taskId).catch(() => ({ owned: [] as string[] }));
+    bootStopHosts.set(runId, new Set([...(bootStopHosts.get(runId) ?? []), ...owned]));
+  }
+  // The spawn may have registered during the reads above: stop it now. The
+  // registration and the spawn's consumption of a recorded Stop happen with
+  // nothing awaited in between, so either this sees the handle or the spawn
+  // sees the record below.
+  const registeredNow = active.get(runId);
+  if (registeredNow) {
+    await stopActiveHandle(registeredNow, "cancelled by user");
+    return true;
+  }
+  if (run && run.status === "running" && (currentRunId === runId || bootFollowedRuns.has(runId))) {
+    pendingCancelRunIds.add(runId);
+    dropDeferredOpencodeWake(taskId);
+    cancelPendingForTask(taskId, "cancelled by user");
+    // A host of the task that is still starting must not start its agent for a run the user just stopped (S2).
+    await cancelStartingHostsOfTask(taskId);
+    return true;
+  }
+  return endedLinger;
 }
 
 /**
@@ -9358,7 +9481,13 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
   for (const [runId, handle] of active) {
     if (handle.taskId === taskId && runId !== currentRunId) newest = runId;
   }
+  for (const [runId, followedTaskId] of bootFollowedRuns) if (followedTaskId === taskId && runId !== currentRunId) newest ??= runId;
   if (newest && (await cancelRun(newest))) return true;
+  // M22: no run to stop, but an earlier build's session still holds the task. A start in progress is recorded first and
+  // stopped as well (M23).
+  const oldSession = legacy.busy(taskId);
+  if (startingTaskIds.has(taskId)) pendingCancelTaskIds.add(taskId);
+  if (oldSession) await stopLegacySession(taskId, currentRunId ?? null);
   // A spawn holds the task's claim but hasn't minted its run yet (codex's
   // per-model CLI floor probe runs inside the claim, before the insert):
   // there is no run to cancel, so record the Stop against the claim. The
@@ -9368,7 +9497,7 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
     cancelPendingForTask(taskId, "cancelled by user");
     return true;
   }
-  return false;
+  return oldSession;
 }
 
 /**
@@ -9973,7 +10102,7 @@ async function sendInputInner(
   // A one-shot kind whose earlier-build process (§7.5) is still followed with no run of the task registered: nothing can
   // be typed into it and no host may start beside it, so the message is saved and goes through a host once it is gone.
   // (While a followed run IS registered the message joins the in-memory turn queue like any other busy send.)
-  if (kind && ONESHOT_HOST_KINDS.has(kind) && legacy.busy(row.task_id) && !(readyToSpawn.runId && active.has(readyToSpawn.runId))) {
+  if (kind && (ONESHOT_HOST_KINDS.has(kind) || kind === "cursor") && legacy.busy(row.task_id) && !(readyToSpawn.runId && runIsLive(readyToSpawn.runId))) {
     return await queueBehindLegacyOneshot(readyToSpawn, harness!, line, rawLine, onlyIfIdle, unresolvedRefs);
   }
   // The four `send*Turn` helpers below return `null` in two cases: the task
@@ -10847,6 +10976,8 @@ async function sendAntigravityTurn(
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   const activeHandle = task.runId ? active.get(task.runId) : undefined;
+  // M10: a run boot is still following has no handle to steer: the message waits behind it, never beside it.
+  if (task.runId && !activeHandle && runIsLive(task.runId)) return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, line);
   if (task.runId && activeHandle) {
     const runId = task.runId;
     const harnessId = snap.harness?.id ?? task.agent;
@@ -11029,7 +11160,7 @@ async function sendOpencodeTurn(
   // Idle-only send: refuse before the queue push / user event / spawn (see
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
-  if (task.runId && active.has(task.runId)) {
+  if (task.runId && runIsLive(task.runId)) {
     const runId = task.runId;
     // OpenCode 2.x on the agetor-owned server: the message joins the turn that
     // is running (a steer). No queue entry and no run row unless the server
@@ -11178,6 +11309,11 @@ async function canTakeOpencodeTurn(taskId: string): Promise<boolean> {
   return task != null && task.archivedAt == null && !isTaskTearingDown(taskId);
 }
 
+/** The OpenCode server half's "start what waits": nothing during boot, where `bootQueueSweep` sends it (S50). */
+async function drainOpencodeFollowUps(taskId: string): Promise<void> {
+  if (!bootRestoring) await pumpTaskQueue(taskId);
+}
+
 /*
  * OpenCode 2.x on the agetor-owned server: the orchestrator's half lives in
  * orchestrator-opencode-server.ts. It borrows this module's run state and
@@ -11217,9 +11353,7 @@ initOpencodeServerOrchestrator({
     const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: o?.front ? "steer" : "turn", raw: line, expanded: line, ...(o?.front ? { at: "front" as const } : {}) });
     return row !== null;
   },
-  drainFollowUpQueue: async (taskId) => {
-    await pumpTaskQueue(taskId);
-  },
+  drainFollowUpQueue: (taskId) => drainOpencodeFollowUps(taskId),
   isPipelineStepTaskId,
   stashQueuedFollowUpsOfStoppedStep,
   opencodeTurnBreadcrumb,
@@ -11827,6 +11961,8 @@ async function sendFxTurn(
   // this follow-up is in transit.
   cancelFxAutoResumeTimer(taskId);
   const activeHandle = task.runId ? active.get(task.runId) : undefined;
+  // M10: a run boot is still following has no handle to steer: the message waits behind it, never beside it.
+  if (task.runId && !activeHandle && runIsLive(task.runId)) return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, line);
   if (task.runId && activeHandle) {
     // fx 0.0.13 or later: steer the running turn first — the message joins
     // this turn and gets no run row of its own. `steer` is absent (older fx,
@@ -12311,7 +12447,7 @@ async function fireFxAutoResume(taskId: string, at: number): Promise<void> {
   const rec = task?.fxRecovery ?? null;
   if (!task || !rec?.autoResume || rec.autoResume.at !== at) return;
   if (task.archivedAt != null) return;
-  if (task.runId && active.has(task.runId)) return;
+  if (task.runId && runIsLive(task.runId)) return;
   if (!supported) {
     // fx was upgraded to 0.0.15+ after this pause was scheduled.
     await clearFxRecovery(taskId);
@@ -12450,7 +12586,7 @@ export async function cancelHarnessRetryForTask(taskId: string, line = "automati
   // A retry whose successor run is still live is not cancelled by this: only
   // the loop marker goes, with no "retry cancelled" claim and no stash (the
   // live successor carries the follow-ups).
-  if (exhausted.inFlight && exhausted.attemptRunId && active.has(exhausted.attemptRunId)) {
+  if (exhausted.inFlight && exhausted.attemptRunId && runIsLive(exhausted.attemptRunId)) {
     await patchTaskState(taskId, { allExhausted: null });
     return true;
   }
@@ -12624,7 +12760,7 @@ export async function resumeFxRecovery(
       if (task.fxRecovery != null) await clearFxRecovery(taskId);
       return { ok: false, status: 400, error: FX_RESUME_UNSUPPORTED_TEXT };
     }
-    if ((task.runId && active.has(task.runId)) || startingTaskIds.has(taskId)) {
+    if ((task.runId && runIsLive(task.runId)) || startingTaskIds.has(taskId)) {
       return { ok: false, status: 409, error: "a turn is already in flight for this task" };
     }
 
@@ -12829,6 +12965,10 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
   return await op("orchestrator.stashBatch", [taskId, [...textsInAddOrder]]);
 }
 
+/** A continuation opened later than this after its line is dated this long after the line (N32): more than the tailer's usual
+ *  delay, so one opened on time keeps the time it was opened, and less than an answer from the model takes. */
+const CONTINUATION_LINE_MARGIN_MS = 1_000;
+
 /**
  * Factory installed via `setContinuationRunFactory` (module init, above).
  * claude-session-tailer.ts's `dispatchLine` calls this when a genuinely-new content line
@@ -12873,6 +13013,7 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
 function startContinuationRun(
   taskId: string,
   trigger: ContinuationTrigger = "notification",
+  lineAt?: number,
 ): ContinuationHooks | null {
   if (taskId === "__rebuild__") return null;
   // D12 (docs/plans/handoff-identification-fix.md): an agetor-initiated turn
@@ -12898,6 +13039,10 @@ function startContinuationRun(
 
   const newRunId = randomUUID();
   const now = Date.now();
+  // The run is dated by the line that opened it, not by when this process got to that line: after a restart, a turn recorded
+  // before `startedAt` is not this run's, and one opened late would find its own turn "older" (N32). The margin keeps the turn
+  // before it older, whose record the host can stamp a moment after that line.
+  const startedAt = lineAt === undefined ? now : Math.min(now, lineAt + CONTINUATION_LINE_MARGIN_MS);
   // A continuation of a task an agent host serves belongs to that host.
   const sdkHostId = sdkHostIdOfTask(taskId);
   openingContinuationRuns.set(taskId, newRunId);
@@ -12923,7 +13068,7 @@ function startContinuationRun(
         taskId,
         agent: task.agent,
         status: "running",
-        startedAt: now,
+        startedAt,
         endedAt: null,
         exitCode: null,
         tmuxSession: null,
@@ -13988,6 +14133,13 @@ function enqueueArchiveTeardown(
     await endHostsOfTask(cur.id, kind, "the task was archived");
     // After the session is gone: nothing is left to read the step's token files.
     if (cur.pipelineStepId) await releasePipelineMcp(cur.id);
+    // S64: ending a host is not proof its agent stopped. While one is not verified gone the worktree stays: archiving
+    // again, or the next boot's sweep, removes it once it is.
+    if (!cur.pipelineParentId && await agentMayStillWork(cur.id)) {
+      console.warn(`[agetor] the worktree of archived task ${cur.id} is kept: an agent of it is not verified gone`);
+      result = { removed: false, reason: "failed" };
+      return;
+    }
     // Pipeline step rows share the parent's worktree (D2, docs/plans/pipelines.md)
     // — a step's own archive teardown must never detach it out from under
     // the parent (or any sibling step still using it). The parent's own
@@ -14018,6 +14170,39 @@ function enqueueArchiveTeardown(
       : await detachWorktree(cur, { force: opts?.force });
   });
   return { promise, result: () => result };
+}
+
+/** Whether nothing of host `id` is left on disk. A file that cannot be looked at counts as there. */
+async function hostHasNoFiles(id: string): Promise<boolean> {
+  const p = hostPaths(dataDir, id);
+  for (const file of [p.state, p.log, p.launch]) {
+    if (!(await lstat(file).then(() => false, (e: NodeJS.ErrnoException) => e.code === "ENOENT"))) return false;
+  }
+  return true;
+}
+
+/**
+ * S64: whether an agent of the task, or of a step or helper that shares its worktree, may still be working: a host one of
+ * their files or runs names is alive, or its agent is not verified gone (`hostAgentGone`). A check that cannot be made
+ * counts as may.
+ */
+async function agentMayStillWork(taskId: string): Promise<boolean> {
+  const ids = [taskId, ...(await tasks.stepsForParent(taskId)).map((t) => t.id)];
+  for (const id of ids) {
+    const hostIds = new Set((await findHostsOfTask(dataDir, id).catch(() => ({ owned: [] as string[] }))).owned);
+    for (const run of await runs.listForTask(id)) {
+      const named = (run as Run & { hostId?: string | null }).hostId;
+      if (typeof named === "string" && isHostId(named)) hostIds.add(named);
+    }
+    for (const hostId of hostIds) {
+      // Every old run names a host, long gone with its files: nothing is left to ask about those.
+      if (await hostHasNoFiles(hostId)) continue;
+      const live = await hostLiveness(dataDir, hostId).catch(() => null);
+      if (live?.kind === "alive") return true;
+      if (!(await hostAgentGone(dataDir, hostId).catch(() => false))) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -14098,7 +14283,7 @@ export async function archiveTask(
   // leave the row in a contradictory state — UNLESS the caller explicitly
   // asked us to stop it first (`stopRun`), in which case we do exactly what
   // the Stop button does before proceeding.
-  if (task.runId && active.has(task.runId) && !opts?.stopRun) {
+  if (task.runId && runIsLive(task.runId) && !opts?.stopRun) {
     return { error: "task is still running — cancel the run before archiving" };
   }
   // Archive removes the worktree, so uncommitted work in it would be lost:
@@ -14130,6 +14315,8 @@ export async function archiveTask(
   await clearFailoverState(taskId);
   if (task.runId && active.has(task.runId)) {
     await stopActiveHandle(active.get(task.runId)!, "task archived");
+  } else if (task.runId && bootFollowedRuns.has(task.runId)) {
+    await cancelRun(task.runId); // S52: no handle to end: the Stop is recorded for the loop that follows the run
   } else if (opts?.stopRun && await backgroundAgentsHoldTask(taskId)) {
     await stopHeldTask(taskId, "task archived");
   }
@@ -15014,7 +15201,7 @@ export async function sweepArchivedTeardowns(): Promise<number> {
             if (!onlyScratchLeft) return;
             const cur = await tasks.get(task.id);
             if (!cur || cur.archivedAt == null) return;
-            if (cur.runId && active.has(cur.runId)) return;
+            if (cur.runId && runIsLive(cur.runId)) return;
             enqueueArchiveTeardown(cur);
           })
           .catch(() => { /* no workspace root */ });
@@ -15027,7 +15214,7 @@ export async function sweepArchivedTeardowns(): Promise<number> {
     // Defensive: an archived task shouldn't have a live run (archiveTask
     // refuses to archive one), but mirror that guard here too rather than
     // risk tearing down a worktree out from under an in-flight run.
-    if (task.runId && active.has(task.runId)) continue;
+    if (task.runId && runIsLive(task.runId)) continue;
     // No `force` — an explicit owner decision (see the plan doc): discarding
     // uncommitted work with no human in the loop, unattended at boot, is not
     // a trade worth making. A dirty worktree just stays stuck until the user
@@ -15098,7 +15285,7 @@ export async function listWorktrees(): Promise<WorktreeInfo[]> {
     ): WorktreeInfo => {
       const staleReasons: WorktreeStaleReason[] = [];
       // Same active-run check archiveTask uses for its defence-in-depth guard.
-      const runActive = !!(owner?.runId && active.has(owner.runId));
+      const runActive = !!(owner?.runId && runIsLive(owner.runId));
       // Background agents/workflows still writing must hold off "inactive".
       const heldByBackgroundAgents = !!owner && (runningByTask.get(owner.id) ?? 0) > 0;
       if (!owner) {
@@ -15431,8 +15618,30 @@ function setLegacyForTest(over: Partial<typeof legacy>): () => void {
   Object.assign(legacy, over);
   return () => { Object.assign(legacy, prev); };
 }
+function setSdkBootForTest(over: Partial<typeof sdkBoot>): () => void {
+  const prev = { ...sdkBoot };
+  Object.assign(sdkBoot, over);
+  return () => { Object.assign(sdkBoot, prev); };
+}
 export const __testing = {
+  relaunchRunForTest: relaunchRun,
+  attachOrKeepTryingForTest: attachOrKeepTrying,
+  setBeforeBootSpawnForTest: (hook: () => void): (() => void) => {
+    const prev = bootLaunch.beforeSpawn;
+    bootLaunch.beforeSpawn = hook;
+    return () => { bootLaunch.beforeSpawn = prev; };
+  },
+  setBootLaunchForTest: (relaunch: typeof relaunchRun): (() => void) => {
+    const prev = bootLaunch.relaunch;
+    bootLaunch.relaunch = relaunch;
+    return () => { bootLaunch.relaunch = prev; };
+  },
+  queueDrainHookForTest: (taskId: string): void => sdkQueueMayDrain(taskId),
+  /** The hook the OpenCode server module calls when a turn leaves something to send. */
+  opencodeDrainHookForTest: (taskId: string): Promise<void> => drainOpencodeFollowUps(taskId),
+  agentMayStillWorkForTest: (taskId: string): Promise<boolean> => agentMayStillWork(taskId),
   setLegacyForTest,
+  setSdkBootForTest,
   dropHostOfSwap,
   maybeReleaseHeldTask,
   spawnFxRun,
@@ -15450,6 +15659,8 @@ export const __testing = {
   stashUndeliveredMidTurnFollowUps,
   /** True once a claude follow-up for `taskId` has been admitted by `sendClaudeTurn`. */
   claudeSendAdmittedForTest: (taskId: string): boolean => claudeSendsInFlight.has(taskId),
+  /** True while a Stop of this run waits for the spawn that will consume it; `false` forgets it. */
+  pendingStopForTest: (runId: string, keep = true): boolean => (keep ? pendingCancelRunIds.has(runId) : pendingCancelRunIds.delete(runId)),
   /** True while a limit the boot replay of this run finds would wait for `releaseBootLimitSettlements`. */
   bootLimitHeldForTest: (runId: string): boolean => bootLimitHold.has(runId),
 };
@@ -15530,7 +15741,7 @@ async function dropOneshotHost(taskId: string, opts: { withTask?: boolean } = {}
       if ( (st.state.mode !== "oneshot" && st.state.mode !== "acp") || isOpencodeServerHostState(st.state)) continue;
       const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
       if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
-      await endHostLeftovers(dataDir, id).catch(() => undefined);
+      await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0 }).catch(() => undefined); // S70: a delete waits for no agent
       const open = taskRuns.some((r) => r.id === st.state.runId && r.status === "running");
       await cleanupHostFilesWhenDead(id, { withTask: opts.withTask === true, allRunsSettled: opts.withTask === true || !open, waitMs: 5000 });
     } catch (err) {
@@ -15617,14 +15828,28 @@ export async function stopAllOnQuit(opts: { waitMs?: number } = {}): Promise<Sto
   const left = (): number => Math.max(0, deadline - Date.now());
   const out: StopAllResult = { tasksStopped: 0, hostsAsked: 0, hostsForced: 0, runsMarkedCancelled: 0, opencodeServersStopped: 0 };
 
+  // S46: written before anything, removed only once everything below reached the database. A Stop all that lands while the
+  // database is closing still ends the hosts; the marker is how the next boot records it (`applyUnrecordedStopAll`).
+  const marker = stopAllMarker();
+  try {
+    writeFileSync(marker, `${Date.now()}\n`, { mode: 0o600 });
+  } catch (err) {
+    console.warn("[agetor] noting the Stop all on disk failed:", err);
+  }
+  let unrecorded = false;
+  const failed = <T,>(value: T): T => {
+    unrecorded = true;
+    return value;
+  };
+
   // 1. Each task with a live run, as a Stop does it. Launches are frozen by now, so nothing new starts while this goes on.
   const taskIds = new Set<string>(liveRunTaskIds());
-  for (const row of await runningRunRows().catch(() => [] as StaleRunningRun[])) taskIds.add(row.task_id);
+  for (const row of await runningRunRows().catch(() => failed([] as StaleRunningRun[]))) taskIds.add(row.task_id);
   const stopping = Promise.all([...taskIds].map(async (taskId) => {
     try {
       if (await cancelLiveRunOfTask(taskId)) out.tasksStopped += 1;
     } catch (err) {
-      console.warn(`[agetor] stopping task ${taskId} on quit failed:`, err);
+      console.warn(`[agetor] stopping task ${taskId} on quit failed:`, failed(err));
     }
   }));
   await boundedWait(stopping, waitMs * STOP_ALL_CANCEL_SHARE);
@@ -15660,7 +15885,7 @@ export async function stopAllOnQuit(opts: { waitMs?: number } = {}): Promise<Sto
   }));
 
   // 4. What is still `running` was not settled by its stop in time: it is cancelled here and its queue goes to the tray.
-  const stillRunning = await runningRunRows().catch(() => [] as StaleRunningRun[]);
+  const stillRunning = await runningRunRows().catch(() => failed([] as StaleRunningRun[]));
   const tasksOfRows = new Set<string>();
   for (const row of stillRunning) {
     try {
@@ -15678,23 +15903,94 @@ export async function stopAllOnQuit(opts: { waitMs?: number } = {}): Promise<Sto
       }
       out.runsMarkedCancelled += 1;
     } catch (err) {
-      console.warn(`[agetor] marking run ${row.id} cancelled on quit failed:`, err);
+      console.warn(`[agetor] marking run ${row.id} cancelled on quit failed:`, failed(err));
     }
   }
   // The hosts are gone (answered and stopped, or ended by force, verified): nothing can deliver a message a fold left
   // `sending` any more, so those go to the tray with the waiting ones (§7.2: Stop all and quit puts the queue in the
   // tray, P19, P20). Only a host that neither answered nor was ended keeps `sending` rows where they are.
   const hostsMayRead = unanswered.length > out.hostsForced;
-  for (const taskId of new Set([...taskIds, ...tasksOfRows])) {
-    await moveToTray(taskId, { hostMayRead: hostsMayRead }).catch((err: unknown) => console.warn(`[agetor] moving the queue of task ${taskId} to the tray failed:`, err));
+  // S51: a task whose run settled before this (a turn that ended while launches were frozen) is in neither set, and its
+  // message would be sent at the next start.
+  const waiting = await queuedInputs.listByState(["queued", "sending"]).catch(() => failed([]));
+  const tasksWithWaiting = waiting.filter((m) => m.source !== "launch").map((m) => m.taskId);
+  for (const taskId of new Set([...taskIds, ...tasksOfRows, ...tasksWithWaiting])) {
+    await moveToTray(taskId, { hostMayRead: hostsMayRead }).catch((err: unknown) => console.warn(`[agetor] moving the queue of task ${taskId} to the tray failed:`, failed(err)));
   }
+  if (!unrecorded) rmSync(marker, { force: true });
   return out;
+}
+
+/** The file that says a "Stop all" was chosen and is not fully in the database (S46). */
+const stopAllMarker = (): string => join(dataDir, "stop-all.pending");
+
+/**
+ * The boot side of `stopAllOnQuit` (S46): when the last Stop all could not be recorded, the runs still `running` are
+ * cancelled and the queues go to the tray before anything is reattached, started again or sent. Only what was there when
+ * it was chosen: the mark holds that time, and a run or message of later is the user's own (S72). A write the database
+ * refuses is tried again here, before anything is reattached; the mark stays while one is missing. Its hosts were ended
+ * then: a one-shot or ACP one that was not is ended by the pass over hosts whose run is over.
+ */
+async function applyUnrecordedStopAll(): Promise<void> {
+  const marker = stopAllMarker();
+  if (!existsSync(marker)) return;
+  const chosenAt = stopAllChosenAt(marker);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await recordStopAll(chosenAt);
+      break;
+    } catch (err) {
+      if (attempt >= STOP_ALL_APPLY_ATTEMPTS) throw err;
+      console.warn("[agetor] applying the last Stop all failed, trying again:", err);
+      await new Promise((r) => setTimeout(r, STOP_ALL_APPLY_PAUSE_MS * attempt));
+    }
+  }
+  rmSync(marker, { force: true });
+}
+
+const STOP_ALL_APPLY_ATTEMPTS = 4;
+const STOP_ALL_APPLY_PAUSE_MS = 200;
+
+/** When the "Stop all" of `marker` was chosen: the time written in it, else (a write cut short) the file's own. */
+function stopAllChosenAt(marker: string): number {
+  try {
+    const written = Number(readTextNoFollow(marker, { maxBytes: 64 }).trim());
+    if (Number.isFinite(written) && written > 0) return written;
+    return statSync(marker).mtimeMs;
+  } catch (err) {
+    console.warn("[agetor] reading when the last Stop all was chosen failed:", err);
+    return Date.now();
+  }
+}
+
+async function recordStopAll(chosenAt: number): Promise<void> {
+  for (const row of (await runningRunRows()).filter((r) => r.started_at <= chosenAt)) {
+    for (const m of (await queuedInputs.listByState(["sending"])).filter((m) => m.taskId === row.task_id && m.echoedRunId === row.id)) {
+      await settleUnlaunchedOneshotMessage(row.task_id, m.id, { tray: false, stoppedRunId: row.id }).catch(() => undefined);
+    }
+    // The run's status last: a failure before it leaves the row `running`, so the next try does all of it again.
+    await updateColumn(row.task_id, row.id, "ready", undefined, { runId: row.id, notArchived: true });
+    await saveStatusLineQuietly(row.id, row.task_id, "stopped by Stop all and quit");
+    await runs.update(row.id, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
+  }
+  const waiting = new Map<string, string[]>();
+  for (const m of await queuedInputs.listByState(["queued", "uncertain"])) {
+    if (m.source === "launch" || m.createdAt > chosenAt) continue;
+    waiting.set(m.taskId, [...(waiting.get(m.taskId) ?? []), m.id]);
+  }
+  for (const [taskId, ids] of waiting) await withTaskQueue(taskId, (q) => q.moveIdsToTray(ids));
 }
 
 /** Test seam: take the task's start claim (as a start in flight would); the returned function gives it back. */
 export function __holdStartClaimForTest(taskId: string): () => Promise<void> {
   startingTaskIds.add(taskId);
   return () => releaseStartingClaim(taskId);
+}
+
+/** The SDK driver's "something may be sent now" (`queueMayDrain`). */
+function sdkQueueMayDrain(taskId: string): void {
+  if (bootRestoring) return; // S50: at boot `bootQueueSweep` sends it
+  void pumpTaskQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
 }
 
 /** Runs the boot replay of an agent host registered: a limit they find waits for `releaseBootLimitSettlements`. */
@@ -15723,9 +16019,7 @@ setSdkDriverHooks({
     if (!task || !message) return false;
     return relaunchSdkRun(task, runId, message.id, message.expanded, { claimed: false });
   },
-  queueMayDrain: (taskId) => {
-    void pumpTaskQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
-  },
+  queueMayDrain: (taskId) => sdkQueueMayDrain(taskId),
   holdChanged: (taskId, holding) => {
     // The host's task list decides (P21): work that appears after the turn ended pulls a Review card back to Running, and
     // the end of the last of it lets a held card go (a continuation turn, if Claude has one, is adopted first).
@@ -15776,6 +16070,9 @@ class ClaudeTrustWithdrawnError extends Error {
 
 /** Open trust cards: card id -> the run it asks for. */
 const trustCards = new Map<string, string>();
+/** Tasks whose launch waits on such a card, and those of them with a message waiting for it (S48). */
+const trustWaitTaskIds = new Set<string>();
+const heldBehindTrust = new Set<string>();
 
 /**
  * The proof that every folder of a run is trusted, or the card that asks the user. The wait has no timer: the run (and a
@@ -15813,7 +16110,9 @@ async function claudeTrustGrantFor(taskId: string, runId: string): Promise<Claud
     fingerprint: `trust:${runId}`,
     hostCard: { id: cardId },
   });
+  trustWaitTaskIds.add(taskId);
   const outcome = await res.wait;
+  trustWaitTaskIds.delete(taskId);
   trustCards.delete(cardId);
   if (findTmuxPromptById(cardId)) answerTmuxPrompt(cardId, { key: "__external__" });
   if (outcome.kind === "granted") return outcome.grant;
@@ -16083,7 +16382,15 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
     return { runId: folded.runId, delivered: true };
   }
 
+  // M10: a run boot is still following has no session to fold into and must get no second run: the message waits for it.
+  if (task.runId && !active.has(task.runId) && runIsLive(task.runId)) return "held";
   if (startingTaskIds.has(taskId)) {
+    // S48: the start holding the claim waits for the user's answer about the folder, which has no timer: the message
+    // waits in the queue with it, and goes once the claim is given back (`releaseStartingClaim`).
+    if (trustWaitTaskIds.has(taskId)) {
+      heldBehindTrust.add(taskId);
+      return "held";
+    }
     return { runId: task.runId ?? "", delivered: false, reason: "another message is already starting a new turn for this task — try again in a moment" };
   }
   startingTaskIds.add(taskId);
@@ -16214,6 +16521,7 @@ async function settleDeadHostReplays(): Promise<void> {
 
 /** §3.3 row 8: the host is dead and its log has no end for the run: orphaned, the card to Ready. */
 function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId | null, kind: AgentKind | null = "claude-code"): void {
+  if (bootStopWaits.has(row.id)) return; // the Stop settles it, cancelled, once its hosts are gone
   active.delete(row.id);
   const write = (async () => {
     const now = Date.now();
@@ -16232,8 +16540,9 @@ function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId
     if (echoed.some((m) => m.state === "uncertain")) {
       await saveStatusLineQuietly(row.id, row.task_id, "a message may not have been delivered — send it again from the queue or dismiss it");
     }
-    // What was queued behind the run while boot followed it starts now: the run is no longer live.
-    pumpTaskQueueSoon(row.task_id);
+    // What was queued behind the run while boot followed it starts now: the run is no longer live (during boot, the queue
+    // sweep sends it, S50).
+    if (!bootRestoring) pumpTaskQueueSoon(row.task_id);
   })().catch((err: unknown) => console.warn(`[agetor] orphaning run ${row.id} failed:`, err));
   bootOrphanWrites.add(write);
   void write.finally(() => bootOrphanWrites.delete(write));
@@ -16326,7 +16635,7 @@ async function followLegacyRunOf(row: StaleRunRow, task: Task, kind: AgentKind, 
       seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
       claudeSessionId: row.claude_session_id,
       configDir: harness ? claudeConfigDirFor(harness) : null,
-      onSessionId: (sessionId) => recordRunSessionId(row.id, kind, sessionId),
+      onSessionId: (sessionId) => void recordRunSessionId(row.id, kind, sessionId),
       ...(kind === "copilot"
         ? {
             copilot: {
@@ -16348,7 +16657,11 @@ async function followLegacyRunOf(row: StaleRunRow, task: Task, kind: AgentKind, 
   }
 }
 /** The earlier-build follower (T54) behind one object, so a test can stand in for the processes it reads. */
-const legacy = { follow: followLegacyRun, busy: realLegacyBusy, whenGone: realWhenLegacyGone, sweep: sweepLegacyTmux };
+const legacy = { follow: followLegacyRun, busy: realLegacyBusy, whenGone: realWhenLegacyGone, sweep: sweepLegacyTmux, drop: dropLegacyTask };
+/** How boot attaches a running Claude run to its host (a test reads what it is asked for). */
+const sdkBoot = { attach: attachSdkRun };
+/** How boot starts a one-shot or ACP run again; a test stands in for a launch that waits. */
+const bootLaunch: { relaunch: typeof relaunchRun; beforeSpawn: (() => void) | null } = { relaunch: relaunchRun, beforeSpawn: null };
 
 function runningRunRows(): Promise<StaleRunningRun[]> {
   return op("orchestrator.runningRuns", []);
@@ -16398,12 +16711,17 @@ async function bootSdkRun(
   const cwd = task.worktreePath ?? task.workdir;
   const onChunk = makeChunkHandler(row.id, row.task_id, "claude-code", task.mode);
   // A run a finished task or a wake-up opened (`origin: "continuation"`) is ended by a `turn` with no ids of ours (§3.4 rule 6): it is
-  // re-attached as the continuation it was. The message that started a run comes first among its ids, the ones folded after it.
+  // re-attached as the continuation it was. Which of its messages started a run is told by the host's log (M19).
   const continuation = (await runs.get(row.id))?.origin === "continuation";
-  const msgIds = first ? [first.id, ...sent.filter((m) => m.id !== first.id).map((m) => m.id)] : sent.map((m) => m.id);
+  // Every message of the run, in any state, oldest first: one of them began the run (the first `cmd` says which, M19),
+  // whatever has been delivered since. `sent` above is only what a start over would take.
+  const msgIds = (await queuedInputs.list(row.task_id, { includeDelivered: true }))
+    .filter((m) => m.echoedRunId === row.id)
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .map((m) => m.id);
   /** Follow the run's host (alive, unknown or dead with a log): the session settles it from the host's records alone. */
-  const attach = async (id: string, late: boolean): Promise<boolean> => {
-    const attached = await attachSdkRun({
+  const attach = async (id: string, late: boolean): Promise<HostAttachResult> => {
+    const attached = await sdkBoot.attach({
       taskId: row.task_id,
       runId: row.id,
       hostId: id,
@@ -16413,9 +16731,12 @@ async function bootSdkRun(
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(row.id, { claudeSessionId: sessionId }),
       msgIds,
+      openedAt: row.started_at,
       onOrphan: () => orphan(row),
       continuation,
     });
+    // A log that cannot be read is no proof the host never took the message (N55): it is asked again, as a host not verified is.
+    if (attached.kind === "unreadable") return "wait";
     if (attached.kind === "never-started") {
       await endHostLeftovers(dataDir, id).catch(() => undefined);
       await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
@@ -16434,7 +16755,7 @@ async function bootSdkRun(
     if (found.kind === "done") return found.handled;
     hostId = found.hostId;
   }
-  return await attach(hostId, false);
+  return await attachOrKeepTrying({ row, task, hostId, attach, onChunk, orphan });
 }
 
 // -- one-shot kinds on an agent host: Codex, Gemini, Copilot, OpenCode `run` (T60b-1) -------------------------------------
@@ -16481,7 +16802,7 @@ async function priorSessionIdForRelaunch(task: Task, row: StaleRunRow, kind: Age
  * the agent to register, or null when the message may not be sent again.
  */
 async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind, messageId: string): Promise<SupervisedOneshot | SupervisedAcp | null> {
-  const agent = await relaunchRun(task, row, kind, messageId);
+  const agent = await bootLaunch.relaunch(task, row, kind, messageId);
   return isSupervisedOneshot(agent) ? agent : null;
 }
 
@@ -16509,6 +16830,8 @@ async function relaunchRun(task: Task, row: StaleRunRow, kind: AgentKind, messag
     harness,
     prompt: sent.expanded,
     messageId,
+    // A launch that waits behind another host of the task ends its wait on the user's Stop (N13).
+    launchCancelled: async () => active.get(row.id)?.cancelled === true || await launchWaitCancelled(row.task_id, row.id),
     cwd: task.worktreePath ?? task.workdir,
     onChunk,
     onSessionId: (sessionId) => recordRunSessionId(row.id, kind, sessionId),
@@ -16532,23 +16855,39 @@ async function relaunchRun(task: Task, row: StaleRunRow, kind: AgentKind, messag
   };
   const rootedOpts = await withTaskRepositoryRoots(row.task_id, args.opts);
   const pipelineMcp = await pipelineMcpFor(args);
-  const started = await spawnAgent({ ...args, opts: pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts });
+  let started: SpawnedAgent;
+  try {
+    bootLaunch.beforeSpawn?.(); // test seam: it can fail the launch, and launches nothing itself
+    started = await spawnAgent({ ...args, opts: pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts });
+  } catch (err) {
+    if (!(err instanceof LaunchCancelledError)) throw err;
+    // A run with a handle (a supervised restart) is settled by that handle's own done handler, and only by it (N31).
+    if (!active.has(row.id)) {
+      await bootLoopOver(row); // an archived task's run is stopped like any other (S52)
+      await applyBootStop(row, task);
+    }
+    return null;
+  }
   // A Stop that came in while the new host started: that launch is ended with the rest (it is not registered).
   if (await applyBootStop(row, task, [(started as { hostId?: string }).hostId], started)) return null;
   return started;
 }
 
-/** What the first read of a host's log says: the three facts §3.3 rows 6 and 8 turn on. */
-async function readOneshotHostFacts(hostId: string): Promise<{ starting: boolean; launched: boolean; ended: boolean }> {
-  const facts = { starting: false, launched: false, ended: false };
+/**
+ * What the first read of a host's log says: the three facts §3.3 rows 6 and 8 turn on, and whether a log that exists could not
+ * be read (then the three say nothing, N55).
+ */
+async function readOneshotHostFacts(hostId: string): Promise<{ starting: boolean; launched: boolean; ended: boolean; unreadable: boolean }> {
+  const facts = { starting: false, launched: false, ended: false, unreadable: false };
   try {
     await forEachLogFromAsync(dataDir, hostId, 0, (rec) => {
       if (rec.k === "starting") facts.starting = true;
       else if (rec.k === "launched") facts.launched = true;
       else if (rec.k === "exit" || rec.k === "fail") facts.ended = true;
     });
-  } catch {
-    /* no log: nothing was written */
+  } catch (e) {
+    // No log: nothing was written. Any other failure says nothing about what the host did (N55).
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") facts.unreadable = true;
   }
   return facts;
 }
@@ -16578,9 +16917,9 @@ async function bootOneshotRun(
   /** Row 6: nothing was logged for the message. Register a new launch of the same run. */
   const restart = async (): Promise<boolean> => {
     if (!first || first.attempts >= 2) return false;
-    const agent = await relaunchRun(task, row, kind, first.id);
+    const agent = await bootLaunch.relaunch(task, row, kind, first.id);
     // A run that has no host is a turn on the OpenCode server (or an agent host's): either way the handle is registered as it is.
-    if (!agent || (!isSupervisedOneshot(agent) && !(kind === "opencode" && opencodeServerTurnOf(agent) !== null))) return false;
+    if (!agent || (!isSupervisedOneshot(agent) && !(kind === "opencode" && opencodeServerTurnOf(agent) !== null))) return bootStopWaits.has(row.id);
     registerActiveRun(row.id, row.task_id, task, agent);
     attachDoneHandler(row.id, row.task_id, agent);
     await honorBootStop(row.id);
@@ -16589,6 +16928,8 @@ async function bootOneshotRun(
   const attach = async (id: string, late: boolean): Promise<boolean | "wait"> => {
     const facts = await readOneshotHostFacts(id);
     const live = (await hostLiveness(dataDir, id)).kind;
+    // A dead host whose log cannot be read is no proof it never took the message (N55): it is asked again, as one not verified is.
+    if (live === "dead" && facts.unreadable) return "wait";
     if (!facts.starting && !facts.ended && live === "dead") {
       await endHostLeftovers(dataDir, id).catch(() => undefined);
       await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
@@ -16663,7 +17004,7 @@ async function bootAcpRun(
   const restart = async (): Promise<boolean> => {
     if (!first || first.attempts >= 2) return false;
     const agent = await relaunchOneshotRun(task, row, kind, first.id);
-    if (!agent) return false;
+    if (!agent) return bootStopWaits.has(row.id);
     registerActiveRun(row.id, row.task_id, task, agent as LaunchedAgent);
     attachDoneHandler(row.id, row.task_id, agent as LaunchedAgent);
     await honorBootStop(row.id);
@@ -16673,6 +17014,8 @@ async function bootAcpRun(
     const live = (await hostLiveness(dataDir, id)).kind;
     if (live === "dead" && first) {
       const facts = await readAcpLogFacts(dataDir, id);
+      // A log that cannot be read is no proof the host never read the message (N55): it is asked again, as one not verified is.
+      if (facts.unreadable) return "wait";
       if (!facts.ended && !facts.sent.has(first.id)) {
         await endHostLeftovers(dataDir, id).catch(() => undefined);
         await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
@@ -16760,7 +17103,7 @@ async function attachOrKeepTrying(o: {
       if (!result) o.orphan(o.row);
       return;
     }
-  });
+  }, orphanFailedFollow(o.row, o.task, o.orphan));
   return true;
 }
 
@@ -16770,52 +17113,211 @@ async function attachOrKeepTrying(o: {
  * them, M10) and for a Stop (which the loop applies, M8).
  */
 const bootFollowedRuns = new Map<string, string>();
+/** Which loop registered a followed run last: a loop that handed the run to another does not take the registration with it. */
+const bootFollowers = new Map<string, symbol>();
 
 /** Whether the run is live in this core: registered in `active`, or followed by a boot loop. */
 function runIsLive(runId: string): boolean {
   return active.has(runId) || bootFollowedRuns.has(runId);
 }
 
-/** Run one boot loop for a run, which counts as live until it ends. */
-function followRunInBackground(row: { id: string; task_id: string }, what: string, loop: () => Promise<void>): void {
+/**
+ * Run one boot loop for a run, which counts as live until it ends. `onFail` is what a loop that threw leaves to do: without
+ * it a run with no handle would stay `running` with nothing following it (S71).
+ */
+function followRunInBackground(row: { id: string; task_id: string }, what: string, loop: () => Promise<void>, onFail?: () => Promise<void>): void {
   bootFollowedRuns.set(row.id, row.task_id);
+  const follower = Symbol(what);
+  bootFollowers.set(row.id, follower);
   void loop()
-    .catch((err: unknown) => console.warn(`[agetor] ${what} of run ${row.id} failed:`, err))
-    .finally(() => bootFollowedRuns.delete(row.id));
+    .catch(async (err: unknown) => {
+      console.warn(`[agetor] ${what} of run ${row.id} failed:`, err);
+      // Another loop may have taken the run over, or its handle: then it is that one's to end.
+      if (bootFollowers.get(row.id) === follower && !active.has(row.id)) await onFail?.();
+    })
+    .catch((err: unknown) => console.warn(`[agetor] ending the failed ${what} of run ${row.id} failed:`, err))
+    .finally(() => {
+      if (bootFollowers.get(row.id) !== follower) return;
+      bootFollowers.delete(row.id);
+      bootFollowedRuns.delete(row.id);
+      bootStopHosts.delete(row.id);
+      // A message that waited behind the run while it had no handle has nothing else to send it (during boot, the queue sweep does).
+      if (!bootRestoring) pumpTaskQueueSoon(row.task_id);
+    });
 }
 
-/** Whether a boot loop that follows a run in the background has nothing left to do: the run settled, or its task is gone, being deleted or archived (those stop the hosts themselves). */
+/** What a boot loop that threw leaves to do: a recorded Stop is applied, else the run is orphaned (S71). */
+function orphanFailedFollow(row: StaleRunRow, task: Task, orphan: (row: StaleRunRow) => void): () => Promise<void> {
+  return async () => {
+    if (await applyBootStop(row, task).catch(() => false)) return;
+    orphan(row);
+  };
+}
+
+/**
+ * Whether a boot loop that follows a run in the background has nothing left to do: the run settled, or its task is gone,
+ * being deleted or archived (those stop the hosts themselves). Only a read that succeeded says so. A read that failed (the
+ * database worker restarting, the 503 path) says nothing: it is asked again with a growing pause, never taken as "over", or
+ * the loop would return and leave the run `running` with nothing following it (S71).
+ */
 async function bootLoopOver(row: { id: string; task_id: string }): Promise<boolean> {
-  const current = await runs.get(row.id).catch(() => null);
+  const current = await readUntilKnown(() => runs.get(row.id), row.id);
   if (!current || current.status !== "running" || deletingTaskIds.has(row.task_id)) return true;
-  const task = await tasks.get(row.task_id).catch(() => null);
-  return task == null || task.archivedAt != null;
+  const task = await readUntilKnown(() => tasks.get(row.task_id), row.id);
+  if (!task) return true;
+  // S52: an archive reaches a run with no handle here: it ends it, as a Stop does (the loop applies it next).
+  if (task.archivedAt != null) pendingCancelRunIds.add(row.id);
+  return false;
+}
+
+/** `read` until it answers (a missing row answers `null`), pausing 200 ms and doubling to 2 s between asks; the first failure is logged. */
+async function readUntilKnown<T>(read: () => Promise<T>, runId: string): Promise<T> {
+  for (let delay = 200; ; delay = Math.min(delay * 2, 2000)) {
+    try {
+      return await read();
+    } catch (err) {
+      if (delay === 200) console.warn(`[agetor] reading what a boot loop follows (run ${runId}) failed, asking again:`, err);
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+}
+
+/** Hosts a Stop on a followed run must see gone, noted before anything removes the files that attribute them (S53). */
+const bootStopHosts = new Map<string, Set<string>>();
+/** Runs whose Stop waits for those hosts: they are not orphaned meanwhile. */
+const bootStopWaits = new Set<string>();
+
+/**
+ * Ask each host to end, by force (§7.2 "Host unknown"). True only when every host and its agent are verified gone: the
+ * host ended, stopped, not running or dead, and then its agent (`hostAgentGone`). `starting` (not yet up: its cancel
+ * marker is placed) and `released` (a process of it could not be checked: its state file is removed, so it ends itself)
+ * verify nothing by themselves, and a dead host says nothing about the agent it started (S53).
+ */
+async function endHostsForStop(ids: ReadonlySet<string>, opts: { again?: boolean } = {}): Promise<boolean> {
+  let allGone = true;
+  for (const id of ids) {
+    const dead = async (): Promise<boolean> => (await hostLiveness(dataDir, id).catch(() => null))?.kind === "dead";
+    let hostGone = await dead();
+    if (!hostGone) {
+      const ended = await stopHost(dataDir, id, { force: true }).catch(() => null);
+      hostGone = (ended !== null && (ended.kind === "ended" || ended.kind === "stopped" || ended.kind === "not-running")) || await dead();
+      if (!hostGone && ended !== null && ended.kind !== "starting") await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0, quiet: opts.again }).catch(() => undefined);
+    }
+    if (!hostGone) {
+      allGone = false;
+      continue;
+    }
+    // No wait on a process that cannot be verified: the caller asks again.
+    await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0, quiet: opts.again }).catch(() => undefined);
+    if (!(await hostAgentGone(dataDir, id).catch(() => false))) allGone = false;
+  }
+  return allGone;
 }
 
 /**
  * M8: a Stop the user pressed on a run boot is still following (its host `unknown`, so no handle in `active` for `cancelRun`
  * to stop) is only recorded in `pendingCancelRunIds`. Every place boot would go on with the run (a loop pass, the start again,
- * the moment a handle is registered) asks here first. A recorded Stop ends the run as one before its agent launched: every
- * host of the task that is not verified dead is ended by force (§7.2 "Host unknown", never a second agent beside it), the
- * run's unread messages leave `sending`, the run settles cancelled (`consumePendingCancel`) and the queue goes to the tray.
- * `agent` is a launch that came back after the Stop was pressed: it is killed with the rest. Returns whether a Stop was applied.
+ * the moment a handle is registered) asks here first. A recorded Stop ends the run as one before its agent launched: the
+ * task's own hosts and those its running runs name are ended by force, never one that is only ambiguous (it can be another
+ * task's, M21). Once every one is verified gone the run's unread messages leave `sending`, the run settles cancelled
+ * (`consumePendingCancel`) and the queue goes to the tray; until then the run stays `running`, the Stop is kept and the
+ * hosts are asked again (S53). `agent` is a launch that came back after the Stop was pressed: it is killed at once.
+ * Returns whether a Stop is being applied.
  */
 async function applyBootStop(row: { id: string; task_id: string }, task: Task, hostIds: ReadonlyArray<string | null | undefined> = [], agent?: SpawnedAgent): Promise<boolean> {
   if (!pendingCancelRunIds.has(row.id)) return false;
-  const ids = new Set<string>(hostIds.filter((id): id is string => typeof id === "string" && id !== ""));
-  const { owned, ambiguous } = await findHostsOfTask(dataDir, task.id).catch(() => ({ owned: [] as string[], ambiguous: [] as string[] }));
-  for (const id of [...owned, ...ambiguous]) ids.add(id);
-  for (const id of ids) {
-    if ((await hostLiveness(dataDir, id).catch(() => null))?.kind === "dead") continue;
-    // `starting`: the host has not written its state yet. The launch is cancelled (its cancel marker is placed), so it starts no agent.
-    const ended = await stopHost(dataDir, id, { force: true }).catch(() => null);
-    if (ended !== null && ended.kind !== "starting") await endHostLeftovers(dataDir, id).catch(() => undefined);
+  if (agent) {
+    agent.done.catch(() => undefined);
+    agent.kill();
   }
+  const ids = bootStopHosts.get(row.id) ?? new Set<string>();
+  bootStopHosts.set(row.id, ids);
+  for (const id of hostIds) if (typeof id === "string" && id !== "") ids.add(id);
+  const { owned } = await findHostsOfTask(dataDir, task.id).catch(() => ({ owned: [] as string[] }));
+  for (const id of owned) ids.add(id);
+  for (const run of await runs.listForTask(task.id).catch(() => [] as Run[])) {
+    const named = (run as Run & { hostId?: string | null }).hostId;
+    if (run.status === "running" && named) ids.add(named);
+  }
+  if (bootStopWaits.has(row.id)) return true; // the loop that waits has the new ids
+  // A settle that fails (the database) keeps the Stop: the record was consumed by it, so it is put back and tried again.
+  const settle = async (): Promise<boolean | "again"> => {
+    try {
+      return await settleBootStop(row, task, ids);
+    } catch (err) {
+      console.warn(`[agetor] settling the stopped run ${row.id} failed, trying again:`, err);
+      pendingCancelRunIds.add(row.id);
+      return "again";
+    }
+  };
+  if (await endHostsForStop(ids)) {
+    const done = await settle();
+    if (done !== "again") return done;
+  }
+  bootStopWaits.add(row.id);
+  makeChunkHandler(row.id, row.task_id, (await resolveHarness(task.agent))?.kind ?? "claude-code", task.mode)("status", "stopping — waiting for the agent host to end (deleting the task gives up on it)");
+  followRunInBackground(row, "waiting for the agent host to end", async () => {
+    let delay = 200;
+    try {
+      for (;;) {
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 2, 2000);
+        try {
+          if (await bootLoopOver(row)) return;
+          if (await endHostsForStop(ids, { again: true })) { // what stayed was warned about at the first ask (S73)
+            if ((await settle()) === "again") continue;
+            await teardownAfterBootStop(row.task_id);
+            return;
+          }
+          const now = await tasks.get(row.task_id).catch(() => null);
+          if (now && now.archivedAt != null) {
+            await orphanArchivedStop(row, now);
+            return;
+          }
+        } catch (err) {
+          console.warn(`[agetor] waiting for the hosts of the stopped run ${row.id} failed, trying again:`, err); // S71
+        }
+      }
+    } finally {
+      bootStopWaits.delete(row.id);
+    }
+  });
+  return true;
+}
+
+/**
+ * An archived task whose followed run was just stopped: the teardown that kept its worktree while the agent could be
+ * working runs again. Never forced: the agent may have written to it since the archive looked, and what is uncommitted stays.
+ */
+async function teardownAfterBootStop(taskId: string): Promise<void> {
+  const task = await tasks.get(taskId).catch(() => null);
+  if (task && task.archivedAt != null && task.worktreePath && existsSync(task.worktreePath)) void enqueueArchiveTeardown(task).promise.catch(() => undefined);
+}
+
+/**
+ * S64: the task was archived while its Stop still waits for an agent that cannot be verified gone. The archived run does
+ * not stay "stopping" for good: it ends `orphaned` and says why. Nothing is signalled, the host files stay (they name the
+ * agent), and so does the worktree (`agentMayStillWork`).
+ */
+async function orphanArchivedStop(row: { id: string; task_id: string }, task: Task): Promise<void> {
+  pendingCancelRunIds.delete(row.id);
+  for (const m of (await queuedInputs.listByState(["sending"])).filter((m) => m.taskId === row.task_id && m.echoedRunId === row.id)) {
+    await settleUnlaunchedOneshotMessage(row.task_id, m.id, { tray: false, stoppedRunId: row.id }).catch(() => undefined);
+  }
+  await dropQueuedFollowUpsAfterPendingCancel(row.task_id, row.id);
+  await runs.update(row.id, { status: "orphaned", endedAt: Date.now(), exitCode: -1 });
+  const kind = (await resolveHarness(task.agent))?.kind ?? "claude-code";
+  makeChunkHandler(row.id, row.task_id, kind, task.mode)("status", "archived while the agent could not be checked: it may still be working. Its worktree is kept; archive again once it has ended to remove it.");
+  await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "orphaned", ts: Date.now() });
+}
+
+/** The end of {@link applyBootStop}, once no host of the run is left. */
+async function settleBootStop(row: { id: string; task_id: string }, task: Task, ids: ReadonlySet<string>): Promise<boolean> {
   const kind = (await resolveHarness(task.agent))?.kind ?? "claude-code";
   for (const m of (await queuedInputs.listByState(["sending"])).filter((m) => m.taskId === row.task_id && m.echoedRunId === row.id)) {
     await settleUnlaunchedOneshotMessage(row.task_id, m.id, { tray: false, stoppedRunId: row.id }).catch(() => undefined);
   }
-  const stub = agent ?? ({ kill: () => undefined, done: Promise.resolve(0) } as SpawnedAgent);
+  const stub = { kill: () => undefined, done: Promise.resolve(0) } as SpawnedAgent;
   if (!(await consumePendingCancel(row.id, row.task_id, stub, makeChunkHandler(row.id, row.task_id, kind, task.mode)))) return false;
   await dropQueuedFollowUpsAfterPendingCancel(row.task_id, row.id);
   for (const id of ids) await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
@@ -16830,17 +17332,15 @@ async function honorBootStop(runId: string): Promise<void> {
 }
 
 /**
- * Row 6 at boot for a host verified dead: the run starts again through a new host, once. When another host of the task is
- * still alive or not verified dead (the launcher would refuse and wait), the start is deferred to a background wait so that
- * boot, which holds the route gate, is not held with it; the run is followed meanwhile and orphaned if it may not start.
+ * Row 6 at boot for a host verified dead: the run starts again through a new host, once. Never awaited by boot: a launch
+ * the registry refuses waits without end (`launchWhenFree`), and boot holds the route gate, so no Stop could reach it. The
+ * run is followed in the background meanwhile (a Stop, delete or archive ends the wait) and orphaned if it may not start.
  */
 async function restartAtBoot(task: Task, row: StaleRunRow, restart: () => Promise<boolean>, orphan: (row: StaleRunRow) => void): Promise<boolean> {
-  if (!(await taskHasUnverifiedHost(task.id))) return await restart();
   followRunInBackground(row, "starting it again", async () => {
-    let delay = 200;
-    for (;;) {
-      await new Promise((r) => setTimeout(r, delay));
-      delay = Math.min(delay * 2, 2000);
+    // Another host of the task that is alive or not verified dead is waited out first: the launcher would refuse.
+    for (let delay = 0; ; delay = Math.min(Math.max(delay * 2, 200), 2000)) {
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
       if (await bootLoopOver(row)) return;
       if (await applyBootStop(row, task)) return;
       if (await taskHasUnverifiedHost(task.id)) continue;
@@ -16848,7 +17348,7 @@ async function restartAtBoot(task: Task, row: StaleRunRow, restart: () => Promis
       if (!(await restart())) orphan(row);
       return;
     }
-  });
+  }, orphanFailedFollow(row, task, orphan));
   return true;
 }
 
@@ -16871,7 +17371,7 @@ async function reattachAcpKind(
   onChunk: ReturnType<typeof makeChunkHandler>,
   task: Task,
 ): Promise<AcpHandle | null> {
-  const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => recordRunSessionId(row.id, harness.kind, id) };
+  const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => void recordRunSessionId(row.id, harness.kind, id) };
   const cwd = task.worktreePath ?? task.workdir;
   // A live host the driver cannot rebuild from its own options (unreadable or of another driver version, or no first prompt
   // logged) is followed log-only from these facts (§3.1 rule 5): never restarted, never stopped.
@@ -16951,7 +17451,7 @@ async function reattachOneshotKind(
     runId: row.id,
     hostId,
     onChunk,
-    onSessionId: (id: string) => recordRunSessionId(row.id, harness.kind, id),
+    onSessionId: (id: string) => void recordRunSessionId(row.id, harness.kind, id),
     onLaunched,
   };
   switch (harness.kind) {
@@ -17027,12 +17527,11 @@ async function followHostlessRun(o: {
     return { kind: "found", hostId: found };
   }
   if (!first || (!awaitingTrust && first.attempts >= 2)) return { kind: "done", handled: false };
-  if (!(await taskHasUnverifiedHost(task.id))) return { kind: "done", handled: await restart() };
+  // As in `restartAtBoot`, the start is never awaited here: it can wait without end.
+  const stillStarting = await taskHasUnverifiedHost(task.id);
   followRunInBackground(row, "following the agent host", async () => {
-    let delay = 200;
-    for (;;) {
-      await new Promise((r) => setTimeout(r, delay));
-      delay = Math.min(delay * 2, 2000);
+    for (let delay = 0; ; delay = Math.min(Math.max(delay * 2, 200), 2000)) {
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
       if (await bootLoopOver(row)) return;
       if (await applyBootStop(row, task)) return;
       const started = await hostOfRun();
@@ -17048,8 +17547,8 @@ async function followHostlessRun(o: {
       if (!(await restart())) orphan(row);
       return;
     }
-  });
-  onChunk("status", `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}`);
+  }, orphanFailedFollow(row, task, orphan));
+  if (stillStarting) onChunk("status", `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}`);
   return { kind: "done", handled: true };
 }
 
@@ -17148,8 +17647,10 @@ async function reconcileOneshotHostFile(hostId: string, taskId: string | null, r
   }
   if (live === "unknown") return;
   if (live === "alive") await stopHost(dataDir, hostId, { force: gone, exitWaitMs: 5000 }).catch(() => undefined);
-  await endHostLeftovers(dataDir, hostId).catch(() => undefined);
-  await cleanupHostFilesWhenDead(hostId, { withTask: gone, allRunsSettled: true, waitMs: 5000 });
+  // S64: boot waits for no agent. Only a deleted task takes the files of an agent that is not verified gone with it: an
+  // archived one keeps them, since they are what names that agent to the sweep that would remove its worktree.
+  await endHostLeftovers(dataDir, hostId, { unverifiedWaitMs: 0 }).catch(() => undefined);
+  await cleanupHostFilesWhenDead(hostId, { withTask: task == null, allRunsSettled: true, waitMs: 5000 });
 }
 
 /**
@@ -17166,7 +17667,8 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>, onlyTask?: st
       if (st.kind !== "ok") {
         // A log or a launch file (it holds the agent's environment) with no state file, of a host that is dead: a stray (F25).
         if (!h.hasState && (h.hasLog || h.hasLaunch) && (await hostLiveness(dataDir, h.id)).kind === "dead") {
-          await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: true });
+          // Refused while the agent its log names is not verified gone: nothing says whose it is, or that its task is deleted.
+          await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true });
         }
         continue;
       }
@@ -17180,7 +17682,8 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>, onlyTask?: st
       const task = st.state.taskId ? await tasks.get(st.state.taskId) : null;
       if (!task || task.archivedAt != null) {
         await stopHost(dataDir, h.id, { force: true }).catch(() => undefined);
-        await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: true });
+        await endHostLeftovers(dataDir, h.id, { unverifiedWaitMs: 0 }).catch(() => undefined);
+        await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: !task }); // S64: as for a one-shot host
         continue;
       }
       const harness = await resolveHarness(task.agent);

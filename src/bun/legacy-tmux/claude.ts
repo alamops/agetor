@@ -93,6 +93,8 @@ export type ClaudeFollow =
       reason: "gone-no-end" | "no-transcript" | "unreadable";
       /** `no-transcript` with the process still there: it is left alone (S17), and the caller keeps holding it (`followKeptClaude`) so no new host starts beside it. */
       leftRunning?: AgentMatch[];
+      /** `no-transcript`, and whether a process is there could not be looked up: the caller holds the task until a lookup says it is gone (S16). */
+      unsure?: true;
     }
   | {
       kind: "follow";
@@ -295,7 +297,7 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     // where THIS core looks (a `CLAUDE_CONFIG_DIR` that differs between the old core and this one). A process that is there
     // is never ended for it (S17); the run is orphaned and the caller holds the process so nothing starts beside it.
     await orphanRunningSubagents(opts.taskId);
-    return { kind: "orphan", reason: "no-transcript", ...(matches.length > 0 ? { leftRunning: matches } : {}) };
+    return { kind: "orphan", reason: "no-transcript", ...(matches.length > 0 ? { leftRunning: matches } : found.certain ? {} : { unsure: true as const }) };
   }
 
   const baseState = (backend: SessionBackend, onEndOfTurn: () => void): TailerState =>
@@ -436,6 +438,14 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     }
     return "again";
   };
+  // The first pass after the turn is settled comes at once: an idle claude is ended then, not a poll later (N46).
+  const turnOver = done.then(() => undefined, () => undefined);
+  let woken = false;
+  const pause = async (): Promise<void> => {
+    if (woken) return sleep(pollMs);
+    await Promise.race([sleep(pollMs), turnOver]);
+    woken = settled;
+  };
   void (async () => {
     let failures = 0;
     while (!ended) {
@@ -451,7 +461,7 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
           return;
         }
       }
-      await sleep(pollMs);
+      await pause();
     }
   })();
 
@@ -502,6 +512,8 @@ export interface IdleSweepResult {
   ended: number;
   /** Left alone: not in this database, not idle, or failing a check. */
   kept: number;
+  /** The sweep could not look (the process table, or whose a session is): it has to be run again (S16). */
+  incomplete?: true;
 }
 
 /**
@@ -511,17 +523,27 @@ export interface IdleSweepResult {
  */
 export async function sweepIdleClaude(opts: IdleSweepOptions): Promise<IdleSweepResult> {
   const listed = await opts.deps.table.list();
-  if (listed === "lookup-failed") return { ended: 0, kept: 0 };
+  if (listed === "lookup-failed") return { ended: 0, kept: 0, incomplete: true };
   const snap = snapshotOf(listed);
   const sessions = findClaudeSessions(listed, opts.deps.identity);
   const claudePids = new Set(sessions.map((s) => s.proc.pid));
   let ended = 0;
   let kept = 0;
+  let incomplete = false;
   for (const found of sessions) {
     if (opts.followed.has(found.sessionId)) continue;
     // Only the topmost claude of a chain is a session of its own: ending it ends the claude below it.
     if (ancestorsOf(found.proc.pid, snap).some((a) => claudePids.has(a.pid))) continue;
-    const tasks = await opts.taskIdsForSession(found.sessionId);
+    // A check that throws is one session's: it never aborts the sweep of the others (S16).
+    let tasks: string[];
+    try {
+      tasks = await opts.taskIdsForSession(found.sessionId);
+    } catch (err) {
+      noteFollowerFailure("finding whose an old Claude session is", err);
+      kept += 1;
+      incomplete = true;
+      continue;
+    }
     if (tasks.length === 0) { kept += 1; continue; }
     // Ours, but at work: held and followed until nothing runs, never ended while it works.
     const keep = (watchOnly: boolean): void => {
@@ -529,18 +551,24 @@ export async function sweepIdleClaude(opts: IdleSweepOptions): Promise<IdleSweep
       opts.adopt?.(found, tasks, { watchOnly });
     };
     if (toolShellsOf(found.proc.pid, listed).length > 0) { keep(false); continue; }
-    let busy = false;
-    for (const t of tasks) if (await opts.hasRunningSubagents(t)) busy = true;
-    if (busy) { keep(false); continue; }
-    const files = await opts.transcriptsOf(found.sessionId, tasks);
-    let atRest = files.length > 0;
-    for (const f of files) if (!(await transcriptIsAtRest(f))) atRest = false;
-    if (!atRest) { keep(false); continue; }
+    let idle = false;
+    try {
+      let busy = false;
+      for (const t of tasks) if (await opts.hasRunningSubagents(t)) busy = true;
+      if (!busy) {
+        const files = await opts.transcriptsOf(found.sessionId, tasks);
+        idle = files.length > 0;
+        for (const f of files) if (!(await transcriptIsAtRest(f))) idle = false;
+      }
+    } catch (err) {
+      noteFollowerFailure("checking an old Claude session", err);
+    }
+    if (!idle) { keep(false); continue; }
     const outcome = await endLegacyProcess(found.proc, opts.deps);
     if (outcome === "left-alone") keep(true);
     else ended += 1;
   }
-  return { ended, kept };
+  return incomplete ? { ended, kept, incomplete: true } : { ended, kept };
 }
 
 // -- a session that is kept ---------------------------------------------------------------------------------------------------

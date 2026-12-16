@@ -26,6 +26,15 @@ setDefaultTimeout(60_000);
 // db.ts captures AGETOR_DATA_DIR at first import: top level, before any import of it.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-opencode-orch-server-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
+// The "kill switch" and "OpenCode 1.x" cases start a real one-shot host: HOME and the other agents' folders are this file's own (S40).
+const { snapshotTestEnv } = await import("./test-data-dir.ts");
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  process.env.HOME = path.join(DATA_DIR, "home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
+  process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+}
 
 const savedEnv: Record<string, string | undefined> = {};
 function setEnv(k: string, v: string | undefined): void {
@@ -101,6 +110,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   serverMod.__forTest.reapDirect();
   serverMod.__forTest.forget();
   restoreHarnesses?.();
+  restorePins();
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -601,7 +611,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("M16: POST /tasks/:id/subagents/:subId/stop int
     expect(wakesOf(sid)).not.toContain("minted");
     // Stopped already: not running any more.
     expect((await post(`/tasks/${task.id}/subagents/${row.id}/stop`)).status).toBe(409);
-    await orch.cancelRun(first);
+    expect(await orch.cancelRun(first)).toBe(true);
+    // The Stop settles the run a moment after the call returns. Stopping the server under it would leave a `running`
+    // row that the restart tests below count as an orphan.
+    await settled(task.id);
+    expect(db.runs.get(first)!.status).toBe("cancelled");
   } finally {
     api.stop();
     if (savedPort === undefined) delete process.env.AGETOR_API_PORT;
@@ -1694,4 +1708,28 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("busy gate: a failed harness read for a new car
     spy.mockRestore();
     warn.mockRestore();
   }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S10: the session id is on the run row before the first prompt is posted", async () => {
+  const { getDbRpc } = await import("./db-rpc.ts");
+  const rpc = getDbRpc() as { call: (m: string, method: string, args: readonly unknown[]) => Promise<unknown> };
+  const original = rpc.call;
+  const writes: Array<{ promptedBeforeTheWrite: boolean }> = [];
+  rpc.call = async (m, method, args) => {
+    const sessionId = m === "runs" && method === "update" ? (args[1] as { opencodeSessionId?: string } | undefined)?.opencodeSessionId : undefined;
+    if (sessionId) {
+      await sleep(1_500); // a slow write: the database worker is busy
+      const sent = (await serverClient().listMessages(sessionId, { limit: 20, order: "asc" })).data as Array<{ type?: string }>;
+      writes.push({ promptedBeforeTheWrite: sent.some((x) => x.type === "user") });
+    }
+    return original.call(rpc, m, method, args);
+  };
+  try {
+    const task = await newTask({ prompt: "s10 first prompt" });
+    await start(task);
+    await settled(task.id);
+  } finally {
+    rpc.call = original;
+  }
+  expect(writes[0]).toEqual({ promptedBeforeTheWrite: false });
 });

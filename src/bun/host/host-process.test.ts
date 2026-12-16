@@ -6,8 +6,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "ahp-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -29,7 +32,11 @@ afterAll(() => {
       /* gone */
     }
   }
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 const FAST_ENV = { AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" };
@@ -130,14 +137,22 @@ describe("a host as a real process", () => {
     const dd = makeDataDir("ahl-");
     dirs.push(dd);
     const id = newId();
-    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(3 * 1024 * 1024), "200") });
+    // The agent stays until the reader has the output: a host whose agent has exited flushes only a reader that already said hello, so a
+    // connection made too late for that gets nothing (the core then reads the log file itself).
+    const gate = path.join(dd, "agent-may-exit");
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(3 * 1024 * 1024), "200", gate) });
     writeLaunchFile(dd, launch);
     const host = startHostProcess(dd, id, { ...FAST_ENV, AGETOR_HOST_EXIT_FLUSH_MS: "20000" });
     pids.push(host.pid);
     await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
     const state = readState(dd, id);
+    // late: the output is in the log file before the reader says hello
+    const outLines = Math.ceil((3 * 1024 * 1024) / 200);
+    await waitUntil(() => readHostLog(hostPaths(dd, id).log).records.filter((r) => r.k === "out").length >= outLines, 60_000, "the output in the log");
     const c = await TestClient.connect(state.endpoint);
     c.hello(launch.key, 0);
+    await waitUntil(() => c.records().filter((r) => r.k === "out").length >= outLines, 60_000, "the output over the socket");
+    writeFileSync(gate, "");
     await c.waitRecord((r) => r.k === "exit", 60_000, "exit record over the socket");
     const seqs = c.records().map((r) => r.seq);
     expect(seqs.length).toBeGreaterThan(10_000);

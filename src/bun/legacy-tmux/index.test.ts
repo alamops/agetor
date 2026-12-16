@@ -2,11 +2,14 @@
 // and the OpenCode server hook. Fake process table, real files.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "agt-t54-index-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 process.env.HOME = ROOT;
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
@@ -24,6 +27,7 @@ type Deps = Parameters<typeof legacy.followLegacyRun>[1] & object;
 
 afterAll(() => {
   rmTestRoot(ROOT, DATA);
+  restoreEnv();
 });
 
 const SID = "5b0e2a52-6f6a-4a64-9d8a-0c4d4a8f1c11";
@@ -183,9 +187,10 @@ describe("followLegacyRun: what T60 gets back", () => {
     }
     expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/endLegacyOnQuit\(opts\)/);
     expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/deps\.endLegacy\(\{ stopTasks \}\)/);
-    // the app applies the choice through `applyQuitTasksStrongest` (which calls `applyQuitTasks`), the headless core through
+    // the app applies the choice through `createQuitAgents` (which calls `applyQuitTasks`), the headless core through
     // `endAgentsOnShutdown` (its `applyTasks` dependency is `applyQuitTasks`)
-    expect(readFileSync(path.join(import.meta.dir, "../index.ts"), "utf8")).toMatch(/applyQuitTasksStrongest\(/);
+    expect(readFileSync(path.join(import.meta.dir, "../index.ts"), "utf8")).toMatch(/createQuitAgents\(/);
+    expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/await applyQuitTasks\(wanted, deps\)/);
     expect(readFileSync(path.join(import.meta.dir, "../headless.ts"), "utf8")).toMatch(/applyQuitTasks\(choice\)/);
   });
 
@@ -372,4 +377,323 @@ describe("S16: a one-shot run is not gone until its process is confirmed gone", 
     await within(legacy.whenLegacyGone(run.taskId), 6000);
     expect(legacy.legacyBusy(run.taskId)).toBe(false);
   }, 15_000);
+});
+
+describe("review S16: a lookup that could not be made never counts as gone", () => {
+  /** The fake table's deps with a holder lookup this test can switch from failing to answering. */
+  function flaky(): { d: Deps; answer: (holders: number[]) => void } {
+    const d = deps();
+    let holders: number[] | "lookup-failed" = "lookup-failed";
+    d.process.openFiles = async () => (holders === "lookup-failed" ? holders : new Set(holders));
+    return { d, answer: (h) => { holders = h; } };
+  }
+  const oneShotRun = (kind: "codex" | "cursor") => ({ ...ids(), kind, harnessId: "h1", cwd: CWD, mode: null, onChunk, seenLineUuids: new Set<string>() });
+  function oneShotLog(runId: string, ...lines: unknown[]): void {
+    const p = oneShotPaths("codex", DATA, runId);
+    mkdirSync(path.dirname(p.log), { recursive: true });
+    writeFileSync(p.log, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+  }
+  function codexUp(): void {
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c codex");
+    procs.add(200, 100, "codex exec --json -");
+  }
+  const said = { type: "item.completed", item: { id: "i1", type: "agent_message", text: "hi" } };
+
+  test("lsof failure at a Stop: still busy, and the process is ended once it can be looked for", async () => {
+    const run = oneShotRun("codex");
+    oneShotLog(run.runId, said);
+    codexUp();
+    const { d, answer } = flaky();
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    void out.agent.done.catch(() => undefined);
+    await legacy.dropLegacyTask(run.taskId); // the user's Stop, with the open-file lookup failing
+    await Bun.sleep(100);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    answer([200]);
+    await within(legacy.whenLegacyGone(run.taskId), 6000);
+    expect(procs.signalled(200)).toBe(true);
+  }, 15_000);
+
+  test("lsof failure after the turn's own end: still busy until the process can be looked for", async () => {
+    const run = oneShotRun("codex");
+    oneShotLog(run.runId, said, { type: "turn.completed", usage: {} });
+    codexUp();
+    const { d, answer } = flaky();
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    await within(out.agent.done);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    answer([200]);
+    await within(legacy.whenLegacyGone(run.taskId), 6000);
+    expect(procs.signalled(200)).toBe(true);
+  }, 15_000);
+
+  // M22: a followed run that is done while its process is still held shows nothing that says so, and no Stop.
+  async function noted(runId: string): Promise<string | null> {
+    const until = Date.now() + 2000;
+    while (legacy.legacyNoteFor(runId) === null && Date.now() < until) await Bun.sleep(20);
+    return legacy.legacyNoteFor(runId);
+  }
+
+  test("a followed one-shot whose run is done but whose process is still held carries the note, and Stop waits for its end", async () => {
+    const run = oneShotRun("codex");
+    oneShotLog(run.runId, said, { type: "turn.completed", usage: {} });
+    codexUp();
+    const { d, answer } = flaky();
+    d.latestRunIdOfTask = async () => run.runId;
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    await within(out.agent.done);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    expect(await noted(run.runId)).toBe(legacy.LEGACY_HOLDS_TASK_NOTE);
+    answer([200]);
+    await within(legacy.dropLegacyTask(run.taskId));
+    expect(procs.signalled(200)).toBe(true); // by the time the Stop returns
+    await within(legacy.whenLegacyGone(run.taskId), 6000);
+    await Bun.sleep(20);
+    expect(legacy.legacyNoteFor(run.runId)).toBeNull();
+  }, 15_000);
+
+  test("a followed Claude whose turn is over while a background command runs carries the note", async () => {
+    transcript(user, { type: "assistant", uuid: "a9", timestamp: new Date().toISOString(), message: { id: "m9", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } });
+    claudeUp();
+    procs.add(300, 200, "/bin/zsh -c source /c/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 99'");
+    const run = claudeRun();
+    const d = deps();
+    d.latestRunIdOfTask = async () => run.runId;
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    expect(await within(out.agent.done)).toBe(0);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    expect(await noted(run.runId)).toBe(legacy.LEGACY_HOLDS_TASK_NOTE);
+    await within(legacy.dropLegacyTask(run.taskId));
+    await within(legacy.whenLegacyGone(run.taskId));
+    await Bun.sleep(20);
+    expect(legacy.legacyNoteFor(run.runId)).toBeNull();
+  }, 15_000);
+
+  test("Claude with no transcript here and a process table that cannot be read: the task is held, not freed", async () => {
+    claudeUp();
+    procs.listFails = true;
+    const run = claudeRun({ cwd: path.join(ROOT, "elsewhere-unsure") });
+    expect(await legacy.followLegacyRun(run, deps())).toEqual({ kind: "orphan", reason: "no-transcript" });
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    procs.listFails = false;
+    await Bun.sleep(1500);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true); // it is there after all
+    expect(procs.signals).toEqual([]); // and was not signalled for being unreadable
+    await legacy.dropLegacyTask(run.taskId); // the user's Stop
+    await within(legacy.whenLegacyGone(run.taskId), 6000);
+    expect(procs.signalled(200)).toBe(true);
+  }, 15_000);
+
+  test("Cursor's retired driver with a failing lookup: the task is held until the old process is found and ended", async () => {
+    const run = oneShotRun("cursor");
+    codexUp();
+    const { d, answer } = flaky();
+    expect(await legacy.followLegacyRun(run, d)).toEqual({ kind: "orphan", reason: "retired-driver" });
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    answer([200]);
+    await within(legacy.whenLegacyGone(run.taskId), 6000);
+    expect(procs.signalled(200)).toBe(true);
+  }, 15_000);
+
+  test("an old OpenCode server that could not be looked for is not reported gone", async () => {
+    codexUp();
+    const { d } = flaky();
+    expect(await legacy.endLegacyOpencodeServer({ harnessId: "h9", logPath: path.join(DATA, "opencode-servers", "h9.log") }, d)).toBe("left-alone");
+  });
+});
+
+describe("review N23: a kept session's folder is resolved once, not on every poll", () => {
+  test("the second look at the same task asks nothing about the folder again", async () => {
+    const { tasks } = await import("../db.ts");
+    const { makeTask } = await import("../db-rpc-test-util.ts");
+    const first = path.join(ROOT, "n23-first");
+    const second = path.join(ROOT, "n23-second");
+    const link = path.join(ROOT, "n23-link");
+    mkdirSync(first, { recursive: true });
+    mkdirSync(second, { recursive: true });
+    symlinkSync(first, link);
+    const task = makeTask({ workdir: link });
+    tasks.insert(task);
+    const real = legacy.defaultLegacyDeps();
+    const [before] = await real.transcriptsOf(SID, [task.id]);
+    mkdirSync(path.dirname(before!), { recursive: true });
+    writeFileSync(before!, ""); // the transcript is there: the folder's name was right
+    const [again] = await real.transcriptsOf(SID, [task.id]);
+    // Only a new resolution could follow the link to its new target.
+    rmSync(link);
+    symlinkSync(second, link);
+    const [afterwards] = await real.transcriptsOf(SID, [task.id]);
+    expect([again, afterwards]).toEqual([before, before]);
+    tasks.delete(task.id);
+  });
+});
+
+describe("review S16: a sweep that cannot look proves nothing", () => {
+  const atRest = { type: "assistant", uuid: "a9", timestamp: new Date().toISOString(), message: { id: "m9", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } };
+  const until = async (p: () => boolean, what: string): Promise<void> => {
+    for (let i = 0; i < 100 && !p(); i++) await Bun.sleep(100);
+    if (!p()) throw new Error(`timed out waiting for ${what}`);
+  };
+
+  test("a process table that cannot be listed: the tasks of old runs wait, and are swept once it can", async () => {
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(200, 100, `claude --session-id ${SID}`);
+    transcript(user, atRest);
+    const base = deps([], { [SID]: ["t-s16-list"] });
+    let failing = true;
+    const table = base.process.table;
+    const d = {
+      ...base,
+      process: { ...base.process, table: { ...table, list: async () => (failing ? ("lookup-failed" as const) : table.list()) } },
+      legacyTaskIds: async () => ["t-s16-list"],
+    };
+    await legacy.sweepLegacyTmux(d);
+    expect(legacy.legacyBusy("t-s16-list")).toBe(true); // nothing may start beside a claude nobody has looked for
+    expect(procs.signals).toEqual([]);
+    failing = false;
+    await until(() => !legacy.legacyBusy("t-s16-list"), "the retried sweep to end the idle session");
+    expect(procs.signalled(200)).toBe(true);
+  });
+
+  test("N40: the note of a task held for a sweep that could not look promises no more than Stop does", async () => {
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    const base = deps([], {});
+    let failing = true;
+    const table = base.process.table;
+    const list = async () => (failing ? ("lookup-failed" as const) : table.list());
+    const d = { ...base, process: { ...base.process, table: { ...table, list } }, legacyTaskIds: async () => ["t-n40-note"], latestRunIdOfTask: async () => "r-n40-note" };
+    await legacy.sweepLegacyTmux(d);
+    await until(() => legacy.legacyNoteFor("r-n40-note") !== null, "the note");
+    expect(legacy.legacyNoteFor("r-n40-note")).toBe(legacy.LEGACY_UNSWEPT_NOTE);
+    failing = false;
+    await until(() => legacy.legacyNoteFor("r-n40-note") === null, "the retried sweep");
+  });
+
+  test("N40: stopping every unswept task runs one look at a time, not one per task", async () => {
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    const base = deps([], {});
+    const table = base.process.table;
+    const tasks = ["t-n40-a", "t-n40-b", "t-n40-c", "t-n40-d", "t-n40-e"];
+    let failing = true;
+    let running = 0;
+    let most = 0;
+    const list = async () => {
+      running += 1;
+      most = Math.max(most, running);
+      await Bun.sleep(30);
+      running -= 1;
+      return failing ? ("lookup-failed" as const) : table.list();
+    };
+    const d = { ...base, process: { ...base.process, table: { ...table, list } }, legacyTaskIds: async () => tasks };
+    await legacy.sweepLegacyTmux(d);
+    most = 0;
+    await Promise.all(tasks.map((t) => legacy.dropLegacyTask(t)));
+    expect(most).toBe(1);
+    failing = false;
+    await until(() => tasks.every((t) => !legacy.legacyBusy(t)), "the retried sweep");
+  });
+
+  test("N46: a followed Claude that settles normally never shows the holding note on the way out", async () => {
+    transcript(user, atRest);
+    claudeUp();
+    const run = claudeRun();
+    const d = deps();
+    d.latestRunIdOfTask = async () => run.runId;
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    let seen: string | null = null;
+    let looking = true;
+    const watch = (async () => {
+      while (looking) {
+        const note = legacy.legacyNoteFor(run.runId);
+        if (note === legacy.LEGACY_HOLDS_TASK_NOTE) seen = note;
+        await Bun.sleep(2);
+      }
+    })();
+    await out.agent.done;
+    await legacy.whenLegacyGone(run.taskId);
+    await Bun.sleep(50);
+    looking = false;
+    await watch;
+    expect(seen).toBeNull();
+  }, 15_000);
+
+  // N52: N46 had two halves, and each one alone hid the other's absence. One test per half.
+  test("N46 (grace): a claude that takes a moment to go after its turn settled never shows the holding note", async () => {
+    transcript(user, atRest);
+    claudeUp();
+    const run = claudeRun();
+    const d = deps();
+    // The process goes 250 ms after it is told to, and the end waits for it: the run is settled while its process is still there.
+    const table = procs.table();
+    const slow: Deps["process"] = {
+      ...d.process,
+      termWaitMs: 2_000,
+      sleep: (ms: number) => Bun.sleep(Math.min(ms, 20)),
+      table: { ...table, signal: (pid: number, signal: string) => { procs.signals.push({ pid, signal }); setTimeout(() => procs.remove(pid), 250); } } as never,
+    };
+    d.process = slow;
+    d.latestRunIdOfTask = async () => run.runId;
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    let seen: string | null = null;
+    let looking = true;
+    const watch = (async () => {
+      while (looking) {
+        const note = legacy.legacyNoteFor(run.runId);
+        if (note === legacy.LEGACY_HOLDS_TASK_NOTE) seen = note;
+        await Bun.sleep(2);
+      }
+    })();
+    await out.agent.done;
+    await legacy.whenLegacyGone(run.taskId);
+    await Bun.sleep(100);
+    looking = false;
+    await watch;
+    expect(procs.signalled(200)).toBe(true); // it was ended, and took its time
+    expect(seen).toBeNull();
+  }, 15_000);
+
+  test("N46 (early wake): an idle claude is ended when its turn settles, not at the next poll", async () => {
+    transcript(user, working);
+    claudeUp();
+    const run = claudeRun();
+    const d = deps();
+    d.latestRunIdOfTask = async () => run.runId;
+    const out = await legacy.followLegacyRun(run, d);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    // The follower is now asleep until its next poll (1 s); the turn ends 300 ms in.
+    await Bun.sleep(300);
+    transcript(user, working, atRest);
+    await out.agent.done;
+    const settledAt = Date.now();
+    await until(() => procs.signalled(200), "the idle claude to be ended");
+    expect(Date.now() - settledAt).toBeLessThan(500);
+    await within(legacy.whenLegacyGone(run.taskId));
+  }, 15_000);
+
+  test("a check that throws for one session does not abort the sweep: that one is held, the others are swept", async () => {
+    const other = "6c1f3b63-7a7b-4b75-8e9b-1d5e5b9a2d22";
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(200, 100, `claude --session-id ${other}`);
+    procs.add(300, 100, `claude --session-id ${SID}`);
+    transcript(user, atRest);
+    const d = {
+      ...deps([], { [other]: ["t-s16-throws"], [SID]: ["t-s16-fine"] }),
+      hasRunningSubagents: async (taskId: string) => {
+        if (taskId === "t-s16-throws") throw new Error("database is busy");
+        return false;
+      },
+    };
+    const out = await legacy.sweepLegacyTmux(d);
+    expect(out.claude).toEqual({ ended: 1, kept: 1 });
+    expect(legacy.legacyBusy("t-s16-throws")).toBe(true);
+    expect(procs.signalled(300)).toBe(true);
+    expect(procs.signalled(200)).toBe(false);
+    await legacy.dropLegacyTask("t-s16-throws");
+  });
 });

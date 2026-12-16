@@ -3,12 +3,15 @@
 // and the stop cases without a real process. The real SDK plus the Claude stub is claude-sdk-mode.stub.test.ts.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "csdkm-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "NoDefaultCurrentDirectoryInExePath"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -21,7 +24,8 @@ const { resolveHostConfig } = await import("./host-config.ts");
 const { makeLaunch, waitUntil } = await import("./host-test-util.ts");
 
 afterAll(() => {
-  rmSync(ROOT, { recursive: true, force: true });
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
+  restoreEnv();
 });
 
 type Rec = Record<string, unknown>;

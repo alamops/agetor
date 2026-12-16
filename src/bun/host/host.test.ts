@@ -2,13 +2,21 @@
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 1-8).
 
 import { afterAll, describe, expect, test } from "bun:test";
+import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
+import { rejectionMessage } from "../rejection-test-util.ts";
 
 // Pinned before anything else loads (CLAUDE.md): nothing here may touch the real home or data dir.
+// The hosts this file runs in-process set the process-wide disclaim switch.
+const restoreDisclaimSwitch = snapshotDisclaimSwitch();
+
 const ROOT = mkdtempSync(path.join(tmpdir(), "ahost-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "AGETOR_DISCLAIM_BIN", "NoDefaultCurrentDirectoryInExePath"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -30,7 +38,11 @@ function dataDir(): string {
   return d;
 }
 afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 300, pipeDrainMs: 300, exitFlushMs: 300 };
@@ -100,7 +112,7 @@ describe("oneshot mode", () => {
     await host.done;
     const before = readRecords(dd, id).length;
     const stray = writeLaunchFile(dd, makeLaunch(id));
-    await expect(startHost({ dataDir: dd, id, config: FAST })).rejects.toThrow(/will not start again/);
+    expect(await rejectionMessage(startHost({ dataDir: dd, id, config: FAST }))).toMatch(/will not start again/);
     expect(readRecords(dd, id).length).toBe(before);
     expect(existsSync(stray)).toBe(false); // the launch file it refused is not left lying around
   });
@@ -905,3 +917,5 @@ describe.skipIf(process.platform === "win32")("oneshot stop: the agent's process
     log.close();
   }, 25_000);
 });
+
+afterAll(() => restoreDisclaimSwitch());

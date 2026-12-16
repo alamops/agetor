@@ -17,7 +17,7 @@ import { decisionBytes, type DecisionPayload } from "@agetor/remote-protocol/dec
 import { signEs256 } from "@agetor/remote-protocol/es256";
 import { allRemoteRoutes } from "../route-policy.ts";
 import type { ServedRoutes } from "../route-table.ts";
-import { rmTestDataDir } from "../test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 import { createDecisions } from "./decisions.ts";
 import { createLiveContentSources } from "./content-hash.ts";
 import { createIdempotency, type IdempotencyStore } from "./idempotency.ts";
@@ -26,6 +26,8 @@ import { createLiveLookups, createRouter, type RouteRequest } from "./router.ts"
 import type { ContentTarget, DevicePrincipal } from "./types.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agt-trust-card-phone-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.HOME = mkdtempSync(path.join(tmpdir(), "agt-trust-card-home-"));
 process.env.CLAUDE_CONFIG_DIR = mkdtempSync(path.join(tmpdir(), "agt-trust-card-claude-"));
@@ -50,7 +52,10 @@ beforeAll(async () => {
 afterEach(() => {
   for (const id of open.splice(0)) interactions.answerTmuxPrompt(id, { key: "__external__" });
 });
-afterAll(() => rmTestDataDir(DATA_DIR));
+afterAll(() => {
+  rmTestDataDir(DATA_DIR);
+  restoreEnv();
+});
 
 const principal = (level: DevicePrincipal["level"] = "respond"): DevicePrincipal => ({
   kind: "device", deviceId: "ef".repeat(16), deviceName: "Ana's iPhone", level, sessionId: "s-trust", sessionHash, approvePub: p256.getPublicKey(approveSk, false),

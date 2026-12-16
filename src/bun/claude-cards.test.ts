@@ -2,22 +2,21 @@
 // HOME and the data folders are pinned anyway, before anything is imported, as every test of this repo does.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "ccards-"));
-const SAVED = new Map(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"].map((k) => [k, process.env[k]]));
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 afterAll(() => {
-  for (const [k, v] of SAVED) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  rmSync(ROOT, { recursive: true, force: true });
+  restoreEnv();
+  // not a plain rmSync: the data folder is kept when db-path.ts is pinned to it
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
 });
 
 const cards = await import("./claude-cards.ts");

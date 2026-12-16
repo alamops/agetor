@@ -6,26 +6,78 @@ import path from "node:path";
 // disclaim switch is on, the core never reads, stats or writes inside a task's directory in its own process. A
 // `realpath` of a task's directory is such a stat: the core would make it under its own macOS identity, on a path an
 // agent can point anywhere with a symlink. The one place that resolves a task path is `taskDirRealpath`
-// (`task-dir-fs.ts`), which runs in a disclaimed child; `claude-session-path.ts` asks it once per launch and remembers
-// the answer. This test fails on any other production file that calls `realpath`/`realpathSync` (or names it) unless the
-// file is listed below with the reason it resolves something that is not a task's directory.
+// (`task-dir-fs.ts`), which runs in a disclaimed child. This test fails on any line of a production file that calls
+// `realpath`/`realpathSync` (or names it) unless that very line is listed below, under a file with the reason its sites
+// resolve something that is not a task's directory. The list is per call site, not per file: a new call in a listed file
+// fails too (review N17: two task-folder resolves sat in a file that was allowed as a whole).
 
 const ROOT = path.resolve(import.meta.dir, "..", "..");
 const SCAN_DIRS = ["src/bun"];
 
-/** Files that may name `realpath`, each with why it never resolves a task's directory in the core's process. */
-const ALLOWED: Record<string, string> = {
-  "src/bun/task-dir-fs.ts": "the one place that resolves a task path: a disclaimed child, in-process only when the disclaim switch is off",
-  "src/bun/project-files.ts": "resolveAtPath is the in-process reference implementation of the `@` resolution; the core calls it only through task-dir-fs, which uses it when the disclaim switch is off",
-  "src/bun/claude-trust.ts": "folderRealPath resolves in-process on Windows only, which has no protected folders; everywhere else a child does it",
-  "src/bun/worktree.ts": "known debt, older than the SDK work and not from it: gitWritableRoots and the diff prefix compare a task cwd with git's canonical paths (realpathLong), and canonicalCheckoutPath resolves WORKTREES_DIR, the core's own folder; the cwd sites should move to task-dir-fs",
-  "src/bun/opencode-server.ts": "checks the core-owned OpenCode server directory under the data folder",
-  "src/bun/harness-file-transfer.ts": "canonicalizes harness config roots and homes (account folders), never a task's directory",
-  "src/bun/harness-mirror.ts": "resolves the core's data directory and an account home, never a task's directory",
-  "src/bun/harness-stacks.ts": "compares account homes of harness stacks",
-  "src/bun/harness-discovery.ts": "dedupes Claude config directories (account folders)",
-  "src/bun/claude-session-scan.ts": "compares Claude config directories (account folders) with a harness's",
-  "src/bun/agent-status.ts": "resolves the agent's own binary path",
+/** The lines that may name `realpath` (comments removed, trimmed), per file, each file with why none resolves a task's
+ *  directory in the core's process. A line that occurs twice is listed twice. */
+const ALLOWED: Record<string, { why: string; sites: string[] }> = {
+  "src/bun/task-dir-fs.ts": {
+    why: "the one place that resolves a task path: a disclaimed child, in-process only when the disclaim switch is off",
+    sites: [
+      "realpathSync,",
+      'rc=$(/bin/realpath -- "$1" 2>/dev/null && echo x) || rc=',
+      'ra=$(/bin/realpath -- "$abs" 2>/dev/null && echo x) || { echo N; continue; }',
+      'rc=$(/bin/realpath -- "$1" 2>/dev/null && echo x) || { echo N; exit 0; }',
+      "return realpathSync.native(p);",
+    ],
+  },
+  "src/bun/project-files.ts": {
+    why: "resolveAtPath is the in-process reference implementation of the `@` resolution; the core calls it only through task-dir-fs, which uses it when the disclaim switch is off",
+    sites: ['import { realpathSync, statSync } from "node:fs";', "const realAbs = realpathSync(abs);", "const realCwd = realpathSync(cwd);"],
+  },
+  "src/bun/core-spawn.ts": {
+    why: "resolves this process's own temp folder to tell a test's stand-in CLI from an installed one (N44), never a task's directory",
+    sites: ['import { accessSync, constants, realpathSync, statSync } from "node:fs";', "real = realpathSync(tmp);"],
+  },
+  "src/bun/claude-trust.ts": {
+    why: "folderRealPath resolves in-process on Windows only, which has no protected folders; everywhere else a child does it",
+    sites: ['import { realpathSync } from "node:fs";', "return realpathSync.native(dir);"],
+  },
+  "src/bun/worktree.ts": {
+    why: "resolves WORKTREES_DIR, the core's own folder under the data directory, and nothing below it",
+    sites: [
+      'import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";',
+      "try { base = realpathSync.native(WORKTREES_DIR); } catch {  }",
+    ],
+  },
+  "src/bun/opencode-server.ts": {
+    why: "checks the core-owned OpenCode server directory under the data folder",
+    sites: [
+      "realpathSync,",
+      "const expected = path.join(realpathSync(path.dirname(dir)), path.basename(dir));",
+      'if (realpathSync(dir) !== expected) throw new Error("opencode server directory resolves somewhere else");',
+    ],
+  },
+  "src/bun/harness-file-transfer.ts": {
+    why: "canonicalizes harness config roots and homes (account folders), never a task's directory",
+    sites: ["realpathSync,", "const real = realpathSync(cur);", "const real = realpathSync(home);"],
+  },
+  "src/bun/harness-mirror.ts": {
+    why: "resolves the core's data directory and an account home, never a task's directory",
+    sites: ["realpathSync,", "const real = realpathSync(dataDir);", "const real = realpathSync(homes[0]!);"],
+  },
+  "src/bun/harness-stacks.ts": {
+    why: "compares account homes of harness stacks",
+    sites: ['import { existsSync, lstatSync, realpathSync } from "node:fs";', "return realpathSync(expanded);"],
+  },
+  "src/bun/harness-discovery.ts": {
+    why: "dedupes Claude config directories (account folders)",
+    sites: ['import { readdirSync, realpathSync } from "node:fs";', "try { return realpathSync(p); } catch { return path.resolve(p); }"],
+  },
+  "src/bun/claude-session-scan.ts": {
+    why: "compares Claude config directories (account folders) with a harness's",
+    sites: ['import { closeSync, createReadStream, readSync, realpathSync } from "node:fs";', "try { return realpathSync(p); } catch { return path.resolve(p); }"],
+  },
+  "src/bun/agent-status.ts": {
+    why: "resolves the agent's own binary path",
+    sites: ['import { existsSync, realpathSync, statSync } from "node:fs";', "real = realpathSync(binPath);"],
+  },
 };
 
 function isScanned(name: string): boolean {
@@ -91,23 +143,47 @@ export function realpathHits(source: string): number[] {
   return hits;
 }
 
+/** The hits of `source` that are not among `file`'s listed sites (`offenders`, as `file:line: code`), and the listed
+ *  sites the source no longer holds (`stale`). Each listed site covers one line. */
+export function checkSites(file: string, source: string): { offenders: string[]; stale: string[] } {
+  const code = codeLines(source);
+  const stale = [...(ALLOWED[file]?.sites ?? [])];
+  const offenders: string[] = [];
+  for (const line of realpathHits(source)) {
+    const text = code[line - 1]!.trim();
+    const at = stale.indexOf(text);
+    if (at === -1) offenders.push(`${file}:${line}: ${text}`);
+    else stale.splice(at, 1);
+  }
+  return { offenders, stale };
+}
+
+const readSource = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
+
 describe("a task's directory is never resolved in the core's process", () => {
-  test("only the listed files name realpath", () => {
+  test("every line that names realpath is a listed call site", () => {
     const offenders: string[] = [];
     for (const dir of SCAN_DIRS) {
-      for (const file of listSources(dir)) {
-        if (file in ALLOWED) continue;
-        const hits = realpathHits(readFileSync(path.join(ROOT, file), "utf8"));
-        if (hits.length > 0) offenders.push(`${file}:${hits.join(",")}`);
-      }
+      for (const file of listSources(dir)) offenders.push(...checkSites(file, readSource(file)).offenders);
     }
     expect(offenders).toEqual([]);
   });
 
-  test("every allowed file exists, still names realpath and has a reason", () => {
-    for (const [file, reason] of Object.entries(ALLOWED)) {
-      expect(reason.length).toBeGreaterThan(20);
-      expect(realpathHits(readFileSync(path.join(ROOT, file), "utf8")).length).toBeGreaterThan(0);
+  test("every listed site is still in its file, and each file has a reason", () => {
+    for (const [file, { why, sites }] of Object.entries(ALLOWED)) {
+      expect(why.length).toBeGreaterThan(20);
+      expect(sites.length).toBeGreaterThan(0);
+      expect({ file, stale: checkSites(file, readSource(file)).stale }).toEqual({ file, stale: [] });
+    }
+  });
+
+  test("a new call in a listed file is reported, a copy of a listed line included", () => {
+    for (const [file, { sites }] of Object.entries(ALLOWED)) {
+      const source = readSource(file);
+      const added = checkSites(file, `${source}\nconst r = realpathSync(task.worktreePath);\n`).offenders;
+      expect(added.map((o) => o.slice(o.indexOf(" ") + 1))).toContain("const r = realpathSync(task.worktreePath);");
+      const copy = sites.at(-1)!;
+      expect(checkSites(file, `${source}\n${copy}\n`).offenders.length).toBeGreaterThan(checkSites(file, source).offenders.length);
     }
   });
 

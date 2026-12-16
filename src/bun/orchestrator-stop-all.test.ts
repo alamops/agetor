@@ -2,7 +2,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { test, expect, beforeAll, afterAll, setDefaultTimeout } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Run } from "../shared/types.ts";
@@ -220,4 +220,145 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("with nothing running and no host it is a quiet
   const res = await stopAllOnQuit({ waitMs: 300 });
   expect(res.hostsForced).toBe(0);
   expect(res.runsMarkedCancelled).toBe(0);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S51: a message still queued for a task whose run has settled (a turn that ended while launches were frozen) goes to the tray too, so no later start sends it", async () => {
+  const { stopAllOnQuit } = await import("./orchestrator.ts");
+  const { tasks } = await import("./db.ts");
+  const { listAllForTask, enqueueMessage } = await import("./queued-inputs.ts");
+  const taskId = await newTask("frozen drain probe");
+  await enqueueMessage({ taskId, harnessId: "codex", raw: "typed just before the quit", expanded: "typed just before the quit", source: "turn" });
+  await stopAllOnQuit({ waitMs: 500 });
+  expect(await listAllForTask(taskId)).toEqual([]);
+  expect(tasks.get(taskId)?.backlog.map((b) => b.text) ?? []).toContain("typed just before the quit");
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S46: a Stop all the database could not record is applied by the next boot, before anything is sent", async () => {
+  const { stopAllOnQuit, reconcileOrphans, createTask } = await import("./orchestrator.ts");
+  const { db, runs, tasks } = await import("./db.ts");
+  const queued = await import("./queued-inputs.ts");
+  const dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks(db);
+  try {
+    const created = await createTask({ title: "s46", prompt: "p", agent: "codex", workdir: DATA_DIR, isolation: "none" });
+    if ("error" in created) throw new Error(created.error);
+    const taskId = created.task.id;
+    const runId = crypto.randomUUID();
+    runs.insert({ id: runId, taskId, agent: "codex", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null, tmuxSession: null } as never);
+    tasks.update(taskId, { column: "running", runId });
+    const follow = await queued.enqueueMessage({ taskId, harnessId: "codex", source: "turn", raw: "after this turn" });
+    if (!follow) throw new Error("enqueue failed");
+
+    // The database is closing: every call of this core is refused.
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { call: (...a: unknown[]) => Promise<unknown>; op: (...a: unknown[]) => Promise<unknown> };
+    const real = { call: rpc.call.bind(rpc), op: rpc.op.bind(rpc) };
+    const refused = async (): Promise<never> => { throw new Error("db client is closed"); };
+    rpc.call = refused;
+    rpc.op = refused;
+    try {
+      await stopAllOnQuit({ waitMs: 500 });
+    } finally {
+      rpc.call = real.call;
+      rpc.op = real.op;
+    }
+    expect(runs.get(runId)?.status).toBe("running"); // nothing could be written
+
+    await reconcileOrphans(); // the next start
+    await Bun.sleep(300);
+    expect(runs.get(runId)?.status).toBe("cancelled");
+    expect((await queued.listForTask(taskId)).filter((m) => m.state === "queued" || m.state === "sending")).toEqual([]);
+    expect(runs.listForTask(taskId)).toHaveLength(1); // the follow-up went to the tray, not into a new turn
+    expect(tasks.get(taskId)?.column).toBe("ready");
+    expect(existsSync(path.join(DATA, "stop-all.pending"))).toBe(false);
+  } finally {
+    dropNewTasks();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S72: the mark of an unrecorded Stop all touches only what was there when it was chosen", async () => {
+  const { reconcileOrphans, createTask } = await import("./orchestrator.ts");
+  const { db, runs, tasks } = await import("./db.ts");
+  const queued = await import("./queued-inputs.ts");
+  const dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks(db);
+  const marker = path.join(DATA, "stop-all.pending");
+  try {
+    const chosenAt = Date.now() - 60_000;
+    async function running(title: string, startedAt: number): Promise<{ taskId: string; runId: string }> {
+      const created = await createTask({ title, prompt: "p", agent: "codex", workdir: DATA_DIR, isolation: "none" });
+      if ("error" in created) throw new Error(created.error);
+      const taskId = created.task.id;
+      const runId = crypto.randomUUID();
+      runs.insert({ id: runId, taskId, agent: "codex", status: "running", startedAt, endedAt: null, exitCode: null, tmuxSession: null } as never);
+      tasks.update(taskId, { column: "running", runId });
+      return { taskId, runId };
+    }
+    const before = await running("s72-before", chosenAt - 5_000);
+    const after = await running("s72-after", chosenAt + 5_000);
+    // An archived card stays where it is.
+    const archived = await running("s72-archived", chosenAt - 5_000);
+    tasks.update(archived.taskId, { column: "done", archivedAt: chosenAt + 1_000 });
+    const idle = await createTask({ title: "s72-queue", prompt: "p", agent: "codex", workdir: DATA_DIR, isolation: "none" });
+    if ("error" in idle) throw new Error(idle.error);
+    const older = await queued.enqueueMessage({ taskId: idle.task.id, harnessId: "codex", source: "turn", raw: "before the stop" });
+    const newer = await queued.enqueueMessage({ taskId: idle.task.id, harnessId: "codex", source: "turn", raw: "after the stop" });
+    if (!older || !newer) throw new Error("enqueue failed");
+    db.run("UPDATE queued_inputs SET created_at = ? WHERE id = ?", [chosenAt - 2_000, older.id]);
+    db.run("UPDATE queued_inputs SET created_at = ? WHERE id = ?", [chosenAt + 2_000, newer.id]);
+    writeFileSync(marker, `${chosenAt}\n`, { mode: 0o600 });
+
+    await reconcileOrphans();
+    await Bun.sleep(300);
+    expect(runs.get(before.runId)?.status).toBe("cancelled");
+    expect(runs.get(after.runId)?.status).not.toBe("cancelled");
+    expect(tasks.get(archived.taskId)?.column).toBe("done");
+    const waiting = (await queued.listForTask(idle.task.id)).filter((m) => m.state === "queued" || m.state === "sending").map((m) => m.raw);
+    expect(waiting).not.toContain("before the stop");
+    expect(tasks.get(idle.task.id)?.backlog.map((b) => b.text) ?? []).toEqual(["before the stop"]);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(marker, { force: true });
+    dropNewTasks();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S72: a write the database refuses is tried again before anything is reattached", async () => {
+  const { reconcileOrphans, createTask } = await import("./orchestrator.ts");
+  const { db, runs, tasks } = await import("./db.ts");
+  const dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks(db);
+  const marker = path.join(DATA, "stop-all.pending");
+  try {
+    const created = await createTask({ title: "s72-refused", prompt: "p", agent: "codex", workdir: DATA_DIR, isolation: "none" });
+    if ("error" in created) throw new Error(created.error);
+    const taskId = created.task.id;
+    const runId = crypto.randomUUID();
+    runs.insert({ id: runId, taskId, agent: "codex", status: "running", startedAt: Date.now() - 5_000, endedAt: null, exitCode: null, tmuxSession: null } as never);
+    tasks.update(taskId, { column: "running", runId });
+    writeFileSync(marker, `${Date.now()}\n`, { mode: 0o600 });
+
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { call: (...a: unknown[]) => Promise<unknown>; op: (...a: unknown[]) => Promise<unknown> };
+    const real = { call: rpc.call.bind(rpc), op: rpc.op.bind(rpc) };
+    let refused = 0;
+    const once = (fn: (...a: unknown[]) => Promise<unknown>) => async (...a: unknown[]) => {
+      const text = JSON.stringify(a);
+      if (refused === 0 && text.includes(runId) && text.includes("cancelled")) {
+        refused += 1;
+        throw new Error("database is busy");
+      }
+      return fn(...a);
+    };
+    rpc.call = once(real.call);
+    rpc.op = once(real.op);
+    try {
+      await reconcileOrphans();
+    } finally {
+      rpc.call = real.call;
+      rpc.op = real.op;
+    }
+    await Bun.sleep(300);
+    expect(refused).toBe(1);
+    expect(runs.get(runId)?.status).toBe("cancelled");
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(marker, { force: true });
+    dropNewTasks();
+  }
 });

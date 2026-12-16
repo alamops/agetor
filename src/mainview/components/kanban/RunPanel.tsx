@@ -1842,6 +1842,10 @@ function RunPanelBody({
   const runActiveRef = useRef(false);
   const subagentActiveRef = useRef(false);
   const interactionPendingRef = useRef(false);
+  // A note that an earlier build's session holds the task sits on a finished run and goes when that session does, with no
+  // event of its own: the runs poll stays on while one shows (review M22).
+  const legacyNoted = runs.some((r) => !!r.legacyNote);
+  const legacyNotedRef = useRef(false);
   const runsPollKickRef = useRef<() => void>(() => {});
   const subagentsPollKickRef = useRef<() => void>(() => {});
   const runsPollEvaluateRef = useRef<() => void>(() => {});
@@ -1851,6 +1855,7 @@ function RunPanelBody({
     runActiveRef.current = latestRun?.status === "running";
     subagentActiveRef.current = subagentList.some((s) => s.status === "running");
     interactionPendingRef.current = interactions.length > 0;
+    legacyNotedRef.current = legacyNoted;
     // Re-arm (or re-suspend) both polls now that the activity picture changed
     // — e.g. the latest run just resolved (stop) or a subagent just finished
     // while the run was already idle (also stop; the reverse case, a run/
@@ -1858,7 +1863,7 @@ function RunPanelBody({
     // effects below, but this keeps both polls honest either way).
     runsPollEvaluateRef.current();
     subagentsPollEvaluateRef.current();
-  }, [latestRun?.status, subagentList, interactions.length]);
+  }, [latestRun?.status, subagentList, interactions.length, legacyNoted]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1913,7 +1918,7 @@ function RunPanelBody({
     // SSE event, so a change on the server side is never missed for long.
     const evaluate = () => {
       const shouldRun = !document.hidden
-        && (runActiveRef.current || subagentActiveRef.current || interactionPendingRef.current);
+        && (runActiveRef.current || subagentActiveRef.current || interactionPendingRef.current || legacyNotedRef.current);
       if (shouldRun === armed) return;
       armed = shouldRun;
       if (shouldRun) startTimer(); else stopTimer();
@@ -5116,6 +5121,33 @@ function RunPanelBody({
           background commands the host still runs, each with its own Stop. Both
           render nothing when there is nothing to say. */}
       <RunNotes runs={runs} events={events} />
+      {/* A session an earlier build left still holds the task and no run of it is live: the header has no Stop then,
+          and messages wait for the session (review M22). A followed run keeps its note in RunNotes and its own Stop. */}
+      {(() => {
+        const held = runs.find((r) => r.taskId === task.id && r.status !== "running" && r.legacyNote);
+        if (!held) return null;
+        return (
+          <div className="shrink-0 border-b border-border/60 px-3 py-2">
+            <Notice
+              tone="warning"
+              data-testid="run-legacy-held"
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="run-legacy-stop"
+                  onClick={() => void api.cancelRun(held.id).catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Could not stop the earlier session."))}
+                >
+                  Stop earlier session
+                </Button>
+              }
+            >
+              {held.legacyNote}
+            </Notice>
+          </div>
+        );
+      })()}
       <BackgroundCommands key={`background-commands-${task.id}`} taskId={task.id} enabled={shouldPollBackgroundCommands(task, kind)} />
 
       {/* Full-bleed section with inner padding, matching RunsList /

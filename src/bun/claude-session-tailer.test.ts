@@ -17,10 +17,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // Pin every home the code under test could touch before any dynamic import:
 // the tailer reaches db-async (and so db.ts) through claude-subagents.
 const root = mkdtempSync(path.join(tmpdir(), "agetor-tailer-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
 process.env.CODEX_HOME = path.join(root, "codex");
@@ -44,6 +47,7 @@ afterAll(() => {
     rmSync(path.join(root, entry), { recursive: true, force: true });
   }
   if (removed) rmSync(root, { recursive: true, force: true });
+  restoreEnv();
 });
 
 type Chunk = { stream: string; data: string; uuid?: string };

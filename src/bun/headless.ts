@@ -28,7 +28,7 @@ import { startApiServer, attachedClientCount, closeDictation } from "./server.ts
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
-import { applyQuitTasks, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } from "./quit-tasks.ts";
+import { applyQuitTasks, drainQuitCore, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } from "./quit-tasks.ts";
 import {
   writeCoreCreds,
   removeCoreCreds,
@@ -40,7 +40,7 @@ import { bootReadySignal } from "./boot-gate.ts";
 import { startTasksChangedPush } from "./task-change-push.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
 import { preferences, runs, setTaskDecorations, subagents } from "./db-async.ts";
-import { awaitDbReady, drainCoreForQuit } from "./boot-db.ts";
+import { awaitDbReady, type QuitDrainDeps } from "./boot-db.ts";
 import { countPendingForTask, pendingCountsByTask, preloadPipelineParents } from "./interactions.ts";
 import { countTerminals, terminalCountsByTask } from "./terminals.ts";
 import { CORE_EXIT_PARK, HANDOFF_LAUNCH_SETTLE_MS, launchedBy, resolveIdleTimeoutMs } from "./daemon-mode.ts";
@@ -210,7 +210,7 @@ let shutdownStopsTasks = false;
 function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTasks?: boolean } = {}): void {
   if (shuttingDown) {
     // A second request while a shutdown that keeps the tasks is running: the stronger choice wins, as in the app's quit
-    // (`applyQuitTasksStrongest`). The first sequence waits for it before the process exits.
+    // (`createQuitAgents`). The first sequence waits for it before the process exits (`drainAfterLateStop`).
     if (opts.stopTasks === true && !shutdownStopsTasks && !upgradeToStopTasks) {
       shutdownStopsTasks = true;
       daemonLog(`shutdown already running (${reason}): the request to stop the tasks is applied too`);
@@ -295,9 +295,25 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
     Promise.all([freezing, endingTasks, closingDictation]),
     Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
-    .then(() => Promise.race([upgradeToStopTasks ?? Promise.resolve(), Bun.sleep(SHUTDOWN_STOP_TASKS_WAIT_MS)]))
-    .then(() => drainCoreForQuit())
+    .then(() => drainAfterLateStop(() => upgradeToStopTasks))
     .finally(() => process.exit(code));
+}
+
+/**
+ * The tail of a shutdown: wait for the "stop the tasks" a later request added, then drain. One that arrives during the
+ * drain is waited for too (`drainQuitCore`), so the exit does not cut it off (S46).
+ */
+export function drainAfterLateStop(upgrade: () => Promise<void> | null, waitMs = SHUTDOWN_STOP_TASKS_WAIT_MS, drain: QuitDrainDeps = {}): Promise<void> {
+  const lateStop = async (): Promise<void> => {
+    const stopping = upgrade();
+    if (!stopping) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs);
+    });
+    await Promise.race([stopping, bound]).finally(() => clearTimeout(timer));
+  };
+  return lateStop().then(() => drainQuitCore(lateStop, drain));
 }
 
 export async function runDaemon(): Promise<void> {

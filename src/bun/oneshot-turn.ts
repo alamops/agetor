@@ -20,7 +20,7 @@ import { SESSION_DIED_STATUS_PREFIX, type AgentKind } from "../shared/types.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { runs } from "./db-async.ts";
 import { launchWhenFree, LaunchCancelledError, LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_FREE_STEP_MS, LAUNCH_FREE_WAIT_MS } from "./launch-wait.ts";
-import { cleanupHostFiles, endHostLeftovers, hostLiveness, stopHost } from "./host/registry.ts";
+import { cleanupHostFiles, endHostLeftovers, hostAgentGone, hostLiveness, stopHost } from "./host/registry.ts";
 import { cleanupHostFilesWhenDead } from "./claude-sdk-driver.ts";
 import { findHostsOfRun, OneshotHostLostError } from "./oneshot-host.ts";
 import { markDelivered, markUncertain } from "./queued-inputs.ts";
@@ -84,14 +84,16 @@ export function __liveOneshotRunIdsForTest(): string[] {
  * readable) sends `stop` into a client nobody reads, and would wait for an answer that never comes. The host is asked
  * once more through its own socket (2 s), then, when its pid, start time and command line match, it and its agent's tree
  * are ended (`stopHost` with `force`). A host verified alive or dead is left to the normal stop. Returns whether the host
- * is gone after it (so the run can settle); false when it could not be ended or was not unknown.
+ * and its agent are verified gone after it (so the run can settle); false when one could not be, or the host was not unknown.
  */
 export async function forceEndUnknownHost(dataDir: string, hostId: string): Promise<boolean> {
   if (hostId === "") return false;
   const live = await hostLiveness(dataDir, hostId).catch(() => null);
   if (live === null || live.kind !== "unknown") return false;
   const ended = await stopHost(dataDir, hostId, { force: true }).catch(() => null);
-  return ended !== null && (ended.kind === "ended" || ended.kind === "stopped" || ended.kind === "not-running");
+  const gone = ended !== null && (ended.kind === "ended" || ended.kind === "stopped" || ended.kind === "not-running");
+  // `not-running` is said of the host alone (S53).
+  return gone && await hostAgentGone(dataDir, hostId).catch(() => false);
 }
 
 export interface SuperviseOptions {
@@ -112,6 +114,8 @@ export interface SuperviseOptions {
   onChunk: ChunkHandler;
   /** How a Stop ends a host that cannot be verified (§7.2); the default is `forceEndUnknownHost` on `dataDir`. A test passes its own. */
   forceEnd?: (hostId: string) => Promise<boolean>;
+  /** Test seam: how long the end of a lost host's leftovers waits on a process it cannot verify, and how often it asks again. */
+  leftoverWait?: { unverifiedWaitMs?: number; retryMs: number };
 }
 
 /**
@@ -151,7 +155,13 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
       } catch (err) {
         if (!(err instanceof OneshotHostLostError)) throw err;
         // The host is gone and its log holds no end of the run. Whatever the agent left running is ended first (§3.5).
-        await Promise.resolve().then(() => endHostLeftovers(o.dataDir, err.hostId)).catch(() => undefined);
+        await Promise.resolve().then(() => endHostLeftovers(o.dataDir, err.hostId, o.leftoverWait)).catch(() => undefined);
+        // S53: a stopped run settles only once the agent is verified gone. No time limit: it may still be working.
+        for (let said = false; killed && !detached && !(await hostAgentGone(o.dataDir, err.hostId).catch(() => false)); said = true) {
+          if (!said) o.onChunk("status", "Stop could not end the agent or check that it is gone: it may still be working. The run stays open until that can be checked; deleting the task gives up on it.");
+          await new Promise((r) => setTimeout(r, o.leftoverWait?.retryMs ?? 2_000));
+          await Promise.resolve().then(() => endHostLeftovers(o.dataDir, err.hostId, { ...o.leftoverWait, unverifiedWaitMs: 0, quiet: true })).catch(() => undefined);
+        }
         if (killed || detached) return 1; // a Stop, or a quit that keeps tasks: nothing to start or fail here
         if (!err.sawStarting && o.restart) {
           const next = await o.restart().catch((e: unknown) => {
@@ -167,6 +177,7 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
             void removeLostHostFiles(o.dataDir, err.hostId);
             continue;
           }
+          if (killed) return 1; // a Stop ended the wait for the new host: the run is cancelled, never orphaned
         }
         if (err.sawStarting && !err.sawLaunched && o.messageId !== null) {
           // A one-shot agent may have taken the prompt: never sent again by itself, the user decides (P10 is Claude's only).

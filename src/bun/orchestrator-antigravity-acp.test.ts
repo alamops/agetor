@@ -5,8 +5,10 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 /*
  * Assembled flow for Antigravity over ACP (docs/architecture/harness-antigravity.md):
@@ -17,7 +19,13 @@ import { randomUUID } from "node:crypto";
 
 const DATA_DIR = mkdtempSync("/tmp/agt-agy-orch-");
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-const WORK = mkdtempSync("/tmp/agt-agy-orch-work-");
+// The stub agent runs on a real agent host: HOME and the other agents' folders are this file's own (S40).
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) for (const [k, d] of [["HOME", "home"], ["CLAUDE_CONFIG_DIR", "claude"], ["CODEX_HOME", "codex"]] as const) {
+  process.env[k] = path.join(DATA_DIR, "pinned-" + d);
+  mkdirSync(process.env[k]!, { recursive: true });
+}
+const WORK = mkdtempSync(path.join(tmpdir(), "agt-agy-orch-work-")); // the `agy` stub: inside this run's temp folder (N44)
 
 const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts");
 const WRAPPER = path.join(WORK, "agy");
@@ -49,6 +57,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
+  restorePins();
   const { rmTestDataDir } = await import("./test-data-dir.ts");
   rmTestDataDir(DATA_DIR);
 });
@@ -134,6 +143,12 @@ async function nextRun(taskId: string, ...seen: string[]) {
 async function userLines(runId: string): Promise<string[]> {
   const { runs } = await import("./db.ts");
   return runs.events(runId).filter((e) => e.stream === "user").map((e) => e.data);
+}
+
+/** The run that delivered the queued message `text`: the order messages were sent in. */
+async function deliveringRun(taskId: string, text: string): Promise<string | null | undefined> {
+  const { queuedInputs } = await import("./db.ts");
+  return queuedInputs.list(taskId, { includeDelivered: true }).find((m) => m.raw === text)?.deliveredRunId;
 }
 
 async function settled(taskId: string, runId: string, status = "succeeded") {
@@ -491,9 +506,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up sent mid-turn", () => {
     const second = await nextRun(taskId, runId);
     const third = await nextRun(taskId, runId, second.id);
     expect(promptsOf(log)).toEqual(["__stub_permission__", big, "small"]);
-    // "small" never was a steer: an ordinary queued line, echoed on its own run.
+    // "small" never was a steer: an ordinary queued line. Both bubbles are written once, on the run they were typed on; the
+    // turns that send them write none, and the queue rows name the order they went in.
+    expect(await userLines(runId)).toEqual(["__stub_permission__", big, "small"]);
     expect(await userLines(second.id)).toEqual([]);
-    expect(await userLines(third.id)).toEqual(["small"]);
+    expect(await userLines(third.id)).toEqual([]);
+    expect(await deliveringRun(taskId, big)).toBe(second.id);
+    expect(await deliveringRun(taskId, "small")).toBe(third.id);
   });
 
   /** A turn that has taken "also commit and push" and not finished it: the

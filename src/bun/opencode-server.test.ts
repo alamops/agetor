@@ -4,11 +4,14 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { setupOpencodeServerSuite } from "./opencode-server-test-util.ts";
 
-// Split from direct-host tests (opencode-server-direct.test.ts) so CI runs both
-// host suites in parallel.
-const { __forTest } = await setupOpencodeServerSuite("host");
+// Split from direct-host tests (opencode-server-direct.test.ts) so CI runs both host suites in parallel. The host suite
+// is split again so each file fits CI's unit limit: this file runs its `lifecycle` part, opencode-server-adopt.test.ts
+// and opencode-server-restart.test.ts the other two (`setupOpencodeServerSuite`).
+const { __forTest } = await setupOpencodeServerSuite("host", ["lifecycle"]);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the health probe reads a capped body (S13)", () => {
   afterEach(() => {
@@ -118,5 +121,25 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("id handling", () => {
     expect(out).not.toContain("Zm9v");
     expect(out).not.toContain("sekret!");
     expect(__forTest.redact('{"password":"q1","OPENCODE_PASSWORD": "q2"}')).toBe('{"password":"[redacted]","OPENCODE_PASSWORD": "[redacted]"}');
+  });
+});
+
+// Bun 1.3.10 implements `expect(p).rejects` and `.resolves` by running the event loop from inside the matcher call. This suite's
+// promises connect to real agent hosts (`Bun.connect`), and after connects made inside that nested loop the runtime segfaulted at a
+// later connect, which took the whole file down (review B3d). The suite awaits the promise itself instead (`expectRejects`).
+describe("the manager's suite never awaits through bun's .rejects or .resolves (B3d)", () => {
+  // The test's name predates the split: every file that imports the suite is read, however many there are.
+  test("neither this file's suite nor its two entry files use them", () => {
+    const util = "opencode-server-test-util.ts";
+    const entries = readdirSync(import.meta.dir).filter(
+      (n) => n.endsWith(".test.ts") && readFileSync(path.join(import.meta.dir, n), "utf8").includes(`from "./${util}"`),
+    );
+    expect(entries).toEqual(
+      expect.arrayContaining(["opencode-server-adopt.test.ts", "opencode-server-direct.test.ts", "opencode-server-restart.test.ts", "opencode-server.test.ts"]),
+    );
+    const files = [util, ...entries];
+    // Over the whole file: a chain wrapped onto the next line counts too (N36).
+    const uses = files.filter((file) => /\)\s*\.(rejects|resolves)\s*\./.test(readFileSync(path.join(import.meta.dir, file), "utf8")));
+    expect(uses).toEqual([]);
   });
 });

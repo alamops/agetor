@@ -146,6 +146,10 @@ export async function createKill1Harness(o: Kill1Options) {
       AGETOR_GEMINI_BIN: shimPaths.gemini,
       AGETOR_COPILOT_BIN: shimPaths.copilot,
       AGETOR_OPENCODE_BIN: shimPaths.opencode1,
+      // The kinds with no shim here: unpinned, the core's harness checks would run whatever is on PATH.
+      AGETOR_CURSOR_BIN: "/nonexistent/agetor-test-cursor",
+      AGETOR_FX_BIN: "/nonexistent/agetor-test-fx",
+      AGETOR_ANTIGRAVITY_BIN: "/nonexistent/agetor-test-agy",
       AGETOR_HARNESS_AUTO_ENABLE: "0",
       AGETOR_HEADLESS_NOTIFICATIONS: "1",
       AGETOR_NOTIFIER_BIN: NOTIFIER,

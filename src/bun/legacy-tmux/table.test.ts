@@ -31,7 +31,7 @@
 //                                                            every held session" and "a plain quit or a daemon stop keeps a followed old session
 //                                                            working (7.5); only an explicit stop-tasks choice ends it"
 //   Row 10 new message for such a task                       claude.test.ts "a new message for the task waits on whenGone (the old session is
-//                                                            still there)"; claude-sdk-driver.test.ts "a message for a task whose old session still
+//                                                            still there)"; claude-sdk-driver-boot.test.ts "a message for a task whose old session still
 //                                                            works is saved with its raw text and waits; an idle-only send is refused; it goes
 //                                                            through a host when the old session is gone"; orchestrator-oneshot-host.test.ts (the
 //                                                            old one-shot's queue gate)

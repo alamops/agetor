@@ -3,7 +3,8 @@
 //   oneshot <exitCode>         read stdin to EOF, print `got:<text>` and a line on stderr, exit
 //   acp [perm] [delay=<ms>]    JSON-RPC lines on stdio: initialize, session/new, session/prompt (with
 //                              an optional permission request first), debug/env; exits on EOF
-//   spam <bytes> <lineBytes>   write that much output in lines of that size, then exit 0
+//   spam <bytes> <lineBytes> [gate]  write that much output in lines of that size, then exit 0; with `gate`, wait for
+//                              that file first (at most two minutes, so a failed test leaves nothing behind)
 //   bigline <bytes> [char] [tail]  one line of that size (of `char`, default y), then `after` if tail is given; exit 0
 //   sleep                      print `ready` and wait; SIGTERM ends it
 //   stubborn                   print `ready`, ignore SIGTERM
@@ -85,6 +86,8 @@ if (mode === "oneshot") {
   process.stdin.on("end", () => process.exit(0));
 } else if (mode === "spam") {
   await writeBig(Number(args[0]), Number(args[1] ?? 100));
+  const gate = args[2];
+  if (gate) for (let i = 0; i < 6000 && !(await Bun.file(gate).exists()); i += 1) await Bun.sleep(20);
   process.exit(0);
 } else if (mode === "bigline") {
   const n = Number(args[0]);

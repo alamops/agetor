@@ -11,8 +11,11 @@
 
 import type { QuitTasksChoice } from "../shared/types.ts";
 import { detachOneshotHostsOnQuit, stopAllOnQuit } from "./orchestrator.ts";
-import { QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } from "./quit-budget.ts";
+import { QUIT_DRAIN_MAX_MS, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS, QUIT_TASKS_MAX_MS } from "./quit-budget.ts";
 import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
+import { drainCoreForQuit, type QuitDrainDeps } from "./boot-db.ts";
+import type { BeforeQuitDecision, BeforeQuitDeps } from "./quit-launch-gate.ts";
+import { closeDb } from "./db-async.ts";
 
 export { QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS };
 
@@ -34,13 +37,61 @@ const realDeps: QuitTasksDeps = {
 };
 
 /**
- * The agents' part of a quit sequence, reading the choice again when it is done: a "Stop all" asked for while a keeping quit
- * was already closing the connections still stops every task (S46). A choice that is already "stop" is applied once.
+ * The agents' part of one quit sequence. `apply` applies the strongest choice asked for so far that has not been applied
+ * yet: "keep" once, then "stop" once if a "Stop all" arrived meanwhile. The quit calls it in its effects and again from
+ * the drain (`drainQuitCore`), so a choice made at any point of the sequence is honoured (S46). Calls run one after the
+ * other; a "stop" that was applied is never applied again.
  */
-export async function applyQuitTasksStrongest(current: () => QuitTasksChoice, deps?: QuitTasksDeps): Promise<void> {
-  const first = current();
-  await applyQuitTasks(first, deps);
-  if (first !== "stop" && current() === "stop") await applyQuitTasks("stop", deps);
+export function createQuitAgents(current: () => QuitTasksChoice, deps?: QuitTasksDeps): { apply(): Promise<void> } {
+  let applied: QuitTasksChoice | null = null;
+  let last: Promise<void> = Promise.resolve();
+  const step = async (): Promise<void> => {
+    for (;;) {
+      const wanted: QuitTasksChoice = current() === "stop" ? "stop" : "keep";
+      if (applied === "stop" || applied === wanted) return;
+      applied = wanted;
+      await applyQuitTasks(wanted, deps);
+    }
+  };
+  return {
+    apply: () => {
+      last = last.then(step);
+      return last;
+    },
+  };
+}
+
+/**
+ * The drain of a quit (`drainCoreForQuit`), still honouring a "Stop all" chosen while it runs (S46). Stop all writes the
+ * runs and moves the queues, so `lateStop` runs after the log flush and before the database closes. It runs once more
+ * after the close: a choice made while the database was closing still ends the agents' hosts (that part reads only their
+ * files), and the next boot settles their rows from the hosts' logs.
+ */
+export async function drainQuitCore(lateStop: () => Promise<void>, deps: QuitDrainDeps = {}): Promise<void> {
+  const close = deps.close ?? closeDb;
+  await drainCoreForQuit({
+    ...deps,
+    close: async (opts) => {
+      await lateStop();
+      await close(opts);
+    },
+    maxMs: deps.maxMs ?? QUIT_DRAIN_MAX_MS + QUIT_TASKS_MAX_MS,
+  });
+  await lateStop();
+}
+
+/**
+ * `before-quit` while the quit sequence is already running: nothing is asked and nothing is held, whatever the quit is.
+ * Electrobun's Windows updater calls `quit()` twice and the second one finds the force-quit flag spent, so asking there
+ * showed the quit dialog in the middle of an update, where "Stop all" stopped every task (S59). What the quit carries is
+ * still consumed and handed to the sequencer, which keeps the stronger choice (S46).
+ */
+export function decideWhileQuitting(deps: BeforeQuitDeps): BeforeQuitDecision {
+  const forced = deps.consumeForceQuit();
+  const completely = deps.consumeQuitCompletely() || forced?.completely === true;
+  const requestedStop = deps.consumeQuitStopTasks();
+  const tasks: QuitTasksChoice = forced?.tasks === "stop" || requestedStop ? "stop" : "keep";
+  return { kind: "allow", completely, stopSupervisor: completely && deps.hasSupervisor, tasks };
 }
 
 function bounded(p: Promise<unknown>, ms: number): Promise<void> {

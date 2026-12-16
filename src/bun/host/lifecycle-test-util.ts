@@ -10,7 +10,8 @@ import path from "node:path";
 import type { GlobalEvent } from "../../shared/types.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 
-setDefaultTimeout(150_000);
+// Both lifecycle files share this module's one instance in a `bun test` process of several files: everything a file needs
+// again after the one before it cleaned up is in `pinEnv` or `installHooks`, never only at the top level here.
 
 export const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "lc-")));
 const DATA_DIR = path.join(ROOT, "data");
@@ -23,6 +24,7 @@ const restoreEnv = snapshotTestEnv([
   "AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS",
   "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_CLAUDE_BIN", "AGETOR_HOST_STATE_CHECK_MS",
 ]);
+const { claudeStubPath, readStubLog, stubIn } = await import("../fixtures/claude/index.ts");
 function pinEnv(): void {
   for (const d of [DATA_DIR, CONFIG, ALT_CONFIG, path.join(ROOT, "home"), path.join(ROOT, "codex")]) mkdirSync(d, { recursive: true });
   writeFileSync(path.join(CONFIG, ".claude.json"), "{}"); // an account that has been used: the login pre-flight reads it
@@ -37,13 +39,11 @@ function pinEnv(): void {
   process.env.AGETOR_CLAUDE_ARGS = "";
   process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
   process.env.AGETOR_HOST_STATE_CHECK_MS = "600000"; // a host whose `.json` is held away must not end itself meanwhile
+  process.env.AGETOR_CLAUDE_BIN = claudeStubPath(); // never the installed `claude`: `restoreEnv` takes this back after each file
+  // A host process that waits for a file before it does anything (BUN_OPTIONS=--preload): the "host starting" state.
+  writeFileSync(PRELOAD, `import { existsSync } from "node:fs";\nwhile (existsSync(${JSON.stringify(HOLD)})) await Bun.sleep(20);\n`);
 }
 pinEnv();
-// A host process that waits for a file before it does anything (BUN_OPTIONS=--preload): the "host starting" state.
-writeFileSync(PRELOAD, `import { existsSync } from "node:fs";\nwhile (existsSync(${JSON.stringify(HOLD)})) await Bun.sleep(20);\n`);
-
-const { claudeStubPath, readStubLog, stubIn } = await import("../fixtures/claude/index.ts");
-process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 const { pidAlive } = await import("./host-test-util.ts");
 // `db.ts` is the synchronous module tests keep (production code may not import it, and this file is not a `.test.ts`): the test
 // file imports it after this module has pinned the environment and hands it over here.
@@ -76,6 +76,7 @@ export const resume: number[] = []; // hosts this file froze: continued (or kill
 
 /** Registers the hooks of one test file: one set per file, so every file leaves nothing behind. */
 export function installHooks(): void {
+  setDefaultTimeout(150_000); // per file: a call at this module's top level would reach only the file that loaded it first
   beforeAll(async () => {
     pinEnv();
     driver.__setHostEnvForTest(FAST_HOST);

@@ -1050,12 +1050,6 @@ interface FxSessionState {
    *  instead of going through the normal allow/reject policy, per ACP's
    *  cancellation contract. */
   cancelRequested: boolean;
-  /** The turn settled on a record the log already held (or while the replay still ran): its end is the log's, not
-   *  this core's own. */
-  settledInReplay: boolean;
-  /** The highest record number delivered as part of the replay (-1: none). A turn that ends on a record at or
-   *  below it ended before this core read the log, even when the awaiting code resumes after the replay is over. */
-  lastReplaySeq: number;
   resolveDone: (code: number) => void;
   /** Resolves the moment `resolveDone` fires — the same promise returned to
    *  the caller as `SpawnedAgent.done`, kept on state as well so
@@ -1309,7 +1303,6 @@ function deliver(state: FxSessionState, chunks: FxChunk[]): void {
 function handleLine(state: FxSessionState, line: string, meta: AcpLineMeta): void {
   if (state.detached) return;
   state.curSeq = meta.seq;
-  if (meta.replay && meta.seq > state.lastReplaySeq) state.lastReplaySeq = meta.seq;
   const trimmed = line.trim();
   if (!trimmed) return;
   let msg: AcpEnvelope;
@@ -2541,7 +2534,6 @@ function settleFx(state: FxSessionState, code: number): void {
     /* settlement proceeds regardless */
   }
   state.resolved = true;
-  state.settledInReplay = state.transport.replaying || state.rowSeq <= state.lastReplaySeq;
   if (state.graceTimer) clearTimeout(state.graceTimer);
   // Identity-checked: a cross-kind agent switch or a fresh turn on the same
   // task can already have replaced this taskId's map entry with a newer
@@ -3645,9 +3637,6 @@ export interface FxAgent extends SpawnedAgent {
   /** Fold a follow-up into the running turn. Over a host `msg` (the `queued_inputs` id) is required: without it the
    *  steer is declined and the caller queues it. */
   steer: (line: string, msg?: string) => boolean;
-  /** `done` settled while the log was still being replayed: the turn ended before this core read it, so the effects
-   *  of its end (a paused run's auto-resume, `noteFxRunSettled`) are not this core's to run a second time. */
-  settledInReplay: () => boolean;
 }
 
 /**
@@ -3669,7 +3658,7 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     const [bin] = opts.argv;
     if (!bin) {
       opts.onChunk("stderr", "fx acp: empty argv — nothing to spawn", undefined);
-      return { kill: () => { /* nothing to kill */ }, steer: () => false, settledInReplay: () => false, done: Promise.resolve(1) };
+      return { kill: () => { /* nothing to kill */ }, steer: () => false, done: Promise.resolve(1) };
     }
     ensureLogDirForArgv(opts.argv);
     // The child goes through `coreSpawn` (the one place that disclaims and scrubs the master API token from `env`).
@@ -3724,8 +3713,6 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     ended: false,
     killRequested: false,
     cancelRequested: false,
-    settledInReplay: false,
-    lastReplaySeq: -1,
     resolveDone,
     done,
   };
@@ -3827,7 +3814,6 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     // delivered as a fresh turn (new process, `--resume`-equivalent via
     // `session/resume`/`session/load`), same as cursor/gemini.
     steer: (line: string, msg?: string) => steerFx(state, line, msg),
-    settledInReplay: () => state.settledInReplay,
     done,
   };
 }
@@ -4048,7 +4034,7 @@ async function defaultMcpServers(stepTaskId: string): Promise<AcpMcpServerHttp[]
 /**
  * Join a running or dead fx host after a core restart (§3.3 rows 4 to 8): build the driver from the frozen options
  * the host holds and the first prompt, and replay the log from record 1 through it (§3.1). The result reports
- * through `agent.done` (the run's real end, from the log; `agent.settledInReplay()` says it was read from the log),
+ * through `agent.done` (the run's real end, from the log),
  * `transport.restartNeeded` (§3.3 row 6: nothing was sent, start the run again) and `transport.onGone` (the host
  * died; `done` has settled only if the log held an `exit`: otherwise §3.3 row 8 is T60's). The step token is
  * minted again here: the driver never reads it from the log (the host redacted it before it wrote a line).

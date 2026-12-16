@@ -8,6 +8,8 @@ import path from "node:path";
 
 // Pin every home the code under test could resolve to, before anything else loads.
 const root = mkdtempSync(path.join(tmpdir(), "cstub-test-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
@@ -17,13 +19,15 @@ import type { ParsedJsonlEvent } from "../../claude-transcript.ts";
 import { claudeStubEnv, claudeStubPath, readTranscript, STUB_MARKERS, STUB_PLAN_TEXT, STUB_QUESTION, stubIn, transcriptPath } from "./index.ts";
 import { makeStubDirs, quiet, StubProc, STREAM_ARGS, type Msg } from "./claude-stub-test-util.ts";
 import { coreSpawnSync } from "../../core-spawn.ts";
+import { snapshotTestEnv, rmTestRoot } from "../../test-data-dir.ts";
 
 // The real parser and the real path rule, loaded after the pins above.
 const { mapJsonlEventToChunks, isEndOfTurnEvent, taskNotificationContent } = await import("../../claude-transcript.ts");
 const { jsonlPathFor } = await import("../../claude-session-path.ts");
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmTestRoot(root, path.join(root, "data"));
+  restoreEnv();
 });
 
 let counter = 0;

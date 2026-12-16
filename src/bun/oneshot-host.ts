@@ -314,8 +314,8 @@ export interface OneshotHostAgent extends SpawnedAgent {
   /** Send `stop` and wait for the agent's `exit` record. True when it was seen (or the run was over), false
    *  when `timeoutMs` passed first (the host may be unreachable: the stop stays queued and is sent on reconnect). */
   stop(timeoutMs?: number): Promise<boolean>;
-  /** Ask the host to end the agent's own process and nothing it started (`leaderOnly`): the stop of a lingering agent, whose background
-   *  commands are the user's to end. A no-op once the run has ended. */
+  /** Ask the host to end the agent's own process and nothing it started (`leaderOnly`): the stop of a lingering agent. Its background
+   *  commands keep running, and nothing of Agetor's ends them afterwards (the user does, by other means). A no-op once the run has ended. */
   stopLeader(): void;
   /** Close the connection and nothing else: the run goes on in its host (a core that quits and keeps its agents). */
   detach(): void;
@@ -385,7 +385,8 @@ interface FinishedHook {
 
 function wire(dataDir: string, hostId: string, client: HostClient | null, run: OneshotRun, stopId: string, finished: FinishedHook): OneshotHostAgent {
   // The turn ended in the stream (the run settled). An agent that has not exited a moment later lingers: ask the
-  // host to end that process (and only it: a background command the agent started is the user's to stop, §7.8).
+  // host to end that process (and only it: a background command the agent started keeps running, and nothing of Agetor's ends it
+  // afterwards, agent-host.md "No clock ends work").
   // A host that cannot be reached keeps the command queued for the reconnect.
   const stopLeader = (): void => {
     if (!client || run.hasEnd) return;

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import {
@@ -185,7 +185,9 @@ test.describe("stack account switching (shared backend)", () => {
     await startTaskApi(backend, taskId);
     await waitForTask(backend, taskId, "swapped to the backup", (t) => t.agent === b && t.column === "review");
     const sessionId = `fake-swap-${taskId}`;
-    const slug = backend.dataDir.replace(/[^a-zA-Z0-9]/g, "-");
+    // Claude runs with the resolved directory as its cwd (macOS reaches its temp folder through a symlink), so the
+    // transcript folder is named after the real path.
+    const slug = realpathSync(backend.dataDir).replace(/[^a-zA-Z0-9]/g, "-");
     expect(existsSync(path.join(roots.b, "projects", slug, `${sessionId}.jsonl`))).toBe(true);
 
     // Hold the account PATCH so the pending state is observable, not a flash.

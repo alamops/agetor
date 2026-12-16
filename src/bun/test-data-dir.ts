@@ -1,4 +1,5 @@
 // Test-only helper (imported only from *.test.ts; tree-shaken out of the bundle like github-test-util.ts).
+import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
@@ -63,5 +64,17 @@ export function snapshotTestEnv(keys: readonly string[]): () => void {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  };
+}
+
+/** One database serves every file of a `bun test` process, and a row a file leaves behind is read by the
+ *  files after it (the boot reconcile counts every `running` run). Call once `db.ts` is imported and before
+ *  the file's first insert; run the returned function in `afterAll`: it deletes the tasks added since, and
+ *  their runs, events, subagents and queued messages cascade with them. */
+export function snapshotTestTasks(db: Pick<Database, "query" | "run">): () => void {
+  const ids = () => (db.query("SELECT id FROM tasks").all() as Array<{ id: string }>).map((r) => r.id);
+  const before = new Set(ids());
+  return () => {
+    for (const id of ids()) if (!before.has(id)) db.run("DELETE FROM tasks WHERE id = ?", [id]);
   };
 }

@@ -13,7 +13,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
+import { rmTestRoot, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 // Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
 // CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
@@ -26,6 +26,8 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { fxAcpStubArgv, fxAcpStubEnv, readFxAcpCapture } = await import("./fixtures/fx/acp-stub.ts");
 const { db, runs, tasks } = await import("./db.ts");
+// The rows this file adds would be read by later files of the same process (S60).
+const dropNewTasks = snapshotTestTasks(db);
 const { makeTask } = await import("../cli/test-fixtures.ts");
 const { appendAndEmit } = await import("./run-emit-queue.ts");
 const { readHostLog } = await import("./host/log.ts");
@@ -63,6 +65,7 @@ afterAll(() => {
       /* gone */
     }
   }
+  dropNewTasks();
   restoreEnv();
   for (const d of dirs) {
     if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
@@ -1089,7 +1092,6 @@ describe.skipIf(WINDOWS_SKIP)("the step token never reaches the host's files", (
     disposers.push(() => r.agent.dispose());
     expect(await finish({ agent: r.agent, transport: r.transport, chunks })).toBe(1);
     expect(asked).toEqual([STEP]);
-    expect(r.agent.settledInReplay()).toBe(true);
     expect(normalized(run.runId)).toEqual(expected); // none added, none changed
     expect(filesHolding(run.dataDir, TOKEN)).toEqual([]);
     // fx was asked for the session once: the replayed request was held, not sent
@@ -1132,7 +1134,6 @@ describe.skipIf(WINDOWS_SKIP)("a settled run never starts a second auto-resume",
     const liveA = await attach(a1);
     expect(await finish(liveA)).toBe(1);
     liveA.transport.dispose();
-    expect(liveA.agent.settledInReplay()).toBe(false); // a live settle: the caller records the pause
     const rowsA = rowsOf(a1.runId);
     const payloadA = await lastRecovery(a1.runId);
     expect(payloadA?.state).toBe("paused");
@@ -1151,13 +1152,11 @@ describe.skipIf(WINDOWS_SKIP)("a settled run never starts a second auto-resume",
     expect(stubMethod(b1.capture, "session/prompt")).toHaveLength(1);
 
     // A core restarts, replays both logs into their own runs. Nothing is saved twice or differently, the latest
-    // run's last sentinel stays not resumable, and neither replay is a live settle (so `noteFxRunSettled` is skipped).
+    // run's last sentinel stays not resumable (the core records a replayed end too; `recordFxPause` is idempotent).
     const replayA = await attach(a1);
     expect(await finish(replayA)).toBe(1);
-    expect(replayA.agent.settledInReplay()).toBe(true);
     const replayB = await attach(b1);
     expect(await finish(replayB)).toBe(0);
-    expect(replayB.agent.settledInReplay()).toBe(true);
     expect(rowsOf(a1.runId)).toEqual(rowsA);
     expect(rowsOf(b1.runId)).toEqual(rowsB);
     expect(isFxRecoveryResumable(await lastRecovery(b1.runId))).toBe(false);
@@ -1178,10 +1177,9 @@ describe.skipIf(WINDOWS_SKIP)("a settled run never starts a second auto-resume",
     const payload = await lastRecovery(fresh.runId);
     expect(payload?.state).toBe("paused");
     expect(isFxRecoveryResumable(payload)).toBe(true);
-    expect(b.agent.settledInReplay()).toBe(true);
   }, 60_000);
 
-  test("every replayed log of a settled run reports settledInReplay, whichever way the turn ended, however late its awaiting code resumes", async () => {
+  test("every replayed log of a settled run ends with the log's own result, whichever way the turn ended", async () => {
     for (const [scenario, opts, code] of [
       ["happy", {}, 0],
       ["recovery", {}, 1],
@@ -1191,7 +1189,6 @@ describe.skipIf(WINDOWS_SKIP)("a settled run never starts a second auto-resume",
       const records = hostRecords(l.dataDir, l.hostId);
       const d = drive(l, records, newRun());
       expect(await finish(d)).toBe(code);
-      expect(d.agent.settledInReplay()).toBe(true);
     }
   }, 120_000);
 
@@ -1397,12 +1394,6 @@ describe.skipIf(WINDOWS_SKIP)("the entry points T60 calls", () => {
       expect(fx.parseFrozenFxDriver(bad)).toBeNull();
     }
     run.agent.dispose();
-  }, 60_000);
-
-  test("a replay of a run is not a live settle, and a live run is: settledInReplay tells T60 whether to record the pause", async () => {
-    const run = await startOnHost("recovery");
-    expect(await finish(run)).toBe(1);
-    expect(run.agent.settledInReplay()).toBe(false);
   }, 60_000);
 });
 

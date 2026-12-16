@@ -136,6 +136,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans marks running rows as orphane
   const taskId = `task-orphan-${randomUUID()}`;
   const runId = `run-orphan-${randomUUID()}`;
   const now = Date.now();
+  // The pass is global: whatever `running` rows another file left are settled first, so the counts below are this row's (S60).
+  await reconcileOrphans();
   tasks.insert({
     id: taskId,
     title: "stuck",

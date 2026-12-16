@@ -2,11 +2,18 @@
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 4 and 6, P7).
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
+
+// The hosts this file runs in-process set the process-wide disclaim switch.
+const restoreDisclaimSwitch = snapshotDisclaimSwitch();
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "aacp-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -18,7 +25,11 @@ const { describeAnswer } = await import("./acp-mode.ts");
 
 const dirs: string[] = [ROOT];
 afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 400, pipeDrainMs: 300, exitFlushMs: 300 };
@@ -249,3 +260,66 @@ describe("rule 6: acp with no core connected", () => {
     expect(recs.some((r) => r.k === "fail")).toBe(false);
   });
 });
+
+// S31: a secret a model quotes back arrives cut in two (or more) records, so no single line holds it whole.
+describe("a secret split across output records", () => {
+  const SECRET = "AIzaSyTEST-key-0123456789abcdef";
+  const chunk = (text: string, kind = "agent_message_chunk") =>
+    rpc({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: kind, content: { type: "text", text } } } });
+  const textOf = (line: string): string => (JSON.parse(line) as { params: { update: { content: { text: string } } } }).params.update.content.text;
+
+  /** Ordinary output that must reach the log byte for byte, spacing and escapes included. */
+  const ORDINARY = [
+    '{ "jsonrpc": "2.0",  "method": "session/update", "params": { "sessionId": "s1", "update": { "sessionUpdate": "plan", "entries": [] } } }',
+    chunk(`Google keys start like ${SECRET.slice(0, 7)}`), // shorter than the least prefix that is hidden
+    chunk("ea leaves and nothing else"),
+    chunk("café \"quoted\" \\ back"),
+  ];
+  const SPLIT = [
+    chunk(`one ${SECRET.slice(0, 16)}`),
+    rpc({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2 } } }),
+    chunk(`${SECRET.slice(16)} end.`),
+    // three records
+    chunk(`two ${SECRET.slice(0, 10)}`, "agent_thought_chunk"),
+    chunk(SECRET.slice(10, 20), "agent_thought_chunk"),
+    chunk(`${SECRET.slice(20)} end.`, "agent_thought_chunk"),
+    // small pieces: hidden from the piece that makes eight characters on
+    chunk(`three ${SECRET.slice(0, 5)}`),
+    chunk(SECRET.slice(5, 12)),
+    chunk(SECRET.slice(12, 18)),
+    chunk(`${SECRET.slice(18)} end.`),
+  ];
+  const ERR = [`warning: key ${SECRET.slice(0, 12)}`, `${SECRET.slice(12)} was used`];
+
+  async function printed(mode: "acp" | "oneshot" | "server"): Promise<{ out: string[]; err: string[] }> {
+    const dd = makeDataDir("aa-");
+    dirs.push(dd);
+    const script = path.join(dd, "print.ts");
+    writeFileSync(script, `process.stdout.write(${JSON.stringify([...ORDINARY, ...SPLIT].map((l) => `${l}\n`).join(""))});\nprocess.stderr.write(${JSON.stringify(ERR.map((l) => `${l}\n`).join(""))});\n`);
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode, argv: [process.execPath, script], cwd: dd, acp: { autoReply: { kind: "none" }, redact: [SECRET] } }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const recs = readRecords(dd, id) as unknown as Rec[];
+    return { out: recs.filter((r) => r.k === "out").map((r) => r.line!), err: recs.filter((r) => r.k === "err").map((r) => r.line!) };
+  }
+
+  for (const mode of ["acp", "oneshot", "server"] as const) {
+    test(`${mode} mode: no part of it of eight characters or more reaches the log, and ordinary output is untouched`, async () => {
+      const { out, err } = await printed(mode);
+      expect(out.slice(0, ORDINARY.length)).toEqual(ORDINARY);
+      const split = out.slice(ORDINARY.length);
+      expect(split).toHaveLength(SPLIT.length);
+      const log = [...split, ...err].join("\n");
+      for (let from = 0; from + 8 <= SECRET.length; from++) expect(log).not.toContain(SECRET.slice(from, from + 8));
+      expect(split[1]).toBe(SPLIT[1]!);
+      // What a reader joins back: one marker where the secret was.
+      expect(textOf(split[0]!) + textOf(split[2]!)).toBe("one [redacted] end.");
+      expect([3, 4, 5].map((i) => textOf(split[i]!)).join("")).toBe("two [redacted] end.");
+      expect([6, 7, 8, 9].map((i) => textOf(split[i]!)).join("")).toBe(`three ${SECRET.slice(0, 5)}[redacted] end.`);
+      expect(err).toEqual(["warning: key [redacted]", " was used"]);
+    }, 30_000);
+  }
+});
+
+afterAll(() => restoreDisclaimSwitch());

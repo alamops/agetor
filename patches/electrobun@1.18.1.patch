@@ -1,8 +1,8 @@
 diff --git a/dist/api/bun/core/Updater.ts b/dist/api/bun/core/Updater.ts
-index 39daf6d341780af8e30c2c50327162863f5977ec..030eeec235fe7a998d8ba49d46ab7157b7e2a327 100644
+index 39daf6d341780af8e30c2c50327162863f5977ec..790b0afc2f8f56b615f67ba0066ee8f06841c10b 100644
 --- a/dist/api/bun/core/Updater.ts
 +++ b/dist/api/bun/core/Updater.ts
-@@ -973,16 +973,29 @@ const Updater = {
+@@ -973,16 +973,33 @@ const Updater = {
  						const updateScript = `@echo off
  setlocal
  
@@ -10,17 +10,21 @@ index 39daf6d341780af8e30c2c50327162863f5977ec..030eeec235fe7a998d8ba49d46ab7157
 -:: launcher.exe spawns bun.exe which spawns "bun Helper*.exe" processes that
 -:: keep libcef.dll locked; if we proceed too early, rmdir partially fails.
 +:: agetor-update-wait-by-app-folder
-+:: Wait for every program that runs from THIS app's folder to exit (launcher.exe,
-+:: bun.exe, "bun Helper*.exe", an agent host started from here). Programs
-+:: elsewhere never block the update: a developer's own bun.exe, the background
-+:: supervisor's copy, an agent host running from the data folder. Stock Electrobun
-+:: waits for any bun.exe on the machine, with no limit. The script checks the
-+:: executable path of every process with PowerShell: exit 3 means a program from
-+:: this folder still runs, exit 0 means none does. Any other exit code (PowerShell
-+:: missing, blocked or refused by policy) means the check could not run, and the
-+:: script falls back to Electrobun's own wait for launcher.exe. After 180 checks
-+:: (each is a PowerShell start plus one second, so several minutes) it stops
-+:: waiting and tries anyway; the removal below retries and then says why it failed.
++:: Wait for the programs of THIS app to exit before its folder is replaced.
++:: Programs elsewhere never block the update: a developer's own bun.exe, the
++:: background supervisor's copy, an agent host running from the data folder.
++:: Stock Electrobun waits for any bun.exe on the machine, with no limit. This
++:: script checks the executable path of every process with PowerShell and waits
++:: for every program that runs from this folder (launcher.exe, bun.exe,
++:: "bun Helper*.exe", an agent host started from here): exit 3 means one still
++:: runs, exit 0 means none does. Any other exit code (PowerShell missing, blocked
++:: or refused by policy) means the check could not run. Then the fallback waits
++:: for launcher.exe only, by image name, and not for this app's bun.exe or
++:: "bun Helper*.exe": by name they cannot be told from anyone else's. If one of
++:: them still holds a file, the removal below retries and then stops with a
++:: message, and the folder may be left partly removed. After 180 checks (each is
++:: a check plus one second, so several minutes) the script stops waiting and
++:: tries anyway.
 +set "agetorAppDir=${runningAppWin}\\"
 +set waitCount=0
  :waitloop

@@ -353,6 +353,8 @@ export type OneShotFollow =
       kind: "follow";
       done: Promise<number>;
       kill: () => void;
+      /** {@link kill}, awaited: resolves once the processes were ended, or found not endable for now. */
+      endNow: () => Promise<void>;
       /** Resolves once the run's processes are confirmed gone, which can be after `done` (an end that could not be confirmed leaves them in the table, and the task keeps waiting for them: S16). */
       whenGone: Promise<void>;
     };
@@ -385,6 +387,52 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
   let resolveGone: () => void = () => undefined;
   const whenGone = new Promise<void>((r) => { resolveGone = r; });
 
+  let gone = false;
+  let watching = false;
+  /** The run is over (a Stop, or its turn's end): a process of it found later is ended too, not only watched. */
+  let endWanted = false;
+  /** Processes whose end could not be confirmed: they are never signalled again by themselves. */
+  let held: AgentMatch[] = [];
+  const confirmGone = (): void => { gone = true; resolveGone(); };
+  const endEach = async (targets: readonly AgentMatch[]): Promise<AgentMatch[]> => {
+    const left: AgentMatch[] = [];
+    for (const m of targets) if ((await endLegacyProcess(m.proc, opts.deps)) === "left-alone") left.push(m);
+    return left;
+  };
+
+  /** Wait, without end, until the table no longer shows what is held and a lookup that can be made finds nothing (S16). */
+  function watch(): void {
+    if (watching) return;
+    watching = true;
+    void (async () => {
+      while (!gone) {
+        await sleep(livenessMs);
+        try {
+          if (held.length > 0 && (await stillThere(held, opts.deps)) !== false) continue;
+          const found = await findRunProcesses(opts.deps, query);
+          if (found.matches.length === 0) {
+            if (found.certain) confirmGone();
+            continue;
+          }
+          held = endWanted ? await endEach(found.matches) : found.matches;
+        } catch (err) {
+          noteFollowerFailure("watching an old process", err);
+        }
+      }
+    })();
+  }
+
+  /**
+   * End `targets` (verified). The run's processes are gone only when each was ended and the lookup that named them could
+   * be made (`certain`): an empty list from a failed lookup proves nothing, and `whenGone` waits.
+   */
+  async function endAll(targets: readonly AgentMatch[], certain = true): Promise<void> {
+    endWanted = true;
+    held = await endEach(targets);
+    if (held.length === 0 && certain) { confirmGone(); return; }
+    watch();
+  }
+
   // 1. Everything the log holds now.
   await drain(false);
   let matches: AgentMatch[] = [];
@@ -398,7 +446,7 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
       await drain(true);
       const code = mapper.ended() ? await mapper.settle() : mapper.settleAfterDeath();
       if (code === null) return { kind: "orphan", reason: "gone-no-end" };
-      return { kind: "follow", done: Promise.resolve(code).then((c) => finish(c, [])), kill: () => undefined, whenGone: Promise.resolve() };
+      return { kind: "follow", done: Promise.resolve(code).then((c) => finish(c, [])), kill: () => undefined, endNow: async () => undefined, whenGone: Promise.resolve() };
     }
   } else {
     const found = await findRunProcesses(opts.deps, query);
@@ -409,36 +457,28 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
   let resolveDone: (code: number) => void = () => undefined;
   const done = new Promise<number>((r) => { resolveDone = r; });
 
-  /** End `targets` (verified). One that could not be ended is not gone: `whenGone` waits until the table no longer shows it. */
-  async function endAll(targets: readonly AgentMatch[]): Promise<void> {
-    const left: AgentMatch[] = [];
-    for (const m of targets) if ((await endLegacyProcess(m.proc, opts.deps)) === "left-alone") left.push(m);
-    if (left.length === 0) { resolveGone(); return; }
-    void (async () => {
-      for (;;) {
-        await sleep(livenessMs);
-        try {
-          if ((await stillThere(left, opts.deps)) === false) { resolveGone(); return; }
-        } catch (err) {
-          noteFollowerFailure("watching an old process", err);
-        }
-      }
-    })();
+  /** A second Stop (or delete) on a run whose processes are still there: try what was left alone once more. */
+  async function retryEnd(): Promise<void> {
+    if (gone) return;
+    endWanted = true;
+    const targets = held.length > 0 ? held : (await findRunProcesses(opts.deps, query)).matches;
+    held = await endEach(targets);
+    watch();
   }
 
   /** Settle the run: its own end is in the files. A process that lingers after its end is ended, verified. */
-  async function finish(code: number, left: AgentMatch[]): Promise<number> {
-    await endAll(left);
+  async function finish(code: number, left: AgentMatch[], certain = true): Promise<number> {
+    await endAll(left, certain);
     try { await opts.afterSettle?.(); } catch (err) {
       noteFollowerFailure("the tmux sweep after a run", err);
     }
     return code;
   }
 
-  const settleRun = async (final: AgentMatch[]): Promise<void> => {
+  const settleRun = async (final: AgentMatch[], certain = true): Promise<void> => {
     if (stopped) return;
     const code = await mapper.settle();
-    resolveDone(await finish(code, final));
+    resolveDone(await finish(code, final, certain));
   };
 
   const run = async (): Promise<void> => {
@@ -460,7 +500,7 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
           await drain(false);
         }
         const again = await findRunProcesses(opts.deps, query);
-        await settleRun(again.matches);
+        await settleRun(again.matches.length > 0 ? again.matches : matches, again.certain);
         return;
       }
       if (Date.now() - lastLive >= livenessMs) {
@@ -491,25 +531,35 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
     stopped = true;
     noteFollowerFailure("following an old run", err);
     resolveDone(1);
-    resolveGone();
+    held = matches;
+    watch(); // the run is failed; whether its process is gone is still to be seen
   });
+
+  /** A Stop: resolves once the run's processes were ended, or found not endable for now (`whenGone` still waits for them). */
+  let ending: Promise<void> = Promise.resolve();
+  const endNow = (): Promise<void> => {
+    if (stopped) {
+      ending = ending.then(retryEnd).catch((err: unknown) => noteFollowerFailure("ending an old run", err));
+      return ending;
+    }
+    stopped = true;
+    ending = (async () => {
+      // The run is cancelled: end its verified processes, give the log a beat, then let `done` go.
+      const found = matches.length > 0 ? { matches, certain: true } : await findRunProcesses(opts.deps, query);
+      await endAll(found.matches, found.certain);
+      await sleep(graceMs);
+      await drain(true).catch(() => false);
+      try { await opts.afterSettle?.(); } catch { /* best effort */ }
+      resolveDone(mapper.deathCode());
+    })().catch(() => resolveDone(mapper.deathCode()));
+    return ending;
+  };
 
   return {
     kind: "follow",
     done,
     whenGone,
-    kill: () => {
-      if (stopped) return;
-      stopped = true;
-      void (async () => {
-        // The run is cancelled: end its verified processes, give the log a beat, then let `done` go.
-        const found = matches.length > 0 ? matches : (await findRunProcesses(opts.deps, query)).matches;
-        await endAll(found);
-        await sleep(graceMs);
-        await drain(true).catch(() => false);
-        try { await opts.afterSettle?.(); } catch { /* best effort */ }
-        resolveDone(mapper.deathCode());
-      })().catch(() => resolveDone(mapper.deathCode()));
-    },
+    endNow,
+    kill: () => { void endNow(); },
   };
 }

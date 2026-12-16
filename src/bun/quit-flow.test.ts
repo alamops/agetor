@@ -321,7 +321,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("index.ts's quit sequence acts on the decision 
   const seqAt = src.indexOf("createQuitSequencer({");
   const seq = src.slice(seqAt, src.indexOf('Electrobun.events.on("before-quit"'));
   expect(seq).toMatch(/const decision = \{ \.\.\.quitDecision \}/);
-  expect(seq).toMatch(/applyQuitTasksStrongest\(\(\) => wanted\.tasks\(\)\)/);
+  expect(seq).toMatch(/const agents = createQuitAgents\(\(\) => wanted\.tasks\(\)\)/);
+  expect(seq).toMatch(/await agents\.apply\(\)/);
   expect(src).toMatch(/quitSequencer\.allowQuit\(decision\.completely, decision\.tasks\)/);
   expect(src).toMatch(/consumeQuitStopTasks,\s*\n\s*gate: quitLaunchGate/);
   expect(src).toMatch(/tasks: decision\.tasks/);

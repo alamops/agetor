@@ -451,24 +451,29 @@ function scanTopLevel(line: string): Classified | null {
   const skipWs = (): void => {
     while (i < n && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 10 || line.charCodeAt(i) === 13 || line.charCodeAt(i) === 9)) i += 1;
   };
-  /** The string starting at `i` (a quote), `i` left after its closing quote. Content only when it is short. */
-  const readString = (): string | null | undefined => {
-    const start = i;
+  /** Walk over the string starting at `i` (a quote), `i` left after its closing quote; false when it is not closed. */
+  const skipString = (): boolean => {
     i += 1;
     while (i < n) {
       const c = line.charCodeAt(i);
       if (c === 92) i += 2; // a backslash and the character it escapes
       else if (c === 34) {
         i += 1;
-        if (i - start > SCAN_MAX_TOKEN_CHARS) return null;
-        try {
-          return JSON.parse(line.slice(start, i)) as string;
-        } catch {
-          return null;
-        }
+        return true;
       } else i += 1;
     }
-    return undefined; // unterminated
+    return false;
+  };
+  /** The same, with the content: only when it is short (null otherwise), undefined when it is not closed. */
+  const readString = (): string | null | undefined => {
+    const start = i;
+    if (!skipString()) return undefined;
+    if (i - start > SCAN_MAX_TOKEN_CHARS) return null;
+    try {
+      return JSON.parse(line.slice(start, i)) as string;
+    } catch {
+      return null;
+    }
   };
   /** Skip an object or array starting at `i`; false when it is not closed. */
   const skipContainer = (): boolean => {
@@ -476,7 +481,7 @@ function scanTopLevel(line: string): Classified | null {
     while (i < n) {
       const c = line.charCodeAt(i);
       if (c === 34) {
-        if (readString() === undefined) return false;
+        if (!skipString()) return false;
         continue;
       }
       if (c === 123 || c === 91) depth += 1;
@@ -511,10 +516,14 @@ function scanTopLevel(line: string): Classified | null {
     if (i >= n) return null;
     const c = line.charCodeAt(i);
     if (c === 34) {
-      const v = readString();
-      if (v === undefined) return null;
-      if (key === "id" && typeof v === "string") out.id = v;
-      else if (key === "method" && typeof v === "string") out.method = v;
+      if (key === "id" || key === "method") {
+        const v = readString();
+        if (v === undefined) return null;
+        if (typeof v === "string") out[key] = v;
+      } else {
+        if (!skipString()) return null;
+        if (key === "result" || key === "error") hasResultOrError = true;
+      }
     } else if (c === 123 || c === 91) {
       if (!skipContainer()) return null;
       if (key === "result" || key === "error") hasResultOrError = true;

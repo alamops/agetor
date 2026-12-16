@@ -9,10 +9,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { rmTestDataDir } from "../../test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "../../test-data-dir.ts";
 
 // Top level, before any import that opens the database.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-trust-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR ??= DATA_DIR;
 
 const { trust } = await import("../../db.ts");
@@ -21,6 +23,7 @@ const { trustOps } = await import("./trust.ts");
 
 afterAll(() => {
   rmTestDataDir(DATA_DIR);
+  restoreEnv();
 });
 
 const fresh = (name: string) => `/repos/${name}-${randomUUID()}`;

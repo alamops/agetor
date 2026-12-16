@@ -20,6 +20,10 @@
 //   FX_FAKE_SPEED_ERROR         a lane id whose session/set_config_option fails
 //   FX_FAKE_MCP_HTTP            "1" / "0": initialize advertises mcpCapabilities.http
 //   FX_FAKE_ECHO_PARAMS_ERROR   session/new fails with an error that echoes its params
+//   FX_FAKE_EOF_LINGER_MS       how long the stub lives after its stdin closes (default 0: it leaves as soon as nothing
+//                               else keeps it). An agent whose host was killed outlives its pipes; a test of the step
+//                               that ends such a leftover sets this high. When set, how the stub left is captured:
+//                               `{label: "exit", msg: {reason: "EOF" | "SIGTERM"}}`
 //
 // Scenarios (an unknown one behaves like `happy` where a prompt only needs to end):
 //   happy, resume, resume-fallback, resume-replays-paused   streamed updates then end_turn
@@ -167,10 +171,20 @@ function runFxAcpStub(): void {
     return { currentModeId: "auto", availableModes: [{ id: "auto", name: "Auto" }, { id: "ask", name: "Ask" }, { id: "full-access", name: "Full access" }] };
   }
 
+  const eofLingerMs = Number(process.env.FX_FAKE_EOF_LINGER_MS || 0);
   process.on("SIGTERM", function () {
     capture("sigterm", {});
+    if (eofLingerMs > 0) capture("exit", { reason: "SIGTERM" });
     process.exit(0);
   });
+  if (eofLingerMs > 0) {
+    process.stdin.on("end", function () {
+      setTimeout(function () {
+        capture("exit", { reason: "EOF" });
+        process.exit(0);
+      }, eofLingerMs);
+    });
+  }
 
   let buf = "";
   let promptId = null;

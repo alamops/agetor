@@ -3,13 +3,17 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect } from "bun:test";
+import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // The transcript mapper reaches the tailer's helpers through its test util, which loads db.ts.
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-transcript-map-"));
+afterAll(restoreEnv);
 
 const { CLAUDE_API_ERROR_STATUS_PREFIX, mapJsonlEventToChunks } = await import("./claude-transcript.ts");
 

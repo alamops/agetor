@@ -336,7 +336,7 @@ function lingerGuard(graceMs: number): { onResult: () => void; onEnd: () => void
       timer = undefined;
       if (ended) return;
       if (!agent) return arm(); // the replay finished before the agent was handed back
-      agent.stopLeader(); // the agent alone: a dev server it started in the background is the user's to stop
+      agent.stopLeader(); // the agent alone: a dev server it started in the background keeps running, and nothing of Agetor's ends it
     }, graceMs);
     timer.unref?.();
   };

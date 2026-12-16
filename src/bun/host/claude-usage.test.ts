@@ -8,20 +8,24 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // session, hooks and MCP servers off, `skip_behaviors: true`, and that a missing or rejected call is an answer
 // (`{ok:false}`), never an exception.
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 const root = mkdtempSync(path.join(tmpdir(), "claude-usage-host-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "CLAUDE_AGENT_SDK_VERSION", "NoDefaultCurrentDirectoryInExePath"]);
 process.env.HOME = path.join(root, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
 process.env.AGETOR_DATA_DIR = path.join(root, "data");
 
 import { fetchClaudeUsage, runClaudeUsage, type ClaudeUsageOutput } from "./claude-usage.ts";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmTestRoot(root, path.join(root, "data"));
+  restoreEnv();
 });
 
 const FAKE_CLAUDE = path.join(import.meta.dir, "..", "usage", "fixtures", "fake-usage-claude.ts");

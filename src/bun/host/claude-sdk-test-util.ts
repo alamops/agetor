@@ -6,6 +6,7 @@ import { buildClaudeLaunch, type BuildClaudeLaunchInput } from "../claude-sdk-op
 import { claudeStubEnv, claudeStubPath, readStubLog, stubIn, stubOut, transcriptPath, type ClaudeStubEnvOptions } from "../fixtures/claude/index.ts";
 import { makeStubDirs, type StubDirs } from "../fixtures/claude/claude-stub-test-util.ts";
 import { startHost, type RunningHost } from "./main.ts";
+import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { TestClient, makeDataDir, makeLaunch, newId, readRecords, waitUntil, writeLaunchFile } from "./host-test-util.ts";
 import type { ClaudeLaunch, HostLaunch, HostRecord } from "./protocol.ts";
 
@@ -85,6 +86,8 @@ export async function startClaudeCase(o: ClaudeCaseOptions): Promise<ClaudeCase>
     ...o.launch,
   });
   writeLaunchFile(dd, launch);
+  // The host runs in this process and sets the process-wide disclaim switch: `stop` puts it back.
+  const restoreDisclaimSwitch = snapshotDisclaimSwitch();
   const host = await startHost({ dataDir: dd, id, config: FAST_HOST });
   if (!host.endpoint) throw new Error("the host did not start");
   // a launch that fails at once has already stopped listening: the case then has no client, only the log
@@ -119,6 +122,7 @@ export async function startClaudeCase(o: ClaudeCaseOptions): Promise<ClaudeCase>
       await host.requestStop();
       await host.done;
       client?.close();
+      restoreDisclaimSwitch();
     },
   };
   return kase;

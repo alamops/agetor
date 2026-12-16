@@ -1662,7 +1662,13 @@ starts fresh, queued follow-ups go to the tray (the reset would delete them),
 and the history row is written with `continuation: "restarted"`.
 
 **Live turn** (only a genuinely live run: an active or `running` run; a swap,
-a retry or a pending swap is a `busy` refusal instead). The request is persisted as `harnessState.scheduledSwitch =
+a retry or a pending swap is a `busy` refusal instead). A turn whose agent host is
+still being started, does not answer (a Claude session whose connection is down), or
+is still followed by boot in the background because its host could not be attached
+yet is not one the request can wait for: it is refused `busy` ("the agent host is
+still starting or not answering"), nothing is scheduled (`taskHostStartingOrUnknown`;
+the lifecycle matrix in [agent-host.md](agent-host.md), cells E and F of the Account
+switch row). The request is persisted as `harnessState.scheduledSwitch =
 { requestedAt }` with a status line, so it survives a reload, the CLI and a
 restart, and the answer is `scheduled`. Asking again is a no-op. At the end of the
 turn (`settleScheduledSwitchAtTurnEnd`, called before the queued follow-ups

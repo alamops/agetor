@@ -36,17 +36,20 @@
 //   Row Switch harness          A B C D E F          this file: "Switch harness x <state>" (the run's status on a switch is
 //                                                    orchestrator-k13-mid-turn.test.ts, F-K13-1)
 //   Row Account switch          A  covered by orchestrator-harness-switch-now.test.ts "a scheduled switch is performed when the turn
-//                                  succeeds, before the next turn" (the turn settles, then the move);
-//                               B  not testable here: it needs a harness stack with two Claude accounts and an open card on the
-//                                  Claude stub; the scheduling rule is "a scheduled switch waits for the card" in the same file
-//                                  ("S4: a scheduled switch waits for background agents, then applies; Stop drops it" is the
-//                                  nearest, for C);
+//                                  succeeds, before the next turn" (the turn settles, then the move; on the fake Claude driver);
+//                               B, D, E, F  lifecycle-account.it.test.ts "Account switch x <state>": real hosts, a stack of the
+//                                  built-in account and a second Claude account, both on the stub; the mechanism is "Switch to
+//                                  next account" (`switchTaskAccountNow`). B: scheduled, the host, run and card untouched;
+//                                  answering the card ends the turn, then the switch applies and the host is stopped. D: the old
+//                                  host is stopped before the switch answers, the session is copied, and the next message runs
+//                                  on a host of the second account resuming it. E, F ("refused"): refused `busy`, nothing
+//                                  scheduled, the host and run left as they were (F-LC-3; a run boot still follows is the
+//                                  same refusal: orchestrator-boot-lifecycle.test.ts "review F-LC-3");
 //                               C  orchestrator-harness-switch-now.test.ts "S4: a scheduled switch waits for background agents, then applies; Stop drops it";
-//                               D  orchestrator-harness-switch-now.test.ts "an idle task moves now: one history row, no cooldown, not tried"
-//                                  (on the fake Claude driver: no real host, so "old host stopped" is not proved there);
-//                               E, F  "refused": orchestrator-harness-switch-now.test.ts "busy while the boot swap claim is held" and
-//                                  "a run that registers after the route's running check makes the claim refuse (review S3)" are the
-//                                  nearest; no test starts a switch while a host is starting or unknown.
+//                               a usage limit found by a boot replay (section 3.3: settled first, the switch after markBootReady()):
+//                                  claude-sdk-driver-boot-stack.test.ts "the run is held and nothing switches before
+//                                  markBootReady(); then exactly one switch, and the successor runs on account 2 resuming the
+//                                  conversation" (the lone-account case is claude-sdk-driver-boot.test.ts, the run just fails).
 //   Row Quit, keep              A B C D   this file: "Quit keep x <state>": the connection closes and the host goes on;
 //                               D's "host exits after 30 s" is host/claude-sdk-mode.stub.test.ts "an idle host exits by itself after idleMs, with a clean exit record" (a clock);
 //                               E, F  "quit waits up to 8 s" / "nothing": quit-tasks.test.ts "keep: connections are detached and the old sessions
@@ -55,18 +58,19 @@
 //   Row Stop all and quit       A B C D E F   this file: "Stop all and quit x <state>"; ten tasks of every kind at once:
 //                                  orchestrator-k13-mid-turn.test.ts "K12"
 //   Row Core crash, reopen      A B C D E F   a REAL core process killed with SIGKILL is host/kill.it.test.ts (K1 A, K3 B, K2 A over,
-//                                  K4 and K4b E, K5, K11, and the cells C, D and F "Core crash x <state>" there). The tests that
-//                                  restart the core INSIDE one process (claude-sdk-driver.test.ts "(m)" and "(g)" for C, "second pass:
+//                                  K4 and K4b E, K5, and the cells C, D and F "Core crash x <state>" there; the K11 quit is in
+//                                  host/kill-claude-host-death.it.test.ts). The tests that
+//                                  restart the core INSIDE one process (claude-sdk-driver.test.ts "(m)" and "(g)" for C; claude-sdk-driver-boot.test.ts "second pass:
 //                                  an idle host that is alive stays connected" for D, "a fresh .launch naming the run: the run is kept
-//                                  (row 5)" for E, "the state file unreadable at boot: the card stays in Running" for F) simulate the
+//                                  (row 5)" for E, both there; claude-sdk-driver-holds.test.ts "the state file unreadable at boot: the card stays in Running" for F) simulate the
 //                                  restart with `restartCore()` (the driver's clients are dropped and boot runs again): they prove
 //                                  boot's decision for the rows the files describe, not that a killed core leaves those files.
-//   Row Host crash, core alive  A B C D   this file: "Host crash x <state>"; E: claude-sdk-driver.test.ts "S2: a host killed before the
+//   Row Host crash, core alive  A B C D   this file: "Host crash x <state>"; E: claude-sdk-driver-hosts.test.ts "S2: a host killed before the
 //                                  agent read the message"; F: "a host that does not answer" (S1) there.
 //   Row Agent dies, host alive  A B C D   this file: "Agent dies x <state>"; E: claude-sdk-driver.test.ts "(n) the agent exits before it
 //                                  read the message: the same message starts again through a new host" is the `fail`/exit-before-read
 //                                  path; F: "found on reconnect" is claude-sdk-driver.test.ts "(j)" family (a host that died while
-//                                  unknown) and host/kill.it.test.ts K10.
+//                                  unknown) and host/kill-claude-host-death.it.test.ts K10.
 
 
 import { describe, expect, test } from "bun:test";

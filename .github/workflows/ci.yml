@@ -177,10 +177,11 @@ jobs:
   test:
     name: test (${{ matrix.shard }}/4)
     runs-on: macos-15
-    # 20, not 10 (review question 10): a shard's plan (`bun scripts/test-ci.ts --shard i/4 --dry-run`) estimates ~410-440 s of tests
-    # (3 workers, then the exclusive real-host files one after the other: about 300 s of that is exclusive), measured on a developer
-    # machine. Add checkout, `bun install` and the legacy tmux install, and a 3-core runner that has never run this branch, and 10 minutes
-    # is no margin. The 240 s per-unit watchdog below, not this limit, is what names a hung file.
+    # 20, not 10 (review question 10): a shard's plan (`bun scripts/test-ci.ts --shard i/4 --workers 3 --dry-run`) estimates ~480-505 s of
+    # tests (3 workers, then the exclusive real-host files one after the other: about 400-435 s of that is exclusive), from weights
+    # measured mostly on a developer machine. Add checkout, `bun install` and the legacy tmux install, and a 3-core runner that has never
+    # run this branch, and 10 minutes is no margin. The per-unit watchdog below (240 s, twice that for an exclusive unit), not this limit,
+    # is what names a hung file.
     timeout-minutes: 20
     strategy:
       fail-fast: false

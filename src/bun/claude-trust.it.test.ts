@@ -7,9 +7,10 @@
  * (note 8, an imported session, is the last one there). Row 9 (Stop, delete, archive or a harness switch while the card is open)
  * is tested there on `withdrawClaudeTrust`, and again at the end of this file through the real orchestrator, the Claude driver and
  * a real host, once per way of ending the run. The same rows through the driver's own path (the card, "Trust", "Don't trust",
- * Stop) are claude-sdk-driver.test.ts "T42: Claude's trust is asked before anything launches"; row 7 over a crash of the core is
- * claude-sdk-driver.test.ts "T42: the trust card across a restart of the core".
+ * Stop) are claude-sdk-driver-holds.test.ts "T42: Claude's trust is asked before anything launches"; row 7 over a crash of the core is
+ * claude-sdk-driver-boot.test.ts "T42: the trust card across a restart of the core".
  */
+import { rejectionMessage } from "./rejection-test-util.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,6 +50,12 @@ const asyncDb = await import("./db-async.ts");
 const { getDbRpc } = await import("./db-rpc.ts");
 const ct = await import("./claude-trust.ts");
 const { tasks, runs, trust } = dbm;
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 afterAll(() => {
   restoreEnv();
@@ -599,7 +606,7 @@ describe("the waiting state", () => {
     const original = asyncDb.trust.add;
     asyncDb.trust.add = () => Promise.reject(new Error("disk full"));
     try {
-      await expect(ct.answerClaudeTrust(h.runId, "trust")).rejects.toThrow("disk full");
+      expect(await rejectionMessage(ct.answerClaudeTrust(h.runId, "trust"))).toContain("disk full");
     } finally {
       asyncDb.trust.add = original;
     }
@@ -615,7 +622,7 @@ describe("the waiting state", () => {
     const card = await needCard(h, [repo.dir]);
     const restore = breakSetAwaitingTrust(() => true, "worker restarting");
     try {
-      await expect(ct.answerClaudeTrust(h.runId, "trust")).rejects.toThrow("worker restarting");
+      expect(await rejectionMessage(ct.answerClaudeTrust(h.runId, "trust"))).toContain("worker restarting");
     } finally {
       restore();
     }
@@ -635,7 +642,7 @@ describe("the waiting state", () => {
     const cardB = await needCard(b, [repo.dir]);
     let restore = breakSetAwaitingTrust((id) => id === b.runId, "busy");
     try {
-      await expect(ct.answerClaudeTrust(a.runId, "trust")).rejects.toThrow("busy");
+      expect(await rejectionMessage(ct.answerClaudeTrust(a.runId, "trust"))).toContain("busy");
     } finally {
       restore();
     }
@@ -644,7 +651,7 @@ describe("the waiting state", () => {
     expect(ct.__testing.listWaiting().map((w) => w.runId)).toEqual([b.runId]);
     restore = breakSetAwaitingTrust(() => true, "busy again");
     try {
-      await expect(ct.answerClaudeTrust(b.runId, "dont-trust")).rejects.toThrow("busy again");
+      expect(await rejectionMessage(ct.answerClaudeTrust(b.runId, "dont-trust"))).toContain("busy again");
     } finally {
       restore();
     }
@@ -655,7 +662,7 @@ describe("the waiting state", () => {
 
   test("no folder at all is a caller bug, not a trusted run", async () => {
     const h = mkRun();
-    await expect(ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: "" })).rejects.toThrow(/no folder/);
+    expect(await rejectionMessage(ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: "" }))).toMatch(/no folder/);
   });
 });
 
@@ -908,3 +915,6 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
     });
   }
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

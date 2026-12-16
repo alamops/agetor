@@ -32,10 +32,11 @@
  * - **Key classes authenticate explicitly** (`gemini-api-key`, or
  *   `agent-platform` for Enterprise) and never with `oauth-personal`; a Google
  *   account never calls `authenticate` at all (agy reads its own login).
- * - **A key never reaches a host log.** The host replaces every string of the
+ * - **A key is kept out of the host log.** The host replaces every string of the
  *   launch's `redact` list (`antigravityRedactStrings`: the key values of the
  *   environment) in each line the agent writes, and the frozen driver options
- *   hold no environment.
+ *   hold no environment. A key the agent writes in pieces can leave a part
+ *   behind (the limits are listed at `makeStreamRedactor`).
  *
  * Session continuity: `session/resume`, then `session/load` (its replay is
  * dropped until the result line), then `session/new` with a status line.
@@ -406,8 +407,8 @@ class TurnText {
   constructor(
     private readonly ids: AntigravityRowIds,
     private readonly emit: ChunkHandler,
-    /** Applied to a block once its deltas are joined: a key the model quotes back arrives split across `agent_message_chunk` lines, and the
-     *  host's per-line redaction (and the log) never sees it whole. */
+    /** Applied to a block once its deltas are joined: a key the model quotes back arrives split across `agent_message_chunk` lines. A host
+     *  hides the pieces before it logs them (`makeStreamRedactor`); this is what covers an agent with no host (a direct child). */
     private readonly redact: (text: string) => string = (t) => t,
   ) {}
 
@@ -1896,8 +1897,9 @@ const MIN_REDACT_CHARS = 8;
 /**
  * The strings the host replaces with `[redacted]` in every line the agent writes, before the line is logged: the
  * values of the key variables (`GEMINI_API_KEY`, `GOOGLE_API_KEY`) and of any other variable whose name says it holds
- * a key, token, secret or password. The key never reaches a host log, and the frozen driver options and the command
- * line hold none.
+ * a key, token, secret or password. The key reaches no host log, whole or cut across records (`makeStreamRedactor`
+ * in `host/pipe-mode.ts`; of a key cut in pieces, a beginning under `MIN_SPLIT_SECRET_CHARS` characters can remain),
+ * and the frozen driver options and the command line hold none.
  */
 export function antigravityRedactStrings(env: Record<string, string | undefined>): string[] {
   const out = new Set<string>();

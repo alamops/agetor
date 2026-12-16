@@ -76,7 +76,12 @@ export type ContinuationHooks = {
  * so one-arg factories (tests, older callers) still fit; omitted means
  * `"notification"`.
  */
-export type ContinuationRunFactory = (taskId: string, trigger?: ContinuationTrigger) => ContinuationHooks | null;
+export type ContinuationRunFactory = (
+  taskId: string,
+  trigger?: ContinuationTrigger,
+  /** When the transcript line that opens the continuation was written (ms), where it says. */
+  lineAt?: number,
+) => ContinuationHooks | null;
 
 /**
  * Payload `fireLocalSettingChanged` hands the orchestrator when claude

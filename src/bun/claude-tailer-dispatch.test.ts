@@ -3,13 +3,17 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { test, expect, afterAll } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // The tailer imports db.ts, which opens its sqlite connection at module load: pin the data dir first.
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tailer-dispatch-"));
+afterAll(restoreEnv);
 
 const { rebuildEventsFromJsonl, replayJsonlLines } = await import("./claude-session-tailer.ts");
 
@@ -871,3 +875,24 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("resumeJsonlOffset: returns 0 for a missing JSO
   expect(__forTest.resumeJsonlOffset(path.join(dir, "session.jsonl"))).toBe(0);
 });
 
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S47: a line that cannot be parsed, or a file that cannot be read, is said once, with an id a replay finds again", async () => {
+  const { dispatchLine, flush, makeTailerState } = await import("./claude-session-tailer.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-tailer-s47-"));
+  const rows: Array<[string, string | undefined]> = [];
+  const seen = new Set<string>(); // the ids the task's saved rows hold: what a boot replay starts from
+  const onChunk = (_stream: string, data: string, lineUuid?: string): void => {
+    rows.push([data, lineUuid]);
+  };
+  // A path below a plain file: every open of it fails (ENOTDIR).
+  const plain = path.join(dir, "plain");
+  writeFileSync(plain, "x");
+  const state = () => makeTailerState({ taskId: "task-s47", jsonlPath: path.join(plain, "s47.jsonl"), seenLineUuids: seen, lastChunk: onChunk as never, turnQueue: [{ onChunk, resolve: null } as never] });
+  const cut = '{"type":"assistant","mess'; // a line a SIGKILL cut off
+  dispatchLine(state(), cut);
+  dispatchLine(state(), cut); // the next boot reads it again
+  await flush(state());
+  await flush(state());
+  expect(rows.map((r) => r[0].split(":")[0])).toEqual(["jsonl parse error", "jsonl read error"]);
+  for (const [, id] of rows) expect(id).toBeTruthy();
+});

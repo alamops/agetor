@@ -456,7 +456,7 @@ export async function defineOpencodeKillCases(o: { prefix: string; port: number;
         const sid = k.runRowsOf(id)[0]!.opencode_session_id!;
         const [host] = k.hostsOfServers();
         killServerHost(host!);
-        await k.until(() => k.runRowsOf(id)[0]!.status !== "running", 170_000, "the run to settle after its server died");
+        await k.until(() => k.runRowsOf(id)[0]!.status !== "running", 240_000, "the run to settle after its server died");
         expect(k.runRowsOf(id)[0]!.status).toBe("failed");
         expect(await k.columnOf(id)).toBe("ready");
         expect(k.eventsRawOf(id).some((e) => e.stream === "status" && e.data.startsWith("OpenCode server connection lost"))).toBe(true);
@@ -477,7 +477,8 @@ export async function defineOpencodeKillCases(o: { prefix: string; port: number;
         expect(fresh!.hostPid).not.toBe(host!.hostPid);
         await k.api("DELETE", `/tasks/${id}`);
       },
-      178_000,
+      // S61: 110 to 125 s on a developer's machine. The unit's watchdog is 360 s by default and 480 s under CI's `--unit-timeout-ms 240000` (`ci.yml`, `test-ci.ts`), so a runner twice as slow still passes.
+      300_000,
     );
   });
 }

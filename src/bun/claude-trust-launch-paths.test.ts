@@ -4,7 +4,7 @@ import path from "node:path";
 
 // T62 / §7.3: every Claude launch (first run, follow-up, swap, retry, relaunch at boot) passes `ensureClaudeTrust`. The
 // guarantee is structural, so this pins the structure: one funnel in the orchestrator that mints the grant, and a host
-// launch that refuses to start without one. The runtime behaviour of the card is claude-sdk-driver.test.ts (T42) and
+// launch that refuses to start without one. The runtime behaviour of the card is claude-sdk-driver-{holds,boot}.test.ts (T42) and
 // claude-trust.it.test.ts.
 
 const read = (f: string): string => readFileSync(path.join(import.meta.dir, f), "utf8");

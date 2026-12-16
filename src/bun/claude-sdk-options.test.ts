@@ -2,11 +2,14 @@
 // `buildClaudeLaunch` produces for each row of the launch-options table, and the small readers it uses.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "./test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "csdkopt-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -25,7 +28,8 @@ const {
 } = await import("./claude-sdk-options.ts");
 
 afterAll(() => {
-  rmSync(ROOT, { recursive: true, force: true });
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
+  restoreEnv();
 });
 
 const base = {

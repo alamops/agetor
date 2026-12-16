@@ -29,6 +29,31 @@ process.env.AGETOR_OPENCODE_BIN ??= "/nonexistent/agetor-test-opencode";
 process.env.AGETOR_ANTIGRAVITY_BIN ??= "/nonexistent/agetor-test-agy";
 
 /**
+ * The other harness CLIs, by the same rule: on a developer's PATH they are
+ * installed and signed in, and every test file shares one process, so a file
+ * that pins no binary of its own (or that runs after one restored its pin)
+ * would resolve the real one. A test that needs a CLI plants a stub and sets
+ * the variable itself, and puts the pin back. A core a test starts inherits
+ * these from `process.env`. Each path keeps the CLI's own command name, which
+ * is what `agetor harness shell` launches. Pinned by
+ * `src/bun/test-preload-pins.test.ts`.
+ */
+process.env.AGETOR_CLAUDE_BIN ??= "/nonexistent/agetor-test/claude";
+process.env.AGETOR_CODEX_BIN ??= "/nonexistent/agetor-test/codex";
+process.env.AGETOR_CURSOR_BIN ??= "/nonexistent/agetor-test/cursor-agent";
+process.env.AGETOR_GEMINI_BIN ??= "/nonexistent/agetor-test/gemini";
+process.env.AGETOR_FX_BIN ??= "/nonexistent/agetor-test/fx";
+process.env.AGETOR_COPILOT_BIN ??= "/nonexistent/agetor-test/copilot";
+
+/**
+ * The pins above only hold while a file leaves them alone. This one is checked where every process is started
+ * (`coreSpawn`), so a test that unpins a variable, names a CLI bare or sets a harness `bin` still cannot run an installed
+ * CLI: only a stand-in under this process's temp folder or the sources runs. A test that means to run a real one (the opt-in Copilot suite)
+ * turns it off for itself. A core a test starts inherits it. Pinned by `src/bun/test-preload-pins.test.ts`.
+ */
+process.env.AGETOR_TEST_NO_REAL_AGENTS = "1";
+
+/**
  * The Claude stub (`src/bun/fixtures/claude/claude-stub.ts`) lives 25 s after its stdin closes, as a real `claude` whose host was
  * killed does (plan F10: 20 to 60 s). That is its own default, so a case that proves the cleanup of a leftover agent (K10,
  * plan section 3.5) cannot pass because the stub left by itself. Almost every other test only closes the stdin to stop the

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAX_RECORD_BYTES, RecordTooLargeError, openHostLog } from "./log.ts";
-import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, leaderOnlySteps, makeRedactor, ownGroupSteps, readLines, type GroupLeader, type StopSignal } from "./pipe-mode.ts";
+import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, leaderOnlySteps, makeRedactor, makeStreamRedactor, ownGroupSteps, readLines, type GroupLeader, type StopSignal } from "./pipe-mode.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "apm-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -83,6 +83,66 @@ describe("readLines and makeRedactor", () => {
     expect(r("abcdef abc abc")).toBe("[redacted] [redacted] [redacted]");
     expect(r(JSON.stringify({ k: 'q"x' }))).toBe('{"k":"[redacted]"}');
     expect(makeRedactor([])("same")).toBe("same");
+  });
+});
+
+describe("makeStreamRedactor: what it must leave alone", () => {
+  const KEY = "AIzaSyTEST-key-0123456789abcdef";
+  const msg = (kind: string, text: string) => JSON.stringify({ method: "session/update", params: { update: { sessionUpdate: kind, content: { text } } } });
+
+  test("a beginning that turns out not to be the key: only that beginning is hidden, what follows is kept", () => {
+    const r = makeStreamRedactor([KEY]);
+    expect(r(`see ${KEY.slice(0, 9)}`)).toBe("see [redacted]");
+    expect(r("ZZZ is another one")).toBe("ZZZ is another one");
+  });
+
+  test("a thought does not continue a reply: each kind of message is its own text", () => {
+    const r = makeStreamRedactor([KEY]);
+    r(msg("agent_message_chunk", `the key is ${KEY.slice(0, 12)}`));
+    const thought = msg("agent_thought_chunk", KEY.slice(12));
+    expect(r(thought)).toBe(thought);
+    expect(r(msg("agent_message_chunk", KEY.slice(12)))).toBe(msg("agent_message_chunk", ""));
+  });
+
+  test("a URL, a path and a short value named like a secret are replaced whole, never guessed at from a beginning", () => {
+    const values = ["https://auth.example.com/oauth/token", "/Users/someone/.keys/service.json", "hunter2"];
+    const r = makeStreamRedactor(values);
+    for (const line of ["read https://", "in /Users/someone/.keys/", "hunt", "er2 is gone"]) expect(r(line)).toBe(line);
+    expect(r(`at ${values[0]} now`)).toBe("at [redacted] now");
+    expect(r(`pw ${values[2]}`)).toBe("pw [redacted]");
+  });
+});
+
+describe("makeStreamRedactor: which values are looked for in pieces (N27, N28)", () => {
+  test("a weak password is replaced whole only, so ordinary words are left alone", () => {
+    const r = makeStreamRedactor(["password123"]);
+    expect(r("Enter your password")).toBe("Enter your password");
+    expect(r("it is password123")).toBe("it is [redacted]");
+  });
+
+  test("a base64 secret that begins with a slash is no path: a beginning of it is hidden too", () => {
+    const secret = "/9j4AAQSkZJRgABAQAAAQABAAD2wCEAAoH";
+    const r = makeStreamRedactor([secret]);
+    expect(r(`the key is ${secret.slice(0, 14)}`)).toBe("the key is [redacted]");
+  });
+
+  test("N39: a long password with a digit does not take its ordinary beginning with it", () => {
+    const r = makeStreamRedactor(["password2026secure"]);
+    expect(r("Enter your password")).toBe("Enter your password");
+    expect(r("it is password2026secure")).toBe("it is [redacted]");
+  });
+
+  test("N39: a generated key with no digit is hidden in pieces too", () => {
+    const key = "AIzaSyTeStKeYwItHoUtAnYdIgItSaTaLl";
+    const r = makeStreamRedactor([key]);
+    expect(r(`the key is ${key.slice(0, 14)}`)).toBe("the key is [redacted]");
+    expect(r(key.slice(14))).toBe("");
+  });
+
+  test("a path under a usual root, or one that names a file, is still a path", () => {
+    const values = ["/etc/agetor/secrets/token2", "/srv9/keys/service-account-1.json"];
+    const r = makeStreamRedactor(values);
+    for (const v of values) expect(r(`see ${v.slice(0, 12)}`)).toBe(`see ${v.slice(0, 12)}`);
   });
 });
 

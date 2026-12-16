@@ -7,8 +7,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
+import { rejectionMessage, rejectionOf } from "../rejection-test-util.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "lnc-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
@@ -37,7 +41,11 @@ afterAll(() => {
       /* gone */
     }
   }
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) {
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
+    else rmSync(d, { recursive: true, force: true });
+  }
+  restoreEnv();
 });
 
 const FAST_ENV = { AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" };
@@ -257,7 +265,7 @@ describe("what launchHost writes and spawns", () => {
     dirs.push(elsewhere);
     symlinkSync(elsewhere, path.join(dd, "hosts"));
     const s = spy(dd);
-    await expect(launchHost(baseOptions(dd, { spawn: s.fn }))).rejects.toThrow(/not a real directory/);
+    expect(await rejectionMessage(launchHost(baseOptions(dd, { spawn: s.fn })))).toMatch(/not a real directory/);
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(s.calls).toHaveLength(0);
   });
@@ -277,7 +285,7 @@ describe("what launchHost writes and spawns", () => {
     const boom = (() => {
       throw new Error("ENOENT: no such file or directory, posix_spawn");
     }) as unknown as NonNullable<LaunchHostOptions["spawn"]>;
-    await expect(launchHost(baseOptions(dd, { spawn: boom }))).rejects.toThrow(/ENOENT/);
+    expect(await rejectionMessage(launchHost(baseOptions(dd, { spawn: boom })))).toMatch(/ENOENT/);
     expect(readdirSync(path.join(dd, "hosts"))).toEqual([]);
     const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
     expect((await launchHost(baseOptions(dd, { spawn: s.fn }))).outcome).toBe("launched");
@@ -317,7 +325,7 @@ describe("what launchHost reports", () => {
     expect(existsSync(hostPaths(dd, r.id).launch)).toBe(true); // it may still be read: not removed
     expect(await hostLiveness(dd, r.id, { table: { read: async () => null, list: async () => [], signal() {}, async killTree() {} } })).toMatchObject({ kind: "unknown", reason: "starting" });
     // and the same host's `launched` record, written late, is seen by the registry's reader and a later launch is still refused
-    await expect(launchHost(baseOptions(dd, { spawn: s.fn, launchWaitMs: 100 }))).rejects.toMatchObject({ reason: "host-unverified" });
+    expect(await rejectionOf(launchHost(baseOptions(dd, { spawn: s.fn, launchWaitMs: 100 })))).toMatchObject({ reason: "host-unverified" });
   });
 
   test("the host process ending before it wrote anything is a failure, with its exit code", async () => {
@@ -383,7 +391,7 @@ describe("what launchHost reports", () => {
       spawn: s.fn,
       hostCommandOptions: { exists: () => false, execPath: "/nowhere/bun", mainPath: "/nowhere/main.js", moduleDir: "/nowhere" },
     });
-    await expect(launchHost(options)).rejects.toBeInstanceOf(HostCommandNotFoundError);
+    expect(await rejectionOf(launchHost(options))).toBeInstanceOf(HostCommandNotFoundError);
     expect(s.calls).toHaveLength(0);
     expect(readdirSync(path.join(dd, "hosts"))).toEqual([]);
     // positive control: the same task launches once the program is findable
@@ -424,15 +432,49 @@ describe("one agent per conversation (§7.1)", () => {
     expect(first.outcome).toBe("launched");
     pids.push(first.pid!);
     if (first.outcome === "launched") pids.push(first.agent.pid);
-    await expect(launchHost(baseOptions(dd, { taskId: "live-task" }))).rejects.toMatchObject({ name: "HostLaunchRefusedError", reason: "host-alive", hostId: first.id });
+    expect(await rejectionOf(launchHost(baseOptions(dd, { taskId: "live-task" })))).toMatchObject({ name: "HostLaunchRefusedError", reason: "host-alive", hostId: first.id });
     // another task is not affected
     const other = await launchHost(baseOptions(dd, { taskId: "other-task" }));
     pids.push(other.pid!);
     if (other.outcome === "launched") pids.push(other.agent.pid);
     expect(other.outcome).toBe("launched");
     // the lock was released by the refusal: the same refusal comes again, not "in progress"
-    await expect(launchHost(baseOptions(dd, { taskId: "live-task" }))).rejects.toMatchObject({ reason: "host-alive" });
+    expect(await rejectionOf(launchHost(baseOptions(dd, { taskId: "live-task" })))).toMatchObject({ reason: "host-alive" });
   }, 60_000);
+
+  test.skipIf(unixOnly)("what a dead host of the task left running is ended before the next host is spawned (§3.5; kill matrix rule 5)", async () => {
+    const dd = makeDataDir("lleft-");
+    dirs.push(dd);
+    // The leftover: an agent that does not leave on SIGTERM, so it is gone only once the launch has waited for its end.
+    const leftover = coreSpawn(["sh", "-c", 'trap "" TERM; sleep 30; :'], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    pids.push(leftover.pid);
+    let real: { pid: number; start: string; cmd: string } | null = null;
+    const deadline = Date.now() + 5000;
+    while (real === null && Date.now() < deadline) {
+      const list = await systemProcessTable().list();
+      if (list !== "lookup-failed") real = list.find((p) => p.pid === leftover.pid) ?? null;
+      if (real === null) await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(real).not.toBeNull();
+    // Its host: gone (a pid that runs nothing), with the agent recorded.
+    const oldId = newId();
+    const state: HostState = {
+      v: 1, id: oldId, key: "k".repeat(64), mode: "server", endpoint: `unix:${path.join(dd, "old.sock")}`,
+      taskId: "late-task", runId: "old-run", host: { pid: 2_146_999_000, start: T0, cmd: "gone" },
+      agent: { pid: real!.pid, start: real!.start, cmd: real!.cmd }, startedAt: Date.now(), driver: { v: 1 },
+    } as HostState;
+    mkdirSync(path.dirname(hostPaths(dd, oldId).state), { recursive: true, mode: 0o700 });
+    writeFileSync(hostPaths(dd, oldId).state, JSON.stringify(state), { mode: 0o600 });
+    writeRecords(dd, oldId, [{ k: "launched", agent: state.agent }]);
+    let aliveAtSpawn: boolean | null = null;
+    const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
+    const fn = ((argv: string[], o: Record<string, unknown>) => {
+      aliveAtSpawn = pidAlive(leftover.pid) && leftover.exitCode === null && leftover.signalCode === null;
+      return (s.fn as unknown as (a: string[], b: Record<string, unknown>) => unknown)(argv, o);
+    }) as unknown as NonNullable<LaunchHostOptions["spawn"]>;
+    expect((await launchHost(baseOptions(dd, { spawn: fn, taskId: "late-task" }))).outcome).toBe("launched");
+    expect(aliveAtSpawn as boolean | null).toBe(false);
+  }, 30_000);
 
   for (const [what, make] of [
     ["a fresh log with no .json and no .launch", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).log, "", { mode: 0o600 })],
@@ -454,7 +496,7 @@ describe("one agent per conversation (§7.1)", () => {
       const deadline = Date.now() + 5000;
       while (!(await sawIt()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       expect(await sawIt()).toBe(true);
-      await expect(launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task", launchWaitMs: 300 }))).rejects.toMatchObject({ name: "HostLaunchRefusedError", reason: "host-unverified", hostId: id });
+      expect(await rejectionOf(launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task", launchWaitMs: 300 })))).toMatchObject({ name: "HostLaunchRefusedError", reason: "host-unverified", hostId: id });
       expect(s.calls).toHaveLength(0);
       // positive control: with that process gone, nothing holds the id and the launch goes ahead
       process.kill(holder.pid, "SIGKILL");
@@ -527,7 +569,7 @@ describe("one agent per conversation (§7.1)", () => {
     const second = launchHost(baseOptions(dd, { taskId: "crash-task", spawn: s.fn }));
     // a third launch while the second is still ending the leftovers is refused at once
     const third = launchHost(baseOptions(dd, { taskId: "crash-task", spawn: s.fn }));
-    await expect(third).rejects.toMatchObject({ reason: "launch-in-progress" });
+    expect(await rejectionOf(third)).toMatchObject({ reason: "launch-in-progress" });
     expect((await second).outcome).toBe("launched");
     expect(agentAliveAtSpawn === false).toBe(true); // §3.5 had finished when the new host was spawned
     await waitUntil(() => !pidAlive(first.agent.pid), 10_000, "the old agent to be gone");

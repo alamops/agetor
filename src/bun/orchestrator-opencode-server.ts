@@ -41,11 +41,12 @@ import {
   watchOpencodeSessionsForWake,
   type OpencodeWakeInput,
 } from "./opencode-hub.ts";
-import { createOpencodeClient, type OpencodeEnvelope } from "./opencode-http.ts";
+import { createOpencodeClient, OpencodeHttpError, type OpencodeEnvelope } from "./opencode-http.ts";
 import {
   isOpencodeSubagentRow,
   listOpenOpencodeChildSessions,
   noteOpencodeChildStoppedByAgetor,
+  withdrawOpencodeChildStopNote,
   opencodeChildSessionOf,
   opencodeTurnOfRun,
   opencodeTurnsOfRuns,
@@ -1096,12 +1097,27 @@ export type OpencodeSubagentStopResult = { ok: true } | { ok: false; status: 404
  * Stop one OpenCode 2.x subagent tab (`POST /tasks/:id/subagents/:subId/stop`, docs/specs/session-survival.md, "Stop"): its
  * child session is interrupted through the agetor-owned server of the run's harness, and the main turn goes on. The child is
  * noted as stopped by agetor BEFORE the interrupt goes out, so the parent's "subagent cancelled" wake that follows is read as
- * the tail of this Stop (decision R4), not as a new turn. 409: the row is not running, is not a child session of the server
- * (an `opencode run` 1.x subagent has no session to interrupt), or the server holds nothing executing there; 503: this
- * core has no running server for the harness (it is reconnecting); 502: the server did not answer the interrupt.
+ * the tail of this Stop (decision R4), not as a new turn; a Stop the server did not take withdraws the note again.
+ * 409: the row is not running, belongs to an `opencode run` turn (1.x, or the `run` kill switch: no server holds it,
+ * ever), is not a child session, or the server holds nothing executing there; 503: this core has no running server for
+ * the harness (it is reconnecting); 502: the server did not answer the interrupt.
  */
-export async function stopOpencodeSubagent(taskId: string, row: Pick<Subagent, "runId" | "sourcePath" | "status">): Promise<OpencodeSubagentStopResult> {
+export function stopOpencodeSubagent(taskId: string, row: Pick<Subagent, "runId" | "sourcePath" | "status" | "toolUseId">): Promise<OpencodeSubagentStopResult> {
+  // One Stop per child at a time: a second press takes the first one's answer, so it never reads the first's note as an earlier Stop's.
+  const inFlight = opencodeSubagentStops.get(row.sourcePath);
+  if (inFlight) return inFlight;
+  const stopping = stopOpencodeSubagentOnce(taskId, row).finally(() => opencodeSubagentStops.delete(row.sourcePath));
+  opencodeSubagentStops.set(row.sourcePath, stopping);
+  return stopping;
+}
+
+/** The subagent Stops being sent now, by the row's `sourcePath` (the child session). */
+const opencodeSubagentStops = new Map<string, Promise<OpencodeSubagentStopResult>>();
+
+async function stopOpencodeSubagentOnce(taskId: string, row: Pick<Subagent, "runId" | "sourcePath" | "status" | "toolUseId">): Promise<OpencodeSubagentStopResult> {
   if (row.status !== "running") return { ok: false, status: 409, error: "that subagent is not running" };
+  // Only the `run` transport records the launching tool call on the row (`canStopSubagentTab` hides the button for it).
+  if (row.toolUseId) return { ok: false, status: 409, error: "a subagent of an `opencode run` turn cannot be stopped on its own; Stop the task instead" };
   const child = opencodeChildSessionOf(row);
   if (!child) return { ok: false, status: 409, error: "this OpenCode run cannot stop one subagent on its own" };
   const task = await tasks.get(taskId);
@@ -1112,15 +1128,28 @@ export async function stopOpencodeSubagent(taskId: string, row: Pick<Subagent, "
   const server = getOpencodeServer(harness.id);
   if (!server) return { ok: false, status: 503, error: "the OpenCode server is being reconnected — try again in a moment" };
   const client = createOpencodeClient(server, { timeoutMs: OPENCODE_DROP_CALL_MS });
-  await noteOpencodeChildStoppedByAgetor({ taskId, childSessionId: child });
+  // Noted before the interrupt goes out: the wake can arrive before the answer does.
+  const notedBefore = await wasOpencodeChildStoppedByAgetor(child);
+  const notedAt = Date.now();
+  await noteOpencodeChildStoppedByAgetor({ taskId, childSessionId: child }, notedAt);
+  // Only our own is withdrawn: not an earlier Stop's, and not one another path (a Stop of the run, a delete) made since.
+  const withdraw = async (): Promise<void> => {
+    if (!notedBefore) await withdrawOpencodeChildStopNote(child, notedAt);
+  };
   let interrupted: boolean;
   try {
     interrupted = await client.interrupt(child);
   } catch (err) {
     console.warn(`[agetor] opencode: couldn't interrupt subagent session ${child} of task ${taskId}:`, err);
+    // Only a refusal withdraws it. A timeout, a dropped connection or an answer that cannot be read may still have been
+    // acted on, and then the note is what keeps the wake from opening a run.
+    if (err instanceof OpencodeHttpError && err.status >= 400 && err.status < 500) await withdraw();
     return { ok: false, status: 502, error: "the OpenCode server did not take the stop" };
   }
-  if (!interrupted) return { ok: false, status: 409, error: "that subagent is not running" };
+  if (!interrupted) {
+    await withdraw();
+    return { ok: false, status: 409, error: "that subagent is not running" };
+  }
   return { ok: true };
 }
 

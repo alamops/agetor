@@ -7,6 +7,7 @@ import {
   descendantsOf,
   endOwnChild,
   endVerified,
+  isZombie,
   lstartToIso,
   parseCimOutput,
   parsePsOutput,
@@ -15,12 +16,32 @@ import {
   readProcIdRetry,
   systemProcessTable,
   treeOf,
+  windowsProcessTable,
   type ProcInfo,
   type ProcessTable,
+  type RunCapture,
 } from "./process-tree.ts";
 import type { ProcId } from "./protocol.ts";
 
 const id = (pid: number, start = "2026-12-08T09:00:00Z", cmd = "agent --x"): ProcId => ({ pid, start, cmd });
+
+describe.skipIf(process.platform === "win32")("review N38: a zombie is told by its state, not by what its command line says", () => {
+  test("a running process whose last argument is <defunct> is still running", async () => {
+    const child = coreSpawn(["sh", "-c", "sleep 30; :", "<defunct>"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    try {
+      let got = await readProcId(child.pid);
+      for (let i = 0; i < 100 && (got === null || got === "lookup-failed" || !got.cmd.endsWith("<defunct>")); i += 1) {
+        await Bun.sleep(20);
+        got = await readProcId(child.pid);
+      }
+      if (got === null || got === "lookup-failed") throw new Error("cannot read the child");
+      expect(classifyProcess(got, got)).toBe("match");
+    } finally {
+      child.kill(9); // only what this test started, by handle
+      await child.exited;
+    }
+  });
+});
 
 describe("classifyProcess (§3.2 and §3.5 rows)", () => {
   const exp = id(10);
@@ -60,6 +81,25 @@ describe("parsing", () => {
     expect(procs[2]!.cmd).toBe("old format");
   });
 
+  test("N48, N49: the state column is read, whatever its case: a stopped-by-tracer `t` row is a process, a `Z` row is a zombie", () => {
+    const text = [
+      "  400     1   400 S    Tue Dec  8 09:28:16 2026     /usr/bin/node server.js",
+      "  401   400   400 Ss+  Tue Dec  8 09:28:17 2026     sleep 300",
+      "  402   400   400 t    Tue Dec  8 09:28:18 2026     claude --print",
+      "  403   400   400 Z    Tue Dec  8 09:28:19 2026     [claude] <defunct>",
+      "  404   400   400 Z+   Tue Dec  8 09:28:20 2026     ",
+    ].join("\n");
+    const procs = parsePsOutput(text);
+    // The `t` row (a process under `strace -p` or `gdb` on Linux) is its own row, not the tail of the row before it.
+    expect(procs.map((x) => [x.pid, x.state])).toEqual([[400, "S"], [401, "Ss+"], [402, "t"], [403, "Z"], [404, "Z+"]]);
+    expect(procs[1]!.cmd).toBe("sleep 300");
+    expect(procs[2]!.cmd).toBe("claude --print");
+    expect(procs.map((x) => isZombie(x))).toEqual([false, false, false, true, true]);
+    // The state decides, not the command line: a zombie whose command line `ps` still prints is a zombie.
+    expect(isZombie({ cmd: "claude --print", state: "Z" })).toBe(true);
+    expect(isZombie({ cmd: "claude --print", state: "t" })).toBe(false);
+  });
+
   test("treeOf: descendants, plus the members of the group the root leads (a background command handed to pid 1 is still in it)", () => {
     const p = (pid: number, ppid: number, pgid: number): ProcInfo => ({ pid, ppid, pgid, start: "s", cmd: "c" });
     // 100 leads group 100; 101 is its child; 150 was started by 101, whose exit handed 150 to pid 1; 151 is 150's child; 300 is someone else's
@@ -89,7 +129,25 @@ describe("parsing", () => {
   });
 });
 
-type FakeProc = ProcInfo & { ignoresTerm?: boolean };
+describe("review M24: a parent id that outlived its process", () => {
+  // Windows never re-parents and reuses pids, so a process can name as its parent a pid that now belongs to someone else.
+  const at = (pid: number, ppid: number, start: string): ProcInfo => ({ pid, ppid, start, cmd: `c${pid}` });
+  test("an older process is not a child, nor is anything below it", () => {
+    const all = [at(100, 1, "2026-12-08T09:00:00Z"), at(101, 100, "2026-12-08T09:00:01Z"), at(300, 100, "2026-12-08T08:00:00Z"), at(301, 300, "2026-12-08T09:30:00Z")];
+    expect(descendantsOf(100, all).map((p) => p.pid)).toEqual([101]);
+    expect(treeOf(100, all).map((p) => p.pid)).toEqual([101]);
+  });
+  test("this process and the system pids are never part of a tree", () => {
+    const all = [at(100, 1, "a"), at(process.pid, 100, "b"), at(9100, process.pid, "c"), at(4, 100, "b"), at(9101, 100, "b")];
+    expect(descendantsOf(100, all).map((p) => p.pid)).toEqual([9101]);
+  });
+  test("a member of a process group is a member whatever its start time (macOS and Linux re-parent)", () => {
+    const all = [{ ...at(100, 1, "b"), pgid: 100 }, { ...at(101, 100, "a"), pgid: 100 }];
+    expect(descendantsOf(100, all).map((p) => p.pid)).toEqual([101]);
+  });
+});
+
+type FakeProc = ProcInfo & { ignoresTerm?: boolean; unkillable?: boolean };
 
 /** A table of fake processes and a fake clock that `sleep` advances. `onTick` runs after each sleep. */
 function fake(
@@ -135,7 +193,7 @@ function fake(
     signal(pid, sig) {
       signals.push([pid, sig]);
       const p = table.get(pid);
-      if (p && (sig === "SIGKILL" || !p.ignoresTerm)) table.delete(pid);
+      if (p && !p.unkillable && (sig === "SIGKILL" || !p.ignoresTerm)) table.delete(pid);
     },
     async killTree(pid) {
       killedTrees.push(pid);
@@ -196,6 +254,35 @@ describe("endVerified (§3.5)", () => {
     expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 2, killed: 2 });
     expect(f.signals.filter(([, s]) => s === "SIGKILL").map(([p]) => p).sort()).toEqual([100, 102]);
     expect(f.clock()).toBeGreaterThanOrEqual(5000);
+  });
+
+  test("review S68: what survives SIGKILL is reported as still there, never as ended", async () => {
+    const f = fake([P(100, 1, { ignoresTerm: true }), P(101, 100, { unkillable: true, ignoresTerm: true })]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "still-there", reason: "survived" });
+  });
+
+  test("review S68: a forced end with no wait still gives SIGKILL time to work before it answers", async () => {
+    let killedAt: number | null = null;
+    const f = fake([P(100, 1, { ignoresTerm: true, unkillable: true })], (clock, table) => {
+      if (killedAt === null) killedAt = clock;
+      else if (clock - killedAt >= 500) table.delete(100); // the kernel took half a second
+    });
+    expect(await endVerified(AGENT, { ...f.opts, termWaitMs: 0 })).toEqual({ kind: "ended", descendants: 0, killed: 1 });
+  });
+
+  test("review S68: a zombie is gone (it runs nothing and cannot be killed)", async () => {
+    const f = fake([P(100, 1, { ignoresTerm: true }), P(101, 100, { unkillable: true, ignoresTerm: true })], (_clock, table) => {
+      const child = table.get(101);
+      if (child && !table.has(100)) child.cmd = "<defunct>";
+    });
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 1, killed: 2 });
+  });
+
+  // Two forced ends at once (a Stop and a delete): the second finds the first one's work, a process not yet collected.
+  test("a recorded process that is a zombie by now is gone, not one that cannot be verified", async () => {
+    const f = fake([P(100, 1, { cmd: "<defunct>" })]);
+    expect(await endVerified(AGENT, { ...f.opts, unverifiedWaitMs: 0 })).toEqual({ kind: "gone" });
+    expect(classifyProcess(AGENT, { pid: AGENT.pid, start: AGENT.start, cmd: "<defunct>" })).toBe("gone");
   });
 
   test("SIGKILL goes only to what still has its own pid AND start time: a pid reused meanwhile is spared", async () => {
@@ -372,7 +459,7 @@ describe("endVerified alone (M13) and the Windows kill (S32)", () => {
       },
     };
     await onWindows(() => endVerified(AGENT, { ...f.opts, table }));
-    expect(calls).toEqual([[102, "2026-12-08T09:00:00Z"], [101, "2026-12-08T09:00:00Z"], [100, "2026-12-08T09:00:00Z"]]);
+    expect(calls).toEqual([[100, "2026-12-08T09:00:00Z"], [101, "2026-12-08T09:00:00Z"], [102, "2026-12-08T09:00:00Z"]]);
     expect(f.table.has(200)).toBe(true);
   });
 
@@ -391,19 +478,176 @@ describe("endVerified alone (M13) and the Windows kill (S32)", () => {
     expect(f.table.has(101) && f.table.has(102)).toBe(true);
   });
 
-  test("Windows: a descendant that appears after the listing is not killed by a tree kill", async () => {
-    const f = fake([P(100, 1), P(101, 100)], undefined, { syncList: false });
-    const calls: number[] = [];
-    const table: ProcessTable = {
-      ...f.opts.table,
-      async killTree(pid) {
-        calls.push(pid);
-        f.table.delete(pid);
-        if (pid === 101) f.table.set(150, { ...P(150, 100) }); // started under the agent after the listing
-      },
+  /**
+   * A fake `powershell.exe` and `taskkill.exe` over a table of processes, for the real Windows table. It does what each
+   * command says: a stop by id ends that pid only, `taskkill /T` also ends everything whose parent links lead to it (the
+   * behaviour the kill must never use). A start time is formatted with the script's culture: `timeSeparator` unless the
+   * script asks for the invariant one.
+   */
+  function fakeWindows(procs: ProcInfo[], opts: { timeSeparator?: string; onKill?: (pid: number, table: Map<number, ProcInfo>) => void } = {}) {
+    const table = new Map(procs.map((p) => [p.pid, { ...p }]));
+    const listings: string[] = [];
+    const kills: string[] = [];
+    const killed: number[] = [];
+    const startIn = (script: string, start: string): string =>
+      /InvariantCulture/.test(script) ? start : start.replaceAll(":", opts.timeSeparator ?? ":");
+    const end = (pid: number) => {
+      if (!table.delete(pid)) return;
+      killed.push(pid);
+      opts.onKill?.(pid, table);
     };
-    await onWindows(() => endVerified(AGENT, { ...f.opts, table }));
-    expect(calls.includes(150)).toBe(false);
+    const run: RunCapture = async (argv) => {
+      if (argv[0]!.startsWith("taskkill")) {
+        kills.push(argv.join(" "));
+        const pid = Number(argv[argv.indexOf("/PID") + 1]);
+        const under = argv.includes("/T") ? descendantsOf(pid, [...table.values()]).map((p) => p.pid) : [];
+        for (const p of [...under, pid]) end(p);
+        return { code: 0, out: "" };
+      }
+      const script = argv.at(-1)!;
+      if (script.includes("ConvertTo-Json")) {
+        listings.push(script);
+        const only = /ProcessId=(\d+)/.exec(script);
+        const self = /ProcessId=' \+ \$PID/.test(script) ? [{ pid: 999_999, ppid: 0, start: "2026-12-08T09:00:00Z", cmd: "powershell.exe" }] : [];
+        const rows = [...table.values(), ...self]
+          .filter((p) => !only || p.pid === Number(only[1]) || self.includes(p))
+          .map((p) => ({ ProcessId: p.pid, ParentProcessId: p.ppid, Start: startIn(script, p.start), CommandLine: p.cmd }));
+        return { code: 0, out: rows.length ? JSON.stringify(rows) : "" };
+      }
+      // A checked stop: one `<function> <pid> '<start>'` per process, or the single-process form.
+      kills.push(script);
+      const pairs = [...script.matchAll(/(?:;|\})\s*Stop-IfSame (\d+) '([^']*)'/g)].map((m) => [Number(m[1]), m[2]!] as const);
+      const single = /ProcessId=(\d+)'.*-eq '([^']*)'\) \{ Stop-Process -Id/s.exec(script);
+      if (single) pairs.push([Number(single[1]), single[2]!]);
+      for (const [pid, start] of pairs) {
+        const p = table.get(pid);
+        if (p && startIn(script, p.start) === start) end(pid);
+      }
+      return { code: 0, out: "" };
+    };
+    return { table, listings, kills, killed, run };
+  }
+
+  const W = (pid: number, ppid: number): ProcInfo => ({ pid, ppid, start: "2026-12-08T09:00:00Z", cmd: `cmd-${pid}` });
+  let clock = 0;
+  const windowsOpts = (table: ProcessTable) => ({ table, now: () => clock, sleep: async (ms: number) => void (clock += ms), pollMs: 100 });
+
+  test("Windows: a process started under the agent after the listing is not ended (no tree kill)", async () => {
+    const w = fakeWindows([W(100, 1), W(101, 100)], {
+      // started while the kills run: under the agent, and not in the snapshot that was verified
+      onKill: (pid, table) => {
+        if (pid === 101) table.set(150, W(150, 100));
+      },
+    });
+    await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(w.run))));
+    expect(w.killed.sort()).toEqual([100, 101]);
+    expect(w.table.has(150)).toBe(true);
+  });
+
+  test("Windows: the whole verified tree is checked and ended by one PowerShell command, the root first (S58, N25)", async () => {
+    // 300 is older than 100: its parent id is a leftover of a process that had the pid before (M24).
+    const w = fakeWindows([W(100, 1), W(101, 100), W(102, 101), W(103, 100), W(200, 1), { ...W(300, 100), start: "2026-12-08T08:00:00Z" }]);
+    const result = await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(w.run))));
+    expect(result).toEqual({ kind: "ended", descendants: 3, killed: 0 });
+    expect(w.kills).toHaveLength(1);
+    expect(w.killed).toEqual([100, 101, 103, 102]);
+    expect(w.table.has(200) && w.table.has(300)).toBe(true);
+    // N25: no WMI query per pid, so a big tree is not cut off by the command's time limit (S74 took the one listing out too).
+    expect(w.kills[0]).not.toContain("Get-CimInstance");
+    // Each pid keeps its own start-time check inside the command.
+    expect(w.kills[0]).toContain("StartTime");
+    for (const pid of [100, 101, 102, 103]) expect(w.kills[0]).toContain(`${pid} '2026-12-08T09:00:00Z'`);
+  });
+
+  test("Windows: a pid is checked and ended through one handle on the process, not against a listing made before (S74)", async () => {
+    const w = fakeWindows([W(100, 1), W(101, 100)]);
+    await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(w.run))));
+    const script = w.kills[0]!;
+    // Taking the handle first holds the pid: it cannot pass to another process between the check and the kill.
+    expect(script).toMatch(/Get-Process -Id \$id[^}]*\$p\.Handle[^}]*\$p\.StartTime[^}]*\$p\.Kill\(\)/);
+    expect(script).not.toContain("Get-CimInstance");
+    expect(script).not.toContain("Stop-Process");
+  });
+
+  test("Windows: the number of PowerShell starts doesn't grow with the tree, the check that it went included (S58)", async () => {
+    const spawns = async (children: number): Promise<number> => {
+      const w = fakeWindows([W(100, 1), ...Array.from({ length: children }, (_, i) => W(101 + i, 100))]);
+      await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(w.run))));
+      expect(w.killed).toHaveLength(children + 1);
+      return w.kills.length + w.listings.length;
+    };
+    expect(await spawns(12)).toBe(await spawns(1));
+  });
+
+  test("Windows: a listing of no process at all is a failed lookup, not an empty machine", async () => {
+    // PowerShell can exit 0 and print nothing when the query itself was refused.
+    const table = windowsProcessTable(async () => ({ code: 0, out: "" }));
+    expect(await table.list()).toBe("lookup-failed");
+    // S67: one pid's query is no different. It asks for this PowerShell too, so no row at all means the query was not made.
+    expect(await table.read(100)).toBe("lookup-failed");
+    const w = fakeWindows([W(100, 1)]);
+    expect(await windowsProcessTable(w.run).read(7777)).toBeNull();
+    expect(((await windowsProcessTable(w.run).read(100)) as ProcInfo).pid).toBe(100);
+    expect(w.listings.every((script) => script.includes("-ErrorAction Stop"))).toBe(true);
+  });
+
+  test("Windows: a listing that fails after the kill is not read as everything gone", async () => {
+    const w = fakeWindows([W(100, 1), W(101, 100)]);
+    let stopped = false;
+    const run: RunCapture = async (argv) => {
+      // Every listing after the stop command fails.
+      if (stopped && argv.at(-1)!.includes("ConvertTo-Json")) return "lookup-failed";
+      if (!argv.at(-1)!.includes("ConvertTo-Json")) stopped = true;
+      return w.run(argv);
+    };
+    expect(await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(run))))).toEqual({ kind: "still-there", reason: "lookup-failed" });
+  });
+
+  test("Windows: in the one command, a pid that now has another start time is left alone and the rest are ended", async () => {
+    const w = fakeWindows([W(100, 1), { ...W(101, 100), start: "2026-12-08T11:11:11Z" }]);
+    await windowsProcessTable(w.run).killMany!([
+      { pid: 101, start: "2026-12-08T09:00:00Z" },
+      { pid: 100, start: "2026-12-08T09:00:00Z" },
+    ]);
+    expect(w.killed).toEqual([100]);
+    expect(w.table.has(101)).toBe(true);
+  });
+
+  test("Windows: a culture that writes times with '.' still gets ':' start times and never an unchecked kill (S57)", async () => {
+    const w = fakeWindows([W(100, 1), W(101, 100)], { timeSeparator: "." });
+    const table = windowsProcessTable(w.run);
+    const list = (await table.list()) as ProcInfo[];
+    expect(list.map((p) => p.start)).toEqual(["2026-12-08T09:00:00Z", "2026-12-08T09:00:00Z"]);
+    expect(((await table.read(100)) as ProcInfo).start).toBe("2026-12-08T09:00:00Z");
+    // What an earlier formatting would have recorded: not a start time the kill can check, so nothing is killed.
+    await table.killTree(100, { expectStart: "2026-12-08T09.00.00Z" });
+    expect(w.kills).toEqual([]);
+    expect(w.table.has(100)).toBe(true);
+    await onWindows(() => endVerified(AGENT, windowsOpts(table)));
+    expect(w.killed).toEqual([100, 101]);
+    expect(w.kills.some((k) => k.startsWith("taskkill"))).toBe(false);
+  });
+
+  test("Windows: a kill with no expected start time signals nothing (S57)", async () => {
+    const w = fakeWindows([W(100, 1)]);
+    const table = windowsProcessTable(w.run);
+    await table.killTree(100);
+    await table.killTree(100, {});
+    await table.killTree(100, { expectStart: "" });
+    await table.killTree(100, { expectStart: "'; Stop-Process -Id 4 #" });
+    expect(w.kills).toEqual([]);
+    expect(w.table.has(100)).toBe(true);
+  });
+
+  test("Windows: more processes than one command line holds are split, each still checked, the root first (N25)", async () => {
+    const many = [W(100, 1), ...Array.from({ length: 250 }, (_, i) => W(1000 + i, 100))];
+    const w = fakeWindows(many);
+    await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(w.run))));
+    expect(w.kills.length).toBeGreaterThan(1);
+    expect(w.kills.length).toBeLessThan(5);
+    for (const k of w.kills) expect(k.length).toBeLessThan(30_000);
+    expect(w.killed).toHaveLength(251);
+    expect(w.killed[0]).toBe(100);
   });
 });
 

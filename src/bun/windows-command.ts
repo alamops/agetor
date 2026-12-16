@@ -34,11 +34,18 @@ function expandShimPath(token: string, dir: string): string {
   return path.normalize(withDir);
 }
 
+let shimForTest: ((file: string) => string[] | null) | undefined;
+/** Test seam: what a shim resolves to, so the rules around the rewrite can be checked off Windows. */
+export function __setCmdShimForTest(resolve: ((file: string) => string[] | null) | undefined): void {
+  shimForTest = resolve;
+}
+
 /**
  * Resolve a `.cmd`/`.bat` shim to the executable it would run, or `null` when
  * the file is unreadable / not a recognized shim.
  */
 export function resolveCmdShim(file: string): string[] | null {
+  if (shimForTest) return shimForTest(file);
   if (!IS_WINDOWS) return null;
   if (!/\.(?:cmd|bat)$/i.test(file)) return null;
   let text: string;
@@ -75,7 +82,7 @@ export function resolveCmdShim(file: string): string[] | null {
 
 /** Replace a Windows `.cmd`/`.bat` head with the executable it launches. */
 export function directWindowsArgv(argv: readonly string[]): string[] {
-  if (!IS_WINDOWS || argv.length === 0) return [...argv];
+  if ((!IS_WINDOWS && !shimForTest) || argv.length === 0) return [...argv];
   const head = argv[0]!;
   const resolved = resolveCmdShim(head);
   return resolved ? [...resolved, ...argv.slice(1)] : [...argv];

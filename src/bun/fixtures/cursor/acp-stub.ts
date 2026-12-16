@@ -20,6 +20,10 @@
 //   CURSOR_FAKE_CAPTURE    a file that receives one `{label, msg}` line per inbound message (label
 //                          `in`, in arrival order) and per `ask-result` / `permission-result`
 //   CURSOR_FAKE_EXIT_FILE  `ask-exit` ends the process with code 1 once this file exists
+//   CURSOR_FAKE_EOF_LINGER_MS  how long the stub lives after its stdin closes (default 0: it leaves as soon as nothing
+//                          else keeps it). An agent whose host was killed outlives its pipes; a test of the step that
+//                          ends such a leftover sets this high, so that only that step can end it in time. When set, how
+//                          the stub left is captured: `{label: "exit", msg: {reason: "EOF" | "SIGTERM"}}`
 //
 // Scenarios (`plain` and any unknown one: every prompt ends `end_turn` at once):
 //   ask, ask-newline, skip, cancel   cursor/ask_question (tool_call first), the result is captured
@@ -418,6 +422,16 @@ function runCursorAcpStub(): void {
       if (scenario === "hold" && promptId !== null) endPrompt({ stopReason: "cancelled" });
       return;
     }
+  }
+
+  const eofLingerMs = Number(process.env.CURSOR_FAKE_EOF_LINGER_MS ?? 0);
+  if (eofLingerMs > 0) {
+    const leave = (reason: "EOF" | "SIGTERM", code: number): void => {
+      capture("exit", { reason });
+      process.exit(code);
+    };
+    process.stdin.on("end", () => setTimeout(() => leave("EOF", 0), eofLingerMs));
+    process.on("SIGTERM", () => leave("SIGTERM", 143));
   }
 
   process.stdin.on("data", (chunk) => {

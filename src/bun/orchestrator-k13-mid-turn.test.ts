@@ -9,8 +9,8 @@ import type { GlobalEvent, Run } from "../shared/types.ts";
 
 // Case K13 (docs/plans/agent-host-claude-sdk.md section 5 ledger, task T81): Stop, delete, archive and a harness switch
 // in the middle of a turn, for each of the nine kinds: Claude, Codex, Gemini, Copilot, OpenCode 1.x, OpenCode 2.x, Cursor,
-// fx and Antigravity. The per-kind tests of orchestrator-oneshot-host.test.ts, orchestrator-acp-host.test.ts,
-// orchestrator-opencode-server.test.ts and claude-sdk-driver.test.ts each pin one mechanism on one family; this file runs the
+// fx and Antigravity. The per-kind tests of orchestrator-oneshot-host.test.ts, orchestrator-acp-host*.test.ts,
+// orchestrator-opencode-server.test.ts and claude-sdk-driver*.test.ts each pin one mechanism on one family; this file runs the
 // SAME five assertions over the whole table, on the same stubs, so a kind or a mechanism cannot be left out:
 //
 //   1. the host is ended: its recorded host and agent pids are gone and the registry says dead (OpenCode 2.x: the session

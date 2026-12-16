@@ -3,7 +3,7 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect } from "bun:test";
+import { test, expect, afterAll, beforeAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -34,6 +34,12 @@ const { DEFAULT_MODEL, AGENT_OPTIONS } = await import("../shared/types.ts");
 // ---------------------------------------------------------------------------
 // claudeModelIdFromArg (src/bun/agents.ts)
 // ---------------------------------------------------------------------------
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("claudeModelIdFromArg resolves CLAUDE_MODEL_FLAG values back to their agetor ids", () => {
   expect(claudeModelIdFromArg("claude-opus-5")).toBe("opus-5");
@@ -1165,3 +1171,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("applyClaudeLocalSetting never re-mirrors the c
     stdout: "Set effort level to high (saved as your default for new sessions): …",
   });
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

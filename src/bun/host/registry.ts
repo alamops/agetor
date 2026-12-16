@@ -39,6 +39,7 @@ import {
   type ProcClass,
   type ProcInfo,
   type ProcessTable,
+  isZombie,
 } from "./process-tree.ts";
 import {
   HOST_PROTOCOL,
@@ -50,6 +51,7 @@ import {
   type HostCommand,
   type HostLaunch,
   type HostMode,
+  type HostRecord,
   type HostState,
   type ProcId,
 } from "./protocol.ts";
@@ -67,6 +69,8 @@ const MAX_FAIL_PROBE_LOG_BYTES = 64 * 1024;
 
 const HOST_MODES: readonly string[] = ["claude-sdk", "acp", "oneshot", "server"];
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** How often `endHostLeftovers` reads a host log again while it cannot be read (N56). */
+const UNREADABLE_LOG_POLL_MS = 250;
 
 // -- reading state ------------------------------------------------------------------------------------
 
@@ -157,40 +161,47 @@ export function readLaunchTaskId(dataDir: string, id: string): string | null {
   }
 }
 
-/** The agent's identity: the state file's `agent`, else the first `launched` record of the log. */
-export function readAgentProcId(dataDir: string, id: string): ProcId | null {
-  const st = readHostState(dataDir, id);
-  if (st.kind === "ok" && st.state.agent) return st.state.agent;
+/**
+ * What `pick` finds in host `id`'s log: null when it has no such record or there is no log, "unreadable" when there is one
+ * that could not be read, which says nothing about what the host started (N37).
+ */
+function firstInLog<T>(dataDir: string, id: string, pick: (rec: HostRecord) => T | null): T | null | "unreadable" {
   const stop = new Error("found");
-  let found: ProcId | null = null;
+  let found: T | null = null;
   try {
     forEachHostRecord(hostPaths(dataDir, id).log, (rec) => {
-      if (rec.k === "launched") {
-        found = rec.agent;
-        throw stop; // the record is near the start of the log: don't read the rest
-      }
+      found = pick(rec);
+      if (found !== null) throw stop; // the record is near the start of the log: don't read the rest
     });
   } catch (e) {
-    if (e !== stop) return null;
+    if (e !== stop && (e as NodeJS.ErrnoException).code !== "ENOENT") return "unreadable";
   }
   return found;
 }
 
+const launchedAgent = (rec: HostRecord): ProcId | null => (rec.k === "launched" ? rec.agent : null);
+const spawnedRecord = (rec: HostRecord): { pid: number; cmd: string; at: number } | null => (rec.k === "spawned" ? { pid: rec.pid, cmd: rec.cmd, at: rec.at } : null);
+
+/**
+ * The agent's identity: the state file's `agent`, else the first `launched` record of the log. `"unreadable"` when the state
+ * file names no agent and a log that exists could not be read: whether the host launched one is not known (N55).
+ */
+export function readAgentProcIdOrUnreadable(dataDir: string, id: string): ProcId | null | "unreadable" {
+  const st = readHostState(dataDir, id);
+  if (st.kind === "ok" && st.state.agent) return st.state.agent;
+  return firstInLog(dataDir, id, launchedAgent);
+}
+
+/** The agent's identity: the state file's `agent`, else the first `launched` record of the log; null when neither can be read. */
+export function readAgentProcId(dataDir: string, id: string): ProcId | null {
+  const found = readAgentProcIdOrUnreadable(dataDir, id);
+  return found === "unreadable" ? null : found;
+}
+
 /** What the `spawned` record says: the agent's pid and command, and when the host wrote it. Null when there is none. */
 export function readSpawnedAgent(dataDir: string, id: string): { pid: number; cmd: string; at: number } | null {
-  const stop = new Error("found");
-  let found: { pid: number; cmd: string; at: number } | null = null;
-  try {
-    forEachHostRecord(hostPaths(dataDir, id).log, (rec) => {
-      if (rec.k === "spawned") {
-        found = { pid: rec.pid, cmd: rec.cmd, at: rec.at };
-        throw stop;
-      }
-    });
-  } catch (e) {
-    if (e !== stop) return null;
-  }
-  return found;
+  const found = firstInLog(dataDir, id, spawnedRecord);
+  return found === "unreadable" ? null : found;
 }
 
 /** The start time of a process (UTC ISO seconds) is within the few seconds a `spawned` record leaves room for. */
@@ -219,9 +230,41 @@ export async function spawnedAgentProcId(dataDir: string, id: string, table: Pro
   return sameSpawnedCommand(spawned.cmd, now.cmd) ? now : null;
 }
 
-/** The agent of host `id` to end: the identity the host recorded, else the process its `spawned` record names (see `spawnedAgentProcId`). */
-async function agentToEnd(dataDir: string, id: string, table?: ProcessTable): Promise<ProcId | null> {
-  return readAgentProcId(dataDir, id) ?? (await spawnedAgentProcId(dataDir, id, table));
+/**
+ * The agent of host `id` to end: the identity the host recorded, else the process its `spawned` record names (see
+ * `spawnedAgentProcId`). `"unreadable"` when a log that exists could not be read: it says nothing about what the host
+ * started, so the caller must not take it for "no agent" (N37).
+ */
+async function agentToEnd(dataDir: string, id: string, table?: ProcessTable): Promise<ProcId | null | "unreadable"> {
+  const launched = readAgentProcIdOrUnreadable(dataDir, id);
+  if (launched === "unreadable") return "unreadable";
+  if (launched) return launched;
+  if (firstInLog(dataDir, id, spawnedRecord) === "unreadable") return "unreadable";
+  return await spawnedAgentProcId(dataDir, id, table);
+}
+
+/**
+ * S53: whether the agent of host `id` is verified gone: no process has its recorded pid and start time (or the one that
+ * does is a zombie), or the host never started one. False while it may still be working, a lookup that cannot be made
+ * included. A dead host, and a forced end that only `released` one, prove nothing about its agent.
+ */
+export async function hostAgentGone(dataDir: string, id: string, table: ProcessTable = systemProcessTable()): Promise<boolean> {
+  const recorded = readAgentProcId(dataDir, id);
+  if (recorded) {
+    const now = await table.read(recorded.pid); // the whole row: a zombie is told by its state (N38)
+    if (now === "lookup-failed") return false;
+    const c = classifyProcess(recorded, now);
+    return c === "gone" || c === "reused" || (now !== null && isZombie(now));
+  }
+  const spawned = firstInLog(dataDir, id, spawnedRecord);
+  if (spawned === "unreadable") return false;
+  if (!spawned) return true;
+  const now = await readProcIdRetry(spawned.pid, table, 3, 40);
+  if (now === "lookup-failed") return false;
+  if (now === null || isZombie(now)) return true;
+  const startMs = Date.parse(now.start);
+  if (!Number.isNaN(startMs) && (startMs < spawned.at - SPAWN_START_BEFORE_MS || startMs > spawned.at + SPAWN_START_AFTER_MS)) return true;
+  return !sameSpawnedCommand(spawned.cmd, now.cmd);
 }
 
 // -- listing --------------------------------------------------------------------------------------------
@@ -572,6 +615,8 @@ export interface EndLeftoversOptions {
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** A caller that asks again and again: what could not be ended was noted by its first ask (S73). */
+  quiet?: boolean;
 }
 
 /**
@@ -590,10 +635,10 @@ export async function endLeftovers(agent: ProcId | null, opts: EndLeftoversOptio
     sleep: opts.sleep,
     now: opts.now,
   });
-  if (result.kind === "still-there") {
+  if (result.kind === "still-there" && !opts.quiet) {
     // Noted without the command line (F38 and the trust rules: it can hold secrets).
     console.warn(`[host] a leftover agent process (pid ${agent.pid}) could not be verified and is still running (${result.reason})`);
-  } else if (result.kind === "refused") {
+  } else if (result.kind === "refused" && !opts.quiet) {
     console.warn(`[host] a leftover agent process id (${result.reason}) was refused`);
   }
   return result;
@@ -601,7 +646,20 @@ export async function endLeftovers(agent: ProcId | null, opts: EndLeftoversOptio
 
 /** `endLeftovers` for host `id`: its agent is read from the state file or the `launched` record, else from the `spawned` record. */
 export async function endHostLeftovers(dataDir: string, id: string, opts: EndLeftoversOptions = {}): Promise<EndVerifiedResult> {
-  return endLeftovers(await agentToEnd(dataDir, id, opts.table), opts);
+  let agent = await agentToEnd(dataDir, id, opts.table);
+  // A log that could not be read: whether an agent is left is not known, which is not "gone" (N37). It gets the wait an agent
+  // that cannot be verified gets (§3.5 rule 4), spent reading the log again (an EMFILE passes); only then is it still-there (N56).
+  if (agent === "unreadable") {
+    const now = opts.now ?? Date.now;
+    const sleep = opts.sleep ?? sleepMs;
+    const deadline = now() + (opts.unverifiedWaitMs ?? UNVERIFIED_WAIT_MS);
+    while (agent === "unreadable") {
+      if (now() >= deadline) return { kind: "still-there", reason: "lookup-failed" };
+      await sleep(Math.min(opts.pollMs ?? UNREADABLE_LOG_POLL_MS, Math.max(1, deadline - now())));
+      agent = await agentToEnd(dataDir, id, opts.table);
+    }
+  }
+  return endLeftovers(agent, opts);
 }
 
 // -- stopping --------------------------------------------------------------------------------------------------
@@ -772,10 +830,11 @@ export async function stopHost(dataDir: string, id: string, opts: StopHostOption
   const immediate = { table, termWaitMs: 0, unverifiedWaitMs: 0, pollMs };
   // The agent's tree first: once the host is killed, an agent that was its child can show up as a
   // zombie with another command line for a moment, and would then read as unverified.
-  const results = agent ? [await endVerified(agent, immediate)] : [];
+  const results = agent && agent !== "unreadable" ? [await endVerified(agent, immediate)] : [];
   results.push(await endVerified(state.host, immediate));
   await removeIfPresent(paths.state);
-  const unverified = results.some((r) => r.kind === "still-there" || r.kind === "refused");
+  // An agent that could not be looked for (an unreadable log) is not known to be ended (N37).
+  const unverified = agent === "unreadable" || results.some((r) => r.kind === "still-there" || r.kind === "refused");
   return unverified ? { kind: "released" } : { kind: "ended" };
 }
 
@@ -792,13 +851,17 @@ export interface CleanupHostFilesOptions {
 
 export type CleanupHostFilesResult =
   | { kind: "deleted"; removed: string[] }
-  /** The host is alive or can't be told apart from alive, or its runs are not all settled. Nothing was deleted. */
-  | { kind: "refused"; reason: "host-alive" | "host-unknown" | "runs-open" };
+  /**
+   * The host is alive or can't be told apart from alive, its runs are not all settled, or its agent is not verified gone.
+   * Nothing was deleted.
+   */
+  | { kind: "refused"; reason: "host-alive" | "host-unknown" | "runs-open" | "agent-alive" };
 
 /**
  * Plan P18: delete a host's `.log`, `.json`, `.launch` and `.sock` once the host has exited and the
  * caller says every run it served has settled, or with the task. Refused while the host is alive or
- * unknown (a log can still be needed), and while runs are open.
+ * unknown (a log can still be needed), while runs are open, and, unless the task goes too, while the
+ * agent is not verified gone: these files are what names it (S53).
  */
 export async function cleanupHostFiles(dataDir: string, id: string, opts: CleanupHostFilesOptions): Promise<CleanupHostFilesResult> {
   if (!isHostId(id)) throw new Error(`invalid host id: ${JSON.stringify(id)}`);
@@ -806,6 +869,7 @@ export async function cleanupHostFiles(dataDir: string, id: string, opts: Cleanu
   if (live.kind === "alive") return { kind: "refused", reason: "host-alive" };
   if (live.kind === "unknown") return { kind: "refused", reason: "host-unknown" };
   if (!opts.allRunsSettled && opts.withTask !== true) return { kind: "refused", reason: "runs-open" };
+  if (opts.withTask !== true && !(await hostAgentGone(dataDir, id, opts.table))) return { kind: "refused", reason: "agent-alive" };
 
   const p = hostPaths(dataDir, id);
   const files = [p.log, p.state, p.launch, p.cancel, p.sock];

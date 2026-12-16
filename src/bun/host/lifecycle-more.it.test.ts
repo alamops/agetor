@@ -3,6 +3,8 @@
 // shared setup is lifecycle-test-util.ts. Two files so each stays well inside the 180 s per-file limit.
 
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
+import { readStubLog } from "../fixtures/claude/index.ts";
 import type { State } from "./lifecycle-test-util.ts";
 
 const lc = await import("./lifecycle-test-util.ts");
@@ -96,7 +98,7 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Stop all and quit", () => {
 
 describe.skipIf(WINDOWS_SKIP)("7.2 row Quit, keep", () => {
   for (const state of ["A", "B", "C", "D"] as const) {
-    test(`Quit keep x ${STATE_NAMES[state]} (the core stays in this process; the real quit is K11 in kill.it.test.ts): connection closed, nothing stopped; the next core finds the run where it was`, async () => {
+    test(`Quit keep x ${STATE_NAMES[state]} (the core stays in this process; the real quit is K11 in kill-claude-host-death.it.test.ts): connection closed, nothing stopped; the next core finds the run where it was`, async () => {
       const c = await setup(state);
       const launches = stubLaunches().length;
       // What "keep" does: the connections close (`disposeSdkSessions`), nothing is told to stop.
@@ -119,6 +121,39 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Quit, keep", () => {
 
 // ---- Host crash, core alive ---------------------------------------------------------------------------------------------------
 
+/**
+ * `setup` with a claude that outlives its host. F10: a real claude whose host died lives 20 to 60 s on its own; the stub lives 60 s after its
+ * stdin closes, so the agent can only be gone inside a test's waits because the core ended it (leftovers ended, section 3.5). And it takes
+ * 1.5 s to leave after the SIGTERM: a window in which the next message's agent would start beside it if nothing waited (rule 5).
+ */
+async function setupWithSlowLeftover(state: State): ReturnType<typeof setup> {
+  const wanted = { CLAUDE_STUB_EOF_LINGER_MS: "60000", CLAUDE_STUB_TERM_DELAY_MS: "1500" };
+  const prior = Object.keys(wanted).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, wanted);
+  try {
+    return await setup(state);
+  } finally {
+    for (const [k, v] of prior) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+/**
+ * Rule 5 (3.5): the agent the next message started (the launch after the first `launchesBefore`) was started only after the old one had
+ * exited, and the old one exited because the core signalled it. Read from the stub's own log, so the order is the processes' own.
+ */
+async function expectResumedAfterOldAgent(oldPid: number, launchesBefore: number): Promise<void> {
+  await until(() => stubLaunches().length === launchesBefore + 1, 60_000, "a new host's agent to start");
+  const stubLog = (): ReturnType<typeof readStubLog> => readStubLog(path.join(ROOT, "stub.log"));
+  await until(() => stubLog().some((e) => e.dir === "exit" && e.pid === oldPid), 30_000, "the old agent to exit");
+  const exit = stubLog().find((e) => e.dir === "exit" && e.pid === oldPid)!;
+  const start = stubLog().find((e) => e.dir === "argv" && e.pid === stubLaunches()[launchesBefore]!.pid)!;
+  expect(exit.dir === "exit" && exit.reason, "ended by the core, not by its own end of stdin").toBe("SIGTERM");
+  expect(start.t, "the resumed agent started only after the old one had exited").toBeGreaterThanOrEqual(exit.t);
+}
+
 describe.skipIf(WINDOWS_SKIP)("7.2 row Host crash, core alive", () => {
   const expectation: Record<State, string> = {
     A: "leftovers ended; run failed; card Blocked; next message resumes",
@@ -130,14 +165,7 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Host crash, core alive", () => {
   };
   for (const state of ["A", "B", "C", "D"] as const) {
     test(`${state === "D" ? "F-LC-2 (a message that waited for a host that then proved dead starts a new host): " : ""}Host crash x ${STATE_NAMES[state]}: ${expectation[state]}`, async () => {
-      // F10: a real claude whose host died lives 20 to 60 s on its own. The stub lives 60 s after its stdin closes, so the agent can only be
-      // gone inside the 30 s below because the core ended it (leftovers ended, section 3.5), never because the stub left by itself.
-      const priorLinger = process.env.CLAUDE_STUB_EOF_LINGER_MS;
-      process.env.CLAUDE_STUB_EOF_LINGER_MS = "60000";
-      const c = await setup(state).finally(() => {
-        if (priorLinger === undefined) delete process.env.CLAUDE_STUB_EOF_LINGER_MS;
-        else process.env.CLAUDE_STUB_EOF_LINGER_MS = priorLinger;
-      });
+      const c = await setupWithSlowLeftover(state);
       const mark = seen.length;
       process.kill(c.hostPid!, "SIGKILL"); // the host this test's core started, by its recorded pid
       await until(() => !pidAlive(c.hostPid!), 10_000, "the host to die");
@@ -152,16 +180,13 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Host crash, core alive", () => {
         await until(() => dbm.tasks.get(c.taskId)?.column !== "running", 30_000, "the held card to be released");
         expect(dbm.runs.get(c.runId)?.status).toBe("succeeded");
       }
-      // The agent of a dead host: with a run to settle (A, B) the core ends it as it settles the run (leftovers ended, 3.5), long before the stub's own 60 s.
-      if (state === "A" || state === "B") await until(() => !pidAlive(c.agentPid!), 30_000, "the agent to be ended by the core (the stub would linger 60 s on its own)");
-      // "next message resumes": a new host, the same conversation.
+      // "next message resumes": a new host, the same conversation. Sent with no wait for the old agent here: only the core's own wait
+      // keeps the two apart, in every state: never two agents on one conversation.
       const before = stubLaunches().length;
       const runsBefore = dbm.runs.listForTask(c.taskId).length;
       const sent = await orch.sendInput(c.runId, "after the crash");
       expect(sent.delivered).toBe(true);
-      await until(() => stubLaunches().length === before + 1, 60_000, "a new host's agent to start");
-      // Rule 5 (3.5): a resume of that conversation waits for the old agent to be gone, in every state: never two agents on one conversation.
-      if (state === "A" || state === "B") expect(pidAlive(c.agentPid!), "the old agent is still alive when the resumed one starts").toBe(false);
+      await expectResumedAfterOldAgent(c.agentPid!, before);
       await until(() => dbm.runs.listForTask(c.taskId).length > runsBefore && dbm.tasks.get(c.taskId)?.column === "review" && !dbm.runs.listForTask(c.taskId).some((r) => r.status === "running"), 60_000, "the resumed turn to end");
       expect(stubLaunches().length).toBe(before + 1);
       expect(taskEvents(c.taskId, mark).some((ev) => ev.kind === "run-status" && ev.status === "failed")).toBe(state === "A" || state === "B");
@@ -170,23 +195,16 @@ describe.skipIf(WINDOWS_SKIP)("7.2 row Host crash, core alive", () => {
 });
 
 // Rule 5 of section 3.5 for a host that died with no run open (C: the turn had ended; D: idle): its agent is still there, for a real claude
-// 20 to 60 s (F10). The next message's new agent must not start beside it. Production ends leftovers today only while it settles a run
-// (`claude-sdk-driver.ts` onHostGone, `this.runs.length > 0`), so these two cells fail until the resume path ends them too.
+// 20 to 60 s (F10). The next message's new agent must not start beside it.
 describe.skipIf(WINDOWS_SKIP)("7.2 row Host crash, core alive: rule 5 with no run open", () => {
   for (const state of ["C", "D"] as const) {
     test(`Host crash x ${STATE_NAMES[state]} (rule 5, 3.5): the resumed agent starts only after the old one is gone`, async () => {
-      const priorLinger = process.env.CLAUDE_STUB_EOF_LINGER_MS;
-      process.env.CLAUDE_STUB_EOF_LINGER_MS = "60000";
-      const c = await setup(state).finally(() => {
-        if (priorLinger === undefined) delete process.env.CLAUDE_STUB_EOF_LINGER_MS;
-        else process.env.CLAUDE_STUB_EOF_LINGER_MS = priorLinger;
-      });
+      const c = await setupWithSlowLeftover(state);
       process.kill(c.hostPid!, "SIGKILL"); // the host this test's core started, by its recorded pid
       await until(() => !pidAlive(c.hostPid!), 10_000, "the host to die");
       const before = stubLaunches().length;
       expect((await orch.sendInput(c.runId, "after the crash")).delivered).toBe(true);
-      await until(() => stubLaunches().length === before + 1, 60_000, "a new host's agent to start");
-      expect(pidAlive(c.agentPid!), "the old agent is still alive when the resumed one starts").toBe(false);
+      await expectResumedAfterOldAgent(c.agentPid!, before);
       await until(() => dbm.tasks.get(c.taskId)?.column === "review" && !dbm.runs.listForTask(c.taskId).some((r) => r.status === "running"), 60_000, "the resumed turn to end");
     });
   }

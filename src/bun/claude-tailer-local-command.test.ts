@@ -3,12 +3,13 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect, afterEach, describe } from "bun:test";
+import { test, expect, afterEach, describe, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { LocalSettingInfo } from "./agent-types.ts";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // A turn slot the test starts is the code under test: a rejection of it is a failure, not noise.
 // Collected here, asserted empty after every test (an empty `.catch(() => {})` would hide it).
@@ -20,7 +21,10 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
 
 // Pre-set AGETOR_DATA_DIR before the tailer's transitive db.ts import: a static import would be
 // hoisted above this assignment and capture the wrong data dir (db.ts reads the env var at module load).
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tailer-local-cmd-"));
+afterAll(restoreEnv);
 const { __forTest } = await import("./claude-tailer-test-util.ts");
 const { rebuildEventsFromJsonl, setLocalSettingChangedHandler } = await import("./claude-session-tailer.ts");
 const { isLocalCommandStdoutEvent, parseLocalCommandLine } = await import("./claude-transcript.ts");

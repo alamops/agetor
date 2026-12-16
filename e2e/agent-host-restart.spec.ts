@@ -417,6 +417,34 @@ test.describe("agent host: what the run panel says about the run", () => {
     await untilGone(host);
   });
 
+  test("an earlier version's session that holds a task with no live run can be stopped from the panel", async ({ page, request, freshBackend: backend }) => {
+    await untilBooted(request, backend);
+    // The same old session, but its run has ended: claude is still there with its turn open, so the new core's sweep keeps it
+    // (`legacy-tmux/`, row 10) and the task's messages wait for it. No run is live, so the header offers no Stop (review M22).
+    const legacy = await startLegacyRun(request, backend);
+    try {
+      await backend.stop("SIGKILL");
+      plant(backend, (db) => {
+        db.run("UPDATE runs SET status = 'succeeded', ended_at = ? WHERE id = ?", [Date.now(), legacy.runId]);
+        db.run('UPDATE tasks SET "column" = \'review\' WHERE id = ?', [legacy.taskId]);
+      });
+      await backend.start();
+      await expect.poll(async () => (await runs(request, backend, legacy.taskId))[0]?.legacyNote ?? null, { timeout: 60_000, message: "the core to keep the old session" }).not.toBeNull();
+      expect(alive(legacy.agentPid)).toBe(true); // kept: it is still working
+
+      await gotoApp(page, backend.bootBase);
+      const panel = await openTask(page, legacy.taskId);
+      await expect(panel.getByTestId("run-legacy-held")).toContainText("Messages wait until it ends", { timeout: 20_000 });
+      await panel.getByTestId("run-legacy-stop").click();
+      await expect.poll(() => alive(legacy.agentPid), { timeout: 30_000, message: "the old session's process to be ended by Stop" }).toBe(false);
+      await expect(panel.getByTestId("run-legacy-held")).toHaveCount(0, { timeout: 20_000 });
+      expect((await runs(request, backend, legacy.taskId))[0]?.status).toBe("succeeded"); // the finished run is not rewritten
+    } finally {
+      legacy.cleanup();
+    }
+    await deleteTask(request, backend, legacy.taskId);
+  });
+
   for (const theme of ["light", "dark"] as const) {
   test(`a run an earlier version started shows the note, and Stop ends it — ${theme}`, async ({ page, request, freshBackend: backend }) => {
     await untilBooted(request, backend);

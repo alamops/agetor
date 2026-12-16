@@ -13,18 +13,24 @@ import { randomUUID } from "node:crypto";
 import type { RunStartWrite } from "./orchestrator-ops.ts";
 import { DELIVERED_KEPT } from "./queued-inputs.ts";
 import { makeRun, makeTask } from "../../db-rpc-test-util.ts";
-import { rmTestDataDir } from "../../test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "../../test-data-dir.ts";
 
 // Top level, before any import that opens the database.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-queued-inputs-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 process.env.AGETOR_DATA_DIR ??= DATA_DIR;
 
 const dbm = await import("../../db.ts");
+// The rows this file adds would be read by later files of the same process (S60).
+const dropNewTasks = snapshotTestTasks(dbm.db);
 const asyncDb = await import("../../db-async.ts");
 const { db, tasks, runs, queuedInputs: q } = dbm;
 
 afterAll(() => {
+  dropNewTasks();
   rmTestDataDir(DATA_DIR);
+  restoreEnv();
 });
 
 function mkTask(overrides: Parameters<typeof makeTask>[0] = {}) {

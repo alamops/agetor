@@ -372,6 +372,15 @@ export async function noteOpencodeChildStoppedByAgetor(a: { taskId: string; chil
   }
 }
 
+/** Withdraw the note a Stop made at `notedAt`, after the server refused it. Never an earlier or a later Stop's. */
+export async function withdrawOpencodeChildStopNote(childSessionId: string, notedAt: number): Promise<void> {
+  try {
+    await opencodeStoppedChildren.withdraw(childSessionId, notedAt);
+  } catch (e) {
+    console.error(`[opencode-subagents] could not withdraw the stop note of ${childSessionId}:`, e);
+  }
+}
+
 /** Whether agetor noted this child session as stopped within the last
  *  {@link OPENCODE_STOPPED_CHILD_TTL_MS} (see {@link noteOpencodeChildStoppedByAgetor}).
  *  One primary-key lookup; false on any read error. */

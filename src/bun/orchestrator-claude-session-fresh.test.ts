@@ -3,6 +3,7 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
+import { rejectionMessage } from "./rejection-test-util.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -176,7 +177,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch on an agent host 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a launch without a grant the trust module minted is refused before any host starts", async () => {
     const before = launches().length;
     const taskId = randomUUID();
-    await expect(spawnAgent({
+    expect(await rejectionMessage(spawnAgent({
       taskId,
       runId: randomUUID(),
       harness: { ...(HARNESS as object), home: CONFIG } as never,
@@ -184,7 +185,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch on an agent host 
       cwd: ROOT,
       onChunk: () => {},
       opts: { mode: null, model: "sonnet", effort: "high" },
-    })).rejects.toThrow("Claude was not given trust");
+    }))).toContain("Claude was not given trust");
     await Bun.sleep(300);
     expect(launches().length).toBe(before);
   }, 30_000);

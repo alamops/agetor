@@ -4255,8 +4255,6 @@ export type LaunchedAgent = SpawnedAgent & {
    * the text. Kept apart from `SpawnedAgent.steer`, fx's synchronous one.
    */
   steerAcked?: (line: string, msg?: string) => Promise<boolean>;
-  /** An fx run's turn ended in the log before this core read it (a replay): its end's effects are not this core's to run again. */
-  settledInReplay?: () => boolean;
   /** An ACP run's steers it kept are delivered once the turn is over (see `SupervisedAcp.deliverSteers`). */
   deliverSteers?: () => Promise<void>;
 };

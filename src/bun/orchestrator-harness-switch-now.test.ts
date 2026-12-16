@@ -37,6 +37,12 @@ let history: typeof import("./harness-swap-history.ts");
 let restore: () => void;
 let seq = 0;
 
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
@@ -1462,3 +1468,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a restart before a switch-now move started
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

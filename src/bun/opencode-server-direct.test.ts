@@ -5,5 +5,5 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { setupOpencodeServerSuite } from "./opencode-server-test-util.ts";
 
-// Direct-host half of opencode-server.test.ts so CI runs both host suites in parallel.
+// The direct-host run of the OpenCode server suite, apart from the three host files so CI runs them in parallel.
 await setupOpencodeServerSuite("direct");
