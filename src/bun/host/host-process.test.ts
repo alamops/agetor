@@ -66,8 +66,21 @@ describe("a host as a real process", () => {
     writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100", mayExit, go) }));
     const host = startHostProcess(dd, id, FAST_ENV);
     pids.push(host.pid);
-    // The state file names the agent once `launched` is in the log, and the host reads the agent's stdout from then on.
-    await waitUntil(() => existsSync(hostPaths(dd, id).state) && readState(dd, id).agent !== null, 30_000, "the agent's identity");
+    // The host reads the agent's stdout from the moment `launched` is in the log. The append-only log is watched, not the state
+    // file: on a Windows runner the state file once never named the agent within 30 s (its rewrite is a rename over a file this
+    // test was polling), while the log always has the record.
+    const launched = (): boolean => {
+      let seen = false;
+      try {
+        forEachHostRecord(hostPaths(dd, id).log, (rec) => {
+          if (rec.k === "launched") seen = true;
+        });
+      } catch {
+        /* no log yet */
+      }
+      return seen;
+    };
+    await waitUntil(() => existsSync(hostPaths(dd, id).state) && launched(), 30_000, "the agent's `launched` record");
     const sampler = startRssSampler(host.pid, 40);
     await sampler.ready;
     await new Promise((r) => setTimeout(r, 400));
