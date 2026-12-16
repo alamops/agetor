@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, describe } from "bun:test";
-import { mkdtempSync, mkdirSync, existsSync, writeFileSync, rmSync, symlinkSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, symlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -567,6 +567,73 @@ test("getTaskDiff surfaces workdir changes for isolation=none tasks", async () =
   expect(fresh!.status).toBe("added");
   expect(fresh!.hunks).toContain("brand new");
 });
+
+test("getTaskDiff accepts caller authority and returns the same diff for CLI and app callers", async () => {
+  const { getTaskDiff } = await import("./worktree.ts");
+  const repo = await makeRepo();
+  writeFileSync(path.join(repo, "README"), "hi\nthere\n");
+  writeFileSync(path.join(repo, "fresh.txt"), "brand new\n");
+  const task = fakeTask({ workdir: repo, isolation: "none" });
+
+  const cli = await getTaskDiff(task, null, { caller: "cli" });
+  const app = await getTaskDiff(task, null, { caller: "app" });
+  expect(cli.files.map((f) => f.path).sort()).toEqual(["README", "fresh.txt"]);
+  expect(cli).toEqual(app);
+});
+
+test.skipIf(process.platform !== "darwin")(
+  "getTaskDiff keeps non-app callers off the AgetorGit helper",
+  async () => {
+    const { getTaskDiff } = await import("./worktree.ts");
+    const { getDisclaimSwitch, setDisclaimSwitch } = await import("./disclaim.ts");
+    const repo = await makeRepo();
+    writeFileSync(path.join(repo, "README"), "hi\nthere\n");
+    writeFileSync(path.join(repo, "fresh.txt"), "brand new\n");
+
+    const scratch = mkdtempSync(path.join(tmpdir(), "agetor-wt-helper-policy-"));
+    const shimDir = path.join(scratch, "bin");
+    mkdirSync(shimDir);
+    symlinkSync("/usr/bin/git", path.join(shimDir, "git"));
+    const disclaimLog = path.join(scratch, "disclaim.log");
+    const helperLog = path.join(scratch, "helper.log");
+    const disclaimBin = path.join(scratch, "disclaim-stub");
+    const helperBin = path.join(scratch, "git-helper-stub");
+    writeFileSync(disclaimBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${disclaimLog}"\nexec "$@"\n`, {
+      mode: 0o755,
+    });
+    writeFileSync(helperBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${helperLog}"\nexec "$@"\n`, {
+      mode: 0o755,
+    });
+    const savedPath = process.env.PATH;
+    const savedDisclaim = process.env.AGETOR_DISCLAIM_BIN;
+    const savedHelper = process.env.AGETOR_GIT_HELPER_BIN;
+    const savedSwitch = getDisclaimSwitch();
+    process.env.PATH = `${shimDir}${path.delimiter}${savedPath ?? ""}`;
+    process.env.AGETOR_DISCLAIM_BIN = disclaimBin;
+    process.env.AGETOR_GIT_HELPER_BIN = helperBin;
+    setDisclaimSwitch(true);
+    try {
+      const task = fakeTask({ workdir: repo, isolation: "none" });
+      const cli = await getTaskDiff(task, null, { caller: "cli" });
+      expect(cli.files.length).toBeGreaterThan(0);
+      expect(existsSync(helperLog)).toBe(false);
+      expect(readFileSync(disclaimLog, "utf8")).not.toContain(helperBin);
+
+      const app = await getTaskDiff(task, null, { caller: "app" });
+      expect(app.files.length).toBeGreaterThan(0);
+      expect(existsSync(helperLog)).toBe(true);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedDisclaim === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
+      else process.env.AGETOR_DISCLAIM_BIN = savedDisclaim;
+      if (savedHelper === undefined) delete process.env.AGETOR_GIT_HELPER_BIN;
+      else process.env.AGETOR_GIT_HELPER_BIN = savedHelper;
+      setDisclaimSwitch(savedSwitch);
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
 
 test("getTaskDiff emits an unchanged (unprefixed) path for an untracked file when the workdir IS the repo root", async () => {
   // The overwhelmingly common case — no `path.relative(root, cwd)` prefix to
@@ -1200,6 +1267,57 @@ test("gitFetch succeeds (no-op) for a repo with no remotes", async () => {
   expect(r.ok).toBe(true);
   expect(r.error).toBeUndefined();
 });
+
+test.skipIf(process.platform !== "darwin")(
+  "gitFetch, gitPull and gitPush keep non-app callers off the AgetorGit helper",
+  async () => {
+    const { gitFetch, gitPull, gitPush } = await import("./worktree.ts");
+    const { getDisclaimSwitch, setDisclaimSwitch } = await import("./disclaim.ts");
+    const { repo } = await makeRepoWithOrigin();
+
+    const scratch = mkdtempSync(path.join(tmpdir(), "agetor-wt-git-caller-"));
+    const shimDir = path.join(scratch, "bin");
+    mkdirSync(shimDir);
+    symlinkSync("/usr/bin/git", path.join(shimDir, "git"));
+    const disclaimLog = path.join(scratch, "disclaim.log");
+    const helperLog = path.join(scratch, "helper.log");
+    const disclaimBin = path.join(scratch, "disclaim-stub");
+    const helperBin = path.join(scratch, "git-helper-stub");
+    writeFileSync(disclaimBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${disclaimLog}"\nexec "$@"\n`, {
+      mode: 0o755,
+    });
+    writeFileSync(helperBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${helperLog}"\nexec "$@"\n`, {
+      mode: 0o755,
+    });
+    const savedPath = process.env.PATH;
+    const savedDisclaim = process.env.AGETOR_DISCLAIM_BIN;
+    const savedHelper = process.env.AGETOR_GIT_HELPER_BIN;
+    const savedSwitch = getDisclaimSwitch();
+    process.env.PATH = `${shimDir}${path.delimiter}${savedPath ?? ""}`;
+    process.env.AGETOR_DISCLAIM_BIN = disclaimBin;
+    process.env.AGETOR_GIT_HELPER_BIN = helperBin;
+    setDisclaimSwitch(true);
+    try {
+      expect(await gitFetch(repo, { caller: "cli" })).toMatchObject({ ok: true });
+      expect(await gitPull(repo, "main", { caller: "cli" })).toMatchObject({ ok: true });
+      expect(await gitPush(repo, "main", { caller: "cli" })).toMatchObject({ ok: true });
+      expect(existsSync(helperLog)).toBe(false);
+      expect(readFileSync(disclaimLog, "utf8")).not.toContain(helperBin);
+
+      expect(await gitFetch(repo, { caller: "app" })).toMatchObject({ ok: true });
+      expect(existsSync(helperLog)).toBe(true);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedDisclaim === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
+      else process.env.AGETOR_DISCLAIM_BIN = savedDisclaim;
+      if (savedHelper === undefined) delete process.env.AGETOR_GIT_HELPER_BIN;
+      else process.env.AGETOR_GIT_HELPER_BIN = savedHelper;
+      setDisclaimSwitch(savedSwitch);
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
 
 test("gitFetch pulls a newly pushed branch so listBranches surfaces it", async () => {
   const { gitFetch, listBranches } = await import("./worktree.ts");

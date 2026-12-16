@@ -1,7 +1,7 @@
 // The host process, driven in process with real sockets in a throwaway data dir and a tiny fake agent
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 1-8).
 
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -30,8 +30,6 @@ const { DEFAULT_HOST_CONFIG } = await import("./host-config.ts");
 const { FAKE_AGENT, TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readRecords, readState, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
 const { coreSpawn } = await import("../core-spawn.ts");
-
-setDefaultTimeout(30_000);
 
 const dirs: string[] = [ROOT];
 function dataDir(): string {
@@ -626,7 +624,7 @@ describe("host exit rules", () => {
     busy = false;
     await waitUntil(() => exited, 10_000, "host to exit when idle");
     expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
-  }, 30_000);
+  });
 
   test("a stop with ifIdle is a no-op for a busy mode and ends an idle one; idleForRelease, when the mode has it, decides", async () => {
     const dd = dataDir();

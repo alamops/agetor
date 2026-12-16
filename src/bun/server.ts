@@ -2595,7 +2595,7 @@ export function startApiServer(
         POST: authed(async (req) => {
           const { path: p } = (await req.json().catch(() => ({}))) as { path?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitFetch(p);
+          const result = await gitFetch(p, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git fetch failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -2612,7 +2612,7 @@ export function startApiServer(
           const { path: p, branch } = (await req.json().catch(() => ({}))) as { path?: string; branch?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
           if (!branch) return json({ error: "branch required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitPull(p, branch);
+          const result = await gitPull(p, branch, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git pull failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -2629,7 +2629,7 @@ export function startApiServer(
           const { path: p, branch } = (await req.json().catch(() => ({}))) as { path?: string; branch?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
           if (!branch) return json({ error: "branch required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitPush(p, branch);
+          const result = await gitPush(p, branch, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git push failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -3761,6 +3761,7 @@ export function startApiServer(
             storedBaseSha,
             liveHead,
             listBranches: url.searchParams.get("branches") !== "none",
+            caller: callerOf(req),
           });
           if (!result.ok) return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           return json(result, { headers: corsHeaders(req) });
@@ -7834,7 +7835,7 @@ export function startApiServer(
           if (repo && !(t.repositories ?? []).some((r) => r.name === repo)) {
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
-          return json(await getTaskDiff(t, repo), { headers: corsHeaders(req) });
+          return json(await getTaskDiff(t, repo, { caller: callerOf(req) }), { headers: corsHeaders(req) });
         }),
       },
 

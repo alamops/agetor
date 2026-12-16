@@ -284,4 +284,24 @@ describe("input safety and process rules", () => {
     );
     expect(calls.flat().some((a) => a.includes("--output"))).toBe(false);
   });
+
+  test("caller authority reaches every git invocation", async () => {
+    const { dir, t1 } = await makeRepo();
+    await git(["checkout", "-q", "-b", "task", "topic"], dir);
+    const base = depsFor({ branches: [{ name: "topic", sha: t1 }, { name: "task", sha: null }] });
+    const callers: (string | null | undefined)[] = [];
+    const res = await pullTargets(
+      { dir, heads: ["task"], storedBase: "topic", storedBaseSha: t1, liveHead: "task", caller: "cli" },
+      {
+        ...base,
+        git: async (args, cwd, caller) => {
+          callers.push(caller);
+          return base.git(args, cwd);
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(callers.length).toBeGreaterThan(0);
+    expect(callers.every((caller) => caller === "cli")).toBe(true);
+  });
 });

@@ -13,6 +13,7 @@ import type { BranchInfo, Task, TaskDiff, TaskRepository, WorktreeTeardownResult
 import { MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
 import { lexicallyInsideRoot, pinnedBranchesFor } from "./task-repos.ts";
+import type { ApiCaller } from "./route-policy.ts";
 
 export type { BranchInfo };
 
@@ -121,9 +122,14 @@ async function gitRaw(
   }
 }
 
-export async function isGitRepo(dir: string): Promise<boolean> {
+export async function isGitRepo(dir: string, opts: { gitHelper?: boolean } = {}): Promise<boolean> {
   if (!existsSync(dir)) return false;
-  const res = await git(["rev-parse", "--is-inside-work-tree"], dir);
+  const res = await git(
+    ["rev-parse", "--is-inside-work-tree"],
+    dir,
+    GIT_TIMEOUT_MS,
+    opts.gitHelper === false ? { gitHelper: false } : undefined,
+  );
   return res.ok && res.stdout === "true";
 }
 
@@ -1076,10 +1082,14 @@ export async function listBranches(
  * `{ ok: false, error }` when `dir` isn't a git repo or the fetch failed — the
  * stderr (where git writes auth/network errors) is surfaced for the UI.
  */
-export async function gitFetch(dir: string): Promise<{ ok: boolean; error?: string }> {
-  const root = await repoRoot(dir);
+export async function gitFetch(
+  dir: string,
+  opts: { caller?: ApiCaller | null } = {},
+): Promise<{ ok: boolean; error?: string }> {
+  const gitOpts: GitOptions = opts.caller === "app" ? {} : { gitHelper: false };
+  const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
-  const res = await git(["fetch", "--all", "--prune"], root, 120_000);
+  const res = await git(["fetch", "--all", "--prune"], root, 120_000, gitOpts);
   if (!res.ok) return { ok: false, error: res.stderr || `git fetch failed (exit ${res.exitCode})` };
   return { ok: true };
 }
@@ -1118,29 +1128,34 @@ export async function fetchBranch(dir: string, branch: string): Promise<{ ok: bo
  * upstream, the fetch failed, or the branch has diverged (non-ff). The stderr
  * (where git writes auth/network/ff errors) is surfaced for the UI.
  */
-export async function gitPull(dir: string, branch: string): Promise<{ ok: boolean; error?: string }> {
+export async function gitPull(
+  dir: string,
+  branch: string,
+  opts: { caller?: ApiCaller | null } = {},
+): Promise<{ ok: boolean; error?: string }> {
   // Defense-in-depth: branch names from listBranches can never start with "-"
   // (git's ref-format rules forbid it), but guard anyway so a "-"-leading value
   // can't be read as a flag by the git invocations below. (We avoid git's
   // `--end-of-options` here because `git rev-parse` echoes it back into stdout
   // rather than consuming it, which would corrupt the upstream parse.)
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
-  const root = await repoRoot(dir);
+  const gitOpts: GitOptions = opts.caller === "app" ? {} : { gitHelper: false };
+  const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
-  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root, 5_000);
+  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root, 5_000, gitOpts);
   const current = head.ok ? head.stdout : null;
 
   if (branch === current) {
     // Checked-out branch: fetch + fast-forward in place (also updates tracking refs).
-    const res = await git(["pull", "--ff-only"], root, 120_000);
+    const res = await git(["pull", "--ff-only"], root, 120_000, gitOpts);
     if (!res.ok) return { ok: false, error: res.stderr || res.stdout || `git pull failed (exit ${res.exitCode})` };
     return { ok: true };
   }
 
   // Non-checked-out local branch: resolve its upstream, refresh the tracking ref
   // from the network, then fast-forward the local ref from the tracking ref.
-  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000);
+  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000, gitOpts);
   if (!up.ok) return { ok: false, error: `"${branch}" has no upstream to pull from` };
   const upstream = up.stdout; // e.g. "origin/main"
   const slash = upstream.indexOf("/");
@@ -1149,7 +1164,7 @@ export async function gitPull(dir: string, branch: string): Promise<{ ok: boolea
   const remoteBranch = upstream.slice(slash + 1);
 
   // Update refs/remotes/<remote>/<remoteBranch> from the network.
-  const fetched = await git(["fetch", remote, remoteBranch], root, 120_000);
+  const fetched = await git(["fetch", remote, remoteBranch], root, 120_000, gitOpts);
   if (!fetched.ok) return { ok: false, error: fetched.stderr || `git fetch failed (exit ${fetched.exitCode})` };
 
   // `git fetch .` from the local repo is fast-forward-only — it refuses a non-ff
@@ -1160,6 +1175,7 @@ export async function gitPull(dir: string, branch: string): Promise<{ ok: boolea
     ["fetch", ".", `refs/remotes/${remote}/${remoteBranch}:refs/heads/${branch}`],
     root,
     10_000,
+    gitOpts,
   );
   if (!ff.ok) {
     return { ok: false, error: ff.stderr || `"${branch}" has diverged from ${upstream}; fast-forward not possible` };
@@ -1181,21 +1197,23 @@ export async function gitPull(dir: string, branch: string): Promise<{ ok: boolea
 export async function gitPush(
   dir: string,
   branch: string,
+  opts: { caller?: ApiCaller | null } = {},
 ): Promise<{ ok: boolean; error?: string; remote?: string }> {
   // Defense-in-depth against a "-"-leading value being read as a git flag,
   // mirroring gitPull's guard.
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
-  const root = await repoRoot(dir);
+  const gitOpts: GitOptions = opts.caller === "app" ? {} : { gitHelper: false };
+  const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
   // Prefer the branch's existing upstream remote; fall back to `origin`, then the
   // first configured remote. No remotes → nothing to push to.
   let remote: string;
-  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000);
+  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000, gitOpts);
   if (up.ok && up.stdout.includes("/")) {
     remote = up.stdout.slice(0, up.stdout.indexOf("/"));
   } else {
-    const remotes = await git(["remote"], root, 5_000);
+    const remotes = await git(["remote"], root, 5_000, gitOpts);
     const list = remotes.ok ? remotes.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
     if (list.length === 0) return { ok: false, error: "no git remote configured to push to" };
     remote = list.includes("origin") ? "origin" : list[0]!;
@@ -1204,7 +1222,7 @@ export async function gitPush(
   // `--set-upstream` so subsequent PR creation and the behind indicator have a
   // tracking ref to work against. The leading-dash guard above is what keeps the
   // branch arg from being read as a flag (git push has no `--end-of-options`).
-  const res = await git(["push", "--set-upstream", remote, branch], root, 120_000);
+  const res = await git(["push", "--set-upstream", remote, branch], root, 120_000, gitOpts);
   if (!res.ok) return { ok: false, error: res.stderr || res.stdout || `git push failed (exit ${res.exitCode})` };
   return { ok: true, remote };
 }
@@ -2242,7 +2260,13 @@ const MAX_UNTRACKED = 200;
  * Returns a friendly `note` (and empty `files`) when there's nothing to show.
  * Never throws.
  */
-export async function getTaskDiff(task: Task, repoName?: string | null): Promise<TaskDiff> {
+export async function getTaskDiff(
+  task: Task,
+  repoName?: string | null,
+  opts: { caller?: ApiCaller | null } = {},
+): Promise<TaskDiff> {
+  const gitHelper = opts.caller === "app";
+  const gitOpts: GitOptions = gitHelper ? {} : { gitHelper: false };
   let cwd: string;
   let base: string;
   let shortBase: string | null;
@@ -2278,13 +2302,13 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
     shortBase = task.baseRef ? task.baseRef.slice(0, 7) : null;
     emptyNote = "No changes yet — the worktree matches its base.";
   } else {
-    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir))) {
+    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir, { gitHelper }))) {
       return { base: null, files: [], note: "Diff isn't available — the task's workdir isn't a git repo." };
     }
     // A fresh `git init` has no HEAD yet — `git diff HEAD` would fail with
     // "ambiguous argument 'HEAD'". Short-circuit with a friendlier note
     // instead of leaking the raw git error.
-    const head = await git(["rev-parse", "--verify", "HEAD"], task.workdir, 5_000);
+    const head = await git(["rev-parse", "--verify", "HEAD"], task.workdir, 5_000, gitOpts);
     if (!head.ok) {
       return { base: null, files: [], note: "Diff isn't available yet — the workdir has no commits to diff against." };
     }
@@ -2295,7 +2319,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
   }
 
   // Tracked changes (committed + working-tree) vs the base.
-  const tracked = await git(["diff", "--no-color", base], cwd);
+  const tracked = await git(["diff", "--no-color", base], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (!tracked.ok) {
     return { base: shortBase, files: [], repo, note: `Could not compute diff: ${tracked.stderr || tracked.stdout || "git diff failed"}` };
   }
@@ -2303,7 +2327,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
 
   // Newly created files aren't part of `git diff <base>`; surface them as
   // full additions via --no-index (which exits 1 when content differs).
-  const listed = await git(["ls-files", "--others", "--exclude-standard", "-z"], cwd);
+  const listed = await git(["ls-files", "--others", "--exclude-standard", "-z"], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (listed.ok) {
     const rels = listed.stdout.split("\0").filter(Boolean).slice(0, MAX_UNTRACKED);
     // `ls-files` (and the `--no-index` diff below) run in `cwd`, so `rel` is
@@ -2329,7 +2353,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
     // spawn + a resolving child in the common zero-untracked case.
     let prefix = "";
     if (rels.length > 0) {
-      const root = await repoRoot(cwd);
+      const root = await repoRoot(cwd, { gitHelper });
       const realCwd = (await taskDirRealpath(cwd)) ?? cwd; // as in gitWritableRoots: never resolved in this process
       const rawPrefix = root ? path.relative(root, realCwd).split(path.sep).join("/") : "";
       // GIT_WORK_TREE/bind-mount exotics can leave git's toplevel not a
@@ -2344,7 +2368,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
       // Git for Windows treats the POSIX device path differently; `NUL` is its
       // null device. `rel` stays a repo path (forward slashes are accepted).
       const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
-      const res = await git(["diff", "--no-color", "--no-index", "--", nullDevice, rel], cwd);
+      const res = await git(["diff", "--no-color", "--no-index", "--", nullDevice, rel], cwd, GIT_TIMEOUT_MS, gitOpts);
       if (res.exitCode !== 0 && res.exitCode !== 1) continue;
       const [parsed] = parseGitDiff(res.stdout);
       const emittedPath = prefix ? `${prefix}/${rel}` : rel;
