@@ -19,7 +19,8 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 const { coreSpawn, childEnv } = await import("../core-spawn.ts");
 const { forEachHostRecord, readHostLog } = await import("./log.ts");
 const { hostPaths } = await import("./paths.ts");
-const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
+const { parseEndpoint } = await import("./protocol.ts");
+const { TestClient, catArgv, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
   await import("./host-test-util.ts");
 
 const dirs: string[] = [ROOT];
@@ -174,7 +175,10 @@ describe("a host as a real process", () => {
     const state = readState(dd, id);
     // a raw client that says hello and then never reads (its receive buffer fills up)
     let stuck: Bun.Socket<undefined> | null = null;
-    stuck = await Bun.connect({ unix: state.endpoint.slice(5), socket: { data() {}, open() {} } });
+    // The state's endpoint: a unix socket, or loopback TCP on Windows.
+    const ep = parseEndpoint(state.endpoint)!;
+    const handlers = { data() {}, open() {} };
+    stuck = ep.kind === "unix" ? await Bun.connect({ unix: ep.path, socket: handlers }) : await Bun.connect({ hostname: ep.host, port: ep.port, socket: handlers });
     stuck.pause?.();
     stuck.write(`${JSON.stringify({ t: "hello", v: 1, key: launch.key, afterSeq: 0 })}\n`);
     await host.exited; // the host finished: it did not wait for the reader
@@ -236,7 +240,7 @@ describe("a host as a real process", () => {
     const dd = makeDataDir("ahc-");
     dirs.push(dd);
     const id = newId();
-    const launch = makeLaunch(id, { mode: "acp", argv: ["/bin/cat"], acp: { autoReply: { kind: "none" }, redact: [] } });
+    const launch = makeLaunch(id, { mode: "acp", argv: catArgv(), acp: { autoReply: { kind: "none" }, redact: [] } });
     writeLaunchFile(dd, launch);
     const host = startHostProcess(dd, id, { ...FAST_ENV, AGETOR_HOST_EXIT_FLUSH_MS: "20000" });
     pids.push(host.pid);

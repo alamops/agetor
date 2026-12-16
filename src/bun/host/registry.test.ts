@@ -33,7 +33,7 @@ const {
   setLocalHostLink,
   stopHost,
 } = await import("./registry.ts");
-const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
+const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, onPosixPlatform, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
 type ProcInfo = import("./process-tree.ts").ProcInfo;
 type ProcessTable = import("./process-tree.ts").ProcessTable;
@@ -419,7 +419,8 @@ describe("stopHost", () => {
     const id = newId();
     writeState(dd, id, { agent: { pid: 4243, start: T0, cmd: agentProc().cmd } });
     const table = fakeTable([hostProc(id), agentProc()]);
-    const r = await stopHost(dd, id, { force: true, table, answerWaitMs: 100, exitWaitMs: 100 });
+    // The POSIX signal path, through the fake table (Windows ends verified pids by start time: process-tree.test.ts, S32).
+    const r = await onPosixPlatform(() => stopHost(dd, id, { force: true, table, answerWaitMs: 100, exitWaitMs: 100 }));
     expect(r).toEqual({ kind: "ended" });
     expect(table.signals.filter(([, s]) => s === "SIGKILL").map(([p]) => p).sort()).toEqual([4242, 4243]);
     expect(existsSync(hostPaths(dd, id).state)).toBe(false);
@@ -782,7 +783,8 @@ describe("review N56: endHostLeftovers spends the unverifiedWaitMs wait on a hos
         await Bun.sleep(Math.min(ms, 20));
       };
       const table = fakeTable([agentProc()]);
-      const left = await endHostLeftovers(dd, id, { table, unverifiedWaitMs: 3_000, pollMs: 20, termWaitMs: 100, sleep });
+      // The expected signals are the POSIX path's, through the fake table.
+      const left = await onPosixPlatform(() => endHostLeftovers(dd, id, { table, unverifiedWaitMs: 3_000, pollMs: 20, termWaitMs: 100, sleep }));
       expect(left).toEqual(c.answer);
       expect(readable).toBe(true); // the answer came after a wait that began on the unreadable log
       expect(table.signals).toEqual(c.signals);

@@ -106,6 +106,24 @@ function writeAll(fd: number, buf: Buffer, write: WriteSome = writeSync): void {
 }
 
 /**
+ * Cut the log at `size`. POSIX truncates through the append descriptor itself. Windows can't: libuv opens an `O_APPEND` descriptor
+ * with append-only rights (FILE_APPEND_DATA without FILE_WRITE_DATA), so `ftruncate` on it fails with EPERM. There the cut goes
+ * through a second, plain write descriptor, closed at once; the append descriptor's next write lands at the new end of the file.
+ */
+function truncateLog(fd: number, logPath: string, size: number): void {
+  if (process.platform !== "win32") {
+    ftruncateSync(fd, size);
+    return;
+  }
+  const wfd = openSync(logPath, constants.O_WRONLY | O_NOFOLLOW);
+  try {
+    ftruncateSync(wfd, size);
+  } finally {
+    closeSync(wfd);
+  }
+}
+
+/**
  * Open (creating, mode 0600) the log for appending. An existing file is scanned so `seq` goes
  * on from its last record, and a torn last line is cut off so the next record starts clean.
  */
@@ -128,7 +146,7 @@ export function openHostLog(logPath: string, opts: OpenHostLogOptions = {}): Hos
         if ((seq - 1) % INDEX_STEP === 0) index[(seq - 1) / INDEX_STEP] = offset;
         lastSeq = seq;
       });
-      if (scan.validBytes < st.size) ftruncateSync(fd, scan.validBytes);
+      if (scan.validBytes < st.size) truncateLog(fd, logPath, scan.validBytes);
       size = scan.validBytes;
     }
   } catch (e) {
@@ -159,7 +177,7 @@ export function openHostLog(logPath: string, opts: OpenHostLogOptions = {}): Hos
         writeAll(fd, buf, opts.write);
       } catch (e) {
         try {
-          ftruncateSync(fd, size);
+          truncateLog(fd, logPath, size);
         } catch {
           /* the next open of this log cuts a torn last line off (`scanLog`) */
         }

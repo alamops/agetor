@@ -198,11 +198,44 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-/** Resident set size of a pid in MB, or 0 when it can't be read. */
+/** Resident set size of a pid in MB, or 0 when it can't be read. Windows reads the working set, its resident size. */
 export async function rssMb(pid: number): Promise<number> {
-  const proc = coreSpawn(["/bin/ps", "-o", "rss=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+  const argv =
+    process.platform === "win32"
+      ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${Math.trunc(pid)}).WorkingSet64`]
+      : ["/bin/ps", "-o", "rss=", "-p", String(pid)];
+  const proc = coreSpawn(argv, { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
   const text = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
   await proc.exited;
-  const kb = Number(text.trim());
-  return Number.isFinite(kb) ? kb / 1024 : 0;
+  const n = Number(text.trim());
+  if (!Number.isFinite(n) || text.trim() === "") return 0;
+  return process.platform === "win32" ? n / (1024 * 1024) : n / 1024;
 }
+
+/** A process that only waits (`seconds`), started the same way on every platform: the running bun, no `/bin/sleep`. */
+export function sleeperArgv(seconds: number): string[] {
+  return [process.execPath, "-e", `setTimeout(() => {}, ${Math.trunc(seconds * 1000)})`];
+}
+
+/** `cat` on every platform: the running bun copies its stdin to its stdout (Windows has no `/bin/cat`). */
+export function catArgv(): string[] {
+  return [process.execPath, "-e", "process.stdin.pipe(process.stdout)"];
+}
+
+/**
+ * Run `fn` with `process.platform` read as a POSIX one, on a Windows run only (elsewhere it just runs). For tests
+ * that check the POSIX signal path (SIGTERM, then SIGKILL) of `endVerified` through a fake `ProcessTable`: the path is chosen
+ * from `process.platform`, so on Windows they would test the Windows path with POSIX expectations. The Windows path has its own
+ * tests, which pin "win32" the same way (process-tree.test.ts, S32). Nothing real is signalled either way: the table is a fake.
+ */
+export async function onPosixPlatform<T>(fn: () => Promise<T>): Promise<T> {
+  if (process.platform !== "win32") return fn();
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, "platform", real);
+  }
+}
+

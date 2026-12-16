@@ -1,6 +1,6 @@
 // plan §3.2 (classify), §3.5 (end leftovers), §7.1 (only endVerified signals a pid from a file).
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import {
   classifyProcess,
@@ -24,6 +24,28 @@ import {
 import type { ProcId } from "./protocol.ts";
 
 const id = (pid: number, start = "2026-12-08T09:00:00Z", cmd = "agent --x"): ProcId => ({ pid, start, cmd });
+
+// Kept here rather than imported from host-test-util.ts: this file starts no host, and scripts/test-ci.ts would count an import of
+// that module as one that does (S40).
+/** A process that only waits, started the same way on every platform (the running bun, no `/bin/sleep`). */
+const sleeperArgv = (seconds: number): string[] => [process.execPath, "-e", `setTimeout(() => {}, ${Math.trunc(seconds * 1000)})`];
+
+/** On a Windows run, read `process.platform` as a POSIX one in every test of the enclosing `describe`: those tests check the POSIX
+ *  signal path of `endVerified` through a fake table, a path chosen from `process.platform`. The Windows path has its own tests (S32),
+ *  which pin "win32" the same way. Nothing real is signalled either way. */
+function pinPosixPlatformOnWindows(): void {
+  let real: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    if (process.platform !== "win32") return;
+    real = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  });
+  afterEach(() => {
+    if (!real) return;
+    Object.defineProperty(process, "platform", real);
+    real = undefined;
+  });
+}
 
 describe.skipIf(process.platform === "win32")("review N38: a zombie is told by its state, not by what its command line says", () => {
   test("a running process whose last argument is <defunct> is still running", async () => {
@@ -221,6 +243,7 @@ const P = (pid: number, ppid: number, extra: Partial<FakeProc> = {}): FakeProc =
 const AGENT = id(100, "2026-12-08T09:00:00Z", "cmd-100");
 
 describe("endVerified (§3.5)", () => {
+  pinPosixPlatformOnWindows(); // the POSIX signal path, through the fake table (the Windows path: S32 below)
   test("gone: nothing to do and nothing signalled", async () => {
     const f = fake([]);
     expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "gone" });
@@ -418,6 +441,7 @@ describe("endVerified (§3.5)", () => {
 });
 
 describe("endVerified alone (M13) and the Windows kill (S32)", () => {
+  pinPosixPlatformOnWindows(); // M13 checks the POSIX signals; the S32 tests pin "win32" themselves (`onWindows`)
   test("alone: only the recorded pid is signalled, none of its descendants or group members", async () => {
     const f = fake([P(100, 1, { pgid: 100 }), P(101, 100, { pgid: 100 }), P(102, 101, { pgid: 102 }), P(103, 1, { pgid: 100 })]);
     expect(await endVerified(AGENT, { ...f.opts, alone: true })).toEqual({ kind: "ended", descendants: 0, killed: 0 });
@@ -652,6 +676,7 @@ describe("endVerified alone (M13) and the Windows kill (S32)", () => {
 });
 
 describe("endOwnChild (S6)", () => {
+  pinPosixPlatformOnWindows();
   function child(ignoresTerm = false) {
     const signals: string[] = [];
     let resolveExited!: () => void;
@@ -713,7 +738,7 @@ describe("the real table", () => {
   });
 
   test("the process list holds this process, and a child shows below it", async () => {
-    const child = coreSpawn(["/bin/sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    const child = coreSpawn(sleeperArgv(30), { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
     try {
       const all = await systemProcessTable().list();
       expect(all).not.toBe("lookup-failed");

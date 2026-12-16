@@ -38,7 +38,7 @@ const { openHostLog, readHostLog } = await import("./log.ts");
 const { ensureHostsDir, ensureSocketDir, hostPaths, socketPathFor } = await import("./paths.ts");
 const { endVerified, readProcIdRetry, systemProcessTable } = await import("./process-tree.ts");
 const { cleanupHostFiles, endLeftovers, hostLiveness, listHosts, probeHost, readHostState, stopHost } = await import("./registry.ts");
-const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readRecords, readState, waitUntil, writeLaunchFile } = await import("./host-test-util.ts");
+const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readRecords, readState, sleeperArgv, waitUntil, writeLaunchFile } = await import("./host-test-util.ts");
 type HostLaunch = import("./protocol.ts").HostLaunch;
 type HostState = import("./protocol.ts").HostState;
 type LaunchHostOptions = import("./launcher.ts").LaunchHostOptions;
@@ -107,7 +107,7 @@ async function stopped(host: RunningHost): Promise<void> {
 }
 
 /** A process that is not ours to touch as far as the host code is concerned: started here, ended here, by pid. */
-async function bystander(argv: string[] = ["/bin/sleep", "300"]): Promise<{ pid: number; id: ProcId }> {
+async function bystander(argv: string[] = sleeperArgv(300)): Promise<{ pid: number; id: ProcId }> {
   const p = coreSpawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv({}) });
   pids.push(p.pid);
   // Right after the spawn the table can show the forked child as "(sh)", before its exec: wait for the real command line.

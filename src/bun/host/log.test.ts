@@ -94,6 +94,40 @@ describe("host log writer", () => {
     expect(read.records.at(-1)).toMatchObject({ seq: 301, k: "exit" });
   });
 
+  // Windows refuses `ftruncate` on the append descriptor (EPERM), so there the cut goes through a second descriptor. That path runs
+  // here too, with the platform pinned: a torn tail on open and a torn append are both cut, and the next record lands after them.
+  test("the Windows cut (a second descriptor, not the append one) cuts a torn tail on open and a torn append", () => {
+    const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const p = file();
+      const first = openHostLog(p);
+      first.append({ k: "starting" });
+      first.close();
+      appendFileSync(p, '{"seq":2,"at":1,"k":"out","line":"cut o');
+      let failNext = false;
+      const log = openHostLog(p, {
+        write: (fd, buf, off, len) => {
+          if (!failNext) return writeSync(fd, buf, off, len);
+          failNext = false;
+          writeSync(fd, buf, off, Math.min(7, len));
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        },
+      });
+      expect(log.lastSeq).toBe(1);
+      expect(log.size).toBe(statSync(p).size); // the torn tail is gone
+      failNext = true;
+      expect(() => log.append({ k: "out", line: "torn" })).toThrow("ENOSPC");
+      const exit = log.append({ k: "exit", code: 0, signal: null });
+      log.close();
+      expect(exit.seq).toBe(2);
+      expect(readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).k)).toEqual(["starting", "exit"]);
+      expect(log.size).toBe(statSync(p).size);
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
+  });
+
   test("locate points at or before the record after afterSeq, across the sparse index", () => {
     const p = file();
     const log = openHostLog(p);

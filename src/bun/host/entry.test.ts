@@ -10,7 +10,9 @@ const DATA = "/data/agetor";
 const ID = "0123456789ab";
 const TAIL = ["--data-dir", DATA, "--id", ID];
 const APP_BUN = "/Apps/Agetor.app/Contents/MacOS/bun";
-const APP_HOST = "/Apps/Agetor.app/Contents/Resources/app/daemon/agent-host.js";
+// The candidates come from `path.resolve`/`path.join`, so the expectations are built the same way: on Windows they carry the
+// drive and backslashes (`D:\Apps\…`, `\m\main.ts`).
+const APP_HOST = path.resolve(path.dirname(APP_BUN), "..", "Resources", "app", "daemon", "agent-host.js");
 const only = (...files: string[]) => (f: string) => files.includes(f);
 
 describe("resolveHostCommand order", () => {
@@ -54,7 +56,7 @@ describe("resolveHostCommand order", () => {
   });
 
   test("2: a bundle beside the running bundle is used when the exe's place has none (headless.js run by hand)", () => {
-    const beside = "/repo/vendor/daemon/agent-host.js";
+    const beside = path.join("/repo/vendor/daemon", "agent-host.js");
     const r = resolveHostCommand({ dataDir: DATA, id: ID, execPath: "/usr/local/bin/bun", mainPath: "/repo/vendor/daemon/headless.js", moduleDir: "/repo/vendor/daemon", exists: only(beside) });
     expect(r.argv).toEqual(["/usr/local/bin/bun", beside, ...TAIL]);
     expect(r.source).toBe("bundled");
@@ -85,7 +87,7 @@ describe("resolveHostCommand order", () => {
   });
 
   test("4: with no bundle and no compiled binary, the source file beside this module is run by the running bun", () => {
-    const main = "/repo/src/bun/host/main.ts";
+    const main = path.join("/repo/src/bun/host", "main.ts");
     const r = resolveHostCommand({ dataDir: DATA, id: ID, execPath: "/usr/local/bin/bun", mainPath: "/repo/src/bun/x.test.ts", moduleDir: "/repo/src/bun/host", exists: only(main) });
     expect(r).toEqual({ argv: ["/usr/local/bin/bun", main, ...TAIL], cwdHint: DATA, source: "source", copyRuntime: true });
   });
@@ -104,7 +106,7 @@ describe("resolveHostCommand order", () => {
     }
     expect(error).toBeInstanceOf(HostCommandNotFoundError);
     const tried = (error as HostCommandNotFoundError).tried;
-    expect(tried).toEqual([APP_HOST, "/m/agent-host.js", "/m/main.ts"]);
+    expect(tried).toEqual([APP_HOST, path.join("/m", "agent-host.js"), path.join("/m", "main.ts")]);
     expect((error as Error).message).toContain("Cannot find a way to start the agent host");
     expect((error as Error).message).toContain(APP_HOST);
   });

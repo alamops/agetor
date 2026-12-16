@@ -206,7 +206,12 @@ describe("environment", () => {
     const out = scrubHostEnv(process.env);
     for (const k of SCRUBBED) expect(out[k]).toBeUndefined();
     expect(out.AGETOR_KEEP_ME).toBe("kept");
-    expect(out.PATH).toBe(process.env.PATH);
+    // `process.env` is case-insensitive on Windows, where the key is `Path`; the scrubbed copy is a plain object.
+    const pathKey = Object.keys(out).find((k) => k.toUpperCase() === "PATH");
+    expect(pathKey ? out[pathKey] : undefined).toBe(process.env.PATH);
+    // Windows names are case-insensitive, so a differently cased Agetor variable is scrubbed there too, and kept elsewhere.
+    expect(scrubHostEnv({ agetor_api_token: "t", Agetor_Login_Item_Bundle: "b", KEEP: "k" }, "win32")).toEqual({ KEEP: "k" });
+    expect(scrubHostEnv({ agetor_api_token: "t", KEEP: "k" }, "darwin")).toEqual({ agetor_api_token: "t", KEEP: "k" });
 
     const dd = dataDir();
     const id = newId();
@@ -546,12 +551,16 @@ describe("host exit rules", () => {
     await host.done;
     const last = readRecords(dd, id).at(-1);
     expect(last).toMatchObject({ k: "exit" });
-    expect((last as { signal: string | null; code: number | null }).signal === "SIGTERM" || (last as { code: number | null }).code === 143).toBe(true);
+    // Windows has no SIGTERM: Bun ends the agent with TerminateProcess, so the record carries an exit code and no signal.
+    if (process.platform !== "win32") {
+      expect((last as { signal: string | null; code: number | null }).signal === "SIGTERM" || (last as { code: number | null }).code === 143).toBe(true);
+    }
     const agent = (readRecords(dd, id).find((r) => r.k === "launched") as { agent: { pid: number } }).agent;
     expect(() => process.kill(agent.pid, 0)).toThrow();
   });
 
-  test("rule 5: an agent that ignores SIGTERM is killed after the wait", async () => {
+  // POSIX only: a Windows process can't ignore the stop (TerminateProcess), so there is no wait and no SIGKILL to see.
+  test.skipIf(process.platform === "win32")("rule 5: an agent that ignores SIGTERM is killed after the wait", async () => {
     const dd = dataDir();
     const id = newId();
     writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("stubborn") }));

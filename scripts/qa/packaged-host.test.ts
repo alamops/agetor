@@ -16,9 +16,10 @@ process.env.AGETOR_DATA_DIR = path.join(root, "data");
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const lib = await import("./packaged-host-lib.ts");
+const { ARTIFACTS_DIR } = await import("../artifacts-dir.ts");
 const {
   EXIT, CASES, parseArgs, exitCodeFor, skipReasonFor, formatSkip, updateBaseUrlMatches, screenshotPlan, formatScreenshotLine, powershellScreenshotScript,
-  timestampForPath, sanitizeSegment, artifactRunDir, artifactsBase, evaluateContinuity, evaluateNoLeftovers, evaluateCloseTime, evaluateUpdate, verdictOf,
+  timestampForPath, sanitizeSegment, artifactRunDir, artifactsBase, evaluateContinuity, evaluateNoLeftovers, evaluateCloseTime, hostStopBudgetMs, HOST_STOP_MARGIN_MS, evaluateUpdate, verdictOf,
   formatResultLine, sleepMarker, countAgentLaunches, countMessageReceipts, countNotifierPosts, windowsCmdShim, descendants, forceQuitTargets, sameProcessAlive, mayEndRecorded,
   resolveUpdatePath, findUpdateJson, terminalProbe, resizeProbe, terminalOutputHas, notarizeBlocksBuild, buildEnv, pickSigningIdentity, variantsFor, resolveTurnMs,
   LOGIN_ITEM_LABELS, CANARY_API_PORT,
@@ -243,15 +244,21 @@ describe("artifact names", () => {
     expect(sanitizeSegment("///")).toBe("x");
   });
 
+  // Paths are built with this platform's separator (a backslash on Windows), so the expectations are too.
   test("one folder per case and variant, under the base", () => {
-    expect(artifactRunDir("/b", "k6", "darwin", when, "bg-on-force")).toBe("/b/20261208T101500Z-darwin-k6-bg-on-force");
-    expect(artifactRunDir("/b", "k12", "win32", when)).toBe("/b/20261208T101500Z-win32-k12");
-    expect(artifactRunDir("/b", "k6", "darwin", when, "x/../y")).not.toContain("/../");
+    expect(artifactRunDir("/b", "k6", "darwin", when, "bg-on-force")).toBe(path.join("/b", "20261208T101500Z-darwin-k6-bg-on-force"));
+    expect(artifactRunDir("/b", "k12", "win32", when)).toBe(path.join("/b", "20261208T101500Z-win32-k12"));
+    // A variant with separators and dots stays one folder directly under the base.
+    const odd = artifactRunDir("/b", "k6", "darwin", when, "x/../y");
+    expect(path.dirname(odd)).toBe(path.join("/b"));
+    expect(path.basename(odd)).toBe("20261208T101500Z-darwin-k6-x-..-y");
+    expect(path.relative(path.join("/b"), odd).split(path.sep)).toHaveLength(1);
   });
 
   test("the default base sits under the build-output folder of scripts/artifacts-dir.ts; --artifacts overrides it", () => {
-    expect(artifactsBase("/repo", null)).toMatch(/^\/repo\/artifacts(-win)?\/qa\/packaged-host$/);
-    expect(artifactsBase("/repo", "/elsewhere")).toBe("/elsewhere");
+    expect(ARTIFACTS_DIR).toBe(process.platform === "win32" ? "artifacts-win" : "artifacts");
+    expect(artifactsBase("/repo", null)).toBe(path.join("/repo", ARTIFACTS_DIR, "qa", "packaged-host"));
+    expect(artifactsBase("/repo", "/elsewhere")).toBe(path.resolve("/elsewhere"));
   });
 });
 
@@ -331,6 +338,17 @@ describe("other expectations", () => {
     const cs = evaluateNoLeftovers("k12", [{ role: "agent", pid: 7 }, { role: "host", pid: 6 }]);
     expect(okAll(cs)).toBe(false);
     expect(cs[0]!.detail).toBe("agent pid 7, host pid 6");
+  });
+
+  test("a stopped host is given its whole stop sequence before it counts as left behind", () => {
+    const clocks = { stopCallDeadlineMs: 4_000, interruptSettleMs: 1_500, stdinCloseGraceMs: 2_000, termWaitMs: 500, pipeDrainMs: 500, exitFlushMs: 500 };
+    // interrupt deadline + settle + the agent's grace after the session closes + two SIGTERM waits + drain + flush + margin
+    expect(hostStopBudgetMs(clocks)).toBe(4_000 + 1_500 + 2_000 + 1_000 + 500 + 500 + HOST_STOP_MARGIN_MS);
+    // The agent's own grace alone (what the source target measured, ~2.5 s) is well inside it; every clock counts.
+    expect(hostStopBudgetMs(clocks)).toBeGreaterThan(clocks.stdinCloseGraceMs + clocks.termWaitMs);
+    for (const key of Object.keys(clocks) as Array<keyof typeof clocks>) {
+      expect(hostStopBudgetMs({ ...clocks, [key]: clocks[key] + 1_000 })).toBeGreaterThan(hostStopBudgetMs(clocks));
+    }
   });
 
   test("the close limit is inclusive", () => {
@@ -470,8 +488,8 @@ describe("what a Force Quit may touch", () => {
 
 describe("the update server's file rule", () => {
   test("a flat safe file name is served", () => {
-    expect(resolveUpdatePath("/u", "/canary-macos-arm64-update.json")).toBe("/u/canary-macos-arm64-update.json");
-    expect(resolveUpdatePath("/u", "/a.tar.zst")).toBe("/u/a.tar.zst");
+    expect(resolveUpdatePath("/u", "/canary-macos-arm64-update.json")).toBe(path.join("/u", "canary-macos-arm64-update.json"));
+    expect(resolveUpdatePath("/u", "/a.tar.zst")).toBe(path.join("/u", "a.tar.zst"));
   });
 
   test("a path, a traversal, an encoded one or an empty name is not", () => {
@@ -589,6 +607,8 @@ describe("variantsFor", () => {
 });
 
 describe("killRecorded on a real process this test started", () => {
+  // Each process-table lookup on Windows is a PowerShell CIM query (about a second on a hosted runner): the default 5 s is too short,
+  // and a timed-out test has its child killed by bun, which the next lookup then reads as "not that process".
   test("it ends the process only with its recorded start time, and never on the pid alone", async () => {
     const { killRecorded, readStartOf, pidAlive } = await import("./packaged-host-harness.ts");
     const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "ignore", "ignore"] });
@@ -605,7 +625,7 @@ describe("killRecorded on a real process this test started", () => {
     } finally {
       child.kill("SIGKILL");
     }
-  });
+  }, 60_000);
 });
 
 describe("main", () => {

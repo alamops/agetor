@@ -492,7 +492,8 @@ describe("§7.1: no way to settle a run from here", () => {
   test("client.ts mentions no settle, cancel, orphan or run state, and imports nothing of the orchestrator or database", () => {
     const code = readFileSync(path.join(import.meta.dir, "client.ts"), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "")
-      .split("\n")
+      // A Windows checkout has CRLF endings, and `.` stops at the `\r`: split on either, or no line comment is ever dropped.
+      .split(/\r?\n/)
       .map((l) => l.replace(/\s*\/\/.*$/, ""))
       .join("\n");
     expect(/settle|orphan|attachDoneHandler|cancelRun|orchestrator|from "\.\.\/db/i.test(code)).toBe(false);

@@ -507,6 +507,34 @@ export interface Leftover {
   pid: number;
 }
 
+/** The clocks a Claude host's `stop` runs on (src/bun/host/host-config.ts, `claudeLimits` in src/bun/claude-sdk-options.ts). */
+export interface HostStopClocks {
+  /** Each control call to `claude` during Stop (the interrupt) is given this long. */
+  stopCallDeadlineMs: number;
+  /** Then the interrupted turn's `result` is waited for this long. */
+  interruptSettleMs: number;
+  /** After the session is closed, the agent gets this long to leave on its own (a real `claude` lingers 20 to 60 s, the stub too). */
+  stdinCloseGraceMs: number;
+  /** `endVerified`: SIGTERM, this long, SIGKILL (twice: the host's own end of the agent, then its forced pass). */
+  termWaitMs: number;
+  /** The agent's pipes drain, then the host flushes its last records, before the host exits. */
+  pipeDrainMs: number;
+  exitFlushMs: number;
+}
+
+/** Slack on top of the host's own clocks: process start-up of the forced pass, `ps` snapshots, a loaded runner. */
+export const HOST_STOP_MARGIN_MS = 3_000;
+
+/**
+ * How long a host that took `stop` may still be running. "Stop all and quit" sends `stop` to every host and leaves without
+ * waiting for them to exit (`stopAllOnQuit`: an answer within 2 s, else a verified forced end); each host then interrupts the
+ * turn, closes the session, gives the agent `stdinCloseGraceMs` to leave and ends it, verified. A host or agent still there
+ * after this long was left behind; one there before it is still carrying out the stop.
+ */
+export function hostStopBudgetMs(c: HostStopClocks): number {
+  return c.stopCallDeadlineMs + c.interruptSettleMs + c.stdinCloseGraceMs + 2 * c.termWaitMs + c.pipeDrainMs + c.exitFlushMs + HOST_STOP_MARGIN_MS;
+}
+
 /** "No agent process left behind", "no leaked host": what the recorded processes still doing after the step. */
 export function evaluateNoLeftovers(label: string, leftovers: readonly Leftover[]): Check[] {
   return [

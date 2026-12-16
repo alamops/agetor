@@ -14,11 +14,17 @@ const SCRUBBED_EXACT = new Set([
 ]);
 const SCRUBBED_PREFIXES = ["AGETOR_LOGIN_ITEM_", "AGETOR_LOGIN_DAEMON_"];
 
-/** The host's own environment: the core's, minus the variables of rule 8. A new object. */
-export function scrubHostEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+/** The host's own environment: the core's, minus the variables of rule 8. A new object. Windows variable names are
+ *  case-insensitive (`agetor_api_token` is `AGETOR_API_TOKEN` to the process that reads it), so there they are compared in
+ *  upper case; elsewhere names are compared as they are. */
+export function scrubHostEnv(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(env)) {
-    if (SCRUBBED_EXACT.has(k) || SCRUBBED_PREFIXES.some((p) => k.startsWith(p))) continue;
+    const name = platform === "win32" ? k.toUpperCase() : k;
+    if (SCRUBBED_EXACT.has(name) || SCRUBBED_PREFIXES.some((p) => name.startsWith(p))) continue;
     out[k] = v;
   }
   return out;

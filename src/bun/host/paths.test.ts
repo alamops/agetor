@@ -25,13 +25,15 @@ describe("paths", () => {
     expect(isHostId(id)).toBe(true);
     expect(newHostId()).not.toBe(id);
     const p = hostPaths("/d", id);
+    // Built with the platform's own separator: on Windows `path.join` gives `\d\hosts\…`.
+    const dir = path.join("/d", "hosts");
     expect(p).toEqual({
-      dir: "/d/hosts",
-      launch: `/d/hosts/${id}.launch`,
-      state: `/d/hosts/${id}.json`,
-      cancel: `/d/hosts/${id}.cancel`,
-      log: `/d/hosts/${id}.log`,
-      sock: `/d/hosts/${id}.sock`,
+      dir,
+      launch: path.join(dir, `${id}.launch`),
+      state: path.join(dir, `${id}.json`),
+      cancel: path.join(dir, `${id}.cancel`),
+      log: path.join(dir, `${id}.log`),
+      sock: path.join(dir, `${id}.sock`),
     });
     expect(() => hostPaths("/d", "../../etc/passwd")).toThrow(/invalid host id/);
   });
@@ -48,7 +50,7 @@ describe("paths", () => {
     const id = "0123456789ab";
     const prefix = "/d";
     const p = socketPathFor(prefix, id, 501);
-    expect(p).toBe("/d/hosts/0123456789ab.sock");
+    expect(p).toBe(path.join("/d", "hosts", "0123456789ab.sock"));
     // exactly 100 bytes still fits; 101 does not
     const pad = (n: number) => `/${"x".repeat(n - 1)}`;
     const at100 = pad(MAX_SOCKET_PATH_BYTES - "/hosts/0123456789ab.sock".length);
@@ -61,7 +63,8 @@ describe("paths", () => {
   test("a longer one goes to /tmp/agetor-<uid>/<hash>.sock, short, stable and different per host", () => {
     const long = `/${"x".repeat(120)}`;
     const a = socketPathFor(long, "0123456789ab", 501);
-    expect(a).toMatch(/^\/tmp\/agetor-501\/[0-9a-f]{16}\.sock$/);
+    expect(path.dirname(a)).toBe(path.join("/tmp", "agetor-501"));
+    expect(path.basename(a)).toMatch(/^[0-9a-f]{16}\.sock$/);
     expect(socketPathFor(long, "0123456789ab", 501)).toBe(a);
     expect(socketPathFor(long, "ba9876543210", 501)).not.toBe(a);
     expect(socketPathFor(`${long}y`, "0123456789ab", 501)).not.toBe(a);
@@ -102,6 +105,6 @@ describe("paths", () => {
     expect(defaultTransport("tcp")).toBe("tcp");
     expect(defaultTransport("unix")).toBe("unix");
     expect(plannedEndpoint("/d", "0123456789ab", 501, "tcp")).toEqual({ kind: "tcp", host: "127.0.0.1", port: 0 });
-    expect(plannedEndpoint("/d", "0123456789ab", 501, "unix")).toEqual({ kind: "unix", path: "/d/hosts/0123456789ab.sock" });
+    expect(plannedEndpoint("/d", "0123456789ab", 501, "unix")).toEqual({ kind: "unix", path: path.join("/d", "hosts", "0123456789ab.sock") });
   });
 });

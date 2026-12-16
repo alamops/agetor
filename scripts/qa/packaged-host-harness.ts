@@ -17,10 +17,12 @@ import path from "node:path";
 import { readCoreCreds, type CoreCreds } from "../../src/bun/core-creds.ts";
 import { claudeStubPath, readStubLog } from "../../src/bun/fixtures/claude/index.ts";
 import { oneshotStubPath } from "../../src/bun/fixtures/oneshot/index.ts";
+import { DEFAULT_HOST_CONFIG } from "../../src/bun/host/host-config.ts";
+import { claudeLimits } from "../../src/bun/claude-sdk-options.ts";
 import {
   CANARY_API_PORT, CANARY_DATA_DIR_NAME, countAgentLaunches, countMessageReceipts, countNotifierPosts, forceQuitTargets, formatScreenshotLine, mayEndRecorded, sameProcessAlive,
   powershellScreenshotScript, resolveUpdatePath, screenshotPlan, windowsCmdShim, type AppFacts, type Check, type ParsedArgs, type ProcRow,
-  type TaskSnapshot, type UpdateFacts, type Verdict, findUpdateJson,
+  type TaskSnapshot, type UpdateFacts, type Verdict, type HostStopClocks, findUpdateJson,
 } from "./packaged-host-lib.ts";
 
 export const REPO = path.resolve(import.meta.dir, "..", "..");
@@ -334,6 +336,8 @@ export async function processList(): Promise<Array<ProcRow & { start: string; cm
  * time (a state file without one), no such process, a failed lookup or a reused pid: nothing is signalled. Returns whether it was signalled.
  */
 export async function killRecorded(rec: { pid: number; start: string | null }): Promise<boolean> {
+  // No recorded identity: nothing to compare, so no lookup either (on Windows each one is a PowerShell CIM query, about a second).
+  if (rec.start === null || rec.start === "") return false;
   const mod = await tree();
   const now = await mod.systemProcessTable().read(rec.pid);
   if (!mayEndRecorded(rec, now)) return false;
@@ -525,6 +529,22 @@ const HOST_CLOCKS = {
   AGETOR_HOST_EXIT_FLUSH_MS: "500",
 };
 
+/** The clocks a host's `stop` runs on: a source core hands {@link HOST_CLOCKS} to its hosts, a packaged app's hosts run on the defaults. */
+export function hostStopClocks(kind: "source" | "packaged"): HostStopClocks {
+  const pick = (name: keyof typeof HOST_CLOCKS | null, fallback: number): number => {
+    const raw = kind === "source" && name !== null ? (HOST_CLOCKS as Record<string, string>)[name] : undefined;
+    return raw !== undefined && /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : fallback;
+  };
+  return {
+    stopCallDeadlineMs: claudeLimits.stopCallDeadlineMs,
+    interruptSettleMs: claudeLimits.interruptSettleMs,
+    stdinCloseGraceMs: pick(null, DEFAULT_HOST_CONFIG.stdinCloseGraceMs),
+    termWaitMs: pick("AGETOR_HOST_TERM_WAIT_MS", DEFAULT_HOST_CONFIG.termWaitMs),
+    pipeDrainMs: pick("AGETOR_HOST_PIPE_DRAIN_MS", DEFAULT_HOST_CONFIG.pipeDrainMs),
+    exitFlushMs: pick("AGETOR_HOST_EXIT_FLUSH_MS", DEFAULT_HOST_CONFIG.exitFlushMs),
+  };
+}
+
 /** A core started from this checkout (`bun src/bun/headless.ts`), a temp data folder, a free port. Emulates the app: no window, no launchd, no update. */
 export class SourceInstance extends Instance {
   readonly kind = "source" as const;
@@ -581,21 +601,19 @@ export class SourceInstance extends Instance {
   }
 
   /**
-   * `POST /app/force-quit` does not exist on a headless core (the quit dialog is the app's): cancel each running run, wait until the core
-   * says none is running any more (a cancel answers before the run settles), then shut the core down.
+   * `POST /app/force-quit` does not exist on a headless core (the quit dialog is the app's). Its "Stop all and quit" is
+   * `agetor daemon stop --stop-tasks`: `POST /daemon/shutdown {mode:"stop", stopTasks:true}`, which runs the same `stopAllOnQuit` as
+   * the app's dialog (every live run stopped, `stop` sent to every host of the data folder, a host that does not answer ended by
+   * force, verified) before the core exits. Cancelling each run and then quitting with "keep" is NOT the same step: a cancelled Claude
+   * turn leaves its host idle, and a quit that keeps tasks leaves idle hosts running (docs/architecture/agent-host.md, lifecycle
+   * matrix), so that emulation would report the hosts it chose to keep as left behind. The core must say it took `stopTasks`.
    */
-  async stopAllAndQuit(taskIds: readonly string[]): Promise<void> {
-    const running = async (id: string): Promise<string[]> => {
-      const runs = (await this.api.req<Array<{ id: string; status: string }>>("GET", `/tasks/${id}/runs`)).json;
-      return (Array.isArray(runs) ? runs : []).filter((r) => r.status === "running").map((r) => r.id);
-    };
-    for (const id of taskIds) {
-      for (const run of await running(id)) await this.api.req("POST", `/runs/${run}/cancel`).catch(() => undefined);
-    }
-    for (const id of taskIds) {
-      await waitUntil(async () => ((await running(id)).length === 0 ? true : null), 30_000, `the runs of task ${id} to stop`, 200);
-    }
-    await this.quitKeep();
+  async stopAllAndQuit(_taskIds: readonly string[]): Promise<void> {
+    const r = await this.api.req<{ ok?: boolean; stopTasks?: boolean }>("POST", "/daemon/shutdown", { mode: "stop", stopTasks: true }, 10_000);
+    if (r.status !== 200) throw new Error(`POST /daemon/shutdown {stopTasks} answered ${r.status}`);
+    if (r.json?.stopTasks !== true) throw new Error(`POST /daemon/shutdown did not take stopTasks: ${JSON.stringify(r.json)}`);
+    await this.waitGone(60_000, "the core after Stop all and quit");
+    await this.portFree();
   }
 }
 

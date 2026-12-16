@@ -54,7 +54,7 @@ import { HostClient, HostGoneError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
 import { launchWhenFree } from "./launch-wait.ts";
 import { isHostId, type ClaudeAnswer, type ClaudeControlEvent, type ClaudeTaskSummary, type HostRecord } from "./host/protocol.ts";
-import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostAgentGone, hostLiveness, readAgentProcIdOrUnreadable, readHostState, stopHost, type HostLiveness } from "./host/registry.ts";
+import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostAgentGone, hostLiveness, readAgentProcIdOrUnreadable, readHostState, STARTING_GRACE_MS, stopHost, type HostLiveness } from "./host/registry.ts";
 import {
   activeAskQuestionsForTask,
   answerTmuxPrompt,
@@ -1636,6 +1636,11 @@ export class SdkSession {
     }
   }
 
+  /** The host wrote its own `exit` or `fail`: it is ending by itself, not hung (a forced end or a dead host is not this). */
+  get endRecorded(): boolean {
+    return this.sawEnd;
+  }
+
   /** Whether the host can take a message now: a live connection to a host that has not ended. */
   get usable(): boolean {
     return !this.ended && !this.disposed && this.client.connected;
@@ -2285,6 +2290,11 @@ export async function sdkHostsOfTask(taskId: string): Promise<string[]> {
 
 const cleaning = new Map<string, Promise<boolean>>();
 
+/** The pause between two looks at whether an exited host's process is gone (`cleanupHostFilesWhenDead`, `hostGoneWithin`). */
+function hostGonePause(): Promise<void> {
+  return new Promise((res) => setTimeout(res, 100));
+}
+
 /**
  * P18: delete a host's files once its process is gone. `cleanupHostFiles` refuses while the host is alive (a host
  * that has just written `exit` is, for a moment), so this asks again until the host is gone or `waitMs` is over. One
@@ -2302,7 +2312,7 @@ export function cleanupHostFilesWhenDead(hostId: string, opts: { withTask: boole
         const r = await cleanupHostFiles(dataDir, hostId, { allRunsSettled: opts.allRunsSettled ?? true, withTask: opts.withTask }).catch(() => null);
         if (r?.kind === "deleted") return true;
         if (r === null || r.reason === "runs-open" || Date.now() >= end) return false;
-        await new Promise((res) => setTimeout(res, 100));
+        await hostGonePause();
       }
     } finally {
       if (cleaning.get(hostId) === self.p) cleaning.delete(hostId);
@@ -2322,11 +2332,13 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
   // A run that waits for the user's answer about a folder has no host yet: its card goes and it is cancelled.
   await withdrawClaudeTrustForTask(taskId).catch(() => []);
   const s = sessions.get(taskId);
+  let exiting: string | null = null;
   if (s) {
     const ended = await s.stopAndConfirm(5000);
     // An archive keeps following a host it could not end, so its open run ends when the host answers or is gone. A delete
     // takes the run with it, and never waits.
     if (ended || opts.withTask) s.disposeWithoutStopping();
+    if (ended && s.endRecorded) exiting = s.hostId;
   }
   const taskRuns = await runs.listForTask(taskId).catch(() => [] as Awaited<ReturnType<typeof runs.listForTask>>);
   // The hosts whose files name the task, and the hosts of its open runs: a host that has read its launch file and not yet written
@@ -2338,12 +2350,32 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
     if (r.status === "running" && typeof hostId === "string" && isHostId(hostId)) hostIds.add(hostId);
   }
   for (const id of hostIds) {
-    const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
-    if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
+    // A host that wrote its `exit` closes its connection before its process is gone: it cannot answer `stop` any more, and
+    // it is not hung. It gets the same 5 s to go before anything is forced. A forced stop deletes `<id>.json`, and with no
+    // `.json` a host whose log was written in the last 30 s reads as one that is starting (`hostLiveness`), so its files
+    // could not be deleted with the task (CI: "the host files to be deleted" timed out).
+    if (!(id === exiting && (await hostGoneWithin(id, 5000)))) {
+      const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
+      if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
+    }
     await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0 }).catch(() => undefined); // S70: a delete waits for no agent
     // A delete takes the files with the task; an archive keeps them only while a run served by this host is still open.
     const open = taskRuns.some((r) => (r as { hostId?: string | null }).hostId === id && r.status === "running");
-    await cleanupHostFilesWhenDead(id, { withTask: opts.withTask, allRunsSettled: opts.withTask || !open, waitMs: 5000 });
+    const cleanup = { withTask: opts.withTask, allRunsSettled: opts.withTask || !open };
+    // Not waited for longer than 5 s. A host forced to end has no `.json` left, and reads as starting until its files are
+    // `STARTING_GRACE_MS` old: the cleanup goes on detached until then, so the files still go with the task.
+    if (!(await cleanupHostFilesWhenDead(id, { ...cleanup, waitMs: 5000 }))) void cleanupHostFilesWhenDead(id, { ...cleanup, waitMs: STARTING_GRACE_MS + 5000 });
+  }
+}
+
+/** Whether host `id`'s process is gone within `ms`: `hostLiveness` says dead (its pid is gone, or is another process now). */
+async function hostGoneWithin(id: string, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const live = await hostLiveness(dataDir, id, { connectFailed: true }).catch(() => null);
+    if (live?.kind === "dead") return true;
+    if (Date.now() >= end) return false;
+    await hostGonePause();
   }
 }
 

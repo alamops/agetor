@@ -117,8 +117,18 @@ The K list is short and some entries can be read two ways. The reading taken, an
   default is background mode on (T13); on macOS the default is off. With `--codex-task` a Codex stub
   task also runs on a `oneshot` host and must be running afterwards.
 - **K12** is Stop all and quit with ten tasks that never finish (`__stub_hang__`): the app closes
-  within `--close-limit-ms` (20 s), no recorded host or agent process is left after two more
-  seconds, and after reopening no run is `running`.
+  within `--close-limit-ms` (20 s), no recorded host or agent process is left once a stopped host
+  has had its own stop sequence (`hostStopBudgetMs`: the interrupt's deadline, the interrupted
+  turn's settle, the agent's `stdinCloseGraceMs` after the session closes, two SIGTERM waits, the
+  pipe drain and exit flush, plus 3 s; about 12.5 s on the source target, whose hosts run on short
+  clocks, and 24.5 s packaged), and after reopening no run is `running`. Stop all sends `stop` to
+  every host and quits without waiting for them to exit, and a stopped agent, like a real `claude`,
+  does not leave on stdin EOF by itself, so a host is still there for about 2.5 s after the core on
+  the source target: the check polls until every recorded process is gone and notes how long it
+  took. The source target's Stop all is the headless core's own, `POST /daemon/shutdown
+  {mode:"stop", stopTasks:true}` (`agetor daemon stop --stop-tasks`), which runs the same
+  `stopAllOnQuit` as the app's quit dialog; cancelling each run and quitting with "keep" would not
+  be the same step, since that quit leaves an idle Claude host running by design.
 - **Terminal tab** is an in-app terminal beside a running turn: a command is typed over the tab's
   WebSocket and its output seen (the probe's output is not in its own text, so the tty echo cannot
   pass for it), the tab is resized (`stty size`, POSIX only), a second tab is opened and closed

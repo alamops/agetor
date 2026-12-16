@@ -8,12 +8,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import {
   Api, AppInstance, SourceInstance, Evidence, aliveRecorded, cleanupTasks, closedSnapshot, copyApp, createStubTask, installedHash,
-  makeWorkspace, mergeRecorded, readAppFacts, readUpdateFacts, recordHostProcs, sleep, snapshotTask, startUpdateServer, toolOnPath, untilHost, untilSettled,
+  hostStopClocks, makeWorkspace, mergeRecorded, readAppFacts, readUpdateFacts, recordHostProcs, sleep, snapshotTask, startUpdateServer, toolOnPath, untilHost, untilSettled,
   waitUntil, type Instance, type RecordedProc, type TaskHandle, type Workspace,
 } from "./packaged-host-harness.ts";
 import { readStubLog } from "../../src/bun/fixtures/claude/index.ts";
 import {
-  CANARY_API_PORT, LOGIN_ITEM_LABELS, artifactRunDir, check, countAgentLaunches, evaluateCloseTime, evaluateContinuity, evaluateNoLeftovers, evaluateUpdate, formatResultLine,
+  CANARY_API_PORT, LOGIN_ITEM_LABELS, artifactRunDir, check, countAgentLaunches, evaluateCloseTime, evaluateContinuity, evaluateNoLeftovers, evaluateUpdate, formatResultLine, hostStopBudgetMs,
   formatSkip, resizeProbe, resolveTurnMs, skipReasonFor, sleepMarker, terminalOutputHas, terminalProbe, variantsFor, verdictOf, type CaseName, type CaseVariant,
   type ParsedArgs, type SkipFacts, type TaskSnapshot, type Verdict,
 } from "./packaged-host-lib.ts";
@@ -352,9 +352,19 @@ async function k12(c: Ctx): Promise<void> {
   await ev.time("stop-all-and-quit", () => inst.stopAllAndQuit(c.tasks.map((t) => t.id)));
   const elapsed = Date.now() - t0;
   ev.addChecks(evaluateCloseTime("k12", elapsed, env.args.closeLimitMs));
-  // Whatever is still running a moment after the app is gone has been left behind.
-  await sleep(2_000);
-  const left = await aliveRecorded(recorded);
+  // Stop all sends `stop` to every host and leaves without waiting for them to exit; each host then ends its agent on its own
+  // clocks (the agent gets `stdinCloseGraceMs` to leave after the session closes, then a verified SIGTERM/SIGKILL). Whatever is
+  // still running once that budget is spent has been left behind.
+  const budget = hostStopBudgetMs(hostStopClocks(inst.kind));
+  const goneBy = Date.now() + budget;
+  let left = await aliveRecorded(recorded);
+  while (left.length > 0 && Date.now() < goneBy) {
+    await sleep(250);
+    left = await aliveRecorded(recorded);
+  }
+  ev.note(left.length === 0
+    ? `every host and agent was gone ${Date.now() - t0 - elapsed} ms after the core (a stopped host may take up to ${budget} ms)`
+    : `${left.length} recorded process(es) still ran ${budget} ms after the core was gone`);
   ev.addChecks(evaluateNoLeftovers("k12", left));
   await ev.screenshot("closed");
   // Reopen: every run the stop ended is settled, none is still `running`.
