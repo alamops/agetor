@@ -6,7 +6,18 @@ import { OPENCODE_SUITE_PARTS } from "../src/bun/opencode-server-test-util.ts";
 import { KINDS as ACP_HOST_KINDS } from "../src/bun/orchestrator-acp-host-test-util.ts";
 
 const ROOT_DIR = path.resolve(import.meta.dir, "..");
-const read = (file: string): string => readFileSync(path.resolve(ROOT_DIR, file), "utf8");
+// Cached: the S40 walk reads every test file and every test-util each one imports, the same utils again for each file, and
+// uncached that cost 5.5 s on a loaded CI runner (past the 5 s test limit). The repository does not change during the run.
+const readCache = new Map<string, string>();
+const read = (file: string): string => {
+  const at = path.resolve(ROOT_DIR, file);
+  let text = readCache.get(at);
+  if (text === undefined) {
+    text = readFileSync(at, "utf8");
+    readCache.set(at, text);
+  }
+  return text;
+};
 const PINNED = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"];
 /** What a test names when it starts a host, or points one at something: the launcher, the host seams, the clocks. */
 const HOST_SEAM = /AGETOR_HOST_[A-Z]|\blaunchHost\b|__setHostEnvForTest|\bhostEnv:/;
