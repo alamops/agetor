@@ -533,9 +533,11 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/plans/:planId/approve": { POST: remote("respond", "signed") },
   "/tasks/:id/fx-resume": { POST: remote("respond", "signed") },
   "/tasks/:id/fx-auto-resume": { DELETE: CLI },
+  // Desktop-only: the message box sends the draft as text the person typed (docs/architecture/agent-host.md, "Who typed a
+  // message"), so a program holding the CLI token must not be able to write it.
   "/tasks/:id/draft": {
-    PUT: CLI,
-    DELETE: CLI,
+    PUT: APP,
+    DELETE: APP,
   },
   // Voice dictation (docs/plans/agetor-whisper.md §3.11): every route is desktop-only, and none has a `remote` entry, so a phone
   // gets 403 too. The settings write is `PUT /dictation/settings` alone; `PUT /preferences/dictation.*` is refused for everyone.

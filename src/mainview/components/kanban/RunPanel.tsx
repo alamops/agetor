@@ -883,6 +883,8 @@ export interface DraftBaselineRefs {
   lastSaved: { current: TaskDraft | null };
   input: { current: string };
   sendRefs: { current: TaskReference[] };
+  /** `TaskDraft.inserted` of the composer's text. */
+  inserted: { current: boolean };
   /** The write generation `writeDraft` stamps its writes with. */
   gen: { current: number };
   pristine: { current: boolean };
@@ -909,7 +911,7 @@ export function reseedDraftBaseline(args: {
   const { refs, nextTaskId, seeded } = args;
   const prevTaskId = refs.taskId.current;
   if (refs.seededTaskId.current !== null && refs.seededTaskId.current !== nextTaskId) {
-    const pending = normalizeDraft(refs.input.current, refs.sendRefs.current);
+    const pending = normalizeDraft(refs.input.current, refs.sendRefs.current, refs.inserted.current);
     if (!draftsEqual(pending, refs.lastSaved.current)) {
       args.writeDraft(prevTaskId, pending);
     }
@@ -919,6 +921,7 @@ export function reseedDraftBaseline(args: {
   refs.taskId.current = nextTaskId;
   refs.input.current = seeded?.text ?? "";
   refs.sendRefs.current = seeded?.references ?? [];
+  refs.inserted.current = seeded?.inserted === true;
   refs.lastSaved.current = seeded;
   refs.seededTaskId.current = nextTaskId;
   refs.pristine.current = true;
@@ -2748,6 +2751,18 @@ function RunPanelBody({
 
   const [input, setInput] = useState("");
   const [sendRefs, setSendRefs] = useState<TaskReference[]>([]);
+  // Whether a button put part of the composer's text there (a quote, a past
+  // message, a saved prompt): such a message is not sent as one the person
+  // typed (docs/architecture/agent-host.md, "Who typed a message"). Saved with
+  // the draft (`TaskDraft.inserted`), so reopening the task keeps it; over
+  // once the box is empty. A ref: nothing renders from it. Every place that
+  // sets `input` from a draft or clears it writes this too.
+  const insertedTextRef = useRef(false);
+  const noteTextInserted = useCallback(() => { insertedTextRef.current = true; }, []);
+  const onComposerChange = useCallback((next: string) => {
+    if (!next.trim()) insertedTextRef.current = false;
+    setInput(next);
+  }, []);
 
   // ── Composer draft persistence ──────────────────────────────────────────
   // `RunPanelBody` is a single long-lived instance (no `key={task.id}` — see
@@ -2873,6 +2888,7 @@ function RunPanelBody({
         lastSaved: lastSavedDraftRef,
         input: inputRef,
         sendRefs: sendRefsRef,
+        inserted: insertedTextRef,
         gen: draftGenRef,
         pristine: draftPristineRef,
       },
@@ -2900,6 +2916,7 @@ function RunPanelBody({
       setSendRefs(freshDraft?.references ?? []);
       inputRef.current = freshDraft?.text ?? "";
       sendRefsRef.current = freshDraft?.references ?? [];
+      insertedTextRef.current = freshDraft?.inserted === true;
       lastSavedDraftRef.current = freshDraft;
     }).catch(() => { /* polled seed stands */ });
     return () => { cancelled = true; };
@@ -2924,6 +2941,7 @@ function RunPanelBody({
     setSendRefs(polled?.references ?? []);
     inputRef.current = polled?.text ?? "";
     sendRefsRef.current = polled?.references ?? [];
+    insertedTextRef.current = polled?.inserted === true;
     lastSavedDraftRef.current = polled;
   }, [task.draft, task.id]);
 
@@ -2933,7 +2951,7 @@ function RunPanelBody({
   // the unmount flush) naturally retries (see `writeDraft`).
   useEffect(() => {
     if (seededTaskIdRef.current !== task.id) return; // not seeded for this task yet
-    const next = normalizeDraft(input, sendRefs);
+    const next = normalizeDraft(input, sendRefs, insertedTextRef.current);
     // The pass that runs in the render of a task switch sees the OUTGOING
     // task's `input` against the new task's baseline: it is not an edit and
     // must not flip an untouched composer to "edited" (R-S5), or a transcript
@@ -2978,7 +2996,7 @@ function RunPanelBody({
   useEffect(() => {
     const flush = () => {
       cancelDraftSaveTimer();
-      const next = normalizeDraft(inputRef.current, sendRefsRef.current);
+      const next = normalizeDraft(inputRef.current, sendRefsRef.current, insertedTextRef.current);
       if (draftsEqual(next, lastSavedDraftRef.current)) return;
       writeDraft(taskIdRef.current, next);
     };
@@ -3027,6 +3045,7 @@ function RunPanelBody({
       setSendRefs(draft?.references ?? []);
       inputRef.current = draft?.text ?? "";
       sendRefsRef.current = draft?.references ?? [];
+      insertedTextRef.current = draft?.inserted === true;
       lastSavedDraftRef.current = draft;
       return;
     }
@@ -3416,6 +3435,7 @@ function RunPanelBody({
   const handleQuote = useCallback(
     (quoted: string) => {
       const { text, caret } = appendQuote(input, quoted);
+      noteTextInserted();
       setInput(text);
       requestAnimationFrame(() => {
         const el = sendRef.current;
@@ -3430,7 +3450,7 @@ function RunPanelBody({
         el.scrollTop = el.scrollHeight;
       });
     },
-    [input],
+    [input, noteTextInserted],
   );
 
   // Poll the task's git status every 5s for as long as the panel is
@@ -3803,10 +3823,10 @@ function RunPanelBody({
     setSendHint(null);
     const body = appendReferences(line, sendRefs);
     try {
-      const res = await api.sendRunInput(resumableRunId, body);
+      const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setInput("");
+          onComposerChange("");
           setSendRefs([]);
         }
         // The composer is now empty — clear the persisted draft so it can't
@@ -3899,7 +3919,7 @@ function RunPanelBody({
       const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
-        setInput("");
+        onComposerChange("");
         setSendRefs([]);
         // Stashed into the backlog — clear the draft slot so it doesn't also
         // resurrect in the composer on next open. Cancel any pending autosave
@@ -5389,7 +5409,8 @@ function RunPanelBody({
         >
           <PromptComposer
             value={input}
-            onChange={setInput}
+            onChange={onComposerChange}
+            onTextInserted={noteTextInserted}
             agent={task.agent}
             references={sendRefs}
             onReferencesChange={setSendRefs}
@@ -5556,6 +5577,7 @@ function RunPanelBody({
                 // the first run and while a native prompt is pending.
                 disabled={sending || backlogBusy}
                 onPick={(text) => {
+                  noteTextInserted();
                   setInput(text);
                   requestAnimationFrame(() => {
                     const el = sendRef.current;

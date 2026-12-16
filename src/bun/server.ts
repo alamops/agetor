@@ -1644,14 +1644,28 @@ const notAvailableHeadless = (req: Request) =>
     { status: 501, headers: corsHeaders(req) },
   );
 
+/**
+ * Whether the text in this request was typed by the person (migration 104): the body says so (`claimed`), and the caller is
+ * the desktop app (master token) or the phone (a device the router authenticated). The claim is needed because the app also
+ * sends text it wrote itself (Commit & push, Resolve conflicts with a PR's title, quoted diff lines, saved drafts). It is
+ * ignored from the CLI token, which any program running as the user can read and use. Claude gets such text as the person's
+ * own (`origin: {kind: "human"}`).
+ */
+function typedByPerson(req: Request, claimed: unknown): boolean {
+  if (claimed !== true) return false;
+  const caller = callerOf(req);
+  return caller === "app" || caller === "device";
+}
+
 // A Claude session's folder comes from the transcript, not the request, so the
 // route table can't gate it up front (`pathParamsExempt` on the import route).
 // For a CLI-token caller the importer calls this before its first in-process
 // touch of the folder: the folder is probed in a disclaimed child and a
 // refusal message comes back (D24). The app caller passes no gate.
-function sessionCwdGate(req: Request): { gateCwd?: (cwd: string) => Promise<string | null> } {
+// `createdByCli` goes with it: the tasks an import makes are the CLI's.
+function sessionCwdGate(req: Request): { gateCwd?: (cwd: string) => Promise<string | null>; createdByCli?: boolean } {
   if (callerOf(req) !== "cli") return {};
-  return { gateCwd: async (cwd) => (await gateCallerPath(cwd, "cli", "exists"))?.error ?? null };
+  return { createdByCli: true, gateCwd: async (cwd) => (await gateCallerPath(cwd, "cli", "exists"))?.error ?? null };
 }
 
 // Env keys whose value is an account's config root: the core resolves it
@@ -2403,6 +2417,7 @@ export function startApiServer(
                 // The profile validated before the clone, not a post-clone
                 // re-read — an internal argument, never a body field.
                 ...(launchProfile ? { resolvedAgentProfile: launchProfile } : {}),
+                createdByCli: callerOf(req) === "cli",
               });
               if ("error" in created) {
                 eli5Error = created.error;
@@ -5861,6 +5876,7 @@ export function startApiServer(
                 skills,
               },
               body.copyTasks === true,
+              { createdByCli: callerOf(req) === "cli" },
             );
             if ("notFound" in result) return bad("not found", 404);
             return json(
@@ -6721,7 +6737,7 @@ export function startApiServer(
           if (!repositories.ok) {
             return json({ error: repositories.error }, { status: 400, headers: corsHeaders(req) });
           }
-          const { fast: _legacyFast, speed: _rawSpeed, opencodeServer: _rawOpencodeServer, repositories: _rawRepositories, issueRepoPath: _rawIssueRepoPath, ...rest } = body;
+          const { fast: _legacyFast, speed: _rawSpeed, opencodeServer: _rawOpencodeServer, repositories: _rawRepositories, issueRepoPath: _rawIssueRepoPath, promptTyped, ...rest } = body as typeof body & { promptTyped?: unknown };
           const result = await createTask({
             ...rest,
             ...(speedInput.speed !== undefined ? { speed: speedInput.speed } : {}),
@@ -6730,10 +6746,12 @@ export function startApiServer(
             prompt: body.prompt,
             references,
             ...(repositories.value ? { repositories: repositories.value } : {}),
-          });
+          }, { createdByCli: callerOf(req) === "cli" });
           if ("error" in result) {
             return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           }
+          // The person typed this prompt (an issue-seeded prompt carries the issue's text, so it never counts).
+          if (typedByPerson(req, promptTyped) && !result.task.issueUrl) await tasks.markPromptTyped(result.task.id, body.prompt);
           return json(await withRunningSubagents(result.task), { headers: corsHeaders(req) });
         }),
       },
@@ -7047,11 +7065,17 @@ export function startApiServer(
             await beginManualAccountSwitch(before.id, before.agent, patch.agent);
           }
           try {
+            // An edit the person typed keeps a prompt theirs, but never makes one theirs that was not: a word changed in a
+            // prompt a program wrote leaves the rest of it in place.
+            const keepsTyped = typeof patch.prompt === "string" && patch.prompt !== before.prompt
+              && typedByPerson(req, rawPatch?.promptTyped) && await tasks.promptTyped(before.id, before.prompt);
             const updated = await tasks.update(req.params.id, { ...patch, ...pickReset });
             if (!updated) {
               await clearManualAccountSwitch(before.id);
               return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
             }
+            // `tasks.update` cleared the flag with the changed prompt (migration 104).
+            if (keepsTyped && typeof patch.prompt === "string") await tasks.markPromptTyped(req.params.id, patch.prompt);
             // A manual move (drag, `agetor move`) emits no global `column` event,
             // so the notification hooks never see a card leave `blocked` this
             // way. Its reason-family OS entry goes with the block.
@@ -9277,6 +9301,7 @@ export function startApiServer(
           const body = (await req.json().catch(() => ({}))) as {
             text?: unknown;
             references?: unknown;
+            inserted?: unknown;
           };
           const text = typeof body.text === "string" ? body.text : "";
           // The draft rides the 2s /tasks poll, so an unbounded composer paste
@@ -9291,7 +9316,7 @@ export function startApiServer(
           const references = Array.isArray(body.references)
             ? (body.references as TaskReference[])
             : [];
-          const draft = text.trim() || references.length > 0 ? { text, references } : null;
+          const draft = text.trim() || references.length > 0 ? { text, references, ...(body.inserted === true ? { inserted: true as const } : {}) } : null;
           const updated = await drafts.set(req.params.id, draft);
           return updated
             ? json(updated, { headers: corsHeaders(req) })
@@ -9430,7 +9455,7 @@ export function startApiServer(
 
       "/runs/:id/input": {
         POST: authed(async (req) => {
-          const body = (await req.json().catch(() => ({}))) as { line?: string };
+          const body = (await req.json().catch(() => ({}))) as { line?: string; typed?: unknown };
           const line = typeof body.line === "string" ? body.line : "";
           if (!line.trim()) {
             return json(
@@ -9439,7 +9464,7 @@ export function startApiServer(
             );
           }
           return json(
-            await sendInput(req.params.id, line, { bounded: true }),
+            await sendInput(req.params.id, line, { bounded: true, ...(typedByPerson(req, body.typed) ? { typed: true } : {}) }),
             { headers: corsHeaders(req) },
           );
         }),

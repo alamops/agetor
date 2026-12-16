@@ -19,6 +19,8 @@ interface Props {
   value: string;
   /** Setter for the textarea value. */
   onChange: (next: string) => void;
+  /** A saved prompt's content is about to go into the text (called before `onChange`): the person did not type it. */
+  onTextInserted?: () => void;
   /** The textarea this picker inserts into — we read/restore the caret here. */
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   /** Which side the popover floats on. "below" (New Task form, room beneath)
@@ -72,6 +74,7 @@ export function ExtensionPicker({
   savedPrompts,
   value,
   onChange,
+  onTextInserted,
   textareaRef,
   placement = "below",
   align = "left",
@@ -183,7 +186,10 @@ export function ExtensionPicker({
     });
   };
 
-  const insert = (row: Row) => insertText(row.tag === "ext" ? row.ext.insert : row.prompt.content);
+  const insert = (row: Row) => {
+    if (row.tag === "prompt") onTextInserted?.();
+    insertText(row.tag === "ext" ? row.ext.insert : row.prompt.content);
+  };
 
   return (
     <div ref={rootRef} className={cn("relative min-w-0", launch && "w-full")}>

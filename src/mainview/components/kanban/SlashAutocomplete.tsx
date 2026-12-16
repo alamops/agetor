@@ -16,6 +16,8 @@ interface Props {
   value: string;
   /** Setter for the textarea value. */
   onChange: (next: string) => void;
+  /** A saved prompt's content is about to go into the text (called before `onChange`): the person did not type it. */
+  onTextInserted?: () => void;
   /** The textarea this autocomplete is decorating. We attach key handlers here. */
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   /** Which side of the textarea the popover floats on. Default "below"
@@ -73,7 +75,7 @@ function findActiveQuery(text: string, caret: number): {
  * Designed to live next to the textarea — it doesn't render the textarea
  * itself, so the form keeps full control over styling, placeholder, etc.
  */
-export function SlashAutocomplete({ commands, savedPrompts, value, onChange, textareaRef, placement = "below" }: Props) {
+export function SlashAutocomplete({ commands, savedPrompts, value, onChange, onTextInserted, textareaRef, placement = "below" }: Props) {
   const [caret, setCaret] = useState<number>(0);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
@@ -193,6 +195,7 @@ export function SlashAutocomplete({ commands, savedPrompts, value, onChange, tex
     const text = row.tag === "cmd" ? row.cmd.name : row.prompt.content;
     // Trailing space so the user can immediately type arguments / keep typing.
     const next = before + text + " " + after;
+    if (row.tag === "prompt") onTextInserted?.();
     onChange(next);
     // Restore caret right after the inserted text + space.
     const newCaret = before.length + text.length + 1;

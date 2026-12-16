@@ -206,7 +206,7 @@ describe("the SDK Options, row by row of plan §3.6", () => {
     expect(o.pathToClaudeCodeExecutable).toBe("/bin/claude");
     expect(o.spawnClaudeCodeProcess).toBe(wiring.spawn);
     // the SDK's `env` REPLACES the environment: exactly launch.env, plus the switch that makes claude emit session states
-    expect(o.env).toEqual({ PATH: "/bin", ONLY: "this", CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" });
+    expect(o.env).toEqual({ PATH: "/bin", ONLY: "this", CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_ARTIFACT: "1" });
     expect(Object.keys(o.env ?? {})).not.toContain("CLAUDE_CODE_ENTRYPOINT");
   });
 

@@ -53,6 +53,8 @@ interface Props {
     input: {
       title: string;
       prompt: string;
+      /** The person typed the whole prompt: nothing in it came from a saved prompt (`promptTyped` of `POST /tasks`). */
+      promptTyped: boolean;
       /** Harness id — looked up in the harness list to resolve kind/env. */
       agent: string;
       workdir: string;
@@ -195,6 +197,14 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   }, []);
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
+  // Whether a saved prompt went into the prompt (see `RunPanel`'s `insertedTextRef`): such a prompt is not the person's own
+  // words. Over once the field is empty.
+  const insertedTextRef = useRef(false);
+  const noteTextInserted = useCallback(() => { insertedTextRef.current = true; }, []);
+  const onPromptChange = useCallback((next: string) => {
+    if (!next.trim()) insertedTextRef.current = false;
+    setPrompt(next);
+  }, []);
   const [taskType, setTaskType] = useState<TaskType>(DEFAULT_TASK_TYPE);
 
   // The launch state — harness / mode / model / effort / speed / max-mode, the
@@ -326,6 +336,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
       {
         title: title.trim(),
         prompt: prompt.trim(),
+        promptTyped: !insertedTextRef.current,
         // The harness id a launch will ACTUALLY run under — a selected profile's
         // or a pipeline's start step's, else the manual pick. The server
         // re-resolves and overrides from the profile/pipeline anyway; sending
@@ -360,7 +371,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     // or "last used pipeline" preference (plan D12).
     launch.rememberPicks();
     setTitle("");
-    setPrompt("");
+    onPromptChange("");
     setReferences([]);
     capture.clearDropHint();
     wt.resetAfterSubmit();
@@ -529,7 +540,8 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
               <PromptComposer
                 value={prompt}
                 extensionPickerVariant="launch"
-                onChange={setPrompt}
+                onChange={onPromptChange}
+                onTextInserted={noteTextInserted}
                 agent={launch.effectiveAgent}
                 references={references}
                 onReferencesChange={setReferences}

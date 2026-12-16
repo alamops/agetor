@@ -183,12 +183,26 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("clone + register + ELI5 task, end to end", asy
   expect(body.eli5Error).toBeNull();
   expect(body.eli5TaskId).not.toBeNull();
   const task = tasks.get(body.eli5TaskId!);
+  expect(tasks.attended(body.eli5TaskId!)).toBe(true);
   expect(task).not.toBeNull();
   expect(task!.title).toBe("ELI5: somerepo");
   expect(task!.workdir).toBe(dest);
   expect(task!.isolation).toBe("none");
   expect(task!.prompt).toContain("ELI5.md");
   expect(task!.runId).not.toBeNull();
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("the explainer of a clone the CLI token asked for is not an attended task", async () => {
+  const { CLI_TOKEN } = await import("./api-config.ts");
+  const res = await call("/projects/clone", {
+    method: "POST",
+    headers: { authorization: `Bearer ${CLI_TOKEN}` },
+    body: JSON.stringify({ url: "someowner/clirepo", dest: path.join(WORK_DIR, "clone-by-cli") }),
+  });
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as { eli5TaskId: string | null; eli5Error: string | null };
+  expect(body.eli5Error).toBeNull();
+  expect(tasks.attended(body.eli5TaskId!)).toBe(false);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("eli5:false clones and registers without creating a task", async () => {

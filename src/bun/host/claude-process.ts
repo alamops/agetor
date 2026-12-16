@@ -29,8 +29,17 @@ const MAX_STDERR_LINE_CHARS = 2000;
 export const EMIT_SESSION_STATE_ENV = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 
 /**
+ * `CLAUDE_CODE_ARTIFACT=1`: Claude Code turns its Artifacts tools (the `claude-artifacts` MCP server: publish, read,
+ * comment, resolve, ...) off by default under `claude -p` and the SDK (`artifact_tool_off (sdk_default_off)` in its
+ * debug log) and on in the terminal. A task must have what the terminal has, so the host turns them on. Every other
+ * gate still applies: the user's `enableArtifact: false` setting, their plan, their organization's policy and their
+ * permission rules. A value the user's own environment gives (`0` included) is kept.
+ */
+export const ARTIFACT_ENV = "CLAUDE_CODE_ARTIFACT";
+
+/**
  * The environment `claude` runs with: `launch.env`, minus the keys `ClaudeLaunch.unsetEnv` lists (the
- * `CLAUDE_CONFIG_DIR` rule, and the effort variable that would pin the effort), plus the one variable the mode
+ * `CLAUDE_CONFIG_DIR` rule, and the effort variable that would pin the effort), plus the variables the mode
  * needs. Never `process.env`, and never `CLAUDE_CODE_ENTRYPOINT`: Agetor does not set it.
  */
 export function claudeAgentEnv(launch: HostLaunch): Record<string, string> {
@@ -39,6 +48,7 @@ export function claudeAgentEnv(launch: HostLaunch): Record<string, string> {
   // The SDK sets "sdk-ts" only when the key is absent, so an inherited value would pass through: always dropped.
   delete env[ENTRYPOINT_ENV_KEY];
   env[EMIT_SESSION_STATE_ENV] = "1";
+  if (env[ARTIFACT_ENV] === undefined || env[ARTIFACT_ENV].trim() === "") env[ARTIFACT_ENV] = "1";
   return env;
 }
 

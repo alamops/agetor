@@ -90,3 +90,14 @@ test("draftsEqual: different reference-array lengths are not equal", () => {
   expect(draftsEqual(a, b)).toBe(false);
   expect(draftsEqual(b, a)).toBe(false);
 });
+
+test("normalizeDraft: `inserted` is there only when set, and never on a draft with no text", () => {
+  expect(normalizeDraft("a", [], true)).toEqual({ text: "a", references: [], inserted: true });
+  expect(normalizeDraft("a", [], false)).toEqual({ text: "a", references: [] });
+  expect(normalizeDraft(" ", refs(["/tmp/a", false]), true)).toEqual({ text: " ", references: refs(["/tmp/a", false]) });
+});
+
+test("draftsEqual: a difference in `inserted` alone is a difference, so it is saved", () => {
+  expect(draftsEqual(normalizeDraft("a", [], true), normalizeDraft("a", []))).toBe(false);
+  expect(draftsEqual(normalizeDraft("a", [], true), normalizeDraft("a", [], true))).toBe(true);
+});

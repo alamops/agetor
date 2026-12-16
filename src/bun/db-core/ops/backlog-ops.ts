@@ -29,7 +29,7 @@ export const backlogOps = {
    * - otherwise the updated Task, written the way `drafts.set` writes it (so
    *   the revision and `updated_at` move and the board sees it). No draft, or
    *   one with no text, becomes the text; a draft with text gets a blank line
-   *   and the text after it, and keeps its references. Blank `text` changes
+   *   and the text after it, and keeps its references and its `inserted` mark. Blank `text` changes
    *   nothing and returns the task as it is. An archived task is allowed,
    *   like `PUT /tasks/:id/draft`.
    *
@@ -45,7 +45,7 @@ export const backlogOps = {
       const existing = task.draft;
       const joined = existing && existing.text.trim() ? existing.text + DRAFT_APPEND_SEPARATOR + text : text;
       if (joined.length > DRAFT_TEXT_MAX_LENGTH) return { ok: false, reason: "too-large" };
-      return modules.drafts.set(taskId, { text: joined, references: existing?.references ?? [] });
+      return modules.drafts.set(taskId, { text: joined, references: existing?.references ?? [], ...(existing?.inserted ? { inserted: true as const } : {}) });
     },
   }),
 
