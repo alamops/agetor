@@ -1,7 +1,7 @@
 // The host process, driven in process with real sockets in a throwaway data dir and a tiny fake agent
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 1-8).
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -44,6 +44,10 @@ afterAll(() => {
   }
   restoreEnv();
 });
+
+// Each test starts and stops a real agent, and on Windows every process check is a PowerShell: about 3 s a test on a
+// hosted runner, so the 5 s default left tests failing on a slow one. The waits inside each test still have their own bounds.
+setDefaultTimeout(30_000);
 
 const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 300, pipeDrainMs: 300, exitFlushMs: 300 };
 
