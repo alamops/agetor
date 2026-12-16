@@ -66,7 +66,8 @@ describe("a host as a real process", () => {
     writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100", mayExit, go) }));
     const host = startHostProcess(dd, id, FAST_ENV);
     pids.push(host.pid);
-    await waitUntil(() => existsSync(hostPaths(dd, id).state), 30_000, "state file");
+    // The state file names the agent once `launched` is in the log, and the host reads the agent's stdout from then on.
+    await waitUntil(() => existsSync(hostPaths(dd, id).state) && readState(dd, id).agent !== null, 30_000, "the agent's identity");
     const sampler = startRssSampler(host.pid, 40);
     await sampler.ready;
     await new Promise((r) => setTimeout(r, 400));
@@ -74,7 +75,7 @@ describe("a host as a real process", () => {
     writeFileSync(go, "");
     // 20 MB of 99-character lines makes a log bigger than 20 MB (each record wraps its line in JSON).
     await waitUntil(() => logSize(dd, id) > TOTAL, 60_000, "the output in the log");
-    await new Promise((r) => setTimeout(r, 400));
+    await waitUntil(() => sampler.now().samples - idle.samples > 5, 30_000, "six samples after the start");
     writeFileSync(mayExit, "");
     await host.exited;
     const { peakMb: peak, samples } = await sampler.done;
