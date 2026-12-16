@@ -1395,6 +1395,9 @@ function RunPanelBody({
     const masked = new Set(runsRef.current.filter((r) => r.claudeSessionId === sessionId).map((r) => r.id));
     if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
     setRebuilt({ sessionId, events: rebuiltEvents, ...snapshot });
+    // Published now, not when the effect that mirrors `rebuilt` runs: a batch
+    // flushed before then must already clear this snapshot for a newer event.
+    rebuiltMaskRef.current = { ...snapshot, runIds: masked };
     return true;
   };
 
