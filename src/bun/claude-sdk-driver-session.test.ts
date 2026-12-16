@@ -405,6 +405,76 @@ describe.skipIf(WINDOWS_SKIP)("S22: what Stop cancelled is not delivered", () =>
   });
 });
 
+describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before its turn ends", () => {
+  /** A task with `raws` saved and handed to `runId` (`sending`), and a live session that runs them. */
+  async function sendingMessages(runId: string, raws: string[]) {
+    const orchestrator = await import("./orchestrator.ts");
+    const { enqueueMessage, claimForRun } = await import("./queued-inputs.ts");
+    const b = bare(false);
+    const created = await orchestrator.createTask({ title: runId, prompt: "p", agent: "claude-code", workdir: b.cwd, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    const taskId = created.task.id;
+    const ids: string[] = [];
+    for (const raw of raws) {
+      const row = await enqueueMessage({ taskId, harnessId: null, source: "turn", raw, expanded: raw });
+      if (!row) throw new Error("no row");
+      expect((await claimForRun(taskId, runId, { sources: ["turn"] }))?.id).toBe(row.id);
+      ids.push(row.id);
+    }
+    const s = new driver.SdkSession({ taskId, hostId: "0123456789ab", cwd: b.cwd, sessionId: b.sessionId, readConfigDir: CONFIG, replay: false, parkAt: 0, seen: new Set() });
+    opened.push(s);
+    const { entry, agent } = s.addRun({ runId, msgId: ids[0]!, msgIds: ids.slice(1), onChunk: () => {} });
+    let code: number | undefined;
+    void agent.done.then((c) => (code = c), () => undefined);
+    return { orchestrator, taskId, ids, s, entry, file: b.file, code: () => code };
+  }
+
+  test("the message that starts the turn and one folded into it are delivered from their transcript lines, not shown as Sending", async () => {
+    const { queuedInputs } = await import("./db-async.ts");
+    const t = await sendingMessages("run-read", ["the first message", "a follow-up"]);
+    const [m1, m2] = t.ids as [string, string];
+    expect((await t.orchestrator.queuedInputViews(t.taskId)).map((m) => m.state)).toEqual(["sending", "sending"]);
+    // Claude starts the turn with M1: the queue no longer shows it, while the turn is still running
+    appendFileSync(t.file, `${JSON.stringify(user(m1))}\n`);
+    await tailer.drainTranscript(t.s.tailer, {});
+    await waitFor(() => db.query("SELECT state FROM queued_inputs WHERE id = ?").get(m1) !== null && (db.query("SELECT state FROM queued_inputs WHERE id = ?").get(m1) as { state: string }).state === "delivered", "M1 delivered");
+    expect((await t.orchestrator.queuedInputViews(t.taskId)).map((m) => m.id)).toEqual([m2]); // without the fix: M1 stayed "Sending" until the turn ended
+    expect(t.entry.settled).toBe(false);
+    // M2 is folded into the running turn
+    appendFileSync(t.file, `${JSON.stringify(queued(m2))}\n`);
+    await tailer.drainTranscript(t.s.tailer, {});
+    await waitFor(() => (db.query("SELECT state FROM queued_inputs WHERE id = ?").get(m2) as { state: string } | null)?.state === "delivered", "M2 delivered");
+    expect(await t.orchestrator.queuedInputViews(t.taskId)).toEqual([]);
+    expect(t.entry.settled).toBe(false);
+    // the turn ends the run as before
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [m1, m2], ok: true } as never);
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(0);
+    expect((await queuedInputs.get(m1))?.deliveredRunId).toBe("run-read");
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("a message delivered from its line that Stop then lists as unread goes back to the tray", async () => {
+    const { queuedInputs, tasks } = await import("./db-async.ts");
+    const t = await sendingMessages("run-read-stop", ["taken, then cancelled"]);
+    const [m1] = t.ids as [string];
+    appendFileSync(t.file, `${JSON.stringify(user(m1))}\n`);
+    await tailer.drainTranscript(t.s.tailer, {});
+    await waitFor(() => (db.query("SELECT state FROM queued_inputs WHERE id = ?").get(m1) as { state: string } | null)?.state === "delivered", "M1 delivered");
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [m1] } } as never);
+    t.entry.stopRequested = true;
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [], ok: false } as never);
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(130);
+    await waitFor(() => db.query("SELECT id FROM queued_inputs WHERE id = ?").get(m1) === null, "M1 out of the queue");
+    expect(await queuedInputs.get(m1)).toBeNull();
+    expect((await tasks.get(t.taskId))?.backlog.map((m) => m.text)).toEqual(["taken, then cancelled"]);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+});
+
 describe.skipIf(WINDOWS_SKIP)("S15: a replay reads the first transcript file from where the live run started", () => {
   test("`launched.transcriptStart` is the cursor of a replay's first file", async () => {
     const b = bare(true);

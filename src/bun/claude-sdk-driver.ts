@@ -78,7 +78,7 @@ import {
   rec,
   type FormCard,
 } from "./claude-cards.ts";
-import { listAllForTask as listQueuedInputs, markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
+import { listAllForTask as listQueuedInputs, markDelivered, moveToTray, requeue, revokeDelivery, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, type ClaudeSignInStatus } from "../shared/types.ts";
 
@@ -433,6 +433,13 @@ export class SdkSession {
   /** Ids of every message of ours (the `queued_inputs` ids are the SDK uuids, P10): a transcript line that carries one is ours, never a continuation. */
   private readonly ownMessageIds = new Set<string>();
   stopUnread: string[] = [];
+  /**
+   * The messages marked `delivered` when the transcript showed Claude read them (`onMessageRead`), each with its write
+   * (the delivered row, or null when nothing moved). The queue shows only what Claude has not read yet, so a message
+   * leaves it as soon as its turn starts or it is folded in, not when the turn ends. A Stop that names one as unread
+   * hands it back (`settleMessages`).
+   */
+  private readonly readDeliveries = new Map<string, Promise<unknown>>();
   private chain: Promise<void> = Promise.resolve();
   private begun = false;
   private readonly replayMode: boolean;
@@ -502,6 +509,7 @@ export class SdkSession {
         agentFor: (done) => this.agentForAdopted(done),
         ownsLine: (evt) => this.stopping || this.cannotStartTurn(evt) || (typeof evt.uuid === "string" && this.ownMessageIds.has(untagLineUuid(evt.uuid))),
         ownsMessageId: (uuid) => this.ownMessageIds.has(untagLineUuid(uuid)),
+        onMessageRead: (uuid) => this.onMessageRead(untagLineUuid(uuid)),
       },
     });
   }
@@ -518,6 +526,16 @@ export class SdkSession {
   private cannotStartTurn(evt: ParsedJsonlEvent): boolean {
     if (this.ended) return true;
     return evt.type === "user" && evt.origin?.kind !== "task-notification" && !userLineHasHumanContent(evt);
+  }
+
+  /**
+   * Claude's transcript shows it read one of our messages (P10: the transcript decides): it is `delivered` now, so the
+   * queue stops showing it as "Sending" while Claude works on it. A message the host's Stop listed as unread stays as it is.
+   */
+  private onMessageRead(id: string): void {
+    if (!this.ownMessageIds.has(id) || this.readDeliveries.has(id) || this.stopUnread.includes(id)) return;
+    const run = this.runs.find((x) => !x.settled && x.msgIds.has(id));
+    this.readDeliveries.set(id, markDelivered(id, run?.runId ?? null).catch(() => null));
   }
 
   /**
@@ -1357,7 +1375,7 @@ export class SdkSession {
     // 2. Rule 3 comes before rule 4: a stopped run ends cancelled now, whatever it still holds unread.
     if (run.stopRequested) {
       for (const u of r.uuids) await markDelivered(u, run.runId).catch(() => undefined);
-      await this.finishStopped(run);
+      await this.finishStopped(run, new Set(r.uuids));
       return;
     }
     // 3. A message folded into the run that THIS turn has not read keeps the run open (rule 4): it starts a turn of its own. It is
@@ -1385,7 +1403,10 @@ export class SdkSession {
 
   /** The turn ends the run: nothing it carries is waited for. */
   private async finishTurn(run: RunEntry, r: Extract<HostRecord, { k: "turn" }>): Promise<void> {
-    for (const m of new Set([...r.uuids, ...run.msgIds])) await markDelivered(m, run.runId).catch(() => undefined);
+    for (const m of new Set([...r.uuids, ...run.msgIds])) {
+      await markDelivered(m, run.runId).catch(() => undefined);
+      this.readDeliveries.delete(m);
+    }
     if (!r.ok) {
       let text = r.error ?? "the turn failed";
       if (this.limitRejected) {
@@ -1538,11 +1559,18 @@ export class SdkSession {
    * A run ended without a `turn` for its messages: what Claude read is delivered (the transcript decides, P10); what it did
    * not read goes to the tray with the rest (the host can read nothing more).
    */
-  private async settleMessages(runId: string, ids: readonly string[]): Promise<void> {
+  private async settleMessages(runId: string, ids: readonly string[], turnListed: ReadonlySet<string> = new Set()): Promise<void> {
     for (const id of ids) {
+      // A delivery its transcript line started is written first, so what follows sees the row as it ends up.
+      const readDelivery = this.readDeliveries.get(id);
+      this.readDeliveries.delete(id);
+      const deliveredOnRead = readDelivery !== undefined && (await readDelivery) !== null;
       // What Stop cancelled before Claude took it (`sdk stop`'s `unread`: the ones it listed and the ones the interrupt cancelled) was
       // not read, whatever the transcript's line for it shows: a message cancelled mid-fold is not delivered, it goes to the tray.
-      if (!this.stopUnread.includes(id) && (await hasRead(this.tailer, id).catch(() => false))) await markDelivered(id, runId).catch(() => undefined);
+      const cancelled = this.stopUnread.includes(id);
+      if (!cancelled && (deliveredOnRead || (await hasRead(this.tailer, id).catch(() => false)))) await markDelivered(id, runId).catch(() => undefined);
+      // Cancelled, but marked delivered when its line was read (no `turn` record listed it): back to waiting, as a `sending` one goes.
+      else if (cancelled && deliveredOnRead && !turnListed.has(id)) await revokeDelivery(id, runId).catch(() => undefined);
       else await requeue(id).catch(() => undefined); // not read: waiting again, so it can go to the tray
     }
     // While the host is alive it may still read the queue: only what waits moves (every unread message was put back
@@ -1710,11 +1738,11 @@ export class SdkSession {
   }
 
   /** A run Stop ended: cancelled; what Claude had not read goes to the tray (P19). */
-  private async finishStopped(run: RunEntry): Promise<void> {
+  private async finishStopped(run: RunEntry, turnListed?: ReadonlySet<string>): Promise<void> {
     if (run.settled) return;
     const ids = [...run.msgIds];
     await this.settleRun(run, 130);
-    await this.settleMessages(run.runId, ids);
+    await this.settleMessages(run.runId, ids, turnListed);
   }
 
   private async afterEnd(): Promise<void> {
