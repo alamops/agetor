@@ -3,13 +3,23 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn, coreSpawnSync, disclaimedArgvFor } from "./core-spawn.ts";
+import {
+  SCRUBBED_ENV_KEYS,
+  childEnv,
+  coreSpawn,
+  coreSpawnSync,
+  currentGitHelperAuthority,
+  disclaimedArgvFor,
+  withGitHelperAuthority,
+} from "./core-spawn.ts";
 import { getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
 import {
   bundledGitHelperPath,
   gitHelperAvailable,
+  installedAppGitHelperPath,
   isGitExecutable,
   isTrustedGitExecutable,
+  mayUseInstalledAppGitHelper,
   resolveGitHelperBin,
 } from "./git-helper.ts";
 
@@ -177,6 +187,19 @@ describe("git helper wrapping", () => {
     expect(resolveGitHelperBin({ AGETOR_GIT_HELPER_BIN: "/custom/git-helper" })).toBe("/custom/git-helper");
     expect(bundledGitHelperPath()).toContain("AgetorGit.app");
   });
+
+  test("installed-app Git helper fallback requires login-item launch or explicit opt-in", () => {
+    const installed = installedAppGitHelperPath();
+    const onlyInstalled = (p: string) => p === installed;
+    expect(mayUseInstalledAppGitHelper({})).toBe(false);
+    expect(gitHelperAvailable({ NODE_ENV: "production" }, onlyInstalled)).toBe(false);
+    expect(gitHelperAvailable({ NODE_ENV: "production", AGETOR_LAUNCHED_BY: "login-item" }, onlyInstalled)).toBe(true);
+    expect(gitHelperAvailable({ NODE_ENV: "production", AGETOR_GIT_HELPER_USE_INSTALLED_APP: "1" }, onlyInstalled)).toBe(true);
+    expect(bundledGitHelperPath({ env: {}, exists: onlyInstalled })).not.toBe(installed);
+    expect(
+      bundledGitHelperPath({ env: { AGETOR_LAUNCHED_BY: "login-item" }, exists: onlyInstalled }),
+    ).toBe(installed);
+  });
 });
 
 describe("coreSpawn env", () => {
@@ -326,7 +349,7 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     }
   });
 
-  test("a git target runs through the Git helper before the resolved git binary", async () => {
+  test("a git target runs through AgetorGit inside the disclaim helper when policy opts in", async () => {
     const { bin, log } = recordingHelper("git-disclaim-helper");
     const helper = path.join(scratch, "git-helper-stub");
     writeFileSync(helper, "#!/bin/sh\nexec \"$@\"\n", { mode: 0o755 });
@@ -334,11 +357,38 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     process.env.AGETOR_GIT_HELPER_BIN = helper;
     setDisclaimSwitch(true);
     const gitPath = "/usr/bin/git";
-    const proc = coreSpawn([gitPath, "--version"], { stdout: "pipe" });
+    const proc = coreSpawn([gitPath, "--version"], { stdout: "pipe" }, { gitHelper: true });
     const out = await new Response(proc.stdout as ReadableStream).text();
     await proc.exited;
     expect(out).toContain("git version");
     expect(recorded(log)).toEqual([[helper, gitPath, "--version"]]);
+  });
+
+  test("git helper is default-denied; only app authority or explicit policy enables it", async () => {
+    const { bin, log } = recordingHelper("git-authority-helper");
+    const helper = path.join(scratch, "git-helper-authority");
+    writeFileSync(helper, "#!/bin/sh\nexec \"$@\"\n", { mode: 0o755 });
+    process.env.AGETOR_DISCLAIM_BIN = bin;
+    process.env.AGETOR_GIT_HELPER_BIN = helper;
+    setDisclaimSwitch(true);
+    const gitPath = "/usr/bin/git";
+
+    const plain = coreSpawn([gitPath, "--version"], { stdout: "pipe" });
+    expect(await new Response(plain.stdout as ReadableStream).text()).toContain("git version");
+    await plain.exited;
+    expect(recorded(log)).toEqual([[gitPath, "--version"]]);
+
+    const cli = withGitHelperAuthority(false, () => coreSpawn([gitPath, "--version"], { stdout: "pipe" }));
+    expect(await new Response(cli.stdout as ReadableStream).text()).toContain("git version");
+    await cli.exited;
+    expect(recorded(log)).toHaveLength(2);
+    expect(currentGitHelperAuthority()).toBe(false);
+
+    const app = withGitHelperAuthority(true, () => coreSpawn([gitPath, "--version"], { stdout: "pipe" }));
+    expect(await new Response(app.stdout as ReadableStream).text()).toContain("git version");
+    await app.exited;
+    expect(recorded(log).at(-1)).toEqual([helper, gitPath, "--version"]);
+    expect(currentGitHelperAuthority()).toBe(false);
   });
 
   test("caller policy { gitHelper: false } runs a git target directly through the disclaim helper", async () => {

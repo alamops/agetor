@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { levelAtLeast, levelRank, type RemoteLevel } from "@agetor/remote-protocol/levels";
 import { API_TOKEN, CLI_TOKEN } from "./api-config.ts";
+import { withGitHelperAuthority } from "./core-spawn.ts";
 import type { DevicePrincipal } from "./remote/types.ts";
 
 /**
@@ -887,7 +888,7 @@ function wrapHandler(
     if (req.method === "OPTIONS") {
       return functionValued
         ? new Response(null, { headers: opts.cors(req) })
-        : runHandler(handler, req, rest, opts);
+        : withGitHelperAuthority(false, () => runHandler(handler, req, rest, opts));
     }
     // A request the remote router marked: a phone's call, authenticated by a Noise session (invariant 7). It never carries
     // a token, so `resolveCaller` is not consulted. The order is the contract (docs/plans/remote-readiness.md §3.3).
@@ -917,17 +918,19 @@ function wrapHandler(
       }
       // 5: the handler, with the caller readable through `callerOf(req)`.
       callers.set(req, "device");
-      return runHandler(handler, req, rest, opts);
+      return withGitHelperAuthority(false, () => runHandler(handler, req, rest, opts));
     }
 
-    if (policy.callers === "public") return runHandler(handler, req, rest, opts);
+    if (policy.callers === "public") {
+      return withGitHelperAuthority(false, () => runHandler(handler, req, rest, opts));
+    }
 
     if (policy.callers === "step") {
       if (!stepAuthorized(req, opts.verifyStepToken)) {
         return jsonResponse({ error: "unauthorized" }, 401, opts.cors(req));
       }
       callers.set(req, "step");
-      return runHandler(handler, req, rest, opts);
+      return withGitHelperAuthority(false, () => runHandler(handler, req, rest, opts));
     }
 
     const caller = resolveCaller(req, policy);
@@ -950,7 +953,7 @@ function wrapHandler(
       if (refused) return refused;
     }
     callers.set(req, caller);
-    return runHandler(handler, req, rest, opts);
+    return withGitHelperAuthority(caller === "app", () => runHandler(handler, req, rest, opts));
   };
 }
 

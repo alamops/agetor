@@ -25,6 +25,7 @@
 
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { launchedBy } from "./daemon-mode.ts";
 
 /** Preference key the switch is persisted under (by disclaim-switch.ts and the
  *  Settings UI). Exported so every writer references the same string rather
@@ -50,13 +51,16 @@ export function setDisclaimSwitch(on: boolean): void {
 }
 
 /**
- * A standalone CLI daemon (`agetor __daemon`) runs from `~/.local/bin/agetor`,
- * not from inside Agetor.app, but can use the installed app's signed disclaim
- * helper (and AgetorGit.app beside it) so its disclaimed spawns are active and
- * share the desktop app's TCC grant.
+ * The installed app's signed disclaim helper path. The fallback is gated by
+ * `mayUseInstalledAppDisclaim` (login-item launch or explicit opt-in), used
+ * by the compiled standalone CLI daemon but never a source/dev core.
  */
 export function installedAppDisclaimPath(): string {
   return "/Applications/Agetor.app/Contents/Resources/app/bin/disclaim";
+}
+
+export function mayUseInstalledAppDisclaim(env: NodeJS.ProcessEnv = process.env): boolean {
+  return launchedBy(env) === "login-item" || env.AGETOR_DISCLAIM_USE_INSTALLED_APP === "1";
 }
 
 /**
@@ -64,18 +68,18 @@ export function installedAppDisclaimPath(): string {
  *   - packaged: <bun>/../Resources/app/bin/disclaim (inside the .app)
  *   - dev:     <repo>/vendor/disclaim/disclaim
  *   - installed: /Applications/Agetor.app/Contents/Resources/app/bin/disclaim
- * The first match wins; if none exists we still return the packaged path
- * so callers get a deterministic, debuggable error ("ENOENT <expected path>")
- * instead of a generic "command not found".
+ * The installed app fallback is allowed only for the installed app's
+ * background host (`AGETOR_LAUNCHED_BY=login-item`) or an explicit
+ * `AGETOR_DISCLAIM_USE_INSTALLED_APP=1` opt-in, mirroring the notifier so a
+ * dev/worktree core does not borrow the release bundle's TCC identity. The
+ * first match wins; if none exists we still return the packaged path so
+ * callers get a deterministic, debuggable error.
  */
-let cachedBundledDisclaimKey: string | null = null;
-let cachedBundledDisclaim: { path: string; exists: boolean } | null = null;
-
-function resolveBundledDisclaim(): { path: string; exists: boolean } {
-  const key = `${process.execPath}\0${process.cwd()}`;
-  if (cachedBundledDisclaim && cachedBundledDisclaimKey === key) {
-    return cachedBundledDisclaim;
-  }
+export function bundledDisclaimPath(
+  opts: { env?: NodeJS.ProcessEnv; exists?: (p: string) => boolean } = {},
+): string {
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
   const packaged = path.join(
     path.dirname(process.execPath),
     "..",
@@ -84,20 +88,13 @@ function resolveBundledDisclaim(): { path: string; exists: boolean } {
     "bin",
     "disclaim",
   );
-  const candidates = [
-    packaged,
-    path.join(process.cwd(), "vendor", "disclaim", "disclaim"),
-    installedAppDisclaimPath(),
-  ];
-  const found = candidates.find((p) => existsSync(p));
-  const result = found ? { path: found, exists: true } : { path: packaged, exists: false };
-  cachedBundledDisclaimKey = key;
-  cachedBundledDisclaim = result;
-  return result;
+  const candidates = [packaged, path.join(process.cwd(), "vendor", "disclaim", "disclaim")];
+  if (mayUseInstalledAppDisclaim(env)) candidates.push(installedAppDisclaimPath());
+  return candidates.find((p) => exists(p)) ?? packaged;
 }
 
-export function bundledDisclaimPath(): string {
-  return resolveBundledDisclaim().path;
+export function bundledDisclaimPathExists(env: NodeJS.ProcessEnv = process.env): boolean {
+  return existsSync(bundledDisclaimPath({ env }));
 }
 
 /**
@@ -118,7 +115,7 @@ export function disclaimAvailable(): boolean {
   // stray disclaimed process). Tests that exercise the wrap opt in via the
   // AGETOR_DISCLAIM_BIN override (the branch above). Production/dev discovery is unaffected.
   if (process.env.NODE_ENV === "test") return false;
-  return resolveBundledDisclaim().exists;
+  return bundledDisclaimPathExists(process.env);
 }
 
 /**

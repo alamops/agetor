@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
-import { childEnv, coreSpawn } from "./core-spawn.ts";
+import { childEnv, coreSpawn, currentGitHelperAuthority } from "./core-spawn.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { readFileBytes } from "./core-file-read.ts";
 import { removeTaskDirWorkspaceIfOnlyScratch, taskDirLexists, taskDirRealpath, taskDirWorkspaceHasOnlyScratch } from "./task-dir-fs.ts";
@@ -67,7 +67,7 @@ async function git(
       stderr: "pipe",
       ...(opts.env ? { env: { ...childEnv(), ...opts.env } } : {}),
     },
-    opts.gitHelper === false ? { gitHelper: false } : undefined,
+    opts.gitHelper === undefined ? undefined : { gitHelper: opts.gitHelper },
   ) as Bun.Subprocess<"ignore", "pipe", "pipe">;
   const timer = setTimeout(() => proc.kill(), timeoutMs);
   try {
@@ -99,16 +99,21 @@ async function gitRaw(
   args: string[],
   cwd: string,
   timeoutMs = GIT_TIMEOUT_MS,
+  opts: GitOptions = {},
 ): Promise<{ ok: boolean; exitCode: number; bytes: Uint8Array<ArrayBuffer>; stderr: string }> {
   // Through the disclaim wrapper: a repo's own config (`core.fsmonitor`, hooks,
   // filters) is agent-plantable and must not run with Agetor's macOS identity
   // (docs/plans/master-token-agent-read.md, P2/P3).
-  const proc = coreSpawn(["git", ...args], {
-    cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
+  const proc = coreSpawn(
+    ["git", ...args],
+    {
+      cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+    opts.gitHelper === undefined ? undefined : { gitHelper: opts.gitHelper },
+  ) as Bun.Subprocess<"ignore", "pipe", "pipe">;
   const timer = setTimeout(() => proc.kill(), timeoutMs);
   try {
     const [buf, stderr, exitCode] = await Promise.all([
@@ -124,12 +129,7 @@ async function gitRaw(
 
 export async function isGitRepo(dir: string, opts: { gitHelper?: boolean } = {}): Promise<boolean> {
   if (!existsSync(dir)) return false;
-  const res = await git(
-    ["rev-parse", "--is-inside-work-tree"],
-    dir,
-    GIT_TIMEOUT_MS,
-    opts.gitHelper === false ? { gitHelper: false } : undefined,
-  );
+  const res = await git(["rev-parse", "--is-inside-work-tree"], dir, GIT_TIMEOUT_MS, opts);
   return res.ok && res.stdout === "true";
 }
 
@@ -476,6 +476,11 @@ export function planTeardownBranches(input: {
 // still picked up on the next call.
 const repoRootCache = new Map<string, string>();
 
+/** Cache keys are per caller authority: an app-resolved root cannot answer a non-app lookup (or vice versa). */
+function repoRootCacheKey(dir: string, gitHelper: boolean): string {
+  return `${gitHelper ? "app" : "direct"}\0${dir}`;
+}
+
 /**
  * macOS privacy denial of a git command on a removable volume (or another
  * protected folder). A disclaimed platform binary gets a silent EPERM from
@@ -512,29 +517,31 @@ async function repoRootLookup(
   dir: string,
   opts: { fresh?: boolean; gitHelper?: boolean } = {},
 ): Promise<{ root: string | null; failure: GitResult | null }> {
+  const gitHelper = opts.gitHelper ?? currentGitHelperAuthority();
+  const cacheKey = repoRootCacheKey(dir, gitHelper);
   // A repository deleted after its first lookup must not keep answering from
   // the cache: every caller then runs git with that root as its cwd, and a
   // spawn in a missing cwd throws (ENOENT) instead of failing, which aborted
   // whole teardown jobs. Re-check the disk before trusting a cached root.
   if (!existsSync(dir)) {
-    repoRootCache.delete(dir);
+    repoRootCache.delete(cacheKey);
     return { root: null, failure: null };
   }
   if (!opts.fresh) {
-    const cached = repoRootCache.get(dir);
+    const cached = repoRootCache.get(cacheKey);
     if (cached !== undefined) {
       if (existsSync(cached)) return { root: cached, failure: null };
-      repoRootCache.delete(dir);
+      repoRootCache.delete(cacheKey);
     }
   }
   const res = await git(
     ["rev-parse", "--show-toplevel"],
     dir,
     GIT_TIMEOUT_MS,
-    opts.gitHelper === false ? { gitHelper: false } : undefined,
+    { gitHelper },
   );
   if (!res.ok) return { root: null, failure: res };
-  repoRootCache.set(dir, res.stdout);
+  repoRootCache.set(cacheKey, res.stdout);
   return { root: res.stdout, failure: null };
 }
 
@@ -946,7 +953,7 @@ export async function listBranches(
 ): Promise<BranchInfo[]> {
   const exclude = opts?.exclude;
   let root: string;
-  let gitOpts: GitOptions = opts?.gitHelper === false ? { gitHelper: false } : {};
+  let gitOpts: GitOptions = opts?.gitHelper === undefined ? {} : { gitHelper: opts.gitHelper };
   if (opts?.repo) {
     // Caller already resolved and gated these paths; pin ref/HEAD reads to
     // them so a later .git change cannot redirect the enumeration.
@@ -1086,7 +1093,7 @@ export async function gitFetch(
   dir: string,
   opts: { caller?: ApiCaller | null } = {},
 ): Promise<{ ok: boolean; error?: string }> {
-  const gitOpts: GitOptions = opts.caller === "app" ? {} : { gitHelper: false };
+  const gitOpts: GitOptions = { gitHelper: opts.caller === "app" };
   const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
   const res = await git(["fetch", "--all", "--prune"], root, 120_000, gitOpts);
@@ -1139,7 +1146,7 @@ export async function gitPull(
   // `--end-of-options` here because `git rev-parse` echoes it back into stdout
   // rather than consuming it, which would corrupt the upstream parse.)
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
-  const gitOpts: GitOptions = opts.caller === "app" ? {} : { gitHelper: false };
+  const gitOpts: GitOptions = { gitHelper: opts.caller === "app" };
   const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
@@ -1202,7 +1209,7 @@ export async function gitPush(
   // Defense-in-depth against a "-"-leading value being read as a git flag,
   // mirroring gitPull's guard.
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
-  const gitOpts: GitOptions = opts.caller === "app" ? {} : { gitHelper: false };
+  const gitOpts: GitOptions = { gitHelper: opts.caller === "app" };
   const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
@@ -2266,7 +2273,7 @@ export async function getTaskDiff(
   opts: { caller?: ApiCaller | null } = {},
 ): Promise<TaskDiff> {
   const gitHelper = opts.caller === "app";
-  const gitOpts: GitOptions = gitHelper ? {} : { gitHelper: false };
+  const gitOpts: GitOptions = { gitHelper };
   let cwd: string;
   let base: string;
   let shortBase: string | null;
@@ -2448,7 +2455,10 @@ export async function getTaskDiffBlob(
   relPath: string,
   side: "old" | "new",
   repoName?: string | null,
+  opts: { caller?: ApiCaller | null } = {},
 ): Promise<{ ok: true; bytes: Uint8Array<ArrayBuffer>; etag: string } | { ok: false; error: string; status: number }> {
+  const gitHelper = opts.caller === "app";
+  const gitOpts: GitOptions = { gitHelper };
   let cwd: string;
   let base: string;
 
@@ -2469,7 +2479,7 @@ export async function getTaskDiffBlob(
     cwd = task.worktreePath;
     base = task.baseRef ?? "HEAD";
   } else {
-    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir))) {
+    if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir, { gitHelper }))) {
       return { ok: false, error: "the task's workdir isn't a git repo", status: 404 };
     }
     cwd = task.workdir;
@@ -2496,7 +2506,7 @@ export async function getTaskDiffBlob(
     // always hits and this fallback is vestigial. It stays anyway: a stale
     // client (open DiffDialog tab, cached response) may still hold a
     // pre-normalization cwd-relative path, and falling back is free.
-    const root = await repoRoot(cwd);
+    const root = await repoRoot(cwd, { gitHelper });
     const rootAbs = root ? path.join(root, relPath) : null;
     const cwdAbs = path.join(cwd, relPath);
     // The file is the agent's, so it is read through `readFileBytes`: a
@@ -2524,14 +2534,14 @@ export async function getTaskDiffBlob(
   }
 
   // side === "old"
-  const rev = await git(["rev-parse", "--verify", `${base}^{commit}`], cwd, 10_000);
+  const rev = await git(["rev-parse", "--verify", `${base}^{commit}`], cwd, 10_000, gitOpts);
   if (!rev.ok || !rev.stdout) {
     return { ok: false, error: "could not resolve base", status: 404 };
   }
   const sha = rev.stdout;
 
   // Check the blob's size before reading it whole into memory.
-  const sizeRes = await git(["cat-file", "-s", `${sha}:${relPath}`], cwd, 10_000);
+  const sizeRes = await git(["cat-file", "-s", `${sha}:${relPath}`], cwd, 10_000, gitOpts);
   if (!sizeRes.ok) {
     return { ok: false, error: "not present at base", status: 404 };
   }
@@ -2548,7 +2558,7 @@ export async function getTaskDiffBlob(
     return { ok: false, error: "too large to preview", status: 413 };
   }
 
-  const blob = await gitRaw(["show", `${sha}:${relPath}`], cwd);
+  const blob = await gitRaw(["show", `${sha}:${relPath}`], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (!blob.ok) {
     return { ok: false, error: "not present at base", status: 404 };
   }

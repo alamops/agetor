@@ -5,6 +5,7 @@ import {
   DISCLAIM_PREF_KEY,
   bundledDisclaimPath,
   installedAppDisclaimPath,
+  mayUseInstalledAppDisclaim,
   resolveDisclaimBin,
   disclaimAvailable,
   computeDisclaimEnabled,
@@ -82,6 +83,19 @@ test("computeDisclaimEnabled: unavailable -> false", () => {
 
 test("installedAppDisclaimPath points at the signed app's bundled helper", () => {
   expect(installedAppDisclaimPath()).toBe("/Applications/Agetor.app/Contents/Resources/app/bin/disclaim");
+});
+
+test("installed-app disclaim fallback requires login-item launch or explicit opt-in", () => {
+  const installed = installedAppDisclaimPath();
+  const onlyInstalled = (p: string) => p === installed;
+  expect(mayUseInstalledAppDisclaim({})).toBe(false);
+  expect(bundledDisclaimPath({ env: {}, exists: onlyInstalled })).not.toBe(installed);
+  expect(
+    bundledDisclaimPath({ env: { AGETOR_LAUNCHED_BY: "login-item" }, exists: onlyInstalled }),
+  ).toBe(installed);
+  expect(
+    bundledDisclaimPath({ env: { AGETOR_DISCLAIM_USE_INSTALLED_APP: "1" }, exists: onlyInstalled }),
+  ).toBe(installed);
 });
 
 test("resolveDisclaimBin: honors AGETOR_DISCLAIM_BIN env override", () => {

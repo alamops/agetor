@@ -24,12 +24,16 @@
 //      never an undisclaimed fall-through spawn.
 //   3. When disclaim is off, unavailable or non-darwin, it is a plain
 //      `Bun.spawn` / `spawnSync` with the scrubbed env.
-//   4. A `git` target on macOS is wrapped through AgetorGit.app when that
-//      helper is available (`git-helper.ts`): TCC never prompts for Apple's
-//      platform `/usr/bin/git`, so the signed third-party app bundle becomes
-//      responsible for itself and forks git under its own identity. Git hooks
-//      stay isolated from Agetor's TCC grants.
+//   4. A `git` target on macOS is wrapped through AgetorGit.app only when that
+//      helper is available AND the caller has app Git-helper authority
+//      (`git-helper.ts`, docs/architecture/security.md): TCC never prompts for
+//      Apple's platform `/usr/bin/git`, so the signed third-party app bundle
+//      becomes responsible for itself and forks git under its own identity.
+//      Git hooks stay isolated from Agetor's TCC grants. The grant is opt-in
+//      (default-denied): an explicit `{gitHelper:true}` policy, or an app
+//      route's request-scoped authority from `wrapHandler`.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +46,28 @@ import { directWindowsArgv, resolveCmdShim } from "./windows-command.ts";
  *  credential; a child (an agent, a probe, a git hook) that could read it
  *  could drive the whole API. */
 export const SCRUBBED_ENV_KEYS: readonly string[] = ["AGETOR_API_TOKEN"];
+
+/**
+ * Request-scoped Git-helper authority. `wrapHandler` runs a route handler with
+ * `true` only for the `app` caller (master token) and `false` for CLI, device,
+ * step and public callers. Git spawns inside app-initiated work inherit it
+ * across awaits; any spawn outside such a scope (dev/test direct calls,
+ * background work started from a non-app request) defaults to false. An
+ * explicit `policy.gitHelper` on `coreSpawn` overrides this context.
+ */
+const gitHelperAuthority = new AsyncLocalStorage<boolean>();
+
+export function withGitHelperAuthority<T>(app: boolean, fn: () => T): T {
+  return gitHelperAuthority.run(app, fn);
+}
+
+export function currentGitHelperAuthority(): boolean {
+  return gitHelperAuthority.getStore() === true;
+}
+
+function allowsGitHelper(policy: { gitHelper?: boolean }): boolean {
+  return policy.gitHelper ?? currentGitHelperAuthority();
+}
 
 /**
  * Environment for a spawned child: a NEW plain object holding `base` (the live
@@ -290,7 +316,7 @@ export function coreSpawn(
     const wrapped = disclaimedArgvFor(
       resolved,
       command.slice(1),
-      policy.gitHelper === false ? { allowGitHelper: false } : undefined,
+      { allowGitHelper: allowsGitHelper(policy) },
     );
     if (wrapped[1] !== resolved) {
       // AgetorGit helper: own process group so a forced stop reaps helper and Git together.
@@ -345,7 +371,7 @@ export function coreSpawnSync(
     const wrapped = disclaimedArgvFor(
       resolved,
       args,
-      policy.gitHelper === false ? { allowGitHelper: false } : undefined,
+      { allowGitHelper: allowsGitHelper(policy) },
     );
     return spawnSync(wrapped[0]!, wrapped.slice(1), options);
   }

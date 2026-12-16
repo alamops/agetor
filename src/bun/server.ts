@@ -2544,7 +2544,7 @@ export function startApiServer(
               await listBranches(metadata ? metadata.root : dir, {
                 exclude: managed,
                 ...(metadata ? { repo: metadata } : {}),
-                ...(caller !== "app" ? { gitHelper: false } : {}),
+                gitHelper: caller === "app",
               }),
               { headers: corsHeaders(req) },
             );
@@ -7876,7 +7876,7 @@ export function startApiServer(
           if (repo && !(t.repositories ?? []).some((r) => r.name === repo)) {
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
-          const result = await getTaskDiffBlob(t, relPath, side, repo);
+          const result = await getTaskDiffBlob(t, relPath, side, repo, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
           }

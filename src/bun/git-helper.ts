@@ -19,6 +19,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { launchedBy } from "./daemon-mode.ts";
 
 /** Apple's SIP-protected Git shim: the only executable allowed to inherit AgetorGit's TCC grant. */
 export const TRUSTED_MACOS_GIT_BIN = "/usr/bin/git";
@@ -47,20 +48,38 @@ function devGitHelperPath(): string {
 }
 
 /**
- * A standalone CLI daemon (`agetor __daemon`) runs from `~/.local/bin/agetor`,
- * not from inside Agetor.app, but can still use the installed app's signed
- * helper so its git calls share the same TCC grant as the desktop app.
+ * The installed app's helper bundle path. Allowed only by
+ * `mayUseInstalledAppGitHelper` (login-item launch or explicit opt-in), so a
+ * dev/worktree or test core cannot inherit the release app's TCC identity.
  */
 export function installedAppGitHelperPath(): string {
   return path.join("/Applications/Agetor.app/Contents/Resources/app/bin", GIT_HELPER_APP_SUFFIX);
 }
 
-/** Where the helper lives at runtime (packaged, dev vendor build, then installed app). */
-export function bundledGitHelperPath(exists: (p: string) => boolean = existsSync): string {
-  for (const candidate of [packagedGitHelperPath(), devGitHelperPath(), installedAppGitHelperPath()]) {
-    if (exists(candidate)) return candidate;
-  }
-  return packagedGitHelperPath();
+/**
+ * Whether this process may borrow the installed app's helper bundle: only the
+ * login-item background core (which is the installed app's host) or an explicit
+ * `AGETOR_GIT_HELPER_USE_INSTALLED_APP=1` opt-in (the standalone CLI daemon).
+ * A dev/worktree or test core resolves only its own packaged/vendor helper so
+ * it cannot inherit the release app's TCC grant. Mirrors `mayUseInstalledAppNotifier`.
+ */
+export function mayUseInstalledAppGitHelper(env: NodeJS.ProcessEnv = process.env): boolean {
+  return launchedBy(env) === "login-item" || env.AGETOR_GIT_HELPER_USE_INSTALLED_APP === "1";
+}
+
+function gitHelperCandidates(env: NodeJS.ProcessEnv): string[] {
+  const candidates = [packagedGitHelperPath(), devGitHelperPath()];
+  if (mayUseInstalledAppGitHelper(env)) candidates.push(installedAppGitHelperPath());
+  return candidates;
+}
+
+/** Where the helper lives at runtime (packaged, dev vendor build, then installed app when allowed). */
+export function bundledGitHelperPath(
+  opts: { env?: NodeJS.ProcessEnv; exists?: (p: string) => boolean } = {},
+): string {
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  return gitHelperCandidates(env).find((candidate) => exists(candidate)) ?? packagedGitHelperPath();
 }
 
 /**
@@ -69,7 +88,7 @@ export function bundledGitHelperPath(exists: (p: string) => boolean = existsSync
  *   2. The bundled helper (packaged path, else the dev vendor path).
  */
 export function resolveGitHelperBin(env: NodeJS.ProcessEnv = process.env): string {
-  return env.AGETOR_GIT_HELPER_BIN || bundledGitHelperPath();
+  return env.AGETOR_GIT_HELPER_BIN || bundledGitHelperPath({ env });
 }
 
 /**
@@ -85,11 +104,7 @@ export function gitHelperAvailable(
   const override = env.AGETOR_GIT_HELPER_BIN;
   if (override) return exists(override);
   if (env.NODE_ENV === "test") return false;
-  return (
-    exists(packagedGitHelperPath()) ||
-    exists(devGitHelperPath()) ||
-    exists(installedAppGitHelperPath())
-  );
+  return gitHelperCandidates(env).some((candidate) => exists(candidate));
 }
 
 /** Whether a resolved executable is named `git`. */

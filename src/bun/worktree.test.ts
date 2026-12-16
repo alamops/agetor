@@ -1142,6 +1142,18 @@ test("parseGitPathOutput preserves path bytes and rejects ambiguous output", asy
   expect(parseGitPathOutput("/tmp/nul\0path\n")).toBeNull();
 });
 
+test("repoRoot cache is isolated by caller Git-helper authority", async () => {
+  const { repoRoot } = await import("./worktree.ts");
+  const { withGitHelperAuthority } = await import("./core-spawn.ts");
+  const repo = await makeRepo();
+  expect(await withGitHelperAuthority(true, () => repoRoot(repo))).toBeTruthy();
+  rmSync(path.join(repo, ".git"), { recursive: true, force: true });
+  // The app authority still has its own cached root ...
+  expect(await withGitHelperAuthority(true, () => repoRoot(repo))).toBeTruthy();
+  // ... while non-app authority has a separate slot and asks git (now not a repo).
+  expect(await withGitHelperAuthority(false, () => repoRoot(repo))).toBeNull();
+});
+
 test("repoMetadataPaths reports the checkout root, git dir and common dir of a linked worktree", async () => {
   const { repoMetadataPaths } = await import("./worktree.ts");
   const repo = await makeRepo();
