@@ -14,10 +14,10 @@ function repoNameOf(workdir: string): string {
 
 /**
  * The repo and branch line: `repo · branch`, with the full path, branch and
- * base in the tooltip. Both texts truncate; the drift chip is the only fixed
- * element and wraps to its own line when the row is full. A multi-repository
- * task shows its repository count and names instead (the workspace root is not
- * a repository).
+ * base in the tooltip. Both texts truncate; the drift and PR chips are the
+ * only fixed elements and wrap to their own line when the row is full. A
+ * multi-repository task shows its repository count and names instead (the
+ * workspace root is not a repository).
  */
 export function TaskCardMeta({ task, homeDir }: { task: Task; homeDir: string }) {
   if (isMultiRepoTask(task)) {
@@ -53,7 +53,9 @@ export function TaskCardMeta({ task, homeDir }: { task: Task; homeDir: string })
         <span className="max-w-[45%] shrink-0 truncate">{repoNameOf(task.workdir)}</span>
         {hasBranch && (
           <>
-            <span className="shrink-0" aria-hidden="true">·</span>
+            <span className="shrink-0" aria-hidden="true">
+              ·
+            </span>
             <span className="min-w-0 flex-1 truncate">{branch}</span>
           </>
         )}
@@ -66,6 +68,21 @@ export function TaskCardMeta({ task, homeDir }: { task: Task; homeDir: string })
           title={driftTitle(task.branch)}
         >
           {task.branchSource === "existing" ? "not on PR head" : "drifted"}
+        </CardChip>
+      )}
+      {task.prUrl && (
+        // The task's proposed PR, at a glance: whether it is up is exactly
+        // what a user running many parallel agents wants to know without
+        // opening each task. Non-interactive — the URL rides in the tooltip —
+        // so it adds no click/drag conflict inside the draggable,
+        // click-to-open card. Same idiom as the drift chip beside it.
+        <CardChip
+          tone="info"
+          className="shrink-0 font-sans"
+          data-testid="task-card-pr"
+          title={task.prUrl}
+        >
+          PR
         </CardChip>
       )}
     </div>

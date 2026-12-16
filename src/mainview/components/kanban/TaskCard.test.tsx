@@ -444,6 +444,27 @@ describe("TaskCard repo · branch line", () => {
     expect(meta(makeTask({ ...branched, checkoutBranch: branched.branch }))).not.toContain("task-card-branch-drift");
   });
 
+  test("a task with a PR shows an info 'PR' chip whose tooltip is the PR URL", () => {
+    const m = meta(makeTask({ ...branched, prUrl: "https://github.com/acme/web-dashboard/pull/12" }));
+    expect(m).toMatch(/border-info\/40 text-info[^"]*"[^>]*data-testid="task-card-pr" title="https:\/\/github.com\/acme\/web-dashboard\/pull\/12">PR</);
+  });
+
+  test("no PR: no PR chip", () => {
+    expect(meta(makeTask(branched))).not.toContain("task-card-pr");
+  });
+
+  test("a PR and a drifted checkout render both chips in the same meta row", () => {
+    const m = meta(makeTask({
+      ...branched,
+      branchSource: "existing",
+      checkoutBranch: "main",
+      prUrl: "https://github.com/acme/web-dashboard/pull/12",
+    }));
+    expect(m).toContain('data-testid="task-card-branch-drift"');
+    expect(m).toContain('data-testid="task-card-pr"');
+    expect(m.indexOf("task-card-branch-drift")).toBeLessThan(m.indexOf("task-card-pr"));
+  });
+
   test("multi-repository: the count and the names instead of repo · branch", () => {
     const m = meta(makeTask({
       ...branched,
