@@ -1,7 +1,7 @@
 // `acp` mode: what is recorded, what is never recorded, automatic permission replies and rule 6
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 4 and 6, P7).
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,6 +33,11 @@ afterAll(() => {
 });
 
 const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 400, pipeDrainMs: 300, exitFlushMs: 300 };
+
+// Starting this in-process host and its agent can exceed Bun's 5 s default on
+// Windows and loaded CI runners.
+setDefaultTimeout(30_000);
+
 type Rec = { k: string; line?: string; rpc?: unknown; method?: string; session?: string; outcome?: string; msg?: string; message?: string };
 
 async function acpHost(over: Parameters<typeof makeLaunch>[1], agentArgs: string[] = [], cfg: Record<string, unknown> = {}) {

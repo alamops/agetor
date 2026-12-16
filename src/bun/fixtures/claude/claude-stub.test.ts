@@ -716,7 +716,11 @@ describe("F32: result success with is_error, and background follow-up turns", ()
     expect(started).toMatchObject({ task_type: "local_bash", is_backgrounded: true });
     const changed = stub.of("system", "background_tasks_changed");
     expect((changed[0]!.tasks as Msg[]).map((x) => x.task_id)).toEqual([started.task_id]);
-    // F33: the live task does not hold `running`.
+    // F33: the live task does not hold `running`. The idle event is written
+    // right after the result line, so wait for it to be read before asserting.
+    await stub.until((o) =>
+      o.find((m) => m.type === "system" && m.subtype === "session_state_changed" && m.state === "idle"),
+    );
     const states = stub.of("system", "session_state_changed").map((m) => m.state);
     expect(states.at(-1)).toBe("idle");
     expect(stub.of("system", "task_notification")).toEqual([]);

@@ -213,6 +213,24 @@ describe("listProjectFiles (q-mode)", () => {
     expect(res.files).not.toContain("src/bun/agents.ts");
   });
 
+  test("q-mode cache is isolated by caller authority", async () => {
+    const { listProjectFiles, __clearProjectFilesCacheForTest, __getQModeListingRunsForTest } =
+      await import("./project-files.ts");
+    __clearProjectFilesCacheForTest();
+    const repo = await makeRepo();
+    const before = __getQModeListingRunsForTest();
+
+    const app = await listProjectFiles({ dir: repo, q: "README", caller: "app" });
+    const cli = await listProjectFiles({ dir: repo, q: "README", caller: "cli" });
+    if ("error" in app) throw new Error(app.error);
+    if ("error" in cli) throw new Error(cli.error);
+    expect(app.files).toContain("README");
+    expect(cli.files).toContain("README");
+    // Different authority classes must not share a cached listing.
+    expect(__getQModeListingRunsForTest()).toBe(before + 2);
+    __clearProjectFilesCacheForTest();
+  });
+
   test("a derived directory prefix is returned WITH its trailing slash for a matching query", async () => {
     const { listProjectFiles, __clearProjectFilesCacheForTest } = await import("./project-files.ts");
     __clearProjectFilesCacheForTest();
