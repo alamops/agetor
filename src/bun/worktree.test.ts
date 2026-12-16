@@ -1030,10 +1030,14 @@ test("isGitAccessDeniedText only matches macOS permission-denial wording", async
   expect(isGitAccessDeniedText("fatal: Unable to read current working directory: Operation not permitted")).toBe(true);
   expect(isGitAccessDeniedText("fatal: cannot open '.git/HEAD': Permission denied")).toBe(true);
   expect(isGitAccessDeniedText("fatal: not a git repository (or any of the parent directories): .git")).toBe(false);
-  const message = gitAccessDeniedMessage("Operation not permitted");
+  const message = gitAccessDeniedMessage("Operation not permitted", "darwin");
   expect(message).toContain("Files & Folders");
   expect(message).toContain("Removable Volumes");
   expect(message).toContain("Operation not permitted");
+  const linuxMessage = gitAccessDeniedMessage("Permission denied", "linux");
+  expect(linuxMessage).not.toContain("macOS");
+  expect(linuxMessage).not.toContain("Files & Folders");
+  expect(linuxMessage).toContain("permission denied");
 });
 
 test.skipIf(process.platform === "win32")(

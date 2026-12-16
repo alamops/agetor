@@ -50,10 +50,21 @@ export function setDisclaimSwitch(on: boolean): void {
 }
 
 /**
- * Where the bundled disclaim helper lives at runtime. Two locations:
+ * A standalone CLI daemon (`agetor __daemon`) runs from `~/.local/bin/agetor`,
+ * not from inside Agetor.app, but can use the installed app's signed disclaim
+ * helper (and AgetorGit.app beside it) so its disclaimed spawns are active and
+ * share the desktop app's TCC grant.
+ */
+export function installedAppDisclaimPath(): string {
+  return "/Applications/Agetor.app/Contents/Resources/app/bin/disclaim";
+}
+
+/**
+ * Where the bundled disclaim helper lives at runtime:
  *   - packaged: <bun>/../Resources/app/bin/disclaim (inside the .app)
  *   - dev:     <repo>/vendor/disclaim/disclaim
- * The first match wins; if neither exists we still return the packaged path
+ *   - installed: /Applications/Agetor.app/Contents/Resources/app/bin/disclaim
+ * The first match wins; if none exists we still return the packaged path
  * so callers get a deterministic, debuggable error ("ENOENT <expected path>")
  * instead of a generic "command not found". Mirrors
  * src/bun/tmux-resolution.ts:bundledTmuxPath().
@@ -74,13 +85,13 @@ function resolveBundledDisclaim(): { path: string; exists: boolean } {
     "bin",
     "disclaim",
   );
-  let result: { path: string; exists: boolean };
-  if (existsSync(packaged)) {
-    result = { path: packaged, exists: true };
-  } else {
-    const dev = path.join(process.cwd(), "vendor", "disclaim", "disclaim");
-    result = existsSync(dev) ? { path: dev, exists: true } : { path: packaged, exists: false };
-  }
+  const candidates = [
+    packaged,
+    path.join(process.cwd(), "vendor", "disclaim", "disclaim"),
+    installedAppDisclaimPath(),
+  ];
+  const found = candidates.find((p) => existsSync(p));
+  const result = found ? { path: found, exists: true } : { path: packaged, exists: false };
   cachedBundledDisclaimKey = key;
   cachedBundledDisclaim = result;
   return result;

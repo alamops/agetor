@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   DISCLAIM_PREF_KEY,
   bundledDisclaimPath,
+  installedAppDisclaimPath,
   resolveDisclaimBin,
   disclaimAvailable,
   computeDisclaimEnabled,
@@ -77,6 +78,10 @@ test("computeDisclaimEnabled: unavailable -> false", () => {
   expect(
     computeDisclaimEnabled({ platform: "darwin", switchOn: true, available: false }),
   ).toBe(false);
+});
+
+test("installedAppDisclaimPath points at the signed app's bundled helper", () => {
+  expect(installedAppDisclaimPath()).toBe("/Applications/Agetor.app/Contents/Resources/app/bin/disclaim");
 });
 
 test("resolveDisclaimBin: honors AGETOR_DISCLAIM_BIN env override", () => {

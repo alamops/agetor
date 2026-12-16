@@ -24,6 +24,7 @@
 import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const SRC_DIR = path.join(REPO_ROOT, "native", "git-helper");
@@ -75,9 +76,13 @@ async function main() {
   const devId = process.env.ELECTROBUN_DEVELOPER_ID;
   const desiredIdentity = devId || "adhoc";
 
-  if (existsSync(EXE) && existsSync(STAMP)) {
+  if (
+    existsSync(EXE) &&
+    existsSync(path.join(CONTENTS, "Info.plist")) &&
+    existsSync(STAMP)
+  ) {
     const exeMtime = statSync(EXE).mtimeMs;
-    const selfPath = new URL(import.meta.url).pathname;
+    const selfPath = fileURLToPath(import.meta.url);
     const sources = [SRC, PLIST, selfPath, ...(existsSync(ICONSET) ? [ICONSET] : [])];
     const newestSource = Math.max(...sources.map((s) => statSync(s).mtimeMs));
     const stamp = (await readFile(STAMP, "utf8")).trim();
@@ -87,6 +92,9 @@ async function main() {
     }
   }
 
+  // Drop the completion stamp before touching APP: a failed rebuild must never
+  // leave the previous stamp next to a partial bundle for the next cache hit.
+  await rm(STAMP, { force: true });
   await rm(APP, { recursive: true, force: true });
   await mkdir(path.join(CONTENTS, "MacOS"), { recursive: true });
   await mkdir(path.join(CONTENTS, "Resources"), { recursive: true });
@@ -118,12 +126,13 @@ async function main() {
   );
   await run(["codesign", ...signArgs, APP]);
   await run(["codesign", "--verify", "--strict", APP]);
-  await writeFile(STAMP, `${desiredIdentity}\n`);
 
   const arch = await run(["lipo", "-archs", EXE]);
   if (arch.trim() !== "arm64") {
     fail(`built binary is '${arch}', expected arm64 (no Rosetta / x86_64 allowed)`);
   }
+  // Only a fully built, signed and validated bundle earns the cache stamp.
+  await writeFile(STAMP, `${desiredIdentity}\n`);
   console.log(`[build-git-helper] ✓ ${path.relative(REPO_ROOT, APP)} (${arch})`);
 }
 

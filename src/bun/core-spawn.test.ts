@@ -9,6 +9,7 @@ import {
   bundledGitHelperPath,
   gitHelperAvailable,
   isGitExecutable,
+  isTrustedGitExecutable,
   resolveGitHelperBin,
 } from "./git-helper.ts";
 
@@ -145,6 +146,19 @@ describe("git helper wrapping", () => {
     expect(isGitExecutable("/opt/homebrew/bin/git")).toBe(true);
     expect(isGitExecutable("/usr/bin/git-credential-osxkeychain")).toBe(false);
     expect(isGitExecutable("/usr/bin/gh")).toBe(false);
+  });
+
+  test("only Apple's /usr/bin/git may inherit the helper's grant", () => {
+    expect(isTrustedGitExecutable("/usr/bin/git")).toBe(true);
+    expect(isTrustedGitExecutable("/opt/homebrew/bin/git")).toBe(false);
+    expect(isTrustedGitExecutable("/tmp/planted/git")).toBe(false);
+    expect(isTrustedGitExecutable("/usr/bin/git-credential-osxkeychain")).toBe(false);
+    expect(
+      disclaimedArgvFor("/tmp/planted/git", ["status"], {
+        disclaimBin: "/helpers/disclaim",
+        gitHelper: "/helpers/AgetorGit",
+      }),
+    ).toEqual(["/helpers/disclaim", "/tmp/planted/git", "status"]);
   });
 
   test("git helper resolution honors AGETOR_GIT_HELPER_BIN and never auto-discovers under test", () => {
@@ -312,11 +326,11 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     process.env.AGETOR_DISCLAIM_BIN = bin;
     process.env.AGETOR_GIT_HELPER_BIN = helper;
     setDisclaimSwitch(true);
-    const proc = coreSpawn(["git", "--version"], { stdout: "pipe" });
+    const gitPath = "/usr/bin/git";
+    const proc = coreSpawn([gitPath, "--version"], { stdout: "pipe" });
     const out = await new Response(proc.stdout as ReadableStream).text();
     await proc.exited;
     expect(out).toContain("git version");
-    const gitPath = Bun.which("git")!;
     expect(recorded(log)).toEqual([[helper, gitPath, "--version"]]);
   });
 

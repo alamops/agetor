@@ -34,7 +34,7 @@ import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:ch
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { disclaimEnabled, resolveDisclaimBin } from "./disclaim.ts";
-import { gitHelperAvailable, isGitExecutable, resolveGitHelperBin } from "./git-helper.ts";
+import { gitHelperAvailable, isTrustedGitExecutable, resolveGitHelperBin } from "./git-helper.ts";
 import { directWindowsArgv, resolveCmdShim } from "./windows-command.ts";
 
 /** Env vars no child process may inherit. The API token is the core's master
@@ -167,14 +167,15 @@ type SpawnOpts = Parameters<typeof Bun.spawn>[1];
 
 /**
  * Build the argv handed to the disclaim helper for an already-resolved target.
- * A `git` target is routed through AgetorGit.app when that third-party helper
- * is available: macOS TCC refuses to prompt for Apple's platform `/usr/bin/git`,
- * so a directly disclaimed git is silently denied on removable volumes. The
+ * Apple's `/usr/bin/git` is routed through AgetorGit.app when that third-party
+ * helper is available: macOS TCC refuses to prompt for platform binaries, so
+ * a directly disclaimed git is silently denied on removable volumes. The
  * helper becomes TCC-responsible for itself (disclaim) and forks git as its
  * child, allowing the one-time prompt and keeping git's hooks under the
- * helper's identity instead of Agetor's. Everything else — and git when the
- * helper is absent — keeps the direct disclaim form. Pure and exported so the
- * wrapping contract is unit-testable on every platform.
+ * helper's identity instead of Agetor's. A different executable merely named
+ * `git` (e.g. planted earlier on PATH) never receives the helper's grant and
+ * stays on the direct disclaim form, as does everything else. Pure and
+ * exported so the wrapping contract is unit-testable on every platform.
  */
 export function disclaimedArgvFor(
   resolved: string,
@@ -182,7 +183,7 @@ export function disclaimedArgvFor(
   opts?: { disclaimBin?: string; gitHelper?: string | null },
 ): string[] {
   const disclaimBin = opts?.disclaimBin ?? resolveDisclaimBin();
-  const gitHelper = isGitExecutable(resolved)
+  const gitHelper = isTrustedGitExecutable(resolved)
     ? opts && "gitHelper" in opts
       ? opts.gitHelper
       : gitHelperAvailable()
@@ -192,6 +193,35 @@ export function disclaimedArgvFor(
   return gitHelper
     ? [disclaimBin, gitHelper, resolved, ...rest]
     : [disclaimBin, resolved, ...rest];
+}
+
+/**
+ * Put a helper-wrapped spawn in its own process group and make its `kill`
+ * stop the whole group. The tracked PID is the AgetorGit helper; Git is its
+ * child, so a hard stop (SIGKILL) of only the helper would otherwise orphan
+ * Git and leave it holding pipes / running repository I/O. Group signals
+ * reach both helper and Git (and any hook/filter they started) for every
+ * `proc.kill(...)`, matching the direct-disclaim case where the tracked PID
+ * was Git itself.
+ */
+function withGitProcessGroup(proc: ReturnType<typeof Bun.spawn>): ReturnType<typeof Bun.spawn> {
+  const originalKill = proc.kill.bind(proc);
+  proc.kill = (signal?: NodeJS.Signals | number) => {
+    if (typeof proc.pid === "number" && proc.pid > 0) {
+      try {
+        process.kill(-proc.pid, (signal ?? "SIGTERM") as NodeJS.Signals);
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+      }
+    }
+    try {
+      originalKill(signal);
+    } catch {
+      // already gone
+    }
+  };
+  return proc;
 }
 
 /**
@@ -218,7 +248,12 @@ export function coreSpawn(argv: string[], opts: SpawnOpts = {}): ReturnType<type
     if (cwdProblem(opts.cwd)) throw spawnError(file, "ENOENT", "cwd", "async");
     const resolved = resolveExecutable(file, env, opts.cwd);
     if (!resolved) throw spawnError(file, unresolvedCode(file, opts.cwd), "exec", "async");
-    return Bun.spawn(disclaimedArgvFor(resolved, command.slice(1)), options);
+    const wrapped = disclaimedArgvFor(resolved, command.slice(1));
+    if (wrapped[1] !== resolved) {
+      // AgetorGit helper: own process group so a forced stop reaps helper and Git together.
+      return withGitProcessGroup(Bun.spawn(wrapped, { ...options, detached: true }));
+    }
+    return Bun.spawn(wrapped, options);
   }
   return Bun.spawn(command, options);
 }

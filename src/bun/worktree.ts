@@ -459,10 +459,16 @@ export function isGitAccessDeniedText(text: string): boolean {
   return GIT_ACCESS_DENIED_RE.test(text);
 }
 
-export function gitAccessDeniedMessage(detail?: string): string {
+export function gitAccessDeniedMessage(
+  detail?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const raw = detail?.trim();
   const suffix = raw ? ` (Git: ${raw})` : "";
-  return `macOS denied Git access to this repository. Allow Agetor access to Files & Folders — including Removable Volumes for an external disk — in System Settings → Privacy & Security, then try again.${suffix}`;
+  if (platform === "darwin") {
+    return `Git could not access this repository. If macOS blocked Git, allow Agetor access to Files & Folders — including Removable Volumes for an external disk — in System Settings → Privacy & Security, then try again.${suffix}`;
+  }
+  return `Git could not access this repository: permission denied.${suffix}`;
 }
 
 export class GitAccessError extends Error {

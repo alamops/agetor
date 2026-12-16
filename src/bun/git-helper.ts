@@ -7,17 +7,21 @@
  * /usr/bin/git; a disclaimed `/usr/bin/git` is silently denied on a removable
  * volume. A third-party signed app bundle with usage descriptions can show
  * the one-time prompt and remember the grant under Privacy & Security ->
- * Files & Folders. coreSpawn therefore wraps `git` spawns through this helper
- * while permission isolation is on: `disclaim AgetorGit git ...`. The helper
- * forks Git, waits, and forwards signals, so Git runs under the helper's TCC
- * identity — not Agetor's.
+ * Files & Folders. coreSpawn therefore wraps Apple's `/usr/bin/git` (only that
+ * trusted executable — a different binary named `git` keeps its own identity)
+ * through this helper while permission isolation is on. The helper forks Git,
+ * waits, and forwards signals, so Git runs under the helper's TCC identity —
+ * not Agetor's.
  *
  * Pure and side-effect-free at import time so every function is trivially
  * unit-testable without spawning anything.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
+
+/** Apple's SIP-protected Git shim: the only executable allowed to inherit AgetorGit's TCC grant. */
+export const TRUSTED_MACOS_GIT_BIN = "/usr/bin/git";
 
 /** Relative path inside a packaged app's Resources/app/bin or vendor/git-helper. */
 export const GIT_HELPER_APP_SUFFIX = path.join(
@@ -88,9 +92,25 @@ export function gitHelperAvailable(
   );
 }
 
-/** Whether a resolved executable is the `git` binary (the one wrapped by the helper). */
+/** Whether a resolved executable is named `git`. */
 export function isGitExecutable(resolvedPath: string): boolean {
   return path.basename(resolvedPath) === "git";
+}
+
+/**
+ * Whether a resolved executable is the trusted Apple Git binary allowed to
+ * inherit AgetorGit.app's TCC grant. A different executable merely named `git`
+ * planted earlier on PATH must stay on the direct disclaim path (its own TCC
+ * identity), never receive the helper's Files & Folders permissions.
+ */
+export function isTrustedGitExecutable(resolvedPath: string): boolean {
+  if (!isGitExecutable(resolvedPath)) return false;
+  if (resolvedPath === TRUSTED_MACOS_GIT_BIN) return true;
+  try {
+    return realpathSync(resolvedPath) === realpathSync(TRUSTED_MACOS_GIT_BIN);
+  } catch {
+    return false;
+  }
 }
 
 /** The `.app` bundle path for the resolved helper, or null when it isn't a bundle. */
