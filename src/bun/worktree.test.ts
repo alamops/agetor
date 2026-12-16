@@ -1065,6 +1065,16 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test("parseGitPathOutput preserves path bytes and rejects ambiguous output", async () => {
+  const { parseGitPathOutput } = await import("./worktree.ts");
+  expect(parseGitPathOutput("/tmp/trail \n")).toBe("/tmp/trail ");
+  expect(parseGitPathOutput("/tmp/new\nline\n")).toBe("/tmp/new\nline");
+  expect(parseGitPathOutput("/tmp/no-newline")).toBeNull();
+  expect(parseGitPathOutput("\n")).toBeNull();
+  expect(parseGitPathOutput('"/tmp/quoted"\n')).toBeNull();
+  expect(parseGitPathOutput("/tmp/nul\0path\n")).toBeNull();
+});
+
 test("repoMetadataPaths reports the checkout root, git dir and common dir of a linked worktree", async () => {
   const { repoMetadataPaths } = await import("./worktree.ts");
   const repo = await makeRepo();
@@ -1072,14 +1082,27 @@ test("repoMetadataPaths reports the checkout root, git dir and common dir of a l
   rmSync(linked, { recursive: true, force: true });
   try {
     await git(["worktree", "add", "-q", "-b", "meta-linked", linked], repo);
-    const metadata = await repoMetadataPaths(linked);
+    const metadata = await repoMetadataPaths(linked, { gitHelper: false });
     expect(metadata).not.toBeNull();
-    expect(metadata!.root).toBe(realpathSync(linked));
-    expect(metadata!.commonDir).toBe(path.join(realpathSync(repo), ".git"));
-    expect(metadata!.gitDir).toContain(".git");
+    // Git may report the checkout's symlinked spelling (e.g. /var vs /private/var
+    // on macOS); compare canonical targets without changing the returned bytes.
+    expect(realpathSync(metadata!.root)).toBe(realpathSync(linked));
+    expect(realpathSync(metadata!.commonDir)).toBe(realpathSync(path.join(realpathSync(repo), ".git")));
+    expect(realpathSync(metadata!.gitDir)).toContain("worktrees");
   } finally {
     rmSync(linked, { recursive: true, force: true });
   }
+});
+
+test("listBranches reads refs from explicitly supplied authorized metadata paths", async () => {
+  const { listBranches, repoMetadataPaths } = await import("./worktree.ts");
+  const repo = await makeRepo();
+  await git(["branch", "feature-meta"], repo);
+  const metadata = await repoMetadataPaths(repo, { gitHelper: false });
+  expect(metadata).not.toBeNull();
+  const branches = await listBranches(repo, { repo: metadata!, gitHelper: false });
+  expect(branches.find((b) => b.name === "main")?.current).toBe(true);
+  expect(branches.some((b) => b.name === "feature-meta")).toBe(true);
 });
 
 test("removeWorktree tears down both the worktree and the branch", async () => {

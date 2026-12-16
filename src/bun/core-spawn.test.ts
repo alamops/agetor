@@ -159,6 +159,13 @@ describe("git helper wrapping", () => {
         gitHelper: "/helpers/AgetorGit",
       }),
     ).toEqual(["/helpers/disclaim", "/tmp/planted/git", "status"]);
+    expect(
+      disclaimedArgvFor("/usr/bin/git", ["status"], {
+        disclaimBin: "/helpers/disclaim",
+        gitHelper: "/helpers/AgetorGit",
+        allowGitHelper: false,
+      }),
+    ).toEqual(["/helpers/disclaim", "/usr/bin/git", "status"]);
   });
 
   test("git helper resolution honors AGETOR_GIT_HELPER_BIN and never auto-discovers under test", () => {

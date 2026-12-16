@@ -2535,11 +2535,13 @@ export function startApiServer(
           }
           try {
             const caller = callerOf(req);
+            let metadata: Awaited<ReturnType<typeof repoMetadataPaths>> = null;
             if (caller !== "app") {
               // A linked worktree's .git pointer can name a protected backing
-              // repository; probe every metadata path Git will read before
-              // AgetorGit's grant can use it for a CLI/device caller.
-              const metadata = await repoMetadataPaths(dir);
+              // repository. Resolve its metadata under caller authority (no
+              // AgetorGit grant), probe every path the caller would read, then
+              // pin ref enumeration to those checked dirs.
+              metadata = await repoMetadataPaths(dir, { gitHelper: false });
               if (metadata) {
                 for (const p of new Set([metadata.root, metadata.gitDir, metadata.commonDir])) {
                   const refusal = await gateCallerPath(p, caller ?? "cli", "exists");
@@ -2547,7 +2549,14 @@ export function startApiServer(
                 }
               }
             }
-            return json(await listBranches(dir, { exclude: managed }), { headers: corsHeaders(req) });
+            return json(
+              await listBranches(metadata ? metadata.root : dir, {
+                exclude: managed,
+                ...(metadata ? { repo: metadata } : {}),
+                ...(caller !== "app" ? { gitHelper: false } : {}),
+              }),
+              { headers: corsHeaders(req) },
+            );
           } catch (err) {
             if (err instanceof GitAccessError) {
               return json(

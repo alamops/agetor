@@ -180,16 +180,17 @@ type SpawnOpts = Parameters<typeof Bun.spawn>[1];
 export function disclaimedArgvFor(
   resolved: string,
   rest: readonly string[],
-  opts?: { disclaimBin?: string; gitHelper?: string | null },
+  opts?: { disclaimBin?: string; gitHelper?: string | null; allowGitHelper?: boolean },
 ): string[] {
   const disclaimBin = opts?.disclaimBin ?? resolveDisclaimBin();
-  const gitHelper = isTrustedGitExecutable(resolved)
-    ? opts && "gitHelper" in opts
-      ? opts.gitHelper
-      : gitHelperAvailable()
-        ? resolveGitHelperBin()
-        : null
-    : null;
+  const gitHelper =
+    opts?.allowGitHelper !== false && isTrustedGitExecutable(resolved)
+      ? opts && "gitHelper" in opts
+        ? opts.gitHelper
+        : gitHelperAvailable()
+          ? resolveGitHelperBin()
+          : null
+      : null;
   return gitHelper
     ? [disclaimBin, gitHelper, resolved, ...rest]
     : [disclaimBin, resolved, ...rest];
@@ -236,7 +237,11 @@ function withGitProcessGroup(proc: ReturnType<typeof Bun.spawn>): ReturnType<typ
  * (a binary planted between the check and the call would then run with
  * Agetor's identity).
  */
-export function coreSpawn(argv: string[], opts: SpawnOpts = {}): ReturnType<typeof Bun.spawn> {
+export function coreSpawn(
+  argv: string[],
+  opts: SpawnOpts = {},
+  policy: { gitHelper?: boolean } = {},
+): ReturnType<typeof Bun.spawn> {
   const env = childEnv(undefined, opts.env ?? process.env);
   const options = { ...opts, env } as NonNullable<SpawnOpts>;
   // Windows npm/bun CLIs are `.cmd` shims. Run the executable behind the shim
@@ -248,7 +253,11 @@ export function coreSpawn(argv: string[], opts: SpawnOpts = {}): ReturnType<type
     if (cwdProblem(opts.cwd)) throw spawnError(file, "ENOENT", "cwd", "async");
     const resolved = resolveExecutable(file, env, opts.cwd);
     if (!resolved) throw spawnError(file, unresolvedCode(file, opts.cwd), "exec", "async");
-    const wrapped = disclaimedArgvFor(resolved, command.slice(1));
+    const wrapped = disclaimedArgvFor(
+      resolved,
+      command.slice(1),
+      policy.gitHelper === false ? { allowGitHelper: false } : undefined,
+    );
     if (wrapped[1] !== resolved) {
       // AgetorGit helper: own process group so a forced stop reaps helper and Git together.
       return withGitProcessGroup(Bun.spawn(wrapped, { ...options, detached: true }));
@@ -269,6 +278,7 @@ export function coreSpawnSync(
   file: string,
   args: string[],
   opts: SpawnSyncOptions = {},
+  policy: { gitHelper?: boolean } = {},
 ): SpawnSyncReturns<string | Buffer> {
   const env = childEnv(undefined, (opts.env ?? process.env) as Record<string, string | undefined>);
   const options = { ...opts, env } as SpawnSyncOptions;
@@ -294,7 +304,11 @@ export function coreSpawnSync(
     if (cwdProblem(cwd)) return failed(spawnError(file, "ENOENT", "cwd", "sync"));
     const resolved = resolveExecutable(file, env, cwd);
     if (!resolved) return failed(spawnError(file, unresolvedCode(file, cwd), "exec", "sync"));
-    const wrapped = disclaimedArgvFor(resolved, args);
+    const wrapped = disclaimedArgvFor(
+      resolved,
+      args,
+      policy.gitHelper === false ? { allowGitHelper: false } : undefined,
+    );
     return spawnSync(wrapped[0]!, wrapped.slice(1), options);
   }
   return spawnSync(file, args, options);
