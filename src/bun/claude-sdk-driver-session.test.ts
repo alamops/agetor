@@ -540,6 +540,72 @@ describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before
     await t.orchestrator.deleteTask(t.taskId);
   });
 
+  /** Runs `body` with every call of the database op `name` failing until `heal()`; `failures()` counts them. */
+  async function withFailingOp(name: string, body: (c: { heal: () => void; failures: () => number }) => Promise<void>): Promise<void> {
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let failing = true;
+    let failures = 0;
+    rpc.op = async (n, args) => {
+      if (failing && n === name) {
+        failures += 1;
+        throw new Error("database is busy");
+      }
+      return op(n, args);
+    };
+    try {
+      await body({ heal: () => void (failing = false), failures: () => failures });
+    } finally {
+      rpc.op = op;
+    }
+  }
+  const stopEvent = (unread: string[]) => ({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread } }) as never;
+
+  for (const name of ["queuedInputs.requeue", "queuedInputs.revokeDelivery", "queuedInputs.moveToBacklog"]) {
+    test(`a stopped run does not settle over a failed write (${name}): it is tried again, and the message is in the tray when the run ends`, async () => {
+      const { queuedInputs, tasks } = await import("./db-async.ts");
+      const { markDelivered } = await import("./queued-inputs.ts");
+      const t = await sendingMessages(`run-retry-${name}`, ["cancelled by Stop"]);
+      const [m1] = t.ids as [string];
+      if (name === "queuedInputs.revokeDelivery") await markDelivered(m1, `run-retry-${name}`); // its line was read before Stop
+      await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+      t.entry.stopRequested = true;
+      await t.s.__injectRecordForTest(stopEvent([m1]));
+      await withFailingOp(name, async ({ heal, failures }) => {
+        const settling = t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [], ok: false } as never);
+        await waitFor(() => failures() >= 2, "a second try");
+        expect(t.entry.settled).toBe(false); // without the fix: settled, the failure swallowed, the message nowhere
+        expect(t.s.gate()).toBe("stopping");
+        heal();
+        await settling;
+      });
+      await waitFor(() => t.code() !== undefined, "the run's end");
+      expect(t.code()).toBe(130);
+      expect(t.atSettle()).toEqual([]);
+      expect(await queuedInputs.get(m1)).toBeNull();
+      expect((await tasks.get(t.taskId))?.backlog.map((m) => m.text)).toEqual(["cancelled by Stop"]);
+      await t.orchestrator.deleteTask(t.taskId);
+    });
+  }
+
+  test("a failed settlement holds the queue after the host has ended, and a disposed session stops trying and can be asked again", async () => {
+    const t = await sendingMessages("run-retry-dispose", ["cancelled by Stop"]);
+    const [m1] = t.ids as [string];
+    t.entry.stopRequested = true;
+    await t.s.__injectRecordForTest(stopEvent([m1]));
+    await withFailingOp("queuedInputs.moveToBacklog", async ({ failures }) => {
+      const settling = t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "exit", code: 0, signal: null } as never);
+      await waitFor(() => failures() >= 1, "the first try");
+      expect(t.s.ended).toBe(true);
+      expect(t.s.gate()).toBe("stopping"); // a new host must not get a message this settlement is about to move
+      t.s.disposeWithoutStopping();
+      await settling;
+    });
+    expect(t.entry.settled).toBe(false); // the run stays `running` for the next core to follow
+    expect(t.entry.stopSettle).toBeNull();
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
   test("a message the stopped turn's own record lists stays delivered, even when Stop lists it as unread", async () => {
     const { queuedInputs, tasks } = await import("./db-async.ts");
     const t = await sendingMessages("run-read-listed", ["listed by the turn"]);

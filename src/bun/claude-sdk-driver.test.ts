@@ -513,6 +513,55 @@ describe.skipIf(WINDOWS_SKIP)("§7.4: when a message waits", () => {
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  test("Stop is ending the host: a new message does not join the stopped run or start one there, it goes to the next host", async () => {
+    const id = await newTask("s-stopping", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    const launches = stubLaunches().length;
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let tries = 0;
+    let failing = true;
+    // The stopped run is held in the middle of its settlement: its messages were read, a write has not gone through.
+    rpc.op = async (name, args) => {
+      if (failing && name === "queuedInputs.markDelivered") {
+        tries += 1;
+        throw new Error("database is busy");
+      }
+      return op(name, args);
+    };
+    try {
+      session.runs[0]!.stopRequested = true;
+      const first = (await messagesOf(id))[0]!;
+      await session.__injectRecordForTest(turnRecord({ uuids: [first.id] }));
+      tries = 0; // the turn's own record tried once: from here on it is the settlement
+      void session.__injectRecordForTest({ seq: nextSeq(), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [] } } as never);
+      await until(async () => tries > 0, 10_000, "the settlement to start");
+      const sent = await orchestrator.sendInput(runId, "typed while it was settling");
+      expect(sent.delivered).toBe(true);
+      const row = (await messagesOf(id)).find((m) => m.raw === "typed while it was settling")!;
+      expect(row.state).toBe("queued"); // without the fix: folded into the run after its messages were read
+      expect(session.runs[0]!.msgIds.has(row.id)).toBe(false);
+      expect(await driver.foldIntoSdkRun(id, { msg: row.id, text: row.raw })).toBeNull();
+    } finally {
+      failing = false;
+      rpc.op = op;
+    }
+    await until(async () => (await runs.get(runId))?.status !== "running", 10_000, "the stopped run to end");
+    expect(await trayTexts(id)).toEqual(["typed while it was settling"]); // the tray took what waited, before the run ended
+    // Settled, and the host has not ended yet: no new run on it.
+    expect(session.ended).toBe(false);
+    await orchestrator.sendInput(runId, "for the next host");
+    expect((await messagesOf(id)).find((m) => m.raw === "for the next host")?.state).toBe("queued");
+    expect(stubLaunches().length).toBe(launches);
+    await session.stopAndConfirm();
+    await until(async () => (await messagesOf(id)).find((m) => m.raw === "for the next host")?.state === "delivered", 20_000, "the message to be read by the next host");
+    expect(stubLaunches().length).toBe(launches + 1);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
   test("a question is open: a new message waits in the queue (no fold) until the card is answered, then it is sent", async () => {
     const id = await newTask("s11", "ask me __stub_ask__", "ask");
     const runId = await start(id);
