@@ -20,7 +20,7 @@ const { coreSpawn, childEnv } = await import("../core-spawn.ts");
 const { forEachHostRecord, readHostLog } = await import("./log.ts");
 const { hostPaths } = await import("./paths.ts");
 const { parseEndpoint } = await import("./protocol.ts");
-const { TestClient, catArgv, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, sampleRssUntilGone, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
+const { TestClient, catArgv, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, startRssSampler, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
   await import("./host-test-util.ts");
 
 const dirs: string[] = [ROOT];
@@ -51,22 +51,33 @@ function logSize(dd: string, id: string): number {
 }
 
 describe("a host as a real process", () => {
-  test("20 MB of output with no reader keeps the host under 100 MB, and every line is in the log", async () => {
+  for (const round of [1, 2, 3, 4, 5, 6, 7, 8]) test(`20 MB of output with no reader keeps the host under 100 MB, and every line is in the log (diag ${round})`, async () => {
     const dd = makeDataDir("ahm-");
     dirs.push(dd);
     const id = newId();
     const TOTAL = 20 * 1024 * 1024;
-    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100") }));
+    // The agent writes nothing until `go` exists and stays until `may-exit` does: the sampler is running before the first byte and
+    // after the last one, however long the sampler takes to start (a PowerShell on a Windows runner) or the output takes to flow.
+    const go = path.join(dd, "go");
+    const mayExit = path.join(dd, "may-exit");
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100", mayExit, go) }));
     const host = startHostProcess(dd, id, FAST_ENV);
     pids.push(host.pid);
-    const sampler = (async () => {
-      while (!existsSync(hostPaths(dd, id).state) || !pidAlive(host.pid)) await new Promise((r) => setTimeout(r, 20));
-      return sampleRssUntilGone(host.pid, 40);
-    })();
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 30_000, "state file");
+    const sampler = startRssSampler(host.pid, 40);
+    await sampler.ready;
+    await new Promise((r) => setTimeout(r, 400));
+    const idle = sampler.now();
+    writeFileSync(go, "");
+    // 20 MB of 99-character lines makes a log bigger than 20 MB (each record wraps its line in JSON).
+    await waitUntil(() => logSize(dd, id) > TOTAL, 60_000, "the output in the log");
+    await new Promise((r) => setTimeout(r, 400));
+    writeFileSync(mayExit, "");
     await host.exited;
-    const { peakMb: peak, samples } = await sampler;
-    expect(samples).toBeGreaterThan(5); // the loop really sampled while output was flowing
-    expect(peak).toBeGreaterThan(10);
+    const { peakMb: peak, samples } = await sampler.done;
+    console.log(`[diag] platform=${process.platform} idle=${idle.peakMb.toFixed(1)}MB (${idle.samples} samples) peak=${peak.toFixed(1)}MB growth=${(peak - idle.peakMb).toFixed(1)}MB samples-after-go=${samples - idle.samples}`);
+    expect(samples - idle.samples).toBeGreaterThan(5); // the sampler really sampled while output was flowing
+    expect(idle.peakMb).toBeGreaterThan(10);
     expect(peak).toBeLessThan(100);
     // nothing was lost: 20 MB of 'x' lines (99 x + newline each) is in the log, ending with the exit record
     let bytes = 0;
