@@ -20,7 +20,7 @@ const { coreSpawn, childEnv } = await import("../core-spawn.ts");
 const { forEachHostRecord, readHostLog } = await import("./log.ts");
 const { hostPaths } = await import("./paths.ts");
 const { parseEndpoint } = await import("./protocol.ts");
-const { TestClient, catArgv, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
+const { TestClient, catArgv, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, sampleRssUntilGone, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
   await import("./host-test-util.ts");
 
 const dirs: string[] = [ROOT];
@@ -59,18 +59,12 @@ describe("a host as a real process", () => {
     writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100") }));
     const host = startHostProcess(dd, id, FAST_ENV);
     pids.push(host.pid);
-    let peak = 0;
-    let samples = 0;
     const sampler = (async () => {
       while (!existsSync(hostPaths(dd, id).state) || !pidAlive(host.pid)) await new Promise((r) => setTimeout(r, 20));
-      while (pidAlive(host.pid)) {
-        peak = Math.max(peak, await rssMb(host.pid));
-        samples += 1;
-        await new Promise((r) => setTimeout(r, 40));
-      }
+      return sampleRssUntilGone(host.pid, 40);
     })();
     await host.exited;
-    await sampler;
+    const { peakMb: peak, samples } = await sampler;
     expect(samples).toBeGreaterThan(5); // the loop really sampled while output was flowing
     expect(peak).toBeGreaterThan(10);
     expect(peak).toBeLessThan(100);

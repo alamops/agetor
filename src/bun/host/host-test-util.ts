@@ -212,6 +212,34 @@ export async function rssMb(pid: number): Promise<number> {
   return process.platform === "win32" ? n / (1024 * 1024) : n / 1024;
 }
 
+/**
+ * Sample a pid's resident size (MB) every `intervalMs` until it is gone, and resolve with the peak and the number of samples.
+ * POSIX reads `ps` each time. Windows runs ONE PowerShell that loops over `Get-Process` (its working set): a PowerShell per sample
+ * costs about half a second on a hosted runner, which leaves a short-lived process with a handful of samples.
+ */
+export function sampleRssUntilGone(pid: number, intervalMs = 40): Promise<{ peakMb: number; samples: number }> {
+  if (process.platform !== "win32") {
+    return (async () => {
+      let peakMb = 0;
+      let samples = 0;
+      while (pidAlive(pid)) {
+        peakMb = Math.max(peakMb, await rssMb(pid));
+        samples += 1;
+        await new Promise((r) => setTimeout(r, intervalMs));
+      }
+      return { peakMb, samples };
+    })();
+  }
+  const script = `while ($p = Get-Process -Id ${Math.trunc(pid)} -ErrorAction SilentlyContinue) { $p.WorkingSet64; Start-Sleep -Milliseconds ${Math.trunc(intervalMs)} }`;
+  const proc = coreSpawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+  return (async () => {
+    const text = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
+    await proc.exited;
+    const sizes = text.split(/\r?\n/).map((l) => Number(l.trim())).filter((n) => Number.isFinite(n) && n > 0);
+    return { peakMb: Math.max(0, ...sizes) / (1024 * 1024), samples: sizes.length };
+  })();
+}
+
 /** A process that only waits (`seconds`), started the same way on every platform: the running bun, no `/bin/sleep`. */
 export function sleeperArgv(seconds: number): string[] {
   return [process.execPath, "-e", `setTimeout(() => {}, ${Math.trunc(seconds * 1000)})`];
@@ -220,22 +248,5 @@ export function sleeperArgv(seconds: number): string[] {
 /** `cat` on every platform: the running bun copies its stdin to its stdout (Windows has no `/bin/cat`). */
 export function catArgv(): string[] {
   return [process.execPath, "-e", "process.stdin.pipe(process.stdout)"];
-}
-
-/**
- * Run `fn` with `process.platform` read as a POSIX one, on a Windows run only (elsewhere it just runs). For tests
- * that check the POSIX signal path (SIGTERM, then SIGKILL) of `endVerified` through a fake `ProcessTable`: the path is chosen
- * from `process.platform`, so on Windows they would test the Windows path with POSIX expectations. The Windows path has its own
- * tests, which pin "win32" the same way (process-tree.test.ts, S32). Nothing real is signalled either way: the table is a fake.
- */
-export async function onPosixPlatform<T>(fn: () => Promise<T>): Promise<T> {
-  if (process.platform !== "win32") return fn();
-  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
-  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
-  try {
-    return await fn();
-  } finally {
-    Object.defineProperty(process, "platform", real);
-  }
 }
 

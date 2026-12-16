@@ -33,7 +33,7 @@ const {
   setLocalHostLink,
   stopHost,
 } = await import("./registry.ts");
-const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, onPosixPlatform, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
+const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
 type ProcInfo = import("./process-tree.ts").ProcInfo;
 type ProcessTable = import("./process-tree.ts").ProcessTable;
@@ -419,10 +419,11 @@ describe("stopHost", () => {
     const id = newId();
     writeState(dd, id, { agent: { pid: 4243, start: T0, cmd: agentProc().cmd } });
     const table = fakeTable([hostProc(id), agentProc()]);
-    // The POSIX signal path, through the fake table (Windows ends verified pids by start time: process-tree.test.ts, S32).
-    const r = await onPosixPlatform(() => stopHost(dd, id, { force: true, table, answerWaitMs: 100, exitWaitMs: 100 }));
+    const r = await stopHost(dd, id, { force: true, table, answerWaitMs: 100, exitWaitMs: 100 });
     expect(r).toEqual({ kind: "ended" });
-    expect(table.signals.filter(([, s]) => s === "SIGKILL").map(([p]) => p).sort()).toEqual([4242, 4243]);
+    // POSIX ends both with SIGKILL; Windows ends each verified pid by its start time (the fake's `killTree`; process-tree.test.ts, S32).
+    const kill = process.platform === "win32" ? "taskkill" : "SIGKILL";
+    expect(table.signals.filter(([, s]) => s === kill).map(([p]) => p).sort()).toEqual([4242, 4243]);
     expect(existsSync(hostPaths(dd, id).state)).toBe(false);
   });
 
@@ -764,8 +765,11 @@ describe("review N56: endHostLeftovers spends the unverifiedWaitMs wait on a hos
     const cases: Array<{ log: string; answer: EndVerifiedResult; signals: Array<[number, string]> }> = [
       // The host never started an agent: nothing to end.
       { log: startingLog, answer: { kind: "gone" }, signals: [] },
-      // Its agent is there and all three checks match: it is ended, which only a read of the log can have said.
-      { log: launchedLog, answer: { kind: "ended", descendants: 0, killed: 1 }, signals: [[4243, "SIGTERM"], [4243, "SIGKILL"]] },
+      // Its agent is there and all three checks match: it is ended, which only a read of the log can have said. POSIX: SIGTERM,
+      // which the fake ignores, then SIGKILL. Windows: one verified kill, with no SIGKILL step to count (process-tree.test.ts, S32).
+      process.platform === "win32"
+        ? { log: launchedLog, answer: { kind: "ended", descendants: 0, killed: 0 }, signals: [[4243, "taskkill"]] }
+        : { log: launchedLog, answer: { kind: "ended", descendants: 0, killed: 1 }, signals: [[4243, "SIGTERM"], [4243, "SIGKILL"]] },
     ];
     for (const c of cases) {
       const id = newId();
@@ -783,8 +787,7 @@ describe("review N56: endHostLeftovers spends the unverifiedWaitMs wait on a hos
         await Bun.sleep(Math.min(ms, 20));
       };
       const table = fakeTable([agentProc()]);
-      // The expected signals are the POSIX path's, through the fake table.
-      const left = await onPosixPlatform(() => endHostLeftovers(dd, id, { table, unverifiedWaitMs: 3_000, pollMs: 20, termWaitMs: 100, sleep }));
+      const left = await endHostLeftovers(dd, id, { table, unverifiedWaitMs: 3_000, pollMs: 20, termWaitMs: 100, sleep });
       expect(left).toEqual(c.answer);
       expect(readable).toBe(true); // the answer came after a wait that began on the unreadable log
       expect(table.signals).toEqual(c.signals);
