@@ -1188,6 +1188,60 @@ test("listBranches reads refs from explicitly supplied authorized metadata paths
   expect(branches.some((b) => b.name === "feature-meta")).toBe(true);
 });
 
+test.skipIf(process.platform !== "darwin")(
+  "listBranches with metadata paths keeps non-app ref reads off the AgetorGit helper",
+  async () => {
+    const { listBranches, repoMetadataPaths } = await import("./worktree.ts");
+    const { getDisclaimSwitch, setDisclaimSwitch } = await import("./disclaim.ts");
+    const repo = await makeRepo();
+    await git(["branch", "feature-meta"], repo);
+    const metadata = await repoMetadataPaths(repo, { gitHelper: false });
+    expect(metadata).not.toBeNull();
+
+    const scratch = mkdtempSync(path.join(tmpdir(), "agetor-wt-branch-caller-"));
+    const shimDir = path.join(scratch, "bin");
+    mkdirSync(shimDir);
+    symlinkSync("/usr/bin/git", path.join(shimDir, "git"));
+    const disclaimLog = path.join(scratch, "disclaim.log");
+    const helperLog = path.join(scratch, "helper.log");
+    const disclaimBin = path.join(scratch, "disclaim-stub");
+    const helperBin = path.join(scratch, "git-helper-stub");
+    writeFileSync(disclaimBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${disclaimLog}"\nexec "$@"\n`, {
+      mode: 0o755,
+    });
+    writeFileSync(helperBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${helperLog}"\nexec "$@"\n`, {
+      mode: 0o755,
+    });
+    const savedPath = process.env.PATH;
+    const savedDisclaim = process.env.AGETOR_DISCLAIM_BIN;
+    const savedHelper = process.env.AGETOR_GIT_HELPER_BIN;
+    const savedSwitch = getDisclaimSwitch();
+    process.env.PATH = `${shimDir}${path.delimiter}${savedPath ?? ""}`;
+    process.env.AGETOR_DISCLAIM_BIN = disclaimBin;
+    process.env.AGETOR_GIT_HELPER_BIN = helperBin;
+    setDisclaimSwitch(true);
+    try {
+      const cli = await listBranches(repo, { repo: metadata!, gitHelper: false });
+      expect(cli.some((b) => b.name === "feature-meta")).toBe(true);
+      expect(existsSync(helperLog)).toBe(false);
+      expect(readFileSync(disclaimLog, "utf8")).not.toContain(helperBin);
+
+      const app = await listBranches(repo, { repo: metadata!, gitHelper: true });
+      expect(app.some((b) => b.name === "feature-meta")).toBe(true);
+      expect(existsSync(helperLog)).toBe(true);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedDisclaim === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
+      else process.env.AGETOR_DISCLAIM_BIN = savedDisclaim;
+      if (savedHelper === undefined) delete process.env.AGETOR_GIT_HELPER_BIN;
+      else process.env.AGETOR_GIT_HELPER_BIN = savedHelper;
+      setDisclaimSwitch(savedSwitch);
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
 test("removeWorktree tears down both the worktree and the branch", async () => {
   const { prepareWorkdir, removeWorktree } = await import("./worktree.ts");
   const repo = await makeRepo();
