@@ -21,6 +21,7 @@ import {
   __clearApiHostCacheForTest,
 } from "./git-provider.ts";
 import { setGitHubToken, tokenForHost } from "./github-tokens.ts";
+import { withGitHelperAuthority } from "./core-spawn.ts";
 import { makeAliasGitHubRepo } from "./github-test-util.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
@@ -266,6 +267,19 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("remoteHostsForDirs caches within the TTL: a se
   __clearRemoteHostsCacheForTest();
   const third = await remoteHostsForDirs([dir]);
   expect(third).toEqual(["github-host-two.example"]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("remoteHostsForDirs cache is isolated by caller Git-helper authority", async () => {
+  const dir = await makeRepoWithRemotes([{ name: "origin", url: "git@github-host-one.example:a/b.git" }]);
+
+  const app = await withGitHelperAuthority(true, () => remoteHostsForDirs([dir]));
+  expect(app).toEqual(["github-host-one.example"]);
+
+  await git(["remote", "set-url", "origin", "git@github-host-two.example:a/b.git"], dir);
+  // The app caller still gets the cached scan ...
+  expect(await withGitHelperAuthority(true, () => remoteHostsForDirs([dir]))).toEqual(["github-host-one.example"]);
+  // ... while a non-app caller must not reuse it and rescans under its own authority.
+  expect(await withGitHelperAuthority(false, () => remoteHostsForDirs([dir]))).toEqual(["github-host-two.example"]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("remoteHostsForDirs processes every dir even when the dir count exceeds the concurrency pool size", async () => {

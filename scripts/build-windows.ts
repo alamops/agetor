@@ -137,6 +137,7 @@ for (const step of [
   "vendor:notifier",
   "vendor:keyhelper",
   "vendor:disclaim",
+  "vendor:git-helper",
   "vendor:login-item",
   "vendor:daemon",
   "verify:vendor",

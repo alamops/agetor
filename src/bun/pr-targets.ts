@@ -16,6 +16,7 @@ import { validateBranchName } from "../shared/types.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import * as gitHost from "./git-host.ts";
 import { providerRemoteForDir } from "./git-provider.ts";
+import type { ApiCaller } from "./route-policy.ts";
 
 /** How many forge branch names a listing keeps. */
 const BRANCH_CAP = 1000;
@@ -40,24 +41,29 @@ export interface PullTargetsDeps {
   remoteDefaultBranch(input: { dir: string; info: ProviderRepoInfo }): Promise<
     { ok: true; name: string } | { ok: false; error: string }
   >;
-  git(args: string[], dir: string): Promise<GitResult>;
+  git(args: string[], dir: string, caller?: ApiCaller | null): Promise<GitResult>;
 }
 
 /**
  * Local, non-interactive git: a 5 s timeout and `GIT_TERMINAL_PROMPT=0` (no
  * command here talks to the network, but a credential helper must never block
- * the request either). Through `coreSpawn` like every spawn in the core.
+ * the request either). Through `coreSpawn` like every spawn in the core; only
+ * the `app` caller may use AgetorGit.app's macOS TCC grant.
  */
-async function runGit(args: string[], dir: string): Promise<GitResult> {
+async function runGit(args: string[], dir: string, caller?: ApiCaller | null): Promise<GitResult> {
   let proc: ReturnType<typeof coreSpawn>;
   try {
-    proc = coreSpawn(["git", ...args], {
-      cwd: dir,
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: childEnv({ GIT_TERMINAL_PROMPT: "0" }),
-    });
+    proc = coreSpawn(
+      ["git", ...args],
+      {
+        cwd: dir,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: childEnv({ GIT_TERMINAL_PROMPT: "0" }),
+      },
+      { gitHelper: caller === "app" },
+    );
   } catch {
     return { ok: false, stdout: "", exitCode: 127 };
   }
@@ -90,6 +96,8 @@ export interface PullTargetsInput {
   liveHead?: string | null;
   /** `false`: don't list the forge's branches; existence is asked per name. Default true. */
   listBranches?: boolean;
+  /** Request caller authority: only `app` may use AgetorGit.app's TCC grant. */
+  caller?: ApiCaller | null;
 }
 
 /** A branch name that may reach a git argv or a forge URL. */
@@ -158,14 +166,19 @@ export async function pullTargets(
   deps: PullTargetsDeps = defaultDeps,
 ): Promise<({ ok: true } & PullTargetsResult) | { ok: false; error: string }> {
   const dir = input.dir;
+  const caller = input.caller;
+  const depsWithCaller: PullTargetsDeps = {
+    ...deps,
+    git: (args, cwd) => deps.git(args, cwd, caller),
+  };
   const resolved = await deps.providerRemote(dir);
   if (!resolved) return { ok: false, error: "project does not have a supported git remote (GitHub, GitLab, or Bitbucket)" };
   const { info, remote } = resolved;
 
-  const remotesRes = await deps.git(["remote"], dir);
+  const remotesRes = await depsWithCaller.git(["remote"], dir);
   const remotes = remotesRes.ok ? remotesRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [remote];
 
-  let defaultBranch = await localDefaultBranch(deps, dir, remote);
+  let defaultBranch = await localDefaultBranch(depsWithCaller, dir, remote);
   if (!defaultBranch) {
     const forge = await deps.remoteDefaultBranch({ dir, info });
     defaultBranch = forge.ok ? forge.name : null;
@@ -203,7 +216,7 @@ export async function pullTargets(
   if (input.storedBase) {
     const fact = await remoteFact(input.storedBase);
     const stale = isSafeBranchName(input.storedBase)
-      ? await storedBaseStale(deps, dir, input.liveHead, input.storedBaseSha, fact.sha)
+      ? await storedBaseStale(depsWithCaller, dir, input.liveHead, input.storedBaseSha, fact.sha)
       : null;
     storedBase = { name: input.storedBase, onRemote: fact.onRemote, stale };
   }

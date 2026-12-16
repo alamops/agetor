@@ -126,6 +126,7 @@ import { questionAnswer } from "./claude-cards.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
+  GitAccessError,
   MULTI_REPO_CONCURRENCY,
   getAheadCount,
   getTaskDiff,
@@ -137,6 +138,7 @@ import {
   headBranchState,
   listBranches,
   remoteSyncState,
+  repoMetadataPaths,
   repoRoot,
 } from "./worktree.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
@@ -2537,7 +2539,39 @@ export function startApiServer(
               if (repo.branch) managed.add(repo.branch);
             }
           }
-          return json(await listBranches(dir, { exclude: managed }), { headers: corsHeaders(req) });
+          try {
+            const caller = callerOf(req);
+            let metadata: Awaited<ReturnType<typeof repoMetadataPaths>> = null;
+            if (caller !== "app") {
+              // A linked worktree's .git pointer can name a protected backing
+              // repository. Resolve its metadata under caller authority (no
+              // AgetorGit grant), probe every path the caller would read, then
+              // pin ref enumeration to those checked dirs.
+              metadata = await repoMetadataPaths(dir, { gitHelper: false });
+              if (metadata) {
+                for (const p of new Set([metadata.root, metadata.gitDir, metadata.commonDir])) {
+                  const refusal = await gateCallerPath(p, caller ?? "cli", "exists");
+                  if (refusal) return gateRefusalResponse(req, refusal);
+                }
+              }
+            }
+            return json(
+              await listBranches(metadata ? metadata.root : dir, {
+                exclude: managed,
+                ...(metadata ? { repo: metadata } : {}),
+                gitHelper: caller === "app",
+              }),
+              { headers: corsHeaders(req) },
+            );
+          } catch (err) {
+            if (err instanceof GitAccessError) {
+              return json(
+                { error: err.message, code: "git-access-denied" },
+                { status: 403, headers: corsHeaders(req) },
+              );
+            }
+            throw err;
+          }
         }),
       },
 
@@ -2576,7 +2610,7 @@ export function startApiServer(
         POST: authed(async (req) => {
           const { path: p } = (await req.json().catch(() => ({}))) as { path?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitFetch(p);
+          const result = await gitFetch(p, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git fetch failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -2593,7 +2627,7 @@ export function startApiServer(
           const { path: p, branch } = (await req.json().catch(() => ({}))) as { path?: string; branch?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
           if (!branch) return json({ error: "branch required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitPull(p, branch);
+          const result = await gitPull(p, branch, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git pull failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -2610,7 +2644,7 @@ export function startApiServer(
           const { path: p, branch } = (await req.json().catch(() => ({}))) as { path?: string; branch?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
           if (!branch) return json({ error: "branch required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitPush(p, branch);
+          const result = await gitPush(p, branch, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git push failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -3742,6 +3776,7 @@ export function startApiServer(
             storedBaseSha,
             liveHead,
             listBranches: url.searchParams.get("branches") !== "none",
+            caller: callerOf(req),
           });
           if (!result.ok) return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           return json(result, { headers: corsHeaders(req) });
@@ -6611,6 +6646,7 @@ export function startApiServer(
               branch,
               harnessHome: harness.home,
               harnessEnv: harness.env,
+              caller,
               // Live-disk project capability files of a CLI caller's workdir are
               // read through a disclaimed `tar` child (D24); a ref (`branch`) is
               // read from git objects and needs no loader.
@@ -7823,7 +7859,7 @@ export function startApiServer(
           if (repo && !(t.repositories ?? []).some((r) => r.name === repo)) {
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
-          return json(await getTaskDiff(t, repo), { headers: corsHeaders(req) });
+          return json(await getTaskDiff(t, repo, { caller: callerOf(req) }), { headers: corsHeaders(req) });
         }),
       },
 
@@ -7864,7 +7900,7 @@ export function startApiServer(
           if (repo && !(t.repositories ?? []).some((r) => r.name === repo)) {
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
-          const result = await getTaskDiffBlob(t, relPath, side, repo);
+          const result = await getTaskDiffBlob(t, relPath, side, repo, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
           }
@@ -8266,7 +8302,13 @@ export function startApiServer(
           const q = url.searchParams.has("q") ? (url.searchParams.get("q") ?? "") : undefined;
           const limitParam = url.searchParams.get("limit");
           const limit = limitParam === null ? undefined : Number.parseInt(limitParam, 10);
-          const result = await listProjectFiles({ dir, ref: refParam ? refParam : undefined, q, limit });
+          const result = await listProjectFiles({
+            dir,
+            ref: refParam ? refParam : undefined,
+            q,
+            limit,
+            caller: callerOf(req),
+          });
           if ("error" in result) {
             return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           }

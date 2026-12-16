@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { GitProvider, ProviderRepoInfo } from "../shared/types.ts";
 import { canonicalGitHost, parseGitRemote, run } from "./github.ts";
+import { currentGitHelperAuthority } from "./core-spawn.ts";
 import { tokenForHost } from "./github-tokens.ts";
 
 /**
@@ -372,7 +373,9 @@ async function scanRemoteHosts(dirs: string[]): Promise<string[]> {
  */
 export async function remoteHostsForDirs(dirs: string[]): Promise<string[]> {
   const normalizedDirs = Array.from(new Set(dirs.filter((d) => d.trim()))).sort();
-  const key = normalizedDirs.join("\0");
+  // A host list resolved under one caller's Git-helper authority must not be
+  // reused by another (project-files' q-mode cache follows the same rule).
+  const key = `${currentGitHelperAuthority() ? "app" : "direct"}\0${normalizedDirs.join("\0")}`;
   const now = Date.now();
   if (remoteHostsCache && remoteHostsCache.key === key && remoteHostsCache.expiresAt > now) {
     return remoteHostsCache.promise;

@@ -284,4 +284,77 @@ describe("input safety and process rules", () => {
     );
     expect(calls.flat().some((a) => a.includes("--output"))).toBe(false);
   });
+
+  test("caller authority reaches every git invocation", async () => {
+    const { dir, t1 } = await makeRepo();
+    await git(["checkout", "-q", "-b", "task", "topic"], dir);
+    const base = depsFor({ branches: [{ name: "topic", sha: t1 }, { name: "task", sha: null }] });
+    const callers: (string | null | undefined)[] = [];
+    const res = await pullTargets(
+      { dir, heads: ["task"], storedBase: "topic", storedBaseSha: t1, liveHead: "task", caller: "cli" },
+      {
+        ...base,
+        git: async (args, cwd, caller) => {
+          callers.push(caller);
+          return base.git(args, cwd);
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(callers.length).toBeGreaterThan(0);
+    expect(callers.every((caller) => caller === "cli")).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "darwin")(
+    "pullTargets default deps keep non-app callers off the AgetorGit helper, including provider detection",
+    async () => {
+      const { withGitHelperAuthority } = await import("./core-spawn.ts");
+      const { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } = await import("node:fs");
+      const repo = mkdtempSync(path.join(tmpdir(), "agetor-pr-targets-helper-"));
+      const scratch = mkdtempSync(path.join(tmpdir(), "agetor-pr-targets-helper-stub-"));
+      dirs.push(repo, scratch);
+      await git(["init", "-q", "-b", "main"], repo);
+      await git(["remote", "add", "origin", "https://github.com/acme/app.git"], repo);
+      await git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], repo);
+
+      const shimDir = path.join(scratch, "bin");
+      mkdirSync(shimDir);
+      symlinkSync("/usr/bin/git", path.join(shimDir, "git"));
+      const disclaimLog = path.join(scratch, "disclaim.log");
+      const helperLog = path.join(scratch, "helper.log");
+      const disclaimBin = path.join(scratch, "disclaim-stub");
+      const helperBin = path.join(scratch, "git-helper-stub");
+      writeFileSync(disclaimBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${disclaimLog}"\nexec "$@"\n`, {
+        mode: 0o755,
+      });
+      writeFileSync(helperBin, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${helperLog}"\nexec "$@"\n`, {
+        mode: 0o755,
+      });
+      const savedPath = process.env.PATH;
+      const savedDisclaim = process.env.AGETOR_DISCLAIM_BIN;
+      const savedHelper = process.env.AGETOR_GIT_HELPER_BIN;
+      process.env.PATH = `${shimDir}${path.delimiter}${savedPath ?? ""}`;
+      process.env.AGETOR_DISCLAIM_BIN = disclaimBin;
+      process.env.AGETOR_GIT_HELPER_BIN = helperBin;
+      try {
+        const cli = await pullTargets({ dir: repo, heads: [], listBranches: false, caller: "cli" });
+        expect(cli.ok).toBe(true);
+        expect(existsSync(helperLog)).toBe(false);
+        expect(readFileSync(disclaimLog, "utf8")).not.toContain(helperBin);
+
+        const app = await withGitHelperAuthority(true, () =>
+          pullTargets({ dir: repo, heads: [], listBranches: false, caller: "app" }),
+        );
+        expect(app.ok).toBe(true);
+        expect(existsSync(helperLog)).toBe(true);
+      } finally {
+        if (savedPath === undefined) delete process.env.PATH;
+        else process.env.PATH = savedPath;
+        if (savedDisclaim === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
+        else process.env.AGETOR_DISCLAIM_BIN = savedDisclaim;
+        if (savedHelper === undefined) delete process.env.AGETOR_GIT_HELPER_BIN;
+        else process.env.AGETOR_GIT_HELPER_BIN = savedHelper;
+      }
+    },
+  );
 });

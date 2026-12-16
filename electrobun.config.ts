@@ -122,6 +122,12 @@ export default {
       // app's webview captures the audio and sends it to the helper. The folder is created EMPTY by scripts/build-daemon-bundle.ts (the
       // preBuild hook) when the helper was never built, so `bun run dev` doesn't abort on a missing copy source. docs/plans/agetor-whisper.md.
       "vendor/dictation": "bin",
+      // Signed third-party app bundle that stays the TCC-responsible parent of
+      // `git` (native/git-helper/): macOS never prompts for a disclaimed
+      // platform `/usr/bin/git` on removable volumes, so coreSpawn wraps git
+      // through this bundle while permission isolation is on.
+      // src/bun/git-helper.ts points at Contents/Resources/app/bin/AgetorGit.app.
+      "vendor/git-helper": "bin",
       // Always-on background host (docs/plans/always-on-host.md §3.9).
       // `copy` destinations are joined to Contents/Resources/app, so `../../`
       // climbs to Contents/. SMAppService.agent(plistName:) requires the
