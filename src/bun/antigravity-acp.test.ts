@@ -395,9 +395,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     const { runs } = await import("./db.ts");
     const real = runs.replaceMainEventDataByLineUuid;
     const rewritten: string[] = [];
-    runs.replaceMainEventDataByLineUuid = (runId) => { rewritten.push(runId); return true; };
+    // An earlier test's run can still rewrite a row after it returned: only this run's rewrites are counted and stubbed.
+    let mine: string | undefined;
+    runs.replaceMainEventDataByLineUuid = (runId, ...rest) => {
+      if (runId !== mine) return real(runId, ...rest);
+      rewritten.push(runId);
+      return true;
+    };
     try {
       const r = launch({ prompt: "__stub_tool__" });
+      mine = r.runId;
       todoRowsEntry(r.taskId);
       todoRowsEntry("agy-other-task");
       expect(await r.agent.done).toBe(0);
