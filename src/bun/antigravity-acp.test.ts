@@ -390,6 +390,28 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     expect(results[0]!.uuid).toBe(`tool_call:${r.runId}:tc-1:completed`);
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a growing tool call, rewritten in place, drops its own task's cached todo rows", async () => {
+    const { hasTodoRows, todoRowsEntry, forgetTodoRows } = await import("./todo-rows-cache.ts");
+    const { runs } = await import("./db.ts");
+    const real = runs.replaceMainEventDataByLineUuid;
+    const rewritten: string[] = [];
+    runs.replaceMainEventDataByLineUuid = (runId) => { rewritten.push(runId); return true; };
+    try {
+      const r = launch({ prompt: "__stub_tool__" });
+      todoRowsEntry(r.taskId);
+      todoRowsEntry("agy-other-task");
+      expect(await r.agent.done).toBe(0);
+      const deadline = Date.now() + 4000;
+      while (hasTodoRows(r.taskId) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 10));
+      expect(rewritten).toEqual([r.runId]);
+      expect(hasTodoRows(r.taskId)).toBe(false);
+      expect(hasTodoRows("agy-other-task")).toBe(true);
+    } finally {
+      runs.replaceMainEventDataByLineUuid = real;
+      forgetTodoRows("agy-other-task");
+    }
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a plan update becomes a synthetic TodoWrite tool_use", async () => {
     const r = await runTurn({ prompt: "__stub_plan__" });
     const todo = r.chunks.filter((c) => c.stream === "tool_use").map((c) => JSON.parse(c.data)).find((d) => d.name === "TodoWrite");

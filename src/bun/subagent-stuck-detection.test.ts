@@ -359,8 +359,7 @@ test("W1: bytes appended AFTER attach (beyond the replay floor) still flip a com
   // Genuinely new bytes, appended after the watcher's offset already caught
   // up to the replay floor. Deterministic via a plain `pump()` (fix 3's poll
   // backstop): a non-`running` file-backed row gets a cheap `statSync` check
-  // every cycle, so resume detection no longer depends on the real
-  // `fs.watch` dir watcher firing its async callback.
+  // every cycle.
   appendFileSync(file, continuingTurnLine());
   await w.pump(t0 + 1);
   expect(subagents.get(agentId)!.status).toBe("running");

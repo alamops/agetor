@@ -3,6 +3,7 @@ import { type Run, type RunEventStream, HARNESS_STACK_CONTINUATION_TAG } from ".
 import { isHarnessStackContinuation } from "../../shared/harness-stack.ts";
 import { normalizeDeliveredUserText, type CleanRetryRow } from "../../shared/user-message.ts";
 import { decideForwardResume, type ForwardResumeSnapshotReason } from "../event-resume.ts";
+import { sqlByteLength } from "./connection.ts";
 
 export type RunRow = {
   id: string; task_id: string; agent: string; status: string;
@@ -85,7 +86,7 @@ export type ForwardResumeResult =
  * always keeps at least ONE row regardless of `minEvents`, so a caller can
  * never get back an empty window from a non-empty input. `len` is the
  * UTF-8 byte length of each event's `data` — `eventsForTask` selects
- * `LENGTH(CAST(data AS BLOB))` (bytes; plain `LENGTH()` on TEXT would count
+ * `sqlByteLength` (bytes from the record header; plain `LENGTH()` on TEXT would count
  * characters) and the rebuild route uses `Buffer.byteLength`, so the
  * budgets count what actually goes over the wire. Returns `null` only when
  * `rowsDesc` is empty. Pure and
@@ -204,6 +205,8 @@ export const TOOL_RESULT_TRIM_SQL = `SELECT id, data FROM run_events
   ORDER BY id LIMIT ?`;
 
 export function makeRuns(conn: Database) {
+  /** Byte length of an event body from its record header (`sqlByteLength`). */
+  const byteLen = sqlByteLength(conn, "run_events.data");
   const runs = {
     listForTask(taskId: string): Run[] {
       return conn.query<RunRow, [string]>(
@@ -671,7 +674,7 @@ export function makeRuns(conn: Database) {
             lenParams.push(opts.beforeId);
           }
           idRows = conn.query<{ id: number; len: number }, Array<string | number>>(
-            `SELECT run_events.id as id, LENGTH(CAST(run_events.data AS BLOB)) as len
+            `SELECT run_events.id as id, ${byteLen} as len
            FROM run_events
            JOIN runs ON runs.id = run_events.run_id
            WHERE ${lenConditions.join(" AND ")}
@@ -702,7 +705,7 @@ export function makeRuns(conn: Database) {
             let spanRowsDesc = windowRowsDesc;
             if (room > 0) {
               const belowRowsDesc = conn.query<{ id: number; len: number }, Array<string | number>>(
-                `SELECT run_events.id as id, LENGTH(CAST(run_events.data AS BLOB)) as len
+                `SELECT run_events.id as id, ${byteLen} as len
                FROM run_events
                JOIN runs ON runs.id = run_events.run_id
                WHERE runs.task_id = ? AND run_events.id >= ? AND run_events.id < ?
@@ -768,7 +771,7 @@ export function makeRuns(conn: Database) {
      *     300 runs).
      *  2. Only when the count fits, size the bounded range (`id > afterId AND
      *     id <= lastProbedId`, at most `maxEvents` rows) with
-     *     `LENGTH(CAST(data AS BLOB))`. `decideForwardResume` (pure, shared
+     *     `sqlByteLength` (the record header). `decideForwardResume` (pure, shared
      *     with the future remote router) makes the call.
      *  3. On resume, fetch the full rows for that same range. Bounding by the
      *     last probed id keeps the steps consistent if an event lands in
@@ -805,7 +808,7 @@ export function makeRuns(conn: Database) {
           ? gapIdsAsc.map((r) => ({ id: r.id, len: 0 }))
           : conn
               .query<{ id: number; len: number }, [string, number, number]>(
-                `SELECT run_events.id as id, LENGTH(CAST(run_events.data AS BLOB)) as len
+                `SELECT run_events.id as id, ${byteLen} as len
                FROM run_events INDEXED BY idx_run_events_run
                JOIN runs ON runs.id = run_events.run_id
                WHERE runs.task_id = ? AND run_events.id > ? AND run_events.id <= ?
@@ -882,17 +885,21 @@ export function makeRuns(conn: Database) {
      *     tool_result row for the task (most of which `deriveTodoProgress`
      *     would just discard by unmatched `toolUseId`), and correct because it
      *     targets the exact literal all TaskCreate results share.
+     *  `afterId` returns only the rows after that id: the orchestrator keeps
+     *  each task's rows in memory and asks for the new ones, because the LIKE
+     *  filters read every tool row of the task (506 ms cold on a 56 MB task).
      *  Backs the orchestrator chunk handler's board-summary update: rare
      *  chunks, so a full re-derive per call is cheap, and because the chunk
      *  handler always calls `runs.appendEvent` before running this query (see
      *  `makeChunkHandler`), the just-arrived chunk is already included — no
      *  separate "append the current chunk" step needed. */
-    todoRelevantEventsForTask(taskId: string): Array<{ stream: string; data: string }> {
-      return conn.query<{ stream: string; data: string }, [string]>(
-        `SELECT stream, data
+    todoRelevantEventsForTask(taskId: string, afterId = 0): Array<{ id: number; stream: string; data: string }> {
+      return conn.query<{ id: number; stream: string; data: string }, [string, number]>(
+        `SELECT run_events.id AS id, stream, data
        FROM run_events
        JOIN runs ON runs.id = run_events.run_id
        WHERE runs.task_id = ?
+         AND run_events.id > ?
          AND run_events.subagent_id IS NULL
          AND (
            (run_events.stream = 'tool_use' AND (
@@ -903,7 +910,7 @@ export function makeRuns(conn: Database) {
            OR (run_events.stream = 'tool_result' AND data LIKE '%created successfully%')
          )
        ORDER BY run_events.id ASC`,
-      ).all(taskId);
+      ).all(taskId, afterId);
     },
     /** One persisted event of a task by its id, or null when the id does not exist or belongs to another task. Backs
      *  `GET /tasks/:id/events/:eventId` (the phone fetches a cut tool result whole). Primary-key lookup on `run_events`,

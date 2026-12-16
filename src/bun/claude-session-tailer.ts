@@ -533,6 +533,11 @@ export interface TailerState {
   /** Bumped by `switchFile`. A read that began before a switch compares it
    *  after its await and drops what it read from the old file. */
   fileEpoch: number;
+  /** Set by `disposeTailerState`, never cleared (a re-attach makes a new
+   *  state). Every read that dispatches checks it after its awaits, and
+   *  `maybeAdoptContinuation` checks it too: lines a read was still fetching at
+   *  the dispose must not go into, or open, a run nobody follows. */
+  disposed: boolean;
   /** True from `switchFile` until the new file has been read once: its
    *  absence is expected (Claude writes it late), not a read error. */
   awaitingFile: boolean;
@@ -603,6 +608,7 @@ export function makeTailerState(o: MakeTailerStateOpts): TailerState {
     sessionId: o.sessionId ?? null,
     fileTag: null,
     fileEpoch: 0,
+    disposed: false,
     awaitingFile: false,
     pendingStamp: null,
     priorJsonlPaths: [],
@@ -853,6 +859,9 @@ function maybeAdoptContinuation(
   notifContent: string | null,
 ): void {
   if (uuid && state.seenLineUuids.has(uuid)) return;
+  // A dispose empties the turn queue, so its late lines would look like Claude
+  // going on by itself.
+  if (state.disposed) return;
   // The record of a message WE sent (an idle host re-read from its start, a folded follow-up) is no continuation.
   if (state.driver.ownsLine?.(evt)) return;
 
@@ -1303,6 +1312,7 @@ function dispatchLinesGuarded(state: TailerState, lines: string[]): number {
   state.dispatchDepth++;
   try {
     for (const line of lines) {
+      if (state.disposed) break;
       if (!line) continue;
       dispatched++;
       dispatchLine(state, line);
@@ -1371,14 +1381,29 @@ export function sessionFileHasTurn(state: TailerState): boolean {
   return turnInFlight(state) || state.turnQueue.length > 0 || state.continuationWatchdog != null;
 }
 
-/** Read the file from `offset` to EOF, advancing the cursor. */
-async function readAppended(filePath: string, offset: number): Promise<{ text: string; next: number }> {
+/** Past this many appended bytes, `flush` hands the read to `drainTranscript`
+ *  (256 KB reads, a yield every 20 ms) instead of reading and dispatching it
+ *  all in one go. A flush normally reads one turn's few KB; a backlog this
+ *  big builds up while the core was stalled, and dispatching it whole would
+ *  stall it again. */
+const FLUSH_INLINE_MAX_BYTES = 1024 * 1024;
+/** Tailers whose `flush` is draining a backlog; another flush leaves it to that drain. */
+const flushDraining = new WeakSet<TailerState>();
+
+/** Read the file from `offset` to EOF, advancing the cursor. More than
+ *  `maxBytes` appended is not read: `more` says so. */
+async function readAppended(
+  filePath: string,
+  offset: number,
+  maxBytes: number,
+): Promise<{ text: string; next: number; more?: true }> {
   const handle = await open(filePath, READ_NOFOLLOW);
   try {
     const st = await handle.stat();
     // A FIFO or other special file swapped in for the transcript: nothing to tail.
     if (!st.isFile() || st.size <= offset) return { text: "", next: offset };
     const len = st.size - offset;
+    if (len > maxBytes) return { text: "", next: offset, more: true };
     const buf = Buffer.alloc(len);
     await handle.read(buf, 0, len, offset);
     return { text: buf.toString("utf8"), next: st.size };
@@ -1404,9 +1429,10 @@ export async function flush(state: TailerState): Promise<void> {
   const startOffset = state.offset;
   // A `switchFile` during the read means what we read is the old file's.
   const startEpoch = state.fileEpoch;
-  let chunk: { text: string; next: number };
+  if (flushDraining.has(state)) return; // a drain started by an earlier flush reads it
+  let chunk: { text: string; next: number; more?: true };
   try {
-    chunk = await readAppended(state.jsonlPath, startOffset);
+    chunk = await readAppended(state.jsonlPath, startOffset, FLUSH_INLINE_MAX_BYTES);
   } catch (e) {
     // The file a `switchFile` moved to is written late: not yet there is not an error.
     if (state.awaitingFile && state.fileEpoch === startEpoch && (e as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -1414,7 +1440,17 @@ export async function flush(state: TailerState): Promise<void> {
     if (handler) sayTailerFailure(state, handler, `read:${startOffset}`, `jsonl read error: ${(e as Error).message}`);
     return;
   }
-  if (state.fileEpoch !== startEpoch) return;
+  if (state.disposed || state.fileEpoch !== startEpoch) return;
+  if (chunk.more) {
+    if (state.offset !== startOffset || flushDraining.has(state)) return;
+    flushDraining.add(state);
+    try {
+      await drainTranscript(state);
+    } finally {
+      flushDraining.delete(state);
+    }
+    return;
+  }
   if (state.awaitingFile) onSwitchedFileSeen(state);
   if (!chunk.text) {
     // No new data. Fire any staged end_turn that has been waiting long enough
@@ -1518,6 +1554,8 @@ function lineTimestampMs(evt: ParsedJsonlEvent): number | null {
  *   - `maxMs`: give up after that long, and wait for a half-written last line
  *     to finish while it lasts (§3.4 rule 1, live: 2 seconds).
  *
+ * A dispose ends it, whoever started it: nothing more is dispatched.
+ *
  * It never fires a staged `end_turn` (that belongs to `flushSync`, once
  * the session is gone) and it yields to the event loop every
  * `DRAIN_SLICE_MS`. It advances `state.offset` synchronously with each chunk,
@@ -1534,6 +1572,7 @@ export async function drainTranscript(
   let chunkLen = DRAIN_CHUNK_BYTES;
   let sliceStart = Date.now();
   for (;;) {
+    if (state.disposed) return { dispatched, atEnd: false, stoppedAtTimestamp: false, timedOut: false, unreadable: false };
     if (Date.now() >= deadline) return { dispatched, atEnd: false, stoppedAtTimestamp: false, timedOut: true, unreadable: false };
     const epoch = state.fileEpoch;
     const start = state.offset;
@@ -1546,6 +1585,7 @@ export async function drainTranscript(
       const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
       return { dispatched, atEnd: missing, stoppedAtTimestamp: false, timedOut: false, unreadable: !missing };
     }
+    if (state.disposed) continue; // ends the drain above
     // The poll, a sync drain or a file switch moved the cursor while we
     // awaited: what we read is a duplicate or from the old file.
     if (state.offset !== start || state.fileEpoch !== epoch) continue;
@@ -1563,6 +1603,9 @@ export async function drainTranscript(
       await new Promise((r) => setTimeout(r, DRAIN_TAIL_WAIT_MS));
       continue;
     }
+    // A long line doubled the step; the lines after it get the normal one, so
+    // a slice never grows with the longest line seen.
+    chunkLen = DRAIN_CHUNK_BYTES;
     const lines = chunk.bytes.subarray(0, lastNewline + 1).toString("utf8").split("\n");
     lines.pop(); // what follows the final newline: empty
     const batch: Array<{ line: string; evt: ParsedJsonlEvent | null }> = [];
@@ -1590,6 +1633,7 @@ export async function drainTranscript(
     state.dispatchDepth++;
     try {
       for (const b of batch) {
+        if (state.disposed) break;
         if (!b.line) continue;
         dispatched++;
         if (b.evt) {
@@ -1690,8 +1734,8 @@ export async function switchFile(
   if (!SESSION_ID_RE.test(sessionId)) throw new Error(`switchFile: not a session id: ${JSON.stringify(sessionId)}`);
   if (state.sessionId === sessionId) return { jsonlPath: state.jsonlPath, drained: null };
   const drained = await drainTranscript(state, { maxMs: opts.drainMaxMs ?? DRAIN_TURN_END_MAX_MS });
-  // Another switch won while we drained.
-  if (state.sessionId === sessionId) return { jsonlPath: state.jsonlPath, drained };
+  // Another switch won while we drained, or the session is gone.
+  if (state.disposed || state.sessionId === sessionId) return { jsonlPath: state.jsonlPath, drained };
   const next = opts.jsonlPath ?? path.join(path.dirname(state.jsonlPath), `${sessionId}.jsonl`);
   state.watcher?.close();
   state.watcher = null;
@@ -2437,6 +2481,7 @@ async function armSubagentWatcher(state: TailerState): Promise<{ watcherMs: numb
  */
 export function disposeTailerState(state: TailerState | undefined, orphanSubagents = false): void {
   if (!state) return;
+  state.disposed = true;
   state.watcher?.close();
   state.watcher = null;
   if (state.pollTimer) clearTimeout(state.pollTimer);
