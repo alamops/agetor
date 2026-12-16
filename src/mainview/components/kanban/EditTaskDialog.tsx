@@ -104,7 +104,7 @@ export function EditTaskDialog({
     setSaving(true);
     setError(null);
     try {
-      const updated = await api.updateTask(task.id, patch);
+      const updated = await api.updateTask(task.id, patch.prompt !== undefined ? { ...patch, promptTyped: true } : patch);
       onSaved(updated);
       toast.success("Task details saved");
       onClose();

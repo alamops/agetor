@@ -312,7 +312,7 @@ class ClaudeSdkSession {
     // The SDK failing before it ever calls `spawn` must not leave `finish` waiting for a process that never comes.
     const settled = loop.then(() => this.proc.abandon());
     const first = this.ctx.launch.first;
-    if (first && this.q) this.sendPrompt(first.msg, first.text, undefined, this.claude.firstImages);
+    if (first && this.q) this.sendPrompt(first.msg, first.text, undefined, this.claude.firstImages, first.typed === true);
     return this.finish(settled);
   }
 
@@ -790,7 +790,7 @@ class ClaudeSdkSession {
           return;
         }
         const priority = cmd.priority === "now" || cmd.priority === "next" || cmd.priority === "later" ? cmd.priority : undefined;
-        this.sendPrompt(msg, text, priority, strList(cmd.images));
+        this.sendPrompt(msg, text, priority, strList(cmd.images), cmd.typed === true);
         return;
       }
       case "answer":
@@ -878,7 +878,7 @@ class ClaudeSdkSession {
     });
   }
 
-  private sendPrompt(msg: string, text: string, priority: "now" | "next" | "later" | undefined, images: readonly string[] | undefined): void {
+  private sendPrompt(msg: string, text: string, priority: "now" | "next" | "later" | undefined, images: readonly string[] | undefined, typed = false): void {
     if (this.finished || this.stopRequested) {
       this.err("a prompt arrived after the session ended");
       // Not sent, and said so in a record the core reads: it sends this message again, to a new session.
@@ -900,6 +900,9 @@ class ClaudeSdkSession {
       parent_tool_use_id: null,
       uuid: msg as SDKUserMessage["uuid"],
       ...(priority ? { priority } : {}),
+      // The person typed it (in the app or on the phone): Claude Code then counts it as typed, as in the terminal, for its
+      // auto-mode check. Everything else is left unattributed (docs/architecture/agent-host.md).
+      ...(typed ? { origin: { kind: "human" as const } } : {}),
     });
   }
 

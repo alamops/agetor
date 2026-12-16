@@ -424,7 +424,7 @@ import { appendReferences } from "../shared/refs.ts";
 import { promptByteOverage } from "../shared/prompt-limits.ts";
 import { expandAtReferencesDetailedAsync } from "./project-files.ts";
 import { readTaskDirFile, resolveAtPathsInTaskDir } from "./task-dir-fs.ts";
-import { snapshotFromProfile } from "../shared/agent-profile.ts";
+import { AGENT_INSTRUCTIONS_TAG, snapshotFromProfile } from "../shared/agent-profile.ts";
 import { isSpeed } from "../shared/speed.ts";
 
 type Listener = (e: RunEvent) => void;
@@ -5706,7 +5706,7 @@ export function __setHarnessSwapPromptHookForTest(
 }
 
 /** Hold a message typed while a start or a swap holds the task's claim. `front`: ahead of the ones already held (the hidden remainder was typed before them). */
-async function holdFollowUp(taskId: string, text: string, o: { hidden?: boolean; front?: boolean } = {}): Promise<boolean> {
+async function holdFollowUp(taskId: string, text: string, o: { hidden?: boolean; front?: boolean; typed?: boolean } = {}): Promise<boolean> {
   const task = await tasks.get(taskId);
   if (!task) return false;
   const harness = await resolveHarness(task.agent);
@@ -5717,6 +5717,7 @@ async function holdFollowUp(taskId: string, text: string, o: { hidden?: boolean;
     raw: text,
     expanded: text,
     ...(o.hidden ? { hidden: true } : {}),
+    ...(o.typed && !o.hidden ? { typed: true } : {}),
     ...(o.front ? { at: "front" as const } : {}),
   });
   return row !== null;
@@ -9898,6 +9899,12 @@ export interface SendInputOptions {
    * like any turn's.
    */
   verbatim?: boolean;
+  /**
+   * The person typed this text in the desktop app or on the phone (migration 104). Only the message route sets it, and
+   * only when one of those callers says so: a message from the CLI (any program can call it), a pipeline, a helper, a
+   * plan approval or one of the app's own buttons is not typed. Claude gets a typed message as the person's own (`origin: {kind: "human"}`); never with `verbatim`.
+   */
+  typed?: boolean;
 }
 
 /**
@@ -9949,7 +9956,7 @@ async function sendInputWith(
   // tray item was saved with, which is what the re-stash dedupes against.
   const rawLine = line;
   const sendStartedAt = Date.now();
-  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim }).catch(
+  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim, typed: opts.typed === true && !verbatim }).catch(
     (err): SendInputResult => ({
       delivered: false,
       reason: err instanceof Error ? err.message : String(err),
@@ -10015,7 +10022,7 @@ async function sendInputInner(
   row: { task_id: string; agent: string },
   task: Task,
   line: string,
-  { onlyIfIdle, verbatim }: { onlyIfIdle: boolean; verbatim: boolean },
+  { onlyIfIdle, verbatim, typed }: { onlyIfIdle: boolean; verbatim: boolean; typed: boolean },
 ): Promise<SendInputResult> {
   // The claim column, not the JSON blob. Migration 070 (and 078 for
   // OpenCode) leaves a duplicate's losing row with the provenance set and
@@ -10058,7 +10065,7 @@ async function sendInputInner(
     const heldRunId = (await tasks.get(row.task_id))?.runId ?? task.runId;
     if (!heldRunId) return { delivered: false, reason: "the task is starting" };
     const hidden = isHiddenContinuationUserText(line);
-    if (!(await holdFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, { hidden }))) return { delivered: false, reason: "task not found" };
+    if (!(await holdFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, { hidden, typed: typed && !hidden }))) return { delivered: false, reason: "task not found" };
     return { delivered: true, runId: heldRunId };
   }
   if (accountSwitchTaskIds.has(row.task_id)) {
@@ -10085,7 +10092,7 @@ async function sendInputInner(
     // refusal stops every user path): hold its words with the flag, so a
     // later stash restores plain text and a delivery re-wraps it once.
     const hidden = isHiddenContinuationUserText(line);
-    if (!(await holdFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, { hidden }))) return { delivered: false, reason: "task not found" };
+    if (!(await holdFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, { hidden, typed: typed && !hidden }))) return { delivered: false, reason: "task not found" };
     // The response contract still names the run the message is addressed to;
     // it only becomes the successor's own bubble when the drain sends it.
     return { delivered: true, runId: heldRunId };
@@ -10251,7 +10258,7 @@ async function sendInputInner(
   if (launchesFrozenFlag) return frozenSendResult(onlyIfIdle);
 
   if (kind === "claude-code") {
-    const result = await sendClaudeTurn(row.task_id, line, rawLine, onlyIfIdle, verbatim);
+    const result = await sendClaudeTurn(row.task_id, line, rawLine, onlyIfIdle, verbatim, typed && !isHiddenContinuationUserText(line));
     if (!result) return { delivered: false, reason: "internal: task lookup failed" };
     if (!result.delivered) {
       if ("busy" in result) return idleOnlyBusyResult();
@@ -13034,13 +13041,14 @@ async function sendClaudeTurn(
   rawLine?: string,
   onlyIfIdle = false,
   verbatim = false,
+  typed = false,
 ): Promise<ClaudeTurnResult | null> {
   // Admission is marked before the first await (see `claudeSendsInFlight`).
   claudeSendsInFlight.set(taskId, (claudeSendsInFlight.get(taskId) ?? 0) + 1);
   try {
     if (!await tasks.get(taskId)) return null;
-    if (legacy.busy(taskId)) return await queueBehindLegacySession(taskId, line, rawLine, onlyIfIdle);
-    return await sendSdkTurn(taskId, line, rawLine, onlyIfIdle, verbatim);
+    if (legacy.busy(taskId)) return await queueBehindLegacySession(taskId, line, rawLine, onlyIfIdle, typed);
+    return await sendSdkTurn(taskId, line, rawLine, onlyIfIdle, verbatim, typed);
   } finally {
     const n = (claudeSendsInFlight.get(taskId) ?? 1) - 1;
     if (n > 0) claudeSendsInFlight.set(taskId, n);
@@ -13077,14 +13085,14 @@ async function queueBehindLegacyOneshot(
  * message is saved and goes through a host once the old session has ended (`whenLegacyGone`, §7.5). An idle-only send is
  * refused as busy: the old session is working.
  */
-async function queueBehindLegacySession(taskId: string, line: string, rawLine: string | undefined, onlyIfIdle: boolean): Promise<ClaudeTurnResult | null> {
+async function queueBehindLegacySession(taskId: string, line: string, rawLine: string | undefined, onlyIfIdle: boolean, typed: boolean): Promise<ClaudeTurnResult | null> {
   const task = await tasks.get(taskId);
   if (!task) return null;
   const refusal = claudeSendRefusal(task, onlyIfIdle);
   if (refusal) return refusal;
   if (onlyIfIdle) return { runId: task.runId ?? "", delivered: false, busy: true };
   const harness = await resolveHarness(task.agent);
-  const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
+  const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line, ...(typed ? { typed: true } : {}) });
   if (!row) return { runId: task.runId ?? "", delivered: false, reason: "the task no longer exists" };
   void legacy.whenGone(taskId)
     .then(() => pumpTaskQueue(taskId))
@@ -13584,6 +13592,10 @@ export interface CreateTaskInternal {
    * an unknown id still fails the create.
    */
   resolvedAgentProfile?: AgentProfile;
+  /** The request came with the CLI token, so a program may have made it (`tasks.attended`). Set from the authorized caller. */
+  createdByCli?: boolean;
+  /** The prompt text the person typed (migration 104), recorded in the same INSERT. Ignored for an issue-seeded task. */
+  typedPrompt?: string;
 }
 
 /**
@@ -14187,6 +14199,9 @@ export async function createTask(
     createdAt: now,
     updatedAt: now,
     archivedAt: null,
+  }, {
+    createdByCli: internal.createdByCli === true,
+    ...(internal.typedPrompt !== undefined && !validatedIssueUrl ? { typedPrompt: internal.typedPrompt } : {}),
   });
 
   // Write the full thread snapshot (issue body + every fetched comment) to
@@ -16367,6 +16382,19 @@ async function isHostTask(taskId: string): Promise<boolean> {
 }
 
 /**
+ * Whether a task's first prompt goes to Claude as the person's own (migration 104): the prompt this start sends
+ * (`task.prompt`) is the one the row holds and was typed in the app or on the phone (`tasks.promptTyped`, cleared by any
+ * other change of the prompt), and the task is not one whose prompt
+ * carries text the person did not write: an issue-seeded task, a pipeline step or helper, an imported session. The
+ * caller also leaves out a prompt sent with an agent profile's instructions, which the CLI can write.
+ */
+export async function taskPromptTyped(task: Task): Promise<boolean> {
+  if (task.issueUrl || task.pipelineParentId || task.pipelineStepId || task.helperOfTaskId) return false;
+  if (task.importedClaude || task.importedOpencode) return false;
+  return await tasks.promptTyped(task.id, task.prompt);
+}
+
+/**
  * The first prompt of a Claude task on a host (P20): it is saved before anything is launched, and the run row and the
  * message's move to `sending` are one write. A launch message a crash left `queued` (saved, run never written) is
  * the one that starts: the same id, once.
@@ -16378,12 +16406,14 @@ async function sdkStartRunForPrompt(
   write: RunStartWrite,
 ): Promise<{ prev: ColumnId | null; messageId: string }> {
   // A launch message a crash or a failed start left `queued` is the task's own first prompt as it stood then. One that is
-  // not the prompt now (the prompt was edited since) is obsolete: it would wait in the queue for ever and reach the tray as
-  // a second draft of a prompt the task no longer has, so it goes. A second one for the same prompt goes too.
+  // what this start sends (the prompt, its references or the profile's instructions were edited since, or who typed it
+  // changed) is obsolete: it would send the old text, or wait in the queue for ever and reach the tray as a second draft, so
+  // it goes and the message is saved again. A second one for the same text goes too.
   const launchRows = (await listForTask(task.id)).filter((m) => m.source === "launch" && m.state === "queued");
-  const waiting = launchRows.find((m) => m.raw === task.prompt);
+  const typed = !expanded.startsWith(`<${AGENT_INSTRUCTIONS_TAG}>`) && await taskPromptTyped(task);
+  const waiting = launchRows.find((m) => m.raw === task.prompt && m.expanded === expanded && m.typed === typed);
   for (const stale of launchRows) if (stale !== waiting) await removeQueued(stale.id).catch(() => false);
-  const row = waiting ?? await enqueueMessage({ taskId: task.id, harnessId, source: "launch", raw: task.prompt, expanded });
+  const row = waiting ?? await enqueueMessage({ taskId: task.id, harnessId, source: "launch", raw: task.prompt, expanded, ...(typed ? { typed: true } : {}) });
   if (!row) throw new Error("the task no longer exists");
   const started = await startRunForMessage(row.id, write);
   if (!started.started) throw new Error(`the first message could not start a run (${started.reason})`);
@@ -16473,6 +16503,7 @@ async function sendSdkTurn(
   rawLine: string | undefined,
   onlyIfIdle: boolean,
   verbatim: boolean,
+  typed = false,
 ): Promise<ClaudeTurnResult | null> {
   void verbatim;
   const snap = await readTaskSnapshot(taskId);
@@ -16485,7 +16516,7 @@ async function sendSdkTurn(
     return { runId: task.runId ?? "", delivered: false, busy: true };
   }
   const harness = await resolveHarness(task.agent);
-  const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
+  const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line, ...(typed ? { typed: true } : {}) });
   if (!row) return { runId: task.runId ?? "", delivered: false, reason: "the task no longer exists" };
   return (await pumpTaskQueue(taskId, row.id)) ?? { runId: task.runId ?? "", delivered: true, pending: true };
 }
@@ -16531,7 +16562,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
     if (!next) return "again";
     let folded: { runId: string } | null = null;
     try {
-      folded = await foldIntoSdkRun(taskId, { msg: next.id, text: turnLineOf(next) });
+      folded = await foldIntoSdkRun(taskId, { msg: next.id, text: turnLineOf(next), typed: next.typed && !next.hidden });
     } catch (err) {
       // The host did not answer in time: the message waits (it may have taken it: its id is the command id, so a
       // second send is the same command).
@@ -16575,7 +16606,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
 }
 
-async function startRunOnLiveSdkHost(task: Task, row: { id: string; raw: string; expanded: string; hidden: boolean }): Promise<ClaudeTurnResult> {
+async function startRunOnLiveSdkHost(task: Task, row: { id: string; raw: string; expanded: string; hidden: boolean; typed?: boolean }): Promise<ClaudeTurnResult> {
   const taskId = task.id;
   const line = turnLineOf(row);
   const harness = await resolveHarness(task.agent);
@@ -16615,7 +16646,7 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; raw: string;
   const kind: AgentKind = harness?.kind ?? "claude-code";
   const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
   onChunk("user", normalizeUserText(line), row.id);
-  const live = startRunOnLiveHost(taskId, { runId: newRunId, msg: row.id, text: line, onChunk, onSessionId: (sessionId) => queueRunPatch(newRunId, { claudeSessionId: sessionId }) });
+  const live = startRunOnLiveHost(taskId, { runId: newRunId, msg: row.id, text: line, onChunk, typed: row.typed === true && !row.hidden, onSessionId: (sessionId) => queueRunPatch(newRunId, { claudeSessionId: sessionId }) });
   if (!live) {
     // The host went away in between: the same run starts through a new host.
     if (!(await relaunchSdkRun(task, newRunId, row.id, line, { claimed: true }))) {

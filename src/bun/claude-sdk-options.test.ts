@@ -204,3 +204,20 @@ describe("parseClaudeExtraArgs and toSdkPermissionMode", () => {
     expect(toSdkPermissionMode("nonsense")).toBeNull();
   });
 });
+
+describe("Claude in Chrome follows the user's own default", () => {
+  test("on by default: the launch passes --chrome, as the terminal would connect it", () => {
+    expect(buildClaudeLaunch({ ...base, chrome: true }).extraArgs).toMatchObject({ chrome: null });
+  });
+
+  test("off, or not said: no flag", () => {
+    expect(buildClaudeLaunch(base).extraArgs).not.toHaveProperty("chrome");
+    expect(buildClaudeLaunch({ ...base, chrome: false }).extraArgs).not.toHaveProperty("chrome");
+  });
+
+  test("the user's own --no-chrome or --chrome in AGETOR_CLAUDE_ARGS wins", () => {
+    const off = buildClaudeLaunch({ ...base, chrome: true, claudeArgs: "--no-chrome" }).extraArgs;
+    expect(off).toEqual({ "no-chrome": null });
+    expect(buildClaudeLaunch({ ...base, chrome: false, claudeArgs: "--chrome" }).extraArgs).toEqual({ chrome: null });
+  });
+});

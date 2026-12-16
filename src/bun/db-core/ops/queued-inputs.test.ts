@@ -66,6 +66,14 @@ describe("queuedInputs.enqueue and list", () => {
     expect(d.id).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  test("`typed` is stored only when asked for, and never for a hidden message", () => {
+    const { id: taskId } = mkTask();
+    expect(enqueue(taskId, "a").typed).toBe(false);
+    expect(enqueue(taskId, "b", { typed: true }).typed).toBe(true);
+    expect(enqueue(taskId, "c", { typed: true, hidden: true }).typed).toBe(false);
+    expect(q.list(taskId).map((r) => r.typed)).toEqual([false, true, false]);
+  });
+
   test("an id already enqueued for the task returns the stored row; for another task, or an unknown source, it throws; a missing task gives null", () => {
     const t1 = mkTask();
     const t2 = mkTask();

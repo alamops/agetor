@@ -383,6 +383,7 @@ describe("a draft save that is still in flight when the panel comes back to its 
       lastSaved: { current: null },
       input: { current: "" },
       sendRefs: { current: [] },
+      inserted: { current: false },
       gen: { current: 0 },
       pristine: { current: true },
     };
@@ -463,5 +464,17 @@ describe("a draft save that is still in flight when the panel comes back to its 
     expect(p.puts).toEqual([]);
     expect(p.refs.lastSaved.current).toEqual(draft("saved"));
     expect(p.refs.pristine.current).toBe(true);
+  });
+
+  test("`inserted` goes with the outgoing task's draft and is taken from the incoming one's", () => {
+    const { refs, puts, open } = panel();
+    open("A", null);
+    refs.input.current = "> quoted";
+    refs.inserted.current = true;
+    open("B", normalizeDraft("typed", []));
+    expect(puts.map((p) => p.taskId)).toEqual(["A"]);
+    expect(refs.inserted.current).toBe(false);
+    open("A", normalizeDraft("> quoted", [], true));
+    expect(refs.inserted.current).toBe(true);
   });
 });

@@ -216,6 +216,9 @@ export interface BuildClaudeLaunchInput {
   backgroundTasksDisabled?: boolean;
   /** Pasted image paths of the first prompt. */
   firstImages?: readonly string[];
+  /** Connect Claude in Chrome (the driver's `connectsChrome`: the user's "Enabled by default", for a task a person may be
+   *  following). The terminal honours that default; an SDK session ignores it and connects only with `--chrome`. */
+  chrome?: boolean;
 }
 
 /** Every environment key `buildClaudeLaunch` asks the host to delete from `HostLaunch.env`. */
@@ -243,6 +246,8 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
     );
   }
   const extraArgs: Record<string, string | null> = { ...parsed.args };
+  // Claude in Chrome as in the terminal, unless the user's own arguments decide.
+  if (input.chrome && !("chrome" in extraArgs) && !("no-chrome" in extraArgs)) extraArgs.chrome = null;
   if (input.pipelineMcp) {
     if ("mcp-config" in extraArgs) throw new ClaudeLaunchError("AGETOR_CLAUDE_ARGS sets --mcp-config, which a pipeline step sets itself");
     extraArgs["mcp-config"] = input.pipelineMcp.configPath;

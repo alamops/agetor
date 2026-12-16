@@ -537,8 +537,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("wave 3 review fixes", () => {
     const prior = insertRun(task.id, a);
     db.tasks.update(task.id, { runId: prior });
     const switching = orch.switchTaskAccountNow(task.id);
-    const sent = await orch.sendInput(prior, "handoff reminder", { bounded: false });
+    const sent = await orch.sendInput(prior, "handoff reminder", { bounded: false, typed: true });
     expect(sent.delivered).toBe(true);
+    // Held under the switch's claim, and still the person's text when it goes.
+    const { listAllForTask } = await import("./queued-inputs.ts");
+    const held = (await listAllForTask(task.id)).filter((m) => m.raw === "handoff reminder");
+    expect(held.map((m) => [m.source, m.typed])).toEqual([["swap-hold", true]]);
     await switching;
     await waitFor(() => db.runs.listForTask(task.id).length >= 2 || db.tasks.get(task.id)!.backlog.length > 0);
     const rowsAfter = db.runs.listForTask(task.id);

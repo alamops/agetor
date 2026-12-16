@@ -463,6 +463,24 @@ describe.skipIf(WINDOWS_SKIP)("S29: the user's own command settings reach the la
   });
 });
 
+describe("Claude in Chrome: the user's \"Enabled by default\"", () => {
+  test("read from .claude.json in the account's folder", () => {
+    const home = realpathSync(mkdtempSync(path.join(ROOT, "chrome-home-")));
+    expect(driver.userChromeDefaultEnabled(home)).toBe(false); // no file
+    writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ claudeInChromeDefaultEnabled: true }));
+    expect(driver.userChromeDefaultEnabled(home)).toBe(true);
+  });
+
+  test("anything but a literal true is off: false, a string, a missing key, a broken file", () => {
+    const home = realpathSync(mkdtempSync(path.join(ROOT, "chrome-home-")));
+    const file = path.join(home, ".claude.json");
+    for (const body of [JSON.stringify({ claudeInChromeDefaultEnabled: false }), JSON.stringify({ claudeInChromeDefaultEnabled: "true" }), "{}", "{not json"]) {
+      writeFileSync(file, body);
+      expect(driver.userChromeDefaultEnabled(home)).toBe(false);
+    }
+  });
+});
+
 // -- M6 (the part of the path that needs no host) -------------------------------------------------------------------------------
 
 describe.skipIf(WINDOWS_SKIP)("M6: the image files a message names", () => {

@@ -799,7 +799,7 @@ async function runTurn(first: QMsg): Promise<void> {
   const startedAt = Date.now();
   try {
     setState("running");
-    if (first.origin === undefined && first.text.trim().startsWith("/") && runSlash(first)) return;
+    if (first.origin?.kind !== "task-notification" && first.text.trim().startsWith("/") && runSlash(first)) return;
     send(P.systemInit(sctx(), initOpts()));
     if (first.origin?.kind === "task-notification") {
       writeT(P.tQueueEnqueue(tctx(), first.text));

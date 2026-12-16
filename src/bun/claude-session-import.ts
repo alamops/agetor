@@ -89,6 +89,8 @@ export interface ImportClaudeSessionsOptions {
    * Omitted = no gate.
    */
   gateCwd?: (cwd: string) => Promise<string | null>;
+  /** The CLI token asked for the import (`CreateTaskInternal.createdByCli`). */
+  createdByCli?: boolean;
 }
 
 export interface ImportClaudeSessionResult {
@@ -689,7 +691,7 @@ async function bindImportedSession(
     agent: record.harnessId!,
     mode: agetorModeForClaudePermission(record.permissionMode),
     ...(model ? { model } : {}),
-  });
+  }, { createdByCli: opts?.createdByCli === true });
   if ("error" in created) return { id, error: created.error };
 
   const taskId = created.task.id;
