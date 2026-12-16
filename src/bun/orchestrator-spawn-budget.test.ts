@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -16,16 +16,14 @@ import { SPAWN_RESPONSE_BUDGET_MS } from "../shared/types.ts";
 //
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — a `beforeAll`
 // would race with whichever test file's import wins the module-cache race in
-// `bun test`'s single process (same convention as orchestrator.test.ts /
-// orchestrator-paste-withheld.test.ts). Drive claude through the in-process
-// fake driver (agents.ts) so no real tmux server / claude binary is needed —
-// the fake never installs claude-tmux `SessionState`, so any `sendInput`
+// `bun test`'s single process (same convention as orchestrator.test.ts). Drive claude through the in-process
+// fake driver (agents.ts) so no real claude binary is needed —
+// the fake never installs a live claude session, so any `sendInput`
 // after a task's run settles unambiguously routes through the dead/no-session
 // mint path (`spawnResumedSession`), which is exactly the surface under test.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-spawn-budget-"));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // has-session / send-keys / kill-session probes all exit 0
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
@@ -102,7 +100,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fast path: sendInput on a finished claude task
   await waitFor(() => tasks.get(taskId)?.column === "review");
 
   // The task's run has settled and the fake driver never installed any
-  // claude-tmux SessionState, so this follow-up is the dead/no-session mint
+  // live claude session, so this follow-up is the dead/no-session mint
   // path — `sendClaudeTurn` → `spawnResumedSession`.
   const sent = await sendInput(firstRunId, "a follow-up message");
   expect(sent.delivered).toBe(true);

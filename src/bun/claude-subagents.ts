@@ -24,8 +24,8 @@
  * (`checkDone` below); (2) a `<task-notification>` for it landing in the MAIN
  * session JSONL — this covers BOTH workflow containers AND ordinary
  * async/background subagent rows (`scanLineForTaskNotification` below; live
- * dispatch of the same notification via claude-tmux's `fireBackgroundTaskSettled`
- * is one-shot and never re-dispatched on reattach, so once the tmux tailer is
+ * dispatch of the same notification via the session tailer's `fireBackgroundTaskSettled`
+ * is one-shot and never re-dispatched on reattach, so once the session tailer is
  * gone this scan is the only restart-safe path left for an async agent); (3)
  * this module's own scan of the MAIN session JSONL for a `tool_result` block
  * whose `tool_use_id` matches a tracked subagent's `toolUseId`
@@ -108,11 +108,11 @@
  *     read-only tab.
  *
  * Container settle signals: (1) the completion `<task-notification>` reaching
- * claude-tmux live (→ `settleSubagentById` via the orchestrator — that path
+ * the session tailer live (→ `settleSubagentById` via the orchestrator — that path
  * needs no code here, the row PK *is* the notification's `<task-id>`);
  * (2) this module's own main-JSONL scan matching that same notification — the
  * restart-safe backstop, since boot reconciliation arms only the watcher and no
- * tmux tailer; (3) the generic orphan paths. Agent rows settle on their own
+ * session tailer; (3) the generic orphan paths. Agent rows settle on their own
  * end_turn idle, on a `journal.jsonl` `result` receipt (the harness receipt is
  * immune to the terminal-line flush loss that concurrent agents can hit — a
  * workflow runs up to ~10 at once), or by CASCADE when their container settles.
@@ -334,7 +334,7 @@
  * `BG_SHELLS_ENABLED`/`WORKFLOWS_ENABLED` — see `MONITORS_ENABLED`.
  *
  * This module is READ-ONLY w.r.t. the agent: it watches files and tails them.
- * It never spawns, signals, or tears down a tmux session — `detach()` only
+ * It never spawns, signals, or tears down an agent session — `detach()` only
  * closes fs watchers + the poll timer.
  *
  * The format is internal to claude and the docs warn it can change between
@@ -360,7 +360,7 @@ import {
 import path from "node:path";
 import { runs, subagents as subagentsDb, tasks, type AppendedEvent } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
-import { formatApiErrorDetail, mapParsedEventToChunks } from "./claude-tmux.ts";
+import { formatApiErrorDetail, mapParsedEventToChunks } from "./claude-transcript.ts";
 import {
   createTranscriptClient,
   TranscriptClientError,
@@ -372,7 +372,6 @@ import { transcriptWorkerFactory } from "./worker-entry.ts";
 import { beginLagLabel } from "./event-loop-lag.ts";
 import type { RunEvent, Subagent, SubagentEvent, SubagentStatus } from "../shared/types.ts";
 import { isPlainDirBelow, openReadNoFollow } from "./no-follow.ts";
-import { probeClaudeToolShells, type ToolShellProbe } from "./claude-tool-shells.ts";
 
 /** Off only when explicitly disabled. The watcher is cheap when idle, but the
  *  flag lets us kill it entirely if a future claude layout change breaks the
@@ -495,30 +494,6 @@ const DONE_IDLE_MS = 1500;
  *  own doc describes; setting `AGETOR_SUBAGENT_STALE_MS` after this module has
  *  already loaded has no effect on the constant below. */
 const STALE_SUBAGENT_SETTLE_MS = Number(process.env.AGETOR_SUBAGENT_STALE_MS) || 10 * 60_000;
-
-/**
- * Track one transcript line's effect on an agent's unanswered foreground
- * `Bash` calls (`FileState.pendingShellCalls`): an assistant line's `Bash`
- * tool_use without `run_in_background` adds its id, any `tool_result` naming
- * an id removes it. A background call is left out: its immediate stub
- * result answers it, and the shell is tracked as its own row.
- */
-export function trackPendingShellCalls(pending: Set<string>, parsed: unknown): void {
-  if (parsed === null || typeof parsed !== "object") return;
-  const o = parsed as { type?: unknown; message?: { content?: unknown } };
-  const content = o.message?.content;
-  if (!Array.isArray(content)) return;
-  for (const block of content as unknown[]) {
-    if (block === null || typeof block !== "object") continue;
-    const b = block as { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown };
-    if (o.type === "assistant" && b.type === "tool_use" && b.name === "Bash" && typeof b.id === "string") {
-      const input = b.input as { run_in_background?: unknown } | null | undefined;
-      if (input?.run_in_background !== true) pending.add(b.id);
-    } else if (o.type === "user" && b.type === "tool_result" && typeof b.tool_use_id === "string") {
-      pending.delete(b.tool_use_id);
-    }
-  }
-}
 
 /** Ceiling default for a tracked background shell (see the module header's
  *  "Background shells" section) whose Bash `input.timeout` was absent (the
@@ -663,6 +638,28 @@ export function setSubagentSettleHook(
   const prev = settleFn;
   settleFn = fn;
   return prev;
+}
+
+/**
+ * Whether the SDK's own background-task list decides when this task's background work has ended (a Claude task on an
+ * agent host: `claude-sdk-driver.ts`). Plan §3.4 / §7.8: for such a task NO clock of this module ends a row. The
+ * 10-minute quiet-subagent, 30-minute background-shell and 60-minute monitor guesses exist for a screen that has no
+ * better signal, and each one released a card whose command or agent was still working (T33 F-D). Rows stay as the
+ * transcript says; the hold itself comes from the host's list (`orchestrator.ts` `backgroundAgentsHoldTask`).
+ * Injected by the orchestrator (cycle avoidance, as for `emitFn`); null means no task is host-owned.
+ */
+let sdkOwnedTaskFn: ((taskId: string) => boolean) | null = null;
+export function setSdkOwnedTaskPredicate(fn: ((taskId: string) => boolean) | null): ((taskId: string) => boolean) | null {
+  const prev = sdkOwnedTaskFn;
+  sdkOwnedTaskFn = fn;
+  return prev;
+}
+function sdkOwned(taskId: string): boolean {
+  try {
+    return sdkOwnedTaskFn?.(taskId) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Call the settle hook, never letting a throwing hook reach the poll timer
@@ -977,12 +974,6 @@ interface FileState {
   seen: Set<string>;
   /** Whether we've observed an assistant end_turn — gate for done-detection. */
   sawEndOfTurn: boolean;
-  /** Ids of this agent's foreground `Bash` tool_use blocks with no
-   *  `tool_result` yet, i.e. commands the agent is blocked on right now.
-   *  Rebuilt from the replayed transcript on every attach (tracked before the
-   *  dedup skip), so it survives a restart. `checkStale` asks the process
-   *  table before settling a quiet row that has one (see `checkStale`). */
-  pendingShellCalls: Set<string>;
   /** `Date.now()` of the last byte we read — the idle clock for done-detection. */
   lastAppendAt: number;
   status: SubagentStatus;
@@ -1150,7 +1141,7 @@ export interface SubagentWatcherHandle {
    *  handle SYNCHRONOUSLY and seeds cooperatively in the background (see the
    *  job model comment inside it); callers that used to rely on "files are
    *  populated when attach returns" (the claude spawn's `ready` status,
-   *  `reattachSession`, the boot held-task re-arm) await this instead.
+   *  the boot held-task re-arm) await this instead.
    *  Never rejects — a seeding error is logged and still resolves; `detach()`
    *  mid-seed resolves it too. Already-resolved in `manual` mode (the seed
    *  runs synchronously inside attach there) and for the disabled stub. */
@@ -1212,7 +1203,7 @@ export interface SubagentWatcherHandle {
    *  checks `hasMonitor` first — but tests may call it directly).
    *  `lineTimestampMs` (finding #5) is the enclosing JSONL line's own
    *  `timestamp` as epoch ms — the restart-safe scan reads it off the raw
-   *  line, the live dispatch forwards the one claude-tmux parsed — so both
+   *  line, the live dispatch forwards the one the session tailer parsed — so both
    *  paths bucket the same event under the same dedup key; `undefined`/
    *  `null` falls back to the hash-only key. */
   applyMonitorNotification(id: string, body: string, lineTimestampMs?: number | null): Promise<boolean>;
@@ -1232,7 +1223,7 @@ export interface SubagentWatcherHandle {
 }
 
 /** One live watcher per task, tops — a second `attachSubagentWatcher` for the
- *  same taskId (e.g. a re-run of `reattachSession` racing a fresh spawn)
+ *  same taskId (e.g. a boot re-arm racing a fresh spawn)
  *  would otherwise leave two timers tailing the same files with independent
  *  offsets, double-emitting everything. Keyed here instead of trusting every
  *  call site to remember to detach its previous handle first. */
@@ -1498,8 +1489,8 @@ function toMonitorShape(m: MonitorState, taskId: string): Subagent {
  *  of the SAME event the SAME key, letting the `(run_id, line_uuid)` partial
  *  unique index collapse them to one persisted row. Reimplemented locally
  *  (rather than imported) to keep this module's only cross-import from
- *  claude-tmux.ts (`mapJsonlEventToChunks`/`formatApiErrorDetail`)
- *  unchanged — mirrors `claude-tmux.ts`'s own `syntheticNotificationUuid`. */
+ *  claude-transcript.ts (`mapJsonlEventToChunks`/`formatApiErrorDetail`)
+ *  unchanged — mirrors `claude-transcript.ts`'s own `syntheticNotificationUuid`. */
 function fnv1aHex(text: string): string {
   let hash = 0x811c9dc5; // FNV-1a 32-bit offset basis
   for (let i = 0; i < text.length; i++) {
@@ -1514,7 +1505,7 @@ function fnv1aHex(text: string): string {
  * the two shapes a caller may hand in: (1) one or more FULL
  * `<task-notification>…</task-notification>` blocks concatenated — the
  * shape `handleBackgroundTaskNotification`'s live caller hands in
- * (claude-tmux's `taskNotificationContent`, which is the JSONL line's own
+ * (`taskNotificationContent` in claude-transcript.ts, which is the JSONL line's own
  * `content`/`message.content` string verbatim, wrapper tags included, and
  * can itself carry several notifications on one batched `queue-operation`
  * enqueue line); (2) an already-unwrapped SINGLE block's inner content —
@@ -1563,7 +1554,7 @@ function parseMonitorNotificationBlock(block: string): { isTerminal: boolean; ev
  * never `JSON.parse`s whole lines) back into the string claude actually
  * wrote: the fragment is a substring of a JSON string literal, so wrapping
  * it in quotes and parsing it turns `\n` / `\"` escape sequences into the
- * real characters. The live path (`claude-tmux` → `handleBackgroundTaskNotification`)
+ * real characters. The live path (the session tailer → `handleBackgroundTaskNotification`)
  * hands over the already-parsed payload, so without this the two paths would
  * hash different bytes for the same event — two `stdout` rows per event —
  * and the scan-persisted text would carry literal backslash-n sequences into
@@ -1647,7 +1638,7 @@ function extractLineTimestampMs(line: string): number | null {
  *  the hash-only key when `lineTimestampMs` is absent/unparseable
  *  (`undefined`/`null`). Both paths normally supply it — the restart-safe
  *  scan via `extractLineTimestampMs`, the live dispatch via the parsed
- *  line's own `timestamp` that claude-tmux forwards through
+ *  line's own `timestamp` that the session tailer forwards through
  *  `handleBackgroundTaskNotification` — which is what keeps the two paths
  *  deriving the SAME key for the same line; the fallback exists only for a
  *  line with no parseable timestamp at all. */
@@ -1822,11 +1813,11 @@ export async function subagentActivityWithin(taskId: string, withinMs: number): 
 
 /**
  * Orphan every still-`running` subagent row for a task and settle it — the
- * counterpart to a run's own orphan path (boot reconciliation, a dead tmux
+ * counterpart to a run's own orphan path (boot reconciliation, a dead agent
  * session, …). Called when the thing those subagents were reporting into no
  * longer exists to hear from them, so their "running" status would otherwise
  * hold the task hostage forever. Safe to call with no watcher attached, no
- * rows to orphan, or mid-shutdown — this never touches tmux and never throws.
+ * rows to orphan, or mid-shutdown — this never touches the agent's process and never throws.
  */
 export async function orphanRunningSubagents(taskId: string): Promise<void> {
   let rows: Subagent[];
@@ -1899,7 +1890,7 @@ export async function pumpWatcherForHoldCheck(taskId: string): Promise<void> {
  * `settleSubagentById` directly, so a Monitor id gets the terminal-vs-
  * activity receipt rule (see the module header's "Monitors" section)
  * instead of being unconditionally settled on its very first event. `body`
- * is the raw notification payload claude-tmux extracted from the JSONL line
+ * is the raw notification payload the session tailer extracted from the JSONL line
  * (`taskNotificationContent(evt)` — the line's own `content`/
  * `message.content` string, wrapper tags included; may carry SEVERAL
  * `<task-notification>` blocks on one batched `queue-operation` enqueue
@@ -1991,11 +1982,11 @@ export function attachSubagentWatcher(opts: {
   /** Fired the moment a subagent's own transcript emits an API-error line
    *  (`isApiErrorMessage: true`), right after this module has already
    *  settled that subagent's row `failed`. This module has no visibility
-   *  into the parent claude-tmux `SessionState` (see the module header —
+   *  into the parent session tailer's `SessionState` (see the module header —
    *  read-only w.r.t. the agent), so it cannot itself abort the main turn;
-   *  claude-tmux wires this to `signalSubagentApiError` to do that part.
+   *  the session tailer wires this to `signalSubagentApiError` to do that part.
    *  `runId` (the subagent's OWN parent run — `FileState.runId`, captured at
-   *  discovery time and stable thereafter) lets the claude-tmux side detect
+   *  discovery time and stable thereafter) lets the session tailer side detect
    *  a stale async subagent from an OLDER run erroring while a NEWER run is
    *  in flight on the same session, and no-op instead of wrongly aborting
    *  the new run. */
@@ -2089,7 +2080,7 @@ export function attachSubagentWatcher(opts: {
   // them (one DB query + stat per row) and replaying them from offset 0 on the
   // first cycle used to run as a single synchronous block inside the spawn /
   // reattach path and froze the whole Bun main thread (every HTTP route, SSE
-  // stream, tmux op and pipeline runner) for seconds to minutes. The work is
+  // stream, host call and pipeline runner) for seconds to minutes. The work is
   // now split into two `CoopJob`s — the SEED (this block: the rehydrate loop
   // plus the replay-window clamp) and the FIRST CYCLE (`createCycleJob(true)`,
   // defined next to `cycle`) — each a resumable state machine whose
@@ -2340,7 +2331,6 @@ export function attachSubagentWatcher(opts: {
       // doc on `FileState`) — a restart re-derives whichever of them
       // matters the next time this row's settle-relevant signal replays.
       staleSettled: false,
-      pendingShellCalls: new Set(),
       receiptSettled: false,
       isAsync: false,
       lastPermissionMode: null,
@@ -2436,7 +2426,7 @@ export function attachSubagentWatcher(opts: {
 
   /** Call the per-attach `onApiError` hook, never letting a throwing hook
    *  reach `tailFile`/`cycle` — mirrors `fireSettle`/`fireParkedDiscovery`'s
-   *  posture exactly: this hook runs orchestrator logic (claude-tmux's
+   *  posture exactly: this hook runs orchestrator logic (the session tailer's
    *  `signalSubagentApiError`, which does DB-adjacent session-state work) we
    *  don't control, and a bad handler must not take the tail (or the poll
    *  timer driving it) down. */
@@ -2488,7 +2478,6 @@ export function attachSubagentWatcher(opts: {
         toolUseId: meta.toolUseId,
         apiErrored: false,
         staleSettled: false,
-        pendingShellCalls: new Set(),
         receiptSettled: false,
         isAsync: false,
         lastPermissionMode: null,
@@ -2739,7 +2728,6 @@ export function attachSubagentWatcher(opts: {
           toolUseId: null,
           apiErrored: false,
           staleSettled: false,
-          pendingShellCalls: new Set(),
           receiptSettled: false,
           isAsync: false,
           lastPermissionMode: null,
@@ -3034,7 +3022,7 @@ export function attachSubagentWatcher(opts: {
         }
         // Also mirror `user` lines' `permissionMode`, not just the dedicated
         // `system`/`permission-mode` marker lines: `mapParsedEventToChunks`'s
-        // `case "user"` (claude-tmux.ts) emits the SAME `permission-mode: X`
+        // `case "user"` (claude-transcript.ts) emits the SAME `permission-mode: X`
         // status chunk off a `user` line's `permissionMode` as a fallback
         // signal, gated on `lastPermissionMode`. A subagent JSONL with no
         // marker lines at all (the common case) would otherwise never advance
@@ -3063,9 +3051,6 @@ export function attachSubagentWatcher(opts: {
       // not this line's own value.
       const prevPermissionMode = fs.lastPermissionMode;
       if (linePermissionMode !== undefined) fs.lastPermissionMode = linePermissionMode;
-
-      // Ahead of the dedup skip, so a reattach's replay rebuilds it.
-      if (pl.error === undefined) trackPendingShellCalls(fs.pendingShellCalls, pl.parsed);
 
       if (uuid && fs.seen.has(uuid)) {
         if (endTurnHint) fs.sawEndOfTurn = true;
@@ -3244,38 +3229,15 @@ export function attachSubagentWatcher(opts: {
    * pre-fix failure mode of a card stuck `running` forever. A conservative
    * default (10 minutes) keeps that bounce rare; `AGETOR_SUBAGENT_STALE_MS`
    * exists for the operator/test who needs a different threshold.
-   *
-   * Quiet is not stale for an agent blocked on a foreground command: a row
-   * with an unanswered `Bash` call (`FileState.pendingShellCalls`) is
-   * re-armed while the process table shows a live foreground tool shell
-   * (`claude-tool-shells.ts`), so a long test run inside a subagent no longer
-   * releases the card early.
    */
   async function checkStale(now: number): Promise<void> {
-    // At most one process-table probe per pass, taken only for a stale row
-    // blocked on a foreground command.
-    let probe: ToolShellProbe | null | undefined;
+    if (sdkOwned(taskId)) return; // the host's task list decides, never a quiet period (plan §7.8)
     for (const fs of files.values()) {
       if (
         fs.status === "running" &&
         !fs.sawEndOfTurn &&
         now - fs.lastAppendAt > STALE_SUBAGENT_SETTLE_MS
       ) {
-        // An agent waiting on a long foreground `Bash` call writes nothing
-        // until the command returns. If its transcript ends on such a call
-        // and claude still runs a foreground tool shell (a live
-        // `tasks/<id>.output` that is not a tracked background shell), it is
-        // working, not stale: re-arm the window. The shell can't be tied to
-        // one agent, so this is conservative, and bounded by claude's own
-        // timeout on a foreground call. A probe that can't tell settles as
-        // before.
-        if (fs.pendingShellCalls.size > 0) {
-          if (probe === undefined) probe = await probeClaudeToolShells(taskId);
-          if (probe && [...probe.liveOutputIds].some((id) => !bgShells.has(id))) {
-            fs.lastAppendAt = now;
-            continue;
-          }
-        }
         fs.status = "completed";
         fs.endedAt = now;
         // Fix 13 — latch, mirroring `apiErrored`: lets `tailFile`'s flip-back
@@ -3335,24 +3297,11 @@ export function attachSubagentWatcher(opts: {
    * `statSync` watch instead of paying it forever.
    */
   async function checkBgShellCeiling(now: number): Promise<void> {
-    // One process-table probe per pass, taken only when a shell has crossed
-    // its ceiling (see `claude-tool-shells.ts`).
-    let probe: ToolShellProbe | null | undefined;
+    if (sdkOwned(taskId)) return; // the host's task list decides, never a ceiling (plan §7.8)
     for (const b of bgShells.values()) {
       if (b.status === "running") {
         const ceiling = (b.timeoutMs ?? BG_SHELL_DEFAULT_TIMEOUT_MS) + BG_SHELL_TIMEOUT_MARGIN_MS;
         if (now - b.lastAppendAt > ceiling) {
-          // Silence is not death: a command that writes to its own log keeps
-          // the `.output` file empty for its whole life. While the shell
-          // still holds that file open it is running, so re-arm a full
-          // ceiling window instead of inferring completion. A probe that
-          // can't tell (`null`) falls through to the inferred settle, so a
-          // lost notification still can't wedge the row forever.
-          if (probe === undefined) probe = await probeClaudeToolShells(taskId);
-          if (probe?.liveOutputIds.has(b.id)) {
-            b.lastAppendAt = now;
-            continue;
-          }
           b.status = "completed";
           b.endedAt = now;
           b.settleFloor = b.offset;
@@ -3402,7 +3351,7 @@ export function attachSubagentWatcher(opts: {
    * against the `tool_result` blocks whose `tool_use_id` equals a tracked
    * `running` subagent's `toolUseId` — the fallback for a synchronous
    * top-level subagent whose own transcript never gets a terminal end_turn
-   * line and gets no task-notification either (see claude-tmux.ts's
+   * line and gets no task-notification either (see claude-session-tailer.ts's
    * `fireBackgroundTaskSettled` for that other path). A subagent discovered
    * AFTER the offset has already advanced past its tool_result (a
    * readdir-visibility race while a sibling kept the scan running) is covered
@@ -3541,19 +3490,19 @@ export function attachSubagentWatcher(opts: {
   /**
    * COMPLETION notification detection — the restart-safe backstop, generalized
    * (W3) beyond just workflow containers. A live session settles a container
-   * through claude-tmux's `<task-notification>` handler (`settleSubagentById`
+   * through the session tailer's `<task-notification>` handler (`settleSubagentById`
    * by `<task-id>`, which IS the container PK, so that path needed no
    * changes); but after boot reconciliation only this watcher is armed — no
-   * tmux tailer — so the same notification has to be recognised here too.
+   * live tailer — so the same notification has to be recognised here too.
    * Both on-disk shapes (the `queue-operation` enqueue line and the synthetic
    * `user` message) embed the tag verbatim, so one regex covers both.
    *
    * Superseded rationale: earlier, a `<task-id>` naming a regular (non-
    * workflow) background subagent was deliberately left to "the existing
-   * paths" — the reasoning being that claude-tmux's own live dispatch
+   * paths" — the reasoning being that the session tailer's own live dispatch
    * (`fireBackgroundTaskSettled`) would catch it. That reasoning doesn't
-   * survive a restart: claude-tmux's dispatch is one-shot and dedup'd, never
-   * re-issued on reattach, so once the tmux tailer that originally would have
+   * survive a restart: the session tailer's dispatch is one-shot and dedup'd, never
+   * re-issued on reattach, so once the session tailer that originally would have
    * seen it is gone, NOTHING settles that row's live notification ever again
    * — this scan is the only restart-safe path left for an async agent. It is
    * now safe to widen the match to `files` (ordinary tracked rows) as well as
@@ -4073,7 +4022,7 @@ export function attachSubagentWatcher(opts: {
    *
    * `lineTimestampMs` (finding #5) — the enclosing main-JSONL line's own
    * `timestamp`: `scanLineForTaskNotification` reads it off the raw line,
-   * and the live orchestrator dispatch forwards the one claude-tmux parsed
+   * and the live orchestrator dispatch forwards the one the session tailer parsed
    * (`handleBackgroundTaskNotification`'s fourth argument), so both paths
    * bucket the same line under the same dedup key. Threaded straight
    * through to `persistMonitorEvent`; `undefined`/`null` falls back to that
@@ -4170,6 +4119,7 @@ export function attachSubagentWatcher(opts: {
    * oscillation for good rather than just narrowing its window.
    */
   async function checkMonitorCeiling(now: number): Promise<void> {
+    if (sdkOwned(taskId)) return; // the host's task list decides, never a ceiling (plan §7.8)
     for (const m of monitors.values()) {
       if (m.status !== "running") continue;
       const timed = m.persistent === false && m.timeoutMs != null;
@@ -4735,9 +4685,8 @@ export function attachSubagentWatcher(opts: {
       // attach for this taskId may already have replaced (and detached) us,
       // and deleting unconditionally would drop that newer entry instead.
       if (watchers.get(taskId) === handle) watchers.delete(taskId);
-      // NB: intentionally does NOT touch tmux. Tearing down the watcher must
-      // never stop the agent — other tasks (and the user's own session) share
-      // the tmux server.
+      // NB: intentionally does NOT touch the agent's process. Tearing down the watcher must
+      // never stop the agent.
     },
     async pump(now?: number): Promise<void> {
       if (detached) return;
@@ -4852,7 +4801,7 @@ export function attachSubagentWatcher(opts: {
  * Settle a single subagent from OUTSIDE the watcher's own idle-detection —
  * the entry point for an externally-detected completion: a parent
  * task-notification naming the finishing agent (`setBackgroundTaskSettledHandler`
- * on the claude-tmux side), or boot reconciliation finding its session gone.
+ * on the session tailer side), or boot reconciliation finding its session gone.
  * Runs the exact same bookkeeping a naturally-detected completion runs in
  * `checkDone` (DB write → lifecycle emit → in-memory sync → settle hook), so a
  * held task releases identically regardless of which path noticed the
@@ -4862,7 +4811,7 @@ export function attachSubagentWatcher(opts: {
  * event or firing the settle hook again.
  *
  * `source` (fix 4) — `"receipt"` for a settle driven by an authoritative
- * completion receipt (a `<task-notification>`, live via claude-tmux's
+ * completion receipt (a `<task-notification>`, live via the session tailer's
  * `setBackgroundTaskSettledHandler` wiring in orchestrator.ts, or restart-safe
  * via `scanLineForTaskNotification`/`tailJournals`'s journal `result` line);
  * `"inferred"` (the default) for everything else — `checkDone`'s end-of-turn
@@ -4888,7 +4837,7 @@ export async function settleSubagentById(
  * belonged to is provably over.
  *
  * Runs for every path that settles a container — the watcher's own completion
- * scan, claude-tmux's live `<task-notification>` handler, boot reconciliation
+ * scan, the session tailer's live `<task-notification>` handler, boot reconciliation
  * — because they all funnel through `settleSubagent`. Orphaning is the one
  * exception that needs nothing here: `subagents.orphanRunning` already flips
  * every running row for the task in a single kind-agnostic UPDATE.

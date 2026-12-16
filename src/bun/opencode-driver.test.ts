@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,14 +21,8 @@ function setEnv(k: string, v: string | undefined): void {
   if (v === undefined) delete process.env[k];
   else process.env[k] = v;
 }
-// The server manager hosts the stub's fake server as a child of this process: no tmux needed.
+// The server manager hosts the stub's fake server as a child of this process.
 setEnv("AGETOR_OPENCODE_SERVER_HOST", "direct");
-// `bun test` runs every file in one process and many siblings leave `AGETOR_TMUX_BIN=/bin/echo` behind:
-// whatever tmux the manager still calls is the real one, on a socket of this file's own (restored in afterAll).
-if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
-  setEnv("AGETOR_TMUX_BIN", undefined);
-  setEnv("AGETOR_TMUX_SOCKET", `agetor-test-ocdrv-${process.pid}`);
-});
 
 const WORK = path.join(DATA_DIR, "work");
 mkdirSync(WORK, { recursive: true });
@@ -447,6 +441,40 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a turn on the stub-hosted server", () => {
     const users = msgs.data.filter((m: { type: string }) => m.type === "user");
     expect(users.map((m: { text: string }) => m.text)).toEqual([prompt]);
     expect(await t.steer("late")).toBe("unavailable"); // settled
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("onPromptAccepted: called once, after the session id, when the server has taken the prompt (the launch message is delivered then, P20)", async () => {
+    const order: string[] = [];
+    const run = mk({ prompt: "accept me", onPromptAccepted: () => order.push("accepted") });
+    const withSession = run.args.onSessionId;
+    run.args.onSessionId = (id) => {
+      order.push("session");
+      withSession(id);
+    };
+    const t = start(run);
+    expect(await doneWithin(t)).toBe(0);
+    expect(order).toEqual(["session", "accepted"]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S10: the prompt is not posted until the session id has been recorded (the write is awaited)", async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const run = mk({ prompt: "after the id", onPromptAccepted: () => order.push("accepted") });
+    run.args.onSessionId = async (id) => {
+      run.sessionIds.push(id);
+      order.push("session");
+      await gate;
+      order.push("session-recorded");
+    };
+    const t = start(run);
+    await waitFor(() => order.includes("session"), 15_000, "the session id");
+    await sleep(500); // long enough for a driver that does not wait to have posted the prompt and heard back
+    expect(order).toEqual(["session"]);
+    expect(run.chunks.filter((c) => c.stream === "assistant")).toEqual([]);
+    release();
+    expect(await doneWithin(t)).toBe(0);
+    expect(order).toEqual(["session", "session-recorded", "accepted"]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the session is created with the title (100 code points), directory, model, variant and agent", async () => {
@@ -2343,7 +2371,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop hand-back, children and sync bookkeep
     void fake;
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a linger that reaches its maximum duration with a background child unsettled parks the rows orphaned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("P21: a linger has no clock: every long timer fired, a background child still unsettled keeps it, and only an event ends it", async () => {
     const fake = await inproc(0.4);
     const seeded = mk({ ...inprocArgs, prompt: "plain" });
     const first = start(seeded);
@@ -2365,14 +2393,36 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop hand-back, children and sync bookkeep
         orphanChildrenOfTask: (taskId) => void orphaned.push(taskId),
       }),
     );
-    cleanups.push(__forTest.setTimings({ lingerMaxMs: 3000 }));
+    // A fake clock: every timer of an hour or more that anything arms from here on is captured, and fired by hand
+    // below, which is what a day passing would do.
+    const HOUR = 60 * 60_000;
+    const realSetTimeout = globalThis.setTimeout;
+    const longTimers: Array<() => void> = [];
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (typeof ms === "number" && ms >= HOUR) {
+        longTimers.push(fn);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(fn, ms, ...(rest as []));
+    }) as typeof setTimeout;
+    cleanups.push(() => {
+      globalThis.setTimeout = realSetTimeout;
+    });
     const { prompt: _p, title: _t, resumeSessionId: _r, ...rest } = h0.args;
     const h = attachOpencodeServerLinger({ ...rest, sessionId: sid });
     liveTurns.push(h);
     await waitFor(() => pending(h0.taskId).length === 1, 10_000, "the live child's card");
     expect(h.lingering()).toBe(true);
-    await waitFor(() => !h.lingering(), 15_000, "the linger to reach its maximum duration");
-    expect(orphaned).toEqual([h0.taskId]);
+    // Advance the clock a long way: whatever was armed fires, and nothing ends the linger or parks a row.
+    for (const fire of longTimers.splice(0)) fire(); // an expiry handler leaves the linger synchronously, so nothing needs waiting for
+    await new Promise<void>((r) => setImmediate(r));
+    expect(h.lingering()).toBe(true);
+    expect(orphaned).toEqual([]);
+    expect(pending(h0.taskId).length).toBe(1);
+    // An event ends it: the owner disposes the handle.
+    globalThis.setTimeout = realSetTimeout;
+    await h.dispose();
+    expect(h.lingering()).toBe(false);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a boot-time linger that can't start its server parks the task's child rows orphaned", async () => {

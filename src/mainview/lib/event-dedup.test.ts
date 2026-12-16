@@ -198,7 +198,7 @@ describe("eventDedupKey / createEventDeduper — image-attachment echo/twin coll
     expect(d.accept(twinEv)).toBe(false);
   });
 
-  test("same twin, but carrying \\r newlines (tmux paste-buffer artifact), is still rejected as a dup", () => {
+  test("same twin, but carrying \\r newlines (legacy tmux paste-buffer artifact), is still rejected as a dup", () => {
     const live = `[${IMG_NAME}] I got this\n\nReferenced files/folders:\n- ${IMG_PATH}`;
     const twinCR = `[Image #1][${IMG_NAME}] I got this\r\rReferenced files/folders:\r-`;
 
@@ -283,7 +283,7 @@ describe("eventDedupKey / createEventDeduper — pasted-content echo/twin collap
     expect(eventDedupKey(live)).toBe(eventDedupKey(twinEv));
   });
 
-  test("live echo also collapses with a wrapped-only twin (no lead-in — e.g. claude's wrapping flag firing on a send that predates the lead-in feature, or a non-claude-tmux send path)", () => {
+  test("live echo also collapses with a wrapped-only twin (no lead-in — e.g. claude's wrapping flag firing on a send that predates the lead-in feature, or a send path that is not claude's)", () => {
     const body = "another pasted paragraph, long enough to get wrapped on its own";
     const twin = wrapPastedContent("beef", body);
 
@@ -296,7 +296,7 @@ describe("eventDedupKey / createEventDeduper — pasted-content echo/twin collap
     expect(d.accept(twinEv)).toBe(false);
   });
 
-  test("collapse still holds when the twin's pasted body carries bare \\r newlines (tmux paste-buffer artifact) — the wrapper's own newlines stay \\n", () => {
+  test("collapse still holds when the twin's pasted body carries bare \\r newlines (legacy tmux paste-buffer artifact) — the wrapper's own newlines stay \\n", () => {
     const bodyLF = "line one of a multi-line paste\nline two of a multi-line paste";
     const bodyCR = bodyLF.replace(/\n/g, "\r");
     const twinCR = `${AGETOR_PASTE_LEAD_IN}\n${wrapPastedContent("cafe", bodyCR)}`;

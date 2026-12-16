@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -7,7 +7,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // (`startTask`), docs/plans/claude-enter-to-confirm-prompts.md SC9 / T3 / T7,
 // owner decisions D5–D7. A stub `claude` answers `claude auth status` from
 // marker files in the account's CLAUDE_CONFIG_DIR, so each account's login
-// state is scripted; the fake driver runs the turn, so no real CLI or tmux is
+// state is scripted; the fake driver runs the turn, so no real CLI is
 // touched.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -19,7 +19,7 @@ import type { Task } from "../shared/types.ts";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-claude-login-preflight-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 // `bun test` runs every file in one process: restore every env var in afterAll.
-const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_TMUX_BIN"] as const;
+const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 /** What the logged-out JSON carries besides `loggedIn` (the real one has the
@@ -34,7 +34,6 @@ const stub = (name: string, body: string): string => {
   return p;
 };
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
-process.env.AGETOR_TMUX_BIN = stub("tmux", "exit 1");
 process.env.AGETOR_CLAUDE_BIN = stub(
   "claude",
   [

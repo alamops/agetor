@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -18,7 +18,6 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-multi-repo-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 type Mods = {
@@ -52,8 +51,8 @@ async function load(): Promise<Mods> {
   return mods;
 }
 
-/** Simulate what a claude spawn leaves in a multi-repository workspace root:
- *  `ensureInstalledForCwd` writes `<workspace>/.claude/settings.local.json`.
+/** Simulate what a claude spawn of an earlier build left in a multi-repository
+ *  workspace root: `<workspace>/.claude/settings.local.json`.
  *  Teardown must prune this agetor-owned scratch, or the non-empty root stays
  *  behind forever (review M4). */
 function seedClaudeScratch(workspace: string): void {

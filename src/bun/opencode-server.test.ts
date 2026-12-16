@@ -1,64 +1,17 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { setupOpencodeServerSuite } from "./opencode-server-test-util.ts";
 
-// Split from direct-host tests (opencode-server-direct.test.ts) so CI runs both
-// host suites in parallel (~35 s + ~29 s instead of ~64 s serial).
-const { STUB_ROOT, useRealTmux, setEnv, waitFor, __forTest } = await setupOpencodeServerSuite("tmux");
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("bounded external calls (S8)", () => {
-  const dir = mkdtempSync(path.join(STUB_ROOT, "bounded-"));
-  const alivePid = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  afterEach(() => {
-    useRealTmux();
-    __forTest.restoreDefaults();
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a wedged tmux has-session is 'unknown' (never proof of death) and the client is killed", async () => {
-    const pidFile = path.join(dir, "has-session.pid");
-    const wrapper = path.join(dir, "tmux-hang");
-    writeFileSync(wrapper, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
-    chmodSync(wrapper, 0o755);
-    setEnv("AGETOR_TMUX_BIN", wrapper);
-    __forTest.setTmuxTimeoutMs(1_000);
-    const t0 = Date.now();
-    expect(await __forTest.tmuxHasSession("agetor-ocsrv-anything")).toBe("unknown");
-    expect(Date.now() - t0).toBeLessThan(5_000);
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    await waitFor(() => !alivePid(pid));
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a wedged ps yields an empty table, so nothing is signalled", async () => {
-    const pidFile = path.join(dir, "ps.pid");
-    const wrapper = path.join(dir, "ps-hang");
-    writeFileSync(wrapper, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
-    chmodSync(wrapper, 0o755);
-    __forTest.setPsBin(wrapper);
-    __forTest.setTmuxTimeoutMs(1_000); // room for the wrapper to start on a loaded machine
-    const t0 = Date.now();
-    expect((await __forTest.processTable()).size).toBe(0);
-    expect(Date.now() - t0).toBeLessThan(5_000);
-    await waitFor(() => !alivePid(Number(readFileSync(pidFile, "utf8"))));
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a healthy ps still lists processes", async () => {
-    const table = await __forTest.processTable();
-    expect(table.get(process.pid)).toBe(process.ppid);
-  });
-});
+// Split from direct-host tests (opencode-server-direct.test.ts) so CI runs both host suites in parallel. The host suite
+// is split again so each file fits CI's unit limit: this file runs its `lifecycle` part, opencode-server-adopt.test.ts
+// and opencode-server-restart.test.ts the other two (`setupOpencodeServerSuite`).
+const { __forTest } = await setupOpencodeServerSuite("host", ["lifecycle"]);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the health probe reads a capped body (S13)", () => {
   afterEach(() => {
@@ -168,5 +121,25 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("id handling", () => {
     expect(out).not.toContain("Zm9v");
     expect(out).not.toContain("sekret!");
     expect(__forTest.redact('{"password":"q1","OPENCODE_PASSWORD": "q2"}')).toBe('{"password":"[redacted]","OPENCODE_PASSWORD": "[redacted]"}');
+  });
+});
+
+// Bun 1.3.10 implements `expect(p).rejects` and `.resolves` by running the event loop from inside the matcher call. This suite's
+// promises connect to real agent hosts (`Bun.connect`), and after connects made inside that nested loop the runtime segfaulted at a
+// later connect, which took the whole file down (review B3d). The suite awaits the promise itself instead (`expectRejects`).
+describe("the manager's suite never awaits through bun's .rejects or .resolves (B3d)", () => {
+  // The test's name predates the split: every file that imports the suite is read, however many there are.
+  test("neither this file's suite nor its two entry files use them", () => {
+    const util = "opencode-server-test-util.ts";
+    const entries = readdirSync(import.meta.dir).filter(
+      (n) => n.endsWith(".test.ts") && readFileSync(path.join(import.meta.dir, n), "utf8").includes(`from "./${util}"`),
+    );
+    expect(entries).toEqual(
+      expect.arrayContaining(["opencode-server-adopt.test.ts", "opencode-server-direct.test.ts", "opencode-server-restart.test.ts", "opencode-server.test.ts"]),
+    );
+    const files = [util, ...entries];
+    // Over the whole file: a chain wrapped onto the next line counts too (N36).
+    const uses = files.filter((file) => /\)\s*\.(rejects|resolves)\s*\./.test(readFileSync(path.join(import.meta.dir, file), "utf8")));
+    expect(uses).toEqual([]);
   });
 });

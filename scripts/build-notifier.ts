@@ -13,7 +13,7 @@
 // pass accepts it.
 //
 // Idempotent: skips when the built exe is newer than both sources AND was
-// signed with the identity we'd use now (mirrors fetch-tmux.ts).
+// signed with the identity we'd use now (mirrors build-disclaim.ts).
 
 import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile, readFile, copyFile, rm } from "node:fs/promises";
@@ -66,7 +66,7 @@ async function run(cmd: string[], opts: { silent?: boolean } = {}): Promise<stri
 
 async function main() {
   if (process.platform !== "darwin") {
-    // Same reasoning as fetch-tmux.ts: electrobun's dev watcher fs.watch()es
+    // Same reasoning as build-disclaim.ts: electrobun's dev watcher fs.watch()es
     // every `copy` source dir (including vendor/notifier) unconditionally,
     // so a missing dir crashes `bun run dev` with ENOENT on non-macOS.
     await mkdir(OUT_DIR, { recursive: true });

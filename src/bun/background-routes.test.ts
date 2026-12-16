@@ -28,7 +28,6 @@ const ENV_KEYS = [
   "AGETOR_FAKE_REMOTE_ACCESS",
   "AGETOR_CLAUDE_BIN",
   "AGETOR_CODEX_BIN",
-  "AGETOR_TMUX_BIN",
 ] as const;
 const savedEnv: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
@@ -38,7 +37,6 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Keep every harness probe cheap and local: no real CLI is ever spawned.
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 const HEADLESS = "http://127.0.0.1:4483";
 const NATIVE = "http://127.0.0.1:4484";
 
@@ -50,6 +48,7 @@ let FAKE_FILE = "";
 let SUPERVISOR_FILE = "";
 
 const shutdownRequests: ("stop" | "handoff")[] = [];
+const shutdownStopTasks: Array<boolean | undefined> = [];
 let nativeQuits = 0;
 
 let servers: { stop: () => void }[] = [];
@@ -68,8 +67,9 @@ beforeAll(async () => {
   const { CLI_TOKEN } = await import("./api-config.ts");
   process.env.AGETOR_API_PORT = "4483";
   const headless = startApiServer({
-    onShutdownRequest: (mode) => {
+    onShutdownRequest: (mode, opts) => {
       shutdownRequests.push(mode);
+      shutdownStopTasks.push(opts?.stopTasks);
     },
   }) as unknown as { stop: () => void };
   process.env.AGETOR_API_PORT = "4484";
@@ -104,10 +104,12 @@ beforeEach(async () => {
   if (SUPERVISOR_FILE) rmSync(SUPERVISOR_FILE, { force: true });
   preferences.set(REMOTE_ACCESS_PREF_KEY, "off");
   shutdownRequests.length = 0;
+  shutdownStopTasks.length = 0;
   nativeQuits = 0;
   // Drain a flag a previous test left armed (one-shot, module-level).
   quitGuard.consumeForceQuit();
   quitGuard.consumeQuitCompletely();
+  quitGuard.consumeQuitStopTasks();
 });
 
 afterEach(() => {
@@ -631,6 +633,46 @@ describe("POST /daemon/shutdown mode", () => {
     expect(consumeQuitCompletely()).toBe(false);
   });
 
+  test("stopTasks (agetor daemon stop --stop-tasks) reaches the headless shutdown only as a true `stop`; the default keeps the tasks", async () => {
+    const cases: Array<{ body?: unknown; raw?: string; want: boolean }> = [
+      { body: { mode: "stop", stopTasks: true }, want: true },
+      { body: { stopTasks: true }, want: true },
+      { body: { mode: "stop" }, want: false },
+      { body: { mode: "stop", stopTasks: "true" }, want: false },
+      { body: { mode: "stop", stopTasks: 1 }, want: false },
+      { body: { mode: "handoff", stopTasks: true }, want: false },
+      { raw: "garbage", want: false },
+      { want: false },
+    ];
+    let expected = 0;
+    for (const c of cases) {
+      const res = await req(HEADLESS, "POST", "/daemon/shutdown", { token: cli, ...(c.body !== undefined ? { body: c.body } : {}), ...(c.raw !== undefined ? { raw: c.raw } : {}) });
+      expect(res.status).toBe(200);
+      // The answer says whether the core took the request (`agetor daemon stop --stop-tasks` words its output by it).
+      expect(await res.json()).toEqual(c.want ? { ok: true, stopTasks: true } : { ok: true });
+      expected++;
+      await waitFor(() => shutdownRequests.length >= expected);
+    }
+    expect(shutdownStopTasks.map((v) => v === true)).toEqual(cases.map((c) => c.want));
+  });
+
+  test("on the app, stopTasks asks the quit to stop the tasks (the dialog still decides when tasks run); without it nothing is asked", async () => {
+    const { consumeQuitStopTasks } = await import("./quit-guard.ts");
+    const before = nativeQuits;
+    expect((await req(NATIVE, "POST", "/daemon/shutdown", { token: cli, body: { mode: "stop" } })).status).toBe(200);
+    await waitFor(() => nativeQuits > before);
+    expect(consumeQuitStopTasks()).toBe(false);
+    const asked = await req(NATIVE, "POST", "/daemon/shutdown", { token: cli, body: { mode: "stop", stopTasks: true } });
+    expect(asked.status).toBe(200);
+    // S44: the app does not say it took the request (its dialog decides), so the CLI cannot report the tasks as stopping.
+    expect(await asked.json()).toEqual({ ok: true, tasksDecidedBy: "app" });
+    await waitFor(() => nativeQuits > before + 1);
+    expect(consumeQuitStopTasks()).toBe(true);
+    expect(consumeQuitStopTasks()).toBe(false); // one-shot
+    // The CLI token never arms the force-quit bypass: a stop that asks for the tasks to stop still goes through the confirm.
+    expect(quitGuard.consumeForceQuit()).toBeNull();
+  });
+
   test("requires a token", async () => {
     const res = await req(HEADLESS, "POST", "/daemon/shutdown", { token: null, body: { mode: "handoff" } });
     expect(res.status).toBe(401);
@@ -639,42 +681,60 @@ describe("POST /daemon/shutdown mode", () => {
   });
 });
 
-// -- /app/force-quit {completely} --------------------------------------------
+// -- /app/force-quit {tasks, completely} -------------------------------------
 
-describe("POST /app/force-quit completely", () => {
-  test("{completely:true} arms a complete quit and queues the native quit", async () => {
-    const res = await req(NATIVE, "POST", "/app/force-quit", { body: { completely: true } });
+describe("POST /app/force-quit tasks and completely", () => {
+  test("{tasks:'keep', completely:true} arms a complete quit that keeps the tasks and queues the native quit", async () => {
+    const res = await req(NATIVE, "POST", "/app/force-quit", { body: { tasks: "keep", completely: true } });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     await waitFor(() => nativeQuits > 0);
-    expect(quitGuard.consumeForceQuit()).toEqual({ completely: true });
+    expect(quitGuard.consumeForceQuit()).toEqual({ completely: true, tasks: "keep" });
     // One-shot: the flag is spent.
     expect(quitGuard.consumeForceQuit()).toBeNull();
   });
 
-  test("no body, or a non-true value, arms a plain quit-anyway", async () => {
-    for (const opts of [{}, { raw: "garbage" }, { body: { completely: "true" } }, { body: { completely: 1 } }]) {
+  test("{tasks:'stop'} arms Stop all and quit (a plain quit otherwise)", async () => {
+    const res = await req(NATIVE, "POST", "/app/force-quit", { body: { tasks: "stop" } });
+    expect(res.status).toBe(200);
+    await waitFor(() => nativeQuits > 0);
+    expect(quitGuard.consumeForceQuit()).toEqual({ completely: false, tasks: "stop" });
+  });
+
+  test("a missing or invalid `tasks` is a 400 that arms nothing and quits nothing", async () => {
+    for (const opts of [{}, { raw: "garbage" }, { body: {} }, { body: { completely: true } }, { body: { tasks: "STOP" } }, { body: { tasks: true } }, { body: { tasks: 1 } }, { body: { tasks: "" } }, { body: { tasks: ["stop"] } }, { body: null }]) {
       const res = await req(NATIVE, "POST", "/app/force-quit", opts);
+      expect(res.status, JSON.stringify(opts)).toBe(400);
+      expect(typeof ((await res.json()) as { error: string }).error).toBe("string");
+      expect(quitGuard.consumeForceQuit()).toBeNull();
+    }
+    await Bun.sleep(30);
+    expect(nativeQuits).toBe(0);
+  });
+
+  test("`completely` that is not exactly true arms a plain quit-anyway", async () => {
+    for (const completely of ["true", 1, undefined]) {
+      const res = await req(NATIVE, "POST", "/app/force-quit", { body: { tasks: "keep", completely } });
       expect(res.status).toBe(200);
-      expect(quitGuard.consumeForceQuit()).toEqual({ completely: false });
+      expect(quitGuard.consumeForceQuit()).toEqual({ completely: false, tasks: "keep" });
     }
     // Each call queued a native quit on the next tick; let them all land so
     // they can't leak into the next test's counter.
-    await waitFor(() => nativeQuits >= 4);
+    await waitFor(() => nativeQuits >= 3);
   });
 
-  test("a repeat call is a no-op and never changes the mode the first one chose", async () => {
-    await req(NATIVE, "POST", "/app/force-quit", { body: { completely: true } });
-    const second = await req(NATIVE, "POST", "/app/force-quit", { body: { completely: false } });
+  test("a repeat call is a no-op and never changes the choice the first one made", async () => {
+    await req(NATIVE, "POST", "/app/force-quit", { body: { tasks: "stop", completely: true } });
+    const second = await req(NATIVE, "POST", "/app/force-quit", { body: { tasks: "keep", completely: false } });
     expect(await second.json()).toEqual({ ok: true, alreadyArmed: true });
     await waitFor(() => nativeQuits > 0);
     await Bun.sleep(30);
     expect(nativeQuits).toBe(1);
-    expect(quitGuard.consumeForceQuit()).toEqual({ completely: true });
+    expect(quitGuard.consumeForceQuit()).toEqual({ completely: true, tasks: "stop" });
   });
 
   test("the CLI token is refused as desktop-only and arms nothing", async () => {
-    const res = await req(NATIVE, "POST", "/app/force-quit", { token: cli, body: { completely: true } });
+    const res = await req(NATIVE, "POST", "/app/force-quit", { token: cli, body: { tasks: "stop", completely: true } });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { code: string }).code).toBe("desktop-only");
     expect(quitGuard.consumeForceQuit()).toBeNull();
@@ -682,7 +742,7 @@ describe("POST /app/force-quit completely", () => {
   });
 
   test("headless answers 501 and arms nothing", async () => {
-    const res = await req(HEADLESS, "POST", "/app/force-quit", { body: { completely: true } });
+    const res = await req(HEADLESS, "POST", "/app/force-quit", { body: { tasks: "stop", completely: true } });
     expect(res.status).toBe(501);
     expect(quitGuard.consumeForceQuit()).toBeNull();
   });

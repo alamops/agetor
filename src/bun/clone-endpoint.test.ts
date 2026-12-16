@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,7 +21,7 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Distinct from other server-test ports so parallel test runs don't fight.
 process.env.AGETOR_API_PORT = "4437";
 // The auto-created ELI5 task is started for real — route it into the fake
-// claude driver so no tmux session or claude binary is involved.
+// claude driver so no real agent session or claude binary is involved.
 const savedClaudeDriver = process.env.AGETOR_CLAUDE_DRIVER;
 const savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";

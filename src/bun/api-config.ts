@@ -3,12 +3,12 @@ import { randomBytes } from "node:crypto";
 /**
  * Localhost HTTP API config, factored out of `server.ts` so submodules can
  * read it without importing the full server (which would create a cycle:
- * server → orchestrator → claude-tmux → server).
+ * server → orchestrator → a driver → server).
  *
  *   • `getApiPort()` reads from `AGETOR_API_PORT` (defaults to 4317) on each
  *     call — important because tests set the env var lazily and the module
  *     graph caches imports across files; freezing the port at module load
- *     would lock in whichever test file imported claude-tmux first.
+ *     would lock in whichever test file imported the module first.
  *   • `resolveApiHost()` reads the HEADLESS core's bind address from
  *     `AGETOR_API_HOST` (defaults to `127.0.0.1`) on each call, for the same
  *     reason. Loopback is the default and the intended setup; a wildcard bind

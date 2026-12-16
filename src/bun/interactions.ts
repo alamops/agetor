@@ -6,10 +6,11 @@ import { randomUUID } from "node:crypto";
 // and a failure is logged, never thrown into a registration or an answer.
 import { insertCursorAsk, op, resolveCursorAsk, runs, tasks } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
+import { cursorToolLineUuid } from "./cursor-events.ts";
 import { joinAnswerNote, REPLY_TEXT_MAX } from "../shared/answer-note.ts";
 import { questionText } from "../shared/cursor-ask.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
-import { redactPaneSecrets } from "./claude-prompt-screens.ts";
+import { redactSecrets } from "./redact-secrets.ts";
 import type { RunEvent } from "../shared/types.ts";
 import type {
   AntigravityAskField,
@@ -19,21 +20,15 @@ import type {
 
 /**
  * In-process registry for user interactions an agent needs to drive through
- * agetor's UI: scraper-sourced AskUserQuestion / ExitPlanMode modals,
- * unstructured tmux-pane prompts, and fx's ACP `session/request_permission`
- * calls. Each follows the same shape — a localhost POST, a scraper-driven
- * send-keys sequence, or a driver awaiting an RPC reply — held open via a
- * Promise (or a no-op resolve, for the scraper-sourced kinds) until the user
+ * agetor's UI: AskUserQuestion and permission, plan and MCP cards of a Claude agent host, and the
+ * ACP permission and question calls of the other agents. Each is held open via a
+ * Promise (or a no-op resolve, for the cards an agent host answers itself) until the user
  * answers.
  *
  * Everything here is in-memory. Pending interactions don't survive an agetor
- * restart, by design: on boot we reattach or orphan `agetor-*` tmux sessions
- * (we never blind-kill), so the children waiting on these promises are
- * re-derived from the live pane rather than persisted. fx has no reattach
- * path at all (`fx-acp.ts` is a plain piped-stdio child, not tmux-hosted) —
- * a restart simply kills the driver and its pending card dies with it, same
- * in-memory-only discipline, just with no live process left to re-derive
- * anything from.
+ * restart, by design: Claude, fx, Cursor and Antigravity run on an agent host: a card of theirs dies with the core, and the
+ * replay of the host's log makes it again with the same id (`fxCardId`,
+ * `antigravityCardId`, the host's request id) unless the log shows it answered.
  *
  * Settlement single-source-of-truth: for the two kinds with a real awaiter
  * (`tmux_prompt`, `fx_permission`), exactly one of three paths resolves any
@@ -43,53 +38,34 @@ import type {
  * Whichever gets there first deletes the map entry, so the other two become
  * no-ops (`answer*` returns `false` / the id is already gone) — no request
  * is ever answered twice.
+ *
+ * `tmux_prompt` is the kept NAME of the card kind (the `tmux-prompts` route and the phone protocol carry it): a card of
+ * a Claude agent host with the choices its request offers (permission, plan, MCP link, sign-in).
  */
 
 export type InteractionKind =
-  | "ask_questions"   // claude built-in AskUserQuestion (scraper-sourced)
-  | "tmux_prompt"     // unstructured in-REPL prompt detected by scraping the tmux pane
+  | "ask_questions"   // claude built-in AskUserQuestion
+  | "tmux_prompt"     // a permission, plan, MCP or sign-in card of a Claude agent host (the name is kept: phone protocol)
   | "fx_permission";  // fx ACP session/request_permission (real in-process awaiter)
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Claude built-in AskUserQuestion (scraper-sourced).
+ * Claude built-in AskUserQuestion.
  *
- * AskUserQuestion's tool body is "block until the human answers in the TUI".
- * Since agetor drives claude detached in tmux, that native Ink modal is
- * invisible to the user. The scraper in `claude-tmux.ts` detects it on the
- * pane and parses the structured `questions` out of it (claude does not write
- * the tool_use to the JSONL while the modal is open, so the pane is the only
- * live source), then surfaces it as a structured card. The answer is driven
- * back as keystrokes (`planAskAnswers` + `driveAskAnswers`) — a typed custom
- * answer goes into the modal's native `Type something` row via `send-keys -l`.
- * Only what can't be driven takes the message-mode fallback: custom text that
- * is multiline, over-long or carries control characters (`unsafe-custom`),
- * custom text for a question with no `Type something` row (`no-type-row`), an
- * empty answer, an unknown option or an arity mismatch (all decided by
- * `planAskAnswers`), and a drive whose typed step could not be delivered or
- * verified (`driveAskAnswers` returning `"typed-abort"`). That fallback
- * dismisses the modal (`dismissAskModalForMessage`: Escape, verify it left the
- * pane, clear a leftover composer draft) and sends a follow-up turn. There is
- * no blocking hook curl.
+ * AskUserQuestion's tool body is "block until the human answers". The agent host
+ * (`claude-sdk-driver.ts`) holds the question open and the card is registered from its request; the answer route
+ * sends the host an `answer` command (`answerHostQuestions`). There is no blocking hook curl.
  * ────────────────────────────────────────────────────────────────────────── */
 
 /** One question inside an AskUserQuestion tool call (claude code shape). */
 export interface AskQuestion {
-  /** Cursor `questions[].id`. Absent on scraper cards. */
+  /** Cursor `questions[].id`. Absent on Claude cards. */
   id?: string;
   question: string;
   header?: string;
   multiSelect?: boolean;
   /** `preview` is the multi-line code/text block claude attaches to an option
-   *  (rendered as a side box in the TUI). Two sources can populate it: the JSONL
-   *  tool_use (available only after the modal is answered, so in practice not
-   *  while the card is live), and the live pane scrape, which grows the pane and walks each option to read its panel
-   *  (see `collectAskQuestionsFromPane`). */
+   *  (rendered as a side box in the TUI); it arrives with the request of an agent host. */
   options: Array<{ id?: string; label: string; description?: string; preview?: string }>;
-  /** Live-pane scrapes only: whether the modal has an inline "Type something"
-   *  row for a typed custom answer. `false` for the preview layout (bare
-   *  `Chat about this`), where typed characters would act as hotkeys; absent
-   *  means unknown / the normal layout. */
-  hasTypeRow?: boolean;
   /** OpenCode and Antigravity form cards: whether this field accepts typed free
    *  text next to (or instead of) its options. Absent on every other source. */
   allowCustom?: boolean;
@@ -110,15 +86,17 @@ export interface AskQuestionsRequest {
   questions: AskQuestion[];
   createdAt: number;
   /**
-   * How the answer is delivered. `"scraper"` is Claude's pane modal
-   * (keystrokes via `planAskAnswers` + `driveAskAnswers`). `"cursor"` is an
+   * How the answer is delivered. `"claude-fake"` is the question of the fake Claude driver (`agents.ts`, tests and e2e only):
+   * the answer route hands the answer to the fake turn that holds it. `"cursor"` is an
    * ACP `cursor/ask_question` awaiter: the answer route resolves the promise
    * instead of sending keys. `"opencode"` is an OpenCode v2 form: the answer
    * route resolves the driver's awaiter and the driver replies to the server.
    * `"antigravity"` is an `agy` ACP elicitation form: the same shape, answered
-   * back to the driver's awaiter as the elicitation reply.
+   * back to the driver's awaiter as the elicitation reply. `"claude-host"` is an
+   * `AskUserQuestion` an agent host holds open (`claude-sdk-driver.ts`): the answer
+   * route sends an `answer` command to the host.
    */
-  source?: "scraper" | "cursor" | "opencode" | "antigravity";
+  source?: "claude-fake" | "cursor" | "opencode" | "antigravity" | "claude-host";
   /** Cursor tool title (`args.title`). Omitted when the call set none. */
   title?: string;
   /** Raw Cursor tool-call id. Stored for the row key; never a URL segment. */
@@ -132,8 +110,7 @@ export interface AskQuestionsRequest {
    */
   delivery?: "live" | "restart-followup";
   followupCause?: "restart" | "child-exit";
-  /** Pane fingerprint — used by the scraper for two-tick stability, dup
-   *  suppression, and auto-cancel when the modal leaves the pane. */
+  /** The request's identity (the fake driver's, or the host card's). */
   fingerprint?: string;
   /** Form cards (OpenCode, Antigravity): true when at least one field takes
    *  typed free text (each question carries its own `allowCustom`). */
@@ -170,25 +147,17 @@ export interface AskQuestionsAnswer {
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Tmux pane scraper (catch-all for prompts the hook never sees).
- *
- * Some Claude REPL prompts — plan-mode safety dialogs that bypass hooks,
- * `acceptEdits` + Bash, `/login`, model picker, auth re-prompts — never
- * surface through PreToolUse. The scraper in `claude-tmux.ts` regex-matches
- * the visible pane and registers one of these for each detected prompt.
- * Answering ships the choice's `key` (typically `"1"`/`"2"`/`"3"` for
- * numbered modals or `"y"`/`"n"` for y/N prompts) back to claude via
- * `tmux send-keys` so the modal dismisses without the user touching tmux.
+ * `tmux_prompt` cards: the permission, plan, MCP link and sign-in requests of a Claude agent host (the kind keeps its
+ * name; the app, the CLI, the TUI and the phone answer it through `/tmux-prompts/:id/answer`).
  * ────────────────────────────────────────────────────────────────────────── */
 
 export interface TmuxPromptChoice {
-  /** The literal keystroke(s) to send. Numbered modals expect a single
-   *  digit; y/N prompts expect a single letter.
+  /** The recorded key of the choice (`"1"`, `"2"`, …): the answer route looks it up in the card's choices.
    *
    *  RESERVED: keys starting with `__` are sentinels for the resolver
-   *  (`__external__` for scraper-detected dismissals, `__cancelled__`
+   *  (`__external__` for a card the host withdrew, `__cancelled__`
    *  for run-teardown). `registerTmuxPrompt` rejects choices using a
-   *  reserved key so a future matcher can't accidentally collide. */
+   *  reserved key so a request can't accidentally collide. */
   key: string;
   /** Display label shown on the UI button. */
   label: string;
@@ -206,104 +175,27 @@ export interface TmuxPromptRequest {
    *  list) don't have to resolve the step row themselves. Absent for an
    *  ordinary task. */
   pipelineParentId?: string;
-  /** Verbatim trailing slice of the tmux pane that matched a known prompt
-   *  signature. Rendered as monospace in the UI so the user sees exactly
-   *  what claude is asking. */
+  /** The text the card shows, as monospace: what the request asks (the tool and its input, the plan, the MCP link).
+   *  Every card's text passes `redactSecrets` at registration. */
   paneText: string;
   choices: TmuxPromptChoice[];
-  /** 0-based index of the choice the scraper saw as currently selected
-   *  (the `❯`/`›` cursor line) at registration time. The dismissal path
-   *  uses this to compute how many `Down`/`Up` arrow presses to send
-   *  before Enter — claude's Ink select-input only responds to arrow
-   *  keys, not digit hotkeys. Permission modals default the cursor to
-   *  option 1 (index 0), but selection modals (model picker, auth re-
-   *  prompts) open with the cursor on the *current* value, which can be
-   *  anywhere. Undefined for prompts where arrow nav doesn't apply
-   *  (y/N modals — the literal `y`/`n` keystroke goes in directly). */
-  cursorIndex?: number;
-  /** Which arrow-key pair the dismissal path presses to walk the cursor
-   *  from `cursorIndex` to the chosen index. `undefined`/`"vertical"` ⇒
-   *  `Down`/`Up` (Ink select-input: permission modals, numbered pickers).
-   *  `"horizontal"` ⇒ `Right`/`Left` (claude 2.1.245's `/effort` slider,
-   *  which reads "←/→ to adjust · Enter to confirm"). */
-  nav?: "vertical" | "horizontal";
-  /** Key that confirms the highlighted choice on the arrow-nav path in
-   *  place of Enter — `undefined` for every modal but claude 2.1.245's bare
-   *  `/model` picker, whose footer offers `s to use this session only`
-   *  alongside the default `Enter to set as default`. A card click through
-   *  agetor must not mutate the user's *global* claude default the way a
-   *  plain Enter there would; `task.model` still syncs from claude's own
-   *  `<local-command-stdout>` regardless of which key confirmed the picker
-   *  (docs/plans/model-effort-local-command-turns.md §2, §8 Q6). Set by
-   *  `matchNumberedModal` (claude-tmux.ts) whenever the footer text is
-   *  present — evidence-gated, not a `/model`-specific special case — and
-   *  consumed by `dismissTmuxPrompt`'s `ctx.confirmKey`. Deliberately not
-   *  mirrored into the webview (`src/mainview/lib/api.ts`): the UI never
-   *  reads it, same as `nav`. */
-  confirmKey?: string;
-  /** Stable hash of the matched block — used to debounce duplicate
-   *  registrations across consecutive scrapes and to detect external
-   *  dismissal (the prompt disappeared from the pane). */
+  /** The request's identity: a card is registered once per fingerprint, and a replay of the same request is the same card. */
   fingerprint: string;
   createdAt: number;
-  /** True when this card is the fallback for a prompt no real matcher
-   *  parsed — `choices` is empty and there's no keystroke path back into
-   *  the pane. The UI renders a distinct "answer it in the terminal" card
-   *  instead of choice buttons; the answer route still accepts only
-   *  `__external__` / `__cancelled__` since there are no real choices to
-   *  validate against. */
-  unparsable?: boolean;
-  /** DISPLAY-ONLY: the pane's widget renders its rows without `N.` prefixes,
-   *  so the card must hide the synthetic keys too (set by
-   *  `matchUnnumberedModal` — issue #298's Chrome startup prompt). The
-   *  `choices[].key` values themselves stay 1-based and are what the answer
-   *  route validates and `dismissTmuxPrompt` navigates with; this flag never
-   *  reaches a keystroke or a fingerprint. Consumed in the webview through
-   *  `tmuxChoiceLabel` (src/mainview/lib/tmux-prompt.ts). */
-  hideKeys?: boolean;
-  /** What the card asks of the user. Absent ≡ `"choice"` (one button per
-   *  `choices` row, or the unparsable "answer it in the terminal" card).
-   *  `"enter"` is an Enter-only screen (`Login successful. Press Enter to
-   *  continue…`): no choices, one Continue action that sends a single Enter.
-   *  `"code"` is the OAuth `Paste code here if prompted >` screen: no choices,
-   *  one text box whose value is typed into the pane. Neither is ever
-   *  answered automatically. Both carry empty `choices` and are never
-   *  `unparsable` (docs/architecture/harness-claude-code.md). */
-  answerKind?: "choice" | "enter" | "code";
-  /** True on a card re-registered because the dialog refused the first
-   *  confirm and now shows its "held" footer (`To add it, press ↓ to Yes,
-   *  then Enter`): the user's click did not take, choose again. */
-  held?: boolean;
-  /** Cursor-independent identity of the dialog this card was registered for.
-   *  It travels with the card (SSE, `/interactions/pending`) but no client
-   *  reads it; it holds nothing the card's `paneText` doesn't (the add-dir
-   *  path, or a hash). The card drive
-   *  re-reads the live pane and refuses to send a key unless the dialog on
-   *  screen has this same identity: the fingerprint of a menu includes its
-   *  cursor, which moves. Absent on a card the drive does not re-verify. */
-  identity?: string;
 }
-
-/** Answer sentinels for the two non-choice card kinds. The OAuth code itself
- *  never enters the registry: the promise resolves with `__code__`. */
-export const TMUX_ENTER_ANSWER = "__enter__";
-export const TMUX_CODE_ANSWER = "__code__";
 
 export interface TmuxPromptAnswer {
   /** Must equal one of the keys advertised on the request. The route
-   *  validates this before sending keystrokes to tmux. The sentinel
-   *  `"__external__"` is reserved for the scraper's auto-cancel path
-   *  (the prompt vanished from the pane on its own — e.g. user
-   *  attached to tmux and answered directly). */
+   *  validates this before the answer reaches the host. The sentinel
+   *  `"__external__"` is reserved for the withdrawal of a card by its host (the request ended on its own). */
   key: string;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
  * fx ACP `session/request_permission` (real in-process awaiter).
  *
- * Unlike the scraper-sourced kinds above, fx is a plain `Bun.spawn` child
- * speaking JSON-RPC over piped stdio (`fx-acp.ts`) — there is no tmux pane to
- * scrape and no keystroke path back in. `session/request_permission` blocks
+ * fx speaks JSON-RPC through its agent
+ * host (`fx-acp.ts`). `session/request_permission` blocks
  * fx's turn until agetor answers the RPC call, so this kind follows the
  * `tmux_prompt` structural pattern exactly: `registerFxPermission` hands the
  * driver a real Promise it awaits directly, and `answerFxPermission` resolves
@@ -410,6 +302,9 @@ interface TmuxPromptEntry {
 }
 interface FxPermissionEntry {
   req: FxPermissionRequest;
+  /** The promise `registerFxPermission` handed the driver (an fx or Antigravity card): a second registration of the same
+   *  card id (a replay of the request) returns it. */
+  answer?: Promise<FxPermissionAnswer>;
   /** For an OpenCode card this maps the fx-shaped answer onto the OpenCode
    *  one, so `cancelPendingForTask` settles both kinds through one call. */
   resolve: (answer: FxPermissionAnswer) => void;
@@ -469,7 +364,7 @@ type BroadcastFn = (req: AnyRequest, reason?: InteractionBroadcastReason) => voi
 let broadcast: BroadcastFn = () => { /* installed by the orchestrator */ };
 
 /** Carries the bare minimum the UI needs to drop a card whose interaction
- *  has been resolved server-side (auto-cancel from the scraper, tear-down
+ *  has been resolved server-side (withdrawn by its host, tear-down
  *  from `cancelPendingForTask`, route-driven answer, …). The UI filters
  *  its local interactions array on `id`. */
 export interface InteractionResolved {
@@ -492,7 +387,7 @@ let emitRunEvent: RunEventEmitter = () => { /* installed by the orchestrator */ 
  * The live child usually sends this as `tool_call_update` `completed`.
  * Cancel (Stop, archive, delete) and a fake answer have no such update,
  * so the block would stay forced open. A second write for the same tool
- * id is a no-op (`INSERT OR IGNORE` on `tool_call:<id>:completed`). A
+ * id is a no-op (`INSERT OR IGNORE` on `tool_call:<run>:<id>:completed`). A
  * missing run row is ignored: the card still resolves.
  */
 export function recordCursorAskToolResult(args: {
@@ -507,7 +402,8 @@ export function recordCursorAskToolResult(args: {
     content: args.content,
     isError: false,
   });
-  const lineUuid = `tool_call:${args.toolCallId}:completed`;
+  // The id the cursor driver writes for the same call's result: the second write is a no-op.
+  const lineUuid = cursorToolLineUuid(args.runId, args.toolCallId, "completed");
   // Fire-and-forget by design: callers are sync (cancelPendingForTask, a route
   // that does not need the row). `appendAndEmit` keeps this run's live sends in
   // id order; a missing run row (insert throws) is ignored like before.
@@ -578,7 +474,7 @@ export function setBroadcaster(fn: BroadcastFn): BroadcastFn {
  * Companion to `setBroadcaster` for the *removal* side: every `answer*`
  * call and `cancelPendingForTask` path emits one of these so the UI can
  * drop the resolved card without waiting for a polling refresh. Without
- * this, scraper auto-cancel and run-cancellation leave stale cards in
+ * this, a withdrawn card and run-cancellation leave stale cards in
  * the run panel until the user closes and reopens it. Returns the
  * previously installed fn, like `setBroadcaster`.
  */
@@ -675,24 +571,29 @@ function pipelineParentFor(taskId: string, cardId: string): { pipelineParentId?:
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * AskUserQuestion — scraper-sourced.
+ * AskUserQuestion of Claude.
  *
- * Claude renders its native Ink modal in the tmux pane. The scraper detects
- * it, parses the structured `questions` from the pane (the JSONL tool_use only
- * lands once the modal is answered, so it is never available while the card is
- * live), and registers it here. There is no blocking curl to resolve — the
- * answer route plans a keystroke sequence and drives it back into the pane,
- * then calls `resolveScrapedAskQuestions` to drop the card. The registry
- * entry's `resolve` is therefore a no-op.
+ * An agent host holds the question open and the driver registers its card here (`hostCard`: the id comes from the host's
+ * request id). The answer route sends the host the answer; the host's own `answered` record withdraws the card through
+ * `resolveAskQuestions`. The registry entry's `resolve` is therefore a no-op. The fake Claude driver registers a card
+ * with no `hostCard` (source `claude-fake`).
  * ────────────────────────────────────────────────────────────────────────── */
 
-export function registerScrapedAskQuestions(args: {
+export function registerAskQuestions(args: {
   taskId: string;
   runId: string;
   questions: AskQuestion[];
   fingerprint: string;
+  /** A card an agent host holds open (`claude-sdk-driver.ts`): its id comes from
+   *  the host's request id, so a restart re-creates the same card, and a second
+   *  register of a card that is already here returns it. */
+  hostCard?: { id: string };
 }): AskQuestionsRequest {
-  const id = randomUUID();
+  if (args.hostCard) {
+    const existing = askQuestions.get(args.hostCard.id);
+    if (existing) return existing.req;
+  }
+  const id = args.hostCard?.id ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -701,11 +602,11 @@ export function registerScrapedAskQuestions(args: {
     ...pipelineParentFor(args.taskId, id),
     questions: args.questions,
     createdAt: Date.now(),
-    source: "scraper",
+    source: args.hostCard ? "claude-host" : "claude-fake",
     fingerprint: args.fingerprint,
   };
-  // No awaiter — the answer is driven via send-keys, not a promise resolve.
-  askQuestions.set(id, { req, resolve: () => { /* scraper-sourced: no hook promise */ } });
+  // No awaiter: the host (or the fake turn) is told the answer by the route.
+  askQuestions.set(id, { req, resolve: () => { /* no hook promise */ } });
   noteCardRegistered(req.taskId);
   // The orchestrator's `emit` fan-out has no per-listener try/catch, so a
   // throwing listener must not strand this entry as a phantom pending card.
@@ -728,37 +629,21 @@ export function registerScrapedAskQuestions(args: {
 }
 
 /** Fetch a pending ask_questions request by id — the answer route needs the
- *  `questions` (to plan keystrokes) and `source` (to pick drive vs hook). */
+ *  `questions` and the `source` (which says who is told the answer). */
 export function getAskQuestionsById(id: string): AskQuestionsRequest | null {
   return askQuestions.get(id)?.req ?? null;
 }
 
-/** Every pending ask_questions request for a task. Used by the scraper to (a)
- *  gate registration (don't add a second card when one is already pending —
- *  e.g. a hook-sourced card during the 600s-timeout leak window) and (b)
- *  auto-cancel a scraper card once its fingerprint leaves the pane. */
+/** Every pending ask_questions request for a task. */
 export function activeAskQuestionsForTask(taskId: string): AskQuestionsRequest[] {
   const out: AskQuestionsRequest[] = [];
   for (const e of askQuestions.values()) if (e.req.taskId === taskId) out.push(e.req);
   return out;
 }
 
-/** Find a pending scraper-sourced ask_questions for the task by fingerprint —
- *  lets the scraper skip re-registering a modal that's already on a card. */
-export function findScrapedAskQuestionsByFingerprint(
-  taskId: string,
-  fingerprint: string,
-): AskQuestionsRequest | null {
-  for (const e of askQuestions.values()) {
-    if (e.req.taskId === taskId && e.req.fingerprint === fingerprint) return e.req;
-  }
-  return null;
-}
-
-/** Remove a scraper-sourced ask_questions card after its answer has been
- *  driven into the pane (or it was auto-cancelled). Idempotent; broadcasts
+/** Remove an ask_questions card after its answer was delivered (or the host withdrew it). Idempotent; broadcasts
  *  the resolution so the UI drops the card. */
-export function resolveScrapedAskQuestions(id: string): boolean {
+export function resolveAskQuestions(id: string): boolean {
   const entry = askQuestions.get(id);
   if (!entry) return false;
   askQuestions.delete(id);
@@ -767,6 +652,9 @@ export function resolveScrapedAskQuestions(id: string): boolean {
 }
 
 export interface RegisterCursorAskArgs {
+  /** The card's id when the driver derives one from the run and the request (`cursorCardId`): a replay of the request makes
+   *  the same card. Absent: a random id (the boot rebuild of an orphaned run's row). */
+  cardId?: string;
   taskId: string;
   runId: string;
   toolCallId: string;
@@ -777,6 +665,19 @@ export interface RegisterCursorAskArgs {
   followupCause?: "restart" | "child-exit";
   /** When false, the row already exists (boot rebuild). Default true. */
   persist?: boolean;
+}
+
+/** Cursor runs an agent host serves in this core (`markCursorRunHostServed`): their open questions come back through the
+ *  replay of the host's log, never from the saved `cursor_asks` row the boot rebuild reads. */
+const hostServedCursorRuns = new Set<string>();
+
+/**
+ * The run's agent runs on an agent host this core follows (§3.1 rule 4): the boot rebuild of open questions
+ * (`rebuildOpenCursorAsks`, for runs that ended with the old process) makes no card for it. The replay's own request makes
+ * the card, with its stable id.
+ */
+export function markCursorRunHostServed(runId: string): void {
+  hostServedCursorRuns.add(runId);
 }
 
 /**
@@ -805,7 +706,7 @@ export function registerCursorAskQuestions(args: RegisterCursorAskArgs): {
     options: q.options.map((o) => ({ id: o.id, label: o.label })),
   }));
   const title = typeof args.title === "string" && args.title.length > 0 ? args.title : undefined;
-  const id = randomUUID();
+  const id = args.cardId ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -820,6 +721,10 @@ export function registerCursorAskQuestions(args: RegisterCursorAskArgs): {
     ...(args.delivery === "restart-followup" && args.followupCause ? { followupCause: args.followupCause } : {}),
     ...(title !== undefined ? { title } : {}),
   };
+  // The boot rebuild of a saved row (`persist: false`) for a run an agent host serves makes no card: the replay does.
+  if (args.persist === false && hostServedCursorRuns.has(args.runId)) {
+    return { id, req, answer: new Promise<CursorAskAnswer>(() => undefined) };
+  }
   if (args.persist !== false) {
     // Posted now, not awaited: `register*` is sync. The worker answers in call
     // order, so a later `resolveCursorAsk` always lands after this insert.
@@ -881,8 +786,8 @@ export function answerCursorAsk(id: string, answer: CursorAskAnswer): boolean {
  * submit then sends the next user message. The row stays unanswered, so a
  * restart can rebuild it. The same card id is republished so an open panel
  * replaces "Cursor is waiting" with the child-exit copy, not the boot
- * restart sentence. Other runs, follow-ups already retargeted, and scraper
- * cards are left alone.
+ * restart sentence. Other runs, follow-ups already retargeted, and other
+ * agents' cards are left alone.
  */
 export function retargetLiveCursorAsksForRun(runId: string): void {
   for (const entry of askQuestions.values()) {
@@ -911,7 +816,7 @@ export function retargetLiveCursorAsksForRun(runId: string): void {
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Tmux pane scraper interactions
+ * `tmux_prompt` cards (the kept name): permission, plan, MCP and sign-in cards of a Claude agent host.
  * ────────────────────────────────────────────────────────────────────────── */
 
 export function registerTmuxPrompt(args: {
@@ -919,30 +824,15 @@ export function registerTmuxPrompt(args: {
   runId: string;
   paneText: string;
   choices: TmuxPromptChoice[];
-  cursorIndex?: number;
-  nav?: "vertical" | "horizontal";
   fingerprint: string;
-  unparsable?: boolean;
-  confirmKey?: string;
-  /** Display-only: hide the synthetic `N. ` prefixes on the card. See
-   *  `TmuxPromptRequest.hideKeys`. */
-  hideKeys?: boolean;
-  /** See `TmuxPromptRequest.answerKind`. */
-  answerKind?: "choice" | "enter" | "code";
-  /** See `TmuxPromptRequest.held`. */
-  held?: boolean;
-  /** See `TmuxPromptRequest.identity`. */
-  identity?: string;
+  /** A card an agent host holds open (`claude-sdk-driver.ts`): `id` comes from the
+   *  host's request id, so a restart re-creates the same card; a second register
+   *  of a card that is already here returns it. */
+  hostCard?: { id: string };
 }): { id: string; req: TmuxPromptRequest; answer: Promise<TmuxPromptAnswer> } {
-  // A non-choice card has nothing to pick from and nothing to hand to the
-  // unparsable "answer it in the terminal" branch; mixing them would let the
-  // route's closed allow-list disagree with what the card renders.
-  if (args.answerKind === "enter" || args.answerKind === "code") {
-    if (args.choices.length > 0 || args.unparsable === true) {
-      throw new Error(
-        `registerTmuxPrompt: answerKind '${args.answerKind}' takes no choices and is never unparsable`,
-      );
-    }
+  if (args.hostCard) {
+    const existing = tmuxPrompts.get(args.hostCard.id);
+    if (existing) return { id: existing.req.id, req: existing.req, answer: new Promise<TmuxPromptAnswer>(() => {}) };
   }
   // Defend the reserved-key namespace — `__external__` / `__cancelled__`
   // must be unambiguously sentinels, not legitimate user keystrokes.
@@ -953,40 +843,19 @@ export function registerTmuxPrompt(args: {
       );
     }
   }
-  // Defensive, not load-bearing today: `matchNumberedModal` is the only
-  // producer of `confirmKey` and only ever sets `"s"`. But this is the seam
-  // a future matcher goes through too, and `dismissTmuxPrompt` sends
-  // whatever arrives here straight to `tmux send-keys` — reject anything
-  // that isn't a single printable ASCII letter so a bug (or a hostile
-  // producer) can never smuggle a key *name* like `"Enter"` or `"C-c"`
-  // through this field.
-  if (args.confirmKey !== undefined && !/^[A-Za-z]$/.test(args.confirmKey)) {
-    throw new Error(
-      `registerTmuxPrompt: confirmKey '${args.confirmKey}' must be a single printable ASCII letter`,
-    );
-  }
-  const id = randomUUID();
+  const id = args.hostCard?.id ?? randomUUID();
   const req: TmuxPromptRequest = {
     kind: "tmux_prompt",
     id,
     taskId: args.taskId,
     runId: args.runId,
     ...pipelineParentFor(args.taskId, id),
-    // The ONE point every card's pane text passes through: a code typed into
-    // the OAuth prompt (in the terminal, or echoed back by the pane) must
-    // never be stored, broadcast over SSE or shown on a card.
-    paneText: redactPaneSecrets(args.paneText),
+    // The ONE point every card's text passes through: a code typed into the OAuth prompt must never be stored,
+    // broadcast over SSE or shown on a card.
+    paneText: redactSecrets(args.paneText),
     choices: args.choices,
-    cursorIndex: args.cursorIndex,
-    nav: args.nav,
     fingerprint: args.fingerprint,
     createdAt: Date.now(),
-    unparsable: args.unparsable,
-    confirmKey: args.confirmKey,
-    hideKeys: args.hideKeys,
-    ...(args.answerKind && args.answerKind !== "choice" ? { answerKind: args.answerKind } : {}),
-    ...(args.held ? { held: true } : {}),
-    ...(args.identity ? { identity: args.identity } : {}),
   };
   const answer = new Promise<TmuxPromptAnswer>((resolve) => {
     tmuxPrompts.set(id, { req, resolve });
@@ -1022,35 +891,9 @@ export function answerTmuxPrompt(id: string, answer: TmuxPromptAnswer): boolean 
 }
 
 /** Look up a pending tmux_prompt by id — used by the route handler to
- *  validate the key against the recorded choices before sending
- *  keystrokes to tmux. */
+ *  validate the key against the recorded choices before the answer reaches the host. */
 export function findTmuxPromptById(id: string): TmuxPromptRequest | null {
   return tmuxPrompts.get(id)?.req ?? null;
-}
-
-/** Find a pending tmux_prompt for the task by its content fingerprint —
- *  used by the scraper to skip re-registering an already-pending prompt. */
-export function findTmuxPromptByFingerprint(
-  taskId: string,
-  fingerprint: string,
-): TmuxPromptRequest | null {
-  for (const entry of tmuxPrompts.values()) {
-    if (entry.req.taskId === taskId && entry.req.fingerprint === fingerprint) {
-      return entry.req;
-    }
-  }
-  return null;
-}
-
-/** List the ids of every active tmux_prompt for this task. The scraper
- *  uses this to auto-cancel prompts whose fingerprints disappeared from
- *  the pane (the user dismissed them from a real tmux attach). */
-export function activeTmuxPromptsForTask(taskId: string): TmuxPromptRequest[] {
-  const out: TmuxPromptRequest[] = [];
-  for (const entry of tmuxPrompts.values()) {
-    if (entry.req.taskId === taskId) out.push(entry.req);
-  }
-  return out;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -1058,6 +901,11 @@ export function activeTmuxPromptsForTask(taskId: string): TmuxPromptRequest[] {
  * ────────────────────────────────────────────────────────────────────────── */
 
 export function registerFxPermission(args: {
+  /** The card's id when the driver derives one from the run and the request (`fxCardId`, `antigravityCardId`), so the
+   *  card of a request that is replayed after a restart is the same card: a second registration of an id that is still
+   *  open returns the open card, and no card is made again for a request the log shows as answered (the driver never
+   *  registers it). Absent: a random id. */
+  cardId?: string;
   taskId: string;
   runId: string;
   toolCall: FxPermissionToolCall;
@@ -1067,7 +915,11 @@ export function registerFxPermission(args: {
   /** Antigravity cards pass `"antigravity"`; absent means fx. */
   harness?: "antigravity";
 }): { id: string; req: FxPermissionRequest; answer: Promise<FxPermissionAnswer> } {
-  const id = randomUUID();
+  if (args.cardId !== undefined) {
+    const open = fxPermissions.get(args.cardId);
+    if (open?.answer && !open.opencode) return { id: args.cardId, req: open.req, answer: open.answer };
+  }
+  const id = args.cardId ?? randomUUID();
   const req: FxPermissionRequest = {
     kind: "fx_permission",
     id,
@@ -1080,10 +932,11 @@ export function registerFxPermission(args: {
     mode: args.mode,
     ...(args.harness ? { harness: args.harness } : {}),
   };
-  const answer = new Promise<FxPermissionAnswer>((resolve) => {
+  const answer: Promise<FxPermissionAnswer> = new Promise<FxPermissionAnswer>((resolve) => {
     fxPermissions.set(id, { req, resolve });
     noteCardRegistered(req.taskId);
   });
+  fxPermissions.get(id)!.answer = answer;
   // The orchestrator's `emit` fan-out has no per-listener try/catch, so a
   // throwing listener must not strand this entry as a phantom pending card.
   try {
@@ -1526,7 +1379,8 @@ export function registerAntigravityAskQuestions(args: {
       ...(o.description !== undefined ? { description: o.description } : {}),
     })),
   }));
-  const id = randomUUID();
+  // The driver's stable id (a function of the run and the request) when it gives one: a replay makes the same card.
+  const id = args.elicitation.cardId ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -1640,7 +1494,7 @@ export function answerAntigravityAsk(
  * cancelRun (Stop button), deleteTask, and archiveTask — including an
  * archive that has no live run. A Cursor card writes `cancelled` on
  * `cursor_asks` (never `skipped`) and a `tool_result` for that tool call,
- * so the ask block can close. If we just kill the tmux session without
+ * so the ask block can close. If we just kill the agent's session without
  * doing this first, the in-flight curl / MCP children would hang until
  * their HTTP timeout instead of returning cleanly.
  */
@@ -1676,9 +1530,7 @@ export function cancelPendingForTask(taskId: string, reason: string): void {
   for (const [id, entry] of tmuxPrompts) {
     if (entry.req.taskId !== taskId) continue;
     tmuxPrompts.delete(id);
-    // Sentinel — the route handler reads this and skips the send-keys
-    // step so we don't inject random keystrokes into a session that's
-    // already being torn down.
+    // Sentinel — the run is being torn down; nothing is sent to its host.
     entry.resolve({ key: "__cancelled__" });
     fanoutResolved(entry.req);
   }
@@ -1755,5 +1607,6 @@ export const __testing = {
     opencodeAskClaimGate = null;
     tmuxPrompts.clear();
     fxPermissions.clear();
+    hostServedCursorRuns.clear();
   },
 };

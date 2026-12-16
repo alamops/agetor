@@ -5,8 +5,8 @@ import path from "node:path";
 import { parseSentFilesToolResult, parseSentFilesToolUse } from "../shared/sent-files.ts";
 import type { AgentKind, Harness } from "../shared/types.ts";
 
-// agents.ts imports codex-tmux.ts/gemini-tmux.ts, both of which import
-// dataDir from db.ts — db.ts opens its sqlite connection at module-load
+// agents.ts imports db-path.ts/db-async.ts, which read
+// the data dir from db.ts — db.ts opens its sqlite connection at module-load
 // time. A plain top-level `import` is hoisted ahead of any other code in
 // this file, so AGETOR_DATA_DIR must be set before a *dynamic* import
 // instead (same pattern as agents.test.ts / harnesses.test.ts). Without
@@ -32,7 +32,7 @@ function builtinClaude(): Harness {
 
 test(
   "AGETOR_CLAUDE_DRIVER=fake + FAKE_CLAUDE_SENT_FILES_PROMPT_MARKER emits a delivered " +
-    "two-file SendUserFile call and an errored whole-folder call, in claude-tmux's exact wire shape",
+    "two-file SendUserFile call and an errored whole-folder call, in the transcript's exact wire shape",
   async () => {
     process.env.AGETOR_CLAUDE_DRIVER = "fake";
     process.env.AGETOR_CLAUDE_BIN = "claude";

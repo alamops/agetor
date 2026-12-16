@@ -51,7 +51,7 @@ import { CODE_PLAN_MODE } from "../src/shared/types.ts";
  */
 
 const LADDER = ["low", "medium", "high", "xhigh", "max"];
-const WORK_DIR = mkdtempSync(path.join("/tmp", "agetor-e2e-launch-behaviors-"));
+const WORK_DIR = mkdtempSync(path.join(tmpdir(), "agetor-e2e-launch-behaviors-"));
 const CLAUDE_CATALOG = path.join(WORK_DIR, "claude-models.json");
 writeFileSync(
   CLAUDE_CATALOG,

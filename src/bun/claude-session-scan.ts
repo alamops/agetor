@@ -64,7 +64,6 @@ export interface ClaudeRegistryRecord {
   pid: number | null;
   procStart: string | null;
   kind: string | null;
-  tmux: string | null;
 }
 
 export interface ClaudeHarnessRef {
@@ -169,14 +168,6 @@ async function pathExists(p: string): Promise<boolean> {
 
 function safeRealpath(p: string): string {
   try { return realpathSync(p); } catch { return path.resolve(p); }
-}
-
-export function isAgetorOwnedTmux(tmux: string | null | undefined): boolean {
-  if (!tmux) return false;
-  // `sessionNameFor` is `agetor-` + the first 12 chars of a uuid, which is
-  // `8 hex + hyphen + 3 hex` (`agetor-07b34738-b02`). Also accept 12
-  // contiguous hex digits.
-  return /^agetor-(?:[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{3})(?![0-9a-f])/i.test(tmux);
 }
 
 function isBackgroundKind(kind: string | null | undefined): boolean {
@@ -438,7 +429,6 @@ export async function readClaudeRegistry(configDir: string): Promise<ClaudeRegis
       pid,
       procStart: typeof rec.procStart === "string" ? rec.procStart : null,
       kind: typeof rec.kind === "string" ? rec.kind : null,
-      tmux: typeof rec.tmux === "string" ? rec.tmux : null,
     });
   }
   return out;
@@ -595,7 +585,6 @@ async function fillLiveBranches(records: readonly ClaudeSessionRecord[]): Promis
 
 interface Collected {
   record: ClaudeSessionRecord;
-  ownedTmux: boolean;
   continued: boolean;
   noUser: boolean;
 }
@@ -776,7 +765,7 @@ async function folderExists(cwd: string): Promise<boolean> {
 }
 
 async function collect(opts: ScanClaudeSessionsOptions): Promise<Collected[]> {
-  const encode = opts.encodePath ?? (await import("./claude-tmux.ts")).encodeProjectPath;
+  const encode = opts.encodePath ?? (await import("./claude-session-path.ts")).encodeProjectPath;
   const harnesses = opts.harnesses ?? [];
   // A full list may skip what it will hide anyway. A lookup by id must still
   // find owned and hidden sessions (the commit path refuses them by name).
@@ -799,7 +788,6 @@ async function collect(opts: ScanClaudeSessionsOptions): Promise<Collected[]> {
     }
     const harnessId = harnessIdFor(configDir, harnesses, opts);
     const registry = await (opts.readRegistry ?? readClaudeRegistry)(configDir);
-    const ownedTmux = new Set(registry.filter((r) => isAgetorOwnedTmux(r.tmux)).map((r) => r.sessionId));
     const registryById = new Map(registry.map((r) => [r.sessionId, r]));
 
     const { known, agentMap } = await readAgentMap(configDir, opts);
@@ -860,7 +848,6 @@ async function collect(opts: ScanClaudeSessionsOptions): Promise<Collected[]> {
         stampLiveness(record, known, agentMap?.get(sessionId), regLive.get(sessionId), reg?.kind);
         out.push({
           record,
-          ownedTmux: ownedTmux.has(sessionId),
           continued: meta.continuedIn !== null,
           noUser: !meta.hasUser,
         });
@@ -880,7 +867,6 @@ function shouldHide(item: Collected, opts: ScanClaudeSessionsOptions): boolean {
   if (item.noUser) return true;
   if (opts.ownedSessionIds?.has(record.sessionId)) return true;
   if (cwdHidden(record.cwd, opts)) return true;
-  if (item.ownedTmux) return true;
   if (item.continued) return true;
   return false;
 }

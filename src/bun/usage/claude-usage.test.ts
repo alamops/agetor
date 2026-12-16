@@ -1,282 +1,236 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { describe, expect, test } from "bun:test";
+// The order of Claude's usage sources (docs/plans/agent-host-claude-sdk.md T12): the host's `usage` child (the
+// SDK's usage call), then Claude Code's own `.claude.json` cache, then "unavailable". A fake host
+// (fixtures/fake-usage-host.ts) stands in for the bundled `agent-host usage` process; the SDK side itself is
+// covered against a fake `claude` in host/claude-usage.test.ts.
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Harness } from "../../shared/types.ts";
-import { withDisclaimOn } from "../test-disclaim-on.ts";
-import { fetchClaudeQuota, parseClaudeUsage } from "./claude-usage.ts";
+import { snapshotTestEnv } from "../test-data-dir.ts";
 
-// `parseClaudeUsage` is pure (no I/O, no network) — these tests are hermetic
-// and use only inline, synthetic (redacted) fixtures. The extra positional
-// args (harnessId/kind/source/fetchedAtMs) don't affect meter output, so a
-// fixed set of stand-in values is reused across every call.
-const HARNESS_ID = "claude-code-default";
-const KIND = "claude-code" as const;
-const SOURCE = "api" as const;
-const FETCHED_AT_MS = 1_755_000_000_000;
+// Top-level, before any db.ts-touching import: the reader reaches db-async through agents.ts.
+const root = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
+// `bun test` shares one process: every pin below is put back in `afterAll` (S60).
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
+process.env.HOME = path.join(root, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
+process.env.CODEX_HOME = path.join(root, "codex-home");
+process.env.AGETOR_DATA_DIR = path.join(root, "data");
 
-function parse(json: unknown) {
-  return parseClaudeUsage(json, HARNESS_ID, KIND, SOURCE, FETCHED_AT_MS);
-}
+let usage: typeof import("./claude-usage.ts");
+let withDisclaimOn: typeof import("../test-disclaim-on.ts").withDisclaimOn;
+let rmTestDataDir: typeof import("../test-data-dir.ts").rmTestDataDir;
+let prevApiToken: string | undefined;
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — scalar shape", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("maps all five scalar fields with correct percent, resetsAtMs, and scope", () => {
-    const json = {
-      five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
-      seven_day: { utilization: 0.55, resets_at: "2026-08-15T00:00:00Z" },
-      seven_day_opus: { utilization: 0.1, resets_at: "2026-08-15T00:00:00Z" },
-      seven_day_sonnet: { utilization: 0.2, resets_at: "2026-08-15T00:00:00Z" },
-      seven_day_routines: { utilization: 0.05, resets_at: "2026-08-13T00:00:00Z" },
-    };
-
-    const meters = parse(json);
-    expect(meters).toHaveLength(5);
-
-    const byId = new Map(meters.map((m) => [m.id, m]));
-
-    const fiveHour = byId.get("five_hour");
-    expect(fiveHour).toBeDefined();
-    expect(fiveHour?.usedPercent).toBe(28);
-    expect(fiveHour?.resetsAtMs).toBe(Date.parse("2026-08-12T17:00:00Z"));
-    expect(fiveHour?.scope).toBeUndefined();
-
-    const sevenDay = byId.get("seven_day");
-    expect(sevenDay?.usedPercent).toBe(55);
-    expect(sevenDay?.resetsAtMs).toBe(Date.parse("2026-08-15T00:00:00Z"));
-
-    const opus = byId.get("seven_day_opus");
-    expect(opus?.usedPercent).toBe(10);
-    expect(opus?.scope).toBe("Opus");
-
-    const sonnet = byId.get("seven_day_sonnet");
-    expect(sonnet?.usedPercent).toBe(20);
-    expect(sonnet?.scope).toBe("Sonnet");
-
-    const routines = byId.get("seven_day_routines");
-    expect(routines?.usedPercent).toBe(5);
-    expect(routines?.scope).toBeUndefined();
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("rounds utilization (0..1) to a 0..100 percent", () => {
-    const meters = parse({ five_hour: { utilization: 0.284, resets_at: "2026-08-12T17:00:00Z" } });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]?.usedPercent).toBe(28); // Math.round(28.4)
-  });
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
+  usage = await import("./claude-usage.ts");
+  ({ withDisclaimOn } = await import("../test-disclaim-on.ts"));
+  ({ rmTestDataDir } = await import("../test-data-dir.ts"));
+  // So the "never reaches the child" assertion has something to leak.
+  prevApiToken = process.env.AGETOR_API_TOKEN;
+  process.env.AGETOR_API_TOKEN = "synthetic-master-token";
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — extra_usage", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("is_enabled:true produces a credit/extra meter", () => {
-    const meters = parse({
-      extra_usage: { is_enabled: true, utilization: 0.42, resets_at: "2026-09-01T00:00:00Z" },
-    });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]).toMatchObject({
-      id: "extra_usage",
-      label: "Extra usage",
-      usedPercent: 42,
-      resetsAtMs: Date.parse("2026-09-01T00:00:00Z"),
-    });
-  });
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => usage.__testing.reset());
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("is_enabled:false produces no meter", () => {
-    const meters = parse({
-      extra_usage: { is_enabled: false, utilization: 0.9, resets_at: "2026-09-01T00:00:00Z" },
-    });
-    expect(meters).toHaveLength(0);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("extra_usage combines alongside scalar meters", () => {
-    const meters = parse({
-      five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
-      extra_usage: { is_enabled: true, utilization: 0.1, resets_at: "2026-09-01T00:00:00Z" },
-    });
-    expect(meters).toHaveLength(2);
-    expect(meters.map((m) => m.id).sort()).toEqual(["extra_usage", "five_hour"]);
-  });
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
+  if (prevApiToken === undefined) delete process.env.AGETOR_API_TOKEN;
+  else process.env.AGETOR_API_TOKEN = prevApiToken;
+  rmTestDataDir(process.env.AGETOR_DATA_DIR ?? "");
+  restoreEnv();
 });
+// The suite is skipped on Windows and so is the hook above; the pins still have to go back.
+if (AGETOR_WINDOWS_SKIP) afterAll(restoreEnv);
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("limits[] alone maps to meters with derived id/label/scope", () => {
-    const meters = parse({
-      limits: [
-        {
-          kind: "weekly_scoped",
-          group: "weekly",
-          percent: 33,
-          resets_at: "2026-08-15T00:00:00Z",
-          scope: { model: { id: "fable-1", display_name: "Fable" } },
-        },
-      ],
-    });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]).toMatchObject({
-      id: "weekly_scoped",
-      // Pretty label for known limit kinds (verified live 2026-08): the raw
-      // "weekly_scoped" machine name renders as "Weekly (<model>)".
-      label: "Weekly (Fable)",
-      usedPercent: 33,
-      resetsAtMs: Date.parse("2026-08-15T00:00:00Z"),
-      scope: "Fable",
-    });
-  });
+const FAKE_HOST = path.join(import.meta.dir, "fixtures", "fake-usage-host.ts");
+const CACHE_AT_MS = 1_796_700_000_000;
+let counter = 0;
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a limits[] entry whose kind matches a known scalar id reuses its label", () => {
-    const meters = parse({
-      limits: [{ kind: "seven_day_opus", group: "weekly", percent: 12, resets_at: "2026-08-15T00:00:00Z" }],
-    });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]).toMatchObject({ id: "seven_day_opus", label: "Weekly Opus", usedPercent: 12 });
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("when both scalar fields and a non-empty limits[] are present, only limits[]-derived meters are used (plus extra_usage)", () => {
-    const json = {
-      // Scalar fields — must be entirely ignored once limits[] is non-empty.
-      five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
-      seven_day: { utilization: 0.55, resets_at: "2026-08-15T00:00:00Z" },
-      seven_day_opus: { utilization: 0.1, resets_at: "2026-08-15T00:00:00Z" },
-      limits: [
-        {
-          kind: "weekly_scoped",
-          group: "weekly",
-          percent: 33,
-          resets_at: "2026-08-15T00:00:00Z",
-          scope: { model: { id: "fable-1", display_name: "Fable" } },
-        },
-      ],
-      extra_usage: { is_enabled: true, utilization: 0.1, resets_at: "2026-09-01T00:00:00Z" },
-    };
-
-    const meters = parse(json);
-    const ids = meters.map((m) => m.id).sort();
-
-    // Scalar-only ids must be entirely absent.
-    expect(ids).not.toContain("five_hour");
-    expect(ids).not.toContain("seven_day");
-    expect(ids).not.toContain("seven_day_opus");
-
-    // Only the limits[]-derived meter plus extra_usage survive.
-    expect(ids).toEqual(["extra_usage", "weekly_scoped"]);
-    expect(meters).toHaveLength(2);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("an empty limits[] array falls back to the scalar fields", () => {
-    const meters = parse({
-      limits: [],
-      five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
-    });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]?.id).toBe("five_hour");
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a limits[] entry with no kind/group falls back to a positional id", () => {
-    const meters = parse({ limits: [{ percent: 50, resets_at: "2026-08-15T00:00:00Z" }] });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]?.id).toBe("limit_0");
-  });
-});
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — defensive handling", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("null input returns []", () => {
-    expect(parse(null)).toEqual([]);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("undefined input returns []", () => {
-    expect(parse(undefined)).toEqual([]);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("empty object returns []", () => {
-    expect(parse({})).toEqual([]);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-object top-level value (string/number/array) returns []", () => {
-    expect(parse("not json")).toEqual([]);
-    expect(parse(42)).toEqual([]);
-    expect(parse([1, 2, 3])).toEqual([]);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a field with a non-number utilization is skipped, not thrown", () => {
-    expect(() => parse({ five_hour: { utilization: "high", resets_at: "2026-08-12T17:00:00Z" } })).not.toThrow();
-    const meters = parse({ five_hour: { utilization: "high", resets_at: "2026-08-12T17:00:00Z" } });
-    expect(meters).toEqual([]);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a mix of one valid and one malformed scalar field keeps only the valid one", () => {
-    const meters = parse({
-      five_hour: { utilization: 0.5, resets_at: "2026-08-12T17:00:00Z" },
-      seven_day: { utilization: "bad" },
-    });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]?.id).toBe("five_hour");
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing/malformed resets_at yields resetsAtMs: null without throwing", () => {
-    const meters = parse({ five_hour: { utilization: 0.5, resets_at: "not-a-date" } });
-    expect(meters).toHaveLength(1);
-    expect(meters[0]?.resetsAtMs).toBeNull();
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed limits[] entry (non-object) is skipped, not thrown", () => {
-    expect(() => parse({ limits: [null, "oops", 42, { percent: 10, resets_at: "2026-08-15T00:00:00Z" }] })).not.toThrow();
-    const meters = parse({ limits: [null, "oops", 42, { percent: 10, resets_at: "2026-08-15T00:00:00Z" }] });
-    expect(meters).toHaveLength(1);
-  });
-});
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("fetchClaudeQuota — agent-writable .claude.json", () => {
-  // An alias harness with no `.credentials.json` never reaches the network,
-  // so the quota comes from the `.claude.json` cache alone.
-  const alias = (home: string): Harness => ({
-    id: "claude-alias",
+function account(env: Record<string, string> = {}): { harness: Harness; home: string; log: string } {
+  const home = path.join(root, `acct-${(counter += 1)}`);
+  mkdirSync(home, { recursive: true });
+  const log = path.join(home, "host.log");
+  const harness: Harness = {
+    id: `claude-acct-${counter}`,
     kind: "claude-code",
     label: "test",
     isBuiltin: false,
     home,
-    bin: null,
-    env: {},
+    bin: "/nonexistent/claude-for-the-fake-host",
+    env: { FAKE_USAGE_HOST_LOG: log, ...env },
     enabled: true,
-  });
-  const blob = JSON.stringify({
-    oauthAccount: { organizationType: "claude_max" },
+  };
+  return { harness, home, log };
+}
+
+function useFakeHost(): void {
+  usage.__testing.setHostCommand([process.execPath, FAKE_HOST]);
+}
+
+/** A `.claude.json` as Claude Code writes it, with other fields that must not be read. */
+function dotJson(over: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    oauthAccount: { organizationType: "claude_max", emailAddress: "someone@example.test" },
+    userID: "user-secret",
     cachedUsageUtilization: {
-      utilization: { five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" } },
-      fetchedAtMs: FETCHED_AT_MS,
+      utilization: { five_hour: { utilization: 28, resets_at: "2026-12-08T17:00:00Z" } },
+      fetchedAtMs: CACHE_AT_MS,
     },
+    ...over,
+  });
+}
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeDotJsonPath", () => {
+  const h = (home: string | null, env: Record<string, string> = {}): Harness => ({
+    id: "c", kind: "claude-code", label: "c", isBuiltin: false, home, bin: null, env, enabled: true,
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a regular .claude.json feeds the cache meters and the plan label", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
-    writeFileSync(path.join(home, ".claude.json"), blob);
-    const quota = await fetchClaudeQuota(alias(home));
-    expect(quota).toMatchObject({ status: "ok", source: "cache", planType: "max" });
-    expect(quota.meters.map((m) => m.id)).toEqual(["five_hour"]);
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an aliased home keeps .claude.json directly under it; an env CONFIG_DIR wins; HOME alone uses <HOME>/.claude.json", () => {
+    expect(usage.claudeDotJsonPath(h("/alias/home"))).toBe(path.join("/alias/home", ".claude.json"));
+    expect(usage.claudeDotJsonPath(h("/alias/home", { CLAUDE_CONFIG_DIR: "/pinned" }))).toBe(path.join("/pinned", ".claude.json"));
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    try {
+      expect(usage.claudeDotJsonPath(h(null, { HOME: "/envhome" }))).toBe(path.join("/envhome", ".claude.json"));
+    } finally {
+      if (prev !== undefined) process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fetchClaudeQuota: sdk, then cache, then unavailable", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("1. the host's usage child answers: source sdk, meters from its windows, plan type, its own timestamp", async () => {
+    useFakeHost();
+    const { harness, log } = account();
+    const quota = await usage.fetchClaudeQuota(harness);
+    expect(quota).toMatchObject({ harnessId: harness.id, kind: "claude-code", status: "ok", source: "sdk", planType: "max", fetchedAtMs: 1_796_749_000_000, reason: null });
+    // The malformed third window is dropped, the two good ones keep their reset times.
+    expect(quota.meters).toEqual([
+      { id: "five_hour", label: "Session (5h)", usedPercent: 12, resetsAtMs: 1_796_749_200_000 },
+      { id: "weekly_all", label: "Weekly", usedPercent: 51, resetsAtMs: 1_797_076_800_000 },
+    ]);
+    // The child got the usage arguments, the account's own config dir, and no Agetor token.
+    const call = JSON.parse(readFileSync(log, "utf8").trim().split("\n")[0] ?? "{}") as { argv: string[]; configDir: string | null; hasMasterToken: boolean };
+    expect(call.argv.slice(0, 3)).toEqual(["usage", "--bin", harness.bin as string]);
+    expect(call.argv).toContain("--cwd");
+    expect(call.configDir).toBe(harness.home as string);
+    expect(call.hasMasterToken).toBe(false);
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("2. the SDK answers missing: the .claude.json cache, with the time Claude Code wrote it", async () => {
+    useFakeHost();
+    const { harness, home } = account({ FAKE_USAGE_HOST_MODE: "missing" });
+    writeFileSync(path.join(home, ".claude.json"), dotJson());
+    const quota = await usage.fetchClaudeQuota(harness);
+    expect(quota).toMatchObject({ status: "ok", source: "cache", fetchedAtMs: CACHE_AT_MS, planType: null });
+    expect(quota.meters).toEqual([{ id: "five_hour", label: "Session (5h)", usedPercent: 28, resetsAtMs: Date.parse("2026-12-08T17:00:00Z") }]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("2b. a host that fails, prints garbage or cannot start is the cache too, never an error", async () => {
+    for (const mode of ["exit1", "garbage"]) {
+      useFakeHost();
+      const { harness, home } = account({ FAKE_USAGE_HOST_MODE: mode });
+      writeFileSync(path.join(home, ".claude.json"), dotJson());
+      expect((await usage.fetchClaudeQuota(harness)).source).toBe("cache");
+    }
+    // No host to start at all (a bundle the build did not ship).
+    usage.__testing.setHostCommand(["/nonexistent/host-runtime"]);
+    const { harness, home } = account();
+    writeFileSync(path.join(home, ".claude.json"), dotJson());
+    expect((await usage.fetchClaudeQuota(harness)).source).toBe("cache");
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("3. neither: unavailable, a reason, no meters, and no error", async () => {
+    useFakeHost();
+    const { harness } = account({ FAKE_USAGE_HOST_MODE: "missing" });
+    const quota = await usage.fetchClaudeQuota(harness);
+    expect(quota.status).toBe("unavailable");
+    expect(quota.meters).toEqual([]);
+    expect(quota.reason).toContain("No usage data");
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("3b. a cache with no timestamp, or with no meters, is not used (an age would be a guess)", async () => {
+    useFakeHost();
+    for (const blob of [
+      dotJson({ cachedUsageUtilization: { utilization: { five_hour: { utilization: 28 } } } }),
+      dotJson({ cachedUsageUtilization: { utilization: {}, fetchedAtMs: CACHE_AT_MS } }),
+      dotJson({ cachedUsageUtilization: "oops" }),
+      "{not json",
+    ]) {
+      const { harness, home } = account({ FAKE_USAGE_HOST_MODE: "missing" });
+      writeFileSync(path.join(home, ".claude.json"), blob);
+      expect((await usage.fetchClaudeQuota(harness)).status).toBe("unavailable");
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the cache path reads only the cache block: nothing of the account block reaches the snapshot", async () => {
+    useFakeHost();
+    const { harness, home } = account({ FAKE_USAGE_HOST_MODE: "missing" });
+    writeFileSync(path.join(home, ".claude.json"), dotJson());
+    const quota = await usage.fetchClaudeQuota(harness);
+    expect(JSON.stringify(quota)).not.toMatch(/someone@example|user-secret|claude_max|organizationType/);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a host that never answers ends at the core's budget and falls through to the cache", async () => {
+    useFakeHost();
+    usage.__testing.setHostTimeoutMs(1_000);
+    const { harness, home } = account({ FAKE_USAGE_HOST_MODE: "hang" });
+    writeFileSync(path.join(home, ".claude.json"), dotJson());
+    const started = Date.now();
+    expect((await usage.fetchClaudeQuota(harness)).source).toBe("cache");
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("overlapping reads of one account share one host child", async () => {
+    useFakeHost();
+    const { harness, log } = account();
+    const [a, b] = await Promise.all([usage.fetchClaudeQuota(harness), usage.fetchClaudeQuota(harness)]);
+    expect(a).toBe(b);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fetchClaudeQuota: agent-writable .claude.json", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")(
     "a .claude.json swapped for a symlink is not read while disclaiming (but is with the switch off)",
     async () => {
-      const home = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
+      useFakeHost();
+      const { harness, home } = account({ FAKE_USAGE_HOST_MODE: "missing" });
       const elsewhere = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-target-"));
-      writeFileSync(path.join(elsewhere, "blob.json"), blob);
+      writeFileSync(path.join(elsewhere, "blob.json"), dotJson());
       symlinkSync(path.join(elsewhere, "blob.json"), path.join(home, ".claude.json"));
 
-      expect((await fetchClaudeQuota(alias(home))).source).toBe("cache");
-      const disclaimed = await withDisclaimOn(() => fetchClaudeQuota(alias(home)));
+      expect((await usage.fetchClaudeQuota(harness)).source).toBe("cache");
+      const disclaimed = await withDisclaimOn(() => usage.fetchClaudeQuota(harness));
       expect(disclaimed.status).toBe("unavailable");
       expect(disclaimed.meters).toEqual([]);
     },
   );
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a .claude.json that is a named pipe resolves at once to no data", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "agetor-claude-usage-"));
+    useFakeHost();
+    const { harness, home } = account({ FAKE_USAGE_HOST_MODE: "missing" });
     expect(spawnSync("/usr/bin/mkfifo", [path.join(home, ".claude.json")]).status).toBe(0);
     const started = Date.now();
-    expect((await fetchClaudeQuota(alias(home))).status).toBe("unavailable");
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect((await usage.fetchClaudeQuota(harness)).status).toBe("unavailable");
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the child runs in an empty folder under the data folder", async () => {
+    useFakeHost();
+    const { harness } = account();
+    await usage.fetchClaudeQuota(harness);
+    // db-path captured the data folder at its first import, which another file of the same run may own.
+    const { dataDir } = await import("../db-path.ts");
+    const dir = path.join(dataDir, "discovery", "probe-cwd");
+    expect(existsSync(dir)).toBe(true);
+    expect(readdirSync(dir)).toEqual([]);
   });
 });

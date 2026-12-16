@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -43,7 +43,6 @@ const sources: ContentSources = {
   fxPermission: async () => null,
   gate: async () => ({ handoffs: [], nextStepIds: ["s2"], mode: "ask" }),
   fxResume: async () => null,
-  terminal: async () => ({ ok: true }),
 };
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";
@@ -79,7 +78,7 @@ function rig(over: { mode?: string; agent?: string; lookups?: RouterDeps["lookup
   const lookups: RouterDeps["lookups"] = {
     tmuxPrompt: async (id) =>
       id === "plan1" ? { taskId: "t1", paneText: PLAN_MODAL, choices: [{ key: "1", label: "Yes, and use auto mode" }, { key: "2", label: "Yes, manually approve edits" }, { key: "3", label: "Tell Claude what to change" }], answerKind: null }
-      : id === "bash1" ? { taskId: "t1", paneText: "Allow?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again" }, { key: "3", label: "No" }], answerKind: null }
+      : id === "bash1" ? { taskId: "t1", paneText: "Allow?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again" }, { key: "3", label: "No" }] }
       : null,
     fxPermission: async () => null,
     askQuestionTask: async () => "t1",
@@ -368,7 +367,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("consent: a signed decision", () => {
   });
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("the tmux card rules end to end", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the Claude host card rules end to end", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("an always-allow row is 403 not-remote-v1", async () => {
     const r = rig();
     const res = await r.call(principal("respond"), { method: "POST", path: "/tmux-prompts/bash1/answer", body: { key: "2" } });

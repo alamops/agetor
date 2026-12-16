@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -13,10 +13,9 @@ import type { Task } from "../shared/types.ts";
 // db.ts captures AGETOR_DATA_DIR at first import — set before any import of
 // ./db.ts or ./orchestrator.ts (same convention as orchestrator-cursor-plan.test.ts).
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-claude-plan-"));
-// Drive claude through the in-process fake (no tmux, no real CLI).
+// Drive claude through the in-process fake (no real CLI).
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 // Unique port, distinct from every other *.test.ts file's AGETOR_API_PORT.
 process.env.AGETOR_API_PORT = "4518";

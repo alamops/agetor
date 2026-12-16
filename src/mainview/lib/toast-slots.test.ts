@@ -7,7 +7,6 @@ const ALL_KINDS: TaskToastKind[] = [
   "blocked",
   "api-error",
   "session-ended",
-  "unknown-command",
   "failed",
   "succeeded",
   "files-sent",

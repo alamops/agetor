@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -27,6 +27,7 @@ import {
   readTaskDirFile,
   resolveAtPathsInTaskDir,
   taskDirExists,
+  taskDirRealpath,
   writeTaskDirFileAtomic,
 } from "./task-dir-fs.ts";
 
@@ -247,6 +248,22 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         mkdirSync(odd);
         expect(await taskDirExists(odd)).toBe(true);
         expect(await taskDirExists(`${odd}x`)).toBe(false);
+      });
+    });
+
+    describe.skipIf(AGETOR_WINDOWS_SKIP)("taskDirRealpath", () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("follows symlinks, null for a missing path, odd names survive", async () => {
+        useMode(mode);
+        const d = freshDir("rp");
+        const real = path.join(d, "real\nrepo -x");
+        mkdirSync(real);
+        const link = path.join(d, "link");
+        symlinkSync(real, link);
+        expect(await taskDirRealpath(link)).toBe(realpathSync.native(real));
+        expect(await taskDirRealpath(real)).toBe(real);
+        expect(await taskDirRealpath(path.join(d, "missing"))).toBeNull();
+        expect(await taskDirRealpath("")).toBeNull();
+        if (mode === "disclaimed") expect(readFileSync(stubLog, "utf8")).toContain("/bin/sh");
       });
     });
 

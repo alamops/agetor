@@ -1,9 +1,9 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +13,15 @@ import path from "node:path";
 const dataRoot = mkdtempSync(path.join(tmpdir(), "agt-agy-acp-data-"));
 process.env.AGETOR_DATA_DIR = dataRoot;
 
-const { rmTestDataDir } = await import("./test-data-dir.ts");
+const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
+// The `spawnAgent` case runs the stub on a real agent host: HOME and the other agents' folders are this file's own (S40).
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  process.env.HOME = path.join(dataRoot, "pinned-home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(dataRoot, "pinned-claude");
+  process.env.CODEX_HOME = path.join(dataRoot, "pinned-codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+}
 const acp = await import("./antigravity-acp.ts");
 const interactions = await import("./interactions.ts");
 const { AGY_INTERNAL_FLAGS } = await import("../shared/antigravity-gate.ts");
@@ -34,6 +42,7 @@ if (process.platform !== "win32") chmodSync(wrapper, 0o755);
 const restoreGrace = acp.__testing.setGraceMs(150, 150);
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreGrace();
+  restorePins();
   rmSync(work, { recursive: true, force: true });
   rmTestDataDir(dataRoot);
 });
@@ -73,9 +82,10 @@ function launch(o: TurnOpts = {}) {
   const chunks: Chunk[] = [];
   const sessionIds: string[] = [];
   const taskId = `t-${seq++}`;
+  const runId = `r-${seq++}`;
   const agent = acp.spawnAntigravityViaAcp({
     taskId,
-    runId: `r-${seq++}`,
+    runId,
     argv: o.argv ?? [wrapper, "acp"],
     env: { AGY_STUB_LOG: log.path, AGY_STUB_SCENARIO: o.scenario ?? "", ...(o.env ?? {}) },
     cwd: work,
@@ -91,7 +101,7 @@ function launch(o: TurnOpts = {}) {
     onSessionId: (id) => sessionIds.push(id),
     ...o.extra,
   });
-  return { agent, chunks, sessionIds, log, taskId };
+  return { agent, chunks, sessionIds, log, taskId, runId };
 }
 
 async function runTurn(o: TurnOpts = {}) {
@@ -354,7 +364,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("model rules", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("deltas and whole chunks both give one assistant row; thinking is separate; ids are antigravity:acp:<n>", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deltas and whole chunks both give one assistant row; thinking is separate; ids are <kind>:<run>:<record seq>:<index>", async () => {
     for (const scenario of ["", "deltas"]) {
       const r = await runTurn({ scenario });
       const a = r.chunks.filter((c) => c.stream === "assistant");
@@ -362,7 +372,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
       expect(a[0]!.data).toBe("Hello from the stub. You said: hello");
       const t = r.chunks.filter((c) => c.stream === "thinking");
       expect(t.map((x) => x.data)).toEqual(["thinking about it"]);
-      for (const c of [...a, ...t]) expect(c.uuid).toMatch(/^antigravity:acp:\d+$/);
+      expect(a[0]!.uuid).toMatch(new RegExp(`^assistant:${r.runId}:\\d+:0$`));
+      expect(t[0]!.uuid).toMatch(new RegExp(`^thinking:${r.runId}:\\d+:0$`));
       expect(new Set([...a, ...t].map((c) => c.uuid)).size).toBe(2);
     }
   });
@@ -371,12 +382,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     const r = await runTurn({ prompt: "__stub_tool__" });
     const uses = r.chunks.filter((c) => c.stream === "tool_use");
     expect(uses.length).toBeGreaterThanOrEqual(1);
-    expect(new Set(uses.map((u) => u.uuid))).toEqual(new Set(["tool_call:tc-1:started"]));
+    expect(new Set(uses.map((u) => u.uuid))).toEqual(new Set([`tool_call:${r.runId}:tc-1:started`]));
     expect(JSON.parse(uses[uses.length - 1]!.data)).toMatchObject({ id: "tc-1", name: "Run ls", input: { command: "ls -la" } });
     const results = r.chunks.filter((c) => c.stream === "tool_result");
     expect(results).toHaveLength(1);
     expect(JSON.parse(results[0]!.data)).toMatchObject({ toolUseId: "tc-1", isError: false });
-    expect(results[0]!.uuid).toBe("tool_call:tc-1:completed");
+    expect(results[0]!.uuid).toBe(`tool_call:${r.runId}:tc-1:completed`);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a plan update becomes a synthetic TodoWrite tool_use", async () => {
@@ -394,7 +405,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     const row = r.chunks.find((c) => c.stream === "status")!;
     expect(row.data.startsWith(FX_USAGE_STATUS_PREFIX)).toBe(true);
     expect(JSON.parse(row.data.slice(FX_USAGE_STATUS_PREFIX.length))).toEqual({ used: 10, size: 1000 });
-    expect(row.uuid).toMatch(/^antigravity:acp:\d+$/);
+    expect(row.uuid).toMatch(new RegExp(`^status:${r.runId}:\\d+:0$`));
     // The row doesn't split the message around it.
     expect(r.chunks.filter((c) => c.stream === "assistant")).toHaveLength(1);
   });
@@ -444,8 +455,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     // reads the child's output (its stderr line arrives after them).
     await waitFor(() => r.chunks.some((c) => c.stream === "stderr" && c.data === "late updates sent"));
     expect(r.log.calls().some((c) => c.method === "stub:late-update")).toBe(true);
-    expect(r.chunks.slice(settledAt)).toEqual([{ stream: "stderr", data: "late updates sent" }]);
+    expect(r.chunks.slice(settledAt)).toEqual([{ stream: "stderr", data: "late updates sent", uuid: expect.stringMatching(new RegExp(`^stderr:${r.runId}:\\d+:0$`)) }]);
     expect(r.chunks.some((c) => c.data.includes("LATE AFTER SETTLE") || c.data.includes("777") || c.data.includes("Run late"))).toBe(false);
+  });
+});
+
+// S31: a child with no host in front of it has only the driver's own pass over the joined text.
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a key the model quotes back in two chunks (no host)", () => {
+  test("is redacted once the chunks are joined", async () => {
+    const key = "AIzaSyTEST-key-0123456789abcdef";
+    const r = await runTurn({ prompt: "__stub_split_key__", cls: "api-key", env: { GEMINI_API_KEY: key } });
+    expect(r.code).toBe(0);
+    const said = text(r.chunks, "assistant").join("");
+    expect(said).toContain("the key is [redacted] and that is all");
+    for (const c of r.chunks) expect(c.data).not.toContain(key);
   });
 });
 
@@ -1168,37 +1191,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("version helpers", () => {
   });
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
-  let tmuxLog = "";
-  let prevBin: string | undefined;
-  beforeEach(() => {
-    tmuxLog = path.join(work, `tmux-${seq++}.log`);
-    const bin = path.join(work, "tmux-stub");
-    writeFileSync(bin, `#!/bin/sh\necho "$@" >> "${tmuxLog}"\nexit 0\n`);
-    chmodSync(bin, 0o755);
-    prevBin = process.env.AGETOR_TMUX_BIN;
-    process.env.AGETOR_TMUX_BIN = bin;
-  });
-  afterEach(() => {
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("it kills a live child and the task's own tmux session by name", async () => {
-    const r = launch({ prompt: "__stub_hang__" });
-    await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
-    await acp.dropAntigravitySession(r.taskId);
-    expect(await r.agent.done).toBe(1);
-    const line = readFileSync(tmuxLog, "utf8");
-    expect(line).toContain("kill-session");
-    expect(line).toContain(`=agetor-${r.taskId.slice(0, 12)}`);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("with no live child it still kills the leftover tmux session of the task id", async () => {
-    await acp.dropAntigravitySession("task-leftover-1");
-    expect(readFileSync(tmuxLog, "utf8")).toContain("=agetor-task-leftove");
-  });
-
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepAntigravityLogs (C9)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("the sweep removes the logs directory, and removes a symlink as a link", async () => {
     const { dataDir } = await import("./db-path.ts");
     const dir = path.join(dataDir, "antigravity-logs");

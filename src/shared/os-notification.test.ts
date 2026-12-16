@@ -16,7 +16,6 @@ describe("notificationUrgency (D4)", () => {
     blocked: "needs-you",
     "api-error": "needs-you",
     "session-ended": "needs-you",
-    "unknown-command": "needs-you",
     failed: "needs-you",
     succeeded: "quiet",
     "files-sent": "quiet",
@@ -88,8 +87,13 @@ describe("removal kind sets (D6b)", () => {
     ]);
   });
 
-  test("every removal kind is a needs-you kind", () => {
-    for (const k of UNBLOCKED_REMOVAL_KINDS) expect(notificationUrgency(k)).toBe("needs-you");
+  test("every removal kind is a needs-you kind, bar the one an older version posted (nothing posts it now; it is listed only to remove such an entry left in Notification Center)", () => {
+    const legacy = UNBLOCKED_REMOVAL_KINDS.filter((k) => !(NOTIFICATION_KINDS as readonly string[]).includes(k));
+    expect(legacy).toEqual(["unknown-command"]);
+    for (const k of UNBLOCKED_REMOVAL_KINDS) {
+      if (!legacy.includes(k)) expect(notificationUrgency(k as NotificationKind)).toBe("needs-you");
+    }
+    expect((NOTIFICATION_KINDS as readonly string[]).includes("unknown-command")).toBe(false);
   });
 });
 

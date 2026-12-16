@@ -16,8 +16,8 @@
  *        to keep Bun startup overhead minimal while still isolating failures.
  *      - Event-loop-lag / responsiveness tests run solo after the parallel pool
  *        drains in their shard, avoiding CPU-contention flakes.
- *   4. Gives each worker slot its own `AGETOR_TMUX_SOCKET` (and `src/test-preload.ts`
- *      already isolates `TMPDIR` per PID) so concurrent workers never collide.
+ *   4. Leaves isolation to `src/test-preload.ts`, which gives every process its own `TMPDIR`, so
+ *      concurrent workers never collide.
  *   5. Enforces a hard per-unit watchdog (`--unit-timeout-ms`, default 180s) so
  *      a hung test is killed cleanly and named immediately instead of burning
  *      a 60-minute CI timeout.
@@ -28,18 +28,17 @@ import path from "node:path";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 
-/** Measured CI durations (seconds, `macos-15`) for slow files so LPT sharding
- *  balances shards evenly. Unlisted files default to `DEFAULT_FILE_WEIGHT_S`. */
+/** Durations in seconds of the slow files, so LPT sharding balances shards evenly. The older entries were measured on CI
+ *  (`macos-15`); the agent-host ones on a developer machine. Unlisted files default to `DEFAULT_FILE_WEIGHT_S`. */
 export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
-  "src/bun/claude-tmux-askdrive.test.ts": 60,
   "src/bun/orchestrator-opencode-server.test.ts": 52,
   "src/bun/pipeline-runner.test.ts": 50,
   "src/bun/orchestrator-fx.test.ts": 49,
   "src/bun/remote/session.test.ts": 38,
-  "src/bun/opencode-server.test.ts": 35,
-  "src/bun/claude-tmux-boot-dialogs.test.ts": 33,
-  "src/bun/claude-tmux-boot-dialogs-resume.test.ts": 33,
-  "src/bun/claude-tmux-boot-dialogs-paste.test.ts": 33,
+  // The OpenCode server suite with real agent hosts, in three parts (about 216 s whole, more than one unit may take).
+  "src/bun/opencode-server.test.ts": 70,
+  "src/bun/opencode-server-adopt.test.ts": 70,
+  "src/bun/opencode-server-restart.test.ts": 70,
   "src/bun/opencode-server-direct.test.ts": 29,
   "src/bun/remote/it/revoke.it.test.ts": 29,
   "src/cli/tui/Dashboard.test.tsx": 29,
@@ -50,37 +49,30 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/orchestrator-spawn-budget.test.ts": 21,
   "src/bun/remote/it/link-gating.it.test.ts": 20,
   "src/bun/subagent-watcher-tick.test.ts": 17,
-  "src/bun/opencode-tmux.test.ts": 17,
   "src/cli/logs.test.ts": 17,
   "src/bun/orchestrator-claude-session-fresh.test.ts": 16,
   "src/bun/worktree.test.ts": 16,
   "src/bun/clone.test.ts": 14,
   "src/bun/clone-endpoint.test.ts": 14,
-  "src/bun/claude-tmux-death.test.ts": 14,
+  "src/bun/claude-tailer-death.test.ts": 14,
   "src/bun/pipeline-stop-spawn-claim.test.ts": 13,
   "src/bun/orchestrator-harness-fix-round.test.ts": 13,
-  "src/bun/copilot-tmux.test.ts": 13,
   "src/bun/remote/gateway.test.ts": 12,
   "src/bun/agents.test.ts": 12,
   "src/bun/task-dir-fs.test.ts": 12,
   "src/bun/server-keepalive.test.ts": 11,
   "src/bun/orchestrator-copilot.test.ts": 11,
   "src/bun/orchestrator-send-budget.test.ts": 10,
-  "src/bun/claude-tmux-card-drive.test.ts": 10,
   "src/bun/orchestrator-harness-fixes.test.ts": 10,
-  "src/bun/orchestrator-paste-withheld.test.ts": 9,
   "src/bun/claude-subagents-yield.test.ts": 9,
-  "src/bun/claude-tmux-local-command.test.ts": 9,
   "src/cli/tui/AnswerOverlay.test.tsx": 9,
   "src/cli/manage.test.ts": 9,
   "src/bun/orchestrator-multi-repo.test.ts": 8,
-  "src/bun/claude-turn-routing.test.ts": 8,
   "src/bun/event-loop-lag.test.ts": 8,
   "src/bun/fx-acp.test.ts": 8,
   "src/bun/caller-fs.test.ts": 7,
   "src/bun/orchestrator-multi-repo-remove.test.ts": 7,
   "src/bun/db-rpc-worker.test.ts": 7,
-  "src/bun/server-tmux-prompt-answer.test.ts": 7,
   "src/bun/agent-status.test.ts": 7,
   "src/bun/worktree-multi-repo-safety.test.ts": 7,
   "src/bun/remote/relay-link.test.ts": 6,
@@ -95,6 +87,65 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/fixtures/opencode/fake-serve.test.ts": 5,
   "src/bun/remote/it/frames.it.test.ts": 5,
   "src/bun/retention.test.ts": 4,
+  "src/bun/host/host-process.test.ts": 44,
+  "src/bun/host/claude-sdk-mode.stub.test.ts": 20,
+  "src/bun/host/registry.test.ts": 13,
+  "src/bun/host/host.test.ts": 13,
+  "src/bun/host/launcher.test.ts": 11,
+  "src/bun/host/host-runtimes.test.ts": 8,
+  "src/bun/host/client.test.ts": 2,
+  // T31: a real second core killed with SIGKILL (five cases, each boots two cores), and real leaked hosts.
+  "src/bun/host/kill.it.test.ts": 60,
+  // T80a: real cores killed with SIGKILL, one-shot kinds (four tasks per case) and Claude (one task per case).
+  "src/bun/host/kill-oneshot.it.test.ts": 85,
+  // The same harness: a one-shot host frozen while the core is killed (§7.2 "Core crash" x F), and a follow-up turn killed mid-turn.
+  "src/bun/host/kill-oneshot-more.it.test.ts": 60,
+  "src/bun/host/kill-claude.it.test.ts": 60,
+  "src/bun/host/kill-claude-host-death.it.test.ts": 70,
+  // T82: real hosts on the API port the driver test file also pins (4467), so it never shares a moment with another file using it.
+  "src/bun/claude-sdk-driver-rules.test.ts": 25,
+  // T80b: real cores killed with SIGKILL while Cursor, fx and Antigravity run on a host (ten cases and a baseline each: the tenth
+  // freezes the host while the core is killed, and waits out more than 15 s of the new core's retries), and OpenCode 2.x on its server host.
+  "src/bun/host/kill-acp.it.test.ts": 60,
+  "src/bun/host/kill-acp-fx.it.test.ts": 60,
+  "src/bun/host/kill-acp-antigravity.it.test.ts": 60,
+  "src/bun/host/kill-opencode-server.it.test.ts": 50,
+  "src/bun/host/kill-opencode-server-cards.it.test.ts": 30,
+  "src/bun/host/kill-opencode-server-start.it.test.ts": 45,
+  "src/bun/host/kill-opencode-server-host-gone.it.test.ts": 140,
+  "src/test-host-sweep.test.ts": 13,
+  // S40: real hosts started by an in-process orchestrator or driver, measured alone on a dev machine (macOS CI runners are slower:
+  // `--unit-timeout-ms` of ci.yml is 240 s).
+  // The Claude driver suite on real hosts, in four files (S61: it was one file of about 195 s, close to the unit limit).
+  "src/bun/claude-sdk-driver.test.ts": 45,
+  "src/bun/claude-sdk-driver-hosts.test.ts": 51,
+  "src/bun/claude-sdk-driver-holds.test.ts": 50,
+  "src/bun/claude-sdk-driver-boot.test.ts": 51,
+  // A limit found by the boot replay on a stack of two Claude accounts (one switch, after markBootReady()).
+  "src/bun/claude-sdk-driver-boot-stack.test.ts": 8,
+  // §7.2 row Account switch on real hosts (cells B, D, E, F), measured 9 to 15 s alone.
+  "src/bun/host/lifecycle-account.it.test.ts": 15,
+  // The ACP host suite, one file per kind (S61, the same reason). The first is Cursor's.
+  "src/bun/orchestrator-acp-host.test.ts": 25,
+  "src/bun/orchestrator-acp-host-fx.test.ts": 19,
+  "src/bun/orchestrator-acp-host-antigravity.test.ts": 19,
+  "src/bun/orchestrator-oneshot-host.test.ts": 42,
+  "src/bun/orchestrator-stop-all.test.ts": 8,
+  "src/bun/orchestrator-held-stop.test.ts": 3,
+  "src/bun/subagent-stop-route.test.ts": 9,
+  "src/bun/fx-acp-host.test.ts": 34,
+  "src/bun/antigravity-acp-host.test.ts": 22,
+  "src/bun/codex-exec.test.ts": 10,
+  "src/bun/acp-host-transport.test.ts": 28,
+  "src/bun/copilot-exec.test.ts": 11,
+  "src/bun/gemini-exec.test.ts": 10,
+  "src/bun/opencode-run.test.ts": 7,
+  "src/bun/orchestrator-antigravity-acp.test.ts": 12,
+  "src/bun/cursor-acp.test.ts": 3,
+  "src/bun/antigravity-acp.test.ts": 11,
+  "src/bun/server-antigravity.test.ts": 4,
+  "src/bun/antigravity-assembled.integration.test.ts": 3,
+  "src/bun/agents-codex-env-file.test.ts": 2,
 };
 
 /** Timing/event-loop-gap tests that should run with no sibling workers active
@@ -105,7 +156,74 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/event-loop-lag.test.ts",
   "src/bun/subagent-watcher-drift.test.ts",
   "src/bun/retention.test.ts",
-  "src/bun/event-loop-responsiveness.test.ts",
+  // Real agent hosts: each starts detached processes and signals them, and the
+  // memory test measures a host's RSS, so none may share the machine with workers.
+  "src/bun/host/host-process.test.ts",
+  "src/bun/host/claude-sdk-mode.stub.test.ts",
+  "src/bun/host/registry.test.ts",
+  "src/bun/host/launcher.test.ts",
+  "src/bun/host/client.test.ts",
+  "src/bun/host/host.test.ts",
+  "src/bun/host/host-runtimes.test.ts",
+  "src/bun/host/process-tree.test.ts",
+  "src/bun/host/acp-mode.test.ts",
+  "src/bun/host/security.test.ts",
+  // Real cores started and SIGKILLed on a fixed port, with real hosts and agents behind them; the sweep test leaks
+  // real hosts and ends them by scanning the process table, so no sibling worker may be starting hosts meanwhile.
+  "src/bun/host/kill.it.test.ts",
+  "src/bun/host/kill-oneshot.it.test.ts",
+  "src/bun/host/kill-oneshot-more.it.test.ts",
+  "src/bun/host/kill-claude.it.test.ts",
+  "src/bun/host/kill-claude-host-death.it.test.ts",
+  "src/bun/claude-sdk-driver-rules.test.ts",
+  "src/bun/host/kill-acp.it.test.ts",
+  "src/bun/host/kill-acp-fx.it.test.ts",
+  "src/bun/host/kill-acp-antigravity.it.test.ts",
+  "src/bun/host/kill-opencode-server.it.test.ts",
+  "src/bun/host/kill-opencode-server-cards.it.test.ts",
+  "src/bun/host/kill-opencode-server-start.it.test.ts",
+  "src/bun/host/kill-opencode-server-host-gone.it.test.ts",
+  // T81: real hosts and agents started by an in-process orchestrator, frozen (SIGSTOP), killed and ended through every mechanism.
+  "src/bun/host/lifecycle.it.test.ts",
+  "src/bun/host/lifecycle-more.it.test.ts",
+  "src/bun/host/lifecycle-account.it.test.ts",
+  "src/bun/orchestrator-k13-mid-turn.test.ts",
+  "src/bun/claude-trust.it.test.ts",
+  "src/test-host-sweep.test.ts",
+  // S40: an in-process orchestrator or driver that starts real host processes (and, for the ACP and one-shot kinds, real stubs) of its own:
+  // they pin HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and the data folder, and none may share the machine with a worker that is starting hosts too.
+  "src/bun/claude-sdk-driver.test.ts",
+  "src/bun/claude-sdk-driver-hosts.test.ts",
+  "src/bun/claude-sdk-driver-holds.test.ts",
+  "src/bun/claude-sdk-driver-boot.test.ts",
+  "src/bun/claude-sdk-driver-boot-stack.test.ts",
+  "src/bun/orchestrator-acp-host.test.ts",
+  "src/bun/orchestrator-acp-host-fx.test.ts",
+  "src/bun/orchestrator-acp-host-antigravity.test.ts",
+  "src/bun/orchestrator-oneshot-host.test.ts",
+  "src/bun/orchestrator-stop-all.test.ts",
+  "src/bun/orchestrator-held-stop.test.ts",
+  "src/bun/subagent-stop-route.test.ts",
+  "src/bun/fx-acp-host.test.ts",
+  "src/bun/antigravity-acp-host.test.ts",
+  "src/bun/codex-exec.test.ts",
+  "src/bun/acp-host-transport.test.ts",
+  "src/bun/copilot-exec.test.ts",
+  "src/bun/gemini-exec.test.ts",
+  "src/bun/opencode-run.test.ts",
+  "src/bun/opencode-server.test.ts",
+  "src/bun/opencode-server-adopt.test.ts",
+  "src/bun/opencode-server-restart.test.ts",
+  "src/bun/orchestrator-claude-session-fresh.test.ts",
+  "src/bun/cursor-acp.test.ts",
+  "src/bun/orchestrator-antigravity-acp.test.ts",
+  "src/bun/antigravity-acp.test.ts",
+  "src/bun/server-antigravity.test.ts",
+  "src/bun/antigravity-assembled.integration.test.ts",
+  "src/bun/orchestrator-copilot.test.ts",
+  "src/bun/agents-codex-env-file.test.ts",
+  // Its two `opencode run` cases (kill switch, OpenCode 1.x) start one-shot hosts.
+  "src/bun/orchestrator-opencode-server.test.ts",
 ]);
 
 export const DEFAULT_FILE_WEIGHT_S = 0.4;
@@ -298,17 +416,23 @@ function parseBunCounts(output: string): { pass: number; fail: number; skip: num
   return { pass, fail, skip };
 }
 
-async function runUnit(unit: WorkUnit, workerSocket: string, timeoutMs: number): Promise<UnitResult> {
+/**
+ * How long a unit may run before it is taken to be hung. An exclusive unit gets twice the limit: it runs alone, several are
+ * whole real-core suites that take two minutes on a developer machine, and nothing here has been timed on a runner (S61).
+ */
+export function watchdogMs(unit: WorkUnit, unitTimeoutMs: number): number {
+  return unit.exclusive ? unitTimeoutMs * 2 : unitTimeoutMs;
+}
+
+async function runUnit(unit: WorkUnit, unitTimeoutMs: number): Promise<UnitResult> {
+  const timeoutMs = watchdogMs(unit, unitTimeoutMs);
   const start = performance.now();
   const absFiles = unit.files.map((f) => path.resolve(REPO_ROOT, f));
   const proc = Bun.spawn([process.execPath, "test", ...absFiles], {
     cwd: REPO_ROOT,
     stdout: "pipe",
     stderr: "pipe",
-    env: {
-      ...process.env,
-      AGETOR_TMUX_SOCKET: workerSocket,
-    },
+    env: process.env,
   });
 
   let timedOut = false;
@@ -376,17 +500,6 @@ async function runUnit(unit: WorkUnit, workerSocket: string, timeoutMs: number):
   };
 }
 
-function cleanupTmuxSockets(sockets: string[]): void {
-  if (Bun.which("tmux") === null) return;
-  for (const sock of sockets) {
-    try {
-      Bun.spawnSync(["tmux", "-L", sock, "kill-server"], { stdout: "ignore", stderr: "ignore" });
-    } catch {
-      /* best effort */
-    }
-  }
-}
-
 async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2));
   const allFiles = discoverTestFiles(REPO_ROOT);
@@ -416,8 +529,6 @@ async function main(): Promise<void> {
   const totalUnits = parallel.length + exclusive.length;
   let completed = 0;
   const results: UnitResult[] = [];
-  const usedSockets = new Set<string>();
-  const runId = `${process.pid}-${opts.shardIndex}`;
 
   const record = (res: UnitResult) => {
     completed++;
@@ -432,28 +543,20 @@ async function main(): Promise<void> {
     }
   };
 
-  try {
-    let nextIdx = 0;
-    const workerCount = Math.min(opts.workers, Math.max(1, parallel.length));
-    const workerLoop = async (workerId: number) => {
-      const sock = `agetor-test-${runId}-w${workerId}`;
-      usedSockets.add(sock);
-      while (nextIdx < parallel.length) {
-        const unit = parallel[nextIdx++]!;
-        const res = await runUnit(unit, sock, opts.unitTimeoutMs);
-        record(res);
-      }
-    };
-    await Promise.all(Array.from({ length: workerCount }, (_, w) => workerLoop(w)));
-
-    const exclusiveSock = `agetor-test-${runId}-solo`;
-    if (exclusive.length > 0) usedSockets.add(exclusiveSock);
-    for (const unit of exclusive) {
-      const res = await runUnit(unit, exclusiveSock, opts.unitTimeoutMs);
+  let nextIdx = 0;
+  const workerCount = Math.min(opts.workers, Math.max(1, parallel.length));
+  const workerLoop = async () => {
+    while (nextIdx < parallel.length) {
+      const unit = parallel[nextIdx++]!;
+      const res = await runUnit(unit, opts.unitTimeoutMs);
       record(res);
     }
-  } finally {
-    cleanupTmuxSockets([...usedSockets]);
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+
+  for (const unit of exclusive) {
+    const res = await runUnit(unit, opts.unitTimeoutMs);
+    record(res);
   }
 
   const wallS = ((performance.now() - t0) / 1000).toFixed(1);

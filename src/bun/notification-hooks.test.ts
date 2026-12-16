@@ -10,7 +10,6 @@ const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-notification-hooks-"));
 process.env.AGETOR_DATA_DIR ??= dataDir;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 import type { ColumnId, GlobalEvent } from "../shared/types.ts";
 import type { TaskNotificationRemoval } from "../shared/os-notification.ts";

@@ -331,10 +331,10 @@ test("ask-questions answer on an unknown id stays ok:false at 200", async () => 
   expect((await res.json()).ok).toBe(false);
 });
 
-test("scraper ask route regression: still requires answers", async () => {
-  const { registerScrapedAskQuestions } = await import("./interactions.ts");
-  const req = registerScrapedAskQuestions({
-    taskId: "t-oc-scraper", runId: "r", questions: [{ question: "?", options: [{ label: "A" }] }], fingerprint: "fp-oc-scraper",
+test("a Claude ask card still requires answers", async () => {
+  const { registerAskQuestions } = await import("./interactions.ts");
+  const req = registerAskQuestions({
+    taskId: "t-oc-claude-card", runId: "r", questions: [{ question: "?", options: [{ label: "A" }] }], fingerprint: "fp-oc-claude-card",
   });
   const res = await post(`/ask-questions/${req.id}/answer`, {});
   expect(res.status).toBe(400);

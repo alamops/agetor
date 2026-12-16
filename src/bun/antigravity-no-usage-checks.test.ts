@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -52,6 +52,9 @@ function functionSource(code: string, name: string): string {
 }
 
 const DRIVER = path.join(SRC, "bun", "antigravity-acp.ts");
+const EVENTS = path.join(SRC, "bun", "antigravity-events.ts");
+const TRANSPORT = path.join(SRC, "bun", "acp-host-transport.ts");
+const HOST_DIR = path.join(SRC, "bun", "host");
 const READER = path.join(USAGE_DIR, "antigravity-usage.ts");
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: usage is read only through agy, only on demand", () => {
@@ -130,11 +133,44 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: what stays banned", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("neither the driver nor the reader spells an internal flag or uses the system prompt extension", () => {
-    for (const file of [DRIVER, READER]) {
+    for (const file of [DRIVER, READER, EVENTS, TRANSPORT]) {
       const code = codeOf(file);
       // Internal flags are only ever imported for the denylist, never spelled.
       for (const flag of AGY_INTERNAL_FLAGS) expect(code).not.toContain(flag);
       expect(code).not.toMatch(/systemPrompt/);
     }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the code that runs agy over a host (the transport and everything under host/) spells no internal flag and no Google endpoint", () => {
+    const files = [TRANSPORT, ...sourceFiles(HOST_DIR)];
+    // Positive control: the scan reaches the host's own files, not an empty folder.
+    expect(files.map(rel)).toContain(rel(path.join(HOST_DIR, "acp-mode.ts")));
+    expect(files.length).toBeGreaterThan(10);
+    const google = /fetchAvailableModels|retrieveUserQuota|loadCodeAssist|cloudcode-pa\.googleapis|daily-cloudcode/i;
+    for (const file of files) {
+      const code = codeOf(file);
+      for (const flag of AGY_INTERNAL_FLAGS) expect({ file: rel(file), flag, found: code.includes(flag) }).toEqual({ file: rel(file), flag, found: false });
+      expect({ file: rel(file), found: google.test(code) }).toEqual({ file: rel(file), found: false });
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the agy argument denylist still guards both ways in: the direct child and the host launch", () => {
+    const code = codeOf(DRIVER);
+    const refusal = functionSource(code, "internalFlagRefusal");
+    expect(refusal).toMatch(/AGY_INTERNAL_FLAGS\.some/);
+    // spawnAntigravityViaAcp refuses before a child exists; spawnAntigravityOnHost refuses before a host does.
+    expect(code.match(/internalFlagRefusal\(/g)!.length).toBeGreaterThanOrEqual(3);
+    const onHost = code.slice(code.indexOf("export async function spawnAntigravityOnHost"));
+    expect(onHost.indexOf("internalFlagRefusal(")).toBeGreaterThan(-1);
+    expect(onHost.indexOf("internalFlagRefusal(")).toBeLessThan(onHost.indexOf("createAcpHostTransport("));
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the host is told to hide the key: the launch carries the key values in acp.redact", () => {
+    const code = codeOf(DRIVER);
+    const onHost = code.slice(code.indexOf("export async function spawnAntigravityOnHost"), code.indexOf("export interface AntigravityReattach"));
+    expect(onHost).toMatch(/redact:\s*\[\.\.\.antigravityRedactStrings\(opts\.env\)/);
+    // and the frozen options (stored in the host's state file) are built from fields that cannot hold it
+    const frozen = functionSource(code, "freezeAntigravityDriver");
+    expect(frozen).not.toMatch(/\benv\b|KEY|token/i);
   });
 });

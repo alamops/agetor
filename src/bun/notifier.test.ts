@@ -11,6 +11,7 @@ import {
   resolveInstalledAppNotifier,
   notifierArgv,
   WINDOWS_INLINE_NOTIFIER,
+  windowsInlineNotifierArgv,
   NOTIFIER_LIST_HEADER,
   notifierListAcked,
   notifierPostAcked,
@@ -359,7 +360,47 @@ describe("notifierArgv", () => {
     expect(argv).toContain("-EncodedCommand");
     const encoded = argv[argv.indexOf("-EncodedCommand") + 1]!;
     const decoded = Buffer.from(encoded, "base64").toString("utf16le");
-    expect(decoded).toContain("it''s a title");
+    expect(decoded).toContain(Buffer.from("it's a title", "utf8").toString("base64"));
     expect(decoded).toContain("Convert]::FromBase64String");
+  });
+});
+
+describe("windowsInlineNotifierArgv (runs on every platform: it only builds the argv)", () => {
+  /** The `-EncodedCommand` script the argv carries, and the args it decodes to. */
+  function decodeCommand(argv: string[]): { command: string; args: string[] } {
+    expect(argv).toContain("-EncodedCommand");
+    const command = Buffer.from(argv[argv.indexOf("-EncodedCommand") + 1]!, "base64").toString("utf16le");
+    const list = /\$a=@\(@\((.*?)\) \| ForEach-Object/.exec(command)?.[1] ?? "";
+    const args = [...list.matchAll(/'([A-Za-z0-9+/=]*)'/g)].map((m) => Buffer.from(m[1]!, "base64").toString("utf8"));
+    return { command, args };
+  }
+
+  // What an agent can put in a title or a body. PowerShell reads U+2018, U+2019, U+201A and U+201B as quotes like `'`.
+  const hostile = [
+    "it\u2019s done'; Start-Process calc; '",
+    "\u2018x\u2019; Remove-Item -Recurse C:\\x; \u2018",
+    "low\u201A nine\u201B quote",
+    "$(Start-Process calc) and ${env:USERNAME} and `whoami` and `n",
+    "line one\nline two\r\n'; calc #",
+    '"; calc; "',
+    "",
+  ];
+
+  test("no title or body is ever written into the command as text: the command holds no quote-like character, subexpression, backtick or line break of theirs, and the args decode back exactly", () => {
+    const sent = ["--title", ...hostile, "--message", "ok"];
+    const { command, args } = decodeCommand(windowsInlineNotifierArgv(sent));
+    expect(args).toEqual(sent);
+    // The script's own text is base64 too; what is left is the wrapper this module writes.
+    for (const bad of ["\u2018", "\u2019", "\u201A", "\u201B", "$(", "${", "`", "\n", "\r", '"', "calc", "whoami", "Remove-Item"]) {
+      expect(command.includes(bad)).toBe(false);
+    }
+    expect(command.match(/'/g)!.length % 2).toBe(0);
+  });
+
+  test("the argv is the fixed powershell prefix and one -EncodedCommand", () => {
+    const argv = windowsInlineNotifierArgv(["--title", "T"]);
+    expect(argv[0]).toMatch(/powershell\.exe$/i);
+    expect(argv.slice(1, 6)).toEqual(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand"]);
+    expect(argv).toHaveLength(7);
   });
 });

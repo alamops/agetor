@@ -116,3 +116,37 @@ export function splitTabsForOverflow(
   }
   return { visible, overflow };
 }
+
+/**
+ * Whether a running tab gets its own Stop button (docs/specs/session-survival.md, "Stop"): only where the harness can
+ * end one item and leave the turn running. Claude subagents, monitors and background commands stop through the SDK's
+ * `stopTask(taskId)`; a subagent of the agetor-owned OpenCode server stops by interrupting its session. A subagent of
+ * an `opencode run` turn (OpenCode 1.x, or `AGETOR_OPENCODE_TRANSPORT=run`) has no server to ask, so it stops with the
+ * task only: its row is told apart by `toolUseId`, which only the `run` transport records (the tool call that launched
+ * it; a server child's row has none). `stopOpencodeSubagent` refuses the same rows. Copilot and Antigravity subagents
+ * stop with the task only. A workflow stops as a whole (it has no tab: see the background-commands list), and one agent
+ * inside it is not stopped alone. A finished item has nothing to stop.
+ */
+export function canStopSubagentTab(s: Pick<Subagent, "parentKind" | "status" | "toolUseId">): boolean {
+  if (s.status !== "running") return false;
+  switch (s.parentKind) {
+    case "subagent":
+    case "bg_session":
+    case "monitor":
+      return true;
+    case "opencode_subagent":
+      return !s.toolUseId;
+    case "workflow":
+    case "workflow_agent":
+    case "copilot_subagent":
+    case "antigravity_subagent":
+      return false;
+  }
+}
+
+/** The tab Stop button's accessible name: the tab's own label, so two Stop buttons are told apart. */
+export function stopSubagentLabel(s: Pick<Subagent, "parentKind" | "agentType" | "description">): string {
+  const label = s.parentKind === "bg_session" ? "background shell" : (s.agentType ?? "agent");
+  const detail = s.description && s.description !== label ? `: ${s.description}` : "";
+  return `Stop ${label}${detail}`;
+}

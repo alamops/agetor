@@ -70,7 +70,7 @@ export function claudeConfigDirEnvFor(harness: HarnessRootSource): string | null
 /**
  * The `CLAUDE_CONFIG_DIR` this harness pins on its spawn: the env map's own
  * value, else `home`, else null. Null means the spawn pins nothing and
- * claude-tmux's `pinClaudeConfigDir` hands claude this process's value or
+ * `pinClaudeConfigDir` (`claude-launch-env.ts`) hands claude this process's value or
  * unsets it. Only the spawn path uses this; file readers use
  * `claudeConfigDirFor`.
  */

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -18,7 +18,7 @@ process.env.AGETOR_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "agetor-config-r
 const root = await import("./harness-config-root.ts");
 const { claudeConfigDirsToScan } = await import("./claude-session-scan.ts");
 const { buildCommand, harnessEnv, fakeTranscriptDirFor } = await import("./agents.ts");
-const { pinClaudeConfigDir, buildClaudeSessionEnv, claudeReadRootsForLaunch } = await import("./claude-tmux.ts");
+const { pinClaudeConfigDir, buildClaudeSessionEnv, claudeReadRootsForLaunch } = await import("./claude-launch-env.ts");
 const shared = await import("../shared/harness-config-root.ts");
 
 const KEYS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;

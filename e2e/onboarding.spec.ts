@@ -66,7 +66,7 @@ async function createTask(
 
 /** Starts a task via an authed `POST /tasks/:id/start`. The backend's fake
  *  claude driver (`AGETOR_CLAUDE_DRIVER=fake`, set by fixtures.ts) means this
- *  never shells out to tmux — `startTask` still flips the task's column to
+ *  never launches a real agent — `startTask` still flips the task's column to
  *  "running" synchronously before returning, which is already enough for
  *  onboarding's "run" step (`RUN_DONE_COLUMNS` includes "running"). */
 async function startTask(request: APIRequestContext, backend: E2EBackend, id: string): Promise<void> {
@@ -97,7 +97,7 @@ test.describe("onboarding: fresh backend", () => {
     await expect(checklist(page)).toBeVisible();
 
     // The fake driver's claude-code binary probe points AGETOR_CLAUDE_BIN
-    // and AGETOR_TMUX_BIN at /bin/echo (fixtures.ts) — `checkHarness`
+    // at /bin/echo (fixtures.ts) — `checkHarness`
     // resolves that as an existing absolute path, spawns it with
     // `--version`, gets exit code 0, and reports `available: true`. Since
     // claude-code is enabled by default, the harness step is already done on

@@ -56,7 +56,7 @@ test("searchableEventText: suppressed internal status sentinels are never search
   // The title sentinel is human prose and would otherwise match real queries.
   expect(searchableEventText("status", `${FX_SESSION_TITLE_STATUS_PREFIX}Refactor the login flow`)).toBeNull();
   // Ordinary status text is unaffected.
-  expect(searchableEventText("status", "session ended: tmux session gone")).toBe("session ended: tmux session gone");
+  expect(searchableEventText("status", "session ended: host gone")).toBe("session ended: host gone");
 });
 
 test("searchableEventText: a harness-swap divider matches its formatted notice, not the raw payload", () => {
@@ -475,7 +475,7 @@ const PASTED_TWIN =
 
 test("searchableEventText: a pasted user twin is reduced to the body the bubble shows", () => {
   expect(searchableEventText("user", PASTED_TWIN)).toBe("please rename the billing module");
-  // Bare-CR body newlines (tmux paste-buffer artifact) are normalized like the bubble does.
+  // Bare-CR body newlines (legacy tmux paste-buffer artifact) are normalized like the bubble does.
   expect(searchableEventText("user", `\n\n<pasted_content id="1b6a">\nline one\rline two\n</pasted_content id="1b6a">\n`))
     .toBe("line one\nline two");
 });

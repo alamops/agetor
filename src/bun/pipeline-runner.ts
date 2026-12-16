@@ -46,7 +46,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentProfiles, backlog, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
+import { agentProfiles, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
 import {
   appendRunStatusLine,
   archiveTask,
@@ -978,8 +978,8 @@ function lastStatusLineFrom(events: MainStreamEvent[]): string | null {
 }
 
 /** Copy for a step task's own `blocked`-column transition, keyed on the
- *  orchestrator's `column` event `reason`. Only `api-error`/`session-died`/
- *  `unknown-command` (and `undefined`) ever reach the `blocked` column
+ *  orchestrator's `column` event `reason`. Only `api-error`/`session-died`
+ *  (and `undefined`) ever reach the `blocked` column
  *  today (L-R5) — an `approval` reason exists on the event type but no
  *  orchestrator path emits it with `blocked`; a pending question/permission
  *  card is surfaced by the settle path's `user-ask` classification instead,
@@ -990,8 +990,6 @@ function reasonMessage(reason: string | undefined, stepName: string): string {
       return `step "${stepName}" hit an API error`;
     case "session-died":
       return `step "${stepName}" session ended unexpectedly`;
-    case "unknown-command":
-      return `step "${stepName}" hit an unknown command error`;
     case "harness-exhausted":
       return `step "${stepName}" is waiting for a stacked account's quota to reset`;
     case "harness-swap-failed":
@@ -1728,6 +1726,7 @@ async function retryActiveExecutions(
   if (retryable.length === 0) return { error: RESULTS_SENDING_ERROR };
 
   let first: { runId: string; pending?: true } | null = null;
+  let heldByOldSession: string | null = null;
   for (const t of retryable) {
     const owedRunId = await undeliveredResultsRunId(run, t);
     if (owedRunId !== null) {
@@ -1742,6 +1741,7 @@ async function retryActiveExecutions(
       first ??= { runId: owedRunId, pending: true };
       continue;
     }
+    const blockedBefore = run.blocked;
     run.blocked = run.blocked.filter((b) => b.taskId !== t.taskId);
     // D11: the attempt window starts here. Taken just BEFORE `startTask` (the
     // new run's `startedAt` is therefore at or after it) and recorded only on
@@ -1758,6 +1758,12 @@ async function retryActiveExecutions(
       // above (no block, left alone) rather than recording a step-failed
       // block against a turn that's actually in flight.
       if (isStartTaskLiveRefusal(started.error)) continue;
+      // A session an earlier build left still works on the step: nothing failed. What was blocked stays, and the click says why.
+      if (started.code === "legacy-session") {
+        run.blocked = blockedBefore;
+        heldByOldSession = started.error;
+        continue;
+      }
       upsertBlocked(run, { taskId: t.taskId, stepId: t.stepId, kind: "step-failed", message: started.error });
     } else {
       // The new attempt starts without the old one's helpers. Only now that it
@@ -1776,7 +1782,7 @@ async function retryActiveExecutions(
   }
   checkJoinIncomplete(run);
   await persist(parent.id, run);
-  return first ?? { error: "retry failed for every blocked step" };
+  return first ?? { error: heldByOldSession ?? "retry failed for every blocked step" };
 }
 
 /** Re-attempt every run-level `pending` block (`step-cap`/`profile-missing`/
@@ -3143,7 +3149,7 @@ let beforeReminderStamp: (() => Promise<void> | void) | null = null;
  *    can revive it.
  *  - Otherwise: hand the send back to the caller. Medium 3 — the reminder
  *    is recorded onto `historyEntry.reminder` ONLY when `sendInput` reports
- *    `delivered: true` (see `deliverHandoffReminder`); a failed/withheld
+ *    `delivered: true` (see `deliverHandoffReminder`); a failed
  *    send records NOTHING there, so the NEXT settle may still try once, and
  *    folds the failure reason into the ordinary block's message instead.
  */
@@ -3509,21 +3515,6 @@ async function deliverHandoffReminder(p: PendingReminder): Promise<void> {
         const reminderRun = sent.runId !== p.runId ? (await runs.get(sent.runId)) : null;
         resettleReminderRun = reminderRun != null && terminalRunStatus(reminderRun.status) !== null;
         return;
-      }
-
-      // Medium 3: a claude modal-guard withhold stashes the (undelivered)
-      // reminder text into the step task's own backlog tray — remove it
-      // right away so the tray doesn't silently fill with machine-generated
-      // text the user never typed. Best-effort: a lookup/remove failure here
-      // must never block recording the ordinary blocked-path outcome below.
-      if (sent.withheld && sent.savedToBacklog) {
-        try {
-          const stashed = (await tasks.get(p.taskId));
-          const item = stashed?.backlog.find((b) => b.text === p.reminderText);
-          if (item) await backlog.remove(p.taskId, item.id);
-        } catch (err) {
-          console.warn(`[agetor] pipeline runner: failed to remove stashed reminder draft for task ${p.taskId}:`, err);
-        }
       }
 
       // Could not deliver the reminder — fall straight through to the

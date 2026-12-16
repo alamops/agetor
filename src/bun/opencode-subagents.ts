@@ -1,7 +1,7 @@
 import { OPENCODE_CHILD_SOURCE_PREFIX, opencodeStoppedChildren, runs, subagents } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import { FX_USAGE_STATUS_PREFIX, type RunEvent, type RunEventStream, type Subagent, type SubagentEvent, type SubagentStatus } from "../shared/types.ts";
-import type { OpencodeSubagentNotice } from "./opencode-tmux.ts";
+import type { OpencodeSubagentNotice } from "./opencode-map-helpers.ts";
 import { exportOutcome, exportToEvents, runOpencodeExport, type OpencodeExport } from "./opencode-export.ts";
 import { createOpencodeEventMapper, type OpencodeMappedChunk } from "./opencode-events.ts";
 import { opencodeErrorMessage } from "./opencode-map-helpers.ts";
@@ -34,13 +34,13 @@ import {
  *  - unfinished child on a v2 Shared turn → `orphaned`: OpenCode's service
  *    may still be running it, so later turn ends re-check orphaned rows (a
  *    re-check only settles one once its export reports an outcome; it never
- *    relabels it "stopped", whatever server mode the later turn ran in) —
- *    until {@link ORPHAN_RECHECK_MAX_AGE_MS} after it was orphaned, when a
- *    still-unfinished child is given up on (`failed`), so a child whose
- *    service died can't cost an export at every turn end forever.
+ *    relabels it "stopped", whatever server mode the later turn ran in).
+ *    No clock ends the following (P21, §7.8): a row stays `orphaned` and
+ *    re-checkable until the export reports an outcome, or the server no longer
+ *    lists the child ({@link settleOrReviveOrphan} settles it dead then).
  *
  * Two paths skip `beforeSettle` and are covered separately: a session
- * teardown (delete/archive/agent switch → `dropOpencodeSession`) and a boot
+ * teardown (delete/archive/agent switch → the task's host is stopped by the orchestrator) and a boot
  * with no live tail to finish the turn; both call
  * `orphanRunningOpencodeSubagents`, which applies the same rule from the
  * dying turn's own recorded server mode ({@link opencodeTurnOfRun}). Every
@@ -296,29 +296,26 @@ export async function opencodeTurnsOfRuns(
   }
 }
 
-/** How long an `orphaned` row keeps being re-checked at turn ends. A
- *  background child that hasn't finished a day after its turn ended is
- *  dead (its Shared service restarted or was killed). */
-export const ORPHAN_RECHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** `orphaned` since the epoch: the database's "orphaned at or after" bound with
+ *  no age in it. No clock ends the following of a working child (P21, §7.8). */
+export const ANY_ORPHAN_AGE_SINCE_MS = 0;
 
 /**
  * The OpenCode child sessions of a task that are still worth following: rows
- * `running`, plus rows `orphaned` within {@link ORPHAN_RECHECK_MAX_AGE_MS} of
- * being orphaned. An older orphan is dead weight (its server restarted, or it
- * predates this server): offering it to the driver's relist / catch-up / boot
- * linger would keep a linger and the server alive on every boot. Never throws.
+ * `running`, plus every row `orphaned`, however long ago. An orphan leaves this
+ * list only by being settled: its export reports an outcome, or the server no
+ * longer lists the child ({@link settleOrReviveOrphan}). Never throws.
  */
-export function listOpenOpencodeChildSessions(taskId: string, now: number = Date.now()): Promise<string[]> {
+export function listOpenOpencodeChildSessions(taskId: string): Promise<string[]> {
   // Queued, so it sees every register / settle the driver already reported.
-  return serial(taskId, () => listOpenOpencodeChildSessionsRaw(taskId, now));
+  return serial(taskId, () => listOpenOpencodeChildSessionsRaw(taskId));
 }
 
-async function listOpenOpencodeChildSessionsRaw(taskId: string, now: number): Promise<string[]> {
+async function listOpenOpencodeChildSessionsRaw(taskId: string): Promise<string[]> {
   const out: string[] = [];
   try {
     for (const row of await subagents.listForTask(taskId)) {
       if (!isOpencodeSubagentRow(row) || (row.status !== "running" && row.status !== "orphaned")) continue;
-      if (row.status === "orphaned" && now - (row.endedAt ?? row.startedAt) >= ORPHAN_RECHECK_MAX_AGE_MS) continue;
       const id = opencodeChildSessionOf(row);
       if (id) out.push(id);
     }
@@ -330,16 +327,16 @@ async function listOpenOpencodeChildSessionsRaw(taskId: string, now: number): Pr
 
 /**
  * The OpenCode child sessions of a task whose subagent row is done with:
- * settled, or orphaned for at least {@link ORPHAN_RECHECK_MAX_AGE_MS} — exactly
- * the rows {@link listOpenOpencodeChildSessions} leaves out. One
+ * settled (`completed`, `failed`, `cancelled`) — exactly the rows
+ * {@link listOpenOpencodeChildSessions} leaves out. One
  * status-filtered, indexed query (`subagents.settledOpencodeChildSessionIds`),
  * not a load of every row of the task. Never throws.
  */
-export function listSettledOpencodeChildSessions(taskId: string, now: number = Date.now()): Promise<string[]> {
+export function listSettledOpencodeChildSessions(taskId: string): Promise<string[]> {
   return serial(taskId, async () => {
     try {
-      // Open while `now - orphanedAt < MAX`, so settled from `orphanedAt <= now - MAX`.
-      return await subagents.settledOpencodeChildSessionIds(taskId, now - ORPHAN_RECHECK_MAX_AGE_MS + 1);
+      // An orphan is orphaned before `ANY_ORPHAN_AGE_SINCE_MS` never: it is open, not settled.
+      return await subagents.settledOpencodeChildSessionIds(taskId, ANY_ORPHAN_AGE_SINCE_MS);
     } catch (e) {
       console.error("[opencode-subagents] could not list settled subagent rows:", e);
       return [];
@@ -349,9 +346,11 @@ export function listSettledOpencodeChildSessions(taskId: string, now: number = D
 
 /* ── children agetor itself stopped (decision R4) ─────────────────────────── */
 
-/** How long a "stopped by agetor" note counts. The "subagent cancelled" wake it
- *  explains comes within seconds; the day covers a Stop followed by a quit and
- *  a later boot of the background core. */
+/** How long a "stopped by agetor" note counts. It only explains a wake: the
+ *  "subagent cancelled" wake that follows a Stop comes within seconds, and the
+ *  day covers a Stop followed by a quit and a later boot of the background
+ *  core. It never decides whether a working child is still followed (P21,
+ *  §7.8: no clock ends working work). */
 export const OPENCODE_STOPPED_CHILD_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -370,6 +369,15 @@ export async function noteOpencodeChildStoppedByAgetor(a: { taskId: string; chil
     await opencodeStoppedChildren.note(a.childSessionId, a.taskId, now, now - OPENCODE_STOPPED_CHILD_TTL_MS);
   } catch (e) {
     console.error(`[opencode-subagents] could not record that ${a.childSessionId} was stopped:`, e);
+  }
+}
+
+/** Withdraw the note a Stop made at `notedAt`, after the server refused it. Never an earlier or a later Stop's. */
+export async function withdrawOpencodeChildStopNote(childSessionId: string, notedAt: number): Promise<void> {
+  try {
+    await opencodeStoppedChildren.withdraw(childSessionId, notedAt);
+  } catch (e) {
+    console.error(`[opencode-subagents] could not withdraw the stop note of ${childSessionId}:`, e);
   }
 }
 
@@ -433,23 +441,10 @@ async function finishRefreshRow(row: Subagent, a: RefreshArgs, exp: OpencodeExpo
   // service; only an export outcome (above) may settle it. This turn's own
   // server mode says nothing about it — a Standalone turn must not call it
   // "stopped" (or fail it) just because the export still reads unfinished.
-  if (row.status === "orphaned") {
-    const orphanedAt = row.endedAt ?? row.startedAt;
-    if (Date.now() - orphanedAt < ORPHAN_RECHECK_MAX_AGE_MS) return;
-    if (runId && exp) await appendExportEvents(row, runId, exp);
-    if (runId) {
-      await append(
-        row,
-        runId,
-        "status",
-        `OpenCode subagent "${label(row)}" never reported finishing — stopped checking on it`,
-        `opencode:subagent:${row.id}:expired`,
-        null,
-      );
-    }
-    await settleRow(row, "failed");
-    return;
-  }
+  // It stays `orphaned` and is re-checked at the next turn end: no age gives up
+  // on it (P21, §7.8). It leaves by an export outcome (above), or when the server
+  // no longer lists the child ({@link settleOrReviveOrphan}).
+  if (row.status === "orphaned") return;
 
   if (a.standalone || a.major === 1) {
     // The child died with the turn's private server (A6a); show what it got done.
@@ -476,7 +471,7 @@ async function finishRefreshRow(row: Subagent, a: RefreshArgs, exp: OpencodeExpo
 /**
  * Settle every still-`running` OpenCode subagent row of a task when nothing
  * will run a final refresh for it: the task's OpenCode session was torn down
- * (delete/archive/agent switch — `dropOpencodeSession` resolves the tail
+ * (delete/archive/agent switch — the stop of the task's host resolves the tail
  * without `beforeSettle`) or agetor booted with no live tail. Left `running`,
  * the row would hold the task's next turn (any harness) in `running` forever.
  * The row's own turn decides how (A6a, {@link opencodeTurnOfRun}): a v1 or
@@ -1007,7 +1002,7 @@ async function syncChildPass(
  * again. Positively not listed → the child is dead (its execution was cut off,
  * by a crash or a restart, and nothing will finish it), so the row is settled
  * for good ({@link settleDeadChild}) instead of being offered to every relist
- * and boot linger for {@link ORPHAN_RECHECK_MAX_AGE_MS}. The listing failing
+ * and boot linger forever. The listing failing
  * says nothing: the row stays `orphaned` for a later sync. A `running` row is
  * left alone (the live stream owns it). A row that became `orphaned` during a
  * pass that read no activity asks for another pass ("again").

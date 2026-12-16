@@ -1,147 +1,129 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/process stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rejectionMessage } from "./rejection-test-util.ts";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir } from "./test-data-dir.ts";
-import { makeScriptedClaudeTmux, type ScriptedConfig, type ScriptedSession } from "./test-scripted-claude-tmux.ts";
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * TT6 — docs/plans/claude-enter-to-confirm-prompts.md (defect 4, owner D11).
- * `spawnAgent`'s claude branch is the single launch path for start, follow-up,
- * swap and retry. A run records its claude session id only once claude's JSONL
- * exists, and a resume of a JSONL that does not exist starts fresh under the
- * SAME id, because claude exits 1 on `--resume <unknown id>` and the pane closes
- * with it (which is how one failed boot used to poison every retry).
+ * docs/plans/claude-enter-to-confirm-prompts.md (defect 4, owner D11), on an agent host (T60).
+ * `spawnAgent`'s claude branch is the single launch path for start, follow-up, swap and retry. A resume of a transcript
+ * that does not exist starts fresh under the SAME id (`--session-id <id>`) and says so, because claude exits 1 on
+ * `--resume <unknown id>`. A run records its session id when the host reports that the session started, never before.
+ * Real launcher, real detached host, the T24 `claude` stub: no terminal.
  * ────────────────────────────────────────────────────────────────────────── */
 
-const testDataDir = mkdtempSync(path.join(tmpdir(), "agetor-claude-session-fresh-"));
-// `bun test` runs every file in one process: restored in afterAll.
-const savedDataDir = process.env.AGETOR_DATA_DIR;
-process.env.AGETOR_DATA_DIR = testDataDir;
-const savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
-process.env.AGETOR_CLAUDE_BIN = "claude";
+const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-claude-session-fresh-")));
+const savedEnv = new Map(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_DRIVER", "CLAUDE_STUB_LOG", "AGETOR_CLAUDE_ARGS"].map((k) => [k, process.env[k]]));
+const DATA = path.join(ROOT, "data");
+const CONFIG = path.join(ROOT, "claude-config");
+const STUB_LOG = path.join(ROOT, "stub.log");
+mkdirSync(DATA, { recursive: true });
+mkdirSync(CONFIG, { recursive: true });
+mkdirSync(path.join(ROOT, "home"), { recursive: true });
+mkdirSync(path.join(ROOT, "codex"), { recursive: true });
+process.env.AGETOR_DATA_DIR = DATA;
+process.env.HOME = path.join(ROOT, "home");
+process.env.CLAUDE_CONFIG_DIR = CONFIG;
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+process.env.CLAUDE_STUB_LOG = STUB_LOG;
+delete process.env.AGETOR_CLAUDE_DRIVER;
+process.env.AGETOR_CLAUDE_ARGS = "";
+const { claudeStubPath, readStubLog } = await import("./fixtures/claude/index.ts");
+process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 
 const { spawnAgent, resolveClaudeResume } = await import("./agents.ts");
-const { dropSession, jsonlPathFor, setBootTimeoutMs, sessionNameFor, claudeBootsInFlight } = await import("./claude-tmux.ts");
+const { ensureClaudeTrust } = await import("./claude-trust.ts");
+const { jsonlPathFor } = await import("./claude-session-path.ts");
+const { trust } = await import("./db.ts");
+const { dataDir: DATA_USED } = await import("./db-path.ts");
+const driver = await import("./claude-sdk-driver.ts");
+const registry = await import("./host/registry.ts");
 const { snapshotHarnessState } = await import("./test-harness-state.ts");
 const restoreHarnesses = snapshotHarnessState();
+driver.__setHostEnvForTest({ AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" });
 
-const scripted = makeScriptedClaudeTmux();
-const savedTmux = process.env.AGETOR_TMUX_BIN;
-process.env.AGETOR_TMUX_BIN = scripted.bin;
-const savedDriver = process.env.AGETOR_CLAUDE_DRIVER;
-delete process.env.AGETOR_CLAUDE_DRIVER;
-
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
+const hostsStarted: string[] = [];
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
+  driver.__disposeSdkDriverForTest();
+  for (const id of await registry.listHosts(DATA_USED).then((l) => l.map((h) => h.id)).catch(() => [] as string[])) {
+    await registry.stopHost(DATA_USED, id, { force: true }).catch(() => undefined);
+  }
   restoreHarnesses();
-  if (savedTmux === undefined) delete process.env.AGETOR_TMUX_BIN;
-  else process.env.AGETOR_TMUX_BIN = savedTmux;
-  if (savedDriver !== undefined) process.env.AGETOR_CLAUDE_DRIVER = savedDriver;
-  if (savedClaudeBin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
-  else process.env.AGETOR_CLAUDE_BIN = savedClaudeBin;
-  scripted.cleanup();
-  rmTestDataDir(testDataDir);
-  if (savedDataDir === undefined) delete process.env.AGETOR_DATA_DIR;
-  else process.env.AGETOR_DATA_DIR = savedDataDir;
+  for (const [k, v] of savedEnv) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  const removed = rmTestDataDir(DATA_USED);
+  if (removed) rmSync(ROOT, { recursive: true, force: true });
+  void hostsStarted;
 });
-if (!AGETOR_WINDOWS_SKIP) afterEach(() => setBootTimeoutMs(null));
 
 const HARNESS = { id: "claude-code", kind: "claude-code", label: "Claude Code", isBuiltin: true, home: null, bin: null, env: {}, enabled: true } as never;
 
 interface Launch {
   taskId: string;
-  session: ScriptedSession;
   argv: string[];
   chunks: Array<{ stream: string; data: string }>;
   stamped: Array<{ id: string; jsonlExistedThen: boolean }>;
   jsonl: (id: string) => string;
-  cwd: string;
-  configDir: string;
-  stop: () => Promise<void>;
-  done: Promise<number>;
 }
 
-/** A boot still unwinding when its test ends would read as a launch in flight to
- *  every later file in this process (`launch-settle.test.ts`). */
-const DEFAULT_TEST_BOOT_TIMEOUT_MS = 2_000;
-
-async function launch(o: {
-  resumeSessionId?: string | null;
-  writeJsonlFor?: string;
-  dialogs: ScriptedConfig["dialogs"];
-  autoTrustDirectories?: Array<{ name: string; paths: string[] }>;
-  /** Relaunch an earlier launch's task (same task id, working directory and config dir). */
-  retryOf?: Launch;
-}): Promise<Launch> {
-  const taskId = o.retryOf?.taskId ?? randomUUID();
-  const bootsBefore = claudeBootsInFlight();
-  const timeoutOverride = setBootTimeoutMs(null);
-  setBootTimeoutMs(timeoutOverride ?? DEFAULT_TEST_BOOT_TIMEOUT_MS);
-  const cwd = o.retryOf?.cwd ?? mkdtempSync(path.join(tmpdir(), "agetor-claude-session-cwd-"));
-  const configDir = o.retryOf?.configDir ?? mkdtempSync(path.join(tmpdir(), "agetor-claude-session-cfg-"));
+/** Start a run through `spawnAgent` on a host with the stub, in a folder Claude is already trusted in (the grant is minted by the trust module). */
+async function launch(o: { resumeSessionId?: string | null; writeJsonlFor?: string }): Promise<Launch> {
+  const taskId = randomUUID();
+  const runId = randomUUID();
+  const cwd = realpathSync(mkdtempSync(path.join(ROOT, "cwd-")));
+  trust.add([cwd], "test");
+  const configDir = CONFIG;
   const jsonl = (id: string) => jsonlPathFor(cwd, id, configDir);
   if (o.writeJsonlFor) {
     mkdirSync(path.dirname(jsonl(o.writeJsonlFor)), { recursive: true });
     writeFileSync(jsonl(o.writeJsonlFor), "");
   }
-  // The harness's config dir is where the JSONL goes, so give the harness a home.
-  const harness = { ...(HARNESS as object), home: configDir } as never;
-  const session = scripted.add(sessionNameFor(taskId), { dialogs: o.dialogs, jsonlPath: undefined });
+  const granted = await ensureClaudeTrust({ taskId, runId, repositories: [], workdir: cwd });
+  if (granted.kind !== "granted") throw new Error(`expected a trust grant, got ${granted.kind}`);
   const chunks: Array<{ stream: string; data: string }> = [];
   const stamped: Array<{ id: string; jsonlExistedThen: boolean }> = [];
+  const before = launches().length;
   const agent = await spawnAgent({
     taskId,
-    runId: randomUUID(),
-    harness,
+    runId,
+    harness: { ...(HARNESS as object), home: configDir } as never,
     prompt: "hello",
     cwd,
+    trustGrant: granted.grant,
+    messageId: randomUUID(),
     onChunk: (stream, data) => { chunks.push({ stream, data }); },
     onSessionId: (id) => stamped.push({ id, jsonlExistedThen: existsSync(jsonl(id)) }),
-    opts: {
-      mode: null,
-      model: "sonnet",
-      effort: "high",
-      resumeSessionId: o.resumeSessionId ?? null,
-      autoTrustDirectories: o.autoTrustDirectories,
-    },
+    opts: { mode: null, model: "sonnet", effort: "high", resumeSessionId: o.resumeSessionId ?? null },
   });
   agent.done.catch(() => {});
-  return {
-    taskId,
-    session,
-    get argv() {
-      // The latest launch under this tmux name (a retry of the same task reuses it).
-      const call = session.calls().filter((c) => c.argv[0] === "new-session").at(-1);
-      const raw = call?.argv ?? [];
-      const dash = raw.indexOf("--");
-      return dash >= 0 ? raw.slice(dash + 1) : raw;
-    },
-    chunks,
-    stamped,
-    jsonl,
-    cwd,
-    configDir,
-    stop: async () => {
-      await dropSession(taskId);
-      const deadline = Date.now() + 15_000;
-      while (claudeBootsInFlight() > bootsBefore && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-      rmSync(cwd, { recursive: true, force: true });
-      rmSync(configDir, { recursive: true, force: true });
-    },
-    done: agent.done,
-  };
+  driver.beginSdkAgent(agent); // what the orchestrator's `attachDoneHandler` does: the host's log is read from here
+  const end = Date.now() + 20_000;
+  while (launches().length === before && Date.now() < end) await Bun.sleep(25);
+  const argv = launches().at(-1)?.argv ?? [];
+  return { taskId, argv, chunks, stamped, jsonl };
 }
 
-function flag(argv: string[], name: string): string | null {
-  const i = argv.indexOf(name);
-  return i >= 0 ? (argv[i + 1] ?? null) : null;
+/** The stream sessions the stub was started as (`claude --version` probes log an argv line too). */
+function launches(): Array<{ pid: number; argv: string[] }> {
+  return readStubLog(STUB_LOG).flatMap((e) => (e.dir === "argv" && e.argv.includes("--input-format") ? [{ pid: e.pid, argv: e.argv }] : []));
 }
+
+/** The value of `--name=value` (the SDK writes its flags that way). */
+function flag(argv: string[], name: string): string | null {
+  const hit = argv.find((a) => a.startsWith(`${name}=`));
+  return hit ? hit.slice(name.length + 1) : null;
+}
+
+const has = (argv: string[], name: string): boolean => argv.some((a) => a === name || a.startsWith(`${name}=`));
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveClaudeResume (pure)", () => {
   const newId = () => "new-id";
@@ -164,120 +146,47 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveClaudeResume (pure)", () => {
   });
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id timing and the resume check", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot that never writes the session file records NO id, and the next turn starts fresh", async () => {
-    setBootTimeoutMs(1_200);
-    // A screen that never lets claude start (an Enter-only screen nobody presses).
-    const l = await launch({ dialogs: [{ kind: "enter-only" }] });
-    try {
-      await expect(l.done).rejects.toThrow("jsonl-discovery-timeout");
-      expect(l.stamped).toEqual([]);
-      // The first launch used `--session-id <fresh uuid>`, never `--resume`.
-      expect(flag(l.argv, "--session-id")).toMatch(/^[0-9a-f-]{36}$/);
-      expect(l.argv).not.toContain("--resume");
-      // …and with no id recorded, the retry of the SAME task has nothing to
-      // resume (the orchestrator passes the last id a run recorded, here none):
-      // fresh again, under a NEW id, and the failed boot left no session file.
-      const failedId = flag(l.argv, "--session-id")!;
-      expect(existsSync(l.jsonl(failedId))).toBe(false);
-      const next = await launch({ dialogs: [], retryOf: l, resumeSessionId: l.stamped.at(-1)?.id ?? null });
-      try {
-        expect(next.taskId).toBe(l.taskId);
-        expect(next.argv).not.toContain("--resume");
-        expect(flag(next.argv, "--session-id")).not.toBe(failedId);
-      } finally {
-        await next.stop();
-      }
-    } finally {
-      await l.stop();
-    }
-  }, 30_000);
+describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch on an agent host — session id timing and the resume check", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fresh run starts the agent under a new id, and the id is recorded once, when the host reports the session", async () => {
+    const l = await launch({});
+    expect(flag(l.argv, "--session-id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(has(l.argv, "--resume")).toBe(false);
+    const sessionId = flag(l.argv, "--session-id")!;
+    const end = Date.now() + 20_000;
+    while (l.stamped.length === 0 && Date.now() < end) await Bun.sleep(25);
+    expect(l.stamped.map((s) => s.id)).toEqual([sessionId]);
+    expect(l.chunks.some((c) => c.data.includes("no saved claude conversation"))).toBe(false);
+  }, 60_000);
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot that does write the file records the id exactly once, only after the file exists", async () => {
-    const l = await launch({ dialogs: [] });
-    try {
-      const sessionId = flag(l.argv, "--session-id")!;
-      // The scripted claude has no dialog, but it only writes the file when told to: do it now.
-      expect(l.stamped).toEqual([]);
-      mkdirSync(path.dirname(l.jsonl(sessionId)), { recursive: true });
-      writeFileSync(l.jsonl(sessionId), "");
-      const deadline = Date.now() + 10_000;
-      while (l.stamped.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-      expect(l.stamped).toEqual([{ id: sessionId, jsonlExistedThen: true }]);
-    } finally {
-      await l.stop();
-    }
-  }, 30_000);
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("resume of an id whose file exists → --resume <id>, stamped at once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume of an id whose file exists → --resume <id>, no status line", async () => {
     const id = randomUUID();
-    const l = await launch({ dialogs: [], resumeSessionId: id, writeJsonlFor: id });
-    try {
-      expect(flag(l.argv, "--resume")).toBe(id);
-      expect(l.argv).not.toContain("--session-id");
-      const deadline = Date.now() + 10_000;
-      while (l.stamped.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-      expect(l.stamped).toEqual([{ id, jsonlExistedThen: true }]);
-      expect(l.chunks.some((c) => c.data.includes("no saved claude conversation"))).toBe(false);
-    } finally {
-      await l.stop();
-    }
-  }, 30_000);
+    const l = await launch({ resumeSessionId: id, writeJsonlFor: id });
+    expect(flag(l.argv, "--resume")).toBe(id);
+    expect(has(l.argv, "--session-id")).toBe(false);
+    expect(l.chunks.some((c) => c.data.includes("no saved claude conversation"))).toBe(false);
+  }, 60_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("resume of an id whose file is MISSING (a row an older build stamped) → fresh under the same id, with the status line", async () => {
     const id = randomUUID();
-    const l = await launch({ dialogs: [], resumeSessionId: id });
-    try {
-      expect(flag(l.argv, "--session-id")).toBe(id);
-      expect(l.argv).not.toContain("--resume");
-      expect(l.chunks.some((c) => c.stream === "status" && c.data === `no saved claude conversation ${id.slice(0, 8)}… — starting fresh under the same id`)).toBe(true);
-    } finally {
-      await l.stop();
-    }
-  }, 30_000);
+    const l = await launch({ resumeSessionId: id });
+    expect(flag(l.argv, "--session-id")).toBe(id);
+    expect(has(l.argv, "--resume")).toBe(false);
+    expect(l.chunks.some((c) => c.stream === "status" && c.data === `no saved claude conversation ${id.slice(0, 8)}… — starting fresh under the same id`)).toBe(true);
+  }, 60_000);
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot still on its first screen (no file yet) records no session id, so a swap then has none to transfer", async () => {
-    setBootTimeoutMs(1_500);
-    const l = await launch({ dialogs: [{ kind: "enter-only" }] });
-    try {
-      // While claude is still on its first screen, nothing has been recorded.
-      expect(l.stamped).toEqual([]);
-      await expect(l.done).rejects.toThrow("jsonl-discovery-timeout");
-      expect(l.stamped).toEqual([]);
-    } finally {
-      await l.stop();
-    }
-  }, 30_000);
-});
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent forwards the auto-trust list to the driver and changes no argv byte", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the claude argv is identical with and without autoTrustDirectories", async () => {
-    const id = randomUUID();
-    const dirs = [{ name: "repo-e", paths: ["/Users/me/.agetor/worktrees/x/repo-e"] }];
-    const plain = await launch({ dialogs: [], resumeSessionId: id, writeJsonlFor: id });
-    const trusted = await launch({ dialogs: [], resumeSessionId: id, writeJsonlFor: id, autoTrustDirectories: dirs });
-    try {
-      expect(trusted.argv).toEqual(plain.argv);
-    } finally {
-      await plain.stop();
-      await trusted.stop();
-    }
-  }, 30_000);
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the list reaches the boot poller: spawnAgent's add-dir dialog for a passed directory is auto-confirmed", async () => {
-    const dir = "/Users/me/.agetor/worktrees/x/repo-e";
-    setBootTimeoutMs(6_000);
-    const l = await launch({
-      dialogs: [{ kind: "add-dir", repo: "repo-e", path: dir }],
-      autoTrustDirectories: [{ name: "repo-e", paths: [dir] }],
-    });
-    try {
-      const deadline = Date.now() + 15_000;
-      while (!l.session.state().done && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-      expect(l.session.keys().map((k) => k.k)).toEqual(["Down", "Enter"]);
-      expect(l.session.state().done).toBe(true);
-    } finally {
-      await l.stop();
-    }
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a launch without a grant the trust module minted is refused before any host starts", async () => {
+    const before = launches().length;
+    const taskId = randomUUID();
+    expect(await rejectionMessage(spawnAgent({
+      taskId,
+      runId: randomUUID(),
+      harness: { ...(HARNESS as object), home: CONFIG } as never,
+      prompt: "hello",
+      cwd: ROOT,
+      onChunk: () => {},
+      opts: { mode: null, model: "sonnet", effort: "high" },
+    }))).toContain("Claude was not given trust");
+    await Bun.sleep(300);
+    expect(launches().length).toBe(before);
   }, 30_000);
 });

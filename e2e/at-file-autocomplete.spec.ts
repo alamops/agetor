@@ -15,7 +15,7 @@ import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub"
  * dialog. Drives Chromium against the real webview + real Bun API/
  * orchestrator (a per-worker instance from `e2e/fixtures.ts`'s `backend`
  * fixture) with the fake claude-code driver (`AGETOR_CLAUDE_DRIVER=fake`,
- * wired by the fixture) standing in for tmux + the real CLI.
+ * wired by the fixture) standing in for the real CLI.
  *
  * One throwaway git repo (`initRepo`, mirrors `e2e/issue-task.spec.ts`'s
  * recipe) with `README.md`, `src/app.ts`, `docs/my notes.md` committed, plus

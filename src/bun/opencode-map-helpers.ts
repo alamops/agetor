@@ -1,5 +1,5 @@
 /**
- * Pure OpenCode mapping helpers shared by the tmux driver (`opencode-tmux.ts`, which re-exports them)
+ * Pure OpenCode mapping helpers shared by the `opencode run` mapper (`opencode-run-events.ts`)
  * and the v2 server event mapper (`opencode-events.ts`). No db, fs or process access: importing this
  * module must never open the database.
  */

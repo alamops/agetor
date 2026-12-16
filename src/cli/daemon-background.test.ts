@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -57,7 +57,6 @@ const ENV_KEYS = [
   "AGETOR_FAKE_LOGIN_ITEM",
   "AGETOR_CLAUDE_BIN",
   "AGETOR_CODEX_BIN",
-  "AGETOR_TMUX_BIN",
 ] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 process.env.AGETOR_DATA_DIR = LIVE_DIR;
@@ -66,7 +65,6 @@ process.env.AGETOR_FAKE_LOGIN_ITEM = "1";
 // Harness probes stay local and instant; nothing here starts a task.
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 import type { BackgroundRegistration } from "../shared/types.ts";
 import { REMOTE_ACCESS_PREF_KEY } from "../shared/types.ts";
@@ -81,6 +79,8 @@ let preferences: typeof import("../bun/db.ts").preferences;
 let getBackgroundStatus: typeof import("../bun/background.ts").getBackgroundStatus;
 let CLI_TOKEN = "";
 const shutdownRequests: string[] = [];
+/** The `stopTasks` flag of each shutdown request, in the same order. */
+const shutdownStopTasks: boolean[] = [];
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const db = await import("../bun/db.ts");
@@ -92,8 +92,9 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // `onShutdownRequest` is the seam the headless core uses; recording it keeps
   // `POST /daemon/shutdown` from calling process.exit inside the test runner.
   server = startApiServer({
-    onShutdownRequest: (mode) => {
+    onShutdownRequest: (mode, opts) => {
       shutdownRequests.push(mode);
+      shutdownStopTasks.push(opts?.stopTasks === true);
     },
   }) as unknown as { stop: () => void };
 });
@@ -261,6 +262,7 @@ async function waitFor(cond: () => boolean, ms = 5000): Promise<boolean> {
 
 if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   shutdownRequests.length = 0;
+  shutdownStopTasks.length = 0;
   clearDir(SERVER_DIR);
   clearDir(OFFLINE_DIR);
 });
@@ -417,6 +419,97 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop on an ordinary daemon keeps the pl
   expect(res.stdout).not.toContain("next login");
   expect(await waitFor(() => shutdownRequests.length > 0)).toBe(true);
   expect(shutdownRequests).toEqual(["stop"]);
+  expect(shutdownStopTasks).toEqual([false]); // tasks keep running unless --stop-tasks says otherwise
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop --stop-tasks asks the core to stop the tasks too, and says so", async () => {
+  await seedLive("notRegistered");
+  writeCreds(SERVER_DIR);
+  const res = await agetor(["daemon", "stop", "--stop-tasks"], SERVER_DIR);
+  expect(res.code).toBe(0);
+  expect(res.stdout).toContain("shutdown requested");
+  // The core answered that it took the request: that, and no more, is what is said (the tasks stop as the core exits).
+  expect(res.stdout).toContain("the core took the request to stop the tasks too");
+  expect(res.stdout).not.toContain("were stopped");
+  expect(await waitFor(() => shutdownRequests.length > 0)).toBe(true);
+  expect(shutdownRequests).toEqual(["stop"]);
+  expect(shutdownStopTasks).toEqual([true]);
+  const json = await agetor(["daemon", "stop", "--stop-tasks", "--json"], SERVER_DIR);
+  expect(JSON.parse(json.stdout)).toMatchObject({ stopped: true, stopTasks: true, stopTasksConfirmed: true });
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop --stop-tasks against a core that does not confirm it (an older core ignores the field) says it was only requested", async () => {
+  const OLD_PORT = 4490;
+  const oldDir = mkdtempSync(path.join(tmpdir(), "agetor-cli-old-core-"));
+  const bodies: string[] = [];
+  const old = Bun.serve({
+    port: OLD_PORT,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/health") return Response.json({ app: "agetor" });
+      if (pathname === "/info") return Response.json({ version: "0.0.0-old" });
+      if (pathname === "/daemon/shutdown") {
+        bodies.push(await req.text());
+        return Response.json({ ok: true }); // what a core that predates `stopTasks` answers
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  try {
+    writeCoreCreds({ port: OLD_PORT, token: CLI_TOKEN, pid: process.pid, kind: "cli-daemon", version: "0.0.0-old", startedAt: Date.now() }, oldDir);
+    const res = await agetor(["daemon", "stop", "--stop-tasks"], oldDir, { AGETOR_API_PORT: String(OLD_PORT) });
+    expect(res.code).toBe(0);
+    expect(bodies).toEqual(['{"mode":"stop","stopTasks":true}']);
+    expect(res.stdout).toContain("shutdown requested");
+    expect(res.stdout).toContain("requested but the core did not confirm it");
+    expect(res.stdout).not.toContain("were stopped");
+    expect(res.stdout).not.toContain("took the request");
+    const json = await agetor(["daemon", "stop", "--stop-tasks", "--json"], oldDir, { AGETOR_API_PORT: String(OLD_PORT) });
+    expect(JSON.parse(json.stdout)).toMatchObject({ stopped: true, stopTasks: true, stopTasksConfirmed: false });
+  } finally {
+    void old.stop(true);
+    rmTestDataDir(oldDir);
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop --stop-tasks against the app says its quit dialog decides, not that the tasks are stopping (S44)", async () => {
+  const APP_PORT = 4491;
+  const appDir = mkdtempSync(path.join(tmpdir(), "agetor-cli-app-core-"));
+  const app = Bun.serve({
+    port: APP_PORT,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/health") return Response.json({ app: "agetor" });
+      if (pathname === "/info") return Response.json({ version: "0.0.0-app" });
+      if (pathname === "/daemon/shutdown") return Response.json({ ok: true, tasksDecidedBy: "app" }); // what the app answers
+      return new Response("not found", { status: 404 });
+    },
+  });
+  try {
+    writeCoreCreds({ port: APP_PORT, token: CLI_TOKEN, pid: process.pid, kind: "app", version: "0.0.0-app", startedAt: Date.now() }, appDir);
+    const res = await agetor(["daemon", "stop", "--stop-tasks"], appDir, { AGETOR_API_PORT: String(APP_PORT) });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("shutdown requested");
+    expect(res.stdout).toContain("the app is quitting and --stop-tasks does not stop tasks there");
+    expect(res.stdout).toContain("its own window");
+    expect(res.stdout).not.toContain("took the request");
+    expect(res.stdout).not.toContain("did not confirm");
+    const json = await agetor(["daemon", "stop", "--stop-tasks", "--json"], appDir, { AGETOR_API_PORT: String(APP_PORT) });
+    expect(JSON.parse(json.stdout)).toMatchObject({ stopped: true, stopTasks: true, stopTasksConfirmed: false, tasksDecidedBy: "app" });
+  } finally {
+    void app.stop(true);
+    rmTestDataDir(appDir);
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("--stop-tasks belongs to `daemon stop` only; any other extra argument is still refused", async () => {
+  const onStart = await agetor(["daemon", "status", "--stop-tasks"], SERVER_DIR);
+  expect(onStart.code).not.toBe(0);
+  const extra = await agetor(["daemon", "stop", "--nonsense"], SERVER_DIR);
+  expect(extra.code).not.toBe(0);
+  expect(shutdownRequests).toEqual([]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop with no core but a waiting supervisor asks it to stand down", async () => {

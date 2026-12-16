@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -42,7 +42,6 @@ process.env.AGETOR_CLAUDE_DRIVER = "fake";
 for (const kind of ["CLAUDE", "CODEX", "CURSOR", "GEMINI", "FX", "ANTIGRAVITY"]) {
   process.env[`AGETOR_${kind}_BIN`] = "/bin/echo";
 }
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 // The CLI's model-discovery probes (`POST /agent-models`) must not run a real
 // binary; `/bin/echo` answers no JSON-RPC, so discovery just comes back empty.
 const FAKE_HOME = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-cli-scope-home-")));
@@ -315,7 +314,7 @@ const ROWS: Record<ClientMethod, Row> = {
   // ── run lifecycle (fake claude driver) ─────────────────────────────────────
   startTask: {
     expect: [200],
-    why: "fake claude driver; /bin/echo stands in for claude and tmux",
+    why: "fake claude driver; /bin/echo stands in for claude",
     call: async () => {
       const res = await client.startTask(fx.taskId);
       fx.runId = res.runId;

@@ -1,11 +1,11 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 // S4, the production wiring: a task's `agent` is a harness id, and every live read the phone side makes resolves it to its KIND before the
-// kind-keyed rules run. The router's task lookup (autonomy, the unlock window), the terminal's task lookup and the content behind a terminal
-// challenge all go through the real task store here; harness-kind.test.ts covers the resolver itself.
+// kind-keyed rules run. The router's task lookup (autonomy, the unlock window) and the mode behind a signed card both go through the real
+// task store here; harness-kind.test.ts covers the resolver itself.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,14 +13,12 @@ import path from "node:path";
 
 // `bun test` runs every file in one process: what this file sets is put back after it (the data dir is the exception, `db.ts` keeps the first
 // one it opened).
-const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_TMUX_BIN", "AGETOR_CLAUDE_ARGS"] as const;
+const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 const DATA = mkdtempSync(path.join(tmpdir(), "agetor-harness-kind-live-"));
 process.env.AGETOR_DATA_DIR = DATA;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-// `tmux has-session` through /bin/echo exits 0: every derived session name counts as alive, so only the kind decides.
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 const SECOND_CLAUDE = "claude-live-second";
@@ -70,23 +68,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the live reads resolve a second account to
     expect(await lookups.task("no-such-task")).toBeNull();
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the terminal's task lookup answers the kind, and nothing for an unknown task", async () => {
-    const { createLiveTerminalDeps } = await import("./terminal.ts");
-    const deps = createLiveTerminalDeps();
-    expect(await deps.task(await taskOn(SECOND_CLAUDE))).toEqual({ agent: "claude-code" });
-    expect(await deps.task(await taskOn(SECOND_CURSOR))).toEqual({ agent: "cursor" });
-    expect(await deps.task("no-such-task")).toBeNull();
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the content behind a terminal challenge: a second Claude account's own session is offered; a Cursor account (no tmux) and another task's session are not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the mode behind a signed card: a second Claude account's card carries the task's own mode, a card of another task is not found", async () => {
     const { createLiveContentSources } = await import("./content-hash.ts");
-    const { sessionNameFor } = await import("../claude-tmux.ts");
+    const interactions = await import("../interactions.ts");
     const sources = createLiveContentSources();
-    const claude = await taskOn(SECOND_CLAUDE);
-    const cursor = await taskOn(SECOND_CURSOR);
-    expect(await sources.terminal(claude, sessionNameFor(claude))).toEqual({ ok: true });
-    expect(await sources.terminal(cursor, sessionNameFor(cursor))).toBeNull();
-    expect(await sources.terminal(claude, sessionNameFor(cursor))).toBeNull();
-    expect(await sources.terminal("no-such-task", sessionNameFor("no-such-task"))).toBeNull();
+    const plan = await taskOn(SECOND_CLAUDE, "plan");
+    const other = await taskOn(SECOND_CLAUDE, "auto");
+    const card = interactions.registerTmuxPrompt({
+      taskId: plan, runId: "run-hk-live", paneText: "Allow this?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], fingerprint: "hk-live",
+    });
+    try {
+      expect(await sources.tmuxCard(plan, card.id)).toMatchObject({ question: "Allow this?", mode: "plan", answerKind: null });
+      expect(await sources.tmuxCard(other, card.id)).toBeNull();
+      expect(await sources.tmuxCard(plan, "no-such-card")).toBeNull();
+    } finally {
+      interactions.answerTmuxPrompt(card.id, { key: "__external__" });
+    }
   });
 });

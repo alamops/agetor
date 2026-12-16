@@ -8,7 +8,7 @@
  * paths produce the SAME `lineUuid` for the same content, built only from ids present in both shapes,
  * so a resync never duplicates a line.
  *
- * Chunk shapes are the tmux driver's (`mapOpencodePart`): `assistant` / `thinking` carry the plain
+ * Chunk shapes are those of `mapOpencodePart` (opencode-map-helpers.ts): `assistant` / `thinking` carry the plain
  * text, `tool_use` carries `{id, name, input, serverSide:false, title}` (OpenCode's `todowrite`
  * surfaces as `TodoWrite`), `tool_result` carries `{toolUseId, content, isError}`, usage is a
  * `FX_USAGE_STATUS_PREFIX` status line, errors are `opencode: <message>[ — <quota hint>]` status lines.
@@ -189,7 +189,7 @@ function errorMessageOf(err: unknown): string | null {
   return isRec(err) ? str(err.message) : null;
 }
 
-/** Result text: the tool's content when it has any, else the error's message (tmux: `output ?? error`). */
+/** Result text: the tool's content when it has any, else the error's message (`output ?? error`). */
 function resultContent(content: unknown, err: unknown): string {
   const text = contentText(content);
   if (text !== null && text !== "") return text;

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -20,7 +20,6 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-server-opencode-"));
 process.env.AGETOR_DATA_DIR ??= DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER ??= "fake";
 process.env.AGETOR_CLAUDE_BIN ??= "/bin/echo";
-process.env.AGETOR_TMUX_BIN ??= "/bin/echo";
 
 const PORT = "4671";
 const BASE = `http://127.0.0.1:${PORT}`;

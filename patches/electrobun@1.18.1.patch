@@ -1,0 +1,44 @@
+diff --git a/dist/api/bun/core/Updater.ts b/dist/api/bun/core/Updater.ts
+index 39daf6d341780af8e30c2c50327162863f5977ec..790b0afc2f8f56b615f67ba0066ee8f06841c10b 100644
+--- a/dist/api/bun/core/Updater.ts
++++ b/dist/api/bun/core/Updater.ts
+@@ -973,16 +973,33 @@ const Updater = {
+ 						const updateScript = `@echo off
+ setlocal
+ 
+-:: Wait for the app and any CEF helper processes to fully exit.
+-:: launcher.exe spawns bun.exe which spawns "bun Helper*.exe" processes that
+-:: keep libcef.dll locked; if we proceed too early, rmdir partially fails.
++:: agetor-update-wait-by-app-folder
++:: Wait for the programs of THIS app to exit before its folder is replaced.
++:: Programs elsewhere never block the update: a developer's own bun.exe, the
++:: background supervisor's copy, an agent host running from the data folder.
++:: Stock Electrobun waits for any bun.exe on the machine, with no limit. This
++:: script checks the executable path of every process with PowerShell and waits
++:: for every program that runs from this folder (launcher.exe, bun.exe,
++:: "bun Helper*.exe", an agent host started from here): exit 3 means one still
++:: runs, exit 0 means none does. Any other exit code (PowerShell missing, blocked
++:: or refused by policy) means the check could not run. Then the fallback waits
++:: for launcher.exe only, by image name, and not for this app's bun.exe or
++:: "bun Helper*.exe": by name they cannot be told from anyone else's. If one of
++:: them still holds a file, the removal below retries and then stops with a
++:: message, and the folder may be left partly removed. After 180 checks (each is
++:: a check plus one second, so several minutes) the script stops waiting and
++:: tries anyway.
++set "agetorAppDir=${runningAppWin}\\"
++set waitCount=0
+ :waitloop
++powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$d=$env:agetorAppDir.ToLower(); if (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.ToLower().StartsWith($d) }).Count -gt 0) { exit 3 } else { exit 0 }" >nul 2>&1
++if %errorlevel% EQU 3 goto waitsleep
++if %errorlevel% EQU 0 goto waitdone
+ tasklist /FI "IMAGENAME eq launcher.exe" 2>NUL | find /I /N "launcher.exe">NUL && goto waitsleep
+-tasklist /FI "IMAGENAME eq bun.exe" 2>NUL | find /I /N "bun.exe">NUL && goto waitsleep
+-tasklist /FI "IMAGENAME eq bun Helper.exe" 2>NUL | find /I /N "bun Helper.exe">NUL && goto waitsleep
+-tasklist 2>NUL | find /I "bun Helper">NUL && goto waitsleep
+ goto waitdone
+ :waitsleep
++set /a waitCount=waitCount+1
++if %waitCount% GEQ 180 goto waitdone
+ timeout /t 1 /nobreak >nul
+ goto waitloop
+ :waitdone

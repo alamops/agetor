@@ -5,6 +5,7 @@
  * identity), answers `dh` with the real X25519, signs registry entries with a real P-256 key through noble, keeps an append-only
  * revocation list, and runs the pairing "window" as a state machine the test drives: the code typed, the level chosen, the
  * Configure confirmation, Touch ID granted or denied, the window closed. It returns the same error codes as the real helper.
+ * The real Swift pairing window does not offer the Configure choice; the fake keeps it so the core's handling of that level stays tested.
  *
  * Reachable only through the seam guard in `key-helper-api.ts` (`!RELEASE_BUILD && remoteSeamsAllowed && AGETOR_FAKE_KEY_HELPER=1`)
  * or by a test constructing it directly. Dead code in a release bundle.

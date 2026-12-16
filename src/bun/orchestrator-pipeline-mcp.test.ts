@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -35,7 +35,6 @@ const ENV: Record<string, string> = {
   AGETOR_GEMINI_DRIVER: "fake",
   AGETOR_GEMINI_BIN: "/bin/echo",
   AGETOR_GEMINI_ARGS: "",
-  AGETOR_TMUX_BIN: "/bin/echo",
   // An empty one of the file's own: a codex account with no home of its own
   // otherwise has its clash check read the machine's `~/.codex/config.toml`.
   CODEX_HOME: mkdtempSync(path.join(tmpdir(), "agetor-orch-pipeline-mcp-codex-")),

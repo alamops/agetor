@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -26,7 +26,6 @@ const ENV: Record<string, string> = {
   AGETOR_CLAUDE_BIN: "/bin/echo",
   AGETOR_CODEX_DRIVER: "fake",
   AGETOR_CODEX_BIN: "/bin/echo",
-  AGETOR_TMUX_BIN: "/bin/echo",
   // A codex turn stays in flight for the whole file: the delegating step and
   // its helper must still be running when they are asked about.
   AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS: "60000",

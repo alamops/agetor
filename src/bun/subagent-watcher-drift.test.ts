@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -17,7 +17,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * 0 as ONE synchronous block inside the spawn / reattach / boot path, so a task
  * that had run for weeks (hundreds of subagents, hundreds of MB of
  * transcripts) froze Bun's single main thread — every HTTP route, SSE stream,
- * tmux op and pipeline step — for seconds to minutes. The fix splits the start-
+ * session op and pipeline step — for seconds to minutes. The fix splits the start-
  * up into two cooperative jobs (seed + first cycle) stepped in ~20 ms slices
  * with a `setImmediate` yield between them.
  *
@@ -235,12 +235,10 @@ async function eventCount(taskId: string, subagentOnly: boolean): Promise<number
 }
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
-  for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]) {
+  for (const k of ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]) {
     saved[k] = process.env[k];
   }
-  // tmux probes (`has-session`) answer "alive" (exit 0) and the claude pre-flight passes
-  // without the real CLI installed.
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
+  // the claude pre-flight passes without the real CLI installed.
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
   process.env.AGETOR_CLAUDE_ARGS = "";
   await import("./db.ts");
@@ -323,14 +321,16 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(
   "boot re-arm of a review-column task with a running subagent (reconcileOrphans) awaits the cooperative seed without blocking the loop",
   async () => {
     const { subagents } = await import("./db.ts");
-    const { reconcileOrphans } = await import("./orchestrator.ts");
+    const { reconcileOrphans, __testing } = await import("./orchestrator.ts");
     const { detachWatcherFor } = await import("./claude-subagents.ts");
+    const restoreLegacy = __testing.setLegacyForTest({ busy: () => true });
 
     // The fixture task is already `review` with run 0 (a succeeded claude run
     // carrying a claudeSessionId) as `task.runId`; flip ONE subagent back to
     // `running` — the shape `reconcileOrphans`'s "any column" held-task pass
-    // looks for. `AGETOR_TMUX_BIN=/bin/echo` (beforeAll) makes `has-session`
-    // exit 0, so the session reads as alive and the pass re-arms the watcher
+    // looks for. The task never ran on an agent host, so only a session of an
+    // earlier build that the follower still holds (`legacy.busy`, stood in for
+    // here) can still be working: the pass then re-arms the watcher
     // (`await attachSubagentWatcher(...).ready`) instead of orphaning the row.
     // The watcher it attaches points at a non-existent main JSONL under the
     // real ~/.claude (nothing is ever written there); the heavy part is the
@@ -351,6 +351,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(
         `[drift] reconcileOrphans (re-arm) took ${(performance.now() - t0).toFixed(0)} ms, ` +
           `baseline ${baseline.toFixed(1)} ms, max loop gap ${maxGap.toFixed(1)} ms on-CPU / ${sampler.wallMax.toFixed(1)} ms wall (budget ${budget.toFixed(1)} ms)`,
       );
+      restoreLegacy();
       expect(maxGap).toBeLessThanOrEqual(budget);
     }
 

@@ -1,48 +1,42 @@
 /**
- * Codex quota provider — Wave B2 of the per-harness usage tracker
- * (docs/plans/harness-usage-tracker.md, sections 2 and 4).
+ * Codex quota provider (docs/specs/session-survival.md, "Usage meters stop using
+ * login tokens"; docs/plans/agent-host-claude-sdk.md T12, C7). Every number comes
+ * from the user's own `codex`; Agetor opens no login and calls no ChatGPT
+ * endpoint. In this order:
  *
- * Data sources, API-first with a local-file fallback (both undocumented /
- * reverse-engineered, so both are treated as best-effort — see the plan's
- * "Endpoints are undocumented" note):
+ *  1. `source: "app-server"`: `account/rateLimits/read` on `codex app-server`
+ *     (the same JSON-RPC session model discovery uses for `model/list`).
+ *  2. `source: "session-file"`: the `rate_limits` of the newest `token_count`
+ *     event in Codex's own rollout files (`sessions/` then `archived_sessions/`),
+ *     stamped with the event's OWN timestamp. A snapshot that old says so
+ *     (`fetchedAtMs` is the event's time, so the panel shows its age and the
+ *     failover treats it as stale after `HARNESS_QUOTA_STALE_MS`), and a window
+ *     that has since reset is dropped. Per openai/codex#14728 exec-mode sessions
+ *     can carry no `rate_limits`: that is "no data", not an error.
+ *  3. "unavailable": a snapshot with no meters and a reason.
  *
- *  1. `auth.json` under `<CODEX_HOME>` holds `{ tokens: { access_token,
- *     account_id } }`. With a token, `GET https://chatgpt.com/backend-api/
- *     wham/usage` returns `{ plan_type, rate_limit: { primary_window,
- *     secondary_window }, credits, additional_rate_limits[] }`.
- *  2. When there's no token, the fetch fails, or the API returns zero
- *     meters, fall back to the newest `sessions/YYYY/MM/DD/rollout-*.jsonl`
- *     (or `archived_sessions/`) file's last `token_count` event, which
- *     carries a `rate_limits` blob shaped like `{ primary: { used_percent,
- *     window_minutes, resets_at|resets_in_seconds }, secondary: {...},
- *     credits: {...} }`. Per openai/codex#14728, exec-mode sessions can
- *     omit `rate_limits` entirely (null) — that's a normal "no data" case,
- *     not an error.
- *
- * Every exported function here fails soft: parsers return `[]` on
- * unrecognized input, resolvers return `null`/nulls on any I/O error, and
- * `fetchCodexQuota` always resolves to a `HarnessQuota` (never throws),
- * because it feeds a background poller that must not die on one bad
- * harness or one flaky endpoint.
+ * `auth.json` is never opened. `usage-sources.test.ts` fails if a token reader or
+ * a ChatGPT call returns. `fetchCodexQuota` always resolves.
  */
 
-import { closeSync, existsSync, fstatSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, readdirSync, readSync, statSync } from "node:fs";
 import path from "node:path";
+import pkg from "../../../package.json" with { type: "json" };
 import type { Harness, HarnessQuota, QuotaMeter } from "../../shared/types.ts";
+import { harnessEnv, resolveBin } from "../agents.ts";
+import { runJsonLineSession } from "../discovery/spawn-probe.ts";
 import { codexHomeFor } from "../harness-config-root.ts";
-import { isPlainDirBelow, openReadNoFollow, readAccountFileText } from "../no-follow.ts";
+import { isPlainDirBelow, openReadNoFollow } from "../no-follow.ts";
 
-/** Fetch timeout for the live `wham/usage` call. */
-const FETCH_TIMEOUT_MS = 5000;
+/** Budget for one `codex app-server` session: it starts in ~0.2 s and the rate-limit read asks the backend (~6 s measured). */
+const APP_SERVER_TIMEOUT_MS = 20_000;
+let appServerTimeoutMs = APP_SERVER_TIMEOUT_MS;
 
 /** Filename pattern for a codex session rollout log. */
 const ROLLOUT_FILE_RE = /^rollout-.*\.jsonl$/;
 
 /** Bound on how deep we'll recurse under `sessions/`/`archived_sessions/`. */
 const MAX_WALK_DEPTH = 6;
-
-/** Upper bound on an `auth.json` we parse — a token blob is a few KB. */
-const AUTH_JSON_MAX_BYTES = 1024 * 1024;
 
 /** How much of the newest rollout's end we scan for its last `rate_limits`.
  *  codex writes a `token_count` event after every model turn, so the latest
@@ -51,51 +45,21 @@ const AUTH_JSON_MAX_BYTES = 1024 * 1024;
 const ROLLOUT_TAIL_BYTES = 8 * 1024 * 1024;
 
 /**
- * The CODEX_HOME this harness's codex runs with — the shared resolver that
- * mirrors `harnessEnv` (harness-config-root.ts): the env map's `CODEX_HOME`,
- * then `<home>/.codex`, then the process `CODEX_HOME` a home-less built-in
- * inherits, then an env-map `HOME`'s `.codex`, else `~/.codex`.
+ * The CODEX_HOME this harness's codex runs with: the shared resolver that
+ * mirrors `harnessEnv` (harness-config-root.ts).
  */
 export function codexHome(harness: Harness): string {
   return codexHomeFor(harness);
 }
 
-/**
- * Read `<codexHome>/auth.json` and pull out the OAuth access token +
- * account id. Tolerates the flat `{ OPENAI_API_KEY }` shape some codex
- * installs use (API-key auth, no OAuth token) by simply returning nulls —
- * the caller falls back to the local-file quota source in that case. Never
- * throws.
- */
-export function readCodexToken(harness: Harness): {
-  accessToken: string | null;
-  accountId: string | null;
-} {
-  try {
-    const authPath = path.join(codexHome(harness), "auth.json");
-    if (!existsSync(authPath)) return { accessToken: null, accountId: null };
-    // CODEX_HOME is agent-writable: read no-follow while disclaiming, never
-    // blocking on a FIFO (no-follow.ts).
-    const raw = readAccountFileText(authPath, AUTH_JSON_MAX_BYTES);
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      "tokens" in parsed &&
-      (parsed as Record<string, unknown>).tokens &&
-      typeof (parsed as Record<string, unknown>).tokens === "object"
-    ) {
-      const tokens = (parsed as Record<string, unknown>).tokens as Record<string, unknown>;
-      const accessToken = typeof tokens.access_token === "string" ? tokens.access_token : null;
-      const accountId = typeof tokens.account_id === "string" ? tokens.account_id : null;
-      return { accessToken, accountId };
-    }
-    // Flat `{ OPENAI_API_KEY }` (or any other unrecognized shape) — no
-    // usable OAuth token for the wham endpoint.
-    return { accessToken: null, accountId: null };
-  } catch {
-    return { accessToken: null, accountId: null };
-  }
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** The first of the given spellings (`used_percent` in a rollout file, `usedPercent` from the app-server). */
+function pick(o: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const key of keys) if (o[key] !== undefined && o[key] !== null) return o[key];
+  return undefined;
 }
 
 /** Infer a stable meter id + label from a rate-limit window's duration. */
@@ -107,147 +71,107 @@ function inferWindowRole(seconds: number): { id: string; label: string } {
   return { id: `window_${seconds}`, label: `${hours}h window` };
 }
 
-/** Build a `QuotaMeter` from a `{ used_percent, reset_at }`-shaped window. */
-function meterFromSecondsWindow(
-  window: Record<string, unknown>,
-  id: string,
-  label: string,
-  scope?: string,
-): QuotaMeter | null {
-  const usedPercentRaw = window.used_percent;
-  if (typeof usedPercentRaw !== "number" || !Number.isFinite(usedPercentRaw)) return null;
-  // The `wham/usage` window field name is reverse-engineered; accept both the
-  // `reset_at` spelling and the `resets_at` spelling the session-JSONL shape
-  // uses, so a field rename on either surface doesn't silently drop reset times.
-  const resetAt = typeof window.reset_at === "number" ? window.reset_at : window.resets_at;
-  const resetsAtMs = typeof resetAt === "number" && resetAt > 0 ? resetAt * 1000 : null;
-  const meter: QuotaMeter = {
-    id,
-    label,
-    usedPercent: Math.round(usedPercentRaw),
-    resetsAtMs,
-  };
-  if (scope) meter.scope = scope;
-  return meter;
-}
-
 /** Add a "credits" meter (balance-in-label, no percent) when applicable. */
 function pushCreditsMeter(meters: QuotaMeter[], credits: unknown): void {
-  if (!credits || typeof credits !== "object") return;
-  const c = credits as Record<string, unknown>;
-  if (c.has_credits === true && c.unlimited !== true && c.balance !== null && c.balance !== undefined) {
-    const balance = typeof c.balance === "number" ? c.balance : typeof c.balance === "string" ? Number(c.balance) : NaN;
+  if (!isObject(credits)) return;
+  const hasCredits = pick(credits, "has_credits", "hasCredits");
+  const balanceRaw = credits.balance;
+  if (hasCredits === true && credits.unlimited !== true && balanceRaw !== null && balanceRaw !== undefined) {
+    const balance = typeof balanceRaw === "number" ? balanceRaw : typeof balanceRaw === "string" ? Number(balanceRaw) : NaN;
     meters.push({
       id: "credits",
-      label: `Credits: ${String(c.balance)}`,
+      label: `Credits: ${String(balanceRaw)}`,
       // A zero (or negative) balance means no pay-as-you-go headroom is left.
-      usedPercent: c.balance !== "" && Number.isFinite(balance) && balance <= 0 ? 100 : 0,
+      usedPercent: balanceRaw !== "" && Number.isFinite(balance) && balance <= 0 ? 100 : 0,
       resetsAtMs: null,
     });
   }
 }
 
+/** Which windows of a snapshot still describe the account now (rollout files only; the app-server answers live). */
+interface Expiry {
+  /** Now. A window whose reset time has passed, or that is shorter than the snapshot's age, no longer applies. */
+  nowMs: number;
+}
+
 /**
- * Pure mapper: `wham/usage` response body → `QuotaMeter[]`. Handles the
- * top-level `rate_limit.{primary_window,secondary_window}`, an optional
- * `credits` balance, and model-scoped `additional_rate_limits[]` (each
- * with its own `primary_window`/`secondary_window` and a `limit_name`
- * used as the meter `scope`). Defensive against any unrecognized shape —
- * returns `[]` rather than throwing.
+ * Pure mapper: one codex rate-limit snapshot (`primary`, `secondary`, `credits`) to meters. Reads both
+ * spellings: a rollout file's `rate_limits` (`used_percent`, `window_minutes`, `resets_at`, `resets_in_seconds`)
+ * and the app-server's `rateLimits` (`usedPercent`, `windowDurationMins`, `resetsAt`). Never throws; unrecognized
+ * input is `[]`. With `expiry`, a window that has already reset since `fetchedAtMs`, or whose whole length is
+ * shorter than the snapshot's age, is left out: its percentage is about a window that is over.
  */
-export function parseCodexUsage(json: unknown, _fetchedAtMs: number): QuotaMeter[] {
+export function parseCodexRateLimits(rateLimits: unknown, fetchedAtMs: number, expiry?: Expiry): QuotaMeter[] {
   try {
-    if (!json || typeof json !== "object") return [];
-    const body = json as Record<string, unknown>;
+    if (!isObject(rateLimits)) return [];
     const meters: QuotaMeter[] = [];
 
-    const rateLimit = body.rate_limit;
-    if (rateLimit && typeof rateLimit === "object") {
-      const rl = rateLimit as Record<string, unknown>;
-      for (const key of ["primary_window", "secondary_window"] as const) {
-        const window = rl[key];
-        if (!window || typeof window !== "object") continue;
-        const w = window as Record<string, unknown>;
-        const seconds = typeof w.limit_window_seconds === "number" ? w.limit_window_seconds : 0;
-        const role = inferWindowRole(seconds);
-        const meter = meterFromSecondsWindow(w, role.id, role.label);
-        if (meter) meters.push(meter);
+    const buildMeter = (window: unknown, fallbackId: string): QuotaMeter | null => {
+      if (!isObject(window)) return null;
+      const usedPercentRaw = pick(window, "used_percent", "usedPercent");
+      if (typeof usedPercentRaw !== "number" || !Number.isFinite(usedPercentRaw)) return null;
+      const minutesRaw = pick(window, "window_minutes", "windowDurationMins");
+      const minutes = typeof minutesRaw === "number" ? minutesRaw : 0;
+      const role = inferWindowRole(minutes * 60);
+      let resetsAtMs: number | null = null;
+      const resetsAt = pick(window, "resets_at", "resetsAt");
+      const resetsIn = window.resets_in_seconds;
+      if (typeof resetsAt === "number" && resetsAt > 0) {
+        resetsAtMs = resetsAt * 1000;
+      } else if (typeof resetsIn === "number" && resetsIn >= 0) {
+        resetsAtMs = fetchedAtMs + resetsIn * 1000;
       }
-    }
-
-    pushCreditsMeter(meters, body.credits);
-
-    const additional = body.additional_rate_limits;
-    if (Array.isArray(additional)) {
-      for (const entry of additional) {
-        if (!entry || typeof entry !== "object") continue;
-        const e = entry as Record<string, unknown>;
-        const scope = typeof e.limit_name === "string" ? e.limit_name : undefined;
-        for (const key of ["primary_window", "secondary_window"] as const) {
-          const window = e[key];
-          if (!window || typeof window !== "object") continue;
-          const w = window as Record<string, unknown>;
-          const seconds = typeof w.limit_window_seconds === "number" ? w.limit_window_seconds : 0;
-          const role = inferWindowRole(seconds);
-          const id = scope ? `${scope}_${role.id}` : role.id;
-          const label = scope ? `${scope} — ${role.label}` : role.label;
-          const meter = meterFromSecondsWindow(w, id, label, scope);
-          if (meter) meters.push(meter);
-        }
+      if (expiry) {
+        if (resetsAtMs !== null && resetsAtMs <= expiry.nowMs) return null;
+        if (minutes > 0 && expiry.nowMs - fetchedAtMs > minutes * 60_000) return null;
       }
-    }
+      return {
+        id: role.id === "window" ? fallbackId : role.id,
+        label: role.label,
+        usedPercent: Math.round(Math.min(100, Math.max(0, usedPercentRaw))),
+        resetsAtMs,
+      };
+    };
 
+    const primary = buildMeter(rateLimits.primary, "primary");
+    if (primary) meters.push(primary);
+    const secondary = buildMeter(rateLimits.secondary, "secondary");
+    if (secondary) meters.push(secondary);
+    pushCreditsMeter(meters, rateLimits.credits);
     return meters;
   } catch {
     return [];
   }
 }
 
+/** The plan name a snapshot carries (`plan_type` in a rollout file, `planType` from the app-server). */
+function planTypeOf(rateLimits: unknown): string | null {
+  if (!isObject(rateLimits)) return null;
+  const plan = pick(rateLimits, "plan_type", "planType");
+  return typeof plan === "string" && plan && plan !== "unknown" ? plan : null;
+}
+
 /**
- * Pure mapper: a session JSONL's `token_count.rate_limits` blob →
- * `QuotaMeter[]`. Window duration here is in MINUTES (`window_minutes`),
- * unlike the API shape's seconds. Per openai/codex#14728 this blob can be
- * entirely absent (exec-mode sessions) — `rateLimits == null` returns `[]`,
- * which the caller (`fetchCodexQuota`) treats as "no data", not an error.
+ * Map the `account/rateLimits/read` result: the `codex` bucket (the plan's own windows and credits), then
+ * every other bucket in `rateLimitsByLimitId` as model-scoped meters under its `limitName`. Falls back to the
+ * single-bucket `rateLimits` an older server sends alone. `[]` for anything else.
  */
-export function parseCodexSessionRateLimits(rateLimits: unknown, fetchedAtMs: number): QuotaMeter[] {
-  try {
-    if (!rateLimits || typeof rateLimits !== "object") return [];
-    const rl = rateLimits as Record<string, unknown>;
-    const meters: QuotaMeter[] = [];
-
-    const buildMeter = (window: unknown, fallbackId: string): QuotaMeter | null => {
-      if (!window || typeof window !== "object") return null;
-      const w = window as Record<string, unknown>;
-      const usedPercentRaw = w.used_percent;
-      if (typeof usedPercentRaw !== "number" || !Number.isFinite(usedPercentRaw)) return null;
-      const minutes = typeof w.window_minutes === "number" ? w.window_minutes : 0;
-      const role = inferWindowRole(minutes * 60);
-      let resetsAtMs: number | null = null;
-      if (typeof w.resets_at === "number" && w.resets_at > 0) {
-        resetsAtMs = w.resets_at * 1000;
-      } else if (typeof w.resets_in_seconds === "number" && w.resets_in_seconds >= 0) {
-        resetsAtMs = fetchedAtMs + w.resets_in_seconds * 1000;
+export function parseCodexRateLimitsRead(result: unknown, fetchedAtMs: number): { meters: QuotaMeter[]; planType: string | null } {
+  if (!isObject(result)) return { meters: [], planType: null };
+  const byId = isObject(result.rateLimitsByLimitId) ? result.rateLimitsByLimitId : null;
+  const main = (byId && isObject(byId.codex) ? byId.codex : null) ?? result.rateLimits;
+  const meters = parseCodexRateLimits(main, fetchedAtMs);
+  if (byId) {
+    for (const [limitId, bucket] of Object.entries(byId)) {
+      if (limitId === "codex" || !isObject(bucket)) continue;
+      const name = typeof bucket.limitName === "string" && bucket.limitName ? bucket.limitName : limitId;
+      for (const m of parseCodexRateLimits(bucket, fetchedAtMs)) {
+        if (m.id === "credits") continue;
+        meters.push({ ...m, id: `${limitId}_${m.id}`, label: `${name} — ${m.label}`, scope: name });
       }
-      return {
-        id: role.id === "window" ? fallbackId : role.id,
-        label: role.label,
-        usedPercent: Math.round(usedPercentRaw),
-        resetsAtMs,
-      };
-    };
-
-    const primary = buildMeter(rl.primary, "primary");
-    if (primary) meters.push(primary);
-    const secondary = buildMeter(rl.secondary, "secondary");
-    if (secondary) meters.push(secondary);
-
-    pushCreditsMeter(meters, rl.credits);
-
-    return meters;
-  } catch {
-    return [];
+    }
   }
+  return { meters, planType: planTypeOf(main) };
 }
 
 /** One candidate rollout file with its mtime, for newest-file selection. */
@@ -343,17 +267,20 @@ function readRolloutTail(filePath: string): string {
  * Find the newest `rollout-*.jsonl` under `<codexHome>/sessions/` (falling
  * back to `<codexHome>/archived_sessions/` when `sessions/` has nothing),
  * and pull the last `token_count` event's `rate_limits` blob out of its
- * tail. Both folders are agent-writable, so each is listed only while it is
- * a real directory below CODEX_HOME (`isPlainDirBelow` — a `sessions` linked
- * into a protected folder is skipped). Never throws — returns `null` on any
- * I/O or parse failure, or when no rollout file carries a `rate_limits` blob
- * at all.
+ * tail, with the event's own `timestamp` (`timestampMs`, null when the line
+ * carries none or an unreadable one). Both folders are agent-writable, so each
+ * is listed only while it is a real directory below CODEX_HOME
+ * (`isPlainDirBelow`: a `sessions` linked into a protected folder is skipped).
+ * Never throws: `null` on any I/O or parse failure, or when no rollout file
+ * carries a `rate_limits` blob at all.
  */
-export function readNewestCodexRateLimits(harness: Harness): { rateLimits: unknown; mtimeMs: number } | null {
+export function readNewestCodexRateLimits(
+  harness: Harness,
+): { rateLimits: unknown; mtimeMs: number; timestampMs: number | null } | null {
   try {
     const home = codexHome(harness);
     const candidates: RolloutCandidate[] = [];
-    // Fast path: only scan the newest day directory (cheap — one day's files).
+    // Fast path: only scan the newest day directory (cheap, one day's files).
     const roots = ["sessions", "archived_sessions"]
       .map((sub) => path.join(home, sub))
       .filter((root) => isPlainDirBelow(home, root));
@@ -385,97 +312,108 @@ export function readNewestCodexRateLimits(harness: Harness): { rateLimits: unkno
       } catch {
         continue;
       }
-      if (!obj || typeof obj !== "object") continue;
-      const record = obj as Record<string, unknown>;
-      if (
-        record.type === "event_msg" &&
-        record.payload &&
-        typeof record.payload === "object" &&
-        (record.payload as Record<string, unknown>).type === "token_count" &&
-        (record.payload as Record<string, unknown>).rate_limits
-      ) {
-        return { rateLimits: (record.payload as Record<string, unknown>).rate_limits, mtimeMs: newest.mtimeMs };
-      }
-      if (record.rate_limits) {
-        return { rateLimits: record.rate_limits, mtimeMs: newest.mtimeMs };
-      }
+      if (!isObject(obj)) continue;
+      const payload = isObject(obj.payload) ? obj.payload : null;
+      const limits = obj.type === "event_msg" && payload?.type === "token_count" && payload.rate_limits
+        ? payload.rate_limits
+        : obj.rate_limits;
+      if (!limits) continue;
+      const stamp = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
+      return { rateLimits: limits, mtimeMs: newest.mtimeMs, timestampMs: Number.isNaN(stamp) ? null : stamp };
     }
     return null;
   } catch {
     return null;
   }
+}
+
+const UNAVAILABLE_REASON = "No Codex rate-limit data yet. Run a task on this harness once (exec-mode sessions record none).";
+
+function snapshot(
+  harness: Harness,
+  fields: Pick<HarnessQuota, "status" | "source" | "fetchedAtMs" | "meters" | "reason"> & { planType?: string | null },
+): HarnessQuota {
+  return { harnessId: harness.id, kind: harness.kind, planType: fields.planType ?? null, ...fields };
 }
 
 /**
- * Resolve a codex harness's quota: live `wham/usage` first, falling back
- * to the newest session JSONL's cached `rate_limits` on any API failure or
- * a zero-meter response. Always resolves — never throws — so it's safe to
- * call from a background poller fan-out (see B4/poller.ts).
+ * Step 1: `account/rateLimits/read` over `codex app-server` stdio (JSON-RPC, one object per line), run as the
+ * harness's own account (its binary and `CODEX_HOME`). `null` for a spawn failure, a timeout, a JSON-RPC error
+ * (a signed-out or API-key account) or an answer with no meters. Codex asks its backend itself; Agetor holds no token.
+ */
+async function readViaAppServer(harness: Harness): Promise<HarnessQuota | null> {
+  const INIT_ID = 1;
+  const READ_ID = 2;
+  let result: unknown;
+  await runJsonLineSession({
+    cmd: [resolveBin(harness), "app-server"],
+    env: harnessEnv(harness),
+    timeoutMs: appServerTimeoutMs,
+    start: (write) =>
+      write({ jsonrpc: "2.0", id: INIT_ID, method: "initialize", params: { clientInfo: { name: "agetor", title: "Agetor", version: pkg.version } } }),
+    onMessage: (msg, write) => {
+      // A request or notification from the server carries a `method`; only a reply to ours does not.
+      if (!isObject(msg) || typeof msg.id !== "number" || typeof msg.method === "string") return;
+      if (msg.id === INIT_ID) {
+        if (msg.error) return "done";
+        write({ jsonrpc: "2.0", method: "initialized", params: {} });
+        write({ jsonrpc: "2.0", id: READ_ID, method: "account/rateLimits/read" });
+        return;
+      }
+      if (msg.id === READ_ID) {
+        if (!msg.error) result = msg.result;
+        return "done";
+      }
+    },
+  });
+  const fetchedAtMs = Date.now();
+  const { meters, planType } = parseCodexRateLimitsRead(result, fetchedAtMs);
+  if (meters.length === 0) return null;
+  return snapshot(harness, { planType, status: "ok", source: "app-server", fetchedAtMs, meters, reason: null });
+}
+
+/**
+ * Step 2: the newest `token_count` rate limits in Codex's own session files, stamped with the event's own time.
+ * A file with no timestamp on that line is not used (its age would be a guess).
+ */
+function readViaSessionFiles(harness: Harness): HarnessQuota | null {
+  const found = readNewestCodexRateLimits(harness);
+  if (!found || found.timestampMs === null) return null;
+  const meters = parseCodexRateLimits(found.rateLimits, found.timestampMs, { nowMs: Date.now() });
+  if (meters.length === 0) return null;
+  return snapshot(harness, {
+    planType: planTypeOf(found.rateLimits),
+    status: "ok",
+    source: "session-file",
+    fetchedAtMs: found.timestampMs,
+    meters,
+    reason: null,
+  });
+}
+
+/**
+ * Resolve a codex harness's quota: `account/rateLimits/read` first, then the session files' last snapshot with
+ * its own timestamp, then "unavailable". Always resolves; safe to call from the background poller.
  */
 export async function fetchCodexQuota(harness: Harness): Promise<HarnessQuota> {
-  const fetchedAtMs = Date.now();
-  const { accessToken, accountId } = readCodexToken(harness);
-
-  if (accessToken) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-      try {
-        const headers: Record<string, string> = {
-          authorization: `Bearer ${accessToken}`,
-          accept: "application/json",
-        };
-        if (accountId) headers["chatgpt-account-id"] = accountId;
-        const res = await fetch("https://chatgpt.com/backend-api/wham/usage", {
-          headers,
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const body: unknown = await res.json().catch(() => null);
-          const meters = parseCodexUsage(body, fetchedAtMs);
-          if (meters.length > 0) {
-            const planType =
-              body && typeof body === "object" && typeof (body as Record<string, unknown>).plan_type === "string"
-                ? ((body as Record<string, unknown>).plan_type as string)
-                : null;
-            return {
-              harnessId: harness.id,
-              kind: harness.kind,
-              planType,
-              status: "ok",
-              source: "api",
-              fetchedAtMs,
-              meters,
-              reason: null,
-            };
-          }
-        }
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    } catch {
-      // Network error, timeout/abort, or bad JSON — fall through to the
-      // local-file fallback below.
-    }
-  }
-
-  // No token, API failure, or an API response with zero meters — fall back
-  // to the newest session JSONL's cached rate_limits.
-  let rateLimits: unknown = null;
   try {
-    rateLimits = readNewestCodexRateLimits(harness)?.rateLimits ?? null;
+    const live = await readViaAppServer(harness);
+    if (live) return live;
   } catch {
-    rateLimits = null;
+    // fall through to the session files
   }
-  const meters = parseCodexSessionRateLimits(rateLimits, fetchedAtMs);
-  return {
-    harnessId: harness.id,
-    kind: harness.kind,
-    planType: null,
-    status: meters.length > 0 ? "ok" : "unavailable",
-    source: "cache",
-    fetchedAtMs,
-    meters,
-    reason: meters.length > 0 ? null : "No recent codex rate-limit data (exec-mode sessions omit it)",
-  };
+  try {
+    const stored = readViaSessionFiles(harness);
+    if (stored) return stored;
+  } catch {
+    // fall through to unavailable
+  }
+  return snapshot(harness, { status: "unavailable", source: "session-file", fetchedAtMs: Date.now(), meters: [], reason: UNAVAILABLE_REASON });
 }
+
+export const __testing = {
+  /** `null` restores the default budget. */
+  setAppServerTimeoutMs(ms: number | null): void {
+    appServerTimeoutMs = ms ?? APP_SERVER_TIMEOUT_MS;
+  },
+};

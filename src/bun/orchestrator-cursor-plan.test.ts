@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,7 +12,7 @@ import type { Task } from "../shared/types.ts";
 // db.ts captures AGETOR_DATA_DIR at first import — set before any import of
 // ./db.ts or ./orchestrator.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cursor-plan-"));
-// Drive cursor through the in-process fake (no tmux, no real CLI).
+// Drive cursor through the in-process fake (no real CLI).
 process.env.AGETOR_CURSOR_DRIVER = "fake";
 process.env.AGETOR_CURSOR_BIN = "/bin/echo";
 // Make every fake cursor turn in this file end on a `createPlanToolCall` —

@@ -2,17 +2,23 @@ import { useRef } from "react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { quitDialogModel, type QuitDialogAction, type QuitRequestEvent } from "@/lib/quit-dialog";
+import {
+  forceQuitTasksFor,
+  quitDialogModel,
+  type QuitDialogAction,
+  type QuitRequestEvent,
+} from "@/lib/quit-dialog";
 
 const TITLE_ID = "agetor-quit-dialog-title";
 const DESC_ID = "agetor-quit-dialog-desc";
 
 /**
- * Confirm-on-quit modal for a `quit_request` AppEvent (replaces the generic
- * `confirm()` App.tsx used to raise; docs/plans/always-on-host.md §3.6). The
- * wording and the button set come from the pure `quitDialogModel`. A quit
- * button posts `/app/force-quit` — fire-and-forget, the response races the
- * process exit — and Cancel just closes.
+ * Confirm-on-quit modal for a `quit_request` AppEvent (docs/specs/session-
+ * survival.md, "Quit"). Two choices and Cancel: "Quit and keep tasks running"
+ * (the default, focused first) and "Stop all tasks and quit". The wording and
+ * the button set come from the pure `quitDialogModel`. A quit button posts
+ * `/app/force-quit {tasks}` (fire-and-forget: the response races the process
+ * exit) and Cancel just closes.
  */
 export function QuitConfirmDialog({
   request,
@@ -22,27 +28,28 @@ export function QuitConfirmDialog({
   request: QuitRequestEvent | null;
   onClose: () => void;
 }) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
   const model = request ? quitDialogModel(request) : null;
 
   const run = (action: QuitDialogAction) => {
-    if (!request || action === "cancel") {
+    const tasks = forceQuitTasksFor(action);
+    if (!request || tasks === null) {
       onClose();
       return;
     }
-    const completely = action === "quit-completely" || request.completely;
+    const completely = request.completely;
     onClose();
-    void api.forceQuit({ completely }).catch(() => { /* response races process exit */ });
+    void api.forceQuit({ tasks, completely }).catch(() => { /* response races process exit */ });
   };
 
   return (
     <Dialog
       open={request !== null}
       onClose={onClose}
-      className="max-w-sm"
+      className="max-w-md"
       labelledBy={TITLE_ID}
       describedBy={DESC_ID}
-      initialFocusRef={cancelRef}
+      initialFocusRef={keepRef}
     >
       {model && (
         <div data-testid="quit-dialog">
@@ -52,13 +59,24 @@ export function QuitConfirmDialog({
             {model.titlesPreview && (
               <div className="font-mono text-foreground/80">{model.titlesPreview}</div>
             )}
+            <ul className="space-y-1.5">
+              <li data-testid="quit-dialog-keep-description">
+                <span className="font-medium text-foreground">{model.labels.keep}.</span> {model.descriptions.keep}
+              </li>
+              <li data-testid="quit-dialog-stop-description">
+                <span className="font-medium text-foreground">{model.labels.stop}.</span> {model.descriptions.stop}
+              </li>
+            </ul>
+            {model.notes.map((note) => (
+              <div key={note} data-testid="quit-dialog-note">{note}</div>
+            ))}
           </div>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             {model.actions.map((action) => (
               <Button
                 key={action}
-                ref={action === "cancel" ? cancelRef : undefined}
-                variant={action === "cancel" ? "outline" : action === "quit-completely" ? "destructive" : "default"}
+                ref={action === "keep" ? keepRef : undefined}
+                variant={action === "cancel" ? "outline" : action === "stop" ? "destructive" : "default"}
                 data-testid={`quit-dialog-${action}`}
                 onClick={() => run(action)}
               >

@@ -31,6 +31,7 @@ import { coreSpawn } from "./core-spawn.ts";
 import { resolveDataDir } from "./core-creds.ts";
 import { readBundleChannel } from "./channel-defaults.ts";
 import { liveSupervisor, requestSupervisorStop } from "./login-daemon-state.ts";
+import { endVerified, type ProcessTable } from "./host/process-tree.ts";
 import { IS_WINDOWS } from "./platform.ts";
 import type { BackgroundRegistration } from "../shared/types.ts";
 
@@ -347,6 +348,60 @@ function cmdSet(name: string, value: string): string {
   return `set "${name}=${value.replace(/%/g, "%%")}"`;
 }
 
+/** True when the Windows Startup entry that runs the supervisor exists (the background option is on). */
+export function windowsStartupEntryExists(): boolean {
+  return IS_WINDOWS && existsSync(windowsStartupCmd());
+}
+
+/**
+ * Start the Windows supervisor (a `bun.exe` running the login daemon) the way the Startup command would. Used when the
+ * background option is switched on, and by the new app after an update that stopped the old supervisor (P6: while a
+ * `bun.exe` of the old install runs, Electrobun's updater waits for it with no end). Never throws; false when the process
+ * could not be started (the next login runs the Startup command, and the status reads `stopped` until then).
+ */
+export function startWindowsSupervisor(dataDir: string): boolean {
+  const paths = windowsHelperPaths();
+  const channel = readBundleChannel() ?? "dev";
+  const port = process.env.AGETOR_API_PORT ?? (channel === "stable" ? "4317" : "4318");
+  try {
+    const proc = coreSpawn([paths.bun, paths.loginDaemon], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      detached: true,
+      env: childEnvForWindowsSupervisor(dataDir, paths.coreEntry, port),
+    });
+    proc.unref();
+    return true;
+  } catch {
+    // Registration still succeeds: the next login runs the command. The
+    // status probe reports `stopped` until it does.
+    return false;
+  }
+}
+
+/**
+ * End the supervisor the state file names, now. The pid in that file is only a claim: it is signalled through
+ * `endVerified`, and only when the state also records the supervisor's start time and command line (what the
+ * supervisor read of itself); the pid, start time and command line must all still match. A state file without
+ * them (an earlier build wrote it), a recycled pid, or a lookup that fails signals nothing: the stop request the
+ * caller wrote is then the only thing that ends the supervisor, at its next tick. Never waits for an
+ * unverified process: it is checked once. The supervisor is ended ALONE (`alone`): its core and the agent hosts that core
+ * launched are its descendants on Windows, and turning the background setting off must not end work an agent is doing.
+ */
+export async function endRecordedSupervisor(
+  dataDir: string,
+  table?: ProcessTable,
+): Promise<"none" | "no-identity" | Awaited<ReturnType<typeof endVerified>>> {
+  const sup = liveSupervisor(dataDir);
+  if (!sup) return "none";
+  if (sup.procStart === undefined || sup.procCmd === undefined) return "no-identity";
+  return endVerified(
+    { pid: sup.pid, start: sup.procStart, cmd: sup.procCmd },
+    { ...(table ? { table } : {}), unverifiedWaitMs: 0, alone: true },
+  );
+}
+
 function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
   const paths = windowsHelperPaths();
   const channel = readBundleChannel() ?? "dev";
@@ -366,19 +421,7 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
   });
 
   const spawnSupervisor = (): void => {
-    try {
-      const proc = coreSpawn([paths.bun, paths.loginDaemon], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        detached: true,
-        env: childEnvForWindowsSupervisor(dataDir, paths.coreEntry, port),
-      });
-      proc.unref();
-    } catch {
-      // Registration still succeeds: the next login runs the command. The
-      // status probe reports `stopped` until it does.
-    }
+    startWindowsSupervisor(dataDir);
   };
 
   const register = (): HelperResult => {
@@ -397,17 +440,14 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
     return { ok: true, registration: "enabled" };
   };
 
-  const unregister = (): HelperResult => {
+  const unregister = async (): Promise<HelperResult> => {
     try { unlinkSync(paths.startupCmd); } catch { /* already absent */ }
     // Removing the Startup entry only affects the next login; stop a supervisor
     // already running under this user now (the Windows counterpart of launchd
     // tearing the job down).
     try {
       requestSupervisorStop(dataDir);
-      const sup = liveSupervisor(dataDir);
-      if (sup?.pid) {
-        try { process.kill(sup.pid); } catch { /* already gone */ }
-      }
+      await endRecordedSupervisor(dataDir);
     } catch {
       /* best-effort */
     }
@@ -422,7 +462,7 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
     async register() { return register(); },
     async unregister() { return unregister(); },
     async reregister() {
-      unregister();
+      await unregister();
       return register();
     },
     async openSettings() {

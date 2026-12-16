@@ -11,6 +11,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { DEV_API_PORT } from "../src/bun/dev-defaults.ts";
+import { superviseDev } from "./dev-supervise.ts";
 
 const HMR = process.argv.includes("--hmr");
 
@@ -44,5 +45,6 @@ const stop = () => {
 };
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
-const [viteCode, appCode] = await Promise.all([vite.exited, app.exited]);
-process.exit(appCode ?? viteCode ?? 0);
+// Whichever child leaves first takes the other with it: `Promise.all` here kept the launcher (and Vite) alive after
+// Cmd+Q ended the app.
+process.exit(await superviseDev(vite, app));

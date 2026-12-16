@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { ApiError, type AgetorClient, type AnswerAskQuestionsResult } from "../api-client.ts";
+import { ApiError, type AgetorClient } from "../api-client.ts";
 import type { AnyRequest, AskQuestionsRequest, FxPermissionRequest } from "../../bun/interactions.ts";
 import {
-  askAnswerFailureText,
   askQuestionTakesText,
   askTextTooLong,
   buildAskAnswer,
@@ -18,12 +17,9 @@ import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.t
 import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues } from "../../shared/cursor-ask.ts";
 import { sanitizeDrop } from "./paste.ts";
 import {
-  TMUX_HELD_HINT,
-  tmuxAnswerBody,
-  tmuxAnswerFailure,
-  tmuxCardKind,
-  tmuxCardRows,
-  tmuxCodeProblem,
+  claudeCardAnswerBody,
+  claudeCardAnswerFailure,
+  claudeCardRows,
 } from "../answer-logic.ts";
 
 const OTHER = "✎ Other — type a custom answer";
@@ -34,7 +30,7 @@ const SKIP = "Skip";
  * `agetor answer`. Walks an ask_questions request question-by-question (↑/↓ to
  * move, space to toggle in multi-select, enter to advance/submit), with an
  * "Other" row that drops into a one-line text field for a free-text answer; or
- * a tmux_prompt or fx_permission as a single choice list (fx's trailing row is
+ * a Claude host card (`tmux_prompt`) or fx_permission as a single choice list (fx's trailing row is
  * "Dismiss (reject)" rather than "Reject / Esc"). OpenCode cards differ in
  * three ways: a permission has its own Reject, which asks for an optional
  * reason (none skips the action and the agent continues); a question has the "Other" row only
@@ -82,8 +78,8 @@ export function AnswerOverlay({
   // no reason.
   const [reason, setReason] = useState<string | null>(null);
   const [reasonFor, setReasonFor] = useState<"reject" | "skip">("reject");
-  // The OAuth code card: the text typed so far (shown masked, never echoed).
-  const [codeText, setCodeText] = useState("");
+  // A Claude host card's text can be longer than the screen: the first row of the window onto it (PgUp / PgDn).
+  const [paneTop, setPaneTop] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -172,7 +168,7 @@ export function AnswerOverlay({
       setSubmitting(true);
       client
         .answerAskQuestions(req.id, next)
-        .then((r) => onDone(r.ok ? "✓ answered" : failedText(r, "answer failed")))
+        .then((r) => onDone(r.ok ? "✓ answered" : "answer failed"))
         .catch((e) => {
           // A 400 leaves the card pending. Closing the overlay here stranded
           // the question with no way to pick an option except reopening.
@@ -193,7 +189,7 @@ export function AnswerOverlay({
     setSubmitting(true);
     client
       .answerAskQuestions(r.id, { skip: true, ...(message ? { message } : {}) })
-      .then((res) => onDone(res.ok ? "✓ skipped" : failedText(res, "answer failed")))
+      .then((res) => onDone(res.ok ? "✓ skipped" : "answer failed"))
       .catch((e) => {
         // A 400 leaves the card pending. Closing here stranded Skip
         // the same way a refused submit used to.
@@ -241,6 +237,16 @@ export function AnswerOverlay({
         return;
       }
 
+      // A card text taller than its window scrolls by pages; the options below stay where they are.
+      if (req.kind === "tmux_prompt" && (key.pageDown || key.pageUp)) {
+        const count = optionLabels(req, qIndex).length;
+        setPaneTop((top) => {
+          const view = paneView(req.paneText, count, top);
+          return key.pageDown ? Math.min(view.max, view.top + view.size) : Math.max(0, view.top - view.size);
+        });
+        return;
+      }
+
       // Typing the reason for an OpenCode Reject or Skip. Enter with nothing
       // typed sends no reason; Esc goes back to the list.
       if (reason !== null) {
@@ -256,32 +262,6 @@ export function AnswerOverlay({
         if (input && !key.ctrl && !key.meta) {
           const chunk = input.length > 1 ? sanitizeDrop(input) : input;
           return setReason((s) => (s ?? "") + chunk);
-        }
-        return;
-      }
-
-      // The OAuth sign-in code card: one masked text field, no rows. Enter
-      // validates locally (the route validates again) and submits `{ code }`.
-      if (req.kind === "tmux_prompt" && tmuxCardKind(req) === "code") {
-        if (key.escape) return onCancel();
-        if (key.return) {
-          const problem = tmuxCodeProblem(codeText);
-          if (problem) return setHint(problem);
-          setSubmitting(true);
-          const code = codeText.trim();
-          setCodeText("");
-          client
-            .answerTmuxPrompt(req.id, { code })
-            .then((r) => onDone(r.ok ? "✓ answered" : `! ${r.error ?? "failed"}`))
-            .catch((e) => onDone(`! ${tmuxFailureText(e)}`));
-          return;
-        }
-        if (key.backspace || key.delete) return setCodeText((t) => t.slice(0, -1));
-        if (input && !key.ctrl && !key.meta) {
-          // Appended as typed: a code is not a dropped path, and trimming and
-          // validation belong to the shared OAuth-code path on submit.
-          setHint("");
-          return setCodeText((t) => t + input);
         }
         return;
       }
@@ -379,16 +359,15 @@ export function AnswerOverlay({
         return;
       }
 
-      // tmux_prompt — last entry is the synthetic "reject".
+      // A Claude host card (`tmux_prompt`) — last entry is the synthetic "reject".
       if (key.return && req.kind === "tmux_prompt") {
-        const row = tmuxCardRows(req)[cursor];
+        const row = claudeCardRows(req)[cursor];
         if (!row) return;
         setSubmitting(true);
         client
-          .answerTmuxPrompt(req.id, tmuxAnswerBody(row.value))
-          // `held`: claude refused the confirm and the card came back.
-          .then((r) => onDone(r.ok ? (r.held ? `! ${TMUX_HELD_HINT}` : "✓ answered") : `! ${r.error ?? "failed"}`))
-          .catch((e) => onDone(`! ${tmuxFailureText(e)}`));
+          .answerTmuxPrompt(req.id, claudeCardAnswerBody(row.value))
+          .then((r) => onDone(r.ok ? "✓ answered" : `! ${r.error ?? "failed"}`))
+          .catch((e) => onDone(`! ${cardFailureText(e)}`));
       }
 
       // fx_permission — last entry is the synthetic "Dismiss (reject)".
@@ -466,12 +445,10 @@ export function AnswerOverlay({
           ) + `  (${req.mode})`}
         </Text>
       ) : (
-        // The pane is third-party text: escaped like every other stored string.
-        <Text dimColor wrap="truncate-end">
-          {escapeFreeText(req.paneText.split("\n").filter(Boolean).slice(-2).join("  "))}
-        </Text>
+        // The whole card text, wrapped: for the folder-trust card it is the list of folders the user is trusting. A text taller
+        // than the window scrolls (PgUp / PgDn). It is third-party text, escaped like every other stored string.
+        <PaneText req={req} optionCount={labels.length} top={paneTop} />
       )}
-      {req.kind === "tmux_prompt" && req.held === true ? <Text color="yellow">{TMUX_HELD_HINT}</Text> : null}
       {reason !== null ? (
         <Box flexDirection="column" marginTop={1} width={width}>
           <Text dimColor wrap="truncate-end">
@@ -482,15 +459,6 @@ export function AnswerOverlay({
           <Text wrap="truncate-start">
             <Text color="cyan">✎ </Text>
             {reason}
-            <Text color="cyan">▏</Text>
-          </Text>
-        </Box>
-      ) : req.kind === "tmux_prompt" && tmuxCardKind(req) === "code" ? (
-        <Box flexDirection="column" marginTop={1} width={width}>
-          <Text dimColor wrap="truncate-end">Sign-in code (typed into Claude's prompt; Enter submits, Esc closes)</Text>
-          <Text wrap="truncate-start">
-            <Text color="cyan">✎ </Text>
-            {"•".repeat(codeText.length)}
             <Text color="cyan">▏</Text>
           </Text>
         </Box>
@@ -524,11 +492,40 @@ export function AnswerOverlay({
   );
 }
 
-/** The closing line for an answer the core did not deliver: its own reason,
- *  escaped, or `fallback` when it gave none. */
-function failedText(r: AnswerAskQuestionsResult, fallback: string): string {
-  const text = askAnswerFailureText(r, "");
-  return text === "" ? fallback : `! ${text}`;
+/** A Claude host card's text as terminal rows: each line escaped (no control character reaches the terminal) and cut to the width. */
+function paneRows(paneText: string, width: number): string[] {
+  const rows: string[] = [];
+  for (const raw of paneText.split("\n")) {
+    const chars = Array.from(escapeFreeText(raw));
+    if (chars.join("").trim() === "") continue;
+    for (let i = 0; i < chars.length; i += width) rows.push(chars.slice(i, i + width).join(""));
+  }
+  return rows;
+}
+
+/** The window onto a card's text: the rows, how many fit above `optionCount` option rows on this terminal, and the clamped first row. */
+function paneView(paneText: string, optionCount: number, requestedTop: number): { rows: string[]; size: number; top: number; max: number } {
+  const rows = paneRows(paneText, Math.max(20, (process.stdout.columns || 80) - 6));
+  const size = Math.max(4, (process.stdout.rows || 24) - optionCount - 8);
+  const max = Math.max(0, rows.length - size);
+  return { rows, size, top: Math.min(Math.max(0, requestedTop), max), max };
+}
+
+function PaneText({ req, optionCount, top }: { req: Extract<AnyRequest, { kind: "tmux_prompt" }>; optionCount: number; top: number }) {
+  const view = paneView(req.paneText, optionCount, top);
+  const shownRows = view.rows.slice(view.top, view.top + view.size);
+  return (
+    <Box flexDirection="column">
+      {shownRows.map((row, i) => (
+        <Text key={i} dimColor wrap="truncate-end">{row}</Text>
+      ))}
+      {view.max > 0 ? (
+        <Text color="yellow">
+          {`lines ${view.top + 1}-${view.top + shownRows.length} of ${view.rows.length} · PgUp/PgDn to scroll`}
+        </Text>
+      ) : null}
+    </Box>
+  );
 }
 
 function optionPickValue(req: AnyRequest, option: { id?: string; label: string }): string {
@@ -568,11 +565,10 @@ function optionLabels(req: AnyRequest | null, qIndex: number): string[] {
     if (isOpencodePermission(req)) return req.options.map((o) => escapeControlChars(o.name));
     return [...req.options.map((o) => o.name), "Dismiss (reject)"];
   }
-  return tmuxCardRows(req).map((row) => escapeFreeText(row.label));
+  return claudeCardRows(req).map((row) => escapeFreeText(row.label));
 }
 
-/** The line for a refused tmux answer: the route's fixed sentence (it never
- *  quotes a typed code), or the error's own message. */
-function tmuxFailureText(e: unknown): string {
-  return e instanceof ApiError ? tmuxAnswerFailure(e.status, e.message, e.body) : (e as Error).message;
+/** The line for a refused card answer: the route's fixed sentence, or the error's own message. */
+function cardFailureText(e: unknown): string {
+  return e instanceof ApiError ? claudeCardAnswerFailure(e.status, e.message, e.body) : (e as Error).message;
 }

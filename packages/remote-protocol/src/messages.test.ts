@@ -3,7 +3,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import type { ValidateFunction } from "ajv";
 import { resolve } from "node:path";
 import { toHex, utf8 } from "./bytes.ts";
-import { MESSAGES, ParseError, cleanDeviceName, encodeMessage, parseMessage, schemaFor, type MessageType } from "./messages.ts";
+import { DECISIONS, MESSAGES, ParseError, cleanDeviceName, encodeMessage, isMessageType, parseMessage, schemaFor, type MessageType } from "./messages.ts";
 import vectors from "../vectors/agetor-messages.json";
 
 const h = (bytes: number, fill = "ab") => fill.repeat(bytes);
@@ -29,14 +29,6 @@ export const EXAMPLES: Record<MessageType, unknown> = {
   unlock: { id: "u-1", payload: { kind: "unlock", sessionHash: h(32, "01"), expiresAt: 1795560600000 }, sig: h(64, "33") },
   "push-register": { id: "p-1", pushRef: "opaque-ref", sendKey: h(32, "44") },
   "revoke-self": { id: "x-1" },
-  "terminal-attach": {
-    id: "a-1", taskId: "t1", cols: 80, rows: 24,
-    payload: { v: 1, kind: "terminal-attach", deviceId: DEVICE, sessionHash: h(32, "01"), challenge: h(16, "02"), taskId: "t1", tmuxSession: "agetor-0123456789ab", contentHash: HASH, ts: 1795560000000 },
-    sig: h(64, "55"),
-  },
-  "terminal-input": { taskId: "t1", data: "bHMK" },
-  "terminal-resize": { taskId: "t1", cols: 100, rows: 30 },
-  "terminal-detach": { taskId: "t1" },
   "pairing-result": { deviceId: DEVICE, linkSecret: h(32, "66"), level: "respond" },
   hello: {
     protocolVersion: 1, minProtocolVersion: 1, deviceId: DEVICE, level: "respond",
@@ -52,9 +44,6 @@ export const EXAMPLES: Record<MessageType, unknown> = {
   "unlock-ok": { id: "u-1", expiresAt: 1795560600000 },
   ok: { id: "x-1" },
   error: { id: null, code: "level", message: "this device's level is too low" },
-  "terminal-attached": { id: "a-1", taskId: "t1" },
-  "terminal-output": { taskId: "t1", data: "aGk=" },
-  "terminal-closed": { taskId: "t1", reason: "peer-left" },
 };
 
 /** A value that must be refused for a message type, with the reason. */
@@ -75,9 +64,6 @@ export const INVALID: Array<{ type: MessageType; why: string; value: unknown }> 
   { type: "subscribe-task", why: "a task id with a slash", value: { ...(EXAMPLES["subscribe-task"] as object), taskId: "a/b" } },
   { type: "challenge", why: "a plan-edit target with no body", value: { id: "c", target: { kind: "plan-edit", taskId: "t", planId: "p" } } },
   { type: "unlock", why: "a payload of another kind", value: { id: "u", payload: { kind: "decision" }, sig: h(64) } },
-  { type: "terminal-input", why: "input that is not base64", value: { taskId: "t", data: "not base64!" } },
-  { type: "terminal-input", why: "oversize input", value: { taskId: "t", data: "A".repeat(30000) } },
-  { type: "terminal-resize", why: "a zero-width terminal", value: { taskId: "t", cols: 0, rows: 24 } },
   { type: "hello", why: "a level outside the vocabulary", value: { ...(EXAMPLES.hello as object), level: "full" } },
   { type: "hello", why: "a Mac name over 40 characters", value: { ...(EXAMPLES.hello as object), macName: "m".repeat(41) } },
   { type: "response", why: "a status outside HTTP", value: { ...(EXAMPLES.response as object), status: 99 } },
@@ -120,6 +106,19 @@ describe("strict message parsers", () => {
     for (const bad of INVALID) {
       expect(() => parseMessage(bad.type, JSON.stringify(bad.value)), `${bad.type}: ${bad.why}`).toThrow(ParseError);
     }
+  });
+
+  test("the phone terminal is gone: its messages are not message types, its target and its decision are refused (P16)", () => {
+    for (const t of ["terminal-attach", "terminal-input", "terminal-resize", "terminal-detach", "terminal-attached", "terminal-output", "terminal-closed"]) {
+      expect(isMessageType(t), t).toBe(false);
+      expect(Object.keys(MESSAGES)).not.toContain(t);
+      expect(() => parseMessage(t, "{}"), t).toThrow(ParseError);
+    }
+    const terminalTarget = { kind: "terminal", taskId: "t1", tmuxSession: "agetor-0123456789ab" };
+    expect(() => parseMessage("challenge", JSON.stringify({ id: "c-1", target: terminalTarget }))).toThrow(ParseError);
+    expect(() => parseMessage("request", JSON.stringify({ ...(EXAMPLES.request as object), decision: { payload: { ...DECISION_PAYLOAD, target: terminalTarget }, sig: h(64) } }))).toThrow(ParseError);
+    expect(() => parseMessage("request", JSON.stringify({ ...(EXAMPLES.request as object), decision: { payload: { ...DECISION_PAYLOAD, decision: "attach" }, sig: h(64) } }))).toThrow(ParseError);
+    expect([...DECISIONS]).not.toContain("attach");
   });
 
   test("an unknown message type, bad JSON and a duplicate key are refused", () => {

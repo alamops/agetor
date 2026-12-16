@@ -370,6 +370,12 @@
         "runningSubagents": {
           "type": "number"
         },
+        "queuedInputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/QueuedInputView"
+          }
+        },
         "stalledSince": {
           "type": [
             "number",
@@ -2051,6 +2057,67 @@
         "error"
       ],
       "additionalProperties": false
+    },
+    "QueuedInputView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/QueuedInputViewState"
+        },
+        "source": {
+          "$ref": "#/definitions/QueuedInputViewSource"
+        },
+        "text": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "pos": {
+          "type": "number"
+        },
+        "echoedRunId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "source",
+        "text",
+        "hidden",
+        "pos",
+        "echoedRunId",
+        "createdAt"
+      ],
+      "additionalProperties": false
+    },
+    "QueuedInputViewState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "sending",
+        "uncertain"
+      ]
+    },
+    "QueuedInputViewSource": {
+      "type": "string",
+      "enum": [
+        "launch",
+        "turn",
+        "swap-hold",
+        "behind-queue",
+        "steer"
+      ]
     },
     "TaskDecorations": {
       "type": "object",

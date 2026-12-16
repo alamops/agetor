@@ -23,7 +23,6 @@ export const NOTIFICATION_KINDS = [
   "blocked",
   "api-error",
   "session-ended",
-  "unknown-command",
   "failed",
   "succeeded",
   "files-sent",
@@ -32,6 +31,17 @@ export const NOTIFICATION_KINDS = [
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+/**
+ * A kind an earlier version posted and nothing posts now. A delivered entry of
+ * that version can still sit in Notification Center with it stored (the
+ * helper matches `--if-kind` against the stored string), so a removal still
+ * names it; it is never posted and never parsed from a request.
+ */
+export type LegacyNotificationKind = "unknown-command";
+
+/** A kind a removal may name: the current ones plus those older entries may carry. */
+export type RemovableNotificationKind = NotificationKind | LegacyNotificationKind;
 
 /** How loud a kind is (D4). */
 export type NotificationUrgency = "needs-you" | "quiet";
@@ -45,7 +55,7 @@ export type DeliveredUrgency = NotificationUrgency | "unknown";
  */
 export interface TaskNotificationRemoval {
   taskId: string;
-  ifKinds?: readonly NotificationKind[];
+  ifKinds?: readonly RemovableNotificationKind[];
 }
 
 const KIND_SET: ReadonlySet<string> = new Set(NOTIFICATION_KINDS);
@@ -59,7 +69,6 @@ const NEEDS_YOU_KINDS: ReadonlySet<NotificationKind> = new Set([
   "blocked",
   "api-error",
   "session-ended",
-  "unknown-command",
   "failed",
 ]);
 
@@ -102,7 +111,7 @@ export const ANSWERED_REMOVAL_KINDS: readonly NotificationKind[] = ["waiting"];
  * Kinds a task leaving `blocked` removes (D6b) — the "reason" family. Mirrors
  * the in-app `dismissPending` on `prev === "blocked"`.
  */
-export const UNBLOCKED_REMOVAL_KINDS: readonly NotificationKind[] = [
+export const UNBLOCKED_REMOVAL_KINDS: readonly RemovableNotificationKind[] = [
   "waiting",
   "blocked",
   "api-error",

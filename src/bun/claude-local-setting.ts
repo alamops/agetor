@@ -2,15 +2,15 @@ import { AGENT_OPTIONS } from "../shared/types.ts";
 import { claudeModelIdFromArg } from "./agents.ts";
 import { getDiscoveredModels } from "./agent-discovery.ts";
 import { EFFORT_ID_RE } from "../shared/effort-check.ts";
-import type { LocalSettingInfo } from "./claude-tmux.ts";
+import type { LocalSettingInfo } from "./agent-types.ts";
 
 /**
  * Pure parsing helpers for claude's own `/model` / `/effort` local-command
  * outcomes (see `docs/plans/model-effort-local-command-turns.md` §10). No
- * db/tmux runtime imports on purpose — this module is unit-testable in
+ * db or driver runtime imports on purpose — this module is unit-testable in
  * isolation and shared by the orchestrator's `applyClaudeLocalSetting`. The
  * `LocalSettingInfo` import above is `import type`-only: it's erased at
- * compile time, so it doesn't pull the tmux driver (or anything it imports)
+ * compile time, so it doesn't pull the driver (or anything it imports)
  * into this module's runtime graph — just its shape.
  */
 
@@ -120,21 +120,11 @@ function cliReportsClaudeEffort(candidate: string): boolean {
  * `kept` distinguishes the two, and the caller must not ignore it. A `Set
  * model to <X>` outcome (`kept` absent/false) is an unconditional real
  * change. A `Kept model as <X>` outcome (`kept: true`) is NOT a change at
- * all — it's claude restating the model the live session is already on, and
- * it is emitted by two very different events that this parse cannot tell
- * apart from the text alone:
- *
- *   1. the user DECLINED the `Switch model?` confirm that agetor's own
- *      dropdown mirror provoked — the row was written optimistically before
- *      the mirror ran, so it needs correcting back;
- *   2. the user opened a bare `/model` themselves and pressed Esc — claude
- *      restates the session's model, which says nothing whatsoever about the
- *      model the user deliberately chose in the dropdown for the NEXT run.
- *
- * Only `LocalSettingInfo.viaMirror` separates them, and only the caller has
- * it — `applyClaudeLocalSetting` is where that decision lives. Case (2)
- * silently overwriting a deliberate next-run pick is the live bug this flag
- * exists to prevent.
+ * all — it's claude restating the model the live session is already on
+ * (the user opened a bare `/model` and pressed Esc, or declined its
+ * `Switch model?` confirm), which says nothing whatsoever about the model
+ * the user deliberately chose in the dropdown for the NEXT run. The caller,
+ * `applyClaudeLocalSetting`, therefore never writes it to the task row.
  */
 export interface ClaudeLocalModelOutcome {
   kind: "model";
@@ -178,7 +168,7 @@ export type ClaudeLocalSettingOutcome =
 /**
  * Parse a claude `<local-command-stdout>` outcome for `/model` or `/effort`
  * into what it actually landed on. Both branches are **outcome-first**:
- * `info.args` reflects what the user (or the dropdown mirror) TYPED, not
+ * `info.args` reflects what was TYPED, not
  * necessarily what claude landed on — a mid-conversation `/effort low`
  * answered "No, go back" on the "Change effort level?" confirm must not
  * write `low` just because that's what was typed. So `stdout` — claude's own
@@ -193,12 +183,9 @@ export type ClaudeLocalSettingOutcome =
  *      qualifier-stripped identically — finding #11e, docs/plans/
  *      model-effort-local-command-turns.md §10 re-review), but is tagged
  *      `kept: true` because it is NOT a change: claude is restating the
- *      model the session is already on. Whether that restatement should be
- *      written to the task row depends on WHO provoked it, which is
- *      `LocalSettingInfo.viaMirror`'s job, not this parse's — see
- *      `ClaudeLocalModelOutcome`'s doc and `applyClaudeLocalSetting`. This
- *      function deliberately does not read `viaMirror`: it stays a pure
- *      "what did claude report" mapping, and the policy lives in one place.
+ *      model the session is already on. It is never written to the task row
+ *      (`applyClaudeLocalSetting` decides that); this function stays a pure
+ *      "what did claude report" mapping — see `ClaudeLocalModelOutcome`'s doc.
  *   2. Otherwise, the first line MUST match `Set model to <name>` — read
  *      from the FIRST LINE only (claude sometimes appends further lines,
  *      e.g. a note or caveat, and since `.` doesn't match `\n`, matching
@@ -209,8 +196,8 @@ export type ClaudeLocalSettingOutcome =
  *      confirmed, otherwise a declined confirm could still write the value
  *      that was merely typed.
  *   3. Only once a real "Set model to" outcome is confirmed: an `args` that
- *      matches a `CLAUDE_MODEL_FLAG` value exactly (the dropdown mirror's
- *      own `/model <flag>`, or a user typing the raw flag) resolves
+ *      matches a `CLAUDE_MODEL_FLAG` value exactly (a `/model <flag>` typed
+ *      with the raw flag) resolves
  *      directly via `claudeModelIdFromArg` — this is the one case `args` is
  *      a MORE reliable resolver than the display name, since it round-trips
  *      losslessly, whereas an alias like `sonnet`/`opus`/`default` can't be

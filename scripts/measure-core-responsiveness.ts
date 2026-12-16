@@ -50,12 +50,12 @@
 //   - PATH is only <bench>/fakebin, bun's own directory, /usr/bin and /bin.
 //     fakebin holds a `security` stub (the Claude usage poller reads its OAuth
 //     token with `security find-generic-password`; the stub always fails, and
-//     the sandbox HOME has no keychain either), a `tmux` stub (has-session
-//     always fails, so nothing reattaches) and one stub per agent kind;
+//     the sandbox HOME has no keychain either) and one stub per agent kind;
 //   - AGETOR_<KIND>_DRIVER=fake and AGETOR_<KIND>_BIN=<stub> for every kind,
 //     AGETOR_HARNESS_AUTO_ENABLE=0, AGETOR_COPILOT_ACP_PROBE=0;
 //   - with --source the COPY (never the source) is sanitized before boot:
-//     `running` runs become `orphaned` (tmux_session cleared, ended_at set),
+//     `running` runs become `orphaned` (nothing reattaches: the legacy tmux_session
+//     column is cleared and ended_at set),
 //     tasks in column `running` move to `ready`, non-builtin harnesses are
 //     disabled. The summary prints the row counts changed.
 // No production seam exists to switch the pollers off; the sandbox HOME, the
@@ -228,11 +228,6 @@ case "$1" in
 esac
 exit 1
 `;
-const STUB_TMUX = `#!/bin/sh
-# agetor-bench stub: every session lookup fails, so nothing is ever reattached.
-case "$1" in -V) echo "tmux 3.4"; exit 0 ;; esac
-exit 1
-`;
 const STUB_SECURITY = `#!/bin/sh
 # agetor-bench stub: no keychain item is ever found (exit 44 = item not found).
 exit 44
@@ -261,7 +256,6 @@ function sandboxEnv(): Record<string, string> {
     XDG_DATA_HOME: path.join(SANDBOX_HOME, ".local", "share"),
     XDG_CACHE_HOME: path.join(SANDBOX_HOME, ".cache"),
     AGETOR_COPILOT_ACP_PROBE: "0",
-    AGETOR_TMUX_BIN: writeStub("tmux", STUB_TMUX),
   };
   writeStub("security", STUB_SECURITY);
   const agentStub = writeStub("agent-stub", STUB_AGENT);
@@ -450,7 +444,7 @@ function copySource(src: string, dest: string): void {
 }
 
 /** Sanitize the COPY so booting it cannot touch the user's live work: running
- *  runs become orphaned (no tmux session to reattach), their tasks go back to
+ *  runs become orphaned (the sandbox holds no agent host to reattach), their tasks go back to
  *  ready, user-defined harnesses are disabled. Plain SQL on the copy only. */
 function sanitizeCopy(dbFile: string): string[] {
   const cols = (table: string): string[] => {
@@ -575,7 +569,6 @@ async function main(): Promise<void> {
     console.log(`  PATH           ${FAKE_BIN}:${path.dirname(process.execPath)}:/usr/bin:/bin`);
     console.log(`  agents         AGETOR_<KIND>_DRIVER=fake and AGETOR_<KIND>_BIN=stub for ${AGENT_KINDS.join(", ")}`);
     console.log("  keychain       `security` stub (exit 44); usage poller finds no credentials");
-    console.log("  tmux           stub (has-session always fails)");
     console.log("  switches       AGETOR_HARNESS_AUTO_ENABLE=0 AGETOR_COPILOT_ACP_PROBE=0");
     console.log(sourcePath
       ? `  source DB      copy sanitized (source untouched): ${sanitizeLines.join("; ") || "nothing to change"}`

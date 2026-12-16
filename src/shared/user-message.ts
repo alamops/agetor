@@ -185,7 +185,7 @@ const LOCAL_STDOUT_RE = /^\s*<local-command-stdout>([\s\S]*?)<\/local-command-st
 /** ANSI SGR ("Select Graphic Rendition") escape sequences — e.g. claude's
  *  `\x1b[1m`/`\x1b[22m` bold toggle around the model name in `/model`'s
  *  stdout ("Set model to \x1b[1mOpus 5 (1M context)\x1b[22m for this session
- *  only"). tmux's pane capture forwards these raw; rendered verbatim they'd
+ *  only"). The command output forwards these raw; rendered verbatim they'd
  *  show as literal escape-code noise in the command-output bubble. */
 const ANSI_SGR_RE = /\x1b\[[0-9;]*m/g;
 
@@ -946,7 +946,7 @@ export const AGETOR_PASTE_LEAD_INS: readonly string[] = [AGETOR_PASTE_LEAD_IN];
  * Does not assume `text`'s newlines have already been normalized to `\n`:
  * the WRAPPER's own newlines (its open/close tag boundaries) are always
  * literal `\n` — claude writes them, not agetor — but a pasted BODY sourced
- * from tmux's paste buffer can carry bare `\r` internally; those are
+ * from a legacy (earlier build) terminal paste can carry bare `\r` internally; those are
  * preserved verbatim in the returned text, same as they always have been.
  */
 export function normalizeDeliveredUserText(text: string): string {
@@ -984,7 +984,7 @@ function stripPasteLeadIn(text: string): string {
  * render completely unchanged from today's behavior.
  *
  * Newlines are normalized to `\n` up front: the JSONL twin of a send can carry
- * bare `\r` newlines (tmux's paste-buffer artifact — see event-dedup.ts), and
+ * bare `\r` newlines (a legacy terminal-paste artifact from an earlier build — see event-dedup.ts), and
  * `splitReferences`' blank-line paragraph split needs real `\n`s to find a
  * trailing refs block. `normalizeDeliveredUserText` runs right after — before
  * any of the shape checks below — so a lead-in line and/or a

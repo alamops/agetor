@@ -167,7 +167,7 @@ test("sendInput on a finished claude-code task inserts a NEW run row with status
   // "reuse the same row" implementation made the new row invisible (the
   // runs list polled every 2s and saw no new id). AGETOR_CLAUDE_DRIVER
   // is set at module top so the spawnResumedSession path resolves to
-  // the in-process fake driver instead of touching tmux or a real CLI.
+  // the in-process fake driver instead of touching a real CLI.
   const { tasks, runs, db } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
   const taskId = randomUUID();
@@ -189,8 +189,7 @@ test("sendInput on a finished claude-code task inserts a NEW run row with status
   expect(countRows()).toBe(1);
 
   // A finished task has no in-memory SessionState, so sendClaudeTurn routes
-  // through spawnResumedSession deterministically (regardless of whether a
-  // stray tmux session with this name exists), which uses the fake driver
+  // through spawnResumedSession deterministically, which uses the fake driver
   // (AGETOR_CLAUDE_DRIVER=fake) and inserts a fresh run row.
   const result = await sendInput(firstRunId, "follow-up");
   if (!result.delivered) throw new Error(`sendInput failed: ${result.reason}`);

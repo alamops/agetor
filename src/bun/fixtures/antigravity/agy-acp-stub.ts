@@ -12,6 +12,12 @@
  *
  * Environment (read from the harness env the driver passes through):
  *   AGY_STUB_VERSION   what `--version` prints (default 1.5.18).
+ *   AGY_STUB_EOF_LINGER_MS
+ *                      how long `acp` lives after its stdin closes (default 0:
+ *                      it leaves at once). An agent whose host was killed
+ *                      outlives its pipes; a test of the step that ends such a
+ *                      leftover sets this high. When set, how it left is logged:
+ *                      `{"method":"stub:exit","params":{"reason":"EOF"|"SIGTERM"}}`.
  *   AGY_STUB_LOG       file that receives one `{"method","params"}` line per
  *                      request the stub RECEIVES (the method-allowlist proof;
  *                      `session/*` params include the `mcpServers` sent), plus
@@ -70,6 +76,9 @@
  *                          updates the driver ignores
  *     __stub_request__     an agent->client fs request (must be answered -32601)
  *     __stub_hang__        never answer the prompt
+ *     __stub_echo_key__    print GEMINI_API_KEY in a message chunk, in a tool
+ *                          result and on stderr, as a program that echoes its
+ *                          environment would (a host's redaction must hide it)
  *     __stub_steerable__[<n>]
  *                          stream "counting", wait for <n> more prompts
  *                          (default 1), finish counting, then answer each with
@@ -402,6 +411,20 @@ async function runPrompt(running: Turn, text: string): Promise<void> {
     update({ sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "in_progress", rawInput: { command: "ls -la" } });
     update({ sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: { stdout: "a b c" } });
   }
+  if (text.includes("__stub_echo_key__")) {
+    const key = process.env.GEMINI_API_KEY ?? "";
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `key=${key} ` } });
+    update({ sessionUpdate: "tool_call", toolCallId: "tc-key", title: "Run env", kind: "execute", status: "pending", rawInput: { command: "env" } });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "tc-key", status: "completed", rawOutput: { stdout: `GEMINI_API_KEY=${key}` } });
+    process.stderr.write(`warning: using the key ${key}\n`);
+  }
+  if (text.includes("__stub_split_key__")) {
+    // A key the model quotes back, streamed in two message chunks: no single line holds it whole.
+    const key = process.env.GEMINI_API_KEY ?? "";
+    const half = Math.floor(key.length / 2);
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `the key is ${key.slice(0, half)}` } });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${key.slice(half)} and that is all` } });
+  }
   if (text.includes("__stub_request__")) {
     const reply = await askAgentToClient("fs/read_text_file", { sessionId, path: "/etc/hosts" });
     log("client-reply:fs/read_text_file", reply);
@@ -629,7 +652,21 @@ process.stdin.on("data", (chunk: string) => {
     }
   }
 });
+const eofLingerMs = Number(process.env.AGY_STUB_EOF_LINGER_MS ?? 0);
+if (eofLingerMs > 0) {
+  process.on("SIGTERM", () => {
+    log("stub:exit", { reason: "SIGTERM" });
+    process.exit(143);
+  });
+}
 process.stdin.on("end", () => {
+  if (eofLingerMs > 0) {
+    setTimeout(() => {
+      log("stub:exit", { reason: "EOF" });
+      process.exit(0);
+    }, eofLingerMs);
+    return;
+  }
   if (scenario.has("late-update") && sessionId) {
     // The client settled the turn and closed stdin, and agy still has
     // something to say. The stderr line comes once those are on the pipe, so

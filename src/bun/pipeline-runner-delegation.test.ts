@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -37,7 +37,6 @@ const ENV: Record<string, string> = {
   AGETOR_CODEX_DRIVER: "fake",
   AGETOR_CODEX_BIN: "/bin/echo",
   AGETOR_CODEX_ARGS: "",
-  AGETOR_TMUX_BIN: "/bin/echo",
 };
 const previousEnv = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
 Object.assign(process.env, ENV);
@@ -526,7 +525,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop reaches a step whose account limit is sti
   expect(await cancelPipelineRun(s.parentId)).toMatchObject({ status: 409 });
 
   const leaveSettlement = __testing.holdSendsForTest(s.stepTaskId, "swap-window");
-  onTestFinished(() => { leaveSettlement(); });
+  onTestFinished(async () => { await leaveSettlement(); });
   const stopped = await cancelPipelineRun(s.parentId);
   expect("error" in stopped ? stopped.error : null).toBeNull();
   expect(tasks.get(s.parentId)!.pipelineRun!.stopRequestedAt).toBeGreaterThan(0);
@@ -581,7 +580,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("requestDelegation from a running step returns 
   await cancelPipelineRun(s.parentId);
 }, 60_000);
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a withheld or busy results message is retried and delivered exactly once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a refused or busy results message is retried and delivered exactly once", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { runs } = await import("./db.ts");
@@ -590,7 +589,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a withheld or busy results message is retried 
   __forTest.setResultsSend(async (runId, line, opts) => {
     texts.push(line);
     expect(opts).toEqual({ onlyIfIdle: true, verbatim: true });
-    if (texts.length === 1) return { delivered: false, reason: "synthetic modal", withheld: true, savedToBacklog: false };
+    if (texts.length === 1) return { delivered: false, reason: "synthetic refusal" };
     if (texts.length === 2) return { delivered: false, reason: "synthetic busy", busy: true };
     return sendInput(runId, line, opts);
   });
@@ -1136,7 +1135,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a helper whose error line names the product re
   const run = tasks.get(s.parentId)!.pipelineRun!;
   run.history[0]!.delegations![0]!.helpers.push({
     taskId: randomUUID(), profileId: s.persona.id, persona: s.personaName, task: "earlier",
-    status: "failed", error: "tmux session agetor-0123456789ab ended unexpectedly",
+    status: "failed", error: "session agetor-0123456789ab ended unexpectedly",
   });
   await __forTest.persist(s.parentId, run);
   const helpers = await helperStatus(s.stepTaskId);
@@ -1220,14 +1219,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a helper's blocked card seen before its accoun
   const { tasks } = await import("./db.ts");
   const s = await startStepWithUnseenBlockedHelper();
   const leaveSettlement = __testing.holdSendsForTest(s.helperTaskId, "swap-window");
-  onTestFinished(() => { leaveSettlement(); });
+  onTestFinished(async () => { await leaveSettlement(); });
   __forTest.setListenerEnabled(true);
 
   await __forTest.handleColumnChange(s.helperTaskId, "blocked", "harness-exhausted");
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.helpers[0]!.status).toBe("running");
 
   await armAccountRetry(s.helperTaskId);
-  leaveSettlement();
+  await leaveSettlement();
   // Past the first recheck, which finds the armed retry.
   await new Promise((r) => setTimeout(r, 1_200));
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.helpers[0]!.status).toBe("running");

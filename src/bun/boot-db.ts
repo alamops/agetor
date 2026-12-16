@@ -5,11 +5,14 @@
 
 import { closeDb, dbReady } from "./db-async.ts";
 import { flushCoreLog } from "./core-log.ts";
+// The quit's time budget lives in one file (`quit-budget.ts`): the sequence cap is the sum of the steps it bounds.
+import { QUIT_DRAIN_MAX_MS, QUIT_SEQUENCE_MAX_MS } from "./quit-budget.ts";
+import type { QuitTasksChoice } from "../shared/types.ts";
 
 export const DB_READY_BACKOFF_START_MS = 500;
 export const DB_READY_BACKOFF_MAX_MS = 15_000;
 /** Ceiling on the whole quit drain: the log flush plus the worker close. */
-export const QUIT_DRAIN_MAX_MS = 5_000;
+export { QUIT_DRAIN_MAX_MS, QUIT_SEQUENCE_MAX_MS };
 export const DB_CLOSE_TIMEOUT_MS = 3_000;
 
 export interface AwaitDbReadyDeps {
@@ -88,9 +91,6 @@ export async function drainCoreForQuit(deps: QuitDrainDeps = {}): Promise<void> 
   }
 }
 
-/** Ceiling on the whole desktop quit sequence: the quit effects plus the drain. */
-export const QUIT_SEQUENCE_MAX_MS = 8_000;
-
 export interface QuitSequenceDeps {
   /** The quit's own effects (supervisor stop, OpenCode stop, creds removal).
    *  They may touch the database, so they run BEFORE the worker is closed. */
@@ -134,8 +134,12 @@ export async function runQuitSequence(deps: QuitSequenceDeps): Promise<void> {
 }
 
 export interface QuitSequencerDeps {
-  /** The bounded effects-then-drain sequence (`runQuitSequence`). Runs once. */
-  run: () => Promise<void>;
+  /**
+   * The bounded effects-then-drain sequence (`runQuitSequence`). Runs once. `wanted.tasks()` is what the agents' part reads
+   * when it gets to them: the strongest choice any pass asked for so far, so a "Stop all" pressed while a keeping quit is
+   * running is not lost (S46).
+   */
+  run: (wanted: { tasks(): QuitTasksChoice }) => Promise<void>;
   /** Re-issue the quit once the sequence is done (`armForceQuit` + `Utils.quit()`). */
   requeue: (opts: { completely: boolean }) => void;
 }
@@ -144,19 +148,21 @@ export interface QuitSequencerDeps {
  * The desktop before-quit state machine around the quit sequence. Call
  * `allowQuit` where the handler would allow the quit: `false` means veto
  * (the first pass starts the sequence; a quit during it is absorbed and only
- * its `completely` is kept), `true` means the sequence is done, let it through
- * and apply nothing.
+ * its `completely` and its tasks choice are kept, the stronger of each: "stop" beats "keep"), `true` means the sequence is
+ * done, let it through and apply nothing.
  */
-export function createQuitSequencer(deps: QuitSequencerDeps): { allowQuit(completely: boolean): boolean } {
+export function createQuitSequencer(deps: QuitSequencerDeps): { allowQuit(completely: boolean, tasks?: QuitTasksChoice): boolean } {
   let state: "idle" | "running" | "done" = "idle";
   let completelyWanted = false;
+  let tasksWanted: QuitTasksChoice = "keep";
   return {
-    allowQuit(completely: boolean): boolean {
+    allowQuit(completely: boolean, tasks: QuitTasksChoice = "keep"): boolean {
       if (state === "done") return true;
       completelyWanted = completelyWanted || completely;
+      if (tasks === "stop") tasksWanted = "stop";
       if (state === "idle") {
         state = "running";
-        void deps.run().finally(() => {
+        void deps.run({ tasks: () => tasksWanted }).finally(() => {
           state = "done";
           deps.requeue({ completely: completelyWanted });
         });

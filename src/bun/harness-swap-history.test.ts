@@ -24,6 +24,18 @@ const base = {
 };
 
 describe("harnessSwapEvents", () => {
+  test("a swap caused by an agent host's rate_limit_event keeps its source claude-sdk (T42)", async () => {
+    const own = `st-${randomUUID()}`;
+    db.run(`INSERT INTO harness_stacks (id, label, kind, created_at, updated_at) VALUES (?, 'S', 'claude-code', 1, 1)`, [own]);
+    try {
+      await harnessSwapEvents.insert({ ...base, stackId: own, source: "claude-sdk" as never, at: 5_000_000 });
+      const page = await harnessSwapEvents.page(own, { limit: 1 });
+      expect(page.events[0]?.source).toBe("claude-sdk");
+    } finally {
+      db.run(`DELETE FROM harness_stacks WHERE id = ?`, [own]);
+    }
+  });
+
   test("pages newest first with a stable cursor across equal timestamps; bad cursor = first page", async () => {
     for (let i = 0; i < 5; i++) await harnessSwapEvents.insert({ ...base, at: 1000 + (i < 3 ? 0 : i) });
     expect(await harnessSwapEvents.countForStack(stackId)).toBe(5);

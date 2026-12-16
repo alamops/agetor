@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
+import { test as bunTest, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,11 +23,40 @@ const FIXTURE_DIR = mkdtempSync(path.join(tmpdir(), "agetor-yield-fixture-"));
 
 const createdTaskIds: string[] = [];
 
+/**
+ * Bodies still running. Bun does not cancel a body that outlives its timeout: it reports the test failed, runs
+ * `afterEach` and starts the next test while the body goes on. `afterEach` waits for these before it deletes any
+ * row, so a late body's remaining assertions read the rows it created (an emptied table used to turn a timeout
+ * into a misleading `Expected: 150000, Received: 0`) and a late body never writes into the next test's data.
+ */
+const runningBodies = new Set<Promise<unknown>>();
+function test(name: string, fn: () => Promise<void>, timeoutMs?: number): void {
+  bunTest(name, () => {
+    const body = fn();
+    runningBodies.add(body);
+    const forget = () => { runningBodies.delete(body); };
+    body.then(forget, forget);
+    return body;
+  }, timeoutMs);
+}
+
+/**
+ * Budget of a test that seeds `HEAVY_EVENTS` rows to keep the watcher's seed mid-flight. One such insert takes
+ * about 0.5 to 0.8 s on a developer Mac, and `afterEach`'s cascade delete as long again; the detach test does two,
+ * plus a count over them, the 600 ms first-cycle beat and a 900 ms wait (3 to 4 s alone, 4 to 9 s in the whole
+ * file, the same on origin/main). A CI worker sharing the CPU with real agent hosts is slower still, and bun's
+ * 5 s default timed it out there.
+ */
+const HEAVY_EVENTS = 150_000;
+const HEAVY_TEST_TIMEOUT_MS = 30_000;
+
 beforeAll(async () => {
   await import("./db.ts");
 });
 
 afterEach(async () => {
+  // A body that timed out is still running: let it finish against its own rows first (see `runningBodies`).
+  await Promise.allSettled([...runningBodies]);
   const { detachWatcherFor } = await import("./claude-subagents.ts");
   const { db } = await import("./db.ts");
   for (const id of createdTaskIds) {
@@ -37,7 +66,7 @@ afterEach(async () => {
     try { db.run(`DELETE FROM tasks WHERE id = ?`, [id]); } catch { /* best-effort */ }
   }
   createdTaskIds.length = 0;
-});
+}, HEAVY_TEST_TIMEOUT_MS * 2);
 
 afterAll(() => {
   rmSync(FIXTURE_DIR, { recursive: true, force: true });
@@ -285,7 +314,7 @@ test("syncSettled for an id that is not rehydrated yet is a no-op, and the row l
     description: "monitor", spawnDepth: 1, sourcePath: "", toolUseId: "toolu_mon",
     status: "running", startedAt: now - 9_000, endedAt: null,
   });
-  await insertSeededEvents(runId, heavyId, 150_000);
+  await insertSeededEvents(runId, heavyId, HEAVY_EVENTS);
 
   const w = attachSubagentWatcher({ taskId, jsonlPath });
   // Precondition that makes this test meaningful: the seed is genuinely mid-flight.
@@ -306,7 +335,7 @@ test("syncSettled for an id that is not rehydrated yet is a no-op, and the row l
   expect(await w.applyMonitorNotification(monitorId, terminal)).toBe(true);
   expect(subagents.get(monitorId)!.status).toBe("completed");
   w.detach();
-});
+}, HEAVY_TEST_TIMEOUT_MS);
 
 test("a monitor activity notification that lands mid-seed takes the DB path and never receipt-closes the monitor", async () => {
   const { attachSubagentWatcher, handleBackgroundTaskNotification } = await import("./claude-subagents.ts");
@@ -327,7 +356,7 @@ test("a monitor activity notification that lands mid-seed takes the DB path and 
     description: "monitor", spawnDepth: 1, sourcePath: "", toolUseId: "toolu_mon3",
     status: "running", startedAt: now - 9_000, endedAt: null,
   });
-  await insertSeededEvents(runId, heavyId, 150_000);
+  await insertSeededEvents(runId, heavyId, HEAVY_EVENTS);
 
   const w = attachSubagentWatcher({ taskId, jsonlPath });
   // Synchronous up to `await w.ready` (see the syncSettled test).
@@ -343,7 +372,7 @@ test("a monitor activity notification that lands mid-seed takes the DB path and 
   expect(w.hasMonitor(monitorId)).toBe(true);
   expect(subagents.get(monitorId)!.status).toBe("running");
   w.detach();
-});
+}, HEAVY_TEST_TIMEOUT_MS);
 
 test("a row whose status changes while the seed is mid-flight is rehydrated with its CURRENT status, not the snapshot's", async () => {
   const { attachSubagentWatcher, handleBackgroundTaskNotification } = await import("./claude-subagents.ts");
@@ -364,7 +393,7 @@ test("a row whose status changes while the seed is mid-flight is rehydrated with
     description: "monitor", spawnDepth: 1, sourcePath: "", toolUseId: "toolu_mon4",
     status: "completed", startedAt: now - 9_000, endedAt: now - 8_000,
   });
-  await insertSeededEvents(runId, heavyId, 150_000);
+  await insertSeededEvents(runId, heavyId, HEAVY_EVENTS);
 
   const w = attachSubagentWatcher({ taskId, jsonlPath });
   expect(w.hasMonitor(monitorId)).toBe(false);
@@ -382,7 +411,7 @@ test("a row whose status changes while the seed is mid-flight is rehydrated with
   await w.applyMonitorNotification(monitorId, terminal);
   expect(subagents.get(monitorId)!.status).toBe("completed");
   w.detach();
-});
+}, HEAVY_TEST_TIMEOUT_MS);
 
 test("detach() mid-seed stops the job — no events are persisted afterwards — and still resolves ready and settled", async () => {
   const { attachSubagentWatcher } = await import("./claude-subagents.ts");
@@ -412,7 +441,7 @@ test("detach() mid-seed stops the job — no events are persisted afterwards —
       description: "file", spawnDepth: 1, sourcePath: filePath,
       toolUseId: "toolu_file", status: "completed", startedAt: t.now - 8_000, endedAt: t.now - 4_000,
     });
-    await insertSeededEvents(t.runId, heavyId, 150_000);
+    await insertSeededEvents(t.runId, heavyId, HEAVY_EVENTS);
     return { ...t, monitorId };
   }
 
@@ -420,12 +449,12 @@ test("detach() mid-seed stops the job — no events are persisted afterwards —
   const control = await buildTask();
   const cw = attachSubagentWatcher({ taskId: control.taskId, jsonlPath: control.jsonlPath });
   await cw.settled;
-  expect(await subagentEventCount(control.taskId)).toBe(150_000 + 3);
+  expect(await subagentEventCount(control.taskId)).toBe(HEAVY_EVENTS + 3);
   cw.detach();
 
   const t = await buildTask();
   const baseline = await subagentEventCount(t.taskId);
-  expect(baseline).toBe(150_000);
+  expect(baseline).toBe(HEAVY_EVENTS);
   const w = attachSubagentWatcher({ taskId: t.taskId, jsonlPath: t.jsonlPath });
   expect(w.hasMonitor(t.monitorId)).toBe(false); // seed is mid-flight
   w.detach();
@@ -440,7 +469,7 @@ test("detach() mid-seed stops the job — no events are persisted afterwards —
   // A pump() on a detached handle stays inert too.
   await w.pump(Date.now());
   expect(await subagentEventCount(t.taskId)).toBe(baseline);
-});
+}, HEAVY_TEST_TIMEOUT_MS);
 
 test("AGETOR_TRACK_SUBAGENTS=0 (read at module load) yields a disabled stub whose ready and settled resolve immediately", async () => {
   const prev = process.env.AGETOR_TRACK_SUBAGENTS;

@@ -2,6 +2,7 @@ import { closeSync, openSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import { childEnv, coreSpawn } from "./core-spawn.ts";
+import { readProcIdRetry } from "./host/process-tree.ts";
 import {
   LIVE_CORE_CONNECT_TIMEOUT_MS,
   isPidAlive,
@@ -381,6 +382,10 @@ export async function main(): Promise<number> {
   const label = process.env.AGETOR_LOGIN_ITEM_LABEL ?? "";
   const version = readVersion(bundle);
   const startedAt = Date.now();
+  // Our own identity as the process table reports it, written into every state record so `unregister` can end
+  // this process through `endVerified`. Not readable (a failed lookup): the record carries none and nothing signals us.
+  const self = await readProcIdRetry(process.pid);
+  const identity = self !== null && self !== "lookup-failed" ? { procStart: self.start, procCmd: self.cmd } : {};
 
   const config: MachineConfig = {
     ...DEFAULT_CONFIG,
@@ -451,6 +456,7 @@ export async function main(): Promise<number> {
           startedAt,
           updatedAt: Date.now(),
           heartbeatAt: Date.now(),
+          ...identity,
           ...(fields.lastExit ? { lastExit: fields.lastExit } : {}),
         },
         dataDir,

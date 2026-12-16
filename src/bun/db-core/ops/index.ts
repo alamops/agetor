@@ -11,6 +11,8 @@ import { retentionOps } from "./retention-ops.ts";
 import { serverOps } from "./server-ops.ts";
 import { deltaOps } from "./delta-ops.ts";
 import { remoteOps } from "./remote-ops.ts";
+import { queuedInputOps } from "./queued-inputs.ts";
+import { trustOps } from "./trust.ts";
 
 export { defineOp };
 export type { OpCtx, OpDef };
@@ -42,6 +44,8 @@ export const ops = {
   ...serverOps,
   ...deltaOps,
   ...remoteOps,
+  ...queuedInputOps,
+  ...trustOps,
 };
 
 export type OpRegistry = typeof ops;

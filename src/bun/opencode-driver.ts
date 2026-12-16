@@ -71,7 +71,7 @@
  * mode: child events are ingested and settled, child permissions are answered
  * per mode (Auto: once; Ask/Plan: a card under this run), child questions raise
  * cards, and root events are ignored. It leaves when every background child
- * settled, on `dispose()` or `detach()`, after 24 h, or on the root's next
+ * settled, on `dispose()` or `detach()`, when the hub loses its server, or on the root's next
  * `session.execution.started` (it unsubscribes at once so the hub's wake path
  * takes that execution over). While lingering, open cards of children stay
  * answerable; cards of the root session close at settle. Leaving for the
@@ -97,7 +97,7 @@
  * finds no steer of ours left to deliver. When a child's stop can't be
  * confirmed (an interrupt failed or timed out), the task's `running` child rows
  * are parked `orphaned` (`deps.orphanChildrenOfTask`, K2), as they are when a
- * lingering handle loses its server or a linger gives up at its maximum duration;
+ * lingering handle loses its server;
  * a new turn parks just the adopted children the server lists as not executing
  * (`deps.orphanChild`), so the sync that follows settles them.
  * Only a child the server reports as interrupted is settled `interrupted`; one
@@ -190,7 +190,7 @@ import {
   syncOpencodeChildFromServer,
 } from "./opencode-subagents.ts";
 import { isRec, str, type Rec } from "./opencode-map-helpers.ts";
-import type { SpawnedAgent } from "./claude-tmux.ts";
+import type { SpawnedAgent } from "./agent-types.ts";
 import { OPENCODE_DEFAULT_MODEL, opencodeResumeFailedStatusLine } from "../shared/opencode.ts";
 import type { RunEventStream } from "../shared/types.ts";
 
@@ -223,7 +223,13 @@ export interface OpencodeServerTurnArgs {
   onChunk: (stream: RunEventStream, data: string, lineUuid?: string) => void;
   /** A `replace: true` chunk: overwrite the persisted event with this line uuid and re-broadcast. */
   onReplace: (lineUuid: string, data: string) => void;
-  onSessionId: (sessionId: string) => void;
+  /** The session id of the turn. The driver waits for the promise (when there is one) before it posts the prompt: a crash between
+   *  the two must not leave a running session the run row does not name. A rejection is logged and does not end the turn. */
+  onSessionId: (sessionId: string) => unknown;
+  /** Called once, when the server has accepted the turn's prompt: the message that carried it is delivered (P20). */
+  onPromptAccepted?: () => void;
+  /** The client id the launch prompt is sent with (`launchMessageIdFor`); a random one when absent. */
+  promptId?: string;
   /** Status lines (UI-only). Defaults to `onChunk("status", text)`. */
   onStatus?: (text: string) => void;
   /**
@@ -297,7 +303,7 @@ export interface OpencodeDriverDeps {
     error?: string;
   }): void;
   syncChild(a: { taskId: string; runId: string; client: OpencodeClient; childSessionId: string }): Promise<void>;
-  /** Child sessions of this task whose subagent row is `running`, or `orphaned` recently enough to re-check (`listOpenOpencodeChildSessions`). */
+  /** Child sessions of this task whose subagent row is `running`, or `orphaned` at any age (`listOpenOpencodeChildSessions`; no clock ends following a child, P21). */
   openChildSessions(taskId: string): string[] | Promise<string[]>;
   /** Child sessions of this task whose subagent row is settled, or orphaned past the re-check window: never followed again. */
   settledChildSessions(taskId: string): string[] | Promise<string[]>;
@@ -319,8 +325,8 @@ export interface OpencodeDriverDeps {
   /**
    * Park the task's `running` OpenCode child rows `orphaned` (K2), so they stop holding the task and a
    * later sync against a server that answers settles or revives each one. Called when a lingering
-   * handle loses its server, when a Stop could not confirm its children stopped, when a linger gives
-   * up at its maximum duration with children unsettled.
+   * handle loses its server, when a Stop could not confirm its children stopped. A linger has no
+   * clock (P21, plan §7.8): nothing but a server or hub event, a Stop or a dispose ends it.
    */
   orphanChildrenOfTask(taskId: string): void;
   /**
@@ -444,7 +450,7 @@ const DEFAULT_LIVENESS_MS = 30_000;
 /** The hub's `ready` can stay pending for minutes while it backs off; this turn gives up sooner. */
 const DEFAULT_READY_MS = 20_000;
 /**
- * `ensureOpencodeServer` bounds each of its steps (adopt, stop, tmux, the start budget), together
+ * `ensureOpencodeServer` bounds each of its steps (adopt, stop, host, the start budget), together
  * about 30 s at worst; past this the turn stops waiting for it.
  */
 const DEFAULT_CONNECT_MS = 45_000;
@@ -470,16 +476,12 @@ const REPLY_ATTEMPTS = 3;
 const REPLY_FAILURES_MAX = 3;
 /** A failed catch-up while the turn is live is retried this many times, backing off from `catchRetryMs`. */
 const CATCHUP_RETRIES = 5;
-/** Lingering for background children gives up after this long. */
-const DEFAULT_LINGER_MAX_MS = 24 * 60 * 60_000;
-
 let timings = {
   /** Per-request HTTP budget of the main client; undefined: the client's default. */
   requestMs: undefined as number | undefined,
   /** How long `steer()` waits for the first prompt POST to return before giving up. */
   steerWaitMs: 20_000,
   catchRetryMs: 1000,
-  lingerMaxMs: DEFAULT_LINGER_MAX_MS,
   stopConfirmMs: DEFAULT_STOP_CONFIRM_MS,
   interruptTimeoutMs: DEFAULT_INTERRUPT_TIMEOUT_MS,
   livenessMs: DEFAULT_LIVENESS_MS,
@@ -556,6 +558,40 @@ export function newOpencodeMessageId(): string {
   let tail = "";
   for (const b of rnd) tail += B62[b % 62];
   return `msg_${hex}${tail}`;
+}
+
+/**
+ * The client id of a launch prompt: the same text every time for one queued message and one run start, so a core
+ * that comes back after a kill can ask the server whether that very prompt arrived (`opencodePromptLanded`). Same
+ * shape as `newOpencodeMessageId`: `msg_` + 12 hex digits of the run's start time + 14 base62 characters taken from
+ * a hash of the queued message's id.
+ */
+export function launchMessageIdFor(runStartedAtMs: number, queuedMessageId: string): string {
+  const hex = ((BigInt(runStartedAtMs) * 4096n) & 0xffffffffffffn).toString(16).padStart(12, "0");
+  const digest = new Bun.CryptoHasher("sha256").update(queuedMessageId).digest();
+  let tail = "";
+  for (let i = 0; i < 14; i++) tail += B62[digest[i]! % 62];
+  return `msg_${hex}${tail}`;
+}
+
+/**
+ * Whether the server's session holds the message with this id: `present`, `absent` (the whole history was read and
+ * it is not there), or `unknown` (a read failed or the page cap came first). Never guesses.
+ */
+export async function opencodePromptLanded(c: OpencodeClient, sessionId: string, messageId: string): Promise<"present" | "absent" | "unknown"> {
+  try {
+    let cursor: string | undefined;
+    for (let page = 0; page < LANDED_LOOKUP_MAX_PAGES; page++) {
+      const r = await c.listMessages(sessionId, cursor ? { limit: LANDED_LOOKUP_LIMIT, cursor } : { limit: LANDED_LOOKUP_LIMIT, order: "desc" });
+      if (r.data.some((m) => isRec(m) && str(m.id) === messageId)) return "present";
+      const next = r.cursor?.next;
+      if (!next || next === cursor || r.data.length === 0) return "absent";
+      cursor = next;
+    }
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 function yieldTick(): Promise<void> {
@@ -722,7 +758,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
   let livenessUnknown = false;
   /** Settled root turn, still following background children (see the header). */
   let lingerOn = start.kind === "linger";
-  let lingerTimer: ReturnType<typeof setTimeout> | null = null;
   /** The hub gave up on the server: nothing to linger on. */
   let serverLost = false;
   let promptSent = false;
@@ -904,8 +939,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
   function leaveLinger(closeCards = true): void {
     if (!lingerOn) return;
     lingerOn = false;
-    if (lingerTimer) clearTimeout(lingerTimer);
-    lingerTimer = null;
     unsubscribeHub();
     if (closeCards) closeOpenCards(false);
     else {
@@ -923,16 +956,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     }
   }
 
-  /** The linger reached its maximum duration: children still unsettled are left to a later sync (K2). */
-  function lingerExpired(): void {
-    lingerTimer = null;
-    if (!lingerOn) return;
-    let unsettled = false;
-    for (const st of children.values()) if (st.background && !st.settled) unsettled = true;
-    if (unsettled) orphanChildren();
-    leaveLinger();
-  }
-
   function settle(code: number): void {
     if (settled) return;
     settled = true;
@@ -942,8 +965,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     const linger = shouldLinger();
     if (linger) {
       lingerOn = true;
-      lingerTimer = setTimeout(lingerExpired, timings.lingerMaxMs);
-      (lingerTimer as unknown as { unref?: () => void }).unref?.();
     } else {
       unsubscribeHub();
     }
@@ -2077,9 +2098,9 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
    *     more plain post of the same id) only once a lookup shows the id absent from the delivered
    *     messages. If that lookup cannot tell either, the send fails rather than risk a second run.
    */
-  async function sendUserMessage(c: OpencodeClient, sid: string, text: string): Promise<string> {
+  async function sendUserMessage(c: OpencodeClient, sid: string, text: string, fixedId?: string): Promise<string> {
     const sentAt = Date.now();
-    const id = newOpencodeMessageId();
+    const id = fixedId ?? newOpencodeMessageId();
     const body: PromptBody = { id, text, delivery: "steer" };
     try {
       await c.prompt(sid, body);
@@ -2199,8 +2220,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
       if (!lingerOn) return;
       detached = true;
       lingerOn = false;
-      if (lingerTimer) clearTimeout(lingerTimer);
-      lingerTimer = null;
       unsubscribeHub();
       openPerms.clear();
       openForms.clear();
@@ -2240,7 +2259,7 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
 
   /* ── start ────────────────────────────────────────────────────────────── */
 
-  /** `ensureServer` bounded by this turn's own deadline (a wedged tmux or `ps` must not hold the turn forever). */
+  /** `ensureServer` bounded by this turn's own deadline (a wedged host call or `ps` must not hold the turn forever). */
   function ensureWithDeadline(): Promise<Awaited<ReturnType<OpencodeDriverDeps["ensureServer"]>>> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(
@@ -2335,8 +2354,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
           // The children this handle followed will be heard of no more: their rows must not stay `running` (K2).
           orphanChildren();
           lingerOn = false;
-          if (lingerTimer) clearTimeout(lingerTimer);
-          lingerTimer = null;
           subscription = null; // the hub already dropped us
           closeOpenCards(false);
           return;
@@ -2411,10 +2428,11 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     if (inactive()) return;
     sessionId = sid;
     try {
-      a.onSessionId(sid);
+      await a.onSessionId(sid);
     } catch (e) {
       console.error("[opencode-driver] onSessionId failed:", e);
     }
+    if (inactive()) return;
     try {
       await subscribe(ref, sid);
     } catch (e) {
@@ -2440,13 +2458,18 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     if (inactive()) return;
     promptSent = true; // set with the call below: no await between the checks above and the send
     try {
-      ourMessageId = await sendUserMessage(c, sid, s.prompt);
+      ourMessageId = await sendUserMessage(c, sid, s.prompt, a.promptId);
     } catch (e) {
       if (!inactive()) {
         status(`OpenCode didn't accept the message: ${errText(e)}`);
         settle(killed ? 130 : 1);
       }
       return;
+    }
+    try {
+      a.onPromptAccepted?.();
+    } catch (e) {
+      console.error("[opencode-driver] onPromptAccepted failed:", e);
     }
     steerable = true;
     wakeSteerWaiters();
@@ -2470,8 +2493,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
   }
 
   async function runLinger(s: Extract<StartSpec, { kind: "linger" }>): Promise<void> {
-    lingerTimer = setTimeout(lingerExpired, timings.lingerMaxMs);
-    (lingerTimer as unknown as { unref?: () => void }).unref?.();
     const ref = await connect();
     if (!ref || !client) return;
     const c = client;
@@ -2532,7 +2553,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
 
   return {
     kill,
-    writeInput: () => false,
     done,
     steer,
     sessionId: () => sessionId,
@@ -2566,7 +2586,7 @@ export function attachOpencodeServerTurn(a: OpencodeServerAttachArgs): OpencodeS
  * possibly still running (the orchestrator calls it at boot for a held `server=agetor` task). `done`
  * resolves 0 at once. The handle then follows the task's open child rows exactly like a settled turn:
  * it syncs the task's running or orphaned child rows, re-raises their cards, ingests and settles
- * their events, and leaves when they have settled, on the root's next execution, on `dispose()` or after 24 h.
+ * their events, and leaves when they have settled, on the root's next execution, on `dispose()`, or when the hub loses its server. No clock ends it.
  */
 export function attachOpencodeServerLinger(a: OpencodeServerLingerArgs): OpencodeServerTurn {
   return createTurn(a, { kind: "linger", sessionId: a.sessionId });

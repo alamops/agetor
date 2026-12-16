@@ -45,10 +45,10 @@ beforeAll(async () => {
   server = startApiServer() as unknown as { stop: () => void; port: number };
   token = API_TOKEN;
   // Deferred until after db.ts/server.ts are loaded (and AGETOR_DATA_DIR is
-  // already captured) — claude-tmux.ts statically imports `{ tasks }` from
-  // db.ts, so a top-level static import here would risk winning the
+  // already captured) — claude-session-tailer.ts statically imports `{ tasks }` from
+  // db-async.ts (which loads db.ts under test), so a top-level static import here would risk winning the
   // module-load race against this file's own env-var assignment above.
-  ({ encodeProjectPath } = await import("./claude-tmux.ts"));
+  ({ encodeProjectPath } = await import("./claude-session-path.ts"));
 });
 
 afterAll(() => {
@@ -304,15 +304,15 @@ function makeClaudeHarnessAlias(): { id: string; home: string } {
 
 /** Seeds a task + run whose `claudeSessionId` points at a synthetic JSONL
  *  file written under the alias harness's `home`, at the exact path
- *  `jsonlPathFor`/`encodeProjectPath` (claude-tmux.ts) would resolve for
+ *  `jsonlPathFor`/`encodeProjectPath` (claude-session-path.ts) would resolve for
  *  this (cwd, sessionId, configDir) triple. `lineSpec` is a list of
  *  "user"|"assistant" line kinds, written in order, each assistant line a
  *  unique short text ("A000".."A0NN") so the returned window can be
  *  identified by content; the (at most one, in these tests) user line's
  *  text is a fixed marker. Generalizes
  *  server-rebuild-byte-budget.test.ts's `seedRebuildFixture` to also emit a
- *  leading/interior `type:"user"` line (see claude-tmux.ts's
- *  `mapParsedEventToChunks` "user" case, ~L1213-1231: a plain
+ *  leading/interior `type:"user"` line (see claude-transcript.ts's
+ *  `mapParsedEventToChunks` "user" case: a plain
  *  `{type:"user", uuid, message:{content:"…"}}` with a non-empty string
  *  `content` and no `isMeta`/`origin` maps straight to a `user` stream
  *  chunk). */

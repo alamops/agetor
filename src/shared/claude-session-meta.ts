@@ -10,7 +10,7 @@ import { isMachineEmittedMessage, normalizeDeliveredUserText, parseUserMessage }
 export const LONG_PATH_IMPORT_ERROR = "Folder path is too long to import yet";
 
 /** Copy shown when the session's folder is gone. An in-place task there
- *  would fail at `tmux new-session -c <cwd>` on the first message. */
+ *  would fail to launch in that `cwd` on the first message. */
 export const MISSING_FOLDER_IMPORT_ERROR = "Session folder no longer exists";
 
 /** Claude's own project-dir substitution: every non-alphanumeric becomes `-`. */

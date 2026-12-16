@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -16,16 +16,13 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
 
 // Every OTHER override is scoped to this file and restored afterwards. `bun
 // test` shares one process, so a top-level `process.env.X = …` leaks into every
-// file that runs later. Concretely: AGETOR_CODEX_DRIVER=fake and
-// AGETOR_TMUX_BIN=/bin/echo would break reconcile.test.ts's "startTask honors
-// cancel" test, which deliberately uses the REAL codex driver in a REAL tmux
-// session so there is something alive to cancel. spawnAgent and the
-// agent-status preflight both read these at CALL time, so beforeAll is early
-// enough.
+// file that runs later. Concretely: AGETOR_CODEX_DRIVER=fake would make a later
+// file that deliberately uses the REAL codex driver run the fake one. spawnAgent
+// and the agent-status preflight both read these at CALL time, so beforeAll is
+// early enough.
 const ENV_OVERRIDES: Record<string, string> = {
-  AGETOR_CLAUDE_DRIVER: "fake", // in-process fake instead of tmux + the real CLI
+  AGETOR_CLAUDE_DRIVER: "fake", // in-process fake instead of the real CLI
   AGETOR_CLAUDE_BIN: "/bin/echo", // agent-status preflight passes without claude
-  AGETOR_TMUX_BIN: "/bin/echo", // tmux probe in agent-status passes
   AGETOR_CLAUDE_ARGS: "",
   AGETOR_CODEX_DRIVER: "fake", // only the "codex is inert" test needs this
   AGETOR_CODEX_BIN: "/bin/echo",
@@ -477,8 +474,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("maybeReleaseHeldTask does not misfire when a n
   expect(tasks.get(taskId)?.column).toBe("running"); // sanity: held
 
   // Simulate a follow-up turn already in flight: a second run row that
-  // hasn't resolved yet, with the task pointed at it (mirrors what
-  // sendTurnInExistingSession does for a real follow-up).
+  // hasn't resolved yet, with the task pointed at it (the shape a real
+  // follow-up's run row has).
   const runId2 = randomUUID();
   const now = Date.now();
   runs.insert({
@@ -528,7 +525,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a held task releases it: cancelRun orp
 
   // `cancelRun`'s held-task branch calls `interruptTaskSession` only for its
   // side effect (best-effort Ctrl+C) — it never reads the return value, so
-  // whatever `/bin/echo` makes the underlying tmux probe report doesn't
+  // whatever `/bin/echo` makes the underlying session probe report doesn't
   // change the outcome here; the assertion is on cancelRun's own return.
   const cancelled = await cancelRun(runId);
   expect(cancelled).toBe(true);

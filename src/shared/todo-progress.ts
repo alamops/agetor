@@ -18,7 +18,7 @@
  *    `tool_use` data is `{ id, name: "TaskCreate", input: { subject,
  *    description, activeForm } }`; its matching `tool_result` (joined by
  *    `toolUseId === TaskCreate's id`, per the wire shape emitted in
- *    `src/bun/claude-tmux.ts` — `tool_result` data is always
+ *    `src/bun/claude-transcript.ts` — `tool_result` data is always
  *    `{ toolUseId, content, isError }`, never a bare `id`) carries the
  *    string/text content `"Task #N created successfully: <subject>"`, which
  *    is the ONLY place the task number appears. Absent/unparseable ⇒ the
@@ -82,8 +82,8 @@ function parseJson(data: string): unknown {
 }
 
 /** Plain text of a tool_result's `content` — a string, or an array of
- *  `{ type: "text", text }` blocks (same shape claude-tmux.ts emits for
- *  every tool_result). Mirrors `toolResultText` in `src/bun/claude-tmux.ts`. */
+ *  `{ type: "text", text }` blocks (same shape claude-transcript.ts emits
+ *  for every tool_result). Mirrors `toolResultText` in `src/bun/claude-transcript.ts`. */
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {

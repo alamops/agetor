@@ -292,29 +292,41 @@ test("orphanRunningOpencodeSubagents fails rows of a Standalone or v1 turn, orph
   ]);
 });
 
-test("an orphaned row still unfinished past the re-check window is given up on (failed), once", async () => {
+/** Run `fn` with `Date.now()` moved ahead by `ms` (a fake clock: nothing waits). */
+async function withClockAhead<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  try {
+    return await fn();
+  } finally {
+    Date.now = real;
+  }
+}
+
+test("P21: no clock ends the following of an orphaned child: still unfinished 48 hours on, it is re-checked, offered and never marked failed; an outcome still settles it", async () => {
   installEmitter();
   const { taskId, runId } = seedTask();
-  const stale = `ses_stale${randomUUID().replace(/-/g, "")}`;
-  const fresh = `ses_fresh${randomUUID().replace(/-/g, "")}`;
-  installExports({ [stale]: "v2-session-export-bg-child-dead.json", [fresh]: "v2-session-export-bg-child-dead.json" });
-  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(stale, { description: "Stale job" }) });
-  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(fresh, { description: "Fresh job" }) });
-  db.subagents.setStatus(mod.opencodeSubagentId(stale), "orphaned", Date.now() - mod.ORPHAN_RECHECK_MAX_AGE_MS - 1000);
-  db.subagents.setStatus(mod.opencodeSubagentId(fresh), "orphaned", Date.now() - 1000);
-  await mod.refreshOpencodeSubagents(refreshArgs(taskId, { standalone: false }));
-  expect(row(stale).status).toBe("failed");
-  expect(row(fresh).status).toBe("orphaned");
-  expect(emitted.filter((e) => e.stream === "status" && e.subagentId === null).map((e) => e.data)).toEqual([
-    'OpenCode subagent "Stale job" never reported finishing — stopped checking on it',
-  ]);
-  // A complete export still wins over the window: the outcome is recorded.
+  const old = `ses_old${randomUUID().replace(/-/g, "")}`;
   const late = `ses_late${randomUUID().replace(/-/g, "")}`;
+  installExports({ [old]: "v2-session-export-bg-child-dead.json" });
+  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(old, { description: "Old job" }) });
+  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(late) });
+  const orphanedAt = Date.now() - 1000;
+  db.subagents.setStatus(mod.opencodeSubagentId(old), "orphaned", orphanedAt);
+  db.subagents.setStatus(mod.opencodeSubagentId(late), "orphaned", orphanedAt);
+  const TWO_DAYS = 48 * 60 * 60 * 1000;
+  await withClockAhead(TWO_DAYS, async () => {
+    for (let turn = 0; turn < 3; turn += 1) await mod.refreshOpencodeSubagents(refreshArgs(taskId, { standalone: false, final: true }));
+    // still followed: offered to the relist / boot linger, never listed as done with
+    expect((await mod.listOpenOpencodeChildSessions(taskId)).sort()).toEqual([old, late].sort());
+    expect(await mod.listSettledOpencodeChildSessions(taskId)).toEqual([]);
+  });
+  expect(row(old).status).toBe("orphaned");
+  expect(emitted.filter((e) => e.stream === "status" && e.subagentId === null)).toEqual([]);
+  // An export outcome still settles an old orphan, recording what it did.
   exportMod.__forTest.setExportRunner(async () => exportMod.parseOpencodeExport(
     readFileSync(path.join(FIXTURES, "v2-session-export-child.json"), "utf8"), 2));
-  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(late) });
-  db.subagents.setStatus(mod.opencodeSubagentId(late), "orphaned", Date.now() - mod.ORPHAN_RECHECK_MAX_AGE_MS - 1000);
-  await mod.refreshOpencodeSubagents(refreshArgs(taskId));
+  await withClockAhead(TWO_DAYS, () => mod.refreshOpencodeSubagents(refreshArgs(taskId)));
   expect(row(late).status).toBe("completed");
 });
 
@@ -360,34 +372,22 @@ test("a non-final refresh settles a complete child and fills its tab", async () 
   expect(emitted.some((e) => e.subagentId === row(done).id && e.stream === "assistant")).toBe(true);
 });
 
-test("the re-check window only gives up on a final refresh; a throwing export still gives up", async () => {
+test("an orphaned row whose export throws or is missing stays orphaned on every refresh, final or not, at any age", async () => {
   installEmitter();
   const { taskId, runId } = seedTask();
-  const expired = `ses_exp${randomUUID().replace(/-/g, "")}`;
-  installExports({ [expired]: "throw" });
-  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(expired, { description: "Expired job" }) });
-  db.subagents.setStatus(mod.opencodeSubagentId(expired), "orphaned", Date.now() - mod.ORPHAN_RECHECK_MAX_AGE_MS - 1000);
-  // A mid-turn (non-final) refresh says nothing about a child left by an
-  // earlier turn: it stays orphaned, no status line.
+  const thrown = `ses_exp${randomUUID().replace(/-/g, "")}`;
+  const missing = `ses_miss2${randomUUID().replace(/-/g, "")}`;
+  installExports({ [thrown]: "throw", [missing]: null });
+  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(thrown, { description: "Thrown job" }) });
+  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(missing) });
+  const long = Date.now() - 72 * 60 * 60 * 1000;
+  db.subagents.setStatus(mod.opencodeSubagentId(thrown), "orphaned", long);
+  db.subagents.setStatus(mod.opencodeSubagentId(missing), "orphaned", long);
   await mod.refreshOpencodeSubagents(refreshArgs(taskId, { final: false }));
-  expect(row(expired).status).toBe("orphaned");
+  await mod.refreshOpencodeSubagents(refreshArgs(taskId, { final: true }));
+  expect(row(thrown).status).toBe("orphaned");
+  expect(row(missing).status).toBe("orphaned");
   expect(emitted.filter((e) => e.stream === "status")).toEqual([]);
-  // The turn end gives up on it even though its export threw.
-  await mod.refreshOpencodeSubagents(refreshArgs(taskId, { final: true }));
-  expect(row(expired).status).toBe("failed");
-  expect(emitted.filter((e) => e.stream === "status").map((e) => e.data)).toEqual([
-    'OpenCode subagent "Expired job" never reported finishing — stopped checking on it',
-  ]);
-});
-
-test("a row orphaned just inside the re-check window keeps being re-checked", async () => {
-  const { taskId, runId } = seedTask();
-  const recent = `ses_recent${randomUUID().replace(/-/g, "")}`;
-  installExports({ [recent]: null });
-  await mod.registerOpencodeSubagent({ taskId, runId, notice: notice(recent) });
-  db.subagents.setStatus(mod.opencodeSubagentId(recent), "orphaned", Date.now() - mod.ORPHAN_RECHECK_MAX_AGE_MS + 60_000);
-  await mod.refreshOpencodeSubagents(refreshArgs(taskId, { final: true }));
-  expect(row(recent).status).toBe("orphaned");
 });
 
 test("the Claude subagent watcher never seeds opencode_subagent rows", async () => {
@@ -850,7 +850,7 @@ test("a child the server answers 404 for is settled for good: failed once, never
   }
 });
 
-test("listOpenOpencodeChildSessions: running rows and recently orphaned rows, not old orphans or settled rows (S6)", async () => {
+test("listOpenOpencodeChildSessions: running rows and orphaned rows of any age, not settled rows (S6)", async () => {
   installEmitter();
   const { taskId, runId } = seedTask();
   const running = childId("s6run");
@@ -860,11 +860,10 @@ test("listOpenOpencodeChildSessions: running rows and recently orphaned rows, no
   for (const c of [running, fresh, old, done]) await reg(taskId, runId, c);
   const now = Date.now();
   db.subagents.setStatus(mod.opencodeSubagentId(fresh), "orphaned", now - 60_000);
-  db.subagents.setStatus(mod.opencodeSubagentId(old), "orphaned", now - mod.ORPHAN_RECHECK_MAX_AGE_MS - 60_000);
+  db.subagents.setStatus(mod.opencodeSubagentId(old), "orphaned", now - 25 * 60 * 60 * 1000);
   db.subagents.setStatus(mod.opencodeSubagentId(done), "completed", now);
-  expect((await mod.listOpenOpencodeChildSessions(taskId, now)).sort()).toEqual([running, fresh].sort());
-  // the age limit is measured from when it was orphaned
-  expect((await mod.listOpenOpencodeChildSessions(taskId, now + mod.ORPHAN_RECHECK_MAX_AGE_MS)).sort()).toEqual([running]);
+  db.subagents.setStatus(mod.opencodeSubagentId(old), "orphaned", now - 96 * 60 * 60 * 1000);
+  expect((await mod.listOpenOpencodeChildSessions(taskId)).sort()).toEqual([running, fresh, old].sort());
 });
 
 test("sync never throws: a missing session creates no row, a failing client leaves the row as it was", async () => {
@@ -924,17 +923,17 @@ test("refreshOpencodeSubagents is a no-op for a turn carried by the agetor serve
   expect(exported).toEqual([]);
   expect(row(running).status).toBe("running");
 
-  // A tmux-driven row on the same task (its own turn) is still refreshed.
-  const tmuxRun = `run-ocsub-${randomUUID()}`;
+  // A row from an earlier (tmux-based) build on the same task (its own turn) is still refreshed.
+  const legacyRun = `run-ocsub-${randomUUID()}`;
   db.runs.insert({
-    id: tmuxRun, taskId, agent: "opencode", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
+    id: legacyRun, taskId, agent: "opencode", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
     tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
   });
-  seedBreadcrumb(tmuxRun, 2, "shared");
-  const tmuxChild = childId("tmuxc");
-  await mod.registerOpencodeSubagent({ taskId, runId: tmuxRun, notice: notice(tmuxChild) });
+  seedBreadcrumb(legacyRun, 2, "shared");
+  const legacyChild = childId("legacyc");
+  await mod.registerOpencodeSubagent({ taskId, runId: legacyRun, notice: notice(legacyChild) });
   await mod.refreshOpencodeSubagents(refreshArgs(taskId));
-  expect(exported).toEqual([tmuxChild]);
+  expect(exported).toEqual([legacyChild]);
 });
 
 test("orphanRunningOpencodeSubagents leaves an agetor-server child orphaned, never failed (the server outlives the turn)", async () => {
@@ -1140,8 +1139,8 @@ test("listSettledOpencodeChildSessions is exactly the OpenCode rows listOpenOpen
   for (const c of Object.values(ids)) await reg(taskId, runId, c);
   const set = (c: string, st: Subagent["status"], at: number) => db.subagents.setStatus(mod.opencodeSubagentId(c), st, at);
   set(ids.fresh, "orphaned", now - 60_000);
-  set(ids.old, "orphaned", now - mod.ORPHAN_RECHECK_MAX_AGE_MS - 60_000);
-  set(ids.edge, "orphaned", now - mod.ORPHAN_RECHECK_MAX_AGE_MS);
+  set(ids.old, "orphaned", now - 25 * 60 * 60 * 1000);
+  set(ids.edge, "orphaned", now - 24 * 60 * 60 * 1000);
   set(ids.done, "completed", now);
   set(ids.failed, "failed", now);
   set(ids.cancelled, "cancelled", now);
@@ -1150,10 +1149,10 @@ test("listSettledOpencodeChildSessions is exactly the OpenCode rows listOpenOpen
     id: `claude-${randomUUID()}`, taskId, runId, parentKind: "subagent", agentType: null, description: null, spawnDepth: 1,
     sourcePath: "/tmp/agent-x.jsonl", toolUseId: null, status: "completed", startedAt: now, endedAt: now,
   });
-  const open = (await mod.listOpenOpencodeChildSessions(taskId, now)).sort();
-  const settled = (await mod.listSettledOpencodeChildSessions(taskId, now)).sort();
-  expect(open).toEqual([ids.running, ids.fresh].sort());
-  expect(settled).toEqual([ids.old, ids.edge, ids.done, ids.failed, ids.cancelled].sort());
+  const open = (await mod.listOpenOpencodeChildSessions(taskId)).sort();
+  const settled = (await mod.listSettledOpencodeChildSessions(taskId)).sort();
+  expect(open).toEqual([ids.running, ids.fresh, ids.old, ids.edge].sort());
+  expect(settled).toEqual([ids.done, ids.failed, ids.cancelled].sort());
   expect(mod.OPENCODE_SUBAGENT_SOURCE_PREFIX).toBe("opencode-session:");
 });
 

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,7 +21,6 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-pipeline-stop-queue-"))
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_DRIVER = "fake";
 // `/bin/echo --version` doesn't parse as a version, so the per-model CLI
 // floor fails open.
@@ -282,4 +281,54 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an fx steer the stopped turn dropped goes to t
   expect(statusLines).not.toContain(FX_STEER_DROPPED_STATUS);
   expect(statusLines.some((d) => d.startsWith("queued message not sent — this pipeline step was stopped"))).toBe(true);
   expect(tasks.get(parentId)!.pipelineRun!.status).toBe("cancelled");
+});
+
+// T61: a steer an fx turn took is `delivered` once the turn settles (the handle has no host that could say so). One left
+// `sending` would show in the task's queue as a message still in flight, and a later Stop would put it in the tray twice.
+test.skipIf(AGETOR_WINDOWS_SKIP)("an fx steer the turn absorbed is delivered when the turn settles, not left sending", async () => {
+  const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
+  const { tasks, runs, pipelines, agentProfiles, queuedInputs } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_FX_STEER_PROMPT_MARKER } = await import("./agents.ts");
+
+  process.env.AGETOR_FAKE_FX_STEER_HOLD_MS = "600";
+  const profile = agentProfiles.insert({
+    name: `steer-delivered-fx-${randomUUID()}`,
+    harness: "fx",
+    model: "deepseek/deepseek-v4-flash",
+    effort: null,
+    mode: null,
+    speed: "off",
+    maxMode: false,
+    instructions: "",
+    skills: [],
+  });
+  const A = newStep({ name: "A", agentProfileId: profile.id, instructions: `do A ${FAKE_FX_STEER_PROMPT_MARKER}:absorbed` });
+  const pipeline = pipelines.insert({
+    name: `steer-delivered-fx-${randomUUID()}`,
+    graph: { steps: [A], edges: [], startStepId: A.id },
+    maxSteps: 25,
+  });
+  const created = await createTask({
+    title: "steer delivered fx",
+    prompt: "goal",
+    workdir: mkdtempSync(path.join(tmpdir(), "agetor-pipeline-stop-queue-wd-")),
+    isolation: "none",
+    pipelineId: pipeline.id,
+  });
+  if ("error" in created) throw new Error(created.error);
+  const started = await startTask(created.task.id);
+  if ("error" in started) throw new Error(started.error);
+  const step = await waitFor(() => {
+    const t = tasks.stepsForParent(created.task.id)[0];
+    return t?.column === "running" && t.runId ? t : undefined;
+  });
+  const runId = step.runId!;
+  await tick(30);
+  const steered = await sendInput(runId, "steer the turn takes");
+  expect(steered.delivered).toBe(true);
+  await waitFor(() => runs.get(runId)?.status !== "running", 8000);
+  await waitFor(() => queuedInputs.list(step.id, { includeDelivered: true }).some((r) => r.raw === "steer the turn takes" && r.state === "delivered"), 3000);
+  expect(queuedInputs.list(step.id).filter((r) => r.state === "sending")).toEqual([]);
+  expect(tasks.get(step.id)!.backlog).toEqual([]);
 });

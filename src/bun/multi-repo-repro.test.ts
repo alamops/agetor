@@ -1,9 +1,9 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, test, expect } from "bun:test";
+import { afterAll, test, expect, beforeAll } from "bun:test";
 import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +17,12 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-multi-repro-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 // Temp dirs are otherwise never reclaimed: the per-repo fixtures are removed
 // in the test's own `finally`, but the data dir (db + worktrees) was not.
 // `rmTestDataDir` keeps it when it holds the process-wide live sqlite — `bun
@@ -27,7 +33,6 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
 });
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 async function git(args: string[], cwd: string) {
@@ -83,3 +88,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a two-repository create keeps both repositorie
     rmSync(b, { recursive: true, force: true });
   }
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

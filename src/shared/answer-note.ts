@@ -1,7 +1,8 @@
 /**
  * The one place Agetor writes the words "Notes:" into an answer (plan invariant I1).
  * A question card sends an option and a note together as `Red. Notes: use a darker shade`;
- * every source (Claude, OpenCode, Antigravity, Cursor, the CLI) joins them through here.
+ * OpenCode, Antigravity and Cursor get the joined text, written only through here. Claude does not: it gets the note in the
+ * SDK's own `annotations[question].notes` field (`questionAnswer`, `claude-cards.ts`) with nothing joined into the text.
  * See docs/architecture/harness-claude-code.md.
  */
 

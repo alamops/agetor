@@ -394,7 +394,7 @@ function parityLines(): string[] {
 /** The old per-line event production, with `mapJsonlEventToChunks` (the old
  *  path's own mapper entry, raw line in) as the reference. */
 async function referenceEvents(lines: string[]) {
-  const { mapJsonlEventToChunks } = await import("./claude-tmux.ts");
+  const { mapJsonlEventToChunks } = await import("./claude-transcript.ts");
   const seen = new Set<string>();
   let lastMode: string | null = null;
   const out: Array<{ stream: string; data: string; lineUuid: string | null }> = [];

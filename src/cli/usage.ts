@@ -89,7 +89,7 @@ export const USAGE: Record<string, string> = {
   answer: `usage: agetor answer <task-id> [--reason <text>] [--skip]
 
   Answer a task that needs input — an interactive picker for AskUserQuestion
-  options, a tmux prompt or a permission request.
+  options, a Claude host card or a permission request.
   OpenCode cards:
     --reason <text>  the reason sent with a Reject on a permission request, or
                      with --skip on a question. A reject WITHOUT a reason skips
@@ -138,14 +138,6 @@ export const USAGE: Record<string, string> = {
 
   Stop the active run. The session stays alive for follow-ups (claude-code).
   On a pipeline task, stops every currently-active step execution instead.`,
-
-  attach: `usage: agetor attach <task-id>
-
-  Attach your terminal to the task's live tmux session. claude-code keeps one
-  for the whole task; for the one-shot kinds — codex, gemini, copilot and an
-  OpenCode 1.x turn — it exists only while a turn is in flight. fx, cursor,
-  antigravity (all ACP child processes) and an OpenCode 2.x turn (it runs on
-  the agetor-managed OpenCode server) have none. Detach with Ctrl-b d.`,
 
   shell: `usage: agetor shell <task-id> [--repo <name>] [--print]
 
@@ -500,7 +492,7 @@ export const USAGE: Record<string, string> = {
   reviews (gates), active step executions, and full step history. Decide a
   pending gate with 'agetor pipeline review <task-id>'.`,
 
-  daemon: `usage: agetor daemon <status | start | stop | background [status | off]>
+  daemon: `usage: agetor daemon <status | start | stop [--stop-tasks] | background [status | off]>
 
   Control the headless core (used when the desktop app isn't open).
 
@@ -508,6 +500,8 @@ export const USAGE: Record<string, string> = {
                     running in the background" state.
   start             Start a core; brings back a stopped background core.
   stop              Stop the core. A background core starts again at next login.
+                    Running tasks keep working in their agent hosts (the next
+                    core picks them up); add --stop-tasks to stop them too.
   background status Print the background state (works with no core running).
   background off    Turn off "Keep Agetor running in the background". Only the
                     Agetor app can turn it on.`,

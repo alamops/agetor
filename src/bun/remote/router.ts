@@ -440,7 +440,10 @@ export function createLiveLookups(): RouterDeps["lookups"] {
   return {
     async tmuxPrompt(id) {
       const p = (await interactions()).findTmuxPromptById(id);
-      return p ? { taskId: p.taskId, paneText: p.paneText, choices: p.choices.map((c) => ({ key: c.key, label: c.label })), answerKind: p.answerKind ?? null } : null;
+      if (!p) return null;
+      // The folder-trust card is the one card Agetor writes itself, under an id derived from its run (claude-cards.ts): only that id is it.
+      const { trustCardId } = await import("../claude-cards.ts");
+      return { taskId: p.taskId, paneText: p.paneText, choices: p.choices.map((c) => ({ key: c.key, label: c.label })), trustCard: p.id === trustCardId(p.runId) };
     },
     async fxPermission(id) {
       const p = (await interactions()).findFxPermissionById(id);

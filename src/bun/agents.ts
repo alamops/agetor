@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import path from "node:path";import { antigravityModelArg, cursorModelArg, DEFAULT_MODEL, defaultModeFor, defaultModeForHarness, FX_PROVIDER_STATUS_PREFIX, FX_RECOVERY_STATUS_PREFIX, FX_SESSION_TITLE_STATUS_PREFIX, FX_USAGE_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, MODEL_EFFORT_SUPPORT, SESSION_DIED_STATUS_PREFIX, type AgentKind, type FxRecoveryPayload, type Harness, type OpencodeServerMode, type Speed } from "../shared/types.ts";
 import { normalizeAntigravityDiscovered } from "../shared/antigravity-catalog.ts";
 import { classifyHarnessLimitSignal } from "../shared/harness-limits.ts";
-import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
 import { claudeCliModelFor, claudeIdFromCliModel } from "../shared/claude-model-id.ts";
 import { EFFORT_ID_RE, effortPassesSpawnCheck } from "../shared/effort-check.ts";
 import { DISCOVERED_SPEED_KINDS } from "../shared/speed.ts";
@@ -22,30 +21,25 @@ import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS
 import { acpMcpServer, claudeMcpArgs, codexMcpArgs } from "./pipeline-mcp-registration.ts";
 import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
-import {
-  CLAUDE_API_ERROR_STATUS_PREFIX,
-  CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX,
-  clearFakeAskQuestions,
-  clearFakePromptPane,
-  encodeProjectPath,
-  jsonlPathFor,
-  openContinuationRun,
-  registerFakeAskQuestions,
-  registerFakePromptPane,
-  spawnClaudeViaTmux,
-  toClaudeModeString,
-  type ChunkHandler,
-  type SpawnedAgent,
-} from "./claude-tmux.ts";
-import { spawnCodexViaTmux } from "./codex-tmux.ts";
-import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-tmux.ts";
-import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorViaAcp, spawnFakeCursorAsk } from "./cursor-acp.ts";
+import { openContinuationRun } from "./claude-session-tailer.ts";
+import { buildClaudeSessionEnv, claudeReadRootsForLaunch, pinClaudeConfigDir } from "./claude-launch-env.ts";
+import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
+import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
+import { childEnv } from "./core-spawn.ts";
+import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
+import { claudeProjectDirName, jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
+import { toClaudeModeString } from "./claude-modes.ts";
+import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
+import { spawnCodexOnHost } from "./codex-exec.ts";
+import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-events.ts";
+import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorOnHost, spawnFakeCursorAsk } from "./cursor-acp.ts";
 import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
-import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxViaAcp, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
-import { spawnGeminiViaTmux } from "./gemini-tmux.ts";
+import { markSending } from "./queued-inputs.ts";
+import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxOnHost, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
+import { spawnGeminiOnHost } from "./gemini-exec.ts";
 import {
   FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER,
-  spawnAntigravityViaAcp,
+  spawnAntigravityOnHost,
   spawnFakeAntigravity,
   type AntigravityAcpLaunch,
 } from "./antigravity-acp.ts";
@@ -55,19 +49,20 @@ import {
   antigravitySignInClass,
   type AntigravitySignInClass,
 } from "../shared/antigravity-gate.ts";
-import {
-  createOpencodeLineProcessor,
-  spawnOpencodeViaTmux,
-  type OpencodeLaunchOptions,
-  type OpencodeSubagentNotice,
-} from "./opencode-tmux.ts";
+import { type OpencodeSubagentNotice } from "./opencode-map-helpers.ts";
+import { createOpencodeLineProcessor, type OpencodeBeforeSettle } from "./opencode-run-events.ts";
 import { refreshOpencodeSubagents, registerOpencodeSubagent } from "./opencode-subagents.ts";
 import { attachOpencodeServerLinger, attachOpencodeServerTurn, spawnOpencodeServerTurn, type OpencodeServerTurn } from "./opencode-driver.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeConfigDirOverrideFor, claudeRootFor, ROOT_ENV_KEYS } from "./harness-config-root.ts";
 import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
-import { copilotUsagePath, spawnCopilotViaTmux, type CopilotSubagentSink } from "./copilot-tmux.ts";
-import { answerFxPermission, registerFxPermission, type AskQuestion } from "./interactions.ts";
+import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-events.ts";
+import { spawnCopilotOnHost } from "./copilot-exec.ts";
+import { spawnOpencodeOnHost } from "./opencode-run.ts";
+import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
+import { deliveredHook, hostIdHook, markLaunchDelivered, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
+import { answerFxPermission, registerAskQuestions, registerCursorAskQuestions, registerFxPermission, resolveAskQuestions, type AskQuestion } from "./interactions.ts";
+import type { ClaudeAnswer } from "./host/protocol.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
@@ -77,21 +72,10 @@ export interface AgentCommand {
   cmd: string[];
   env?: Record<string, string>;
   /**
-   * Set only by the claude-code branch of `buildCommand`, when the prompt is
-   * too large to ride in `tmux new-session`'s argv (see
-   * `CLAUDE_PROMPT_ARGV_MAX_BYTES`). `spawnAgent` forwards this to
-   * `spawnClaudeViaTmux` as `ClaudeLaunchOptions.deferredPrompt`, which
-   * delivers it post-launch via the same load-buffer/paste-buffer machinery
-   * live-session follow-ups use, gated on the composer being idle. Always
-   * undefined for codex — its prompt already rides on stdin, never argv, so
-   * it has no size-driven argv problem.
-   */
-  deferredPrompt?: string;
-  /**
    * Set only by the opencode branch of `buildCommand`, and only when the turn
    * resumes a session (`opts.resumeSessionId`): the same argv without
    * `-s <id>`, plus `--title=<t>` when a title was given. `spawnAgent` forwards
-   * it to `spawnOpencodeViaTmux` as `OpencodeLaunchOptions.freshArgv`, which
+   * it to `spawnOpencodeOnHost` as `OpencodeHostLaunchOptions.freshArgv`, which
    * relaunches with it once when a v1 resume fails with "Session not found"
    * before any line carried a session id (D-9, spike A5). Undefined for every
    * other kind.
@@ -108,7 +92,7 @@ export interface AgentCommand {
    * variables (`GH_TOKEN` / `GITHUB_TOKEN`) the launch shell must drop when
    * the pane's real env holds a `ghp_` classic token — Copilot CLI rejects
    * those — minus any the harness env map sets itself. Forwarded to
-   * `spawnCopilotViaTmux` as `stripClassicTokens`.
+   * `spawnCopilotOnHost` as `stripClassicTokens`.
    */
   stripClassicTokens?: string[];
   /**
@@ -131,30 +115,10 @@ export interface AgentCommand {
 }
 
 /**
- * Prompts up to this size stay embedded in the claude-code launch argv
- * (today's behavior, byte-identical). Above it, `buildCommand` omits the
- * prompt from argv entirely and returns it as `AgentCommand.deferredPrompt`
- * instead, so `spawnAgent` can route it through `spawnClaudeViaTmux`'s
- * post-launch paste path.
- *
- * Why: tmux serializes the WHOLE client command — `new-session` flags, every
- * `-e KEY=VAL` env pair, and the trailing argv — as a single message over its
- * control socket, and tmux 3.6a rejects anything past its ~16KB imsg cap with
- * a literal `command too long` (empirically measured: 14KB ok, 16KB fails).
- * Budgeting 4KB to the prompt alone leaves generous headroom in that same
- * message for the env block and flags, which ride alongside it regardless of
- * prompt size.
- */
-export const CLAUDE_PROMPT_ARGV_MAX_BYTES = 4096;
-
-/**
- * Same tmux-imsg-cap constraint as {@link CLAUDE_PROMPT_ARGV_MAX_BYTES}
- * (gemini is also hosted in a detached tmux session — see gemini-tmux.ts),
- * but gemini has no deferred-paste fallback: unlike claude's persistent REPL,
- * gemini's tmux session is one-shot (dies at end of turn), so there's no
- * live composer to paste an oversized prompt into after launch the way
- * `deferredPrompt` does for claude. `buildCommand` throws above this budget
- * instead of silently mis-delivering a truncated prompt.
+ * Gemini's prompt rides in argv and its turn is one-shot (the process ends
+ * with the turn), so there's no live session to hand an oversized prompt to
+ * after launch. `buildCommand` throws above this budget instead of silently
+ * mis-delivering a truncated prompt.
  *
  * Gemini's `--help` notes `-p`'s value is "Appended to input on stdin (if
  * any)", which suggests a stdin-based large-prompt path might exist (mirror
@@ -191,15 +155,6 @@ export interface AgentRunOptions {
    * codex, copilot, antigravity); every other kind ignores it and relies on the cwd.
    */
   extraDirectories?: string[];
-  /**
-   * Claude Code only: the subset of `extraDirectories` agetor may answer
-   * Claude 2.1.326's `Adding a new directory:` trust dialog for (the task's own
-   * checkouts), present only while the "Auto-trust a task's repositories"
-   * preference is on. Set by `withTaskRepositoryRoots`; never consulted by
-   * `buildCommand` (it changes no argv byte), only forwarded to the tmux
-   * driver's boot poller.
-   */
-  autoTrustDirectories?: AutoTrustDirectory[];
   /**
    * Existing session id to resume a prior conversation on a follow-up turn.
    * For claude-code: the JSONL session uuid, resumed via `claude --resume
@@ -247,7 +202,7 @@ export interface AgentRunOptions {
    * embeds a deterministic `--log-file <dataDir>/fx-logs/<runId>.log` path
    * (fx owns and writes that log itself — see fx-acp.ts's header — this just
    * gives it somewhere to open). Every other kind ignores this field; codex
-   * and cursor instead take a `runId` directly as a `spawnAgent`/tmux-driver
+   * and cursor instead take a `runId` directly as a `spawnAgent`/driver
    * argument for the same per-turn log/prompt-file purpose, since their
    * per-kind command-building functions (`buildCodexCommand`) already have a
    * dedicated seam for cwd/run-scoped values. fx's is simpler (no fs calls
@@ -273,13 +228,6 @@ export interface AgentRunOptions {
    * missing or unparseable version reads as v2. Every other kind ignores it.
    */
   cliVersion?: string | null;
-  /**
-   * claude-code-only: true when the task is on a harness stack with at least
-   * one backup. Gates the pane usage-limit notice → failover signal so a lone
-   * account keeps claude's own auto-continue (plan §2.2) instead of settling
-   * the turn. Every other kind ignores it.
-   */
-  harnessFailover?: boolean;
   /**
    * opencode-only: the task's stored server mode (`task.opencodeServer`,
    * D-4). Resolved through `effectiveOpencodeServer` — a harness with a
@@ -349,77 +297,6 @@ export function claudeModelIdFromArg(arg: string): string | null {
 }
 
 /**
- * Map an agetor claude-code model id to the model-FAMILY label the 2.1.246
- * `/model` picker's UI actually offers as a selectable row (`Opus`, `Sonnet`,
- * `Fable`, `Haiku`) — smoke-tested on claude 2.1.246
- * (docs/plans/model-effort-local-command-turns.md §10, owner decision 2).
- * The picker is coarser than `CLAUDE_MODEL_FLAG`: it offers one row per
- * family, always resolving to that family's CURRENT release, not every
- * versioned id agetor tracks. An id whose family row would therefore land on
- * a DIFFERENT specific version than the one just requested — `opus-4.8`,
- * `opus-4.7`, `opus-4.6`, `sonnet-4.6`, `sonnet-5` (all superseded within their family by
- * a newer pinned id) — is deliberately mapped to `null` rather than the
- * nearest family, so the live-session mirror is skipped instead of silently
- * switching the session to a different version than the task row now holds.
- * Fable follows the same current-release convention as Opus. Claude Code
- * 2.1.321's binary alias table maps `fable.default` and
- * `latest_per_family.fable` to `claude-fable-5-2` (its CHANGELOG names 5.2
- * as the default Fable model), so `fable-5.2` owns the "Fable" row and the
- * now-superseded `fable-5.1` (the row's owner since 2.1.257) and `fable-5`
- * both map to `null` (next-run-only, same as any other superseded pinned
- * id). Opus follows the
- * same rule again: `opus-5.5` now owns the "Opus" row because claude 2.1.280
- * ships `claude-opus-5-5` as its default Opus model (CHANGELOG "now the
- * default Opus model"; the binary's alias table maps `opus` →
- * `claude-opus-5-5` and the picker rows read "Opus 5.5 - best for everyday,
- * complex tasks" / "Opus 5 - previous Opus version"), so `opus-5` joins
- * `opus-4.8`, `opus-4.7`, `opus-4.6`, `sonnet-4.6` and `fable-5` in the null
- * (next-run-only) bucket. Sonnet follows the same current-release rule:
- * `sonnet-5.5` owns the "Sonnet" row because claude 2.1.284 ships
- * `claude-sonnet-5-5` as its default Sonnet model (CHANGELOG "now the default
- * Sonnet model on the Anthropic API"; the binary's alias table maps `sonnet` →
- * `claude-sonnet-5-5` and the picker's previous-version row reads "Sonnet 5 -
- * previous Sonnet version"), so `sonnet-5` joins the null (next-run-only)
- * bucket too. Haiku follows the same current-release rule: Claude CLI 2.1.293
- * maps the alias `haiku` to `claude-haiku-5-5` (constant HAIKU_ID), so
- * `haiku-5.5` owns the "Haiku" row and the superseded `haiku-4.5` joins the
- * null bucket alongside `opus-5`, `sonnet-5` and `fable-5`. `mythos-5.2`,
- * `mythos-5.1` and `mythos-5` all have no picker row
- * at all — claude's picker has no Mythos row of any kind. An unknown/future
- * raw id also returns `null` rather than guess. Sole caller:
- * `reconcileTaskSession`'s model mirror (`orchestrator.ts`), which feeds the
- * result to `mirrorModelViaPicker` (`claude-tmux.ts`).
- */
-export function claudeModelPickerFamily(id: string): "Opus" | "Sonnet" | "Fable" | "Haiku" | null {
-  const discovered = getDiscoveredModels("claude-code");
-  if (discovered.length > 0) {
-    // The CLI's own alias rows ARE the picker's family rows: a model that is
-    // the target of `opus` / `sonnet` / `fable` / `haiku` owns that row.
-    const alias = discovered.find((m) => m.id === id && m.alias !== undefined)?.alias;
-    switch (alias) {
-      case "opus": return "Opus";
-      case "sonnet": return "Sonnet";
-      case "fable": return "Fable";
-      case "haiku": return "Haiku";
-      default: return null;
-    }
-  }
-  // No catalog (old CLI, offline, first boot): the frozen mapping above.
-  switch (id) {
-    case "opus-5.5":
-      return "Opus";
-    case "sonnet-5.5":
-      return "Sonnet";
-    case "fable-5.2":
-      return "Fable";
-    case "haiku-5.5":
-      return "Haiku";
-    default:
-      return null;
-  }
-}
-
-/**
  * True when the named model is one we know doesn't accept any effort flag
  * (Haiku 4.5 today). For these models, `null`/missing effort is allowed and
  * `buildCommand` emits no env var / `-c` flag. Every other model must carry
@@ -461,7 +338,7 @@ function checkedEffort(kind: AgentKind, model: string, effort: string, harnessId
  *
  * The PATH lookup goes through `Bun.which` with an explicit `{ PATH }` to
  * dodge Bun's startup PATH cache (see agent-status.ts). Without this, codex
- * (which is spawned via `Bun.spawn` directly, not through tmux) would fail
+ * would fail
  * to launch from a packaged .app even though `claude` finds it during
  * `agent-status.checkHarness()`.
  */
@@ -724,17 +601,17 @@ function opencodeTitleArg(title: string | null | undefined): string | null {
 
 /**
  * Build the launch argv for a harness. For claude-code this is the
- * interactive REPL — no `--print`. The driver (tmux) drops these args after
- * `tmux new-session ... -- <argv>`. For codex this is `codex exec ...`,
- * still one-shot.
+ * interactive launch — no `--print`; `spawnClaudeOnHost` hands these args to
+ * the agent host. For codex this is `codex exec ...`, still one-shot.
  *
  * Env handling: extra args for built-ins still come from
  * `AGETOR_CLAUDE_ARGS` / `AGETOR_CODEX_ARGS` (back-compat). Per-harness
  * `env` + `home` ride in the returned `env` block; the caller is
- * responsible for merging it onto `process.env` (codex) or `tmux -e` (claude).
+ * responsible for merging it onto `process.env` (codex) or the host's launch
+ * env (claude).
  *
- * For claude-code, `prompt` is ignored — the prompt is delivered as keystrokes
- * via tmux, not as an argv element. For codex the prompt is the final argv.
+ * For claude-code the `prompt` is the last argv element, behind `--`, though the
+ * agent host takes it as a message instead. For codex it goes on stdin.
  */
 export function buildCommand(
   harness: Harness,
@@ -747,9 +624,8 @@ export function buildCommand(
   if (harness.kind === "claude-code") {
     // Turn off Claude Code's prompt suggestions. Spike (claude 2.1.296): the
     // var suppresses both the post-turn suggestion AND the startup
-    // `Try "…"` sample, which otherwise render as dim text on the `❯` row of
-    // the tmux pane (the scraper then has to tell that placeholder apart
-    // from a real draft). The env var wins over the user's own
+    // `Try "…"` sample, which otherwise render as dim placeholder text in
+    // the composer, where it could be mistaken for a real draft. The env var wins over the user's own
     // `promptSuggestionEnabled` setting. `??=` keeps a harness whose own env
     // map sets the var (e.g. to "true") in charge of its own launches.
     // Both the fresh and the `resumeSessionId` launches pass through here.
@@ -795,11 +671,9 @@ export function buildCommand(
     //     behavior so the launch transcript is unchanged.
     //
     // agetor installs no PreToolUse hook, so the mode
-    // only drives these launch flags — claude's own permission engine and
-    // its TUI prompts (surfaced through the tmux pane scraper) handle every
-    // tool call. claude's TUI prompts are invisible in detached tmux, so
-    // agetor's scraper-driven UI cards are the user's window into per-call
-    // decisions.
+    // only drives these launch flags — claude's own permission engine
+    // handles every tool call, and its requests reach the user as cards
+    // raised by the agent host.
     const mode = opts.mode ?? defaultModeFor(harness.kind);
     if (mode === "bypass") {
       args.push("--dangerously-skip-permissions");
@@ -834,30 +708,14 @@ export function buildCommand(
     // "- [ ] do the thing", or any "--flag-like" instruction) is treated as a
     // positional and not misparsed by claude's CLI as an unknown option.
     // Without `--`, claude errors `unknown option '<prompt>'` and exits
-    // before writing any JSONL — which the tmux driver only observes as a
-    // dead session + empty pane + 30s boot timeout (the run just fails with
-    // no visible cause). `--` is a no-op for prompts that don't lead with a
+    // before writing any JSONL, so the run would fail with no visible
+    // cause. `--` is a no-op for prompts that don't lead with a
     // dash.
     //
-    // Above CLAUDE_PROMPT_ARGV_MAX_BYTES, embedding the prompt here blows
-    // tmux's client-command cap and `tmux new-session` fails outright with
-    // `command too long` before claude ever starts — worse than the
-    // unknown-option case above, since there's no session at all to inspect.
-    // Skip the argv entirely and hand the raw prompt back as
-    // `deferredPrompt`; `spawnAgent` forwards it to `spawnClaudeViaTmux`,
-    // which pastes it in once claude's composer is up.
-    let deferredPrompt: string | undefined;
-    if (prompt) {
-      if (Buffer.byteLength(prompt, "utf8") > CLAUDE_PROMPT_ARGV_MAX_BYTES) {
-        deferredPrompt = prompt;
-      } else {
-        // On Windows the command is a real `.exe`/`node` argv by the time it
-        // reaches psmux (windows-command.ts resolves the npm `.cmd` shim), so
-        // the prompt travels as its own argv element and never through
-        // cmd.exe parsing. Same shape as macOS.
-        args.push("--", prompt);
-      }
-    }
+    // The Claude agent host does not read the prompt from argv: it takes the
+    // run's first prompt as its first message (`spawnClaudeOnHost`), so this
+    // element only keeps the returned command a complete `claude` invocation.
+    if (prompt) args.push("--", prompt);
 
     // Effort is required unless the chosen model doesn't accept the flag
     // (Haiku 4.5 today). Unknown effort ids are dropped rather than passed
@@ -870,7 +728,7 @@ export function buildCommand(
       throw new Error(`effort is required for claude-code model ${opts.model}`);
     }
 
-    return { cmd: args, env: Object.keys(env).length ? env : undefined, deferredPrompt };
+    return { cmd: args, env: Object.keys(env).length ? env : undefined };
   }
 
   if (harness.kind === "cursor") {
@@ -948,15 +806,14 @@ export function buildCommand(
 
     // Prompt rides in argv (`-p <prompt>`) — no confirmed stdin-only
     // delivery path exists yet (see GEMINI_PROMPT_ARGV_MAX_BYTES). Gemini's
-    // one-shot tmux launch has no deferred-paste fallback the way claude's
-    // persistent REPL does, so fail loudly above the safe budget instead of
+    // one-shot launch has no fallback for an oversized prompt, so fail loudly above the safe budget instead of
     // silently mis-delivering a truncated prompt.
     if (!prompt) {
       throw new Error("prompt is required for gemini");
     }
     if (Buffer.byteLength(prompt, "utf8") > GEMINI_PROMPT_ARGV_MAX_BYTES) {
       throw new Error(
-        `prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes — gemini's one-shot tmux launch has no `
+        `prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes — gemini's one-shot launch has no `
           + `deferred-paste fallback for an oversized prompt (see GEMINI_PROMPT_ARGV_MAX_BYTES)`,
       );
     }
@@ -1018,10 +875,10 @@ export function buildCommand(
   }
 
   if (harness.kind === "fx") {
-    // fx — driven over ACP/stdio via fx-acp.ts, no tmux involved at all (see
+    // fx — driven over ACP/stdio via fx-acp.ts, no terminal involved at all (see
     // that file's header). The prompt is NOT an argv element: it rides over
     // the `session/prompt` JSON-RPC call the driver issues after the
-    // handshake, so unlike claude/gemini there's no tmux-imsg-cap-style
+    // handshake, so unlike gemini there's no
     // argv-size budget to enforce here. `fx acp` flags re-verified 0.0.9 and
     // 0.0.10 (binary probe 2026-09-14): still exactly `--model` and
     // `--log-file` (source: cli_surface.zig parseAcpArgs, byte-identical
@@ -1080,7 +937,7 @@ export function buildCommand(
   if (harness.kind === "opencode") {
     // opencode `run` argv — the legacy transport (OpenCode 1.x, the
     // `AGETOR_OPENCODE_TRANSPORT=run` kill switch, the in-process fake):
-    // hosted in tmux via opencode-tmux.ts, one-shot `opencode run` per turn
+    // hosted by `opencode-run.ts`, one-shot `opencode run` per turn
     // (D-1/D-3, spike A10). OpenCode 2.x turns normally never use this argv:
     // `spawnAgent` sends them to the agetor-owned server over HTTP
     // (`spawnOpencodeServerAgent`, opencode-driver.ts). The prompt is NOT an argv element: a
@@ -1144,8 +1001,7 @@ export function buildCommand(
   }
 
   if (harness.kind === "copilot") {
-    // GitHub Copilot CLI — hosted in a per-task tmux session via
-    // copilot-tmux.ts. One-shot per turn like codex (prompt on stdin, so no
+    // GitHub Copilot CLI — hosted by `copilot-exec.ts`. One-shot per turn like codex (prompt on stdin, so no
     // argv-size cap), with a self-issued `--session-id` like gemini: the
     // caller passes the prior id as `resumeSessionId` on a follow-up, else a
     // fresh uuid as `sessionId`; Copilot resumes by seeing the same id.
@@ -1186,7 +1042,7 @@ export function buildCommand(
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     args.push(...extra);
 
-    // The long-lived tmux server's env may belong to another process, and the
+    // The ambient env may name another account's Copilot home, and the
     // plan-file reader must look where Copilot writes: always pin the home.
     env.COPILOT_HOME = copilotHome({ harnessHome: harness.home, harnessEnv: harness.env });
     // Allow-all rides the env too (Auto only); a value the harness env map
@@ -1203,7 +1059,7 @@ export function buildCommand(
   }
 
   if (harness.kind === "codex") {
-    // codex — hosted in tmux via codex-tmux.ts. The prompt is NOT an argv
+    // codex — hosted by `codex-exec.ts`. The prompt is NOT an argv
     // element: it's delivered on stdin (the trailing `-`), so the driver can
     // pipe a prompt file in and no user text touches the shell wrapper.
     const extra = (process.env.AGETOR_CODEX_ARGS ?? "").split(/\s+/).filter(Boolean);
@@ -1237,8 +1093,8 @@ export function buildCommand(
     }
 
     // Structured streaming + deterministic capture: `--json` emits NDJSON events
-    // on stdout (tailed by the driver); `--color never` guarantees clean JSON
-    // even though codex runs under a tmux pty; `--skip-git-repo-check` lets a
+    // on stdout (tailed by the driver); `--color never` keeps colour
+    // codes out of the JSON; `--skip-git-repo-check` lets a
     // task run in a non-git workdir (agetor has no sandbox philosophy).
     args.push("--json", "--color", "never", "--skip-git-repo-check");
 
@@ -1301,7 +1157,7 @@ export function buildCommand(
  * `codexExternalGitDirs` (the source repo's `.git` for a linked worktree) so
  * `buildCommand` can decide whether to escalate the sandbox to full access. This
  * is the seam `spawnAgent` uses — kept separate from the pure `buildCommand` so
- * the cwd→sandbox wiring is unit-testable without standing up tmux.
+ * the cwd→sandbox wiring is unit-testable without launching a real host.
  *
  * A multi-repository task's cwd is its non-git workspace root; its
  * repositories' source `.git` dirs are found only through
@@ -1349,7 +1205,7 @@ export function opencodeEffectiveServerFor(
 
 /**
  * How an OpenCode turn is carried (plan D3/D10): the agetor-owned HTTP server
- * (`"server"`, OpenCode 2.x) or one-shot `opencode run` in tmux (`"run"`: OpenCode
+ * (`"server"`, OpenCode 2.x) or one-shot `opencode run` on an agent host (`"run"`: OpenCode
  * 1.x, the `AGETOR_OPENCODE_TRANSPORT=run` kill switch, and the in-process fake
  * driver, which replays `opencode run` NDJSON). The one place this is decided:
  * `spawnAgent`, the turn breadcrumb and the Ask-mode status line all read it.
@@ -1401,7 +1257,7 @@ export function opencodeDriverHooks(a: {
   cwd: string;
   major: 1 | 2;
   standalone: boolean;
-}): { onSubagent: (n: OpencodeSubagentNotice) => void; beforeSettle: OpencodeLaunchOptions["beforeSettle"] } {
+}): { onSubagent: (n: OpencodeSubagentNotice) => void; beforeSettle: OpencodeBeforeSettle } {
   const { taskId, runId, harness, cwd, major, standalone } = a;
   return {
     onSubagent: (notice) => {
@@ -1426,7 +1282,7 @@ export function opencodeDriverHooks(a: {
 /**
  * Optional test hook: when `AGETOR_CLAUDE_DRIVER=fake` the claude branch
  * returns an in-process SpawnedAgent that emits canned events on a tick
- * rather than touching tmux. Keeps orchestrator integration tests fast and
+ * rather than launching a real host. Keeps orchestrator integration tests fast and
  * isolated from a real CLI.
  */
 type FakeDriverInstance = SpawnedAgent & {
@@ -1471,9 +1327,10 @@ export const FAKE_CLAUDE_TODOS_PROMPT_MARKER = "__agetor_fake_claude_todos__";
  */
 export const FAKE_CLAUDE_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_limit__";
 export const FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER = "__agetor_fake_claude_limit_clean__";
-/** The pane-sourced variant: the same failover turn, but the emitted signal
- *  says `source: "claude-pane"` so a settlement's passthrough branch (a stack
- *  deleted mid-turn) exercises the paused-REPL session drop. */
+/** The `claude-pane` variant: the same failover turn, but the emitted signal
+ *  says `source: "claude-pane"` (the source an earlier build's terminal driver
+ *  wrote, still read from stored rows) so a settlement's passthrough branch (a
+ *  stack deleted mid-turn) exercises the session drop. */
 export const FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER = "__agetor_fake_claude_limit_pane__";
 /** The API-error variant: turn 1 emits the synthetic `api error:` sentinel
  *  (HTTP 429) instead of the structured limit signal, exactly like the real
@@ -1483,46 +1340,31 @@ export const FAKE_CLAUDE_API_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_api_lim
 export const FAKE_CODEX_LIMIT_PROMPT_MARKER = "__agetor_fake_codex_limit__";
 
 /**
- * Enter-only / OAuth-code card seams (docs/plans/claude-enter-to-confirm-
- * prompts.md T13). The fake claude turn registers a fake pane
- * (`registerFakePromptPane`, claude-tmux.ts, honoured only under
- * `AGETOR_CLAUDE_DRIVER=fake`) that goes through the SAME matcher chain the real
- * scraper uses, so an e2e drives the real answer route, its closed allow-list,
- * the matcher and the card. The turn is held until the card is answered:
+ * Fake Claude question card (plan docs/plans/claude-answer-notes.md, T7): the fake driver registers a REAL ask card
+ * (source `claude-fake`) and holds the turn until the real answer route answers it. The route turns the user's picks and
+ * notes into the answer an agent host would be sent (`questionAnswer`, `claude-cards.ts`: the picks, and a note beside a
+ * pick as that question's annotation) and hands it to the turn (`answerFakeClaudeAsk`), which emits `ask answer: <JSON>`
+ * as an assistant message and ends, so an e2e can assert exactly what Claude would receive. Honoured only under
+ * `AGETOR_CLAUDE_DRIVER=fake`.
  *
- * - `ENTER`: the pane is the binary-shaped `Login successful. Press Enter to
- *   continue…`. An `Enter` key clears the pane and completes the turn with the
- *   assistant text `continued`.
- * - `PASTE_CODE`: the pane is the OAuth `Paste code here if prompted >` screen.
- *   The typed text then `Enter` completes the turn with `code received (<n>
- *   chars)`; the code itself is never emitted anywhere.
- *
- * Like every other marker these ride `task.prompt`, since the fixture backend's
- * env is fixed per worker.
- */
-export const FAKE_CLAUDE_ENTER_PROMPT_MARKER = "__agetor_fake_claude_enter_prompt__";
-export const FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER = "__agetor_fake_claude_paste_code__";
-
-/**
- * Fake Claude question card (plan docs/plans/claude-answer-notes.md, T7): Claude's
- * native AskUserQuestion modal needs a real tmux pane, which e2e does not have, so
- * this marker registers a REAL `scraper` card (`registerFakeAskQuestions`) and
- * holds the turn until the real answer route answers it. `driveAskAnswers` hands
- * the plan it would have typed to the fake instead of tmux; the turn then emits
- * `ask steps: <JSON>` as an assistant message and ends, so an e2e can assert the
- * exact key and text sequence. Honoured only under `AGETOR_CLAUDE_DRIVER=fake`.
- *
- * `__agetor_fake_claude_ask__` is one ordinary single-choice question
- * (Red / Green / Blue). Suffixes, in any order: `:preview` makes it the preview
- * layout (options with previews, no Type row, so a note goes to claude's own
- * notes field), `:multi` a multiple-choice question, `:two` a preview question
- * followed by an ordinary one, and `:fail` makes the FIRST drive answer
- * `"notes-abort"` (the answer is saved to the Messages tray and nothing is sent),
- * after which the same questions are registered again, as the scraper would.
+ * `__agetor_fake_claude_ask__` is one ordinary single-choice question (Red / Green / Blue). Suffixes, in any order:
+ * `:preview` makes it the preview layout (options with previews), `:multi` a multiple-choice question and `:two` a
+ * preview question followed by an ordinary one.
  */
 export const FAKE_CLAUDE_ASK_PROMPT_MARKER = "__agetor_fake_claude_ask__";
-const FAKE_CLAUDE_ASK_RE = new RegExp(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}((?::(?:preview|multi|two|fail))*)`);
-const FAKE_ASK_REREGISTER_MS = 400;
+const FAKE_CLAUDE_ASK_RE = new RegExp(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}((?::(?:preview|multi|two))*)`);
+
+/** The open fake question cards: card id -> the fake turn waiting for its answer. */
+const fakeAskAnswerers = new Map<string, (answer: ClaudeAnswer) => void>();
+
+/** Hand the answer of a `claude-fake` question card to the fake turn that is holding it. False: no turn holds that card. */
+export function answerFakeClaudeAsk(cardId: string, answer: ClaudeAnswer): boolean {
+  const answerer = fakeAskAnswerers.get(cardId);
+  if (!answerer) return false;
+  fakeAskAnswerers.delete(cardId);
+  answerer(answer);
+  return true;
+}
 
 function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
   const ordinary: AskQuestion = {
@@ -1534,7 +1376,6 @@ function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
       { label: "Green", description: "A natural color" },
       { label: "Blue", description: "A cool color" },
     ],
-    hasTypeRow: true,
   };
   const preview: AskQuestion = {
     question: "Which layout do you prefer?",
@@ -1545,26 +1386,18 @@ function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
       { label: "Topbar", preview: "+------------------+\n| Nav              |\n| Content          |\n+------------------+" },
       { label: "Tabs", preview: "+--+--+--+\n|A |B |C |\n+--+--+--+" },
     ],
-    hasTypeRow: false,
   };
   const multi: AskQuestion = {
     question: "Which toppings?",
     header: "Toppings",
     multiSelect: true,
     options: [{ label: "Ham" }, { label: "Egg" }, { label: "Cheese" }],
-    hasTypeRow: true,
   };
   if (flags.has("two")) return [preview, ordinary];
   if (flags.has("multi")) return [multi];
   if (flags.has("preview")) return [preview];
   return [ordinary];
 }
-
-const FAKE_ENTER_ONLY_PANE = "\n Login successful. Press Enter to continue…\n";
-const FAKE_PASTE_CODE_PANE =
-  "\n Browser didn't open? Use the url below to sign in\n\n"
-  + " https://claude.ai/oauth/authorize?code=true&client_id=00000000-0000-0000-0000-000000000000\n\n"
-  + " Paste code here if prompted > \n";
 
 /** Per-task turn counter for the fake failover scenario. Stamped so a
  *  long-lived test process can prune entries for tasks no longer in play — the
@@ -1629,7 +1462,7 @@ function writeFakeSwapTranscript(args: {
   prompt: string;
 }): void {
   if (!args.configDir) return;
-  const dir = path.join(args.configDir, "projects", encodeProjectPath(args.cwd));
+  const dir = path.join(args.configDir, "projects", claudeProjectDirName(args.cwd));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const jsonl = path.join(dir, `${args.sessionId}.jsonl`);
   const lines = [
@@ -2087,7 +1920,6 @@ function adoptFakeHandoffContinuation(taskId: string): void {
   };
   hooks.onAdopted({
     kill: () => finish(0),
-    writeInput: () => true,
     done: contDone,
   });
   hooks.onChunk("assistant", fakeTerminalHandoffText("continued after background task"));
@@ -2127,7 +1959,6 @@ function adoptFakeOverlappingContinuations(taskId: string): void {
     };
     hooks.onAdopted({
       kill: () => finish(0),
-      writeInput: () => true,
       done: contDone,
     });
     hooks.onChunk("assistant", text);
@@ -2893,8 +2724,8 @@ async function makeFakeAgent(
     after(ms, () => { void gate.then(fn).catch((e: unknown) => { console.error("[agents] fake driver callback failed", e); }); });
   };
   // Set only by the AGETOR_FAKE_FX_PERMISSION scenario below — `kill()`
-  // needs it to settle a still-open card the same way `dropFxSession` →
-  // `settleFx` does in the real driver (see interactions.ts's "Settlement
+  // needs it to settle a still-open card the same way the real
+  // driver's teardown (`settleFx`) does (see interactions.ts's "Settlement
   // single-source-of-truth"), so Stop/delete during the fake card doesn't
   // leave a phantom registry entry.
   let fxPermissionCardId: string | undefined;
@@ -2905,6 +2736,8 @@ async function makeFakeAgent(
   // `kill()` returns, since `answerFxPermission` there just settles the
   // registry entry — it doesn't synchronously flush this driver's `.then`).
   let killed = false;
+  // Set only by the FAKE_CLAUDE_ASK scenario: the id of the question card this turn holds open.
+  let fakeAskCardId: string | null = null;
   // Read once, ahead of the branch chain below.
   const delegateTurn = resolveFakeDelegateTurn(prompt, storedPrompt);
   // Set only by the FAKE_CLAUDE_REAL_WATCHER scenario: the real watcher this
@@ -2920,7 +2753,7 @@ async function makeFakeAgent(
   // Test hook: simulate a claude code API error mid-turn so orchestrator
   // tests can exercise the api-error → `blocked` column flip without having
   // to plumb a real synthetic-message JSONL through the driver. Mirrors what
-  // claude-tmux.ts emits on an `isApiErrorMessage` line: the user-facing
+  // the Claude transcript mapper (claude-transcript.ts) emits on an `isApiErrorMessage` line: the user-facing
   // text on the assistant stream + the sentinel api-error status chunk that
   // makeChunkHandler pattern-matches on. Resolves the turn with code 0
   // because that's what popEndOfTurn does — the orchestrator distinguishes
@@ -2941,6 +2774,7 @@ async function makeFakeAgent(
     const sessionId = fakeOpts.resumeSessionId ?? `fake-swap-${taskId}`;
     if (fakeOpts.kind !== "codex") {
       try {
+        await rememberClaudeCwd(fakeOpts.cwd ?? process.cwd());
         writeFakeSwapTranscript({
           cwd: fakeOpts.cwd ?? process.cwd(),
           configDir: fakeOpts.configDir ?? null,
@@ -2989,8 +2823,8 @@ async function makeFakeAgent(
         return;
       }
       // The classifier labels a Claude text signal `claude-api-error`; the
-      // pane marker/env selects the REPL-paused variant so a settlement's
-      // passthrough branch can be tested for dropping the paused session.
+      // pane marker/env selects the `claude-pane` source so a settlement's
+      // passthrough branch can be tested for dropping the session.
       const paneLimit = fakeOpts.kind !== "codex"
         && (prompt.includes(FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER) || process.env.AGETOR_FAKE_CLAUDE_LIMIT_PANE === "1");
       onChunk(
@@ -3017,7 +2851,7 @@ async function makeFakeAgent(
     });
     after(resolveDelayMs, () => { resolveDone(0); });
   } else if (process.env.AGETOR_FAKE_CLAUDE_SESSION_DIED === "1") {
-    // Test hook: simulate the tmux session dying mid-turn. Mirrors what the
+    // Test hook: simulate the agent process dying mid-turn. Mirrors what the
     // real drivers emit from their death watch — the `SESSION_DIED_STATUS_PREFIX`
     // sentinel status chunk that makeChunkHandler pattern-matches to flip the
     // column to `blocked`, then resolves the turn with code 0 (the handle
@@ -3026,25 +2860,7 @@ async function makeFakeAgent(
     // between the column flip and the done resolution.
     const resolveDelayMs = Number(process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS ?? 5) || 5;
     after(5, () => {
-      onChunk("status", `${SESSION_DIED_STATUS_PREFIX}tmux session agetor-fake ended unexpectedly — task blocked`);
-    });
-    after(resolveDelayMs, () => { resolveDone(0); });
-  } else if (process.env.AGETOR_FAKE_CLAUDE_UNKNOWN_COMMAND === "1") {
-    // Test hook: simulate claude's TUI rejecting the message as an unknown
-    // slash command. Mirrors what `signalUnknownCommand` (claude-tmux.ts)
-    // emits from the pane scraper — the `CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX`
-    // sentinel status chunk that makeChunkHandler pattern-matches to flip the
-    // column to `blocked`, then resolves the turn with code 0 (the handle
-    // `unknownCommand` flag, not the exit code, drives the failed/blocked
-    // outcome). Optional resolve delay lets cancellation-precedence tests
-    // fire cancelRun between the column flip and the done resolution.
-    const resolveDelayMs = Number(process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS ?? 5) || 5;
-    after(5, () => {
-      onChunk(
-        "status",
-        `${CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX}/fake-command — claude treated the message as a `
-          + `slash command; it was not delivered. Edit the message so it doesn't start with "/" and resend.`,
-      );
+      onChunk("status", `${SESSION_DIED_STATUS_PREFIX}session agetor-fake ended unexpectedly — task blocked`);
     });
     after(resolveDelayMs, () => { resolveDone(0); });
   } else if (resolveFakeRealWatcherSpec(prompt, storedPrompt) !== null) {
@@ -3145,9 +2961,9 @@ async function makeFakeAgent(
     // block (see docs/plans/pipelines.md D3, `src/shared/pipeline.ts`'s
     // `parseHandoff`) so `pipeline-runner.test.ts` can drive the runner's
     // settle/resolve/join logic end to end without a real claude CLI.
-    // Checked after the api-error/session-died/unknown-command branches
+    // Checked after the api-error/session-died branches
     // above (this fake driver has no reason to special-case pipeline
-    // handoffs ahead of those three — they're mutually exclusive env-var
+    // handoffs ahead of those — they're mutually exclusive env-var
     // toggles, this is a prompt-marker), but before every OTHER marker
     // branch further down, so it wins if a test prompt somehow carries more
     // than one marker. The marker is read from the CURRENT turn's `prompt`
@@ -3169,7 +2985,7 @@ async function makeFakeAgent(
     // per-task turn counter — and any other plain token is used verbatim as
     // the handoff's `next` field (a `"choose"`-transition step picking a
     // named outgoing step). `AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS` (same env
-    // var the api-error/session-died/unknown-command branches above already
+    // var the api-error/session-died branches above already
     // read) widens the window between "assistant text landed" and "turn
     // resolved" — lets a test (`cancelRun`/`cancelPipelineRun` mid-step)
     // reliably fire a Stop while the step is still genuinely `running`.
@@ -3298,7 +3114,7 @@ async function makeFakeAgent(
     // Test hook: simulate a Task-tools (`TaskCreate`/`TaskUpdate`) session so
     // orchestrator/RunPanel/board-badge tests can drive the todo tracker
     // (src/shared/todo-progress.ts) end to end without a real claude CLI.
-    // Chunk shapes match exactly what claude-tmux.ts's real mapper produces:
+    // Chunk shapes match exactly what claude-transcript.ts's real mapper produces:
     // a `tool_use` chunk's `data` is `{id, name, input, serverSide}`, and its
     // matching `tool_result` chunk's `data` is `{toolUseId, content,
     // isError}` — `deriveTodoProgress` joins the two on `toolUseId ===
@@ -3385,7 +3201,7 @@ async function makeFakeAgent(
     // — see FAKE_CLAUDE_MONITOR_PROMPT_MARKER's doc comment above for why
     // this scenario inserts/settles the `subagents` row itself instead of
     // relying on claude-subagents.ts's JSONL-tailing discovery. Chunk shapes
-    // match exactly what claude-tmux.ts's real mapper produces for a Monitor
+    // match exactly what claude-transcript.ts's real mapper produces for a Monitor
     // launch: a `tool_use` chunk's `data` is `{id, name, input, serverSide}`,
     // its matching `tool_result` chunk's `data` is `{toolUseId, content,
     // isError}` with `content` echoing the real "Monitor started (task <id>,
@@ -3493,7 +3309,7 @@ async function makeFakeAgent(
     // `steer()` takes every line until the turn settles (or is killed). A
     // kill (Stop, delete, archive, agent switch) of a `:dropped` turn hands
     // every pending steer to `onSteerDropped` before `done` resolves, like the
-    // real driver's cancel and `dropFxSession` paths — a tick later, since
+    // real driver's cancel path — a tick later, since
     // the real drop arrives asynchronously after the kill too — but emits no
     // status chunk, since a kill can land after a deleted run's row is gone.
     const steerMode = resolveFakeFxSteerMode(prompt, storedPrompt) as "absorbed" | "dropped";
@@ -3767,53 +3583,22 @@ async function makeFakeAgent(
       onChunk("status", "turn complete");
       resolveDone(0);
     });
-  } else if (
-    fakeOpts.kind !== "codex"
-    && (prompt.includes(FAKE_CLAUDE_ENTER_PROMPT_MARKER) || prompt.includes(FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER))
-  ) {
-    // Held until the card is answered; see the marker constants' doc comment.
-    const wantsCode = prompt.includes(FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER);
-    const typed: string[] = [];
-    const finish = (): void => {
-      if (killed) return;
-      clearFakePromptPane(taskId);
-      onChunk("assistant", wantsCode ? `code received (${typed.join("").length} chars)` : "continued");
-      onChunk("status", "turn complete");
-      resolveDone(0);
-    };
-    after(20, () => {
-      void registerFakePromptPane(taskId, {
-        text: wantsCode ? FAKE_PASTE_CODE_PANE : FAKE_ENTER_ONLY_PANE,
-        onKeys: (keys) => {
-          for (const key of keys) {
-            if (key === "Enter") finish();
-            else typed.push(key); // the OAuth code text: counted, never emitted
-          }
-        },
-      }).catch((err: unknown) => console.warn("[agetor] fake prompt pane failed:", err));
-    });
   } else if (fakeOpts.kind !== "codex" && FAKE_CLAUDE_ASK_RE.test(prompt)) {
     // Held until the card is answered; see FAKE_CLAUDE_ASK_PROMPT_MARKER's doc comment.
     const flags = new Set((FAKE_CLAUDE_ASK_RE.exec(prompt)![1] ?? "").split(":").filter(Boolean));
     const questions = fakeClaudeAskQuestions(flags);
-    let failOnce = flags.has("fail");
-    const register = (): void => {
-      void registerFakeAskQuestions(taskId, questions, (plan) => {
-        if (failOnce) {
-          failOnce = false;
-          timers.push(setTimeout(() => { if (!killed) register(); }, FAKE_ASK_REREGISTER_MS));
-          return "notes-abort";
-        }
-        clearFakeAskQuestions(taskId);
-        if (!killed) {
-          onChunk("assistant", `ask steps: ${JSON.stringify(plan.steps)}`);
-          onChunk("status", "turn complete");
-          resolveDone(0);
-        }
-        return true;
-      }, () => !killed).catch((err: unknown) => console.warn("[agetor] fake ask card failed:", err));
-    };
-    after(20, register);
+    after(20, () => {
+      const card = registerAskQuestions({ taskId, runId: fakeOpts.runId ?? "", questions, fingerprint: `fake-ask:${taskId}` });
+      fakeAskCardId = card.id;
+      fakeAskAnswerers.set(card.id, (answer) => {
+        resolveAskQuestions(card.id);
+        fakeAskCardId = null;
+        if (killed) return;
+        onChunk("assistant", `ask answer: ${JSON.stringify(answer)}`);
+        onChunk("status", "turn complete");
+        resolveDone(0);
+      });
+    });
   } else if (prompt.includes(FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER)) {
     // Test hook: reject `done` (see FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER's
     // doc comment). The orchestrator has already echoed the prompt by now;
@@ -3855,10 +3640,10 @@ async function makeFakeAgent(
     // docs/plans/send-files-to-user.md) so orchestrator/RunPanel/board-badge/
     // CLI tests can drive the sent-files card, the board's paperclip badge,
     // and the error-card path end to end without a real claude CLI. Chunk
-    // shapes match exactly what claude-tmux.ts's real mapper produces: a
+    // shapes match exactly what claude-transcript.ts's real mapper produces: a
     // `tool_use` chunk's `data` is `{id, name, input, serverSide}` and its
     // matching `tool_result` chunk's `data` is `{toolUseId, content,
-    // isError, attachments?}` — `attachments` (T3, `claude-tmux.ts`) is
+    // isError, attachments?}` — `attachments` (T3, `claude-transcript.ts`) is
     // present only on a successful result (claude's structured
     // `toolUseResult.attachments`, sanitized via
     // `sanitizeToolResultAttachments`); an errored result's `toolUseResult`
@@ -4046,8 +3831,11 @@ async function makeFakeAgent(
       // (clearTimeout on an elapsed timer, resolveDone on an already-settled
       // promise).
       for (const t of timers) clearTimeout(t);
-      clearFakePromptPane(taskId);
-      clearFakeAskQuestions(taskId);
+      if (fakeAskCardId) {
+        fakeAskAnswerers.delete(fakeAskCardId);
+        resolveAskQuestions(fakeAskCardId);
+        fakeAskCardId = null;
+      }
       realWatcherHandle?.detach();
       realWatcherHandle = undefined;
       // Mirror the real fx driver's settlement discipline: a still-open
@@ -4060,7 +3848,6 @@ async function makeFakeAgent(
       }
       if (settleSteersOnKill?.() !== true) resolveDone(0);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     ...(steer ? { steer } : {}),
     done,
   };
@@ -4074,7 +3861,7 @@ async function makeFakeAgent(
  * response, so orchestrator tests can drive `attachDoneHandler`'s cursor plan
  * detection (`orchestrator.ts:detectCursorPlan`) end to end without a real
  * `cursor-agent` CLI. Chunk shapes match exactly what `mapCursorEvent`
- * produces (`cursor-tmux.ts`): the `tool_use` chunk's `data` is
+ * produces (`cursor-events.ts`): the `tool_use` chunk's `data` is
  * `{id, name, input, serverSide}` with `input` = the raw `tool_call` payload
  * (so `input.createPlanToolCall.args.plan` round-trips the same way a real
  * run's does), and the `tool_result` chunk is `{toolUseId, content, isError}`.
@@ -4121,7 +3908,7 @@ function makeFakeCursorPlanAgent(taskId: string, prompt: string, onChunk: ChunkH
   });
   after(10, () => {
     // `mapCursorEvent`'s `completed` branch forwards the WHOLE `tool_call`
-    // envelope as `content` (cursor-tmux.ts's `evt.tool_call ?? {}`), not
+    // envelope as `content` (`cursor-events.ts`'s `evt.tool_call ?? {}`), not
     // just its result payload — match that shape here so a test asserting
     // on `tool_result.content` sees exactly what a real run would produce.
     onChunk(
@@ -4143,7 +3930,6 @@ function makeFakeCursorPlanAgent(taskId: string, prompt: string, onChunk: ChunkH
       for (const t of timers) clearTimeout(t);
       resolveDone(0);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     done,
   };
   fakeDrivers.set(taskId, inst);
@@ -4246,7 +4032,6 @@ function makeFakeCursorStreamAgent(taskId: string, prompt: string, onChunk: Chun
       for (const t of timers) clearTimeout(t);
       resolveDone(0);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     done,
   };
   fakeDrivers.set(taskId, inst);
@@ -4404,7 +4189,7 @@ function makeFakeOpencodeAgent(
     resumeSessionId?: string | null;
     onSessionId?: (id: string) => void;
     onSubagent?: (n: OpencodeSubagentNotice) => void;
-    beforeSettle?: OpencodeLaunchOptions["beforeSettle"];
+    beforeSettle?: OpencodeBeforeSettle;
   },
 ): SpawnedAgent {
   const record: string[] = [`spawn:${prompt}`];
@@ -4440,7 +4225,7 @@ function makeFakeOpencodeAgent(
 
   if (resumeFails) {
     // Same text and line uuid the real driver's fresh retry posts
-    // (opencode-tmux.ts `settle`).
+    // (`opencode-run.ts` settle).
     after(2, () => onChunk("status", opencodeResumeFailedStatusLine(resumeId), "opencode:fresh-retry"));
   }
   const events = fakeOpencodeEvents(sessionId, taskId, prompt);
@@ -4457,7 +4242,6 @@ function makeFakeOpencodeAgent(
       record.push("kill");
       void settle(130);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     done,
   };
   fakeDrivers.set(taskId, inst);
@@ -4470,7 +4254,9 @@ export type LaunchedAgent = SpawnedAgent & {
    * antigravity-only: the driver's steer, which answers once `agy` has taken
    * the text. Kept apart from `SpawnedAgent.steer`, fx's synchronous one.
    */
-  steerAcked?: (line: string) => Promise<boolean>;
+  steerAcked?: (line: string, msg?: string) => Promise<boolean>;
+  /** An ACP run's steers it kept are delivered once the turn is over (see `SupervisedAcp.deliverSteers`). */
+  deliverSteers?: () => Promise<void>;
 };
 
 export interface SpawnAgentArgs {
@@ -4484,6 +4270,22 @@ export interface SpawnAgentArgs {
   cwd: string;
   onChunk: ChunkHandler;
   /**
+   * claude-code on an agent host only (every Claude Code run): the
+   * `queued_inputs` id of `prompt`, which is also the SDK message `uuid` (P10). Every other path ignores it.
+   */
+  messageId?: string;
+  /**
+   * claude-code on an agent host only: proof that the run's folders are trusted (`ensureClaudeTrust`). Nothing launches
+   * Claude without it (`assertClaudeTrustGrant`).
+   */
+  trustGrant?: ClaudeTrustGrant;
+  /**
+   * Every kind that starts on a host: asked between two tries of a launch the registry refuses because an earlier host of
+   * the task has not left (or cannot be told dead). True ends that wait with `LaunchCancelledError` (the user's Stop, a
+   * delete, an archive). The wait has no end of its own (§7.8): waiting for a host is never a failure.
+   */
+  launchCancelled?: () => boolean | Promise<boolean>;
+  /**
    * Fires with the agent's session uuid. For claude-code and gemini, both of
    * which take a self-issued `--session-id`, this fires synchronously before
    * the CLI has even written its first event — useful for persisting the id
@@ -4492,17 +4294,20 @@ export interface SpawnAgentArgs {
    * `thread.started` event, fx from the ACP `session/new` response's
    * `sessionId` (both have no pre-generation flag/mechanism). Not invoked at
    * all pre-gemini for codex-shaped "no comparable session id" cases — every
-   * kind now has one.
+   * kind now has one. The OpenCode 2.x server driver waits for the returned promise before it posts the prompt, so the id is on the run
+   * before the server can start executing (a crash in between must not leave a running session no run row names).
    */
-  onSessionId?: (sessionId: string) => void;
+  onSessionId?: (sessionId: string) => unknown;
   /**
    * fx-only: called with the text of a mid-turn steer (`SpawnedAgent.steer`)
    * fx didn't take before the turn ended, so the caller can send it as the
    * next turn instead. Fires BEFORE the agent's `done` resolves; returns
    * whether the text was queued. Forwarded to
-   * `FxLaunchOptions.onSteerDropped`; every other kind ignores it.
+   * `FxLaunchOptions.onSteerDropped`; every other kind ignores it. `info.msg` is the
+   * steer's `queued_inputs` id; `info.replayed` says the drop was found in the log of a
+   * run this core read after a restart (the steer may have been queued already).
    */
-  onSteerDropped?: (text: string) => boolean;
+  onSteerDropped?: (text: string, info?: { msg?: string; replayed: boolean }) => boolean;
   /**
    * copilot-only: the orchestrator's background-agent sink. Copilot reports
    * subagents inline in its JSON stream; the driver feeds each one through
@@ -4529,6 +4334,10 @@ export interface SpawnAgentArgs {
     /** Another client (not agetor) interrupted the root turn: called once, before `done` resolves 130. */
     onUserStop: () => void;
   };
+  /** opencode on 2.x only: the server accepted the turn's prompt, so the message that carried it is delivered (P20). */
+  onPromptAccepted?: () => void;
+  /** opencode on 2.x only: the client id the launch prompt is sent with, so a later core can find out whether it arrived. */
+  promptId?: string;
   opts?: AgentRunOptions;
 }
 
@@ -4546,7 +4355,7 @@ export function buildFxLaunchOptions(args: SpawnAgentArgs, built: AgentCommand):
     taskId,
     runId,
     argv: built.cmd,
-    env: built.env ?? {},
+    env: hostAgentEnv(built.env),
     cwd,
     promptText: prompt,
     mode: (opts.mode ?? defaultModeFor(harness.kind)) as FxMode,
@@ -4579,7 +4388,7 @@ interface OpencodeServerAgentBase {
   model: string | null | undefined;
   effort: string | null | undefined;
   onChunk: ChunkHandler;
-  onSessionId?: (sessionId: string) => void;
+  onSessionId?: (sessionId: string) => unknown;
   hooks: NonNullable<SpawnAgentArgs["opencodeTurnHooks"]>;
 }
 
@@ -4601,7 +4410,9 @@ function opencodeServerBaseArgs(a: OpencodeServerAgentBase) {
     onChunk: a.onChunk,
     onReplace: a.hooks.onReplace,
     onUserStop: a.hooks.onUserStop,
-    onSessionId: (sessionId: string) => a.onSessionId?.(sessionId),
+    onSessionId: async (sessionId: string) => {
+      await a.onSessionId?.(sessionId);
+    },
   };
 }
 
@@ -4611,7 +4422,7 @@ function opencodeServerBaseArgs(a: OpencodeServerAgentBase) {
  * (`opencodeServerTurnOf`).
  */
 function opencodeServerHandle(turn: OpencodeServerTurn): SpawnedOpencodeServerAgent {
-  return { kill: () => turn.kill(), writeInput: () => false, done: turn.done, opencodeServerTurn: turn };
+  return { kill: () => turn.kill(), done: turn.done, opencodeServerTurn: turn };
 }
 
 /**
@@ -4622,7 +4433,7 @@ function opencodeServerHandle(turn: OpencodeServerTurn): SpawnedOpencodeServerAg
  * throwing here.
  */
 function spawnOpencodeServerAgent(args: SpawnAgentArgs, harness: Harness): SpawnedAgent {
-  const { taskId, runId, prompt, cwd, onChunk, onSessionId, opts = {}, opencodeTurnHooks } = args;
+  const { taskId, runId, prompt, cwd, onChunk, onSessionId, opts = {}, opencodeTurnHooks, onPromptAccepted, promptId } = args;
   if (!opencodeTurnHooks) throw new Error("opencode server turn needs opencodeTurnHooks (isBusy, onReplace)");
   return opencodeServerHandle(
     spawnOpencodeServerTurn({
@@ -4630,6 +4441,8 @@ function spawnOpencodeServerAgent(args: SpawnAgentArgs, harness: Harness): Spawn
       prompt,
       title: opts.title ?? null,
       resumeSessionId: opts.resumeSessionId ?? null,
+      ...(onPromptAccepted ? { onPromptAccepted } : {}),
+      ...(promptId ? { promptId } : {}),
     }),
   );
 }
@@ -4682,7 +4495,7 @@ export function attachOpencodeServerAgent(
  * - No prior id: a fresh session under a new id (`resume: false`).
  * - A prior id whose session file exists: `--resume <id>`.
  * - A prior id whose session file is missing: claude exits 1 on a resume of
- *   it, and the pane closes with it, so start fresh under the SAME id
+ *   it, so start fresh under the SAME id
  *   (`--session-id <id>`) and say so. That also heals run rows an older build
  *   stamped with an id claude never created.
  *
@@ -4703,38 +4516,225 @@ export function resolveClaudeResume(a: {
 }
 
 /**
- * Start a new agent run. For claude-code this creates the per-task tmux
- * session (or reuses one that survived a previous run). For codex this is
- * a fresh `Bun.spawn`.
+ * Launch a claude-code run on an agent host (`claude-sdk-driver.ts`). The environment is the terminal driver's, built
+ * by the same functions, without the pipeline step token or Agetor's API tokens (`childEnv` scrubs the tokens; the step
+ * token only ever rides in the 0600 MCP file).
+ */
+async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand; sessionId: string; resume: boolean }): Promise<LaunchedAgent> {
+  const { args, built, sessionId, resume } = a;
+  const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
+  const trustGrant = args.trustGrant;
+  assertClaudeTrustGrant(trustGrant, { taskId, runId });
+  const launch = pinClaudeConfigDir(built.cmd, buildClaudeSessionEnv(built.env ?? {}), claudeConfigDirOverrideFor(harness));
+  const unsetConfigDir = launch.argv[0] === "/usr/bin/env" && launch.argv[1] === "-u" && launch.argv[2] === "CLAUDE_CONFIG_DIR";
+  const effort = launch.env.CLAUDE_CODE_EFFORT_LEVEL ?? null;
+  const agentEnv = childEnv({ ...launch.env, ...(unsetConfigDir ? { CLAUDE_CONFIG_DIR: undefined } : {}) });
+  delete agentEnv.CLAUDE_CODE_EFFORT_LEVEL;
+  const bin = resolveBin(harness);
+  const claudeBin = path.isAbsolute(bin) ? bin : (Bun.which(bin, { PATH: agentEnv.PATH ?? process.env.PATH ?? "" }) ?? bin);
+  let claudeVersion: string | null = null;
+  try {
+    claudeVersion = (await import("./agent-status.ts")).peekCachedCliVersion(harness);
+  } catch {
+    claudeVersion = null;
+  }
+  const model = opts.model;
+  if (!model) throw new Error("model is required for claude-code");
+  const fast = opts.speed === "fast"
+    && DISCOVERED_SPEED_KINDS.has("claude-code")
+    && getDiscoveredModels("claude-code").some((m) => m.id === opts.model && m.fast === true);
+  return await spawnClaudeSdk({
+    taskId,
+    runId,
+    trustGrant,
+    messageId: args.messageId ?? crypto.randomUUID(),
+    prompt,
+    cwd,
+    claudeBin,
+    env: agentEnv,
+    envConfigDir: unsetConfigDir ? null : (launch.env.CLAUDE_CONFIG_DIR ?? null),
+    readConfigDir: claudeReadRootsForLaunch(launch).configDir,
+    session: { id: sessionId, resume },
+    mode: opts.mode ?? defaultModeFor(harness.kind),
+    model: toClaudeModelArg(model),
+    effort,
+    extraDirectories: opts.extraDirectories,
+    pipelineMcp: opts.pipelineMcp?.claudeConfigPath
+      ? { configPath: opts.pipelineMcp.claudeConfigPath, allowedTools: claudeMcpArgs(opts.pipelineMcp.claudeConfigPath).slice(3) }
+      : null,
+    fast,
+    claudeVersion,
+    onChunk,
+    onSessionId,
+  });
+}
+
+function isFakeOneshotDriver(kind: AgentKind): boolean {
+  switch (kind) {
+    case "codex": return process.env.AGETOR_CODEX_DRIVER === "fake";
+    case "gemini": return process.env.AGETOR_GEMINI_DRIVER === "fake";
+    case "copilot": return process.env.AGETOR_COPILOT_DRIVER === "fake";
+    case "opencode": return process.env.AGETOR_OPENCODE_DRIVER === "fake";
+    case "cursor": return process.env.AGETOR_CURSOR_DRIVER === "fake";
+    case "fx": return process.env.AGETOR_FX_DRIVER === "fake";
+    case "antigravity": return process.env.AGETOR_ANTIGRAVITY_DRIVER === "fake";
+    default: return false;
+  }
+}
+
+/**
+ * One turn of a one-shot kind on a host (Codex, Gemini, Copilot, OpenCode `run`): `start` makes one launch with the
+ * message's id and the hooks that save the host on the run and mark the message delivered once the agent has it (P20).
+ * A launch the registry refuses because the last turn's host is still leaving is tried again; a host that ends before it
+ * started its agent is started again once, with the same message (§3.3 row 6, `superviseOneshot`).
+ */
+async function spawnOneshotOnHost(
+  args: SpawnAgentArgs,
+  start: (hooks: { messageId: string; onLaunched: () => void; onHostId: (hostId: string) => void }) => Promise<OneshotHandle>,
+  o: { restartable?: boolean } = {},
+): Promise<LaunchedAgent> {
+  const { taskId, runId, harness, onChunk } = args;
+  // A turn that has no saved message (a successor an account switch starts) gets an id of its own for the host's log.
+  const messageId = args.messageId ?? crypto.randomUUID();
+  const saved = args.messageId !== undefined;
+  const hooks = { messageId, onLaunched: deliveredHook(saved ? messageId : null, runId), onHostId: hostIdHook(runId) };
+  const begin = (): Promise<OneshotHandle> =>
+    launchWhenFree(() => start(hooks), {
+      ...(args.launchCancelled ? { cancelled: args.launchCancelled } : {}),
+      onWaiting: () => onChunk("status", "the agent host of the previous turn has not left yet — the agent starts when it has"),
+    });
+  const first = await begin();
+  return superviseOneshot({
+    kind: harness.kind,
+    dataDir,
+    taskId,
+    runId,
+    messageId: saved ? messageId : null,
+    first,
+    onChunk,
+    ...(saved && o.restartable !== false
+      ? {
+          restart: async (): Promise<OneshotHandle | null> => {
+            const sent = await markSending(messageId, runId);
+            if (!sent || sent.attempts > 2) return null;
+            onChunk("status", "the agent host ended before it took the message — starting it again");
+            return await begin();
+          },
+        }
+      : {}),
+  });
+}
+
+/** What a driver's `spawnXOnHost` answers (Cursor, Antigravity, fx). */
+type AcpStartResult =
+  | { outcome: "ready"; agent: AcpHandle["agent"]; transport: AcpHandle["transport"]; hostId: string; launchPending: boolean }
+  | { outcome: "failed"; hostId: string; message: string }
+  | { outcome: "refused"; message: string };
+
+
+/**
+ * The whole environment an ACP agent on an agent host gets: this core's own, minus Agetor's credentials (`childEnv`), plus
+ * what the harness adds. The host runs the agent with exactly this and nothing else (§3.1 rule 8).
+ */
+function hostAgentEnv(extra: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(childEnv(extra))) if (v !== undefined) out[k] = v;
+  return out;
+}
+
+/**
+ * One turn of Cursor, Antigravity or fx on a host (`acp` mode): `start` makes one launch with the message's id (P20). A launch
+ * the registry refuses because the last turn's host is still leaving is tried again; a host that ends before it read the
+ * message is started again once, with the same message (§3.3 row 6, `superviseAcp`). A launch the driver refused (Antigravity's
+ * fail-closed gates) saves its own status and stderr rows and ends the run with exit code 1; one whose host never started
+ * the agent (`fail`) does the same with the host's message.
+ */
+async function spawnAcpOnHost(
+  args: SpawnAgentArgs,
+  steerShape: "sync" | "acked" | null,
+  start: (m: { messageId: string }) => Promise<AcpStartResult>,
+): Promise<LaunchedAgent> {
+  const { taskId, runId, harness, onChunk } = args;
+  // A turn that has no saved message gets an id of its own for the host's log.
+  const messageId = args.messageId ?? crypto.randomUUID();
+  const saved = args.messageId !== undefined;
+  const begin = async (): Promise<AcpHandle | "refused" | null> => {
+    const res = await launchWhenFree(() => start({ messageId }), {
+      ...(args.launchCancelled ? { cancelled: args.launchCancelled } : {}),
+      onWaiting: () => onChunk("status", "the agent host of the previous turn has not left yet — the agent starts when it has"),
+    });
+    if (res.outcome === "refused") return "refused";
+    hostIdHook(runId)(res.hostId);
+    if (res.outcome === "failed") {
+      onChunk("stderr", res.message);
+      return null;
+    }
+    return { agent: res.agent, transport: res.transport, hostId: res.hostId };
+  };
+  const first = await begin();
+  if (first === "refused") return refusedAcpAgent(harness.kind);
+  if (first === null) {
+    // The host never started the agent: nothing to follow, the run ends with exit code 1 and the host's files go with it.
+    const ended: SupervisedAcp = { ...refusedAcpAgent(harness.kind) };
+    trackHostedRun(ended, { dataDir, taskId, runId, done: ended.done });
+    return ended;
+  }
+  return superviseAcp({
+    kind: harness.kind,
+    dataDir,
+    taskId,
+    runId,
+    messageId: saved ? messageId : null,
+    first,
+    onChunk,
+    steerShape,
+    ...(saved
+      ? {
+          restart: async (): Promise<AcpHandle | null> => {
+            const sent = await markSending(messageId, runId);
+            if (!sent || sent.attempts > 2) return null;
+            onChunk("status", "the agent host ended before it took the message — starting it again");
+            const next = await begin();
+            return next === "refused" ? null : next;
+          },
+        }
+      : {}),
+  });
+}
+
+/**
+ * Start a new agent run. Claude Code, Codex, Gemini, Copilot and OpenCode `run` start an agent host
+ * (`claude-sdk-driver.ts`, `codex-exec.ts`, `gemini-exec.ts`, `copilot-exec.ts`, `opencode-run.ts`); no terminal is
+ * involved. Cursor, fx and Antigravity are ACP children of the core.
  *
  * Returns a unified `SpawnedAgent` so the orchestrator's bookkeeping is the
- * same for both agents.
+ * same for every kind.
  *
- * Async: `spawnClaudeViaTmux`/`spawnCodexViaTmux`/`spawnGeminiViaTmux` are
- * `Bun.spawn`-backed tmux drivers (wave 1 of
- * docs/plans/fix-task-details-load-delay.md — no more `Bun.spawnSync` on the
- * warm-up path), so those dispatch branches await their driver spawn.
- * `spawnFxViaAcp` and `spawnCursorViaAcp` stay synchronous (neither uses
- * tmux — see fx-acp.ts and cursor-acp.ts) and the fake-driver branches stay
- * synchronous too (`makeFakeAgent` / `makeFakeCursorPlanAgent` /
+ * Async: the host launches await their start; `spawnFxViaAcp` and `spawnCursorViaAcp` stay synchronous
+ * and the fake-driver branches stay synchronous too (`makeFakeAgent` / `makeFakeCursorPlanAgent` /
  * `spawnFakeCursorAsk`); both are still valid returns from this `async`
  * function, just resolved immediately.
  */
 export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
 
+  // A fake one-shot driver reads its message at once: no host takes it, so nothing else would mark it delivered.
+  if (args.messageId !== undefined && isFakeOneshotDriver(harness.kind)) await markLaunchDelivered(args.messageId, runId);
+
   if (harness.kind === "claude-code") {
     if (process.env.AGETOR_CLAUDE_DRIVER === "fake") {
       // Build the command anyway so the fake records the prompt going by;
       // the fake's behaviour doesn't depend on the argv shape.
       buildCommand(harness, prompt, opts);
+      // Test hook: a launch that fails (the host could not be started), after the run's row and its message exist.
+      if (process.env.AGETOR_FAKE_CLAUDE_SPAWN_FAILS === "1") throw new Error("the agent host could not be started (fake)");
       // Test hook: delay the SPAWN itself — i.e. the promise `spawnAgent`
       // returns — rather than anything the fake agent emits afterward. This
       // is distinct from `AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS` above, which
       // delays a turn's *resolution* once the fake agent is already running;
       // this one delays the caller (`startTask`/`sendInput`) from ever
-      // getting a `SpawnedAgent` back, reproducing a slow `spawnClaudeViaTmux`
-      // (e.g. a slow `tmux new-session`) without touching tmux at all. Exists
+      // getting a `SpawnedAgent` back, reproducing a slow host launch
+      // without starting a real host. Exists
       // for `docs/plans/task-details-blank-while-session-restores.md`'s
       // bounded-spawn-await work (§3.1) and its tests. Unset/0/non-finite →
       // no delay, byte-identical to today.
@@ -4759,6 +4759,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // of an id whose JSONL does not exist (a boot that never wrote it, a row
     // stamped by an older build) would make claude print "No conversation
     // found" and exit 1, so it starts fresh under the SAME id instead.
+    await rememberClaudeCwd(cwd); // the transcript folder is named after the real path, resolved disclaimed
     const resume = resolveClaudeResume({
       resumeSessionId: opts.resumeSessionId ?? null,
       jsonlExists: (id) => existsSync(jsonlPathFor(cwd, id, claudeConfigDirFor(harness))),
@@ -4771,23 +4772,9 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       resumeSessionId: resume.resume ? sessionId : null,
       sessionId: resume.resume ? null : sessionId,
     });
-    // NOT stamped here: the id is recorded only once claude's session file
-    // exists (`onSessionFileReady`), so a boot that never gets that far leaves
-    // no id behind for the next turn to `--resume`.
-    return await spawnClaudeViaTmux({
-      taskId,
-      argv: built.cmd,
-      env: built.env ?? {},
-      cwd,
-      onChunk,
-      sessionId,
-      configDir: claudeConfigDirOverrideFor(harness),
-      mode: opts.mode ?? null,
-      deferredPrompt: built.deferredPrompt,
-      harnessFailover: opts.harnessFailover === true,
-      autoTrustDirectories: opts.autoTrustDirectories,
-      onSessionFileReady: onSessionId,
-    });
+    // An agent host, not a terminal, runs this task (T60): the first prompt is already saved in `queued_inputs` (P20)
+    // and `args.trustGrant` is the proof that every folder of the run is trusted (§7.3).
+    return await spawnClaudeOnHost({ args, built, sessionId, resume: resume.resume });
   }
 
   if (harness.kind === "cursor") {
@@ -4824,11 +4811,13 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeFor(harness.kind), cwd });
     }
     const built = buildCommand(harness, prompt, opts);
-    return spawnCursorViaAcp({
+    return await spawnAcpOnHost(args, null, (m) => spawnCursorOnHost({
+      dataDir,
+      firstMsg: m.messageId,
       taskId,
       runId,
       argv: built.cmd,
-      env: built.env ?? {},
+      env: hostAgentEnv(built.env),
       cwd,
       promptText: prompt,
       mode: opts.mode ?? null,
@@ -4836,7 +4825,9 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       resumeSessionId: opts.resumeSessionId ?? undefined,
       onChunk,
       onSessionId,
-    });
+      // The card's id is a function of the run and the request (`cursorCardId`): a replay makes the same card.
+      registerAsk: (a) => registerCursorAskQuestions(a),
+    }));
   }
 
   if (harness.kind === "gemini") {
@@ -4851,22 +4842,26 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       onSessionId?.(sessionId);      return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeFor(harness.kind), cwd });    }
     // Pre-generate a session uuid when we're not resuming — mirrors claude's
     // pattern (`--session-id` up front) rather than codex's discover-later
-    // pattern, even though the tmux HOSTING strategy below (one-shot per
-    // turn, detached session, reattach-while-in-flight) mirrors codex.
+    // pattern, even though the HOSTING strategy below (one-shot per
+    // turn on an agent host) mirrors codex.
     const sessionId = opts.resumeSessionId ?? crypto.randomUUID();
     const built = buildCommand(harness, prompt, {
       ...opts,
       sessionId: opts.resumeSessionId ? null : sessionId,
     });
     onSessionId?.(sessionId);
-    return await spawnGeminiViaTmux({
+    return await spawnOneshotOnHost(args, (h) => spawnGeminiOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       onChunk,
-    });
+      onSessionId,
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
+    }));
   }
 
   if (harness.kind === "antigravity") {
@@ -4880,11 +4875,13 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeForHarness(harness), cwd });
     }
     const agy = built.antigravity!;
-    const { steer, ...launched } = spawnAntigravityViaAcp({
+    return await spawnAcpOnHost(args, "acked", (m) => spawnAntigravityOnHost({
+      dataDir,
+      firstMsg: m.messageId,
       taskId,
       runId,
       argv: built.cmd,
-      env: built.env ?? {},
+      env: hostAgentEnv(built.env),
       cwd,
       promptText: prompt,
       mode: agy.mode,
@@ -4897,9 +4894,10 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
       onChunk,
       onSessionId,
+      // The card's id is a function of the run and the request (`antigravityCardId`): a replay makes the same card.
+      registerPermission: (a) => registerFxPermission(a),
       ...args.antigravityHooks,
-    });
-    return { ...launched, steerAcked: steer };
+    }));
   }
 
   if (harness.kind === "copilot") {
@@ -4927,13 +4925,15 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
         sink: args.copilotSubagents,
       });
     }
-    return await spawnCopilotViaTmux({
+    return await spawnOneshotOnHost(args, (h) => spawnCopilotOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      messageId: h.messageId,
       onChunk,
       sessionId,
       copilotHome: home,
@@ -4942,14 +4942,14 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       stripClassicTokens: built.stripClassicTokens ?? [],
       onSubagent: args.copilotSubagents,
       onSessionId,
-    });
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
+    }));
   }
 
   if (harness.kind === "fx") {
-    // fx — driven over ACP/stdio via fx-acp.ts, a plain `Bun.spawn` child
-    // process with no tmux involved (see that file's header for why: an ACP
-    // stdio server has nothing to reattach to across an agetor restart, so a
-    // mid-turn death orphans the run by design).
+    // fx — driven over ACP through an agent host (fx-acp.ts): the host
+    // outlives the core and a restart replays its log.
     if (process.env.AGETOR_FX_DRIVER === "fake") {
       // Build the command anyway so the fake records the prompt going by and
       // exercises the same validation (missing model/runId) the real path
@@ -4974,7 +4974,19 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       });
     }
     const built = buildCommand(harness, prompt, { ...opts, runId });
-    return spawnFxViaAcp(buildFxLaunchOptions(args, built));
+    const launch = buildFxLaunchOptions(args, built);
+    return await spawnAcpOnHost(args, "sync", (m) => spawnFxOnHost({
+      ...launch,
+      // The frozen driver options of a host (`parseFrozenFxDriver`) hold `fast`, `ultrafast` or null, and a host's options that
+      // do not parse cannot be followed again after a restart: "off" (no lane asked for) is frozen as none.
+      speed: launch.speed === "fast" || launch.speed === "ultrafast" ? launch.speed : null,
+      dataDir,
+      firstMsg: m.messageId,
+      // A pipeline step's MCP server is frozen with the host as the step's id: a later core mints its token again.
+      ...(opts.pipelineMcp ? { pipelineStepTaskId: taskId } : {}),
+      // The card's id is a function of the run and the request (`fxCardId`): a replay makes the same card.
+      registerPermission: (a) => registerFxPermission(a),
+    }));
   }
 
   if (harness.kind === "opencode") {
@@ -4982,7 +4994,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // on the harness's agetor-owned `opencode serve` over HTTP
     // (opencode-driver.ts): steering, permission and question cards, restart
     // survival. OpenCode 1.x, the kill switch and the fake driver use the
-    // legacy path below: a per-task tmux session via opencode-tmux.ts (so a
+    // path below: a one-shot `opencode run` on an agent host (so a
     // mid-turn run survives an agetor restart and is reattachable), one-shot
     // `opencode run --format json` per turn with the prompt on stdin,
     // streaming structured events by tailing its NDJSON log. The session id
@@ -5006,7 +5018,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       });
     }
     const built = buildCommand(harness, prompt, opts);
-    return await spawnOpencodeViaTmux({
+    return await spawnOneshotOnHost(args, (h) => spawnOpencodeOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
@@ -5014,15 +5027,18 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      messageId: h.messageId,
       major,
       onChunk,
       onSessionId,
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
       ...hooks,
-    });
+    }));
   }
 
   if (harness.kind === "codex") {
-    // codex — hosted in a per-task tmux session via codex-tmux.ts (so a mid-turn
+    // codex — hosted on an agent host via codex-exec.ts (so a mid-turn
     // run survives an agetor restart and is reattachable), streaming structured
     // events by tailing codex's `--json` log.
     if (process.env.AGETOR_CODEX_DRIVER === "fake") {
@@ -5054,17 +5070,24 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // for this wiring (async — it awaits `gitWritableRoots`, which now shells
     // out via `Bun.spawn`).
     const built = await buildCodexCommand(harness, prompt, opts, cwd);
-    return await spawnCodexViaTmux({
+    const envFile = opts.pipelineMcp?.envFile;
+    // The step token's file is read and deleted by the first launch: a second launch of this turn (the host ended before
+    // the agent started) is the orchestrator's, which makes the file again.
+    return await spawnOneshotOnHost(args, (h) => spawnCodexOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      messageId: h.messageId,
       onChunk,
       onSessionId,
-      ...(opts.pipelineMcp?.envFile ? { envFile: opts.pipelineMcp.envFile } : {}),
-    });
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
+      ...(envFile ? { envFile } : {}),
+    }), { restartable: envFile === undefined });
   }
 
   // Exhaustive: a new AgentKind must get its own dispatch branch above

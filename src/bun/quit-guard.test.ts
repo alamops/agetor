@@ -4,6 +4,8 @@ import {
   armForceQuit,
   broadcastAppEvent,
   consumeForceQuit,
+  consumeQuitStopTasks,
+  requestQuitStopTasks,
   consumeQuitCompletely,
   hasAppEventListeners,
   requestQuitCompletely,
@@ -28,41 +30,63 @@ describe("force-quit flag", () => {
 
   test("armed plain, it allows exactly one quit and reports completely: false", () => {
     expect(armForceQuit()).toBe(true);
-    expect(consumeForceQuit()).toEqual({ completely: false });
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "keep" });
     expect(consumeForceQuit()).toBeNull();
   });
 
   test("armed completely, the one quit it allows carries completely: true", () => {
     expect(armForceQuit({ completely: true })).toBe(true);
-    expect(consumeForceQuit()).toEqual({ completely: true });
+    expect(consumeForceQuit()).toEqual({ completely: true, tasks: "keep" });
     expect(consumeForceQuit()).toBeNull();
   });
 
   test("a second arm while armed is a no-op that neither upgrades nor downgrades the mode", () => {
     expect(armForceQuit({ completely: false })).toBe(true);
     expect(armForceQuit({ completely: true })).toBe(false);
-    expect(consumeForceQuit()).toEqual({ completely: false });
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "keep" });
 
     expect(armForceQuit({ completely: true })).toBe(true);
     expect(armForceQuit({ completely: false })).toBe(false);
     expect(armForceQuit()).toBe(false);
-    expect(consumeForceQuit()).toEqual({ completely: true });
+    expect(consumeForceQuit()).toEqual({ completely: true, tasks: "keep" });
   });
 
   test("consuming resets the mode: a later plain arm is not a complete quit", () => {
     armForceQuit({ completely: true });
     consumeForceQuit();
     expect(armForceQuit()).toBe(true);
-    expect(consumeForceQuit()).toEqual({ completely: false });
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "keep" });
   });
 
   test("only `completely === true` counts — a truthy non-boolean does not", () => {
     armForceQuit({ completely: 1 as unknown as boolean });
-    expect(consumeForceQuit()).toEqual({ completely: false });
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "keep" });
   });
 });
 
 describe("quit-completely menu flag", () => {
+  test("carries the choice about the tasks: 'stop' only when asked for, one-shot like the rest", () => {
+    expect(armForceQuit({ tasks: "stop" })).toBe(true);
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "stop" });
+    expect(consumeForceQuit()).toBeNull();
+    armForceQuit({ completely: true, tasks: "keep" });
+    expect(consumeForceQuit()).toEqual({ completely: true, tasks: "keep" });
+    armForceQuit({ tasks: "STOP" as unknown as "stop" });
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "keep" });
+    // A repeat arm never changes what the first chose.
+    armForceQuit({ tasks: "stop" });
+    expect(armForceQuit({ tasks: "keep" })).toBe(false);
+    expect(consumeForceQuit()).toEqual({ completely: false, tasks: "stop" });
+  });
+
+  test("the request to stop the tasks (daemon stop --stop-tasks) is its own one-shot and arms no bypass", () => {
+    consumeQuitStopTasks();
+    requestQuitStopTasks();
+    expect(consumeForceQuit()).toBeNull();
+    expect(consumeQuitStopTasks()).toBe(true);
+    expect(consumeQuitStopTasks()).toBe(false);
+  });
+
   test("is a one-shot, independent of the force-quit bypass", () => {
     expect(consumeQuitCompletely()).toBe(false);
     requestQuitCompletely();

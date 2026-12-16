@@ -19,7 +19,7 @@ export interface DevicePrincipal {
   approvePub: Uint8Array;
 }
 
-/** What a session offers the router, the subscriptions and the terminal. Implemented by `session.ts`; faked in unit tests. */
+/** What a session offers the router and the subscriptions. Implemented by `session.ts`; faked in unit tests. */
 export interface PhoneChannel {
   readonly principal: DevicePrincipal;
   /** Send a message of a protocol type: chunks, pads and paces it. `heavy` marks bulk data (previews, history). */
@@ -44,8 +44,7 @@ export type ContentTarget =
   | { kind: "tmux-card"; taskId: string; promptId: string }
   | { kind: "fx-permission"; taskId: string; permissionId: string }
   | { kind: "gate"; taskId: string; stepId: string; seq: number }
-  | { kind: "fx-resume"; taskId: string }
-  | { kind: "terminal"; taskId: string; tmuxSession: string };
+  | { kind: "fx-resume"; taskId: string };
 
 export interface Classified {
   class: RemoteClass;

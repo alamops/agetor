@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -29,7 +29,7 @@ process.env.AGETOR_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "agetor-session-
 type Db = typeof import("./db.ts");
 let dbm: Db;
 let transfer: typeof import("./harness-session-transfer.ts");
-let claudeTmux: typeof import("./claude-tmux.ts");
+let claudeSessionPath: typeof import("./claude-session-path.ts");
 let fileTransfer: typeof import("./harness-file-transfer.ts");
 let configRoot: typeof import("./harness-config-root.ts");
 let restore: () => void;
@@ -37,7 +37,7 @@ let restore: () => void;
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
   transfer = await import("./harness-session-transfer.ts");
-  claudeTmux = await import("./claude-tmux.ts");
+  claudeSessionPath = await import("./claude-session-path.ts");
   fileTransfer = await import("./harness-file-transfer.ts");
   configRoot = await import("./harness-config-root.ts");
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
@@ -122,7 +122,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-task-cwd";
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const sessionId = "11111111-1111-4111-8111-111111111111";
     const src = path.join(from.home, "projects", column, `${sessionId}.jsonl`);
     write(src, "transcript");
@@ -160,7 +160,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     dbm.harnesses.update(from.id, { env: { CLAUDE_CONFIG_DIR: fromRoot } });
     dbm.harnesses.update(to.id, { env: { CLAUDE_CONFIG_DIR: toRoot } });
     const cwd = "/tmp/agetor-env-cwd";
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const sessionId = "44444444-4444-4444-8444-444444444444";
     // `harnessEnv` layers the env map over the home-derived CLAUDE_CONFIG_DIR,
     // so the CLI reads from here. The transfer must agree, not use `home`.
@@ -183,7 +183,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-linked-parent";
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const outside = tempDir("agetor-xfer-parent-");
     const sessionId = "33333333-3333-4333-8333-333333333333";
     write(path.join(outside, "projects", column, `${sessionId}.jsonl`), "outside transcript");
@@ -219,7 +219,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     if (missing.ok) return;
     expect(missing.reason).toBe("no-session");
 
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const real = path.join(from.home, "projects", column, "real.jsonl");
     write(real, "x");
     const link = path.join(from.home, "projects", column, "linked.jsonl");
@@ -608,7 +608,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     const a = alias("claude-code");
     const b = alias("claude-code");
     const cwd = "/tmp/agetor-wrap";
-    const enc = claudeTmux.encodeProjectPath(cwd);
+    const enc = claudeSessionPath.claudeProjectDirName(cwd);
     const sessionId = "abababab-abab-4bab-8bab-abababababab";
     const aTranscript = path.join(a.home, "projects", enc, `${sessionId}.jsonl`);
     const aSidecar = path.join(a.home, "projects", enc, sessionId, "subagents", "agent.jsonl");
@@ -687,7 +687,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-alias";
-    const enc = claudeTmux.encodeProjectPath(cwd);
+    const enc = claudeSessionPath.claudeProjectDirName(cwd);
     const sessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     write(path.join(from.home, "projects", enc, `${sessionId}.jsonl`), "mine");
     const linkParent = tempDir("agetor-xfer-alias-");
@@ -728,7 +728,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-sidecar-links";
-    const enc = claudeTmux.encodeProjectPath(cwd);
+    const enc = claudeSessionPath.claudeProjectDirName(cwd);
     const sessionId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     write(path.join(from.home, "projects", enc, `${sessionId}.jsonl`), "t");
     const outside = tempDir("agetor-sidecar-outside-");
@@ -771,7 +771,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-dest-projects-link";
-    const enc = claudeTmux.encodeProjectPath(cwd);
+    const enc = claudeSessionPath.claudeProjectDirName(cwd);
     const sessionId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     write(path.join(from.home, "projects", enc, `${sessionId}.jsonl`), "t");
     write(path.join(from.home, "projects", enc, sessionId, "subagents", "a.jsonl"), "a");
@@ -797,7 +797,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-bad-id";
-    const enc = claudeTmux.encodeProjectPath(cwd);
+    const enc = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", "x.jsonl"), "t");
     const result = await transfer.claudeSessionTransfer.transfer({
       taskId: seedTask(`task-bad-id-${seq}`),
@@ -845,7 +845,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
   test.skipIf(AGETOR_WINDOWS_SKIP)("a transcript over the old 64 MB cap copies, with file-history and sidecar warnings", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const src = path.join(from.home, "projects", column, `${sid}.jsonl`);
     mkdirSync(path.dirname(src), { recursive: true });
     writeFileSync(src, Buffer.alloc(65 * 1024 * 1024, 97));
@@ -887,7 +887,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
   test.skipIf(AGETOR_WINDOWS_SKIP)("the destination paths are recorded before the copy, so a re-run after a crash still cleans up", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     const taskId = seedTask(`t4-crash-${seq}`);
     // Simulate the crash: the file exists at the destination, but no row.
@@ -905,7 +905,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
   test.skipIf(AGETOR_WINDOWS_SKIP)("a changed account root keeps the row and warns; restoring the root cleans up", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     const taskId = seedTask(`t4-root-${seq}`);
     expect((await run(from, to, taskId)).ok).toBe(true);
@@ -925,7 +925,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
   test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects dir on the DESTINATION is refused and nothing lands in its target", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     write(path.join(from.home, "file-history", sid, "abc@v1"), "c");
     const outside = tempDir("agetor-t4-dest-out-");
@@ -944,7 +944,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
   test.skipIf(AGETOR_WINDOWS_SKIP)("a pre-recorded (createdAt 0) row is never resumed; a superseded session is cleaned only after the new copy", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const taskId = seedTask(`t4-super-${seq}`);
     dbm.harnessSessionHandoffs.upsert({
       taskId, harnessId: to.id, columnName: "claude_session_id", sessionId: sid, copiedPaths: [], createdAt: 0,
@@ -969,7 +969,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a planted row naming another session's transcript deletes nothing", async () => {
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const victim = path.join(to.home, "projects", column, "99999999-9999-4999-8999-999999999999.jsonl");
     write(victim, "keep me");
     const taskId = seedTask(`t4-plant-${seq}`);
@@ -996,7 +996,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the destination paths are recorded BEFORE any byte is copied (createdAt 0), then re-stamped after", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     write(path.join(from.home, "projects", column, sid, "subagents", "agent-1.jsonl"), "sub");
     const taskId = seedTask(`ttb-pre-${seq}`);
@@ -1030,7 +1030,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a superseded session's copy survives a new transfer that fails at the copy step, and is removed once one succeeds", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const oldSid = "99999999-0000-4000-8000-000000000001";
     const taskId = seedTask(`ttb-super-${seq}`);
     write(path.join(from.home, "projects", column, `${oldSid}.jsonl`), "old");
@@ -1054,7 +1054,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a failed transcript copy rolls the pre-recorded row back, leaving nothing resumable", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     // The transcript's destination is a directory: the copy cannot land.
     mkdirSync(path.join(to.home, "projects", column, `${sid}.jsonl`), { recursive: true });
@@ -1068,7 +1068,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a sidecar entry that cannot be copied becomes a warning; the transfer still succeeds", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     write(path.join(from.home, "projects", column, sid, "subagents", "ok.jsonl"), "fine");
     const outside = path.join(from.home, "secret.txt");
@@ -1087,7 +1087,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a sidecar tree whose copy throws is a warning, not a lost conversation", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     write(path.join(from.home, "file-history", sid, "abc@v1"), "checkpoint");
     // The destination file-history/<sid> exists as a FILE: the tree copy cannot create the directory.
@@ -1105,7 +1105,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects dir on the source is refused even when the transcript is reachable through it", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const outside = tempDir("agetor-ttb-src-out-");
     write(path.join(outside, column, `${sid}.jsonl`), "reachable through the link");
     symlinkSync(outside, path.join(from.home, "projects"));
@@ -1120,7 +1120,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked project dir (not just projects/) on the source is refused too", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const outside = tempDir("agetor-ttb-proj-out-");
     write(path.join(outside, `${sid}.jsonl`), "reachable");
     mkdirSync(path.join(from.home, "projects"), { recursive: true });
@@ -1135,7 +1135,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
   test.skipIf(AGETOR_WINDOWS_SKIP)("destination parents are walked per component: a symlinked <projects>/<project> is refused and nothing lands in its target", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     write(path.join(from.home, "projects", column, `${sid}.jsonl`), "t");
     const outside = tempDir("agetor-ttb-dest-out-");
     mkdirSync(path.join(to.home, "projects"), { recursive: true });
@@ -1151,7 +1151,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("cleanup removes sidecar files tied to the recorded session and nothing tied to another", async () => {
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const mine = path.join(to.home, "projects", column, sid, "subagents", "agent-1.jsonl");
     const mineHistory = path.join(to.home, "file-history", sid, "abc@v1");
     const otherSid = "88888888-8888-4888-8888-888888888888";
@@ -1172,7 +1172,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a planted row naming a non-handoff shape (settings.json, a path outside the root) deletes nothing", async () => {
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const settings = path.join(to.home, "settings.json");
     const outsideDir = tempDir("agetor-ttb-plant-");
     const outside = path.join(outsideDir, `${sid}.jsonl`);
@@ -1204,7 +1204,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("roots redirected into a macOS-protected fo
       const to = alias("claude-code");
       const cwd = "/tmp/xfer-tcc";
       const sid = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
-      write(path.join(from.home, "projects", claudeTmux.encodeProjectPath(cwd), `${sid}.jsonl`), "transcript");
+      write(path.join(from.home, "projects", claudeSessionPath.claudeProjectDirName(cwd), `${sid}.jsonl`), "transcript");
       const linked = path.join(tempDir("agetor-xfer-tcc-link-"), "home");
       symlinkSync(path.join(documents, "acct2"), linked);
       dbm.harnesses.update(to.id, { home: linked });
@@ -1281,7 +1281,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a re-key whose old copy cannot be unlinked keeps it on record under the old session, and a sweep removes it later", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const taskId = seedTask(`orph-rekey-${seq}`);
     write(path.join(from.home, "projects", column, `${oldSid}.jsonl`), "old");
     write(path.join(from.home, "projects", column, oldSid, "subagents", "agent-1.jsonl"), "old sub");
@@ -1326,7 +1326,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a deleted task's kept copies are orphaned instead of cascading away; restoring the account root sweeps them", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const taskId = seedTask(`orph-delete-${seq}`);
     write(path.join(from.home, "projects", column, `${oldSid}.jsonl`), "t");
     expect((await run(from, to, taskId, oldSid)).ok).toBe(true);
@@ -1349,7 +1349,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a crash after the copy but before the final row keeps the old session resumable; the boot sweep removes only the new copy", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const taskId = seedTask(`orph-crash-${seq}`);
     write(path.join(from.home, "projects", column, `${oldSid}.jsonl`), "old");
     write(path.join(from.home, "projects", column, oldSid, "subagents", "agent-1.jsonl"), "old sub");
@@ -1393,7 +1393,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a failed copy onto an account holding another session leaves that row and its files alone", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const taskId = seedTask(`orph-fail-${seq}`);
     write(path.join(from.home, "projects", column, `${oldSid}.jsonl`), "old");
     expect((await run(from, to, taskId, oldSid)).ok).toBe(true);
@@ -1465,7 +1465,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     const from = alias("claude-code");
     const to = alias("claude-code");
     const blocker = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     // Another sweep holds the (serialized) sweep queue.
     const blocking = path.join(blocker.home, "projects", "enc", oldSid, "tool-results", "b.txt");
     write(blocking, "x");
@@ -1629,7 +1629,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     const from = alias("claude-code");
     const to = alias("claude-code");
     const blocker = alias("claude-code");
-    const column = claudeTmux.encodeProjectPath(cwd);
+    const column = claudeSessionPath.claudeProjectDirName(cwd);
     const taskId = seedTask(`orph-s6-${seq}`);
     write(path.join(from.home, "projects", column, `${oldSid}.jsonl`), "old");
     expect((await run(from, to, taskId, oldSid)).ok).toBe(true);

@@ -2,6 +2,8 @@
 
 Agetor holds the operating system's sleep assertion while it is working, so a laptop cannot idle-suspend in the middle of an agent turn (a Claude Code turn resumed from sleep reports `Your computer went to sleep mid-response`). The feature is best-effort: if no platform tool can be found, or a spawn fails, the core logs once and boots normally.
 
+The same setting decides how long idle Claude sessions stay: "While Agetor is open" keeps up to 8 of them until the quit, the other two end a session as soon as it is idle ([agent-host.md § Idle Claude sessions](agent-host.md#idle-claude-sessions)). An idle session never holds the computer awake: only a running turn or work a host holds does.
+
 Code: [`src/bun/keep-awake.ts`](../../src/bun/keep-awake.ts) (the controller and per-OS commands), [`src/shared/keep-awake.ts`](../../src/shared/keep-awake.ts) (the preference, parser and picker options), the boot wiring in [`index.ts`](../../src/bun/index.ts) and [`headless.ts`](../../src/bun/headless.ts), and the [`SettingsDialog`](../../src/mainview/components/settings/SettingsDialog.tsx) General page.
 
 ## Preference
@@ -24,6 +26,7 @@ The Settings picker labels the three values "While Agetor is open", "While tasks
 - Every other case asks `keepAwakeWorkActive()` in the orchestrator, which is deliberately separate from `activeRunCount()` (that count stays run-only for Compact and quit prompts):
   - live or starting runs (`activeRunCount`, `launchesInFlight`), and a done handler still settling after it left `active` (`settlingTurnRuns`);
   - an OpenCode server turn lingering after it settled, still following background children (`hasLingeringOpencodeTurns`);
+  - agent-host holds: a task whose [agent host](agent-host.md) reports held background work (its SDK task list, a wake-up Claude scheduled) or whose host the boot could not attach yet (`hasHostHeldWork`, read from memory through `hostHoldOf`). An agent host can hold work with no subagent row, so the row check below would miss it;
   - background-agent holds: any task with a running subagent row that `backgroundAgentsHoldTask` still counts — the #92 hold (a successful turn parked in `running`), or a failed turn's `blocked` card whose background agents keep running.
 - The first parts are in memory; the hold check is a database read (`subagents.taskIdsWithRunning` → `backgroundAgentsHoldTask`). The controller accepts an async probe, caches its latest answer, coalesces a burst of lifecycle events into one read, and skips the read when the preference decides on its own (`off`, or the app's "while Agetor is open").
 - The signal is refreshed on the global lifecycle stream and on a keep-awake-only activity edge fired by `maybeReleaseHeldTask` (every background-agent settle, including the last), `pullBackParkedTask` (a parked background agent appears) and `endTurnSettle` (after `attachDoneHandler` removed the main-turn handle), plus the 30 s watchdog. A missed event therefore cannot leave a stale holder, and the app controller's watchdog also re-arms a helper that died.

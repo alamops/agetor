@@ -61,7 +61,7 @@ describe("parsePrProposal — canonical contract", () => {
     });
   });
 
-  test("CR-only newlines (tmux paste-buffer artifact) still parse", () => {
+  test("CR-only newlines (legacy tmux paste-buffer artifact) still parse", () => {
     const crOnly = canonicalText().replace(/\n/g, "\r");
     expect(parsePrProposal(crOnly)).toEqual({
       title: "Add login flow",

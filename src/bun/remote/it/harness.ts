@@ -113,7 +113,6 @@ export async function startCore(opts: CoreOptions = {}): Promise<CoreHandle> {
     ...(opts.remoteOn === false ? {} : { AGETOR_FAKE_REMOTE_ACCESS: "on" }),
     AGETOR_CLAUDE_DRIVER: "fake",
     AGETOR_CLAUDE_BIN: "/bin/echo",
-    AGETOR_TMUX_BIN: "/bin/echo",
     AGETOR_CLAUDE_ARGS: "",
     AGETOR_HARNESS_AUTO_ENABLE: "0",
     ...opts.env,

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -30,10 +30,9 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Short debounce so a preference change schedules its pass within ~50 ms.
 process.env.AGETOR_RETENTION_DEBOUNCE_MS = "50";
 // A held fake CODEX turn is the "run in flight" the compact gate needs; no
-// real CLI or tmux is ever spawned.
+// real CLI is ever spawned.
 process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 const PLAIN = "http://127.0.0.1:4620";
 const BLOCKING = "http://127.0.0.1:4621";

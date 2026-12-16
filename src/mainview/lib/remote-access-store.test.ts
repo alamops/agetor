@@ -132,23 +132,21 @@ describe("the api calls", () => {
     }) as unknown as typeof fetch;
     return calls;
   }
-  test("revoke, revoke all, the log, the terminal's Detach and the Mac's name use exactly the routes that exist", async () => {
+  test("revoke, revoke all, the log and the Mac's name use exactly the routes that exist", async () => {
     const calls = record();
     await api.revokeRemoteDevice("ab".repeat(16));
     await api.revokeAllRemoteDevices();
     await api.getRemoteDevices();
     await api.getRemoteLog({ limit: 20, beforeSeq: 7 });
-    await api.detachPhoneTerminal("t 1");
     await api.setMacName("Ana's Mac");
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       `DELETE /remote-access/devices/${"ab".repeat(16)}`,
       "DELETE /remote-access/devices",
       "GET /remote-access/devices",
       "GET /remote-access/log?limit=20&beforeSeq=7",
-      "DELETE /tasks/t%201/phone-terminal",
       "PUT /preferences/remoteMacName",
     ]);
-    expect(JSON.parse(calls[5]!.body!)).toEqual({ value: "Ana's Mac" });
+    expect(JSON.parse(calls[4]!.body!)).toEqual({ value: "Ana's Mac" });
   });
   test("nothing here can pair or turn remote access on: there is no such api method", () => {
     const names = Object.keys(api).filter((k) => /pair|enable|turnOn/i.test(k) && /remote|phone|device/i.test(k));

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -37,7 +37,6 @@ const ENV_KEYS = [
   "AGETOR_FAKE_LOGIN_ITEM",
   "AGETOR_CLAUDE_BIN",
   "AGETOR_CODEX_BIN",
-  "AGETOR_TMUX_BIN",
 ] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 process.env.AGETOR_DATA_DIR = LIVE_DIR;
@@ -45,7 +44,6 @@ process.env.AGETOR_API_PORT = String(PORT);
 process.env.AGETOR_FAKE_LOGIN_ITEM = "1";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 import { REMOTE_ACCESS_PREF_KEY } from "../shared/types.ts";
 import { CORE_CREDS_FILENAME, writeCoreCreds } from "../bun/core-creds.ts";

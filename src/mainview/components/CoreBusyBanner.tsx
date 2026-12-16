@@ -5,7 +5,7 @@ import { getCoreBusy, subscribeCoreBusy } from "@/lib/core-busy";
 /**
  * App-level strip shown while the core stops answering — a request has been
  * pending for over 3 s and a `/health` probe got no answer either (see
- * `lib/core-busy.ts`). Styled like `TmuxMissingBanner`, but with no dismiss
+ * `lib/core-busy.ts`). It has no dismiss
  * button and no action: it clears itself on the next successful probe, and
  * nothing the user could click would make the core answer sooner. The copy
  * stays neutral on purpose — a probe can occasionally be delayed by the

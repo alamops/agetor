@@ -46,7 +46,7 @@ const COUNTDOWN_SEEN_BY = STORM_PAUSE_MS + AUTO_RESUME_DELAY_MS - 1_000;
  * (`makeFakeAgent` in `src/bun/agents.ts`, exported there as
  * `FAKE_FX_RECOVERY_PROMPT_MARKER`) — kept as a literal here, not an import,
  * for the same reason `e2e/fx-interactions.spec.ts`'s header comment gives
- * for its own two markers: `src/bun/*.ts` pulls in `bun:sqlite`/tmux-driver
+ * for its own two markers: `src/bun/*.ts` pulls in `bun:sqlite`/driver
  * modules that Node's ESM loader (which runs Playwright's own test process,
  * as opposed to the `bun` runtime the headless backend under test runs on)
  * can't resolve — a `bun:`-scheme specifier 404s the whole test file.

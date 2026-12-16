@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,7 +21,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 // ./db.ts or ./orchestrator.ts.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-copilot-plan-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-// Drive copilot through the in-process fake (no tmux, no real CLI).
+// Drive copilot through the in-process fake (no real CLI).
 process.env.AGETOR_COPILOT_DRIVER = "fake";
 // The identity gate in `checkHarness` requires "GitHub Copilot CLI" in
 // `--version` (it rules out AWS Copilot's same-named binary), so `/bin/echo`

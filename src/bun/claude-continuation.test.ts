@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -18,8 +18,8 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   expect(backgroundErrors.splice(0)).toEqual([]);
 });
 
-// Pre-set AGETOR_DATA_DIR before claude-tmux.ts's transitive db.ts import —
-// same convention as claude-tmux-queue.test.ts / claude-tmux-death.test.ts.
+// Pre-set AGETOR_DATA_DIR before the tailer's transitive db.ts import —
+// same convention as claude-tailer-queue.test.ts / claude-tailer-death.test.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-continuation-"));
 
 const {
@@ -29,14 +29,13 @@ const {
   setContinuationWatchdogMs,
   drainSessionJsonl,
   sessionHasTurn,
-  sendTurn,
-} = await import("./claude-tmux.ts");
-import type { ContinuationHooks, SpawnedAgent, ChunkHandler } from "./claude-tmux.ts";
+} = await import("./claude-tailer-test-util.ts");
+import type { ContinuationHooks, SpawnedAgent, ChunkHandler } from "./agent-types.ts";
 import type { ContinuationTrigger } from "../shared/types.ts";
 
 // Safety net for the whole file: several tests below arm a REAL
 // notification-triggered watchdog (a real `setTimeout`, per
-// `armContinuationWatchdog` — see claude-tmux.ts). Every such test cancels
+// `armContinuationWatchdog` — see claude-session-tailer.ts). Every such test cancels
 // its own timer explicitly (see `clearArmedWatchdog` below), but shrinking
 // the default window here too means a test that forgets can't leave a real
 // ~10-minute timer pending past this file's run — which would otherwise
@@ -238,6 +237,29 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the adopted continuation resolves via the norm
   }
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("N32: the factory is told when the line that opens a continuation was written", async () => {
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    const seen: Array<number | undefined> = [];
+    const prev = setContinuationRunFactory(((_taskId: string, _trigger: unknown, lineAt?: number) => {
+      seen.push(lineAt);
+      return null;
+    }) as never);
+    try {
+      const line = JSON.parse(assistantLineId("continuing", "msg-9", "uuid-9")) as Record<string, unknown>;
+      appendFileSync(jsonlPath, `${JSON.stringify({ ...line, timestamp: "2026-01-02T03:04:05.000Z" })}\n`);
+      __forTest.flushSync(state);
+      expect(seen).toEqual([Date.parse("2026-01-02T03:04:05.000Z")]);
+    } finally {
+      setContinuationRunFactory(prev);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("replayed (deduped) lines do not trigger the factory even when they'd otherwise qualify as new content", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
@@ -272,11 +294,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("replayed (deduped) lines do not trigger the fa
 test.skipIf(AGETOR_WINDOWS_SKIP)("a /effort local-command's <command-name> line and its <local-command-stdout> twin do NOT adopt a continuation, even with an empty turnQueue and a factory installed — both chunks still reach lastChunk", async () => {
   // wave-5 regression pin: isContinuationContentEvent excludes BOTH
   // local-command twins (parseLocalCommandLine / isLocalCommandStdoutEvent),
-  // specifically so the orchestrator's dropdown mirror (sendSlashCommand,
-  // which pushes no turn slot) can flip /model or /effort on an IDLE task
+  // specifically so a /model or /effort the user types into a session (which
+  // pushes no turn slot) can flip the setting on an IDLE task
   // without maybeAdoptContinuation mistaking claude's own command-echo lines
   // for genuine new content and adopting a phantom run that can never settle
-  // (see this function's doc comment in claude-tmux.ts — the observed bug
+  // (see this function's doc comment in claude-session-tailer.ts — the observed bug
   // sat `running` for 6 minutes). Contrast the assistant-content adoption
   // test above, which pins the positive case this negative case guards.
   const { taskId, jsonlPath } = freshSession();
@@ -433,6 +455,59 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a queue-operation breadcrumb — the other tas
       expect(adoptedHandle).not.toBeNull();
       expect(state.turnQueue.length).toBe(1);
       expect(__forTest.getContinuationWatchdog(state)).not.toBeNull();
+    } finally {
+      setContinuationRunFactory(prev);
+      clearArmedWatchdog(state);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-B: a message of ours recorded as a plain queue-operation enqueue is not a finished background task and opens no continuation", async () => {
+  // In an SDK session every message we send is written as `queue-operation` / `enqueue` with plain text and no uuid.
+  // Taking it for a task notification opened a phantom continuation run after a reopen.
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    let calls = 0;
+    const prev = setContinuationRunFactory(() => {
+      calls++;
+      return { onChunk: () => {}, onAdopted: () => {} };
+    });
+    try {
+      appendFileSync(jsonlPath, queueOperationLine("a follow-up the user typed", undefined));
+      __forTest.flushSync(state);
+      expect(calls).toBe(0);
+      expect(state.turnQueue.length).toBe(0);
+      expect(__forTest.getContinuationWatchdog(state)).toBeNull();
+    } finally {
+      setContinuationRunFactory(prev);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-B: a line the driver says is its own message (ownsLine) never adopts a continuation, a notification of another origin does", async () => {
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    state.driver = { ...state.driver, ownsLine: (evt: { uuid?: unknown }) => evt.uuid === "uuid-ours" } as typeof state.driver;
+    let calls = 0;
+    const prev = setContinuationRunFactory(() => {
+      calls++;
+      return { onChunk: () => {}, onAdopted: () => {} };
+    });
+    try {
+      appendFileSync(jsonlPath, taskNotificationLine("agent-ours", "uuid-ours"));
+      __forTest.flushSync(state);
+      expect(calls).toBe(0);
+      appendFileSync(jsonlPath, taskNotificationLine("agent-real", "uuid-real"));
+      __forTest.flushSync(state);
+      expect(calls).toBe(1);
     } finally {
       setContinuationRunFactory(prev);
       clearArmedWatchdog(state);
@@ -613,7 +688,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("firing a watchdog whose armed slot is no longe
       const displaced = state.turnQueue.shift();
       expect(displaced).toBe(armed!.slot);
       let bResolved = false;
-      const bSlot = { onChunk: () => {}, resolve: () => { bResolved = true; }, reject: () => {}, slashCommand: null };
+      const bSlot = { onChunk: () => {}, resolve: () => { bResolved = true; }, reject: () => {} };
       state.turnQueue.push(bSlot as unknown as (typeof state.turnQueue)[number]);
 
       __forTest.fireContinuationWatchdog(state);
@@ -642,7 +717,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("firing a watchdog whose armed slot is no longe
 // promise via `.then()` only runs as a queued MICROTASK — and (b) itself be
 // the adoption trigger for the continuation, whose `onAdopted` hook fires
 // synchronously inside the very same `dispatchLine` call. This test pins
-// down that ordering guarantee at the claude-tmux level: `onAdopted` (and
+// down that ordering guarantee at the session-tailer level: `onAdopted` (and
 // the background-task settle handler) provably complete before the OLD
 // run's `.then()` ever gets a turn, which is exactly the property
 // `dispatchLine`'s own comment relies on ("adopting first means the
@@ -1409,7 +1484,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sessionHasTurn truth table: false with no sess
     expect(sessionHasTurn(taskId)).toBe(false);
 
     // A queued slot with no resolver is still queued turn state.
-    state.turnQueue.push({ onChunk: () => {}, resolve: null, reject: null, slashCommand: null });
+    state.turnQueue.push({ onChunk: () => {}, resolve: null, reject: null });
     expect(state.turnQueue[0]!.resolve).toBeNull();
     expect(sessionHasTurn(taskId)).toBe(true);
     state.turnQueue.length = 0;
@@ -1441,38 +1516,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sessionHasTurn truth table: false with no sess
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("setBeforeSendTurnFlush fires exactly once, with the task id, right before sendTurn's flushSync, and returns the previous hook", async () => {
-  const prevBin = process.env.AGETOR_TMUX_BIN;
-  // A tmux that always succeeds: this test is about call order, not pasting.
-  process.env.AGETOR_TMUX_BIN = "/usr/bin/true";
-  const { taskId, jsonlPath } = freshSession();
-  const state = __forTest.installSession(taskId, jsonlPath);
-  const calls: Array<{ taskId: string; offsetAtCall: number }> = [];
-  const prev = __forTest.setBeforeSendTurnFlush((tid) => {
-    calls.push({ taskId: tid, offsetAtCall: state.offset });
-    // Land a line on disk in the window between the hook and the flush.
-    appendFileSync(jsonlPath, assistantLineId("appended in the window", "msg-win", "uuid-win"));
-  });
-  try {
-    expect(prev).toBeNull();
-    const agent = await sendTurn(taskId, "hello", () => {});
-    await agent.pasteOutcome;
-    expect(calls).toEqual([{ taskId, offsetAtCall: 0 }]);
-    // The line the hook appended was consumed by sendTurn's flushSync, which
-    // therefore ran AFTER the hook.
-    expect(state.offset).toBeGreaterThan(0);
-
-    // Restoring the previous hook (null) stops further calls.
-    const mine = __forTest.setBeforeSendTurnFlush(null);
-    expect(typeof mine).toBe("function");
-    state.turnQueue.length = 0;
-    const agent2 = await sendTurn(taskId, "again", () => {});
-    await agent2.pasteOutcome;
-    expect(calls.length).toBe(1);
-  } finally {
-    __forTest.setBeforeSendTurnFlush(null);
-    __forTest.uninstallSession(taskId);
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
-  }
+test.skipIf(AGETOR_WINDOWS_SKIP)("review nit: a message of the user's that contains <summary>…</summary> is no 'background task' row; a real notification still is", () => {
+  const mapped = (content: string) => {
+    const rec = recorder();
+    __forTest.mapParsedEventToChunks({ type: "queue-operation", operation: "enqueue", content } as never, rec.onChunk);
+    return rec.out.map((r) => r.data);
+  };
+  expect(mapped("please keep <summary>the plan</summary> in mind")).toEqual([]);
+  expect(mapped("<task-notification><task-id>t1</task-id><summary>build done</summary></task-notification>")).toEqual(["background task: build done"]);
 });

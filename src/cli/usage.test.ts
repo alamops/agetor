@@ -6,7 +6,7 @@ import { USAGE, canonical, usageError, helpFor, parseSpeedFlag } from "./usage.t
 
 const COMMANDS = [
   "add", "ls", "ps", "show", "start", "send", "commit", "answer", "commands", "logs",
-  "files", "cancel", "attach", "shell", "edit", "move", "archive", "unarchive", "diff", "rm",
+  "files", "cancel", "shell", "edit", "move", "archive", "unarchive", "diff", "rm",
   "projects", "harness", "profile", "pipeline", "export", "import", "daemon", "info", "config",
 ];
 

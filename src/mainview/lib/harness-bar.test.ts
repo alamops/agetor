@@ -391,8 +391,11 @@ describe("usageSupported", () => {
   const supported = (kind: AgentKind) =>
     accountState(harness("acct-a", { kind }), status("acct-a"), [], undefined, [], NOW).usageSupported;
 
-  test("antigravity offers usage; a kind with no provider does not", () => {
+  test("claude, codex and antigravity offer usage; a kind with no provider does not (Cursor's meter was removed)", () => {
+    expect(supported("claude-code")).toBe(true);
+    expect(supported("codex")).toBe(true);
     expect(supported("antigravity")).toBe(true);
+    expect(supported("cursor")).toBe(false);
     expect(supported("gemini")).toBe(false);
   });
 });

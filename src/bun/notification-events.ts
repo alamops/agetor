@@ -141,7 +141,7 @@ function stepParentTitleOf(ev: GlobalEvent): string | null {
  * - `run-status` succeeded → "Task succeeded"; failed / orphaned → "Task
  *   failed"; cancelled → none (the user asked for it).
  * - `column` → blocked, by reason: api-error, session-died ("Session ended"),
- *   unknown-command, pipeline ("Pipeline needs you", unless a question is
+ *   pipeline ("Pipeline needs you", unless a question is
  *   pending — see `ctx.hasPendingQuestion`), anything else "Waiting on you".
  * - `files-sent` → "N files sent to you".
  * - `pipeline` → done, on the transition into it → "Task succeeded" with the
@@ -197,6 +197,9 @@ export function headlessNotificationFor(
       // carries the stack-specific notification, so the generic "Task
       // failed" must not fire first.
       if (ev.reason === "harness-swap" || ev.reason === "harness-exhausted") return null;
+      // A turn that ended while the agent host still runs the task's background work: the card stays in Running, and
+      // the end of the work posts the one notification that counts.
+      if (ev.reason === "held") return null;
       // A step's own run settling never notifies; the parent's pipeline
       // events are the user-facing signal.
       if (stepParentId) return null;
@@ -217,9 +220,6 @@ export function headlessNotificationFor(
       }
       if (ev.reason === "session-died") {
         return { title: "Session ended", body: describe, taskId, kind: "session-ended" };
-      }
-      if (ev.reason === "unknown-command") {
-        return { title: "Message not delivered", body: describe, taskId, kind: "unknown-command" };
       }
       // The parent's "pipeline" block ("Pipeline needs you"): silent only while
       // a step's question holds the parent's notification; a block with no

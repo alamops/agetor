@@ -1,7 +1,13 @@
 import { Updater } from "electrobun/bun";
 import { publishGlobalEvent } from "./orchestrator.ts";
 import { dataDir } from "./db-path.ts";
-import { writeHandbackMarker } from "./login-daemon-state.ts";
+import { armForceQuit, consumeForceQuit } from "./quit-guard.ts";
+import {
+  UPDATE_RESUME_MAX_AGE_MS,
+  defaultUpdateBackgroundDeps,
+  prepareBackgroundForUpdate,
+  resumeBackgroundAfterUpdate,
+} from "./update-background.ts";
 import type { UpdateStatus } from "../shared/types.ts";
 
 /**
@@ -110,25 +116,90 @@ export async function checkForUpdate(): Promise<void> {
   return inFlight;
 }
 
+/** What `applyUpdate` needs from Electrobun's `Updater` and the quit machinery; the defaults are the real ones. */
+export interface ApplyUpdateDeps {
+  /** Electrobun's `Updater.applyUpdate()`. */
+  apply(): Promise<void>;
+  /** Electrobun's status log, oldest first: the only record of how `apply()` ended, since it resolves on failure too. */
+  statusLog(): Array<{ status: string; message?: string; details?: { errorMessage?: string } }>;
+  prepareBackground(): Promise<unknown>;
+  /** Undo `prepareBackground` after a failed update: the supervisor stopped for it comes back, the handback marker goes. */
+  restoreBackground(): void;
+  armForceQuit(): void;
+  consumeForceQuit(): unknown;
+}
+
+const defaultApplyDeps: ApplyUpdateDeps = {
+  apply: () => Updater.applyUpdate(),
+  statusLog: () => Updater.getStatusHistory(),
+  prepareBackground: () => prepareBackgroundForUpdate(defaultUpdateBackgroundDeps(dataDir)),
+  restoreBackground: () => {
+    const deps = defaultUpdateBackgroundDeps(dataDir);
+    // Windows: start the supervisor the update stopped (it reads the marker). Elsewhere nothing was stopped; the marker only
+    // told the supervisor a quit was an update, and it must not outlive a quit that never came.
+    if (deps.isWindows) resumeBackgroundAfterUpdate(deps);
+    else deps.takeHandbackMarker(UPDATE_RESUME_MAX_AGE_MS, dataDir);
+  },
+  armForceQuit: () => { armForceQuit({ completely: false, tasks: "keep" }); },
+  consumeForceQuit: () => consumeForceQuit(),
+};
+
 /**
- * Apply the staged update: Electrobun replaces the .app on disk, quits, and
- * relaunches into the new bundle. There's no return path — by the time the
- * underlying promise resolves the process is already exiting. Callers are
- * responsible for checking `getUpdateSnapshot().status === "ready"` first;
- * we don't re-guard here because the only caller is a route handler that
- * already does the synchronous check and would have rejected the request
- * back to the client at that point.
+ * Apply the staged update: Electrobun replaces the .app on disk, quits, and relaunches into the new bundle. Callers check
+ * `getUpdateSnapshot().status === "ready"` first (the route handler does, and answers 409 otherwise).
+ *
+ * A successful `Updater.applyUpdate()` ends by logging `complete` and calling `quit()`. A failed one (no staged update, a bad
+ * archive, the replace failing) logs `error` or stops part way and RESOLVES, so a try/catch never sees it. What is observable is
+ * that log: unless this call's last entry is `complete`, the update did not start, and the force-quit flag armed for its quit is
+ * taken back (otherwise the user's next, ordinary Cmd+Q skips the dialog and, on Windows, the background core the update
+ * stopped stays stopped). The status becomes `error`, which the next check turns back into `ready` or a new download.
  */
-export async function applyUpdate(): Promise<void> {
-  // Tell the background supervisor this quit is an update (D8): it takes the
-  // port back and waits for the relaunch instead of reading the app's
-  // disappearance as a crash. Never blocks the update.
+export async function applyUpdate(deps: ApplyUpdateDeps = defaultApplyDeps): Promise<void> {
+  // An update never asks about tasks and never stops them: the agents live in their hosts. What it does about the background
+  // supervisor: on macOS it tells it this quit is an update (D8), so it takes the port back and waits for the relaunch instead of
+  // reading the app's disappearance as a crash; on Windows the supervisor (a `bun.exe`, which the updater waits for with no end)
+  // and its core are stopped first, and the new app starts them again (P6, update-background.ts). Never blocks the update for
+  // more than the bounded wait.
   try {
-    writeHandbackMarker("update", dataDir);
+    await deps.prepareBackground();
   } catch (err) {
-    console.warn("[agetor] failed to write the update handback marker:", err);
+    console.warn("[agetor] preparing the background supervisor for the update failed:", err);
   }
-  await Updater.applyUpdate();
+  // The quit the update makes never asks and never stops the tasks (§7.2): the force-quit flag is armed for it with
+  // "keep", so `before-quit` lets it through without the dialog and the agents go on in their hosts.
+  deps.armForceQuit();
+  let logged = 0;
+  try {
+    logged = deps.statusLog().length;
+  } catch {
+    /* no log to read: the end of the call is judged from what it gives below */
+  }
+  const giveUp = (reason: string): void => {
+    // The update did not quit the app: the flag is not left armed for the user's next, ordinary quit.
+    deps.consumeForceQuit();
+    try {
+      deps.restoreBackground();
+    } catch (err) {
+      console.warn("[agetor] restoring the background supervisor after the failed update failed:", err);
+    }
+    console.warn(`[agetor] the update did not start: ${reason}`);
+    setStatus("error", { error: reason, message: `update failed: ${reason}` });
+  };
+  try {
+    await deps.apply();
+  } catch (err) {
+    giveUp(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+  let entries: ReturnType<ApplyUpdateDeps["statusLog"]> = [];
+  try {
+    entries = deps.statusLog().slice(logged);
+  } catch {
+    /* judged below: no entries is a failure */
+  }
+  if (entries[entries.length - 1]?.status === "complete") return; // quit() has been called: the quit flag is for it
+  const failure = [...entries].reverse().find((e) => e.status === "error");
+  giveUp(failure?.details?.errorMessage ?? failure?.message ?? "the update could not be installed");
 }
 
 /**

@@ -21,7 +21,7 @@ import { gotoApp } from "./helpers";
  * comment for why `src/bun/*.ts` can't be imported from a Playwright spec
  * file: Node's ESM loader, which runs the Playwright test process itself as
  * opposed to the `bun` runtime the headless backend under test runs on,
- * can't resolve `bun:sqlite`/tmux-driver imports transitively pulled in by
+ * can't resolve `bun:sqlite`/driver imports transitively pulled in by
  * that module). The scenario supports an optional `:<ms>` suffix controlling
  * how long the monitor stays "running" before it settles with a receipt —
  * this spec uses 8000ms, long enough to deterministically observe the held

@@ -93,7 +93,7 @@ describe("parseSentFilesToolResult — success", () => {
 });
 
 describe("parseSentFilesToolResult — non-error, not delivered", () => {
-  test('a non-error "Declined" result (claude-tmux.ts\'s interrupt rewrite) is NOT delivered', () => {
+  test('a non-error "Declined" result (the transcript\'s interrupt rewrite) is NOT delivered', () => {
     const result = parseSentFilesToolResult(
       "Declined — Claude is waiting for your direction.",
       false,

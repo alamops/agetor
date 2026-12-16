@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -25,7 +25,6 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 const ENV_KEYS = [
   "AGETOR_CLAUDE_DRIVER",
   "AGETOR_CLAUDE_BIN",
-  "AGETOR_TMUX_BIN",
   "AGETOR_CODEX_DRIVER",
   "AGETOR_CODEX_BIN",
   "AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS",
@@ -36,10 +35,6 @@ process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 const binDir = mkdtempSync(path.join(tmpdir(), "agetor-harness-fixround-bin-"));
 {
-  const tmux = path.join(binDir, "tmux");
-  writeFileSync(tmux, "#!/bin/sh\nexit 1\n");
-  chmodSync(tmux, 0o755);
-  process.env.AGETOR_TMUX_BIN = tmux;
 }
 
 let db: typeof import("./db.ts");
@@ -740,7 +735,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     const stack = await stacks.harnessStacks.create({ label: prefix, kind: "claude-code", members: [a, b] });
     await stacks.harnessStacks.setLimitState(b, { reason: "quota", resetAtMs: Date.now() + 3_600_000, message: "usage limit", source: "claude-api-error" });
     const task = makeTask(a, `no tools yet ${FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       db.runs.appendEvent(runId, "user", "also update the docs");
     });
@@ -855,11 +850,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     // A transfer-branch limit (the turn used a tool) with nowhere to go: the retry
     // resumes a copied transcript that never held the unread messages.
     const task = makeTask(a, `work ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       for (let i = 0; i < 2; i++) {
         db.runs.appendEvent(runId, "user", "same text");
-        orch.__noteMidTurnFollowUpForTest(runId, "same text");
+        await orch.__noteMidTurnFollowUpForTest(runId, "same text");
       }
     });
     try {

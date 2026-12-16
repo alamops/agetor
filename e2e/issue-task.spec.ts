@@ -1654,7 +1654,7 @@ const CODEX_CATALOG: FakeCodexModel[] = [
   { id: CODEX_CLI_ONLY, displayName: "GPT-7 E2E", efforts: ["low", "high"], defaultEffort: "low" },
   { id: CODEX_CATALOG_DEFAULT, displayName: "GPT-6.1 Sol", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
 ];
-const CODEX_STUB_DIR = path.join("/tmp", `agetor-e2e-issue-codex-${process.pid}`);
+const CODEX_STUB_DIR = path.join(tmpdir(), `agetor-e2e-issue-codex-${process.pid}`);
 const CODEX_STUB_BIN = (() => {
   mkdirSync(CODEX_STUB_DIR, { recursive: true });
   const catalogFile = path.join(CODEX_STUB_DIR, "model-list.json");

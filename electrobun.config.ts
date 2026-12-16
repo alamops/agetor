@@ -1,5 +1,21 @@
 import type { ElectrobunConfig } from "electrobun";
+import { buildChannelFromArgv, bunVersionFor, resolveUpdateBaseUrl, UpdateBaseUrlError } from "./scripts/build-channel.ts";
 import { buildFlagDefines } from "./src/shared/build-flags.ts";
+
+// Where the app looks for updates. A canary build may take it from AGETOR_UPDATE_BASE_URL at build
+// time; a stable (release) build that sees the variable must fail. Electrobun swallows an error
+// thrown while it loads this file and builds with its defaults, so the failure is a hard exit.
+const channel = buildChannelFromArgv(process.argv);
+let updateBaseUrl: string;
+try {
+  const resolved = resolveUpdateBaseUrl({ env: process.env, channel });
+  if (resolved.warning) console.warn(`[electrobun.config] ${resolved.warning}`);
+  updateBaseUrl = resolved.url;
+} catch (e) {
+  if (!(e instanceof UpdateBaseUrlError)) throw e;
+  console.error(`\n[electrobun.config] ${e.message}\n`);
+  process.exit(1);
+}
 
 export default {
   app: {
@@ -21,7 +37,8 @@ export default {
     // Resources/version.json, and Updater.checkForUpdate() fetches
     // <baseUrl>/<channel>-macos-arm64-update.json from there. Filenames stay
     // identical across releases so the redirect resolves cleanly each time.
-    baseUrl: "https://github.com/alamops/agetor/releases/latest/download",
+    // Only a canary build may replace it (AGETOR_UPDATE_BASE_URL, scripts/build-channel.ts).
+    baseUrl: updateBaseUrl,
     // Delta patches carry forward old-hash → new-hash diffs; turning them on
     // means scripts/upload-release.ts must also reupload previous releases'
     // .patch files into the new release (GitHub's "latest" URL only serves
@@ -49,7 +66,7 @@ export default {
   },
   runtime: {
     // Don't quit the bun process when the user closes the window. Agetor
-    // hosts long-running claude/codex sessions in tmux that should survive
+    // hosts long-running agent sessions (the agent host, src/bun/host/) that should survive
     // a dismissed window — the user can bring the window back via the Dock
     // icon (handled by the `reopen` event in src/bun/index.ts). Cmd+Q is
     // the explicit quit path and goes through the `before-quit` confirm
@@ -65,6 +82,10 @@ export default {
     // Companion build flags (grill D1, D4): `AGETOR_RELEASE_BUILD=1` (set by the build* scripts) ships the Companion
     // dark and removes every test seam from the main bundle. docs/specs/remote-readiness-spec.md, src/shared/build-flags.ts.
     bun: { define: buildFlagDefines(process.env) },
+    // The Windows app bundles the newest Bun CI builds and tests it with, so in-app terminal tabs work there
+    // (P23, scripts/build-channel.ts); macOS keeps Electrobun's own. `electrobun build` bundles the Bun of its
+    // own host, so this is read on the machine that builds each platform.
+    ...(bunVersionFor(process.platform) ? { bunVersion: bunVersionFor(process.platform) } : {}),
     copy: {
       "dist/index.html": "views/mainview/index.html",
       "dist/assets": "views/mainview/assets",
@@ -74,10 +95,6 @@ export default {
       // production build has happened, dist/splash-logo.png doesn't exist
       // and electrobun aborts. The source path always exists.
       "src/mainview/public/splash-logo.png": "views/mainview/splash-logo.png",
-      // Bundled tmux for users without one on PATH — see scripts/fetch-tmux.ts.
-      // Lands at Contents/Resources/app/bin/ inside the .app, which is what
-      // src/bun/tmux-resolution.ts:bundledTmuxPath() points to at runtime.
-      "vendor/tmux/arm64": "bin",
       // Our own native arm64 notifier helper (AgetorNotifier.app) — posts
       // deep-linkable notifications via UNUserNotificationCenter and opens
       // agetor://task/<id> on click (built by scripts/build-notifier.ts from

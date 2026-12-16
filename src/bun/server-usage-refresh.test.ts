@@ -1,13 +1,12 @@
 // `POST /harnesses/:id/usage/refresh`: a bare call forces a fresh read,
-// `?force=0` keeps the provider's freshness floor (and, below it, reads
-// without the forced call's consent), and the route stays desktop-only.
+// `?force=0` keeps the provider's freshness floor, and the route stays desktop-only.
+// A Cursor harness has no usage provider, so its Refresh answers 404 and reads nothing.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir } from "./test-data-dir.ts";
 import type { HarnessQuota } from "../shared/types.ts";
-import type { UsageProviderOpts } from "./usage/poller.ts";
 
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-server-usage-refresh-"));
@@ -21,7 +20,7 @@ let server: { stop: (close?: boolean) => void } | null = null;
 let master = "";
 let cli = "";
 let restoreHarnesses: () => void = () => {};
-let calls: Array<UsageProviderOpts | undefined> = [];
+let calls: string[] = [];
 
 function quota(fetchedAtMs: number, planType: string): HarnessQuota {
   return { harnessId: HARNESS, kind: "antigravity", planType, status: "ok", source: "api", fetchedAtMs, meters: [], reason: null };
@@ -33,8 +32,8 @@ beforeAll(async () => {
   restoreHarnesses = snapshotHarnessState();
   db.harnesses.setEnabled(HARNESS, true);
   const poller = await import("./usage/poller.ts");
-  poller.__setUsageProviderForTest("antigravity", async (_h, opts) => {
-    calls.push(opts);
+  poller.__setUsageProviderForTest("antigravity", async (h) => {
+    calls.push(h.id);
     return quota(Date.now(), "fresh");
   });
   const { startApiServer } = await import("./server.ts");
@@ -48,17 +47,14 @@ afterAll(async () => {
   server?.stop(true);
   const poller = await import("./usage/poller.ts");
   poller.__setUsageProviderForTest("antigravity", null);
-  poller.__resetIdeReadConsentForTest();
   restoreHarnesses();
   if (PRIOR_API_PORT === undefined) delete process.env.AGETOR_API_PORT;
   else process.env.AGETOR_API_PORT = PRIOR_API_PORT;
   rmTestDataDir(DATA_DIR);
 });
 
-beforeEach(async () => {
+beforeEach(() => {
   calls = [];
-  const poller = await import("./usage/poller.ts");
-  poller.__resetIdeReadConsentForTest();
 });
 
 /** Store a snapshot of the given age, as an earlier refresh would have. */
@@ -82,12 +78,12 @@ test("?force=0 serves a snapshot inside the floor without reading again", async 
   expect(calls).toEqual([]);
 });
 
-test("?force=0 reads again past the floor, as a non-forced read", async () => {
+test("?force=0 reads again past the floor", async () => {
   await seed(60 * 60_000);
   const res = await refresh("?force=0");
   expect(res.status).toBe(200);
   expect((await res.json()).planType).toBe("fresh");
-  expect(calls).toEqual([{ allowIdeRead: false }]);
+  expect(calls).toEqual([HARNESS]);
 });
 
 test("a bare POST and ?force=1 are forced: the floor is skipped", async () => {
@@ -97,7 +93,7 @@ test("a bare POST and ?force=1 are forced: the floor is skipped", async () => {
     const res = await refresh(query);
     expect(res.status).toBe(200);
     expect((await res.json()).planType).toBe("fresh");
-    expect(calls).toEqual([{ allowIdeRead: true }]);
+    expect(calls).toEqual([HARNESS]);
   }
 });
 
@@ -107,6 +103,17 @@ test("any other force value is 400 and nothing is read", async () => {
     const res = await refresh(query);
     expect(res.status).toBe(400);
   }
+  expect(calls).toEqual([]);
+});
+
+test("a Cursor harness has no usage to refresh: 404 for a forced and a floor-respecting call, and nothing stored", async () => {
+  const { harnesses, harnessUsage } = await import("./db.ts");
+  harnesses.setEnabled("cursor", true);
+  for (const query of ["", "?force=1", "?force=0"]) {
+    const res = await refresh(query, master, "cursor");
+    expect(res.status).toBe(404);
+  }
+  expect(harnessUsage.get("cursor")).toBeNull();
   expect(calls).toEqual([]);
 });
 

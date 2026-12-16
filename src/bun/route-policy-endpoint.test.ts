@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -512,38 +512,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("disclaim: master on a headless core stores \"f
   }
 });
 
-// ── claude_auto_trust_repositories: no value rule (D14) ─────────────────────
-// Owner decision D14 (docs/plans/claude-enter-to-confirm-prompts-grill.md,
-// security.md "Multiple repositories in one task"): unlike disclaimSpawnedAgents,
-// the CLI token may turn the auto-trust preference on AND off — the database it
-// lives in is agent-writable anyway. Pinned so a value rule is never added by
-// accident.
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude auto-trust: the CLI token may set the preference either way, and the launch gate reads it (D14)", async () => {
-  const { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } = await import("../shared/claude-auto-trust.ts");
-  const saved = mods.db.preferences.get(CLAUDE_AUTO_TRUST_PREF);
-  const put = (base: string, token: string, value: string) =>
-    fetch(`${base}/preferences/${CLAUDE_AUTO_TRUST_PREF}`, {
-      method: "PUT",
-      headers: { ...bearer(token), "content-type": "application/json" },
-      body: JSON.stringify({ value }),
-    });
-  try {
-    for (const base of [APP, HEADLESS]) {
-      const off = await put(base, cli, "0");
-      expect(off.status, base).toBeLessThan(300);
-      expect(mods.db.preferences.get(CLAUDE_AUTO_TRUST_PREF)).toBe("0");
-      expect(isClaudeAutoTrustOn(mods.db.preferences.get(CLAUDE_AUTO_TRUST_PREF))).toBe(false);
-      const on = await put(base, cli, "1");
-      expect(on.status, base).toBeLessThan(300);
-      expect(mods.db.preferences.get(CLAUDE_AUTO_TRUST_PREF)).toBe("1");
-      expect(isClaudeAutoTrustOn(mods.db.preferences.get(CLAUDE_AUTO_TRUST_PREF))).toBe(true);
-    }
-  } finally {
-    if (saved === null) mods.db.preferences.set(CLAUDE_AUTO_TRUST_PREF, "1");
-    else mods.db.preferences.set(CLAUDE_AUTO_TRUST_PREF, saved);
-  }
-});
-
 // ── CLI path gate (D24) ─────────────────────────────────────────────────────
 
 const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
@@ -709,35 +677,35 @@ test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("path gate: POST /tasks refuses a loc
   }
 });
 
-// `tmux_source` belongs to the desktop-only POST /tmux-source; the generic
-// preference route must not let the CLI token set it either.
-test.skipIf(AGETOR_WINDOWS_SKIP)("tmux_source: the CLI token can't set it through PUT /preferences/:key; the master is validated and updates the live source", async () => {
-  const tmux = await import("./tmux-resolution.ts");
-  const before = mods.db.preferences.get(tmux.TMUX_SOURCE_KEY);
-  const put = (token: string, value: string) =>
-    fetch(`${APP}/preferences/${tmux.TMUX_SOURCE_KEY}`, {
-      method: "PUT",
-      headers: { ...bearer(token), "content-type": "application/json" },
-      body: JSON.stringify({ value }),
-    });
+// The tmux routes were removed (agent-host plan T72): the paths answer 404 to every token, and a stored `tmux_source`
+// is an ordinary preference key nothing reads, so the CLI token may write it like any other and no core state follows.
+test.skipIf(AGETOR_WINDOWS_SKIP)("the removed tmux routes answer 404, and tmux_source is an inert ordinary preference", async () => {
+  for (const [method, path] of [
+    ["GET", "/tmux-source"],
+    ["POST", "/tmux-source"],
+    ["POST", "/tasks/t1/open-tmux"],
+    ["DELETE", "/tasks/t1/phone-terminal"],
+  ] as const) {
+    for (const token of [master, cli]) {
+      const res = await fetch(`${APP}${path}`, { method, headers: { ...bearer(token), "content-type": "application/json" }, body: method === "POST" ? "{}" : undefined });
+      expect(res.status, `${method} ${path}`).toBe(404);
+      await res.text();
+    }
+  }
+  const before = mods.db.preferences.get("tmux_source");
   try {
-    const viaCli = await put(cli, "system");
-    expect(viaCli.status).toBe(403);
-    expect(((await viaCli.json()) as { code: string }).code).toBe("desktop-only");
-    expect(mods.db.preferences.get(tmux.TMUX_SOURCE_KEY)).toBe(before);
-
-    const bad = await put(master, "/tmp/evil-tmux");
-    expect(bad.status).toBe(400);
-    await bad.text();
-    expect(mods.db.preferences.get(tmux.TMUX_SOURCE_KEY)).toBe(before);
-
-    const ok = await put(master, "system");
-    expect(ok.status).toBe(204);
-    expect(mods.db.preferences.get(tmux.TMUX_SOURCE_KEY)).toBe("system");
-    expect(tmux.getTmuxSource()).toBe("system");
+    const put = await fetch(`${APP}/preferences/tmux_source`, {
+      method: "PUT",
+      headers: { ...bearer(cli), "content-type": "application/json" },
+      body: JSON.stringify({ value: "/tmp/anything" }),
+    });
+    expect(put.status).toBe(204);
+    expect(mods.db.preferences.get("tmux_source")).toBe("/tmp/anything");
+    const prefs = (await (await fetch(`${APP}/preferences`, { headers: bearer(cli) })).json()) as Record<string, unknown>;
+    expect(prefs.tmux_source).toBe("/tmp/anything");
   } finally {
-    // No preference delete exists; an unset key and "system" read the same.
-    await tmux.setTmuxSource(before === "bundled" ? "bundled" : "system");
+    if (before === null) mods.db.db.run(`DELETE FROM preferences WHERE key = ?`, ["tmux_source"]);
+    else mods.db.preferences.set("tmux_source", before);
   }
 });
 

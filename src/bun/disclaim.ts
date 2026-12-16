@@ -3,7 +3,7 @@
 // docs/plans/stop-agetor-tcc-appdata-spam.md for the full design: macOS's
 // TCC attributes a spawned child's data-access prompts to whichever
 // ancestor is the "responsible process" — by default, whoever spawned it.
-// Agetor spawns tmux, which hosts claude/codex/cursor/gemini, so every one
+// Agetor spawns agent hosts, which run claude/codex/cursor/gemini, so every one
 // of those descendants inherits Agetor's responsibility, and a prompt like
 // "Agetor would like to access data from other apps" never persists a grant
 // (the responsible identity, Agetor, differs from the accessing binary).
@@ -55,8 +55,7 @@ export function setDisclaimSwitch(on: boolean): void {
  *   - dev:     <repo>/vendor/disclaim/disclaim
  * The first match wins; if neither exists we still return the packaged path
  * so callers get a deterministic, debuggable error ("ENOENT <expected path>")
- * instead of a generic "command not found". Mirrors
- * src/bun/tmux-resolution.ts:bundledTmuxPath().
+ * instead of a generic "command not found".
  */
 let cachedBundledDisclaimKey: string | null = null;
 let cachedBundledDisclaim: { path: string; exists: boolean } | null = null;
@@ -105,9 +104,8 @@ export function disclaimAvailable(): boolean {
   if (override) return existsSync(override);
   // Don't auto-discover the built helper under `bun test`: a test run must not
   // spawn `disclaim` as a side effect (Gatekeeper cold-exec timing flakes, a
-  // stray disclaimed tmux server). Tests that exercise the wrap opt in via the
-  // AGETOR_DISCLAIM_BIN override (the branch above), mirroring tmux-resolution's
-  // NODE_ENV socket handling. Production/dev discovery is unaffected.
+  // stray disclaimed process). Tests that exercise the wrap opt in via the
+  // AGETOR_DISCLAIM_BIN override (the branch above). Production/dev discovery is unaffected.
   if (process.env.NODE_ENV === "test") return false;
   return resolveBundledDisclaim().exists;
 }

@@ -67,11 +67,10 @@ const TARGET: Spec = {
     "fx-permission": obj({ kind: { t: "lit", value: "fx-permission" }, taskId: id(), permissionId: id() }),
     gate: obj({ kind: { t: "lit", value: "gate" }, taskId: id(), stepId: id(), seq: int(0, 2 ** 31) }),
     "fx-resume": obj({ kind: { t: "lit", value: "fx-resume" }, taskId: id() }),
-    terminal: obj({ kind: { t: "lit", value: "terminal" }, taskId: id(), tmuxSession: id(64) }),
   },
 };
 
-export const DECISIONS = ["approve", "allow-once", "accept", "return", "resume", "attach", "edit"] as const;
+export const DECISIONS = ["approve", "allow-once", "accept", "return", "resume", "edit"] as const;
 
 /** The signed decision (spec "Signed decisions"): the exact payload the approve key signed, plus the signature. */
 export const DECISION_PAYLOAD: Spec = obj({
@@ -90,17 +89,6 @@ export const DECISION_PAYLOAD: Spec = obj({
 const SIGNED_DECISION: Spec = obj({ payload: DECISION_PAYLOAD, sig: SIG });
 
 export const UNLOCK_PAYLOAD: Spec = obj({ kind: { t: "lit", value: "unlock" }, sessionHash: SESSION_HASH, expiresAt: MS });
-export const TERMINAL_ATTACH_PAYLOAD: Spec = obj({
-  v: { t: "lit", value: 1 },
-  kind: { t: "lit", value: "terminal-attach" },
-  deviceId: DEVICE_ID,
-  sessionHash: SESSION_HASH,
-  challenge: CHALLENGE,
-  taskId: id(),
-  tmuxSession: id(64),
-  contentHash: CONTENT_HASH,
-  ts: MS,
-});
 
 const REMOTE_POLICY_ENTRY: Spec = obj({
   method: { t: "enum", values: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
@@ -169,13 +157,6 @@ export const MESSAGES = {
   unlock: { dir: "phone", spec: obj({ id: id(64), payload: UNLOCK_PAYLOAD, sig: SIG }) },
   "push-register": { dir: "phone", spec: obj({ id: id(64), pushRef: str(512, 1), sendKey: hex(32) }) },
   "revoke-self": { dir: "phone", spec: obj({ id: id(64) }) },
-  "terminal-attach": {
-    dir: "phone",
-    spec: obj({ id: id(64), taskId: id(), cols: int(10, 500), rows: int(2, 300), payload: TERMINAL_ATTACH_PAYLOAD, sig: SIG }),
-  },
-  "terminal-input": { dir: "phone", spec: obj({ taskId: id(), data: { t: "b64", maxBytes: 16384 } }) },
-  "terminal-resize": { dir: "phone", spec: obj({ taskId: id(), cols: int(10, 500), rows: int(2, 300) }) },
-  "terminal-detach": { dir: "phone", spec: obj({ taskId: id() }) },
 
   // ── core → phone ───────────────────────────────────────────────────────────────────────────────────────────────────
   "pairing-result": { dir: "core", spec: obj({ deviceId: DEVICE_ID, linkSecret: hex(32), level: levelEnum }) },
@@ -219,9 +200,6 @@ export const MESSAGES = {
   "unlock-ok": { dir: "core", spec: obj({ id: id(64), expiresAt: MS }) },
   ok: { dir: "core", spec: obj({ id: id(64) }) },
   error: { dir: "core", spec: obj({ id: nullable(id(64)), code: { t: "str", min: 1, max: 64, pattern: /^[a-z0-9-]+$/ }, message: str(400) }) },
-  "terminal-attached": { dir: "core", spec: obj({ id: id(64), taskId: id() }) },
-  "terminal-output": { dir: "core", spec: obj({ taskId: id(), data: { t: "b64", maxBytes: 65536 } }) },
-  "terminal-closed": { dir: "core", spec: obj({ taskId: id(), reason: str(64, 1) }) },
 } as const satisfies Record<string, { dir: Direction; spec: Spec }>;
 
 export type MessageType = keyof typeof MESSAGES;

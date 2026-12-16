@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -31,8 +31,6 @@ function stub(name: string, body: string): string {
 }
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
 process.env.AGETOR_OPENCODE_BIN = stub("opencode", 'if [ "$1" = "--version" ]; then echo "2.1.3"; fi\nexit 0');
-// No tmux session is ever live here: every probe reads "gone".
-process.env.AGETOR_TMUX_BIN = stub("tmux", "exit 1");
 process.env.AGETOR_FX_AUTO_RESUME_DELAY_MS = "300";
 // fx's version gates Resume (0.0.15+ can't continueRecovery): pin a pre-0.0.15
 // fx so the recovery test doesn't depend on whichever fx is on the host's PATH.

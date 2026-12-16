@@ -10,7 +10,6 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "allow-once" }], mode: "ask" }),
     gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
-    terminal: async () => ({ ok: true }),
     ...over,
   };
 }
@@ -19,11 +18,10 @@ const T: Record<string, ContentTarget> = {
   plan: { kind: "plan", taskId: "t1", planId: "p1" },
   planEdit: { kind: "plan-edit", taskId: "t1", planId: "p1", body: "edited" },
   claudePlan: { kind: "claude-plan", taskId: "t1", promptId: "q1", row: "auto" },
-  tmux: { kind: "tmux-card", taskId: "t1", promptId: "q1" },
+  card: { kind: "tmux-card", taskId: "t1", promptId: "q1" },
   fx: { kind: "fx-permission", taskId: "t1", permissionId: "x1" },
   gate: { kind: "gate", taskId: "t1", stepId: "g", seq: 4 },
   resume: { kind: "fx-resume", taskId: "t1" },
-  terminal: { kind: "terminal", taskId: "t1", tmuxSession: "agetor-0123456789ab" },
 };
 
 describe("content bytes and hashes", () => {
@@ -63,12 +61,12 @@ describe("content bytes and hashes", () => {
     expect(switched!.hash).not.toBe(auto!.hash);
   });
 
-  test("a tmux card covers the question, every choice and the mode", async () => {
-    const base = await buildContent(T.tmux!, sources());
+  test("a Claude host card covers the question, every choice and the mode", async () => {
+    const base = await buildContent(T.card!, sources());
     const relabelled = sources({ tmuxCard: async () => ({ question: "Do you want to proceed?", choices: [{ key: "1", label: "Yes, always" }, { key: "2", label: "No" }], mode: "ask", answerKind: "choice" }) });
     const requestion = sources({ tmuxCard: async () => ({ question: "Delete everything?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], mode: "ask", answerKind: "choice" }) });
     const remode = sources({ tmuxCard: async () => ({ question: "Do you want to proceed?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], mode: "auto", answerKind: "choice" }) });
-    for (const s of [relabelled, requestion, remode]) expect((await buildContent(T.tmux!, s))!.hash).not.toBe(base!.hash);
+    for (const s of [relabelled, requestion, remode]) expect((await buildContent(T.card!, s))!.hash).not.toBe(base!.hash);
   });
 
   test("a gate covers handoffs, step, seq, next steps (order-insensitive) and mode", async () => {
@@ -85,7 +83,7 @@ describe("content bytes and hashes", () => {
   test("a target that no longer exists builds nothing", async () => {
     const gone: ContentSources = {
       plan: async () => null, claudePlan: async () => null, tmuxCard: async () => null, fxPermission: async () => null,
-      gate: async () => null, fxResume: async () => null, terminal: async () => null,
+      gate: async () => null, fxResume: async () => null,
     };
     for (const [name, target] of Object.entries(T)) expect(await buildContent(target, gone), name).toBeNull();
   });

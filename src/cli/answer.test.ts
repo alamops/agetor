@@ -587,17 +587,17 @@ test("antigravity question: title, question and option text print escaped", asyn
   expect([...outputs, ...notes, ...labels].join("\n")).not.toContain("\u001b");
 });
 
-// ── tmux cards: Enter-only and the OAuth code box (T12) ────────────────────
+// ── Claude host cards (`tmux_prompt`, the kept card kind) ───────────────────
 
-function tmuxReq(overrides: Record<string, unknown> = {}): unknown {
+function claudeReq(overrides: Record<string, unknown> = {}): unknown {
   return {
     kind: "tmux_prompt", id: "tp1", taskId: "t1", runId: "r1", createdAt: 0,
-    paneText: "Login successful. Press Enter to continue…", choices: [], fingerprint: "fp",
+    paneText: "Allow this command?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], fingerprint: "fp",
     ...overrides,
   };
 }
 
-function makeTmuxClient(
+function makeCardClient(
   req: unknown,
   respond: (id: string, body: unknown) => { ok: boolean; error?: string } = () => ({ ok: true }),
 ): { client: AgetorClient; calls: Array<{ id: string; body: unknown }> } {
@@ -613,80 +613,34 @@ function makeTmuxClient(
   return { client, calls };
 }
 
-test("tmux enter card: the rows are Continue (press Enter) and Reject / Esc, and Continue posts { enter: true }", async () => {
+test("a Claude card: the rows are its choices then Reject / Esc; a choice posts { key }, Reject posts { reject: true }", async () => {
   outputs.length = 0;
-  const { client, calls } = makeTmuxClient(tmuxReq({ answerKind: "enter" }));
+  const req = claudeReq({ choices: [{ key: "1", label: "No, exit" }, { key: "2", label: "Yes, add it" }], paneText: "Adding a new directory" });
+  const { client, calls } = makeCardClient(req);
   currentClient = client;
   let labels: string[] = [];
   selectImpl = async (opts) => {
     labels = opts.options.map((o) => o.label);
-    return opts.options.find((o) => o.label === "Continue (press Enter)")!.value;
+    return opts.options.find((o) => o.label === "Yes, add it")!.value;
   };
   await cmdAnswer(["t1"], flags);
-  expect(labels).toEqual(["Continue (press Enter)", "Reject / Esc"]);
-  expect(calls).toEqual([{ id: "tp1", body: { enter: true } }]);
+  expect(labels).toEqual(["No, exit", "Yes, add it", "Reject / Esc"]);
+  expect(calls).toEqual([{ id: "tp1", body: { key: "2" } }]);
   expect(outputs.some((l) => l.includes("answered"))).toBe(true);
-});
 
-test("tmux enter card: Reject / Esc posts { reject: true }", async () => {
-  outputs.length = 0;
-  const { client, calls } = makeTmuxClient(tmuxReq({ answerKind: "enter" }));
-  currentClient = client;
+  calls.length = 0;
   selectImpl = pickLabel("Reject / Esc");
   await cmdAnswer(["t1"], flags);
   expect(calls).toEqual([{ id: "tp1", body: { reject: true } }]);
 });
 
-test("tmux choice card is unchanged: a choice posts { key }, Reject posts { reject: true }", async () => {
-  outputs.length = 0;
-  const req = tmuxReq({ choices: [{ key: "1", label: "No, exit" }, { key: "2", label: "Yes, add it" }], paneText: "Adding a new directory" });
-  const { client, calls } = makeTmuxClient(req);
-  currentClient = client;
-  selectImpl = pickLabel("Yes, add it");
-  await cmdAnswer(["t1"], flags);
-  expect(calls).toEqual([{ id: "tp1", body: { key: "2" } }]);
-});
-
-test("tmux code card: a masked password prompt, validated locally, posts { code } and never prints it", async () => {
-  outputs.length = 0;
-  const { client, calls } = makeTmuxClient(tmuxReq({ answerKind: "code", paneText: "Paste code here if prompted > ••••" }));
-  currentClient = client;
-  let validate: ((v: string) => string | undefined) | undefined;
-  passwordImpl = async (opts) => {
-    validate = opts.validate;
-    return "  test-code-123  ";
-  };
-  selectImpl = async () => {
-    throw new Error("a code card has no pick list");
-  };
-  await cmdAnswer(["t1"], flags);
-  expect(calls).toEqual([{ id: "tp1", body: { code: "test-code-123" } }]);
-  expect(outputs.join("\n")).not.toContain("test-code-123");
-  // The local validation uses the shared rules and never quotes the input.
-  expect(validate!("")).toBe("Paste the code first.");
-  expect(validate!("a\nb")).toBe("The code must be a single line.");
-  expect(validate!("x".repeat(513))).toBe("The code is longer than 512 characters.");
-  expect(validate!("ok-code")).toBeUndefined();
-});
-
-test("tmux code card: cancelling the prompt posts nothing", async () => {
-  outputs.length = 0;
-  cancelCalls.length = 0;
-  const { client, calls } = makeTmuxClient(tmuxReq({ answerKind: "code" }));
-  currentClient = client;
-  passwordImpl = async () => CANCEL;
-  await cmdAnswer(["t1"], flags);
-  expect(calls).toEqual([]);
-  expect(cancelCalls.length).toBeGreaterThan(0);
-});
-
-test("tmux card: a refusal exits nonzero and stops before the next card; an in-flight 409 says so", async () => {
+test("a Claude card: a refusal exits nonzero and stops before the next card; an in-flight 409 says so", async () => {
   outputs.length = 0;
   const savedExit = process.exitCode;
   let posts = 0;
   currentClient = {
     listTasks: async () => [{ id: "t1", title: "T" }],
-    pendingInteractions: async () => [tmuxReq({ id: "p1", answerKind: "enter" }), tmuxReq({ id: "p2", answerKind: "enter" })],
+    pendingInteractions: async () => [claudeReq({ id: "p1" }), claudeReq({ id: "p2" })],
     answerTmuxPrompt: async () => {
       posts++;
       throw new ApiError(
@@ -696,7 +650,7 @@ test("tmux card: a refusal exits nonzero and stops before the next card; an in-f
       );
     },
   } as unknown as AgetorClient;
-  selectImpl = pickLabel("Continue (press Enter)");
+  selectImpl = pickLabel("Yes");
   try {
     await cmdAnswer(["t1"], flags);
     expect(posts).toBe(1); // the second card is never answered after a refusal
@@ -708,48 +662,51 @@ test("tmux card: a refusal exits nonzero and stops before the next card; an in-f
   }
 });
 
-test("tmux card: a 409 says the prompt changed and a 400 on a code never echoes it", async () => {
+test("a Claude card: a 409 says the prompt changed and a 410 says the session is gone", async () => {
   outputs.length = 0;
   const savedExit = process.exitCode;
-  const req = tmuxReq({ answerKind: "enter" });
+  const req = claudeReq();
   currentClient = {
     listTasks: async () => [{ id: "t1", title: "T" }],
     pendingInteractions: async () => [req],
     answerTmuxPrompt: async () => {
-      throw new ApiError(409, { error: "the prompt changed on screen — the card will refresh" }, "the prompt changed on screen — the card will refresh");
+      throw new ApiError(409, { error: "the prompt changed" }, "the prompt changed");
     },
   } as unknown as AgetorClient;
-  selectImpl = pickLabel("Continue (press Enter)");
-  await cmdAnswer(["t1"], flags);
-  expect(outputs.some((l) => l.includes("the prompt changed — run `agetor answer` again"))).toBe(true);
+  selectImpl = pickLabel("Yes");
+  try {
+    await cmdAnswer(["t1"], flags);
+    expect(outputs.some((l) => l.includes("the prompt changed — run `agetor answer` again"))).toBe(true);
 
-  outputs.length = 0;
-  const codeReq = tmuxReq({ answerKind: "code" });
-  currentClient = {
-    listTasks: async () => [{ id: "t1", title: "T" }],
-    pendingInteractions: async () => [codeReq],
-    answerTmuxPrompt: async () => {
-      throw new ApiError(400, { error: "the code must be a single line" }, "the code must be a single line");
-    },
-  } as unknown as AgetorClient;
-  passwordImpl = async () => "secret-value";
-  await cmdAnswer(["t1"], flags);
-  expect(outputs.some((l) => l.includes("the code must be a single line"))).toBe(true);
-  expect(outputs.join("\n")).not.toContain("secret-value");
-  expect(process.exitCode).toBe(1);
-  process.exitCode = savedExit ?? 0;
+    outputs.length = 0;
+    currentClient = {
+      listTasks: async () => [{ id: "t1", title: "T" }],
+      pendingInteractions: async () => [req],
+      answerTmuxPrompt: async () => {
+        throw new ApiError(410, { error: "gone" }, "gone");
+      },
+    } as unknown as AgetorClient;
+    await cmdAnswer(["t1"], flags);
+    expect(outputs.some((l) => l.includes("the session is gone"))).toBe(true);
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = savedExit ?? 0;
+  }
 });
 
-test("tmux card: pane text is printed through the terminal-text escaper and a held card says so", async () => {
+test("a Claude card: its text and its choice labels are printed through the terminal-text escaper", async () => {
   outputs.length = 0;
-  const { client } = makeTmuxClient(tmuxReq({ answerKind: "enter", held: true, paneText: "evil \u001b[2J pane \u0007" }));
+  const { client } = makeCardClient(claudeReq({ paneText: "evil \u001b[2J pane \u0007", choices: [{ key: "1", label: "Yes \u001b[31m" }] }));
   currentClient = client;
-  selectImpl = pickLabel("Continue (press Enter)");
+  let labels: string[] = [];
+  selectImpl = async (opts) => {
+    labels = opts.options.map((o) => o.label);
+    return opts.options[0]!.value;
+  };
   await cmdAnswer(["t1"], flags);
-  const joined = outputs.join("\n");
+  const joined = [...outputs, ...labels].join("\n");
   expect(joined).not.toContain("\u001b");
   expect(joined).not.toContain("\u0007");
-  expect(joined).toContain("Claude didn't take the first keypress");
 });
 
 // ── Notes next to a single-choice pick (docs/plans/claude-answer-notes.md T6) ──
@@ -887,25 +844,7 @@ test("antigravity question: a single pick takes a note; cancelling it posts noth
   expect(calls).toEqual([]);
 });
 
-test("a failed answer prints the server's reason escaped, not a bare 'failed to answer'", async () => {
-  outputs.length = 0;
-  askClient(plainAskReq(), async () => ({
-    ok: false,
-    withheld: true,
-    savedToBacklog: true,
-    delivery: "drive",
-    reason: "notes field \u001b[31mcouldn't be confirmed, so nothing was sent",
-  }));
-  selectImpl = pickLabel("Red");
-  textImpl = noteText("darker");
-  await cmdAnswer(["t1"], flags);
-  const printed = outputs.join("\n");
-  expect(printed).toContain("couldn't be confirmed, so nothing was sent");
-  expect(printed).not.toContain("\u001b");
-  expect(printed).not.toContain("failed to answer");
-});
-
-test("a failed answer with no reason still says it failed", async () => {
+test("a failed answer says it failed", async () => {
   outputs.length = 0;
   askClient(plainAskReq(), async () => ({ ok: false }));
   selectImpl = pickLabel("Red");

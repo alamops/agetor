@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -19,9 +19,8 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
 // subagent-hold.test.ts's header comment for why a top-level `process.env.X =`
 // would leak into sibling test files sharing this one `bun test` process.
 const ENV_OVERRIDES: Record<string, string> = {
-  AGETOR_CLAUDE_DRIVER: "fake", // in-process fake instead of tmux + the real CLI
+  AGETOR_CLAUDE_DRIVER: "fake", // in-process fake instead of the real CLI
   AGETOR_CLAUDE_BIN: "/bin/echo", // agent-status preflight passes without claude
-  AGETOR_TMUX_BIN: "/bin/echo", // tmux probe in agent-status passes
   AGETOR_CLAUDE_ARGS: "",
   AGETOR_CODEX_DRIVER: "fake", // only the codex-inert regression test needs this
   AGETOR_CODEX_BIN: "/bin/echo",
@@ -359,7 +358,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("regression guard: a codex task with no subagen
 test.skipIf(AGETOR_WINDOWS_SKIP)("notification: the real setBackgroundTaskSettledHandler wiring settles a container and releases the hold, exactly like a live <task-notification> line would", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
-  const { setBackgroundTaskSettledHandler } = await import("./claude-tmux.ts");
+  const { setBackgroundTaskSettledHandler } = await import("./claude-session-tailer.ts");
 
   const taskId = await createClaudeTask("wf-notification");
   const dir = mkWorkflowDir();
@@ -376,7 +375,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("notification: the real setBackgroundTaskSettle
   //   (taskId, agentId, body) => handleBackgroundTaskNotification(taskId, agentId, body)
   // — through the setBackgroundTaskSettledHandler seam (read-modify-restore),
   // then invoke it with (taskId, containerId, payload): this is exactly what
-  // claude-tmux's dispatchLine does when it parses a live
+  // claude-session-tailer's dispatchLine does when it parses a live
   // `<task-notification><task-id>…</task-id></task-notification>` line whose
   // id matches the workflow's container row. For a non-monitor row any
   // notification naming the id is the completion receipt, so the body's

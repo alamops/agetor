@@ -24,7 +24,7 @@ Every file below is `captured` unless the row says otherwise.
 | `v2-run-error-insufficient-funds.jsonl` | v2 (2.1.3) | `run --standalone --format json -m opencode/deepseek-v4.1-flash` on an account with an empty Zen balance (2026-11-02; ids synthetic) | `provider.quota` HTTP 402 "Upstream request failed: Insufficient account funds"; the same model as `opencode-go/deepseek-v4.1-flash` answers on a Go subscription. Exit 1. |
 | `v2-run-error-bad-model.jsonl` | v2 | `run --standalone --format json -m nope/nothing` | `provider.no-route` "Model unavailable", sessionID **set**. Exit 1. |
 | `v2-run-error-unknown-variant.jsonl` | v2 | `run --standalone --format json -m 'opencode/deepseek-v4.1-flash-free#bogus'` | `provider.no-route` "Variant unavailable for …: bogus". Exit 1. |
-| `v2-run-interrupted-shared.jsonl` | v2 | Shared mode (no `--standalone`) in detached tmux; `C-c` sent while `sleep 40` ran | only `step_start`; no `error` event; exit file `130` |
+| `v2-run-interrupted-shared.jsonl` | v2 | Shared mode (no `--standalone`) in a detached tmux session of the earlier build; `C-c` sent while `sleep 40` ran | only `step_start`; no `error` event; exit file `130` |
 | `v2-run-unknown-flag.txt` | v2 | `run --standalone --variant high …` | help text plus `ERROR\n  Unrecognized flag: --variant in command opencode run`. Exit 1. |
 | `v1-run-tools-todowrite.jsonl` | v1 | `run --format json --thinking --auto -m opencode/glm-5.3-flash-free` | `bash` ×2, `todowrite` (todos carry `priority`), final text, every step closed by `step_finish` (`tokens.total` present) |
 | `v1-run-subagent.jsonl` | v1 | same | a `read` tool_use with `status:"error"` (string `state.error`, no `metadata`), plus a `task` tool_use (child id at `part.state.metadata.sessionId`) |

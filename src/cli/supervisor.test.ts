@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -113,6 +113,36 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore() sends no body, and shutdownCore
   expect(seen[1]!.body).toBe('{"mode":"handoff"}');
   expect(seen[1]!.contentType).toBe("application/json");
   expect(seen[2]!.body).toBe('{"mode":"stop"}');
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore reports stopTasks as accepted only when the core's answer carries it", async () => {
+  const seen = startStubCore(); // answers {ok: true}: a core that predates the field
+  const client = new AgetorClient({ port: STUB_PORT, token: STUB_TOKEN });
+  expect(await client.shutdownCore("stop", { stopTasks: true })).toEqual({ stopTasksAccepted: false });
+  expect(seen[0]!.body).toBe('{"mode":"stop","stopTasks":true}');
+  expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
+  void stub?.stop(true);
+  stub = Bun.serve({
+    port: STUB_PORT,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({ ok: true, stopTasks: true }),
+  });
+  expect(await client.shutdownCore("stop", { stopTasks: true })).toEqual({ stopTasksAccepted: true });
+  // The core answering stopTasks to a request that did not ask for it is not an acceptance.
+  expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore reports that the app's own dialog decides about the tasks (S44), and never as an acceptance", async () => {
+  startStubCore();
+  const client = new AgetorClient({ port: STUB_PORT, token: STUB_TOKEN });
+  void stub?.stop(true);
+  stub = Bun.serve({
+    port: STUB_PORT,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({ ok: true, tasksDecidedBy: "app" }),
+  });
+  expect(await client.shutdownCore("stop", { stopTasks: true })).toEqual({ stopTasksAccepted: false, appDecidesTasks: true });
+  expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("stopCore reports a login-item core and sends no body", async () => {

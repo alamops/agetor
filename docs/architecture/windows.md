@@ -91,35 +91,85 @@ still needs to be smoke-tested on Windows (it is a PE executable).
   lookup (`.exe`/`.cmd`/`.bat`).
 - `src/bun/windows-command.ts` resolves npm/bun `.cmd` shims to the real
   target (an adjacent `.exe`, or `node <package>/cli.js`) instead of passing a
-  prompt through cmd.exe, which rejects cmd metacharacters and cannot quote a
-  path with spaces under psmux.
-- `src/bun/capture-command.ts` keeps the "capture stdout/stderr and the exit
-  code into a directory" contract used by the tmux drivers. POSIX uses `/bin/sh`
-  redirection; Windows runs `src/bun/run-capture.ts` in the psmux/ConPTY
-  session, which writes the same files and exit status.
+  prompt through cmd.exe, which rejects arguments that contain cmd
+  metacharacters. `core-spawn.ts` applies it to every spawn.
+- There is no capture helper any more: `capture-command.ts` and
+  `run-capture.ts`, which wrote an agent's stdout, stderr and exit code into a
+  directory for the terminal-multiplexer drivers, are gone. A one-shot host
+  reads the agent's output and exit code itself and records them in its log
+  ([agent-host.md](agent-host.md)).
 - Every spawn still goes through `coreSpawn`, and the `src/bun/platform.ts`
   helpers keep the POSIX paths unchanged.
 
-## tmux
+## The Windows agent host
 
-The tmux-based drivers (Claude Code, Codex, Gemini, Copilot, legacy OpenCode)
-are unchanged: `scripts/fetch-tmux.ts` downloads psmux and the build stages it
-as `tmux.exe`. `AGETOR_TMUX_BIN` points at that binary, and socket naming,
-`tmux -L`, and the control client work through the same code path. A developer
-with a real tmux on PATH can still run the POSIX flow.
+Agents run under an agent host on Windows exactly as on macOS: the contract (modes, files, replay,
+reconnect) is [agent-host.md](agent-host.md). There is no tmux, no psmux and no terminal
+multiplexer on Windows any more. What differs on Windows:
+
+- **The runtime copy.** Electrobun's updater waits while programs run from the app folder and then deletes
+  it, and Windows cannot delete a folder that holds a running program. So a host never runs from the
+  app folder and is never named `bun.exe`: `launchHost` runs it from a copy of the runtime,
+  `<dataDir>/host-runtime/<build>-<runtime>/agetor-host.exe` (`src/bun/host/runtime-copy.ts`;
+  `<build>` is the build id of the code that starts it, `<runtime>` 8 hex characters of a hash of the
+  source runtime's size and modification time, so the app's `bun.exe` and the compiled `agetor.exe` of one
+  build get different folders and a copy a running host holds open is never written over). The copy is
+  asynchronous (about 100 MB, scanned by Defender as it is written), goes to a temporary name and is
+  renamed, and a copy that already has the right size is reused; when the rename is refused because another core made the same copy first (a host holds it open) and a copy of the right size is there, that copy is used. The bundled host script (`agent-host.js`) is copied the same way (`prepareHostScript`) into the same folder and run from there, so nothing the host runs stays open in the app folder. A failure is a
+  `HostRuntimeCopyError` and the agent is not started. The host's working directory is the data folder.
+  On other platforms nothing is copied. Boot reconciliation (`reconcileOrphans`) calls `pruneStaleHostRuntimes` (`host/launcher.ts`,
+  not awaited) after the hosts are reconciled: it removes the copies this core would not launch from, and a
+  copy a running host holds open cannot be deleted, so it stays and is tried again at the next boot. The folder it keeps is left untouched, temporary files included: a `.agetor-host-*.tmp` there is a launch of this build mid-copy (the prune runs beside the launches the boot queue sweep starts), so a file left by a killed launch waits until a later build removes the folder.
+- **The transport is loopback TCP, not a named pipe.** `defaultTransport()` (`host/paths.ts`) answers `tcp`
+  on `win32` and `unix` elsewhere. A Windows host listens on `127.0.0.1` with an ephemeral port
+  (`socket-server.ts`) and records the endpoint in its state file `<id>.json`; there is no `<id>.sock`.
+  Windows reports no owner or mode bits for files, so the 0700/0600 checks are skipped there. What keeps
+  another program on the machine out is the per-host key: the connection must open with a `hello` carrying
+  the key from `<id>.json`, and a connection that has not said hello is limited to a small line, a short time and a
+  capped number of slots (the oldest unauthenticated connection is dropped for a new one).
+- **The Electrobun updater patch.** `patches/electrobun@1.18.1.patch` replaces the update script's wait for
+  any `bun.exe` on the machine (with no limit) with a wait for programs whose executable path is inside the app's
+  own folder (a PowerShell check, falling back to a wait for `launcher.exe` by name only (not this app's `bun.exe` or helpers) when the check cannot run, and
+  giving up after 180 checks). A developer's own `bun.exe`, a host in the data folder and the data folder's
+  runtime copy never block an update. The patch carries the marker `agetor-update-wait-by-app-folder`.
+- **The supervisor and its core are stopped before an update.** The background supervisor is a `bun.exe` in the app folder,
+  so before `applyUpdate()` hands over to the installer the app asks it to stop (its core goes with it), waits a bounded
+  time and leaves a marker; the new app starts the supervisor again when the background option is still on
+  ([always-on-host.md](always-on-host.md), the Windows paragraph). The agents are not stopped: an update never asks about tasks.
+- **The pinned Bun.** The Windows app bundles Bun `WINDOWS_BUN_VERSION` (`scripts/build-channel.ts`, 1.4.5 today, never
+  older than `MIN_WINDOWS_BUN_VERSION`, 1.3.14), set as `bunVersion` in `electrobun.config.ts` through `bunVersionFor`.
+  `ci.yml` and `release-windows.yml` set up the same Bun, and the Windows job of `ci.yml` fails when its Bun differs from the pinned one.
+  macOS keeps Electrobun's own Bun.
+- **Bundle contents.** The Windows app folder holds `Resources/app/daemon/agent-host.js` beside the other daemon bundles
+  (built by `scripts/build-daemon-bundle.ts`). It holds no `tmux.exe`, `psmux`, `terminfo` database or
+  `run-capture` helper; nothing downloads or stages them (`scripts/fetch-tmux.ts` is gone).
+  `bun scripts/verify-release.ts --windows-layout <app folder> [--channel stable|canary]` checks a built app
+  folder: the bundled Bun version (`Resources/build.json`) equals the pin and is not below the minimum, `bin/bun.exe`
+  exists, the main bundle carries the patched update script (marker present, fallback line present, the stock
+  `IMAGENAME eq bun.exe` wait absent), `daemon/agent-host.js` exists, the update address
+  (`Resources/version.json`) is the release address on a stable build, and **no file or folder named
+  `tmux`, `psmux`, `pmux` (with or without `.exe`), `tmux-*`, `*.terminfo`, `terminfo` or `license-ncurses*` is
+  anywhere in the tree** (`verifyNoMultiplexer`, which fails closed when the folder is missing). The macOS release
+  verification runs the same multiplexer and update-script checks on the inner bundle. `release-windows.yml` runs
+  `--windows-layout` on `build-win/stable-win-x64/Agetor` after the build; run it by hand on any built app folder.
+- **A task an earlier build left in psmux** is followed by `src/bun/legacy-tmux/`, which reads its files and
+  the process table and never starts a multiplexer ([agent-host.md](agent-host.md#legacy-tmux-sessions)). Its
+  Windows paths follow the plan and a fake process table; no psmux session has been run against them.
 
 ## Terminals, window chrome and notifications
 
-- The task terminal shells out to ConPTY through the existing terminal driver;
-  `defaultTerminalShellArgv()` picks `cmd.exe` (or `%COMSPEC%`) with no login
-  flag.
+- The in-app task terminal is unchanged: it is a Bun `terminal` PTY (ConPTY on
+  Windows) driven by `terminals.ts`, and `defaultTerminalShellArgv()` picks
+  `cmd.exe` (or `%COMSPEC%`) with no login flag. It has nothing to do with the agent host.
 - The main window is frameless with native resize borders on Windows; the
   renderer draws the minimize/maximize/close controls and the window lifecycle
   keeps the process alive after close, as on macOS.
-- Native notifications run the WinRT helper embedded as
-  `src/bun/windows-notifier-script.ts` through `powershell.exe
-  -EncodedCommand` (the script ships inside the Bun bundle, no `.ps1` is
-  written to disk or read from the app folder). Activation uses the
+- Native notifications run the WinRT helper embedded as `src/bun/windows-notifier-script.ts` through
+  `powershell.exe -EncodedCommand` (the script ships inside the Bun bundle,
+  no `.ps1` is written to disk or read from the app folder). Every argument (the title and body are written by an
+  agent) travels as base64 and is decoded inside the script, never as a string literal:
+  PowerShell reads U+2018 to U+201B as quote characters, so escaping `'` alone let a
+  typographic quote close the literal (`windowsInlineNotifierArgv`). Activation uses the
   `agetor://` scheme registered under HKCU.
 - "Keep Agetor running in the background" installs an `Agetor.cmd` in the
   user's Startup folder that launches the cross-platform `login-daemon.js`;
@@ -137,33 +187,34 @@ with a real tmux on PATH can still run the POSIX flow.
   dark (`COMPANION_ENABLED` is false unless `AGETOR_COMPANION_BUILD=1`), so the
   macOS-only Secure Enclave key helper is not a dependency of the Windows
   release. A future Windows Companion build needs a DPAPI/CNG-backed key
-  helper; the phone protocol, router and terminal code are platform-neutral.
+  helper; the phone protocol and router are platform-neutral.
   Owner decision 2026-12-08: keep the Companion dark in the Windows release;
   a lit Windows Companion is a separate, security-reviewed project.
 - **Harness stacks.** Login evidence falls back to credential files instead of
   the macOS Keychain; the config mirror, backup and swap paths are
   cross-platform.
-- **Cursor usage.** The quota meter reads the signed-in Cursor IDE's
-  `state.vscdb` on every OS: `%APPDATA%\Cursor\User\globalStorage\state.vscdb`
-  on Windows, `~/Library/Application Support/Cursor/...` on macOS and
-  `~/.config/Cursor/...` on Linux. Browser-cookie import remains unimplemented
-  on every platform; if the IDE is not signed in the meter reports
-  `unavailable` with a reason. Runs are unaffected.
-- **Antigravity, fx, Cursor, OpenCode** run as ACP/HTTP children over stdio and
-  are not tmux-based; their Windows paths are covered by the core suites and
-  the packaged-app smoke test.
+- **Usage meters.** Each meter comes only from the agent's own CLI or SDK (Claude
+  through the host's SDK call, Codex through `codex app-server`, Antigravity
+  through `agy usage`), the same on every OS. There is no Cursor meter, and
+  Agetor reads no login token, browser cookie or IDE database for usage
+  (`src/bun/usage-sources.test.ts`). Runs are unaffected.
+- **Every agent kind** (Claude Code through the Agent SDK, ACP agents, one-shot
+  agents, the OpenCode server) runs under an agent host, as on macOS. Their
+  Windows paths are covered by the `src/bun/host/` suites in `test:win`;
+  [agent-host-qa.md](../qa/agent-host-qa.md) says which packaged-app cases
+  run on Windows and which skip.
 
 ## Tests
 
 macOS keeps the full suite. Windows has two layers:
 
-- `bun run test:win` is the Windows gate: platform/command resolution, capture,
-  core spawn, keep-awake, worktrees, agents, notifier, background derivation,
-  route policy and the app bar. It must stay green. CI runs it on
-  `windows-latest` in the `windows (test:win)` job; `Release Windows` builds
-  the installer there.
+- `bun run test:win` is the Windows gate: platform/command resolution, core
+  spawn, keep-awake, worktrees, agents, notifier, the in-app terminal (`terminal-launch`,
+  `terminals`), the whole agent host folder (`src/bun/host/`), background
+  derivation, route policy and the app bar. It must stay green. CI runs it on `windows-latest` in the
+  `windows (test:win)` job; `Release Windows` builds the installer there.
 - Plain `bun test` runs every cross-platform suite. Suites that depend on
-  POSIX-only fixtures (`/bin/sh` script stubs, tmux sockets, ssh stubs, POSIX
+  POSIX-only fixtures (`/bin/sh` script stubs, unix sockets, ssh stubs, POSIX
   permissions/symlink assumptions, `/tmp` paths) skip explicitly on win32 with
   `const AGETOR_WINDOWS_SKIP = process.platform === "win32"` and
   `test.skipIf(...)` / `describe.skipIf(...)`; they still run on macOS. A
@@ -173,10 +224,7 @@ macOS keeps the full suite. Windows has two layers:
   leaves a directory variable empty can turn a later `rmSync("")` into a
   recursive delete of the current directory on Windows. `rmTestDataDir` also
   refuses an empty path or the cwd/volume root.
-- Current result on Windows 11 x64: `bun test` → 10,667 pass, 5,890 skip,
-  0 fail across 734 files; `bun run test:win` → 760 pass, 25 skip, 0 fail
-  across 17 gate files.
-  The skips are the POSIX-only suites listed by the markers above, not silent
+- The skips are the POSIX-only suites listed by the markers above, not silent
   failures.
 
 When adding a suite, prefer making it cross-platform (use `tmpdir()`,

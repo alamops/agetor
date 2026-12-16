@@ -47,8 +47,8 @@ function readInjectedTheme(): string | undefined {
  * chrome (scrollbars, form controls) that no CSS variable reaches.
  *
  * `setPreference` updates local state immediately (optimistic UI), then
- * persists via `api.setPreference("theme", pref)`. Unlike `onPickDefault`/
- * `onPickTmuxSource` in SettingsDialog.tsx — where a failed save really is
+ * persists via `api.setPreference("theme", pref)`. Unlike `onPickDefault`
+ * in SettingsDialog.tsx — where a failed save really is
  * safe to swallow, because that dialog's `refresh()` re-fetches the
  * persisted value on every open — theme has no such reconcile: App.tsx's
  * preferences fetch runs once at boot (`[]` deps) and SettingsDialog's
@@ -100,7 +100,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     void api.setPreference("theme", next).catch(() => {
       // Roll back the optimistic update and tell the user — see the class
       // doc comment above for why silently swallowing this (as
-      // SettingsDialog's onPickDefault/onPickTmuxSource do) isn't safe here.
+      // SettingsDialog's onPickDefault does) isn't safe here.
       setPreferenceState(previous);
       toast.error("Couldn't save theme preference", {
         description: "Reverted to the previous setting — try again.",

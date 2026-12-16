@@ -118,7 +118,7 @@ import type {
   DictationSettings,
   DictationStatus,
 } from "../../shared/dictation.ts";
-import { TASK_EVENTS_REPLAY_META_EVENT, taskListPath, type TaskDelta, type TaskListOptions } from "../../shared/types.ts";
+import { TASK_EVENTS_REPLAY_META_EVENT, taskListPath, type QueueResponse, type TaskDelta, type TaskListOptions } from "../../shared/types.ts";
 import { isTaskDelta, taskDeltaPath } from "../../shared/task-delta.ts";
 import { parseReplayMeta } from "../../shared/task-stream-resume.ts";
 import type { DiscoveredModel } from "../../shared/model-options.ts";
@@ -263,7 +263,7 @@ export interface HarnessModelMap {
   byHarness: Record<string, DiscoveredModel[]>;
 }
 
-/** Pending multi-question card. Claude's scraper cards omit the Cursor
+/** Pending multi-question card. Claude's cards omit the Cursor
  *  fields; a Cursor `cursor/ask_question` card sets `source: "cursor"`. */
 export interface PendingAskQuestions {
   kind: "ask_questions";
@@ -282,7 +282,7 @@ export interface PendingAskQuestions {
   createdAt: number;
   /** `"opencode"` is an OpenCode v2 form; `"antigravity"` is an `agy` ACP
    *  elicitation form. Both are the same card shape and answer body. */
-  source?: "scraper" | "cursor" | "opencode" | "antigravity";
+  source?: "claude-fake" | "claude-host" | "cursor" | "opencode" | "antigravity";
   /** Form cards: at least one field takes typed free text. */
   allowCustom?: boolean;
   /** OpenCode cards only: Skip may carry a reason the user types. An
@@ -295,10 +295,8 @@ export interface PendingAskQuestions {
   followupCause?: "restart" | "child-exit";
 }
 
-/** Modal the tmux pane scraper detected — typically a plan-mode safety
- *  dialog or another REPL prompt the PreToolUse hook system never sees.
- *  Each `choices[i].key` is the literal keystroke the server will
- *  `tmux send-keys` on click. */
+/** A Claude agent host's request card (a `tmux_prompt`, the kept card name): a permission, plan, MCP link or folder-trust
+ *  question. Each `choices[i].key` is the recorded key the answer route looks up. */
 export interface PendingTmuxPrompt {
   kind: "tmux_prompt";
   id: string;
@@ -308,23 +306,30 @@ export interface PendingTmuxPrompt {
   choices: Array<{ key: string; label: string }>;
   fingerprint: string;
   createdAt: number;
-  /** True when the scraper couldn't parse this modal into choices (footer-
-   *  gated fallback or stuck-turn watchdog) — `choices` is always `[]` in
-   *  that case. The RunPanel renders an "Open in Terminal" fallback card
-   *  instead of choice buttons. */
-  unparsable?: boolean;
-  /** True when the pane's own widget shows no `N.` prefixes, so the card
-   *  hides the synthetic keys too (`matchUnnumberedModal` — issue #298's
-   *  Chrome startup prompt). Display-only: `choices[].key` is still what the
-   *  answer route validates. See `tmuxChoiceLabel`. */
-  hideKeys?: boolean;
-  /** What the card asks of the user (absent ≡ `"choice"`): `"enter"` is an
-   *  Enter-only screen (a Continue button), `"code"` the OAuth code prompt (a
-   *  one-line text box). Both carry empty `choices`. */
-  answerKind?: "choice" | "enter" | "code";
-  /** True when the dialog refused the first confirm and the card was
-   *  re-registered: the first click did not take, choose again. */
-  held?: boolean;
+}
+
+/** What `POST /app/force-quit` does with the running tasks: `keep` leaves every agent host working, `stop` stops them all. */
+export type ForceQuitTasks = "keep" | "stop";
+
+/** One item of `GET /tasks/:id/background-tasks`: a command, monitor, workflow or subagent the task's agent host reports. */
+export interface BackgroundTaskItem {
+  /** The host's task id: what the stop route takes. */
+  id: string;
+  /** The SDK's `task_type`, e.g. `local_bash` (a command), `local_workflow`, `local_agent` (a subagent). */
+  type: string;
+  description: string;
+  runId?: string;
+  subagentType?: string;
+  parentId?: string;
+  /** Claude's own housekeeping: shown nowhere and not stoppable (the stop route answers 409). */
+  ambient: boolean;
+}
+
+/** The answer of `GET /tasks/:id/background-tasks`. */
+export interface BackgroundTasksResponse {
+  tasks: BackgroundTaskItem[];
+  /** How many wake-ups Claude scheduled. */
+  wakeups: number;
 }
 
 /** Body of `POST /tmux-prompts/:id/answer` (the shared exact-one type). */
@@ -1770,18 +1775,6 @@ export const api = {
     }),
   deleteGitHubToken: (host: string) =>
     j<{ ok: true }>(`/github/tokens/${encodeURIComponent(host)}`, { method: "DELETE" }),
-  getTmuxSource: () =>
-    j<{
-      source: "system" | "bundled";
-      bundledAvailable: boolean;
-      bundledPath: string;
-      resolvedBin: string;
-    }>("/tmux-source"),
-  setTmuxSource: (source: "system" | "bundled") =>
-    j<{ ok: true; source: "system" | "bundled" }>("/tmux-source", {
-      method: "POST",
-      body: JSON.stringify({ source }),
-    }),
   listPreferences: () => j<Record<string, string>>("/preferences"),
   setPreference: (key: string, value: string) =>
     j<void>(`/preferences/${encodeURIComponent(key)}`, {
@@ -2071,6 +2064,20 @@ export const api = {
    *  read-only per-subagent tab strip. Polled like `listRuns`; live deltas
    *  also arrive on the task SSE as `stream: "subagent"` events. */
   listSubagents: (taskId: string) => j<Subagent[]>(`/tasks/${taskId}/subagents`),
+  /** End one background agent, monitor or command of the task and leave the main turn running (`POST /tasks/:id/subagents/:subId/stop`).
+   *  404: no such task or tab; 409: this harness cannot stop that item alone; 502: the host did not take the command; 503: reconnecting. */
+  stopSubagent: (taskId: string, subagentId: string) =>
+    j<{ ok: boolean }>(`/tasks/${encodeURIComponent(taskId)}/subagents/${encodeURIComponent(subagentId)}/stop`, { method: "POST" }, { retry: false }),
+  /** The background work the task's agent host reports (`GET /tasks/:id/background-tasks`): commands, monitors, subagents and
+   *  the wake-ups Claude scheduled. 409 when no agent host serves the task in this core. */
+  listBackgroundTasks: (taskId: string) => j<BackgroundTasksResponse>(`/tasks/${encodeURIComponent(taskId)}/background-tasks`),
+  /** Stop one item of that list (`POST /tasks/:id/background-tasks/:bgId/stop`); the main turn goes on. 409: an ambient item or no live host. */
+  stopBackgroundTask: (taskId: string, backgroundTaskId: string) =>
+    j<{ ok: boolean }>(
+      `/tasks/${encodeURIComponent(taskId)}/background-tasks/${encodeURIComponent(backgroundTaskId)}/stop`,
+      { method: "POST" },
+      { retry: false },
+    ),
   /** Everything the task's worktree changed vs its pinned base. Empty `files`
    *  + a `note` when there's no worktree or no diff. */
   getTaskDiff: (taskId: string, repo?: string | null) =>
@@ -2086,14 +2093,10 @@ export const api = {
   cancelRun: (runId: string) =>
     j<{ cancelled: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
   // Mirrors the orchestrator's `SendInputResult` (src/bun/orchestrator.ts) —
-  // keep the two in sync. `withheld`/`savedToBacklog` are only ever present
-  // alongside `delivered: false`: they distinguish "claude is showing a
-  // modal, so the message was withheld and re-stashed into the backlog tray"
-  // from an ordinary delivery failure (run/task not found, worktree restore
-  // failure, …), which carries neither flag.
+  // keep the two in sync.
   sendRunInput: (runId: string, line: string) =>
     // retry: false — a replay would paste a duplicate message into a live
-    // agent tmux session.
+    // agent session.
     j<
       // `unresolvedRefs` = raw `@` tokens the server-side expansion left
       // verbatim. The webview deliberately doesn't render it post-send —
@@ -2101,7 +2104,7 @@ export const api = {
       // `pending: true` (optional): the server returned before the agent spawn
       // finished; the run row already exists (task-details-blank-while-session-restores.md §3.1).
       | { delivered: true; runId: string; unresolvedRefs?: string[]; pending?: true }
-      | { delivered: false; reason: string; withheld?: boolean; savedToBacklog?: boolean }
+      | { delivered: false; reason: string }
     >(
       `/runs/${runId}/input`,
       { method: "POST", body: JSON.stringify({ line }) },
@@ -2148,6 +2151,19 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ order }),
     }),
+
+  // The task's message queue (`queued_inputs`): what was typed that no turn has read yet, and what may not have been
+  // delivered. Every call answers with the queue after the change (`QueueResponse`).
+  getTaskQueue: (taskId: string) => j<QueueResponse>(`/tasks/${taskId}/queue`),
+  /** The waiting messages go in this order (ids); a message that is no longer waiting is a 409. */
+  reorderTaskQueue: (taskId: string, order: string[]) =>
+    j<QueueResponse>(`/tasks/${taskId}/queue`, { method: "PUT", body: JSON.stringify({ order }) }),
+  /** Take a waiting message back, or dismiss one that "may not have been delivered". */
+  removeQueuedMessage: (taskId: string, messageId: string) =>
+    j<QueueResponse>(`/tasks/${taskId}/queue/${messageId}`, { method: "DELETE" }),
+  /** "Send again" on a message that may not have been delivered. */
+  sendQueuedMessageAgain: (taskId: string, messageId: string) =>
+    j<QueueResponse>(`/tasks/${taskId}/queue/${messageId}/send-again`, { method: "POST" }),
 
   // Cursor plans — detected `createPlanToolCall` records on `task.plans`.
   // Every mutation returns the full updated Task so the caller can re-sync.
@@ -2305,16 +2321,6 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
 
-  /**
-   * Open the claude-code task's tmux session in a new Terminal.app window.
-   * Returns the session name on success. Server-side checks the session is
-   * actually live and that the task uses a claude-code harness.
-   */
-  openTmux: (taskId: string) =>
-    j<{ ok: true; sessionName: string }>(`/tasks/${taskId}/open-tmux`, {
-      method: "POST",
-    }),
-
   /** Absolute, TOKEN-LESS URL for an inline thumbnail of a referenced image
    *  path. The route needs the `Authorization` header, which an `<img src>`
    *  can't send, so image consumers pass this to `useAuthedObjectUrl` /
@@ -2419,18 +2425,13 @@ export const api = {
     return body as { path: string; basename: string };
   },
 
-  /** Answer claude's AskUserQuestion (scraper-sourced). One entry per
+  /** Answer claude's AskUserQuestion (an agent host's card). One entry per
    *  question in the original tool input, in the same order.
    *
-   *  Mirrors `sendRunInput`'s shape for the withheld outcome. Two paths can
-   *  withhold: the message fallback (dismissing the modal then delivering the
-   *  answer as a follow-up turn via `sendInput`, which some OTHER blocking modal
-   *  can hold), and the drive of a Claude question with previews, when Claude's
-   *  notes field couldn't be confirmed on screen (`notes-abort`: nothing is sent
-   *  and the answer is saved to the Messages tray). `withheld`/`savedToBacklog`/
-   *  `reason` are only ever present alongside `ok: false` — see
-   *  `/ask-questions/:id/answer` in server.ts. A request for a card that
-   *  another request is still answering is refused 409 (thrown as `ApiError`). */
+   *  `ok: false` means the card was already resolved, or (Cursor, restart
+   *  follow-up) the card could not take the answer; `delivery` says a
+   *  follow-up message was involved. A request for a card that another
+   *  request is still answering is refused 409 (thrown as `ApiError`). */
   skipAskQuestions: (id: string, reason?: string) =>
     j<{ ok: boolean; error?: string }>(`/ask-questions/${id}/answer`, {
       method: "POST",
@@ -2440,14 +2441,8 @@ export const api = {
   answerAskQuestions: (id: string, body: { answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }> }) =>
     j<{
       ok: boolean;
-      withheld?: boolean;
-      savedToBacklog?: boolean;
-      reason?: string;
-      /** The answer text when saving it to the Messages tray failed. */
-      unsavedAnswer?: string;
-      /** Which path delivered (or attempted) the answer: `"drive"` typed it into
-       *  the live modal, `"message"` dismissed the modal and sent a follow-up. */
-      delivery?: "drive" | "message";
+      /** `"message"`: the answer went to a card with no live child as a follow-up message. */
+      delivery?: "message";
     }>(
       `/ask-questions/${id}/answer`,
       {
@@ -2455,13 +2450,11 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  /** Answer a tmux-pane-scraped REPL prompt. `key` must be one of the
-   *  keys advertised on the request — the server validates against the
-   *  recorded set before injecting keystrokes via `tmux send-keys`. */
+  /** Answer a Claude host card (a `tmux_prompt`, the kept card name): `key` must be one of the keys advertised on the
+   *  request, or `reject`. The server validates against the recorded set before the answer goes to the agent host. */
   answerTmuxPrompt: (id: string, body: TmuxPromptAnswerBody) =>
-    // `retry: false`: a replayed answer would type the keys (an Enter, an OAuth
-    // code) into the pane a second time.
-    j<{ ok: boolean; error?: string; held?: boolean }>(`/tmux-prompts/${id}/answer`, {
+    // `retry: false`: a replayed answer is a second answer to the same card.
+    j<{ ok: boolean; error?: string }>(`/tmux-prompts/${id}/answer`, {
       method: "POST",
       body: JSON.stringify(body),
     }, { retry: false }),
@@ -2563,17 +2556,19 @@ export const api = {
     );
   },
 
-  /** Tell the main process to quit despite running tasks. Used by the
-   *  QuitConfirmDialog after the user picks "Quit anyway". Fire-and-forget
-   *  — the response races process exit. `completely` also stops the
-   *  background core ("Quit Agetor Completely", plan §3.6). `retry: false`:
-   *  the process is going away, a replay would only chase a dead socket. */
-  forceQuit: (opts?: { completely?: boolean }) =>
+  /** Tell the main process to quit, with the choice the user made in the
+   *  QuitConfirmDialog: `tasks: "keep"` ("Quit and keep tasks running") leaves
+   *  every agent host working; `"stop"` ("Stop all tasks and quit") stops
+   *  them. Fire-and-forget: the response races process exit. `completely`
+   *  repeats the "Quit Agetor Completely" intent of the `quit_request` that
+   *  raised the dialog (the background core stops too). `retry: false`: the
+   *  process is going away, a replay would only chase a dead socket. */
+  forceQuit: (opts: { tasks: ForceQuitTasks; completely?: boolean }) =>
     j<{ ok: boolean }>(
       "/app/force-quit",
       {
         method: "POST",
-        ...(opts?.completely ? { body: JSON.stringify({ completely: true }) } : {}),
+        body: JSON.stringify({ tasks: opts.tasks, ...(opts.completely ? { completely: true } : {}) }),
       },
       { retry: false },
     ),
@@ -2611,9 +2606,6 @@ export const api = {
     const qs = q.size > 0 ? `?${q.toString()}` : "";
     return j<RemoteLogResult>(`/remote-access/log${qs}`);
   },
-  /** The Mac's Detach button for a phone's terminal on a task. */
-  detachPhoneTerminal: (taskId: string) =>
-    j<{ ok: true; detached: boolean }>(`/tasks/${encodeURIComponent(taskId)}/phone-terminal`, { method: "DELETE" }, { retry: false }),
   /** The name phones show for this Mac (at most 40 characters). */
   setMacName: (name: string) =>
     j<void>("/preferences/remoteMacName", { method: "PUT", body: JSON.stringify({ value: name }) }),

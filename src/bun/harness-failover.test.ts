@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -23,6 +23,12 @@ let restore: () => void;
 let savedClaudeBin: string | undefined;
 let prevHooks: import("./harness-failover.ts").FailoverHooks | null = null;
 const seededTaskIds: string[] = [];
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
@@ -1319,7 +1325,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("discovery first: a CLI catalog decides mod
     const model = "gpt-6-sol";
     const floor = MODEL_MIN_CLI_VERSION.codex?.[model];
     expect(floor).toBeDefined();
-    const binDirLocal = mkdtempSync(path.join("/tmp", "agetor-failover-codexcat-"));
+    const binDirLocal = mkdtempSync(path.join(tmpdir(), "agetor-failover-codexcat-"));
     const stub = path.join(binDirLocal, "codex");
     writeFileSync(stub, '#!/bin/sh\necho "codex-cli 0.100.0"\n', { mode: 0o755 });
     const prevBin = process.env.AGETOR_CODEX_BIN;
@@ -1353,7 +1359,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("discovery first: a CLI catalog decides mod
     const model = "gpt-6-sol";
     const floor = MODEL_MIN_CLI_VERSION.codex?.[model];
     expect(floor).toBeDefined();
-    const binDirLocal = mkdtempSync(path.join("/tmp", "agetor-failover-codexkind-"));
+    const binDirLocal = mkdtempSync(path.join(tmpdir(), "agetor-failover-codexkind-"));
     const stub = path.join(binDirLocal, "codex");
     writeFileSync(stub, '#!/bin/sh\necho "codex-cli 0.100.0"\n', { mode: 0o755 });
     const prevBin = process.env.AGETOR_CODEX_BIN;
@@ -1386,7 +1392,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("discovery first: a CLI catalog decides mod
     const model = "gpt-6-sol";
     const floor = MODEL_MIN_CLI_VERSION.codex?.[model];
     expect(floor).toBeDefined();
-    const binDirLocal = mkdtempSync(path.join("/tmp", "agetor-failover-codexver-"));
+    const binDirLocal = mkdtempSync(path.join(tmpdir(), "agetor-failover-codexver-"));
     const stub = path.join(binDirLocal, "codex");
     writeFileSync(stub, '#!/bin/sh\necho "codex-cli 0.100.0"\n', { mode: 0o755 });
     const prevBin = process.env.AGETOR_CODEX_BIN;
@@ -1677,3 +1683,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("logged-out Claude accounts (claude auth st
     await stacks.harnessStacks.delete(stack.id);
   });
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

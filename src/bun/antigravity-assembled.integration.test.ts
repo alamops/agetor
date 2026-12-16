@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -11,15 +11,25 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // delegated (docs/architecture/pipelines.md). The claude step is the fake
 // driver; nothing here reaches a real CLI.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { rmTestDataDir } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agy-assembled-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
+// Turns here run the stub on real agent hosts: HOME and the other agents' folders are this file's own (S40).
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  process.env.HOME = path.join(DATA_DIR, "pinned-home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "pinned-claude");
+  process.env.CODEX_HOME = path.join(DATA_DIR, "pinned-codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+  // The pipeline case's lead is a (fake-driver) Claude step: with no `.claude.json` here the login pre-flight refuses it.
+  writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json"), "{}");
+}
 // Unique across src/ and e2e/.
 const PORT = 5242;
 
@@ -45,7 +55,6 @@ const ENV: Record<string, string | undefined> = {
   AGETOR_CLAUDE_DRIVER: "fake",
   AGETOR_CLAUDE_BIN: "/bin/echo",
   AGETOR_CLAUDE_ARGS: "",
-  AGETOR_TMUX_BIN: "/bin/echo",
 };
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -97,6 +106,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
+  restorePins();
   rmTestDataDir(DATA_DIR);
 }, 60_000);
 

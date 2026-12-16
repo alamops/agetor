@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { p256 } from "@noble/curves/nist.js";
 import { resolve } from "node:path";
 import { fromHex, toHex, utf8 } from "./bytes.ts";
-import { ALLOWED_DECISIONS, contentHashOf, decisionBytes, terminalAttachBytes, unlockBytes, verifySigned, type DecisionPayload } from "./decision.ts";
+import { ALLOWED_DECISIONS, contentHashOf, decisionBytes, unlockBytes, verifySigned, type DecisionPayload } from "./decision.ts";
 import { signEs256 } from "./es256.ts";
 import { DECISIONS, ParseError } from "./messages.ts";
 import vectors from "../vectors/agetor-decision.json";
@@ -16,10 +16,6 @@ const payload: DecisionPayload = {
   contentHash: contentHashOf(utf8('{"markdown":"plan","revision":2}')), decision: "approve", comment: null, ts: 1795560000000,
 };
 const unlock = { kind: "unlock" as const, sessionHash: "01".repeat(32), expiresAt: 1795560600000 };
-const attach = {
-  v: 1 as const, kind: "terminal-attach" as const, deviceId: "ab".repeat(16), sessionHash: "01".repeat(32), challenge: "02".repeat(16),
-  taskId: "9a1f", tmuxSession: "agetor-0123456789ab", contentHash: contentHashOf(utf8("terminal")), ts: 1795560000000,
-};
 
 function build() {
   return {
@@ -28,7 +24,6 @@ function build() {
     approvePublic: toHex(PUB),
     decision: { payload, canonical: toHex(decisionBytes(payload)), sig: toHex(signEs256(SK, decisionBytes(payload))) },
     unlock: { payload: unlock, canonical: toHex(unlockBytes(unlock)), sig: toHex(signEs256(SK, unlockBytes(unlock))) },
-    terminalAttach: { payload: attach, canonical: toHex(terminalAttachBytes(attach)), sig: toHex(signEs256(SK, terminalAttachBytes(attach))) },
   };
 }
 
@@ -44,7 +39,6 @@ describe("signed decisions", () => {
   test("the vector signatures verify under the approve key", () => {
     expect(verifySigned("decision", vectors.decision.payload, vectors.decision.sig, fromHex(vectors.approvePublic))).toBe(true);
     expect(verifySigned("unlock", vectors.unlock.payload, vectors.unlock.sig, fromHex(vectors.approvePublic))).toBe(true);
-    expect(verifySigned("terminal-attach", vectors.terminalAttach.payload, vectors.terminalAttach.sig, fromHex(vectors.approvePublic))).toBe(true);
   });
 
   test("the canonical bytes sort keys and carry exactly the payload", () => {

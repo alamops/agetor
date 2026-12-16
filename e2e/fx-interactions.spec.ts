@@ -10,7 +10,7 @@ import { effortField, modelField, openMore, pickHarness, type PickerHandle } fro
  * Mirrors three prompt-embedded fake-driver markers exported from
  * `src/bun/agents.ts` (kept as literals, not imports — same rationale as
  * `todo-progress.spec.ts`'s identical comment: `src/bun/*.ts` pulls in
- * `bun:sqlite`/tmux-driver modules that Node's ESM loader, which is what
+ * `bun:sqlite`-dependent modules that Node's ESM loader, which is what
  * runs Playwright's own test process as opposed to the `bun` runtime the
  * headless backend under test runs on, can't resolve — a `bun:`-scheme
  * specifier 404s the whole test file).
