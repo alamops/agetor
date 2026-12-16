@@ -437,7 +437,10 @@ describe.skipIf(WINDOWS_SKIP)("§3.4: which run a turn ends", () => {
     const first = (await messagesOf(id)).find((m) => m.raw === "hang here __stub_hang__")!;
     await untilFolded(session, id, "never read: folded behind the hang");
     session.runs[0]!.stopRequested = true;
+    const folded = (await messagesOf(id)).find((m) => m.raw === "never read: folded behind the hang")!;
     await session.__injectRecordForTest(turnRecord({ uuids: [first.id] }));
+    // what the host records once the turn Stop interrupted has ended (`doEnd`): the run settles with its unread list
+    await session.__injectRecordForTest({ seq: nextSeq(), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [folded.id] } } as never);
     await until(async () => (await runs.get(runId))?.status !== "running", 10_000, "the stopped run to end");
     await until(async () => (await trayTexts(id)).includes("never read: folded behind the hang"), 10_000, "the unread message in the tray");
     // the host is alive: only what waited moved (hostMayRead), nothing was delivered by the move

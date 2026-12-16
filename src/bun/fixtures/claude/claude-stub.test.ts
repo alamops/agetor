@@ -895,9 +895,11 @@ describe("F14: foreground commands, background_tasks and stop_task", () => {
     expect(reply.subtype).toBe("success");
     const stopped = await stub.until((o) => o.find((m) => m.subtype === "task_notification"));
     expect(stopped).toMatchObject({ task_id: started.task_id, status: "stopped" });
-    const changed = stub.of("system", "background_tasks_changed");
-    expect((changed.at(-1)!.tasks as Msg[])).toEqual([]);
+    // The empty level signal is its own line after the notification: wait for it, a loaded runner may not have read it yet.
+    const emptied = await stub.until((o) => o.find((m) => m.subtype === "background_tasks_changed" && (m.tasks as Msg[]).length === 0));
+    expect(emptied.tasks).toEqual([]);
     await new Promise((r) => setTimeout(r, 900)); // well past the original end time
+    expect(stub.of("system", "background_tasks_changed").at(-1)).toBe(emptied); // nothing listed the task again
     expect(stub.of("system", "task_notification").map((m) => m.status)).toEqual(["stopped"]);
     expect(stub.results()).toHaveLength(1); // no follow-up turn
     const unknown = await stub.request("stop_task", { task_id: "nope" });

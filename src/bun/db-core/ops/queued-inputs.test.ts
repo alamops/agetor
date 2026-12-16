@@ -204,6 +204,31 @@ describe("state changes (one place, a transition table)", () => {
     expect(q.list(taskId, { includeDelivered: true }).length).toBe(DELIVERED_KEPT);
   });
 
+  test("a row delivered by a run that is still running is not pruned, so its Stop can still hand it back", () => {
+    const { id: taskId } = mkTask();
+    const run = makeRun(taskId);
+    runs.insert(run);
+    const old = enqueue(taskId, "read early");
+    q.markSending(old.id, run.id);
+    db.run(`UPDATE queued_inputs SET created_at = 1 WHERE id = ?`, [old.id]); // older than every row below
+    expect(q.markDelivered(old.id, run.id)).toMatchObject({ state: "delivered", deliveredRunId: run.id });
+    for (let i = 0; i < DELIVERED_KEPT; i++) {
+      const m = enqueue(taskId, `new${i}`);
+      q.markSending(m.id, "r");
+      q.markDelivered(m.id);
+    }
+    expect(q.get(old.id)).toMatchObject({ state: "delivered" }); // without the guard: pruned, and the revoke below finds nothing
+    expect(q.revokeDelivery(old.id, run.id)).toMatchObject({ state: "queued" });
+    // once its run has ended, a delivered row is pruned as any other
+    expect(q.markSending(old.id, run.id)).toMatchObject({ state: "sending" });
+    q.markDelivered(old.id, run.id);
+    runs.update(run.id, { status: "cancelled", endedAt: Date.now() });
+    const last = enqueue(taskId, "last");
+    q.markSending(last.id, "r");
+    q.markDelivered(last.id);
+    expect(q.get(old.id)).toBeNull();
+  });
+
   test("listByState reads across tasks", () => {
     const t1 = mkTask();
     const t2 = mkTask();
