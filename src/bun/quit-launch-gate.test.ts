@@ -7,7 +7,7 @@ import { createQuitLaunchGate, type QuitLaunchGateDeps } from "./quit-launch-gat
 function harness(opts: { pending: number; requeueThrows?: boolean }) {
   let pending = opts.pending;
   let resolveWait: ((settled: boolean) => void) | null = null;
-  const calls = { freezes: 0, waits: [] as number[], requeues: [] as Array<{ completely: boolean }>, logs: [] as string[] };
+  const calls = { freezes: 0, waits: [] as number[], requeues: [] as Array<{ completely: boolean; tasks: string }>, logs: [] as string[] };
   const deps: QuitLaunchGateDeps = {
     launchesInFlight: () => pending,
     waitForLaunchesToSettle: (timeoutMs) => {
@@ -61,7 +61,7 @@ describe("createQuitLaunchGate", () => {
 
     h.setPending(0);
     await h.settle(true);
-    expect(h.calls.requeues).toEqual([{ completely: false }]);
+    expect(h.calls.requeues).toEqual([{ completely: false, tasks: "keep" }]);
     expect(h.gate.isWaiting()).toBe(false);
 
     // The re-issued quit's before-quit: let through, even with a launch that
@@ -78,14 +78,14 @@ describe("createQuitLaunchGate", () => {
     expect(h.gate.holdQuit(true)).toBe(true);
     expect(h.calls.waits).toHaveLength(1);
     await h.settle(true);
-    expect(h.calls.requeues).toEqual([{ completely: true }]);
+    expect(h.calls.requeues).toEqual([{ completely: true, tasks: "keep" }]);
   });
 
   test("the bound running out still re-issues the quit (and says so)", async () => {
     const h = harness({ pending: 1 });
     expect(h.gate.holdQuit(true)).toBe(true);
     await h.settle(false);
-    expect(h.calls.requeues).toEqual([{ completely: true }]);
+    expect(h.calls.requeues).toEqual([{ completely: true, tasks: "keep" }]);
     expect(h.calls.logs.some((m) => m.includes("quitting anyway"))).toBe(true);
   });
 
@@ -96,5 +96,14 @@ describe("createQuitLaunchGate", () => {
     expect(h.gate.isWaiting()).toBe(false);
     h.setPending(0);
     expect(h.gate.holdQuit(false)).toBe(false);
+  });
+
+  test("a 'stop' choice asked for while waiting is kept for the re-issued quit, and a later 'keep' never takes it back", async () => {
+    const h = harness({ pending: 1 });
+    expect(h.gate.holdQuit(false, "keep")).toBe(true);
+    expect(h.gate.holdQuit(false, "stop")).toBe(true);
+    expect(h.gate.holdQuit(false, "keep")).toBe(true);
+    await h.settle(true);
+    expect(h.calls.requeues).toEqual([{ completely: false, tasks: "stop" }]);
   });
 });

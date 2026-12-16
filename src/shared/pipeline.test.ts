@@ -3950,7 +3950,7 @@ describe("composeHelperResultsMessage", () => {
 
   test("an error line that names the product is replaced; a blocked helper's own reason is passed on", () => {
     for (const raw of [
-      "tmux session agetor-0123456789ab ended unexpectedly",
+      "session agetor-0123456789ab ended unexpectedly",
       "Agetor is handing its work over to another process — try again in a moment",
       "claude not found — set AGETOR_CLAUDE_BIN",
       "ENOENT: /Users/x/.agetor/worktrees/abc",

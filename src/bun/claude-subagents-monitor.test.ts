@@ -1330,7 +1330,7 @@ test("a Monitor event dispatched live with the line's timestamp and then read by
   await w.pump(t0);
   expect(subagents.get(id)!.status).toBe("running");
 
-  // claude-tmux's live tailer sees the enqueue line first and forwards the raw
+  // The Claude session tailer (claude-session-tailer.ts) sees the enqueue line first and forwards the raw
   // payload PLUS the line's own timestamp (orchestrator handler → this export);
   // the watcher's scan then reads the very same bytes on its next pump. Both
   // must derive the same time-bucketed line_uuid, or the tab shows the event

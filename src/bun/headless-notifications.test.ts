@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -163,7 +163,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("column", () => {
       title: "API error — retry", body: "Fix bug · claude-code", taskId: "t1", kind: "api-error",
     });
     expect(col("session-died")).toMatchObject({ title: "Session ended", kind: "session-ended" });
-    expect(col("unknown-command")).toMatchObject({ title: "Message not delivered", kind: "unknown-command" });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("approval and an unset reason are the generic blocked → Waiting on you", () => {
@@ -519,6 +518,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline human gates", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("harness stacks", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a succeeded turn held on the agent host's background work is silent (T33 F-D)", () => {
+    expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "succeeded", reason: "held", ts: 1 })).toBeNull();
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("an old run's harness-swap/exhausted failure is silent", () => {
     expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "failed", reason: "harness-swap", ts: 1 })).toBeNull();
     expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "failed", reason: "harness-exhausted", ts: 1 })).toBeNull();

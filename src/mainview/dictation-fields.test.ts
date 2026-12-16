@@ -169,7 +169,6 @@ const EXCLUSIONS: readonly Exclusion[] = [
   { file: "pipelines/StepPanel.tsx", tag: "Input", hint: 'data-testid="pipeline-step-edge-label"', count: 1, reason: "a transition's label" },
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-url"', count: 1, reason: "a repository URL: an address" },
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-dest"', count: 1, reason: "a destination path" },
-  { file: "kanban/TmuxPromptAnswerControls.tsx", tag: "Input", hint: 'data-testid="tmux-prompt-code-input"', count: 1, reason: "the OAuth sign-in code pasted from the browser: a token" },
   { file: "kanban/GitHubDialog.tsx", tag: "Input", hint: "value={row.value}", count: 1, reason: "a workflow dispatch input's value: exact text for a CI job" },
   { file: "kanban/WorktreeOptions.tsx", tag: "Input", hint: 'data-testid="locked-branch"', count: 1, reason: "a locked, read-only branch name" },
 ];
@@ -184,7 +183,6 @@ interface ForbiddenField {
 const FORBIDDEN_FIELDS: readonly ForbiddenField[] = [
   { file: "settings/SettingsDialog.tsx", hint: "value={envText}", what: "the harness environment-variables textarea" },
   { file: "bundle/ImportBundleDialog.tsx", hint: 'data-testid="bundle-import-paste"', what: "the bundle JSON textarea" },
-  { file: "kanban/TmuxPromptAnswerControls.tsx", hint: 'data-testid="tmux-prompt-code-input"', what: "the OAuth code input" },
   { file: "settings/DictationSection.tsx", hint: 'id="dictation-words"', what: "the Dictation words box" },
 ];
 
@@ -200,7 +198,6 @@ const NO_DICTATE_FILES: readonly string[] = [
   "settings/GitHubTokensSection.tsx",
   "settings/AntigravitySignInField.tsx",
   "bundle/ImportBundleDialog.tsx",
-  "kanban/TmuxPromptAnswerControls.tsx",
 ];
 
 /** The shared primitives themselves: they forward `dictate`, so they are not scanned as call sites. */
@@ -885,11 +882,10 @@ describe("dictation field guard: it fails on a broken tree", () => {
     expect(analyze(REAL).some((v) => v.rule === "identifier-prop")).toBe(false);
   });
 
-  test("a mic on the environment textarea, the bundle JSON box, the OAuth code input and the words box", () => {
+  test("a mic on the environment textarea, the bundle JSON box and the words box", () => {
     const cases: Array<[string, string, string, string]> = [
       ["settings/SettingsDialog.tsx", "Textarea", "value={envText}", "env"],
       ["bundle/ImportBundleDialog.tsx", "Textarea", 'data-testid="bundle-import-paste"', "bundle"],
-      ["kanban/TmuxPromptAnswerControls.tsx", "Input", 'data-testid="tmux-prompt-code-input"', "oauth"],
       ["settings/DictationSection.tsx", "Textarea", 'id="dictation-words"', "words"],
     ];
     for (const [file, tagName, hint, label] of cases) {

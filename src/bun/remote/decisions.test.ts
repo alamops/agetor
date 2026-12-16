@@ -24,7 +24,6 @@ const sources: ContentSources = {
   fxPermission: async () => null,
   gate: async () => ({ handoffs: [], nextStepIds: gateNext, mode: "auto" }),
   fxResume: async () => null,
-  terminal: async () => ({ ok: true }),
 };
 
 const PLAN: ContentTarget = { kind: "plan", taskId: "t1", planId: "p1" };
@@ -176,13 +175,13 @@ describe("check 4: the content", () => {
 
   test("a card answered on the Mac in between (it no longer exists) is refused", async () => {
     const r = rig();
-    const tmux: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "q1" };
+    const card: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "q1" };
     const gone = createDecisions({ sources: { ...sources, tmuxCard: async () => null } });
     void gone;
     const live = createDecisions({ sources: { ...sources, tmuxCard: (() => { let n = 0; return async () => (n++ === 0 ? { question: "Proceed?", choices: [{ key: "1", label: "Yes" }], mode: "ask", answerKind: "choice" } : null); })() }, now: () => r.now.t });
-    const issued = await live.issueChallenge(principal(), tmux);
-    const p = r.payloadFor(issued, tmux, { decision: "allow-once" });
-    expect(await code(live.verifyDecision(principal(), r.sign(p), tmux))).toBe("content-changed");
+    const issued = await live.issueChallenge(principal(), card);
+    const p = r.payloadFor(issued, card, { decision: "allow-once" });
+    expect(await code(live.verifyDecision(principal(), r.sign(p), card))).toBe("content-changed");
   });
 
   test("a signed hash that is simply wrong is refused", async () => {
@@ -200,9 +199,9 @@ describe("check 5: the decision is valid for the target", () => {
     expect(await code(r.d.verifyDecision(principal(), r.sign(r.payloadFor(a, PLAN, { decision: "accept" })), PLAN))).toBe("decision");
     const b = await r.d.issueChallenge(principal(), GATE);
     expect(await code(r.d.verifyDecision(principal(), r.sign(r.payloadFor(b, GATE, { decision: "approve" })), GATE))).toBe("decision");
-    const tmux: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "q1" };
-    const c = await r.d.issueChallenge(principal(), tmux);
-    expect(await code(r.d.verifyDecision(principal(), r.sign(r.payloadFor(c, tmux, { decision: "resume" })), tmux))).toBe("decision");
+    const card: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "q1" };
+    const c = await r.d.issueChallenge(principal(), card);
+    expect(await code(r.d.verifyDecision(principal(), r.sign(r.payloadFor(c, card, { decision: "resume" })), card))).toBe("decision");
   });
 });
 

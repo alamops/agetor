@@ -6,8 +6,8 @@ import {
   type TerminalLaunchChild,
 } from "./terminal-launch.ts";
 
-// The wait contract of the two Terminal.app routes (open-tmux and the
-// harness open-terminal). The headline case is the slow launch: osascript
+// The wait contract of the Terminal.app launch (the harness
+// open-terminal route). The headline case is the slow launch: osascript
 // blocked on macOS's one-time Automation consent prompt must be left running
 // (the window opens once the user allows it), never killed at the ceiling.
 
@@ -66,13 +66,13 @@ test("awaitTerminalLaunch — still running at the ceiling is pending and the ch
 test("awaitTerminalLaunch — a late non-zero exit after the ceiling is logged, with stderr", async () => {
   const { child, finish } = fakeChild("not authorized (-1743)");
   const warnings: string[] = [];
-  const out = await awaitTerminalLaunch(child, { label: "attaching to tmux session \"agetor-x\"", waitMs: 20, warn: (m) => warnings.push(m) });
+  const out = await awaitTerminalLaunch(child, { label: "opening a terminal for \"agetor-x\"", waitMs: 20, warn: (m) => warnings.push(m) });
   expect(out).toEqual({ kind: "pending" });
   expect(warnings).toEqual([]);
   finish(1);
   await Bun.sleep(10);
   expect(warnings).toHaveLength(1);
-  expect(warnings[0]).toContain("osascript exited 1 after 20ms while attaching to tmux session \"agetor-x\": not authorized (-1743)");
+  expect(warnings[0]).toContain("osascript exited 1 after 20ms while opening a terminal for \"agetor-x\": not authorized (-1743)");
 });
 
 test("TERMINAL_LAUNCH_WAIT_MS keeps the 5 s ceiling the routes have always used", () => {

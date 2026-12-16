@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -1568,7 +1568,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("parseCursorModels: the fixture is grouped into
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCursor: --list-models output from a stub binary is parsed through the grouping parser", async () => {
   __testing.resetForTests();
-  const listing = path.join(mkdtempSync(path.join("/tmp", "agetor-cursor-list-")), "list.txt");
+  const listing = path.join(mkdtempSync(path.join(tmpdir(), "agetor-cursor-list-")), "list.txt");
   writeFileSync(listing, "Available models\n\ngpt-7-low - GPT-7 Low\ngpt-7-high - GPT-7 High\ngpt-7-high-fast - GPT-7 High Fast\n");
   const bin = plantBin("cursor-agent", `cat "${listing}"`);
   await withEnvOverride("AGETOR_CURSOR_BIN", bin, async () => {
@@ -1586,7 +1586,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCursor: --list-models output from a st
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCopilot: ACP models win when a cwd is given; the kill switch and an empty answer fall back to help config", async () => {
-  const dir = mkdtempSync(path.join("/tmp", "agetor-copilot-disc-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-copilot-disc-"));
   const reply = path.join(dir, "reply.json");
   writeFileSync(
     reply,
@@ -1619,7 +1619,7 @@ done
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("discoverClaude: no target (or a skipped one) never spawns; a target runs the initialize probe", async () => {
-  const dir = mkdtempSync(path.join("/tmp", "agetor-claude-disc-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-claude-disc-"));
   const marker = path.join(dir, "ran");
   const response = path.join(dir, "init.json");
   writeFileSync(response, JSON.stringify(JSON.parse(fixtureText("claude-init-2.1.326.json"))));
@@ -1684,7 +1684,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("seedDiscoveryCache fills a slot until a probe 
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("kindTargets is resolved inside the queued run, so a later change is honoured", async () => {
   __testing.resetForTests();
-  const dir = mkdtempSync(path.join("/tmp", "agetor-claude-late-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-claude-late-"));
   const bin = path.join(dir, "claude");
   writeFileSync(
     bin,

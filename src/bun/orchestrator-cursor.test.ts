@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -10,7 +10,7 @@ import path from "node:path";
 
 // db.ts captures AGETOR_DATA_DIR at first import.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cursor-orch-"));
-// Drive cursor through the in-process fake (no tmux, no real CLI). The fake
+// Drive cursor through the in-process fake (no real CLI). The fake
 // emits canned chunks and calls onSessionId with a synthetic session id, so we
 // can exercise the orchestrator's cursor session bookkeeping + multi-turn
 // routing deterministically.
@@ -54,10 +54,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (cursor) defaults model to Grok 4.7
   expect(created.task.column).toBe("backlog");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) sets tmux_session + persists the session id as cursor_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) runs on an agent host (no terminal session) + persists the session id as cursor_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("cursor", true);
 
   const created = await createTask({
@@ -77,8 +76,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) sets tmux_session + persist
   await settle();
   const list = runs.listForTask(taskId);
   expect(list.length).toBe(1);
-  // All three agent kinds host their run in a per-task tmux session.
-  expect(list[0]?.tmuxSession).toBe(sessionNameFor(taskId));
+  // A Cursor run lives in an agent host: its row names no terminal session.
+  expect(list[0]?.tmuxSession).toBeNull();
   // The fake delivers a synthetic session id via onSessionId → cursor_session_id.
   expect(list[0]?.cursorSessionId).toBe(`fake-cursor-session-${taskId}`);
   expect(list[0]?.claudeSessionId).toBeNull();
@@ -314,7 +313,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask (cursor) mid-turn does not crash on
   // Delete while the fake turn is still in flight. `makeFakeAgent.kill()`
   // clears its pending timers, so no chunk can land on the cascade-deleted
   // run row (the old behavior threw SQLITE_CONSTRAINT_FOREIGNKEY from
-  // runs.appendEvent). Note the equivalent guard for the REAL tmux drivers
+  // runs.appendEvent). Note the equivalent guard for the REAL drivers
   // (a buffered chunk racing dropSession + cascade-delete) is still an open
   // follow-up in makeChunkHandler/appendEvent.
   await expect(deleteTask(taskId)).resolves.toBeUndefined();

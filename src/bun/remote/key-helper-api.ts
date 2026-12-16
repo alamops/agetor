@@ -77,7 +77,7 @@ export interface PairCompleteArgs {
 }
 
 export interface PairCompleteResult {
-  /** The level the owner chose in the window (Respond preselected; Configure needs a second confirmation). The signature covers it. */
+  /** The level the owner chose in the window (Respond preselected. The real pairing window does not offer Configure; the fake and the core still accept it, with a second confirmation). The signature covers it. */
   level: RemoteLevel;
   /** The canonical JSON the registry key signed. The core re-derives it and compares before storing. */
   entry: string;

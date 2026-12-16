@@ -7,8 +7,8 @@
 import type { AgentKind } from "./types.ts";
 
 /**
- * Same tmux-imsg-cap constraint documented in `src/bun/agents.ts` next to the
- * (re-exported) constant of the same name: gemini's one-shot tmux launch has
+ * Same argv-size cap documented in `src/bun/agents.ts` next to the
+ * (re-exported) constant of the same name: gemini's one-shot launch has
  * no deferred-paste fallback for an oversized prompt, so anything above this
  * budget must be caught before spawn rather than mis-delivered.
  */

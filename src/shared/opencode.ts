@@ -79,7 +79,7 @@ export function effectiveOpencodeServer(a: {
  */
 export type OpencodeTurnServer = OpencodeServerMode | "agetor";
 
-/** How an OpenCode turn is carried: the agetor-owned HTTP server, or one-shot `opencode run` in tmux. */
+/** How an OpenCode turn is carried: the agetor-owned HTTP server, or one-shot `opencode run` on a host. */
 export type OpencodeTransport = "server" | "run";
 
 /**
@@ -205,7 +205,7 @@ export function opencodeQuotaHint(err: unknown, message: string, model?: string 
     "a Go subscription runs the opencode-go/… models, labelled (OpenCode Go) in the model picker — switch the task's model to one of those.";
 }
 
-/** The D-9 status line a failed resume posts before the fresh session (the one copy agents.ts, opencode-tmux.ts and opencode-driver.ts share). */
+/** The D-9 status line a failed resume posts before the fresh session (the one copy agents.ts, opencode-run.ts and opencode-driver.ts share). */
 export function opencodeResumeFailedStatusLine(sessionId: string): string {
   return `couldn't resume OpenCode session ${sessionId.slice(0, 8)}… — starting a fresh session`;
 }

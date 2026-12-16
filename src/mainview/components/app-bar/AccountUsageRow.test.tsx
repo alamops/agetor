@@ -32,7 +32,7 @@ function quota(o: Partial<HarnessQuota> = {}): HarnessQuota {
     kind: "claude-code",
     planType: "max",
     status: "ok",
-    source: "api",
+    source: "sdk",
     fetchedAtMs: NOW - 120_000,
     meters: [
       { id: "five_hour", label: "Session (5h)", usedPercent: 42, resetsAtMs: NOW + 3 * HOUR },
@@ -57,8 +57,26 @@ describe("AccountUsageRow placeholders", () => {
   });
 
   test("a snapshot with no meters shows the provider's reason, or a default", () => {
-    expect(html({ quota: quota({ meters: [], status: "unavailable", reason: "No Cursor cookie" }) })).toContain("No Cursor cookie");
+    expect(html({ quota: quota({ meters: [], status: "unavailable", reason: "No usage data for this account yet" }) })).toContain("No usage data for this account yet");
     expect(html({ quota: quota({ meters: [], reason: null }) })).toContain("No usage data");
+  });
+});
+
+describe("AccountUsageRow for a kind with no usage source", () => {
+  // `usageSupported` comes from USAGE_SUPPORTED_KINDS (lib/harness-bar.ts); Cursor is not in it any more.
+  test("a Cursor row shows no meter and no Refresh button, even with a leftover snapshot", () => {
+    const markup = html({ kind: "cursor", harnessId: "cursor", label: "Cursor", usageSupported: false, quota: quota({ harnessId: "cursor", kind: "cursor" }) });
+    expect(markup).toContain("Usage tracking isn&#x27;t supported for this harness yet.");
+    expect(markup).not.toContain('aria-label="Refresh usage"');
+    expect(markup).not.toContain("Session (5h)");
+    expect(markup).not.toContain(">42%<");
+    expect(markup).not.toContain("updated");
+  });
+
+  test("the same snapshot on a supported kind does show its meters and Refresh", () => {
+    const markup = html({ quota: quota() });
+    expect(markup).toContain(">42%<");
+    expect(markup).toContain('aria-label="Refresh usage"');
   });
 });
 

@@ -7,6 +7,8 @@ import {
   sortSubagentTabs,
   anySubagentRunning,
   MAX_VISIBLE_TABS,
+  canStopSubagentTab,
+  stopSubagentLabel,
 } from "./subagent-tabs.ts";
 
 function sub(
@@ -263,4 +265,45 @@ test("shouldShowSubagentTabs: an OpenCode child stays visible after the turn, wh
   // A finished Claude subagent alongside still collapses only without one.
   expect(shouldShowSubagentTabs([sub("c", "completed")], false)).toBe(false);
   expect(shouldShowSubagentTabs([sub("c", "completed"), sub("o", "completed", 1, "opencode_subagent")], false)).toBe(true);
+});
+
+// ── Stop on a tab: shown only where the harness can end one item ───────────
+
+test("canStopSubagentTab: a running Claude subagent, monitor, background command and OpenCode subagent can be stopped alone", () => {
+  for (const kind of ["subagent", "monitor", "bg_session", "opencode_subagent"] as const) {
+    expect(canStopSubagentTab(sub("a", "running", 0, kind))).toBe(true);
+  }
+});
+
+test("canStopSubagentTab: a subagent of an `opencode run` turn has no child session to interrupt, so no button (S49)", () => {
+  // The `run` transport (OpenCode 1.x, AGETOR_OPENCODE_TRANSPORT=run) records the tool call that launched the child
+  // (`registerOpencodeSubagent`); the server transport records none (`registerOpencodeChildSession`).
+  const fromRun: Subagent = { ...sub("a", "running", 0, "opencode_subagent"), toolUseId: "call_abc" };
+  const fromServer: Subagent = { ...sub("b", "running", 0, "opencode_subagent"), toolUseId: null };
+  expect(canStopSubagentTab(fromRun)).toBe(false);
+  expect(canStopSubagentTab(fromServer)).toBe(true);
+  // A Claude subagent carries the id of its Agent call too, and stays stoppable.
+  expect(canStopSubagentTab({ ...sub("c", "running"), toolUseId: "toolu_1" })).toBe(true);
+});
+
+test("canStopSubagentTab: Copilot and Antigravity subagents stop with the task only", () => {
+  expect(canStopSubagentTab(sub("a", "running", 0, "copilot_subagent"))).toBe(false);
+  expect(canStopSubagentTab(sub("a", "running", 0, "antigravity_subagent"))).toBe(false);
+});
+
+test("canStopSubagentTab: a workflow stops as a whole, not one of its agents, and its container has no tab", () => {
+  expect(canStopSubagentTab(sub("a", "running", 0, "workflow_agent"))).toBe(false);
+  expect(canStopSubagentTab(container("w", "running"))).toBe(false);
+});
+
+test("canStopSubagentTab: a finished item has nothing to stop", () => {
+  for (const status of ["completed", "failed", "cancelled", "orphaned"] as const) {
+    expect(canStopSubagentTab(sub("a", status))).toBe(false);
+  }
+});
+
+test("stopSubagentLabel names the tab so two Stop buttons differ", () => {
+  expect(stopSubagentLabel({ parentKind: "subagent", agentType: "Explore", description: "scan the repo" })).toBe("Stop Explore: scan the repo");
+  expect(stopSubagentLabel({ parentKind: "bg_session", agentType: "shell", description: null })).toBe("Stop background shell");
+  expect(stopSubagentLabel({ parentKind: "monitor", agentType: "monitor", description: "monitor" })).toBe("Stop monitor");
 });

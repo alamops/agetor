@@ -1,3 +1,4 @@
+import { answerHostPrompt, answerHostQuestions, hostCardOf, noteSdkTaskColumnChanged, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -57,8 +58,9 @@ import { notificationTargetTaskId } from "./notification-hooks.ts";
 import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
-import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
+import { legacyNoteFor } from "./legacy-tmux/index.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -110,6 +112,7 @@ import { buildTaskDelta } from "./task-delta-route.ts";
 import { readDragPasteboardPaths } from "./drag-pasteboard.ts";
 import { listGitHubTokens, setGitHubToken, deleteGitHubToken } from "./github-tokens.ts";
 import {
+  answerFakeClaudeAsk,
   buildHarnessTerminalCommand,
   harnessEnv,
   isValidEnvKey,
@@ -117,34 +120,10 @@ import {
   toTerminalAppleScript,
 } from "./agents.ts";
 import type { UpdaterSnapshot } from "./updater.ts";
-import {
-  bundledTmuxAvailable,
-  bundledTmuxPath,
-  getTmuxSource,
-  isBundledTmuxBin,
-  resolveTmuxBin,
-  setTmuxSource,
-  terminfoDirsFor,
-  TMUX_SOURCE_KEY,
-  tmuxSocketArgs,
-  type TmuxSource,
-} from "./tmux-resolution.ts";
-import { buildTmuxAttachCommand } from "./tmux-attach.ts";
 import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
-import { IS_WINDOWS } from "./platform.ts";
-import {
-  answerTmuxPromptInPane,
-  dismissAskModalForMessage,
-  driveAskAnswers,
-  healWindowSize,
-  jsonlPathFor,
-  rebuildEventsFromJsonl,
-  resolveAskCard,
-  sessionExists,
-  sessionNameFor,
-  type PromptAction,
-} from "./claude-tmux.ts";
-import { formatAnswersMessage, planAskAnswers } from "./claude-questions.ts";
+import { rebuildEventsFromJsonl } from "./claude-session-tailer.ts";
+import { questionAnswer } from "./claude-cards.ts";
+import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
   GitAccessError,
@@ -163,7 +142,6 @@ import {
   repoRoot,
 } from "./worktree.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
-import { oauthCodeErrorText, validateOAuthCode } from "../shared/oauth-code.ts";
 import {
   attachSocket,
   closeTerminal,
@@ -263,13 +241,10 @@ import {
   normalizeReplyText,
   opencodeAskAnswerFromBody,
   recordCursorAskToolResult,
-  answerTmuxPrompt,
   findFxPermissionById,
   findTmuxPromptById,
   getAskQuestionsById,
   listPendingForTask,
-  TMUX_CODE_ANSWER,
-  TMUX_ENTER_ANSWER,
   pendingCountsByTask,
   type AskQuestionsAnswer,
 } from "./interactions.ts";
@@ -334,9 +309,10 @@ import type {
   MirrorRestoreResult,
   SwitchAccountRefusal,
   SwitchAccountResult,
+  QuitTasksChoice,
 } from "../shared/types.ts";
-import { REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
-import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, subscribeAppEvents } from "./quit-guard.ts";
+import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
+import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
@@ -442,7 +418,7 @@ async function withRunningSubagents(t: Task): Promise<Task & { runningSubagents:
   // `stalledSince` rides the same decoration: transient in-memory server
   // state (the turn-stall watchdog's mark) that the DB-derived Task can't
   // carry — see stall-registry.ts.
-  return { ...t, runningSubagents, stalledSince: stalledSince(t.id) };
+  return { ...t, runningSubagents, stalledSince: stalledSince(t.id), queuedInputs: await queuedInputViews(t.id) };
 }
 
 /** `GET /tasks`'s `archived` and `keep` params (`TaskListArchived`). An
@@ -703,6 +679,14 @@ function unauthorized(req: Request): Response {
   );
 }
 
+/** `runs` with the note of any run an earlier build started that this core still follows (`legacyNote`, never stored). */
+export function withLegacyNotes<T extends { id: string }>(list: T[]): Array<T & { legacyNote?: string }> {
+  return list.map((r) => {
+    const note = legacyNoteFor(r.id);
+    return note === null ? r : { ...r, legacyNote: note };
+  });
+}
+
 // Who may call what is decided ONCE, before any handler runs, by the route
 // policy walker (`applyRoutePolicy` over `ROUTE_POLICY`, route-policy.ts): it
 // resolves the caller from the Authorization header (master → "app", CLI token
@@ -741,7 +725,7 @@ function authed<F extends (req: any) => Response | Promise<Response>>(fn: F): F 
  *  `agetor answer` at once) is refused before it can type into the pane: the
  *  drive's identity check can't tell an Enter-only or code screen from the
  *  same screen still on the pane a moment after the first answer. */
-const tmuxAnswersInFlight = new Set<string>();
+const cardAnswersInFlight = new Set<string>();
 
 const WS_TICKET_TTL_MS = 30_000;
 const wsTickets = new Map<string, { terminalId: string; expiresAt: number }>();
@@ -918,6 +902,13 @@ async function backlogGuard(req: { params: { id: string } } & Request): Promise<
     );
   }
   return null;
+}
+
+/** The answer of a queue route: the queue after the change, or the refusal's status and text. */
+function queueRouteResponse(req: Request, result: QueueRouteResult): Response {
+  return result.ok
+    ? json({ queuedInputs: result.queuedInputs }, { headers: corsHeaders(req) })
+    : json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
 }
 
 /** Shared precondition for the cursor-plan-mutation routes (PATCH edit,
@@ -1963,7 +1954,7 @@ async function previewFile(req: Request, opts: { followSymlinks: boolean; twin: 
   });
 }
 
-/** The device, log, preview and phone-terminal routes answer this when the build ships without the Companion. */
+/** The device, log and preview routes answer this when the build ships without the Companion. */
 function companionUnavailable(req: Request): Response {
   return json({ error: "the Companion is not available in this build", code: "companion-unavailable" }, { status: 404, headers: corsHeaders(req) });
 }
@@ -1983,7 +1974,7 @@ export function startApiServer(
      *  core, `"handoff"` is the app taking the port over (a login-item core
      *  parks instead of exiting). Without it the route keeps its original
      *  remove-creds-and-exit behavior. */
-    onShutdownRequest?: (mode: "stop" | "handoff") => void;
+    onShutdownRequest?: (mode: "stop" | "handoff", opts?: { stopTasks?: boolean }) => void;
     /** Resolves once the caller's boot restore is done (boot-gate.ts). Until
      *  then every route but the ownership probes waits, so a core can bind —
      *  claim the port, take it over from a live core — before it restores. */
@@ -4803,22 +4794,6 @@ export function startApiServer(
             await preferences.set(req.params.key, cleaned);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
-          if (req.params.key === TMUX_SOURCE_KEY) {
-            // Which tmux binary the core runs belongs to the desktop-only
-            // `POST /tmux-source`; this generic key route must not be a way
-            // around that for the CLI token. The app caller goes through the
-            // same validation and `setTmuxSource`, so the in-memory cache
-            // `resolveTmuxBin()` reads never disagrees with the stored value.
-            if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
-            if (body.value !== "system" && body.value !== "bundled") {
-              return json({ error: "source must be 'system' or 'bundled'" }, { status: 400, headers: corsHeaders(req) });
-            }
-            if (body.value === "bundled" && !bundledTmuxAvailable()) {
-              return json({ error: "bundled tmux is not available in this build" }, { status: 409, headers: corsHeaders(req) });
-            }
-            await setTmuxSource(body.value);
-            return new Response(null, { status: 204, headers: corsHeaders(req) });
-          }
           if (req.params.key === KEEP_AWAKE_PREF) {
             // Validated and normalized rather than stored opaquely: the value
             // selects a behavior, and the in-memory controller applies it now
@@ -4828,6 +4803,8 @@ export function startApiServer(
             const next = parseKeepAwakePreference(body.value);
             await preferences.set(KEEP_AWAKE_PREF, next);
             applyKeepAwakePreferenceWrite(next, (m) => console.log(m));
+            // Idle Claude sessions follow it too: "tasks" and "off" end the idle ones now (docs/architecture/agent-host.md).
+            setIdleSessionsFollow(next);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
           await preferences.set(req.params.key, body.value);
@@ -4844,7 +4821,7 @@ export function startApiServer(
       // so every other database call (nearly every request) waits for its
       // duration (the stats' `compactEstimateSec`). It is refused while any
       // run is live — a stalled writer would freeze the streaming transcripts
-      // and miss tmux/JSONL events — and while a retention pass is mid-yield
+      // and miss transcript events — and while a retention pass is mid-yield
       // (its writes would interleave with the rebuild). Opts out of the idle
       // timeout: a large database can take minutes.
       "/db/compact": {
@@ -5035,45 +5012,6 @@ export function startApiServer(
           // when the process goes away.
           void native.updates.apply();
           return json({ ok: true }, { headers: corsHeaders(req) });
-        }),
-      },
-
-      // tmux source: which binary drives the claude-code harness. The UI
-      // reads this to render the install dialog + settings toggle. Writing
-      // here flips the preference; the next `checkAllHarnesses()` call
-      // (polled on `/agents` every 2s) reflects the change.
-      "/tmux-source": {
-        GET: authed((req) =>
-          json(
-            {
-              source: getTmuxSource(),
-              bundledAvailable: bundledTmuxAvailable(),
-              bundledPath: bundledTmuxPath(),
-              resolvedBin: resolveTmuxBin(),
-            },
-            { headers: corsHeaders(req) },
-          )),
-        POST: authed(async (req) => {
-          const body = (await req.json().catch(() => ({}))) as { source?: unknown };
-          if (body.source !== "system" && body.source !== "bundled") {
-            return json(
-              { error: "source must be 'system' or 'bundled'" },
-              { status: 400, headers: corsHeaders(req) },
-            );
-          }
-          // Reject if bundled is requested but the binary isn't present in
-          // this build. The dialog already disables that option client-side,
-          // so this is belt-and-suspenders: prevents the preference from
-          // falling out of sync with reality if any future client misses the
-          // disabled check.
-          if (body.source === "bundled" && !bundledTmuxAvailable()) {
-            return json(
-              { error: "bundled tmux is not available in this build" },
-              { status: 409, headers: corsHeaders(req) },
-            );
-          }
-          await setTmuxSource(body.source as TmuxSource);
-          return json({ ok: true, source: body.source }, { headers: corsHeaders(req) });
         }),
       },
 
@@ -6447,8 +6385,8 @@ export function startApiServer(
       "/harnesses/:id/usage/refresh": {
         POST: authed(async (req) => {
           const force = new URL(req.url).searchParams.get("force");
-          // Forced is the stronger call (it skips the floor and consents to
-          // the Cursor IDE read), so an unknown value never falls into it.
+          // Forced is the stronger call (it skips the freshness floor), so an
+          // unknown value never falls into it.
           if (force !== null && force !== "0" && force !== "1") {
             return json({ error: "force must be 0 or 1" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -6495,8 +6433,7 @@ export function startApiServer(
       // interactive prompt. This is the supported way to authenticate or
       // inspect a multi-account alias: `claude /login` run in this shell
       // writes credentials against the alias's own config dir, exactly as a
-      // real run would. macOS-only (osascript + Terminal.app), same as
-      // `/tasks/:id/open-tmux`.
+      // real run would. macOS-only (osascript + Terminal.app).
       "/harnesses/:id/open-terminal": {
         POST: authed(async (req) => {
           const harness = await harnesses.getByIdOrKind(req.params.id);
@@ -7155,6 +7092,9 @@ export function startApiServer(
             if (before.column === "blocked" && updated.column !== "blocked") {
               removeTaskNotification(req.params.id, UNBLOCKED_REMOVAL_KINDS);
             }
+            // A card moved to Done keeps no idle Claude session: an idle one ends now, a working one once it is idle
+            // (docs/architecture/agent-host.md, "Idle Claude sessions").
+            if (updated.column === "done" && before.column !== "done") noteSdkTaskColumnChanged(req.params.id);
             // Moving a card out of `blocked` (or off an all-exhausted stack)
             // is the user taking the task back: an armed quota-reset retry
             // must not fire later and pull it into `running` again. Cancels
@@ -7320,7 +7260,7 @@ export function startApiServer(
           // the next owner, not a bad request.
           const status = !("error" in result)
             ? 200
-            : result.code === "imported-session"
+            : result.code === "imported-session" || result.code === "legacy-session"
             ? 409
             : result.code === "launches-frozen"
             ? 503
@@ -7835,7 +7775,8 @@ export function startApiServer(
       },
 
       "/tasks/:id/runs": {
-        GET: authed(async (req) => json(await runs.listForTask(req.params.id), { headers: corsHeaders(req) })),
+        // A run an earlier build started (followed from its process, §7.5) carries `legacyNote`: the panel shows it.
+        GET: authed(async (req) => json(withLegacyNotes(await runs.listForTask(req.params.id)), { headers: corsHeaders(req) })),
       },
 
       // Snapshot of the background/sub agents tracked for a task — drives the
@@ -7843,6 +7784,43 @@ export function startApiServer(
       // as a backstop to the live `subagent` SSE deltas.
       "/tasks/:id/subagents": {
         GET: authed(async (req) => json(await subagents.listForTask(req.params.id), { headers: corsHeaders(req) })),
+      },
+
+      // The background work an agent host reports for a Claude task: its `tasks` list (a subagent, a command, a monitor;
+      // ambient items marked) and the wake-ups Claude scheduled. This list, not the transcript, is what holds the card in
+      // Running (docs/architecture/harness-claude-code.md). 404: no such task; 409: no agent host serves it in this core.
+      "/tasks/:id/background-tasks": {
+        GET: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
+          const list = backgroundTasksOf(req.params.id);
+          if (!list) return json({ error: "no agent host serves this task" }, { status: 409, headers: corsHeaders(req) });
+          return json(list, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Stop one subagent or command of a task's agent host (the host's `stop-task`); the main turn goes on. The id is one
+      // `GET /tasks/:id/background-tasks` lists now. 404: the task or that background task is not there; 409: no live host,
+      // or an ambient item; 503: the host is being reconnected; 502: the host did not take the command.
+      "/tasks/:id/background-tasks/:bgId/stop": {
+        POST: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
+          const res = await stopBackgroundTask(req.params.id, req.params.bgId);
+          if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status, headers: corsHeaders(req) });
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Stop one tab of a task: a subagent (or a command or monitor the run panel lists as a tab). The same mechanism as the
+      // route above (the host's `stop-task`); the main turn goes on. 200 `{ok:true}` once the host took it and confirmed;
+      // otherwise `{error}`: 404 the subagent is not known, 409 it is not running or this harness cannot stop one item,
+      // 503 the host is being reconnected, 502 the host did not confirm.
+      "/tasks/:id/subagents/:subId/stop": {
+        POST: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
+          const res = await stopSubagent(req.params.id, req.params.subId);
+          if (!res.ok) return json({ error: res.error }, { status: res.status, headers: corsHeaders(req) });
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
       },
 
       // Everything the task's worktree changed vs its pinned base ref. Returns
@@ -7922,112 +7900,6 @@ export function startApiServer(
               etag: result.etag,
             },
           });
-        }),
-      },
-
-      // Open the task's claude-code tmux session in a new Terminal.app window.
-      // The session name is deterministic (`agetor-<taskId-prefix>`) so we can
-      // look it up without consulting the run row. We probe tmux availability
-      // and session liveness up-front so the UI gets a clear, distinct error
-      // for each failure mode instead of an empty Terminal that immediately
-      // errors with "can't find session".
-      "/tasks/:id/open-tmux": {
-        POST: authed(async (req) => {
-          const task = await tasks.get(req.params.id);
-          if (!task) {
-            return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
-          }
-          const harness = await harnesses.getByIdOrKind(task.agent);
-          if (harness?.kind !== "claude-code") {
-            return json(
-              { error: "tmux attach is only available for claude-code tasks" },
-              { status: 400, headers: corsHeaders(req) },
-            );
-          }
-          const sessionName = sessionNameFor(task.id);
-          // Distinguish "tmux missing" from "session missing" — both would
-          // otherwise look like sessionExists() === false and tell the user
-          // to restart the task, which doesn't help when the real problem
-          // is the tmux binary itself. Mirror the resolution path used by
-          // checkHarness so the same install hint applies.
-          const tmuxBin = resolveTmuxBin();
-          const tmuxPath = path.isAbsolute(tmuxBin)
-            ? (existsSync(tmuxBin) ? tmuxBin : null)
-            : Bun.which(tmuxBin, { PATH: process.env.PATH });
-          if (!tmuxPath) {
-            return json(
-              {
-                error: IS_WINDOWS
-                  ? "tmux binary not found — install psmux (winget install psmux) or enable the bundled tmux in Settings"
-                  : "tmux binary not found — install tmux (brew install tmux) or enable the bundled tmux in Settings",
-                sessionName,
-                reason: "tmux-missing",
-              },
-              { status: 503, headers: corsHeaders(req) },
-            );
-          }
-          if (!(await sessionExists(task.id))) {
-            return json(
-              {
-                error: `no live tmux session "${sessionName}" — start (or send a message to) the task first`,
-                sessionName,
-                reason: "session-missing",
-              },
-              { status: 404, headers: corsHeaders(req) },
-            );
-          }
-          // Heal a stuck `window-size manual` pin (a prior crash mid pane-grow)
-          // before attaching, so the client's own size wins instead of being
-          // confined to whatever the pin left behind — see `healWindowSize`.
-          // Best-effort: intentionally not awaited — must not block or delay
-          // the attach below. `healWindowSize` never throws (it only awaits
-          // `tmux()`, which itself never throws — see its doc comment), so
-          // this fire-and-forget can't produce an unhandled rejection.
-          // `assumeAlive`: `sessionExists(task.id)` was just checked above, so
-          // skip the internal probe's duplicate round-trip.
-          void healWindowSize(task.id, { assumeAlive: true });
-          // Build the attach command through the pure builder so the exact
-          // string is unit-tested (src/bun/tmux-attach.test.ts): POSIX quoting
-          // for every interpolated value, an optional TERMINFO_DIRS prefix for
-          // the BUNDLED binary only, and a stay-open fallback instead of
-          // `exec` — a failed attach must not close the window (issue #298).
-          let proc: ReturnType<typeof Bun.spawn>;
-          if (IS_WINDOWS) {
-            proc = spawnWindowsTerminal([tmuxPath, ...tmuxSocketArgs(), "attach", "-t", sessionName]);
-          } else {
-            const terminfoDirs = isBundledTmuxBin(tmuxPath) ? terminfoDirsFor(tmuxPath) : null;
-            const command = buildTmuxAttachCommand({
-              tmuxPath,
-              socketArgs: tmuxSocketArgs(),
-              sessionName,
-              terminfoDirs,
-            });
-            const script = toTerminalAppleScript(command);
-            // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
-            proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
-              stdout: "ignore",
-              stderr: "pipe",
-              env: childEnv(),
-            });
-          }
-          // Await the launch so the UI gets real feedback (same contract as
-          // `/harnesses/:id/open-terminal` above, shared through
-          // `awaitTerminalLaunch`). `do script` returns as soon as Terminal
-          // accepts the command — it does NOT wait for the attach itself — so
-          // this resolves quickly on success and fails fast when Automation
-          // permission is denied. Past the ceiling the child is left running
-          // (it is usually waiting on the first-use Automation consent prompt)
-          // and the route answers ok; the in-shell fallback covers the attach.
-          const launch = await awaitTerminalLaunch(proc, {
-            label: `attaching to tmux session "${sessionName}"`,
-          });
-          if (launch.kind === "failed") {
-            return json(
-              { error: terminalLaunchErrorMessage(launch), sessionName },
-              { status: 502, headers: corsHeaders(req) },
-            );
-          }
-          return json({ ok: true, sessionName }, { headers: corsHeaders(req) });
         }),
       },
 
@@ -8542,27 +8414,17 @@ export function startApiServer(
         }),
       },
 
-      // ─── Interactions: claude built-in AskUserQuestion (scraper-sourced) ──
-      // The native modal is live on the tmux pane; there's no promise. Plan
-      // the keystrokes from the user's picks and drive them into the modal
-      // (planAskAnswers + driveAskAnswers, which verifies-and-retries the
-      // review-screen confirm rather than trusting send-keys exit codes). A
-      // typed custom answer is driven too: it is typed into the modal's native
-      // `Type something` row (or, beside a pick in the preview layout, Claude's
-      // own notes field) and verified on the pane before Enter; line breaks are
-      // allowed. Only what can't be driven — over-long or control-character
-      // custom text, text with no pick for a question with no `Type something`
-      // row (the preview layout), an unknown option, an arity mismatch — falls back to
-      // Esc'ing the modal (dismissAskModalForMessage, which verifies the modal
-      // left the pane and clears any leftover composer draft) and posting the
-      // answer as a normal follow-up turn. The same fallback runs when the drive returns
-      // `"typed-abort"`: the typed step couldn't be delivered or verified, so
-      // the modal (now holding stray text) is dismissed and the answer goes as
-      // a follow-up message instead. A drive that returns `"notes-abort"` could not
-      // confirm Claude's notes field or that its cursor is on the picked option:
-      // nothing is sent to Claude, the answer text is
-      // saved to the task's Messages tray (`withheld`, `savedToBacklog`). Then drop
-      // the card.
+      // ─── Interactions: question cards (AskUserQuestion and the other agents' forms) ──
+      // One route answers every kind of question card; the card's `source`
+      // picks the path. A question a Claude agent host holds open gets an
+      // `answer` command (the host writes the `answered` record itself, which
+      // withdraws the card). An Antigravity elicitation form, an OpenCode form
+      // and a Cursor question each release the driver's awaiter with the
+      // answer mapped to that agent's wire shape; a Cursor card whose child has
+      // exited takes the answer as a follow-up message instead. The fake
+      // Claude driver's question (tests and e2e only) is answered the same way
+      // as a host's. A card that closed meanwhile returns `{ ok: false }` and
+      // the UI drops it.
       "/ask-questions/:id/answer": {
         POST: authed(async (req) => {
           const body = (await req.json().catch(() => ({}))) as Partial<AskQuestionsAnswer> & { skip?: unknown };
@@ -8576,6 +8438,14 @@ export function startApiServer(
             custom: typeof a?.custom === "string" ? a.custom : undefined,
           }));
           const pending = getAskQuestionsById(req.params.id);
+          if (pending && pending.source === "claude-host") {
+            // A question an agent host holds open: the host gets an
+            // `answer` command and writes the `answered` record itself, which withdraws the card.
+            const sent = await answerHostQuestions(req.params.id, { answers: sanitised, skip: body.skip === true });
+            if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
+            if (!sent.ok) return json({ error: sent.error }, { status: sent.status, headers: corsHeaders(req) });
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }
           if (pending && pending.source === "antigravity") {
             // An ACP elicitation form: the answer body is the OpenCode one, and
             // answering releases the driver's awaiter. No in-flight claim: there
@@ -8753,305 +8623,89 @@ export function startApiServer(
           if (sanitised.length === 0) {
             return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (pending.source === "scraper") {
-            // Claimed synchronously, before the first answer-delivery await: a
-            // second request for the same card must not send keys or a
-            // message. The loser gets a 409 here, before touching anything
-            // else — same contract as the plan-approve route's claim.
-            if (askAnswersInFlight.has(req.params.id)) {
-              return json(
-                { error: "this question is already being answered" },
-                { status: 409, headers: corsHeaders(req) },
-              );
-            }
-            askAnswersInFlight.add(req.params.id);
-            try {
-              const specs = pending.questions.map((q) => ({
-                question: q.question,
-                multiSelect: !!q.multiSelect,
-                options: q.options.map((o) => o.label),
-                hasTypeRow: q.hasTypeRow,
-              }));
-              const plan = planAskAnswers(specs, sanitised);
-              let ok = false;
-              // Only the message-mode fallback routes through `sendInput`
-              // (which is the only thing capable of reporting a withhold — the
-              // "drive" path types keys straight into an already-open modal via
-              // tmux send-keys, with no composer paste for a blocking modal to
-              // hold up). Left undefined on a successful/failed drive; the
-              // response only carries these when the fallback actually ran.
-              let withheld: true | undefined;
-              let savedToBacklog: boolean | undefined;
-              let reason: string | undefined;
-              // The answer text when it did not reach the Messages tray. The card is
-              // dropped all the same (its modal may be past the first question), so the
-              // client keeps the words.
-              let unsavedAnswer: string | undefined;
-              // Which path actually delivered (or attempted) the answer — lets
-              // the UI word a failure toast accurately.
-              let delivery: "drive" | "message" = "drive";
-              // Message-mode fallback — shared by the planner's `mode: "message"`
-              // and a drive that aborted its typed step (`"typed-abort"`):
-              // dismiss the native modal, then deliver the answer as a follow-up
-              // turn.
-              const deliverAsMessage = async (): Promise<void> => {
-                delivery = "message";
-                // Escape the modal, verify it left the pane and clear any
-                // leftover draft from claude's composer before pasting, so the
-                // paste isn't eaten by a dismissing modal or appended to stray
-                // typed text. When a clean composer can't be reached, do NOT
-                // paste: the card still resolves below and the scraper
-                // re-collects a modal that is still open.
-                const clean = await dismissAskModalForMessage(pending.taskId);
-                if (!clean) {
-                  ok = false;
-                  reason = "the question modal could not be dismissed cleanly — answer it in the terminal";
-                  return;
-                }
-                const r = await sendInput(pending.runId, formatAnswersMessage(specs, sanitised));
-                ok = r.delivered;
-                // A withheld paste (e.g. a DIFFERENT blocking modal came up
-                // while the Escape above was settling) must not read to the UI
-                // as an ordinary failure with no indication the answer was
-                // safely saved to the backlog tray rather than lost outright.
-                // Thread the full shape through so the UI can toast the
-                // informational "saved to backlog" framing exactly like
-                // `sendRunInput`'s withheld branch, instead of a bare error.
-                if (!r.delivered) {
-                  withheld = r.withheld;
-                  savedToBacklog = r.savedToBacklog;
-                  reason = r.reason;
-                }
-              };
-              // `"notes-abort"`: the drive could not confirm Claude's notes field or the picked option. Nothing is
-              // sent to Claude (no Escape, no message): the answer text goes to the task's
-              // Messages tray so the user's words are not lost, and the response says so.
-              const saveWithheldNotes = async (): Promise<void> => {
-                const text = formatAnswersMessage(specs, sanitised);
-                let saved = false;
-                try {
-                  saved = (await dbOp("orchestrator.restashText", [pending.taskId, text])) === "saved";
-                } catch (err) {
-                  // Unknown is not "saved": never claim a save the tray did not confirm.
-                  console.warn("[agetor] notes-abort: could not save the answer to the Messages tray:", err);
-                }
-                ok = false;
-                if (saved) {
-                  withheld = true;
-                  savedToBacklog = true;
-                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray";
-                } else {
-                  // Not in the tray (the write failed, or the task is archived or gone):
-                  // the text goes back to the client instead.
-                  savedToBacklog = false;
-                  unsavedAnswer = text;
-                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent, and your answer couldn't be saved to the Messages tray";
-                }
-              };
-              if (plan.mode === "drive") {
-                const driven = await driveAskAnswers(pending.taskId, plan);
-                if (driven === "typed-abort") {
-                  await deliverAsMessage();
-                } else if (driven === "notes-abort") {
-                  await saveWithheldNotes();
-                } else {
-                  ok = driven;
-                }
-              } else {
-                await deliverAsMessage();
-              }
-              // Drop the card either way — including a withheld answer. On the
-              // fallback path the Escape above dismissed the ORIGINAL
-              // AskUserQuestion modal; a withhold there means some OTHER
-              // blocking modal came up while delivering the follow-up turn, an
-              // unrelated problem the "saved to backlog" toast covers. On the
-              // drive path no Escape is sent, and a FAILED drive can leave the
-              // modal still open: `resolveAskCard` also clears the session's
-              // `askCardId` tracker, so the scraper re-collects a fresh card on
-              // its next tick (without clearing it, the `!askCardId` gate would
-              // block re-registration and strand the modal with no card).
-              resolveAskCard(req.params.id, pending.taskId);
-              return json({ ok, withheld, savedToBacklog, reason, unsavedAnswer, delivery }, { headers: corsHeaders(req) });
-            } finally {
-              askAnswersInFlight.delete(req.params.id);
-            }
+          if (pending.source === "claude-fake") {
+            // The fake Claude driver's question (tests and e2e only): the answer is built exactly as it is for an agent host
+            // (`questionAnswer`: the picks, and a note beside a pick as that question's annotation) and handed to the fake
+            // turn that holds the card. Nothing is awaited here, so a second submit finds the card already gone.
+            const made = questionAnswer(pending.questions.map((q) => q.question), { answers: sanitised, skip: body.skip === true });
+            if (!made.ok) return json({ error: made.error }, { status: 400, headers: corsHeaders(req) });
+            const ok = answerFakeClaudeAsk(req.params.id, made.answer);
+            return json({ ok }, { headers: corsHeaders(req) });
           }
-          // No scraper-sourced card matched this id (and there are no
-          // hook-sourced ask cards any more) — nothing to drive.
+          // No card of a source this route answers matched this id: nothing to answer.
           return json({ ok: false }, { headers: corsHeaders(req) });
         }),
       },
 
-      // ─── Interactions: tmux pane scraper (catch-all REPL prompts) ────
-      // The scraper detects modals the PreToolUse hook never sees
-      // (plan-mode safety dialogs that bypass hooks, `/login`, model
-      // picker, …). Answering ships the chosen key — typically a single
-      // digit — back into the tmux pane via send-keys so claude reads
-      // it as the user's keypress and dismisses the modal.
+      // ─── Interactions: Claude cards (`tmux_prompt`, the kept name) ───
+      // Every Claude run is on an agent host, so a card here is a host's request (permission, plan, MCP link) or the
+      // folder-trust question of a run that has no host yet. The route and the card kind keep their names: the app, the
+      // CLI, the TUI and the phone answer through them.
       "/tmux-prompts/:id/answer": {
         POST: authed(async (req) => {
           const body = (await req.json().catch(() => ({}))) as {
             key?: unknown;
             reject?: unknown;
-            enter?: unknown;
-            code?: unknown;
           };
           const pending = findTmuxPromptById(req.params.id);
           if (!pending) {
-            // Either the prompt was auto-cancelled (scraper saw the pane
-            // change) or the id is unknown. Either way return ok:false so
-            // the UI can drop the card on its next poll.
+            // The card was withdrawn (its request ended) or the id is unknown. Either way return ok:false so the UI can
+            // drop the card on its next poll.
             return json({ ok: false }, { headers: corsHeaders(req) });
           }
-          // Closed allow-list. EXACTLY one of `key` (a recorded choice),
-          // `reject`, `enter` (an Enter-only card) or `code` (the OAuth code
-          // card). Anything else is a 400 that never echoes a submitted value:
-          // a key here becomes a keystroke in the user's REPL, and `code` is
-          // free text typed into it.
-          const given = [body.key, body.reject, body.enter, body.code].filter((v) => v !== undefined).length;
+          // Closed allow-list: EXACTLY one of `key` (a recorded choice) or `reject`. Anything else is a 400 that never
+          // echoes a submitted value.
+          const given = [body.key, body.reject].filter((v) => v !== undefined).length;
           if (given !== 1) {
-            return json({ error: "exactly one of key, reject, enter or code" }, { status: 400, headers: corsHeaders(req) });
+            return json({ error: "exactly one of key or reject" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (tmuxAnswersInFlight.has(pending.id)) {
+          if (cardAnswersInFlight.has(pending.id)) {
             // `code` tells the clients this 409 apart from "the prompt changed".
             return json(
               { ok: false, error: "this prompt is already being answered", code: "answer-in-flight" },
               { status: 409, headers: corsHeaders(req) },
             );
           }
-          tmuxAnswersInFlight.add(pending.id);
+          cardAnswersInFlight.add(pending.id);
           try {
-            const cardKind = pending.answerKind ?? "choice";
-            // Reject: the user wants none of the options. Esc the modal and drop
-            // the card. Once no card is pending the message box re-enables, so
-            // the user sends their redirect as a normal, separate turn — no
-            // in-flight Esc-then-send interrupt (which is what corrupts the run
-            // accounting). The modal having been Esc'd, the message reaches claude.
-            // The Escape goes through the same live-pane drive as every answer:
-            // only while the pane still shows THIS card (an Escape on a pane that
-            // moved on would interrupt claude's turn), and a failed send leaves
-            // the card up.
-            let action: PromptAction;
-            let sentinel: string;
-            if (body.reject !== undefined) {
-              if (body.reject !== true) {
-                return json({ error: "reject must be true" }, { status: 400, headers: corsHeaders(req) });
-              }
-              action = { kind: "reject" };
-              sentinel = "__external__";
-            } else if (body.enter !== undefined) {
-              if (body.enter !== true || cardKind !== "enter") {
-                return json({ error: "this prompt does not take Enter" }, { status: 400, headers: corsHeaders(req) });
-              }
-              action = { kind: "enter" };
-              sentinel = TMUX_ENTER_ANSWER;
-            } else if (body.code !== undefined) {
-              if (cardKind !== "code") {
-                return json({ error: "this prompt does not take a code" }, { status: 400, headers: corsHeaders(req) });
-              }
-              const checked = validateOAuthCode(body.code);
-              if (!checked.ok) {
-                // A fixed sentence per error code: the value is never quoted back.
-                return json({ error: oauthCodeErrorText(checked.error) }, { status: 400, headers: corsHeaders(req) });
-              }
-              action = { kind: "code", code: checked.code };
-              sentinel = TMUX_CODE_ANSWER;
-            } else {
-              const key = typeof body.key === "string" ? body.key : "";
-              if (!key) {
-                return json({ error: "key required" }, { status: 400, headers: corsHeaders(req) });
-              }
-              if (cardKind !== "choice") {
-                return json({ error: "this prompt takes no choice" }, { status: 400, headers: corsHeaders(req) });
-              }
-              // Reject anything not in the recorded choice set — the request
-              // ships the exact keys we want the user to be able to send, and
-              // the UI is the only legitimate caller, so an unknown key here
-              // is an attempt to inject arbitrary keystrokes. Letting it
-              // through would let any code that reaches this endpoint type
-              // into the user's REPL.
-              if (!pending.choices.some((c) => c.key === key)) {
-                return json(
-                  { error: `key '${key}' is not one of the registered choices` },
-                  { status: 400, headers: corsHeaders(req) },
-                );
-              }
-              action = { kind: "choice", key };
-              sentinel = key;
+            const choice = {
+              ...(typeof body.key === "string" ? { key: body.key } : {}),
+              ...(body.reject === true ? { reject: true } : {}),
+            };
+            if (body.reject !== undefined && body.reject !== true) {
+              return json({ error: "reject must be true" }, { status: 400, headers: corsHeaders(req) });
             }
-            // Drive tmux FIRST. If the session is gone or send-keys
-            // fails, we must not resolve the interaction — doing so would
-            // remove the card from the UI while leaving claude paused on
-            // the modal. The user clicks "Yes", the card vanishes, and
-            // nothing actually happens. Surface the failure so the UI
-            // can leave the card up for retry.
-            if (!(await sessionExists(pending.taskId))) {
-              return json(
-                { ok: false, error: "tmux session is gone — cancel the run and start a new one" },
-                { status: 410, headers: corsHeaders(req) },
-              );
+            // The folder-trust question of a run that has no host yet: "Trust" or "Don't trust", by the row's label.
+            const trusted = await answerTrustCard(pending.id, choice);
+            if (trusted) {
+              if (!trusted.ok) return json({ ok: false, error: trusted.error }, { status: trusted.status, headers: corsHeaders(req) });
+              return json({ ok: true }, { headers: corsHeaders(req) });
             }
-            const driven = await answerTmuxPromptInPane(pending, action);
-            if (!driven.ok) {
-              if (driven.reason === "no-session") {
-                return json(
-                  { ok: false, error: "tmux session is gone — cancel the run and start a new one" },
-                  { status: 410, headers: corsHeaders(req) },
-                );
-              }
-              if (driven.reason === "dialog-changed") {
-                return json(
-                  { ok: false, error: "the prompt changed on screen — the card will refresh" },
-                  { status: 409, headers: corsHeaders(req) },
-                );
-              }
-              if (driven.reason === "wrong-kind") {
-                return json({ error: "this prompt does not take that answer" }, { status: 400, headers: corsHeaders(req) });
-              }
-              if (driven.reason === "field-not-empty") {
-                // A fixed sentence: whatever is in the field is never quoted.
-                return json(
-                  {
-                    ok: false,
-                    error: "Claude's code field already has text in it — clear it in the terminal, then answer again",
-                    code: "field-not-empty",
-                  },
-                  { status: 409, headers: corsHeaders(req) },
-                );
-              }
-              return json(
-                { ok: false, error: "failed to deliver keystroke to tmux" },
-                { status: 500, headers: corsHeaders(req) },
-              );
+            if (hostCardOf(pending.id)) {
+              // A card an agent host holds open: an `answer` command with a fixed id, so a second click is the same
+              // command. The host's `answered` record withdraws the card.
+              const sent = await answerHostPrompt(pending.id, choice);
+              if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
+              if (!sent.ok) return json({ ok: false, error: sent.error }, { status: sent.status, headers: corsHeaders(req) });
+              return json({ ok: true }, { headers: corsHeaders(req) });
             }
-            // The drive already stamped the fingerprint as just-answered on the
-            // session that received the keys, so the next scrape tick (which may
-            // catch the modal still on screen mid-repaint) doesn't register a
-            // ghost duplicate. See `markTmuxPromptAnswered`.
-            // A refused confirm already replaced this card with a held one. The
-            // card may also have been settled while the add-dir drive verified the
-            // dialog left (the boot poller / scraper sweeps a card whose dialog is
-            // gone): the keys were delivered, so that is still a success, never
-            // `{ ok: false }` (which the CLI and TUI print as "failed").
-            if (!driven.recarded) answerTmuxPrompt(req.params.id, { key: sentinel });
-            // `held`: claude refused the confirm and the card came back; the CLI
-            // and TUI say so instead of "answered" (the app sees the new card).
-            return json({ ok: true, ...(driven.recarded ? { held: true } : {}) }, { headers: corsHeaders(req) });
+            // A card no host holds: its run ended and its host is gone, so the answer has nowhere to go.
+            return json({ ok: false }, { headers: corsHeaders(req) });
           } finally {
-            tmuxAnswersInFlight.delete(pending.id);
+            cardAnswersInFlight.delete(pending.id);
           }
         }),
       },
 
       // ─── Interactions: fx ACP permission requests ────────────────────
       // fx's `session/request_permission` blocks the driver's in-process
-      // awaiter (`fx-acp.ts`) until we resolve it here — unlike the tmux
-      // kinds above there is no pane and no keystroke leg; resolving the
+      // awaiter (`fx-acp.ts`) until we resolve it here — unlike the
+      // host-card kinds above there is no pane and no keystroke leg; resolving the
       // interaction directly unblocks the awaiter, which sends the ACP
       // JSON-RPC response back to the fx child.
       //
       // Not-found and lost-race outcomes return `{ ok: false }` at HTTP 200,
-      // mirroring the tmux-prompt sibling above: either the request was
+      // mirroring the `tmux_prompt` sibling above: either the request was
       // already resolved by someone else (a concurrent answer, or fx
       // auto-cancelling) or the id is unknown, and in both cases the UI
       // should just drop the card on its next poll rather than treat it as
@@ -9103,7 +8757,7 @@ export function startApiServer(
             return json({ error: "optionId required" }, { status: 400, headers: corsHeaders(req) });
           }
           // Reject anything not in the recorded option set — mirrors the
-          // tmux route's key validation: the request ships the exact
+          // `tmux_prompt` route's key validation: the request ships the exact
           // option ids fx offered, and an unknown id here is an attempt
           // to inject an arbitrary outcome into the ACP reply.
           if (!pending.options.some((o) => o.optionId === optionId)) {
@@ -9236,6 +8890,32 @@ export function startApiServer(
             ? json(updated, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         }),
+      },
+
+      // The task's message queue (`queued_inputs`, docs/plans/agent-host-claude-sdk.md T61): what the user typed that no turn
+      // has read yet. App and CLI only; not reachable from a phone (the plan opens no remote route for it).
+      // GET lists it; PUT reorders the waiting messages (`{ order: ids }`); DELETE takes a waiting message back, or dismisses one
+      // that may not have been delivered; POST send-again puts such a message back in the queue. Each answer is the queue after the change.
+      "/tasks/:id/queue": {
+        GET: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          return json({ queuedInputs: await queuedInputViews(req.params.id) }, { headers: corsHeaders(req) });
+        }),
+        PUT: authed(async (req) => {
+          const body = (await req.json().catch(() => null)) as { order?: unknown } | null;
+          if (!body || !Array.isArray(body.order) || !body.order.every((x) => typeof x === "string")) {
+            return json({ error: "order (array of message ids) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          return queueRouteResponse(req, await reorderQueuedInputs(req.params.id, body.order as string[]));
+        }),
+      },
+
+      "/tasks/:id/queue/:messageId": {
+        DELETE: authed(async (req) => queueRouteResponse(req, await removeQueuedInput(req.params.id, req.params.messageId))),
+      },
+
+      "/tasks/:id/queue/:messageId/send-again": {
+        POST: authed(async (req) => queueRouteResponse(req, await sendQueuedInputAgain(req.params.id, req.params.messageId))),
       },
 
       // Detach a task from its bound agent profile (docs/plans/
@@ -9858,6 +9538,7 @@ export function startApiServer(
           // built-in's `~/.claude`); an unknown agent falls back to the
           // `configDir: null` branch inside jsonlPathFor.
           const harness = await harnesses.getByIdOrKind(task.agent);
+          await rememberClaudeCwd(cwd); // the transcript folder is named after the real path (resolved disclaimed)
           const jsonlPath = jsonlPathFor(
             cwd,
             run.claudeSessionId,
@@ -10237,13 +9918,6 @@ export function startApiServer(
           return json(await readLog({ limit, beforeSeq }), { headers: corsHeaders(req) });
         }),
       },
-      // The Mac's Detach button for a phone's terminal: ends the phone's tmux client, never the session.
-      "/tasks/:id/phone-terminal": {
-        DELETE: authed(async (req) => {
-          if (!COMPANION_ENABLED) return companionUnavailable(req);
-          return json({ ok: true, detached: detachPhoneTerminal(req.params.id) }, { headers: corsHeaders(req) });
-        }),
-      },
 
       // Bridge from webview to native macOS notifications. The webview can't
       // call electrobun's FFI directly — it lives in WKWebView and the
@@ -10376,24 +10050,27 @@ export function startApiServer(
         });
       }),
 
-      // Confirm-on-quit follow-up. The QuitConfirmDialog POSTs here when the
-      // user picks "Quit anyway"; we arm the force-quit flag and re-issue
-      // Utils.quit(), which fires `before-quit` again — index.ts sees the
-      // flag and allows the second pass through. Desktop-only (master token,
-      // never the CLI token) so neither a foreign page that knows the port nor
+      // Confirm-on-quit follow-up. The QuitConfirmDialog POSTs here with its choice: `{tasks: "keep"}` quits and leaves the
+      // agents working in their hosts (an earlier build's terminal sessions are kept too); `{tasks: "stop"}` is "Stop all
+      // and quit" (every host of this data folder is stopped, the runs are cancelled, the old sessions are ended). A body
+      // without a valid `tasks` is a 400. `completely: true` also stops the background core. We arm the force-quit flag and
+      // re-issue Utils.quit(), which fires `before-quit` again — index.ts sees the flag and allows the second pass
+      // through. Desktop-only (master token, never the CLI token) so neither a foreign page that knows the port nor
       // an agent holding the credentials file can forcibly close the app.
       "/app/force-quit": {
         POST: authed(async (req) => {
           if (!native) return notAvailableHeadless(req);
+          const body = (await req.json().catch(() => null)) as { tasks?: unknown; completely?: unknown } | null;
+          const tasksChoice = body !== null && typeof body === "object" ? body.tasks : undefined;
+          if (typeof tasksChoice !== "string" || !(QUIT_TASKS_CHOICES as readonly string[]).includes(tasksChoice)) {
+            return json({ error: 'tasks must be "keep" or "stop"' }, { status: 400, headers: corsHeaders(req) });
+          }
           // Only the first call queues Utils.quit() — subsequent POSTs
           // (rapid double-click on "Quit anyway", a buggy/looping caller,
           // etc.) short-circuit. Electrobun's own `isQuitting` guard is a
           // backstop, but no point spawning extra timers + log-spamming in
           // the meantime.
-          // The confirm dialog's "Quit completely" button sends `completely:
-          // true`; absent/invalid bodies mean a plain quit-anyway.
-          const body = (await req.json().catch(() => ({}))) as { completely?: unknown };
-          const armed = armForceQuit({ completely: body?.completely === true });
+          const armed = armForceQuit({ completely: body?.completely === true, tasks: tasksChoice as QuitTasksChoice });
           if (!armed) {
             return json({ ok: true, alreadyArmed: true }, { headers: corsHeaders(req) });
           }
@@ -10417,8 +10094,8 @@ export function startApiServer(
       // lets the 200 flush before the process goes away (same pattern as
       // force-quit).
       //
-      // Optional body `{mode?: "stop" | "handoff"}` (missing, empty or invalid
-      // → "stop"; never a 400). "handoff" is the app asking a running headless
+      // Optional body `{mode?: "stop" | "handoff", stopTasks?: boolean}` (missing, empty or invalid
+      // → "stop" and the tasks keep running; never a 400). "handoff" is the app asking a running headless
       // core to give up the port: a core the login item launched parks instead
       // of exiting (`deps.onShutdownRequest("handoff")` in headless.ts decides),
       // so the supervisor can bring it back when the app quits. "stop" is
@@ -10426,8 +10103,10 @@ export function startApiServer(
       // through its own before-quit flow either way.
       "/daemon/shutdown": {
         POST: authed(async (req) => {
-          const body = (await req.json().catch(() => null)) as { mode?: unknown } | null;
+          const body = (await req.json().catch(() => null)) as { mode?: unknown; stopTasks?: unknown } | null;
           const mode: "stop" | "handoff" = body?.mode === "handoff" ? "handoff" : "stop";
+          // `agetor daemon stop --stop-tasks`: the agents are stopped too. Absent, or anything but `true`, they keep working.
+          const stopTasks = mode === "stop" && body?.stopTasks === true;
           setTimeout(() => {
             // On the app, quitting goes through the before-quit confirm, which
             // removes the creds file only once the quit is actually allowed —
@@ -10438,14 +10117,21 @@ export function startApiServer(
               // just take the port back (a handoff). "handoff" never reaches an
               // app in practice — only cores hand off to the app.
               if (mode === "stop") requestQuitCompletely();
+              // A quit with tasks running still asks first; its dialog's answer decides. One that asks nothing stops them.
+              if (stopTasks) requestQuitStopTasks();
               native.quit();
-            } else if (deps.onShutdownRequest) deps.onShutdownRequest(mode);
+            } else if (deps.onShutdownRequest) deps.onShutdownRequest(mode, { stopTasks });
             else {
               removeCoreCreds(dataDir);
               process.exit(0);
             }
           }, 0);
-          return json({ ok: true }, { headers: corsHeaders(req) });
+          // `stopTasks: true` in the answer is a headless core saying it took the request (an older core answers `{ok: true}` and
+          // ignores the field), which is what `agetor daemon stop --stop-tasks` reports; the tasks are stopped as the core exits.
+          // The app does not take it: with tasks running its own quit dialog asks and the answer there decides, so the request
+          // is answered `tasksDecidedBy: "app"` and the CLI tells the user to look at the app (S44).
+          if (stopTasks && native) return json({ ok: true, tasksDecidedBy: "app" }, { headers: corsHeaders(req) });
+          return json({ ok: true, ...(stopTasks ? { stopTasks: true } : {}) }, { headers: corsHeaders(req) });
         }),
       },
 

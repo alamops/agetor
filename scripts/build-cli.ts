@@ -145,6 +145,20 @@ await run([
   ...Object.entries(buildFlagDefines(process.env)).flatMap(([k, v]) => ["--define", `${k}=${v}`]),
 ]);
 
+// The compiled `agetor` serves as an agent host through its hidden `__agent-host` subcommand
+// (docs/plans/agent-host-claude-sdk.md C11, T13): a machine with no app has no other host. A binary
+// built for this machine proves it answers: with no arguments it exits 2 and says what is missing.
+// A cross-built binary cannot run here, so it is not checked.
+if (TARGET === HOST_TARGETS[hostKey]) {
+  console.log("[build:cli] checking the compiled binary answers __agent-host…");
+  const probe = Bun.spawn([OUT, "__agent-host"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [probeErr, probeCode] = await Promise.all([new Response(probe.stderr).text(), probe.exited]);
+  if (probeCode !== 2 || !probeErr.includes("agent host: missing --data-dir")) {
+    console.error(`[build:cli] the compiled binary does not serve __agent-host (exit ${probeCode}): ${probeErr.trim()}`);
+    process.exit(1);
+  }
+}
+
 const devId = process.env.ELECTROBUN_DEVELOPER_ID;
 if (devId && IS_DARWIN) {
   console.log("[build:cli] codesigning (Developer ID, hardened runtime)…");

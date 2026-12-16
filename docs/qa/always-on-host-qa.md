@@ -37,7 +37,7 @@ tail -f ~/.agetor-dev/daemon.log                             # the background co
 cat ~/.agetor-dev/login-daemon.json                          # the supervisor's state (informational)
 agetor --data-dir ~/.agetor-dev daemon status                # core + "background:" line
 agetor --data-dir ~/.agetor-dev daemon background status     # works with no core running
-tmux -L agetor-dev ls                                        # task sessions (socket named after the data dir)
+ls ~/.agetor-dev/hosts                                       # the agent hosts: <id>.json (state, host pid), .log, .launch
 ```
 
 ## The checklist
@@ -52,8 +52,8 @@ For each item: do the steps, compare with **Expect**, and note anything off unde
 - macOS shows a **"Background Items Added"** notification for Agetor.
 - The state reads **"On, parked while the app is open"**.
 - `launchctl print gui/$UID/sh.alamops.agetor.canary.daemon` shows `state = running`, `runs = 1` and
-  **`spawn type = interactive`** (the `ProcessType: Interactive` key; without it tmux and its panes
-  run at the lower daemon priority).
+  **`spawn type = interactive`** (the `ProcessType: Interactive` key; without it the core and
+  the processes it starts run at the lower daemon priority).
 - `cat ~/.agetor-dev/login-daemon.json` shows `"state":"parked"` and a live `pid`.
 
 **Record (A12):** whether `register()` worked from the app's **disclaimed** child (the app runs the
@@ -77,13 +77,15 @@ line from Settings and `~/.agetor-dev/daemon.log`.
 1. Start a Claude Code task in a throwaway repo that takes a minute or so. Pin it with a prompt such as
    "wait 60 seconds, then say done".
 2. While it runs, press **⌘Q**.
-3. Read the dialog, choose **Quit**.
+3. Read the dialog, choose **Quit and keep tasks running**.
 4. Wait for the task to finish with the app closed.
 
 **Expect**
-- The dialog says the task is still running and **"They'll keep running in the background"**, with
-  buttons **Quit**, **Quit completely**, **Cancel**.
-- After the quit, the task keeps running; the tmux session is still listed.
+- The dialog is titled **Quit Agetor?**, says **1 task is still running.** and offers **Quit and keep
+  tasks running** (the default), **Stop all tasks and quit** and **Cancel**. With the background armed it
+  adds no note about queued messages waiting for you to reopen Agetor.
+- After the quit, the task keeps running: its agent host is a separate process, so its
+  `~/.agetor-dev/hosts/<id>.json` is still there and the `host.pid` in it is alive (`ps -p <pid>`).
 - When it finishes a macOS **"Task succeeded"** notification arrives with no app window open
   (headless notifications). **Click it**: the app launches and opens that task.
 - If nothing is posted, check `~/.agetor-dev/daemon.log` for a notifier line.
@@ -96,8 +98,10 @@ line from Settings and `~/.agetor-dev/daemon.log`.
 
 1. In the app, open the **Agetor** menu. Confirm **Remote Access…** and **Quit Agetor Completely**
    (⌥⌘Q) are listed.
-2. Press **⌥⌘Q**. (With a task running you get a "Quit Agetor completely?" dialog that says the tasks
-   will stop; confirm it.)
+2. Press **⌥⌘Q**. (With a task running you get a "Quit Agetor completely?" dialog with the same two
+   choices as item 3 and the note "Quitting completely also stops the background core until your next
+   login."; choose **Quit and keep tasks running**. The agents keep running in their hosts either way
+   unless you choose **Stop all tasks and quit**.)
 3. `agetor --data-dir ~/.agetor-dev daemon status`.
 4. Open the app again, then in Settings press **Start now**.
 
@@ -173,14 +177,14 @@ also does nothing, `application-menu-clicked` isn't being delivered.
 
 1. Quit the app with a task running, so the background core hosts it.
 2. Turn the background off: `agetor --data-dir ~/.agetor-dev daemon background off`.
-3. `tmux -L agetor-dev ls`.
+3. `ls ~/.agetor-dev/hosts` and check that the `host.pid` in the task's `<id>.json` is still alive.
 4. Open the app.
 
 **Expect**
 - The background core stops and `launchctl print …` reports the job gone.
-- The agent's **tmux session survives** (listed in step 3).
-- Opening the app reattaches the session: the task still shows as running, with the transcript
-  intact and no duplicated events.
+- The agent's **host survives** (its state file is still listed and its pid alive in step 3).
+- Opening the app reconnects to the host and replays its log: the task still shows as running, with
+  the transcript intact and no duplicated events.
 
 ### 10. Update
 
@@ -230,7 +234,7 @@ also does nothing, `application-menu-clicked` isn't being delivered.
 
 | # | Assumption | What to record |
 | --- | --- | --- |
-| A10 | Electrobun delivers `application-menu-clicked` with `data.action` for custom items, and our ⌥⌘Q item wins over AppKit's Quit-and-Keep-Windows alternate. | Item 4: did both the click and the accelerator work? If only the click, drop the accelerator. If neither, put "Quit completely" in the dialog and Settings only. |
+| A10 | Electrobun delivers `application-menu-clicked` with `data.action` for custom items, and our ⌥⌘Q item wins over AppKit's Quit-and-Keep-Windows alternate. | Item 4: did both the click and the accelerator work? If only the click, drop the accelerator. If neither, macOS has no other entry that quits completely. |
 | A11 | A CLI-spawned or login-item daemon can run the installed app's notifier. | Item 3: did "Task succeeded" arrive with no window, and did clicking it open the task? |
 | A12 | `register()` from a **disclaimed** child of the app behaves like the Terminal-launched spike (SMAppService resolves by `Bundle.main`, not by the responsible process). | Item 1: did the switch work? If not, the fallback is an exempt, un-disclaimed spawn for the helper (needs owner approval per the spawn allowlist). |
 | A13 | The spike results (macOS 26.6.2) hold on macOS 14 and 15. | Which macOS version you ran. 14 and 15 are unverified. |
@@ -246,7 +250,8 @@ also does nothing, `application-menu-clicked` isn't being delivered.
 2. Confirm the job is gone: `launchctl print gui/$UID/sh.alamops.agetor.canary.daemon` should fail
    with "Could not find service", and `sfltool dumpbtm | grep -i agetor` (or System Settings → Login
    Items & Extensions) should no longer list the canary.
-3. Quit the app. Kill leftover tmux sessions you started: `tmux -L agetor-dev kill-server`.
+3. Quit the app with **Stop all tasks and quit**, so no agent host you started is left running, then
+   check `ls ~/.agetor-dev/hosts` is empty or holds only files of hosts you recognise.
 4. Remove the test data: `bun run wipe:dev` (only ever touches `~/.agetor-dev`), and delete the
    throwaway repos and the canary app in `~/Applications` if you don't want it.
 

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -100,6 +100,24 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator.setColumn", () => {
     expect((await getTask(task.id))?.column).toBe("review");
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-D: for a task on an agent host the host's answer replaces the subagent rows in the hold guard", async () => {
+    const task = await insertTask({ column: "running" });
+    const run = await insertRun(task.id, { status: "succeeded" });
+    await rpc.call("tasks", "update", [task.id, { runId: run.id }]);
+    // a transcript row that still says "running" (nothing ends it for a host task: no clock, no tail)
+    await rpc.call("subagents", "insertIfAbsent", [{
+      id: `sa-${randomUUID()}`, taskId: task.id, runId: run.id, parentKind: "subagent", agentType: null,
+      description: null, spawnDepth: 1, sourcePath: "", status: "running", startedAt: Date.now(), endedAt: null,
+    }]);
+    const guard = { columnIn: ["running" as const], runId: run.id, runStatus: "succeeded" as const, noRunningSubagents: true, notArchived: true };
+    // the host still holds work: the card stays, whatever the rows say
+    expect((await rpc.op("orchestrator.setColumn", [task.id, "review", { ...guard, hostHolds: true }])).applied).toBe(false);
+    expect((await getTask(task.id))?.column).toBe("running");
+    // the host holds nothing: the card is released although a stale row says running
+    expect((await rpc.op("orchestrator.setColumn", [task.id, "review", { ...guard, hostHolds: false }])).applied).toBe(true);
+    expect((await getTask(task.id))?.column).toBe("review");
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown task reports prev null and writes nothing", async () => {
     expect(await rpc.op("orchestrator.setColumn", [randomUUID(), "done", null])).toEqual({ prev: null, applied: false });
   });
@@ -156,6 +174,30 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
     expect((await getTask(moved.id))?.column).toBe("review");
     const events = (await rpc.call("runs", "events", [a.id])) as { data: string }[];
     expect(events.map((e) => e.data)).toEqual(["orphaned — agetor restarted while this run was active"]);
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("orphanRuns after the routes opened (review M10)", () => {
+  test("an orphan write for an older run leaves the task alone while a newer run of it is live, and says so", async () => {
+    const task = await insertTask({ column: "running" });
+    const older = await insertRun(task.id);
+    const newer = await insertRun(task.id);
+    await rpc.call("tasks", "update", [task.id, { runId: newer.id }]);
+    const result = await rpc.op("orchestrator.orphanRuns", [[{ id: older.id, task_id: task.id, copilot: false }], Date.now()]);
+    expect(result).toEqual([{ id: older.id, orphaned: true, taskReset: false }]);
+    expect((await getRun(older.id))?.status).toBe("orphaned");
+    expect((await getRun(newer.id))?.status).toBe("running");
+    expect((await getTask(task.id))?.column).toBe("running");
+    expect((await getTask(task.id))?.runId).toBe(newer.id);
+  });
+
+  test("a run that is no longer running (a Stop settled it) is not rewritten to orphaned and gets no status line", async () => {
+    const task = await insertTask({ column: "ready" });
+    const stopped = await insertRun(task.id, { status: "cancelled" });
+    const result = await rpc.op("orchestrator.orphanRuns", [[{ id: stopped.id, task_id: task.id, copilot: false }], Date.now()]);
+    expect(result).toEqual([{ id: stopped.id, orphaned: false, taskReset: false }]);
+    expect((await getRun(stopped.id))?.status).toBe("cancelled");
+    expect(((await rpc.call("runs", "events", [stopped.id])) as unknown[]).length).toBe(0);
   });
 });
 

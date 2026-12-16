@@ -163,18 +163,13 @@ export class ApiError extends Error {
 }
 
 /** The answer route's reply for a question card (`POST /ask-questions/:id/answer`).
- *  On `ok: false` the core says why in `reason`; `withheld` + `savedToBacklog`
- *  mean nothing was sent and the answer text is saved in the Messages tray.
- *  `unsavedAnswer` is the answer text when saving it there failed.
- *  `delivery` says whether keys were driven or a follow-up message was sent. */
+ *  `ok: false` means the card was already resolved, or a Cursor card with no
+ *  live child could not take the answer. `delivery: "message"` says the answer
+ *  went (or was meant to go) as a follow-up message. */
 export interface AnswerAskQuestionsResult {
   ok: boolean;
   error?: string;
-  withheld?: boolean;
-  savedToBacklog?: boolean;
-  reason?: string;
-  unsavedAnswer?: string;
-  delivery?: "drive" | "message";
+  delivery?: "message";
 }
 
 export interface ClaudeSessionSummary {
@@ -551,13 +546,25 @@ export class AgetorClient {
   turnOffRemoteAccess(): Promise<RemoteAccessStatus> {
     return this.req("DELETE", "/remote-access");
   }
-  /** `POST /daemon/shutdown`. No `mode` sends no body, which the core reads as
-   *  `"stop"`; `"handoff"` is what the app sends a background core it is
-   *  taking the port from. The core usually exits before answering, so a
-   *  dropped connection surfaces as an `ApiError` with status 0 — callers that
-   *  mean "stop it and move on" swallow it. */
-  async shutdownCore(mode?: "stop" | "handoff"): Promise<void> {
-    await this.req<unknown>("POST", "/daemon/shutdown", mode ? { mode } : undefined);
+  /** `POST /daemon/shutdown`. No `mode` and no option sends no body, which the core reads as
+   *  `"stop"` with the tasks left running; `"handoff"` is what the app sends a background core it is
+   *  taking the port from. `stopTasks` (`agetor daemon stop --stop-tasks`) also stops the tasks: it is sent
+   *  only when true, so an older core, which ignores the field, behaves as a plain stop. The core usually
+   *  exits before answering, so a dropped connection surfaces as an `ApiError` with status 0 — callers
+   *  that mean "stop it and move on" swallow it. `stopTasksAccepted` is true only when the core's answer says it took
+   *  `stopTasks` (an older core answers `{ok: true}` and ignores the field); `appDecidesTasks` is true when the desktop app
+   *  answered that its quit dialog decides (it never takes `stopTasks` as an answer). */
+  async shutdownCore(mode?: "stop" | "handoff", opts: { stopTasks?: boolean } = {}): Promise<{ stopTasksAccepted: boolean; appDecidesTasks?: true }> {
+    const body: { mode?: "stop" | "handoff"; stopTasks?: true } = {};
+    if (mode) body.mode = mode;
+    if (opts.stopTasks === true) body.stopTasks = true;
+    const answer = await this.req<unknown>("POST", "/daemon/shutdown", Object.keys(body).length > 0 ? body : undefined);
+    const said = typeof answer === "object" && answer !== null ? (answer as { stopTasks?: unknown; tasksDecidedBy?: unknown }) : {};
+    return {
+      stopTasksAccepted: opts.stopTasks === true && said.stopTasks === true,
+      // The desktop app answers that its own quit dialog decides about the tasks: the request stops nothing by itself.
+      ...(opts.stopTasks === true && said.tasksDecidedBy === "app" ? { appDecidesTasks: true as const } : {}),
+    };
   }
 
   // ── database maintenance (docs/plans/non-blocking-session-restore.md §2.4) ─

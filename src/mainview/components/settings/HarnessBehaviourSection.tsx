@@ -5,7 +5,6 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { FX_AUTO_RESUME_MAX, parseFxAutoResumeDelayInput } from "@/lib/fx-auto-resume-prefs";
-import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../../../shared/claude-auto-trust.ts";
 import {
   CLAUDE_SESSIONS_LAUNCH_SCAN_PREF,
   FX_AUTO_RESUME_MAX_DELAY_SEC,
@@ -76,9 +75,6 @@ function useBooleanPreference(key: string, parse: (stored: string | undefined) =
 }
 
 export interface HarnessBehaviourProps {
-  tmuxSource: "system" | "bundled";
-  bundledTmuxAvailable: boolean;
-  onPickTmuxSource: (source: "system" | "bundled") => void;
   fxAutoResume: { enabled: boolean; delaySec: number };
   onFxAutoResumeChange: (next: { enabled: boolean; delaySec: number }) => void;
 }
@@ -89,20 +85,12 @@ export interface HarnessBehaviourProps {
  * route it wrote when it lived on the General page.
  */
 export function HarnessBehaviourSection({
-  tmuxSource,
-  bundledTmuxAvailable,
-  onPickTmuxSource,
   fxAutoResume,
   onFxAutoResumeChange,
 }: HarnessBehaviourProps) {
   const [launchScan, setLaunchScan] = useBooleanPreference(
     CLAUDE_SESSIONS_LAUNCH_SCAN_PREF,
     (stored) => stored !== "0",
-    (on) => (on ? "1" : "0"),
-  );
-  const [autoTrust, setAutoTrust] = useBooleanPreference(
-    CLAUDE_AUTO_TRUST_PREF,
-    isClaudeAutoTrustOn,
     (on) => (on ? "1" : "0"),
   );
 
@@ -130,46 +118,6 @@ export function HarnessBehaviourSection({
 
       <div className="space-y-3 rounded-md border p-3" data-testid="harness-behaviour-claude">
         <h4 className="text-xs font-medium">Claude Code</h4>
-
-        <div className="space-y-1">
-          <label htmlFor="claude-tmux-source" className="text-xs text-muted-foreground">tmux for Claude Code</label>
-          <Select
-            id="claude-tmux-source"
-            value={tmuxSource}
-            onChange={(e) => onPickTmuxSource(e.target.value as "system" | "bundled")}
-          >
-            <option value="system">System tmux (from PATH)</option>
-            <option value="bundled" disabled={!bundledTmuxAvailable}>
-              {bundledTmuxAvailable
-                ? "Bundled tmux (shipped with Agetor)"
-                : "Bundled tmux — not available in this build"}
-            </option>
-          </Select>
-          <p className="text-[11px] text-muted-foreground">
-            Claude Code runs through a tmux session per task. Switch to the bundled
-            binary if you don't want to install tmux system-wide.
-          </p>
-        </div>
-
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-4">
-            <label htmlFor="claude-auto-trust" className="text-xs text-muted-foreground">
-              Auto-trust a task's repositories
-            </label>
-            <Switch
-              id="claude-auto-trust"
-              data-testid="claude-auto-trust"
-              checked={autoTrust}
-              onCheckedChange={setAutoTrust}
-              aria-label="Auto-trust a task's repositories"
-            />
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            When a task spans several repositories, Claude Code asks you to trust each checkout every time it starts or
-            resumes. With this on, Agetor answers "Yes, add it" for the checkouts it created for the task, for that
-            session only. Turn it off to be asked each time.
-          </p>
-        </div>
 
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-4">

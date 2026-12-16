@@ -16,9 +16,9 @@
 //   - headless: there's no dialog, so a stored "off" is ignored (D6).
 //
 // The confirm must resolve BEFORE any agent host starts (`ensureDisclaimedServer()`
-// in index.ts, P5): the switch is ON the whole time, so a tmux server started
+// in index.ts, P5): the switch is ON the whole time, so a process started
 // during the wait would be disclaimed anyway, and the answer only affects spawns
-// made after it. Nothing here restarts a live tmux server; turning the switch
+// made after it. Nothing here restarts a live agent host; turning the switch
 // off affects future spawns only.
 
 import {

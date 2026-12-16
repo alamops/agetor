@@ -5,7 +5,7 @@
  * `tailFile` peeking `isApiErrorMessage`/`apiErrorStatus` straight off a
  * subagent's own `agent-<id>.jsonl` line, settling that row `failed`
  * immediately (no `DONE_IDLE_MS` wait), and firing the injected `onApiError`
- * callback so `claude-tmux.ts`'s `signalSubagentApiError` can abort the main
+ * callback so `claude-session-tailer.ts`'s `signalSubagentApiError` can abort the main
  * turn. This file does NOT touch `signalSubagentApiError` itself (that's T3,
  * a disjoint file) — only the watcher's detection + settle + callback wiring.
  *
@@ -113,7 +113,7 @@ function sidechainLines(): string {
 }
 
 /** A synthetic `isApiErrorMessage: true` line, matching the shape claude code
- *  actually writes (mirrors claude-tmux.test.ts's own fixture for the
+ *  actually writes (mirrors claude-transcript-map.test.ts's own fixture for the
  *  main-stream mapper test). `uuid` is a caller-supplied param (not baked in)
  *  so the uuid-less-line test (case 2) can omit it entirely. */
 function apiErrorLine(opts: { uuid?: string; status?: number }): string {

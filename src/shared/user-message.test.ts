@@ -266,7 +266,7 @@ describe("splitReferences — newline contract", () => {
   // split (`/\n\s*\n/`) never fires on bare-\r-only input. That's fine as an
   // internal contract because the rendering entry point, parseUserMessage,
   // normalizes \r / \r\n → \n up front (the JSONL twin of a send can be
-  // \r-only via tmux's paste-buffer — see event-dedup.ts). Both halves are
+  // \r-only when an earlier build pasted it into a terminal — see event-dedup.ts). Both halves are
   // pinned here: the raw helper's limitation, and the entry point covering it.
   test("a refs block is NOT split by the raw helper when the whole text uses bare \\r with no \\n", () => {
     const argsRaw = appendReferences("do the thing", REFS).replace(/\n/g, "\r");

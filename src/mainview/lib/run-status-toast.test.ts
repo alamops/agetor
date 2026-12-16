@@ -18,3 +18,8 @@ test("a success carrying a reason still toasts success; a cancel is silent", () 
   expect(runStatusToastKind({ status: "succeeded", reason: "harness-swap" })).toBe("success");
   expect(runStatusToastKind({ status: "cancelled" })).toBeNull();
 });
+
+test("a turn that ended while the agent host still works is silent; the end of the work toasts success (T33 F-D)", () => {
+  expect(runStatusToastKind({ status: "succeeded", reason: "held" })).toBeNull();
+  expect(runStatusToastKind({ status: "succeeded" })).toBe("success");
+});

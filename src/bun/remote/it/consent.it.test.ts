@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -35,7 +35,6 @@ const sources: ContentSources = {
   fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "a" }], mode: "auto" }),
   gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, mode: "ask" }),
   fxResume: async () => ({ recovery: { paused: true } }),
-  terminal: async () => ({ ok: true }),
 };
 
 interface TaskFacts { agent: string; mode: string | null }
@@ -56,8 +55,6 @@ function rig() {
       tmuxPrompt: async (id) =>
         id === "plan1" ? { taskId: "t1", paneText: PLAN_MODAL, choices: [{ key: "1", label: "Yes, and use auto mode" }, { key: "2", label: "Yes, manually approve edits" }, { key: "3", label: "Tell Claude what to change" }], answerKind: null }
         : id === "bash1" ? { taskId: "t1", paneText: "Allow this command?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for ls" }, { key: "3", label: "No" }, { key: "4", label: "Yes, but only on Tuesdays" }], answerKind: null }
-        : id === "code1" ? { taskId: "t1", paneText: "Paste the code", choices: [], answerKind: "code" }
-        : id === "enter1" ? { taskId: "t1", paneText: "Press enter", choices: [], answerKind: "enter" }
         : null,
       fxPermission: async (id) => (id === "fx1" ? { taskId: "t1", harness: "fx" as const, options: [{ optionId: "a", kind: "allow_once" }, { optionId: "b", kind: "allow_always" }, { optionId: "c", kind: "reject_once" }] } : null),
       askQuestionTask: async () => "t1",
@@ -153,7 +150,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("inv8: consent is signed over the exact con
   });
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("D8: tmux rows", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D8: Claude host card rows", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("an exact 'Yes' needs a signature; an always row, an unknown row and an extra-word row are refused even with a perfect signature", async () => {
     const r = rig();
     const card: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "bash1" };
@@ -166,13 +163,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("D8: tmux rows", () => {
     expect((await r.call("respond", "POST", "/tmux-prompts/bash1/answer", { reject: true })).status).toBe(200);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the OAuth code card is never answered from a phone, at any level", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a code or an Enter answer is never accepted from a phone, at any level", async () => {
     const r = rig();
     for (const level of ["respond", "operate", "configure"] as RemoteLevel[]) {
-      expect((await body(await r.call(level, "POST", "/tmux-prompts/code1/answer", { code: "abc123" }))).code, level).toBe("not-remote-v1");
+      expect((await body(await r.call(level, "POST", "/tmux-prompts/bash1/answer", { code: "abc123" }))).code, level).toBe("not-remote-v1");
+      expect((await body(await r.call(level, "POST", "/tmux-prompts/bash1/answer", { enter: true }))).code, level).toBe("not-remote-v1");
     }
-    // the card itself says it is the OAuth code card: whatever the body claims, it is refused
-    expect((await body(await r.call("configure", "POST", "/tmux-prompts/code1/answer", { key: "1" }))).code).toBe("not-remote-v1");
   });
 });
 

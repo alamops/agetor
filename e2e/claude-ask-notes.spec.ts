@@ -6,17 +6,18 @@ import { gotoApp } from "./helpers";
 /**
  * Mirrors `FAKE_CLAUDE_ASK_PROMPT_MARKER` in `src/bun/agents.ts` (a literal, not an
  * import: `src/bun/*.ts` pulls in `bun:sqlite`, which Playwright's Node loader cannot
- * resolve). Suffixes: `:preview`, `:multi`, `:two`, `:fail` (see its doc comment).
+ * resolve). Suffixes: `:preview`, `:multi`, `:two` (see its doc comment).
  */
 const MARKER = "__agetor_fake_claude_ask__";
 
 /**
  * E2E for notes beside a picked option on Claude's question card
  * (docs/plans/claude-answer-notes.md). The fake claude driver registers a REAL
- * `scraper` card and hands the plan `driveAskAnswers` would type into tmux to the
- * turn, which reports it as `ask steps: <JSON>`: what is proven here is the real
- * card, the real `POST /ask-questions/:id/answer` route and the real planner. The
- * real tmux and Claude path is the live check (plan §10).
+ * `claude-fake` card and hands the answer an agent host would be sent
+ * (`questionAnswer`: the picks, and a note beside a pick as that question's
+ * annotation) to the turn, which reports it as `ask answer: <JSON>`: what is proven
+ * here is the real card, the real `POST /ask-questions/:id/answer` route and the real
+ * mapping. The real host and Claude path is pinned in claude-sdk-driver.test.ts.
  */
 test.describe.configure({ mode: "serial", timeout: 90_000 });
 
@@ -47,12 +48,12 @@ async function openTask(page: Page, backend: E2EBackend, title: string): Promise
   return { panel, card };
 }
 
-/** The steps the fake turn was handed, read from its `ask steps:` assistant line. */
-async function askSteps(panel: Locator): Promise<unknown> {
-  const line = panel.getByText(/^ask steps: /).first();
+/** The answer the fake turn was handed, read from its `ask answer:` assistant line. */
+async function askAnswer(panel: Locator): Promise<unknown> {
+  const line = panel.getByText(/^ask answer: /).first();
   await expect(line).toBeVisible({ timeout: 20_000 });
   const text = (await line.textContent()) ?? "";
-  return JSON.parse(text.slice("ask steps: ".length));
+  return JSON.parse(text.slice("ask answer: ".length));
 }
 
 async function column(request: APIRequestContext, backend: E2EBackend, id: string): Promise<string> {
@@ -139,7 +140,10 @@ test.describe("Claude question card: notes beside a pick", () => {
     await expect(card.getByTestId("ask-questions-custom-0")).toHaveValue(note);
     await card.getByRole("button", { name: "Review answers →" }).click();
     await card.getByRole("button", { name: "Submit answers" }).click();
-    expect(await askSteps(panel)).toEqual(["Down", "Down", "Down", { type: "text", text: `Green. Notes: ${note}` }, "Enter"]);
+    expect(await askAnswer(panel)).toEqual({
+      answers: { "Which color?": "Green" },
+      annotations: { "Which color?": { notes: note } },
+    });
   });
 
   test("a two-question card: each question keeps its own pick and note, and both are sent in one go", async ({ page, request, backend }) => {
@@ -176,16 +180,17 @@ test.describe("Claude question card: notes beside a pick", () => {
     await expect(card.getByTestId("ask-questions-review-note-1")).toHaveText("Note: use a darker shade");
     await card.getByRole("button", { name: "Submit answers" }).click();
 
-    // Previews first (Claude's own notes field), then the ordinary question, then the review Enter.
-    expect(await askSteps(panel)).toEqual([
-      { type: "notes-settle" }, "Down", { type: "note", text: "keep it narrow", index: 1 }, "Enter",
-      "Down", "Down", "Down", { type: "text", text: "Red. Notes: use a darker shade" }, "Enter",
-      "Enter",
-    ]);
+    expect(await askAnswer(panel)).toEqual({
+      answers: { "Which layout do you prefer?": "Topbar", "Which color?": "Red" },
+      annotations: {
+        "Which layout do you prefer?": { notes: "keep it narrow" },
+        "Which color?": { notes: "use a darker shade" },
+      },
+    });
     await expect.poll(() => column(request, backend, taskId), { timeout: 15_000 }).toBe("review");
   });
 
-  test("a multiple choice sends its ticks and the text as one more item, with no `Notes:`", async ({ page, request, backend }) => {
+  test("a multiple choice sends its ticks as the answer and the text as the note beside them", async ({ page, request, backend }) => {
     const title = `claude-ask-multi ${randomUUID()}`;
     await createAndStart(request, backend, `${MARKER}:multi`, title);
     const { panel, card } = await openTask(page, backend, title);
@@ -201,13 +206,13 @@ test.describe("Claude question card: notes beside a pick", () => {
     await expect(card.getByTestId("ask-questions-review-answer-0")).toHaveText("→ Ham, Cheese, extra crispy");
     await expect(card.getByTestId("ask-questions-review-note-0")).toHaveCount(0);
     await card.getByRole("button", { name: "Submit answers" }).click();
-    // Tick Ham, tick Cheese, type on the Type row, then the Submit row and the review Enter.
-    expect(await askSteps(panel)).toEqual([
-      "Enter", "Down", "Down", "Enter", "Down", { type: "text", text: "extra crispy" }, "Down", "Enter", "Enter",
-    ]);
+    expect(await askAnswer(panel)).toEqual({
+      answers: { "Which toppings?": "Ham, Cheese" },
+      annotations: { "Which toppings?": { notes: "extra crispy" } },
+    });
   });
 
-  test("an option with a note is typed as one answer, `Green. Notes: …`, and the turn goes on", async ({ page, request, backend }) => {
+  test("an option with a note is answered with the note beside it, and the turn goes on", async ({ page, request, backend }) => {
     const title = `claude-ask-note ${randomUUID()}`;
     const taskId = await createAndStart(request, backend, MARKER, title);
     const { panel, card } = await openTask(page, backend, title);
@@ -219,37 +224,35 @@ test.describe("Claude question card: notes beside a pick", () => {
     await expect(card.getByTestId("ask-questions-review-note-0")).toHaveText("Note: use a darker shade");
     await card.getByRole("button", { name: "Submit answers" }).click();
 
-    // `Down` × 3 to the Type row (it follows the three options), the joined text there, then Enter.
-    expect(await askSteps(panel)).toEqual(["Down", "Down", "Down", { type: "text", text: "Green. Notes: use a darker shade" }, "Enter"]);
+    expect(await askAnswer(panel)).toEqual({
+      answers: { "Which color?": "Green" },
+      annotations: { "Which color?": { notes: "use a darker shade" } },
+    });
     await expect(card).toBeHidden({ timeout: 15_000 });
     await expect.poll(() => column(request, backend, taskId), { timeout: 15_000 }).toBe("review");
   });
 
-  test("a pick alone is driven as before, with no text", async ({ page, request, backend }) => {
+  test("a pick alone is answered with no note", async ({ page, request, backend }) => {
     const title = `claude-ask-pick ${randomUUID()}`;
     await createAndStart(request, backend, MARKER, title);
     const { panel, card } = await openTask(page, backend, title);
     await card.getByRole("radio", { name: "Blue" }).check();
     await card.getByRole("button", { name: "Review answers →" }).click();
     await card.getByRole("button", { name: "Submit answers" }).click();
-    const picked = await askSteps(panel);
-    expect(JSON.stringify(picked)).not.toContain("Notes:");
-    expect(picked).toEqual(["Down", "Down", "Enter"]);
+    expect(await askAnswer(panel)).toEqual({ answers: { "Which color?": "Blue" } });
   });
 
-  test("text alone is typed as the custom answer, with no `Notes:`", async ({ page, request, backend }) => {
+  test("text alone is the answer, with no note", async ({ page, request, backend }) => {
     const title = `claude-ask-text ${randomUUID()}`;
     await createAndStart(request, backend, MARKER, title);
     const { panel, card } = await openTask(page, backend, title);
     await card.getByTestId("ask-questions-custom-0").fill("something else");
     await card.getByRole("button", { name: "Review answers →" }).click();
     await card.getByRole("button", { name: "Submit answers" }).click();
-    const typed = (await askSteps(panel)) as Array<string | { type: string; text: string }>;
-    expect(JSON.stringify(typed)).not.toContain("Notes:");
-    expect(typed).toContainEqual({ type: "text", text: "something else" });
+    expect(await askAnswer(panel)).toEqual({ answers: { "Which color?": "something else" } });
   });
 
-  test("the preview layout sends the note to Claude's own notes field", async ({ page, request, backend }) => {
+  test("the preview layout answers with the note beside the pick", async ({ page, request, backend }) => {
     const title = `claude-ask-preview ${randomUUID()}`;
     await createAndStart(request, backend, `${MARKER}:preview`, title);
     const { panel, card } = await openTask(page, backend, title);
@@ -258,35 +261,9 @@ test.describe("Claude question card: notes beside a pick", () => {
     await card.getByTestId("ask-questions-custom-0").fill("keep it narrow");
     await card.getByRole("button", { name: "Review answers →" }).click();
     await card.getByRole("button", { name: "Submit answers" }).click();
-    const steps = (await askSteps(panel)) as unknown[];
-    expect(steps).toContainEqual({ type: "note", text: "keep it narrow", index: 1 });
-    expect(JSON.stringify(steps)).not.toContain("Notes:");
-  });
-
-  test("a notes field Claude can't confirm saves the answer to the Messages tray and sends nothing", async ({ page, request, backend }) => {
-    const title = `claude-ask-fail ${randomUUID()}`;
-    const taskId = await createAndStart(request, backend, `${MARKER}:preview:fail`, title);
-    const { panel, card } = await openTask(page, backend, title);
-
-    await card.getByRole("radio", { name: "Sidebar" }).check();
-    await card.getByTestId("ask-questions-custom-0").fill("a careful note");
-    await card.getByRole("button", { name: "Review answers →" }).click();
-    await card.getByRole("button", { name: "Submit answers" }).click();
-
-    // The route said so: nothing was sent, the words are in the tray.
-    await expect(page.getByText(/saved in the Messages tray/i).first()).toBeVisible({ timeout: 15_000 });
-    expect(await column(request, backend, taskId)).toBe("running");
-    await expect(panel.getByText(/^ask steps: /)).toHaveCount(0);
-    // The tray is a field of the task.
-    const task = await request.get(`${backend.apiBase}/tasks/${taskId}`, { headers: auth(backend) });
-    expect(JSON.stringify(await task.json())).toContain("Sidebar. Notes: a careful note");
-    // The fake shows the same questions again, as the scraper would, and a second try is driven.
-    const again = panel.getByTestId("ask-questions-card").first();
-    await expect(again).toBeVisible({ timeout: 15_000 });
-    await again.getByRole("radio", { name: "Sidebar" }).check();
-    await again.getByTestId("ask-questions-custom-0").fill("a careful note");
-    await again.getByRole("button", { name: "Review answers →" }).click();
-    await again.getByRole("button", { name: "Submit answers" }).click();
-    expect(await askSteps(panel)).toContainEqual({ type: "note", text: "a careful note", index: 0 });
+    expect(await askAnswer(panel)).toEqual({
+      answers: { "Which layout do you prefer?": "Topbar" },
+      annotations: { "Which layout do you prefer?": { notes: "keep it narrow" } },
+    });
   });
 });

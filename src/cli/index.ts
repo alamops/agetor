@@ -17,7 +17,6 @@ import { cmdLogs } from "./commands/logs.ts";
 import { cmdFiles } from "./commands/files.ts";
 import { cmdEdit, cmdMove, cmdArchive, cmdUnarchive } from "./commands/manage.ts";
 import { cmdDiff } from "./commands/diff.ts";
-import { cmdAttach } from "./commands/attach.ts";
 import { cmdHarness } from "./commands/harness.ts";
 import { cmdSwitchAccount } from "./commands/switch-account.ts";
 import { cmdAgentProfile } from "./commands/agent-profile.ts";
@@ -32,6 +31,7 @@ import { cmdCompact } from "./commands/compact.ts";
 import { cmdShell } from "./commands/shell.ts";
 import { cmdCommands } from "./commands/discovery.ts";
 import { helpFor } from "./usage.ts";
+import { AGENT_HOST_SUBCOMMAND } from "../bun/host/entry.ts";
 
 const HELP = `agetor — drive Agetor from the terminal
 
@@ -54,7 +54,6 @@ Commands:
   logs <id>           stream a task's live conversation (--no-follow, --notify, --rebuild)
   files <id>          list files the agent sent you (SendUserFile)
   diff <id>           show the task's git diff
-  attach <id>         attach your terminal to the live tmux session (claude-code)
   shell <id>          open a shell in the task's worktree (--print for the path)
   cancel <id>         stop the active run
   archive <id>        archive a done task and remove its worktree (--discard-changes
@@ -133,6 +132,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Hidden internal subcommand: this binary serves as an agent host (a small detached process per
+  // agent, docs/plans/agent-host-claude-sdk.md). The compiled `agetor` re-runs itself with this
+  // argument, `--data-dir <dir> --id <host id>`, so a machine with no app has a host to start.
+  // It parses its own arguments (parseArgs below would take `--data-dir` as the CLI's), is not in
+  // the help text, and imports the host's files only here so every other command stays free of them.
+  if (argv[0] === AGENT_HOST_SUBCOMMAND) {
+    const { hostMain } = await import("../bun/host/main.ts");
+    process.exit(await hostMain(argv.slice(1)));
+  }
+
   const { flags, cmd, args, help, version } = parseArgs(argv);
   if (flags.plain || flags.json) setPlain(true);
 
@@ -204,8 +213,6 @@ async function main(): Promise<void> {
       return cmdUnarchive(args, flags);
     case "diff":
       return cmdDiff(args, flags);
-    case "attach":
-      return cmdAttach(args, flags);
     case "shell":
       return cmdShell(args, flags);
     case "switch-account":

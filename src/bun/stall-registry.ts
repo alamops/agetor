@@ -1,5 +1,5 @@
 /**
- * In-memory registry of tasks whose in-flight turn the claude-tmux stall
+ * In-memory registry of tasks whose in-flight turn the Claude session tailer's stall
  * watchdog has flagged as possibly stuck (no transcript activity past the
  * stall threshold — see TURN_STALLED_STATUS_PREFIX in shared/types.ts).
  *

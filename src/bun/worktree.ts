@@ -6,7 +6,7 @@ import { dataDir } from "./db-path.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { readFileBytes } from "./core-file-read.ts";
-import { removeTaskDirWorkspaceIfOnlyScratch, taskDirLexists, taskDirWorkspaceHasOnlyScratch } from "./task-dir-fs.ts";
+import { removeTaskDirWorkspaceIfOnlyScratch, taskDirLexists, taskDirRealpath, taskDirWorkspaceHasOnlyScratch } from "./task-dir-fs.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
 import { LEGACY_BRANCH_PREFIX, validateBranchName } from "../shared/types.ts";
 import type { BranchInfo, Task, TaskDiff, TaskRepository, WorktreeTeardownResult } from "../shared/types.ts";
@@ -704,8 +704,8 @@ async function gitCommonDirOutside(cwd: string): Promise<string | "" | null> {
   const out = res.stdout;
   if (!out) return null;
   const commonDir = path.resolve(cwd, out);
-  let realCwd = cwd;
-  try { realCwd = realpathLong(cwd); } catch { /* cwd missing — compare as-is */ }
+  // A task's directory is resolved only by task-dir-fs (a disclaimed child). Unresolvable (missing): compare as-is.
+  const realCwd = (await taskDirRealpath(cwd)) ?? cwd;
   const rel = path.relative(realCwd, commonDir);
   const insideCwd = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   return insideCwd ? "" : commonDir;
@@ -731,17 +731,18 @@ async function gitCommonDirOf(dir: string): Promise<string | null> {
  * The canonical form of a path under `WORKTREES_DIR`, built from the
  * realpath of `WORKTREES_DIR` (agetor's own directory) plus the lexical tail,
  * so nothing inside a task's directory is resolved in-process (D25). Paths
- * outside `WORKTREES_DIR` (tests, legacy rows) fall back to a best-effort
- * realpath.
+ * outside `WORKTREES_DIR` (tests, legacy rows) are resolved best-effort by
+ * task-dir-fs. `.native` here and there also expands Windows 8.3 short names
+ * (`RUNNER~1`), which git always reports in the long form.
  */
-function canonicalCheckoutPath(dir: string): string {
+async function canonicalCheckoutPath(dir: string): Promise<string> {
   const abs = path.resolve(dir);
   if (lexicallyInsideRoot(WORKTREES_DIR, abs)) {
     let base = WORKTREES_DIR;
-    try { base = realpathLong(WORKTREES_DIR); } catch { /* not created yet */ }
+    try { base = realpathSync.native(WORKTREES_DIR); } catch { /* not created yet */ }
     return path.join(base, path.relative(path.resolve(WORKTREES_DIR), abs));
   }
-  try { return realpathLong(abs); } catch { return abs; }
+  return (await taskDirRealpath(abs)) ?? abs;
 }
 
 /**
@@ -767,7 +768,7 @@ async function checkoutCommonDir(dir: string): Promise<string | null> {
   if (!res.ok) return null;
   const lines = res.stdout.split("\n");
   if (lines.length !== 2 || !lines[0] || !lines[1]) return null;
-  if (path.resolve(lines[0]) !== canonicalCheckoutPath(dir)) return null;
+  if (path.resolve(lines[0]) !== (await canonicalCheckoutPath(dir))) return null;
   return path.resolve(dir, lines[1]);
 }
 
@@ -1391,15 +1392,6 @@ export function resolveWorktreeRef(
 
 /** A `.git` pointer file is one `gitdir: <path>` line; anything bigger is not one. */
 const GIT_POINTER_MAX_BYTES = 8 * 1024;
-
-/**
- * `realpathSync.native` also expands Windows 8.3 short names (`RUNNER~1`).
- * The JS realpath keeps them, while git always reports the long form, so a
- * plain realpath of a runner temp path never string-matches a git path.
- */
-function realpathLong(p: string): string {
-  return realpathSync.native(p);
-}
 
 /**
  * Best-effort parse of a linked worktree's `.git` file — for a worktree
@@ -2209,7 +2201,7 @@ export async function workspaceHasOnlyAgetorScratch(dir: string): Promise<boolea
  * Remove a multi-repository workspace root only when nothing else is left in
  * it (never a recursive wipe — an agent may have written notes or artifacts
  * the user still wants). Agetor's own `.claude/settings.local.json` scratch
- * (written by `ensureInstalledForCwd` on every claude spawn, since the
+ * (written by an earlier build on every claude spawn, since the
  * workspace root is the cwd; `git worktree remove` can't clear it because the
  * root is not itself a worktree) is removed first so a completed teardown
  * doesn't strand `<WORKTREES_DIR>/<task-id>` forever. Anything else in
@@ -2331,12 +2323,11 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
     // `cwd` would spuriously produce a non-empty prefix even when cwd IS the
     // root. Realpath `cwd` first to compare like-for-like. Skipped entirely
     // when there are no untracked files to prefix — avoids paying a git
-    // spawn + realpathSync in the common zero-untracked case.
+    // spawn + a resolving child in the common zero-untracked case.
     let prefix = "";
     if (rels.length > 0) {
       const root = await repoRoot(cwd);
-      let realCwd = cwd;
-      try { realCwd = realpathLong(cwd); } catch { /* cwd missing — compare as-is */ }
+      const realCwd = (await taskDirRealpath(cwd)) ?? cwd; // as in gitWritableRoots: never resolved in this process
       const rawPrefix = root ? path.relative(root, realCwd).split(path.sep).join("/") : "";
       // GIT_WORK_TREE/bind-mount exotics can leave git's toplevel not a
       // prefix of realpath(cwd), in which case `path.relative` returns a
@@ -2534,8 +2525,8 @@ export async function getTaskDiffBlob(
   if (!blob.ok) {
     return { ok: false, error: "not present at base", status: 404 };
   }
-  // Stable hash (not Bun.hash — see claude-tmux.ts's note on its algorithm
-  // not being a cross-version stability contract) of the resolved sha+path,
+  // Stable hash (not Bun.hash, whose algorithm
+  // is not a cross-version stability contract) of the resolved sha+path,
   // so this etag stays valid for the lifetime of the pinned base.
   const etag = `"${createHash("sha1").update(`${sha}:${relPath}`).digest("hex")}"`;
   return { ok: true, bytes: blob.bytes, etag };

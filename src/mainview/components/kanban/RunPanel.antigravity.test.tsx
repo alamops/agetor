@@ -116,10 +116,10 @@ describe("AskQuestionsCard for antigravity", () => {
   });
 
   test("a claude card sends the pick and the note together", () => {
-    expect(askCardAnswerBody(ask({ source: "scraper" }), [{ selected: ["Red"], custom: "" }])).toEqual({
+    expect(askCardAnswerBody(ask({ source: "claude-host" }), [{ selected: ["Red"], custom: "" }])).toEqual({
       answers: [{ selected: ["Red"], custom: undefined }],
     });
-    expect(askCardAnswerBody(ask({ source: "scraper" }), [{ selected: ["Red"], custom: " darker\nshade " }])).toEqual({
+    expect(askCardAnswerBody(ask({ source: "claude-host" }), [{ selected: ["Red"], custom: " darker\nshade " }])).toEqual({
       answers: [{ selected: ["Red"], custom: "darker\nshade" }],
     });
   });
@@ -153,7 +153,7 @@ describe("which questions take typed text", () => {
     expect(askTakesText("antigravity", { allowCustom: true })).toBe(true);
     expect(askTakesText("antigravity", { allowCustom: false })).toBe(false);
     expect(askTakesText("opencode", {})).toBe(false);
-    expect(askTakesText("scraper", {})).toBe(true);
+    expect(askTakesText("claude-host", {})).toBe(true);
     expect(askTakesText("cursor", {})).toBe(true);
     expect(askTakesText(undefined, {})).toBe(true);
   });
@@ -161,7 +161,7 @@ describe("which questions take typed text", () => {
   test("a question that takes no text shows no text box, and every other one shows its testid and an aria-label equal to its placeholder", () => {
     const form = card(ask());
     expect(form).not.toContain('data-testid="ask-questions-custom-1"');
-    for (const source of ["scraper", "cursor", "opencode", "antigravity"] as const) {
+    for (const source of ["claude-host", "cursor", "opencode", "antigravity"] as const) {
       const markup = card(ask({ source }));
       expect(markup).toContain('data-testid="ask-questions-custom-0"');
       expect(markup).toContain('aria-label="Type your own answer"');
@@ -170,12 +170,12 @@ describe("which questions take typed text", () => {
       expect(markup).not.toContain("replaces the selection");
     }
     // Claude's second question is multiple choice and takes text too.
-    expect(card(ask({ source: "scraper" }))).toContain('data-testid="ask-questions-custom-1"');
+    expect(card(ask({ source: "claude-host" }))).toContain('data-testid="ask-questions-custom-1"');
   });
 });
 
 describe("Review is gated on every question having an answer", () => {
-  const two = ask({ source: "scraper" });
+  const two = ask({ source: "claude-host" });
   test("a pick or non-blank text answers; nothing or blank text does not", () => {
     expect(askCardCanSubmit(two, [{ selected: [], custom: "" }, { selected: [], custom: "" }])).toBe(false);
     expect(askCardCanSubmit(two, [{ selected: ["Red"], custom: "" }, { selected: [], custom: "  \n" }])).toBe(false);
@@ -202,16 +202,16 @@ describe("the review step", () => {
   const label = (v: string) => v;
   const single = { multiSelect: false };
   test("a pick shows alone; a pick with text shows the text as a note", () => {
-    expect(askAnswerReview(single, "scraper", { selected: ["Red"], custom: "" }, label)).toEqual({ lead: "Red" });
-    expect(askAnswerReview(single, "scraper", { selected: ["Red"], custom: " darker " }, label)).toEqual({ lead: "Red", note: "darker" });
+    expect(askAnswerReview(single, "claude-host", { selected: ["Red"], custom: "" }, label)).toEqual({ lead: "Red" });
+    expect(askAnswerReview(single, "claude-host", { selected: ["Red"], custom: " darker " }, label)).toEqual({ lead: "Red", note: "darker" });
   });
   test("text alone is the answer, nothing is no answer", () => {
-    expect(askAnswerReview(single, "scraper", { selected: [], custom: " mine " }, label)).toEqual({ lead: "mine" });
-    expect(askAnswerReview(single, "scraper", { selected: [], custom: "  " }, label)).toEqual({ lead: "(no answer)" });
+    expect(askAnswerReview(single, "claude-host", { selected: [], custom: " mine " }, label)).toEqual({ lead: "mine" });
+    expect(askAnswerReview(single, "claude-host", { selected: [], custom: "  " }, label)).toEqual({ lead: "(no answer)" });
   });
   test("multiple choice is one line, the text one more item", () => {
-    expect(askAnswerReview({ multiSelect: true }, "scraper", { selected: ["Ham", "Egg"], custom: "x" }, label)).toEqual({ lead: "Ham, Egg, x" });
-    expect(askAnswerReview({ multiSelect: true }, "scraper", { selected: [], custom: "" }, label)).toEqual({ lead: "(no answer)" });
+    expect(askAnswerReview({ multiSelect: true }, "claude-host", { selected: ["Ham", "Egg"], custom: "x" }, label)).toEqual({ lead: "Ham, Egg, x" });
+    expect(askAnswerReview({ multiSelect: true }, "claude-host", { selected: [], custom: "" }, label)).toEqual({ lead: "(no answer)" });
   });
   test("picks are shown through the source's label mapping", () => {
     expect(askAnswerReview(single, "cursor", { selected: ["b"], custom: "n" }, (v) => (v === "b" ? "Beta" : v))).toEqual({ lead: "Beta", note: "n" });
@@ -222,7 +222,7 @@ describe("the review step", () => {
     expect(askPickLabel("opencode", [{ id: "opt_1", label: "Blue" }], "opt_1")).toBe("Blue");
     // An option with no id answers with its label.
     expect(askPickLabel("opencode", [{ label: "Blue" }], "Blue")).toBe("Blue");
-    expect(askPickLabel("scraper", [{ label: "Red" }], "Red")).toBe("Red");
+    expect(askPickLabel("claude-host", [{ label: "Red" }], "Red")).toBe("Red");
     expect(askPickLabel("cursor", [{ id: "a", label: "Alpha" }], "a")).toBe("Alpha");
     // An unknown value is shown as it is.
     expect(askPickLabel("antigravity", yesNo, "maybe")).toBe("maybe");

@@ -47,6 +47,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -330,6 +331,52 @@ export async function taskDirExists(p: string): Promise<boolean> {
   const r = await runScript(EXISTS_SCRIPT, [path.resolve(p)], { maxStdout: 16 });
   if (!r.completed || r.code !== 0) return false;
   return new TextDecoder().decode(r.stdout).trim() === "Y";
+}
+
+// ---------------------------------------------------------------------------
+// realpath
+// ---------------------------------------------------------------------------
+
+// `Y` and then the resolved path's raw bytes, or `N`. The path is captured with
+// a sentinel (`&& echo x`): `$(...)` strips trailing newlines, so the sentinel
+// plus the one newline realpath adds are cut off by hand and a name that ends in
+// a newline survives. This is the one answer that carries a path back, because
+// the resolved path is the whole point; it comes after the token line, so a name
+// containing newlines cannot desync it.
+const REALPATH_SCRIPT = `
+rc=$(/bin/realpath -- "$1" 2>/dev/null && echo x) || { echo N; exit 0; }
+rc=\${rc%x}
+rc=\${rc%?}
+echo Y
+printf '%s' "$rc"
+`;
+
+/** A path this long cannot be a real directory (PATH_MAX is 1024 on macOS, 4096 on Linux). */
+const REALPATH_MAX_BYTES = 8 * 1024;
+
+/**
+ * The real path of a task's directory (symlinks followed), or null when it
+ * cannot be resolved (it is gone, never existed, the helper failed or timed
+ * out). The core resolves a task path here and nowhere else: Claude runs with
+ * the resolved directory as its cwd, so its transcript folder is named after
+ * the resolved path (`claude-session-path.ts` asks once per launch or attach
+ * and remembers the answer).
+ */
+export async function taskDirRealpath(p: string): Promise<string | null> {
+  if (!p || p.includes("\0")) return null;
+  if (!disclaimEnabled()) {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return null;
+    }
+  }
+  const r = await runScript(REALPATH_SCRIPT, [path.resolve(p)], { maxStdout: REALPATH_MAX_BYTES });
+  if (!r.completed || r.code !== 0) return null;
+  const text = new TextDecoder().decode(r.stdout);
+  if (!text.startsWith("Y\n")) return null;
+  const real = text.slice(2);
+  return real.startsWith("/") ? real : null;
 }
 
 // ---------------------------------------------------------------------------

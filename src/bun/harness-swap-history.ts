@@ -20,7 +20,7 @@ const REASONS: ReadonlySet<string> = new Set([
   "quota", "rate_limit", "insufficient_credits", "no-usable-member", "member-removed",
   "member-disabled", "member-unavailable", "user",
 ]);
-const SOURCES: ReadonlySet<string> = new Set(["claude-pane", "claude-api-error", "codex-error"]);
+const SOURCES: ReadonlySet<string> = new Set(["claude-pane", "claude-api-error", "codex-error", "claude-sdk"]);
 const CONTINUATIONS: ReadonlySet<string> = new Set(["transferred", "restarted"]);
 
 /** Insert-time check: the trigger must be known and the optional unions

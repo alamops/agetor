@@ -1876,7 +1876,7 @@ test.describe("R5-M1 an Escape meant for a layer above the dictated field does n
     await field.focus();
     await startTap(field);
 
-    // A terminal tab needs tmux; this is the DOM xterm gives it: a `.xterm` root around a hidden helper textarea that holds focus.
+    // A terminal tab is an xterm; this is the DOM it gives the page: a `.xterm` root around a hidden helper textarea that holds focus.
     await page.evaluate(() => {
       const root = document.createElement("div");
       root.className = "xterm";

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,13 +12,12 @@ import { randomUUID } from "node:crypto";
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — `beforeAll`
 // would race with any sibling test file that already imported db.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
-// Drive claude through an in-process fake instead of tmux + the real CLI.
+// Drive claude through an in-process fake instead of the real CLI.
 // The fake emits a canned response and resolves end_turn so the orchestrator's
 // post-run handler fires. AGETOR_CLAUDE_BIN is also overridden so the
 // agent-status preflight inside startTask passes without claude installed.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 // Standalone helper: run git in a directory (mirrors worktree.test.ts's
@@ -105,7 +104,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createTask + startTask runs to completion and 
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("task.runId survives the resolve-to-review transition (so a question raised in review can still register)", async () => {
   // Regression guard for the post-review AskUserQuestion fix: the scraper's
-  // collectAndRegisterAskCard (claude-tmux.ts) bails with `if (!runId) return`,
+  // registerAskQuestions (claude-sdk-driver.ts) bails with `if (!runId) return`,
   // so if the review transition cleared task.runId, a question raised after the
   // turn resolved would never register — the exact symptom we just fixed. The
   // updateColumn path must leave run_id intact (only reconcileOrphans / delete
@@ -135,82 +134,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("task.runId survives the resolve-to-review tran
   expect(after?.runId).toBe(runId);
 
   db.run(`DELETE FROM tasks WHERE id = ?`, [task.id]);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput folds a follow-up into the in-flight run instead of stranding a new one", async () => {
-  // Regression for the "queue status never recovers" bug: a message sent
-  // while a claude turn is in flight must fold into the active run (same
-  // runId, no new row), not spawn a second run row + turn slot that could
-  // strand in "running" when claude coalesces queued messages.
-  const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
-  const { db, runs } = await import("./db.ts");
-  const claudeTmux = await import("./claude-tmux.ts");
-
-  // Hold the fake claude turn open (agents.ts reads this at spawn time) so the
-  // follow-up below lands while R1 is still in flight. The 20ms default is a
-  // race a loaded machine loses; this makes the fold deterministic.
-  const savedTurnMs = process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
-  process.env.AGETOR_FAKE_CLAUDE_TURN_MS = "600";
-  const created = await createTask({
-    title: "fold-while-busy",
-    prompt: "first message",
-    agent: "claude-code",
-    workdir: process.cwd(),
-    isolation: "none",
-  });
-  if ("error" in created) throw new Error(created.error);
-  const task = created.task;
-
-  const res = await startTask(task.id);
-  expect("runId" in res).toBe(true);
-  if (!("runId" in res)) return;
-  const r1 = res.runId;
-
-  // The fake claude driver doesn't create a tmux session, so stand one up so
-  // `sendClaudeTurn` takes the existing-session (fold-capable) path. The fake
-  // run R1 stays in flight (`active`) for ~20ms — long enough to send into it.
-  const dir = mkdtempSync(path.join(tmpdir(), "agetor-fold-"));
-  const jsonlPath = path.join(dir, `${randomUUID()}.jsonl`);
-  writeFileSync(jsonlPath, "");
-  claudeTmux.__forTest.installSession(task.id, jsonlPath);
-  try {
-    // TIMING INVARIANT: `sendInput` must run synchronously here, before the
-    // fake driver's ~20ms `done` timer resolves R1 (after which `active` no
-    // longer has it and the call would take the idle path → a NEW run row).
-    // There must be no `await` between `await startTask(...)` above and this
-    // call. If a future edit introduces one and the window is missed, the
-    // `rows.length === 1` assertion below fails loudly rather than silently
-    // passing for the wrong reason.
-    // R1 is still in flight → this must fold into it.
-    const sent = await sendInput(r1, "second message while busy");
-    expect(sent.delivered).toBe(true);
-    if (sent.delivered) expect(sent.runId).toBe(r1);
-
-    // No second run row was created — the task still has exactly one run.
-    const rows = runs.listForTask(task.id);
-    expect(rows.length).toBe(1);
-    expect(rows[0]!.id).toBe(r1);
-
-    // The folded user message was recorded on the active run so it shows in
-    // the conversation stream.
-    const events = runs.eventsForTask(task.id);
-    expect(events.some((e) => e.stream === "user" && e.data.includes("second message while busy"))).toBe(true);
-
-    // Let R1's fake turn resolve, then confirm the task recovered out of
-    // "running" (no stranding) and still has just the one run row.
-    const { tasks } = await import("./db.ts");
-    const deadline = Date.now() + 15_000;
-    while (tasks.get(task.id)?.column === "running" && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    expect(tasks.get(task.id)?.column).not.toBe("running");
-    expect(runs.listForTask(task.id).length).toBe(1);
-  } finally {
-    if (savedTurnMs === undefined) delete process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
-    else process.env.AGETOR_FAKE_CLAUDE_TURN_MS = savedTurnMs;
-    claudeTmux.__forTest.uninstallSession(task.id);
-    db.run(`DELETE FROM tasks WHERE id = ?`, [task.id]);
-  }
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask refuses tasks that aren't in the Done column", async () => {

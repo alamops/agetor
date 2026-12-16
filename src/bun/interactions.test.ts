@@ -115,13 +115,13 @@ test("listPendingForTask returns interactions in createdAt order", async () => {
 });
 
 test("setBroadcaster receives newly registered interactions", async () => {
-  const { setBroadcaster, registerScrapedAskQuestions } = await import("./interactions.ts");
+  const { setBroadcaster, registerAskQuestions } = await import("./interactions.ts");
   const seen: string[] = [];
   setBroadcaster((req) => {
     if (req.kind === "ask_questions") seen.push(`ask_questions:${req.questions.length}`);
     else if (req.kind === "tmux_prompt") seen.push(`tmux_prompt`);
   });
-  registerScrapedAskQuestions({
+  registerAskQuestions({
     taskId: "tBroad", runId: "r1",
     questions: [{ question: "Which?", options: [{ label: "A" }] }],
     fingerprint: "fp-broad",
@@ -130,57 +130,54 @@ test("setBroadcaster receives newly registered interactions", async () => {
   expect(seen[0]).toBe("ask_questions:1");
 });
 
-/* ── AskUserQuestion scraper-sourced ────────────────────────────────── */
+/* ── AskUserQuestion cards of the fake Claude driver ────────────────────────────────── */
 
-test("registerScrapedAskQuestions broadcasts a scraper-sourced card and lists it as pending", async () => {
-  const { registerScrapedAskQuestions, listPendingForTask, countPendingForTask, setBroadcaster } =
+test("registerAskQuestions broadcasts a fake-driver card and lists it as pending", async () => {
+  const { registerAskQuestions, listPendingForTask, countPendingForTask, setBroadcaster } =
     await import("./interactions.ts");
   const seen: string[] = [];
   setBroadcaster((req) => seen.push(req.kind));
-  const req = registerScrapedAskQuestions({
+  const req = registerAskQuestions({
     taskId: "tS",
     runId: "rS",
     questions: [{ question: "Pick", options: [{ label: "A" }, { label: "B" }] }],
     fingerprint: "fp-1",
   });
-  expect(req.source).toBe("scraper");
+  expect(req.source).toBe("claude-fake");
   expect(req.fingerprint).toBe("fp-1");
   expect(seen).toEqual(["ask_questions"]);
   expect(countPendingForTask("tS")).toBe(1);
   expect(listPendingForTask("tS").map((r) => r.id)).toContain(req.id);
 });
 
+test("registerAskQuestions: a card an agent host holds has source claude-host, any other is the fake driver's claude-fake", async () => {
+  const { registerAskQuestions } = await import("./interactions.ts");
+  const questions = [{ question: "Pick", options: [{ label: "A" }, { label: "B" }] }];
+  const fake = registerAskQuestions({ taskId: "tSrc", runId: "rSrc", questions, fingerprint: "fp-src-fake" });
+  expect(fake.source).toBe("claude-fake");
+  const host = registerAskQuestions({ taskId: "tSrc", runId: "rSrc", questions, fingerprint: "fp-src-host", hostCard: { id: "host-card-1" } });
+  expect(host.source).toBe("claude-host");
+  expect(host.id).toBe("host-card-1");
+});
+
 test("getAskQuestionsById returns the request with its questions + source", async () => {
-  const { registerScrapedAskQuestions, getAskQuestionsById } = await import("./interactions.ts");
-  const req = registerScrapedAskQuestions({
+  const { registerAskQuestions, getAskQuestionsById } = await import("./interactions.ts");
+  const req = registerAskQuestions({
     taskId: "tS2",
     runId: "rS2",
     questions: [{ question: "Pick", multiSelect: true, options: [{ label: "A" }] }],
     fingerprint: "fp-2",
   });
   const got = getAskQuestionsById(req.id);
-  expect(got?.source).toBe("scraper");
+  expect(got?.source).toBe("claude-fake");
   expect(got?.questions[0]!.question).toBe("Pick");
   expect(getAskQuestionsById("missing")).toBeNull();
 });
 
-test("findScrapedAskQuestionsByFingerprint locates the pending card (scraper dedup gate)", async () => {
-  const { registerScrapedAskQuestions, findScrapedAskQuestionsByFingerprint } =
-    await import("./interactions.ts");
-  const req = registerScrapedAskQuestions({
-    taskId: "tS3", runId: "rS3",
-    questions: [{ question: "Q", options: [{ label: "A" }] }],
-    fingerprint: "fp-3",
-  });
-  expect(findScrapedAskQuestionsByFingerprint("tS3", "fp-3")?.id).toBe(req.id);
-  expect(findScrapedAskQuestionsByFingerprint("tS3", "other")).toBeNull();
-  expect(findScrapedAskQuestionsByFingerprint("otherTask", "fp-3")).toBeNull();
-});
-
 test("activeAskQuestionsForTask powers the registration gate (don't double-register)", async () => {
-  const { registerScrapedAskQuestions, activeAskQuestionsForTask } = await import("./interactions.ts");
+  const { registerAskQuestions, activeAskQuestionsForTask } = await import("./interactions.ts");
   expect(activeAskQuestionsForTask("tS4")).toHaveLength(0);
-  registerScrapedAskQuestions({
+  registerAskQuestions({
     taskId: "tS4", runId: "rS4",
     questions: [{ question: "Q", options: [{ label: "A" }] }],
     fingerprint: "fp-4",
@@ -190,27 +187,27 @@ test("activeAskQuestionsForTask powers the registration gate (don't double-regis
   expect(activeAskQuestionsForTask("tS4-other")).toHaveLength(0);
 });
 
-test("resolveScrapedAskQuestions removes the card and broadcasts the resolution", async () => {
-  const { registerScrapedAskQuestions, resolveScrapedAskQuestions, countPendingForTask, setResolvedBroadcaster } =
+test("resolveAskQuestions removes the card and broadcasts the resolution", async () => {
+  const { registerAskQuestions, resolveAskQuestions, countPendingForTask, setResolvedBroadcaster } =
     await import("./interactions.ts");
   const resolved: string[] = [];
   setResolvedBroadcaster((r) => resolved.push(r.id));
-  const req = registerScrapedAskQuestions({
+  const req = registerAskQuestions({
     taskId: "tS5", runId: "rS5",
     questions: [{ question: "Q", options: [{ label: "A" }] }],
     fingerprint: "fp-5",
   });
-  expect(resolveScrapedAskQuestions(req.id)).toBe(true);
+  expect(resolveAskQuestions(req.id)).toBe(true);
   expect(countPendingForTask("tS5")).toBe(0);
   expect(resolved).toEqual([req.id]);
   // Idempotent: a second resolve is a no-op.
-  expect(resolveScrapedAskQuestions(req.id)).toBe(false);
+  expect(resolveAskQuestions(req.id)).toBe(false);
 });
 
-test("cancelPendingForTask also clears a scraper-sourced card (uniform teardown)", async () => {
-  const { registerScrapedAskQuestions, cancelPendingForTask, countPendingForTask } =
+test("cancelPendingForTask also clears a fake-driver card (uniform teardown)", async () => {
+  const { registerAskQuestions, cancelPendingForTask, countPendingForTask } =
     await import("./interactions.ts");
-  registerScrapedAskQuestions({
+  registerAskQuestions({
     taskId: "tS6", runId: "rS6",
     questions: [{ question: "Q", options: [{ label: "A" }] }],
     fingerprint: "fp-6",
@@ -221,9 +218,9 @@ test("cancelPendingForTask also clears a scraper-sourced card (uniform teardown)
 });
 
 test("cancelPendingForTask resolves ask_questions entries", async () => {
-  const { registerScrapedAskQuestions, cancelPendingForTask, countPendingForTask } =
+  const { registerAskQuestions, cancelPendingForTask, countPendingForTask } =
     await import("./interactions.ts");
-  registerScrapedAskQuestions({
+  registerAskQuestions({
     taskId: "tC", runId: "rC",
     questions: [{ question: "?", options: [{ label: "A" }] }],
     fingerprint: "fp-c",
@@ -237,14 +234,14 @@ test("tasks.get / tasks.list expose pendingInteractionCount reflecting open inte
   await makeTaskWithCwd("tCount");
   const { tasks } = await import("./db.ts");
   const {
-    registerScrapedAskQuestions, registerTmuxPrompt, answerTmuxPrompt,
+    registerAskQuestions, registerTmuxPrompt, answerTmuxPrompt,
   } = await import("./interactions.ts");
 
   // No interactions yet → 0.
   expect(tasks.get("tCount")!.pendingInteractionCount).toBe(0);
 
   // One of each remaining kind from the in-memory maps; counter reflects all.
-  registerScrapedAskQuestions({
+  registerAskQuestions({
     taskId: "tCount", runId: "r1",
     questions: [{ question: "?", options: [{ label: "A" }] }],
     fingerprint: "fp-tCount",
@@ -285,24 +282,9 @@ test("registerTmuxPrompt + answerTmuxPrompt round-trips a key", async () => {
   expect(__testing.tmuxPromptsSize()).toBe(0);
 });
 
-test("findTmuxPromptByFingerprint hits only the same task + fingerprint", async () => {
-  const { registerTmuxPrompt, findTmuxPromptByFingerprint } = await import("./interactions.ts");
-  registerTmuxPrompt({
-    taskId: "tA", runId: "r1",
-    paneText: "x", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-A",
-  });
-  registerTmuxPrompt({
-    taskId: "tB", runId: "r1",
-    paneText: "x", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-B",
-  });
-  expect(findTmuxPromptByFingerprint("tA", "fp-A")?.fingerprint).toBe("fp-A");
-  expect(findTmuxPromptByFingerprint("tA", "fp-B")).toBeNull();   // wrong task
-  expect(findTmuxPromptByFingerprint("tB", "fp-A")).toBeNull();   // wrong fp
-});
-
 test("listPendingForTask returns tmux_prompt entries alongside other kinds", async () => {
-  const { registerScrapedAskQuestions, registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
-  registerScrapedAskQuestions({
+  const { registerAskQuestions, registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
+  registerAskQuestions({
     taskId: "tM", runId: "rM",
     questions: [{ question: "?", options: [{ label: "A" }] }],
     fingerprint: "fp-ask",
@@ -337,136 +319,6 @@ test("registerTmuxPrompt rejects reserved sentinel keys", async () => {
 
 /* ── Unparsable fallback tmux_prompt (unparsable:true, choices:[]) ────── */
 
-test("registerTmuxPrompt with unparsable:true + choices:[] creates a request carrying both, broadcast + listPendingForTask included, and it survives JSON serialization", async () => {
-  const { registerTmuxPrompt, listPendingForTask, setBroadcaster } = await import("./interactions.ts");
-  const broadcasted: unknown[] = [];
-  setBroadcaster((req) => broadcasted.push(req));
-
-  const { req } = registerTmuxPrompt({
-    taskId: "tUnparsable", runId: "rU",
-    paneText: "Set up auto mode for your environment?\n...\nEsc to cancel",
-    choices: [],
-    fingerprint: "fp-unparsable",
-    unparsable: true,
-  });
-
-  expect(req.unparsable).toBe(true);
-  expect(req.choices).toEqual([]);
-
-  // Broadcast payload carries the flag.
-  expect(broadcasted).toHaveLength(1);
-  expect((broadcasted[0] as { unparsable?: boolean }).unparsable).toBe(true);
-
-  // listPendingForTask (the SSE-replay / snapshot path) carries it too.
-  const pending = listPendingForTask("tUnparsable");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { unparsable?: boolean }).unparsable).toBe(true);
-  expect((pending[0] as { choices: unknown[] }).choices).toEqual([]);
-
-  // Must survive JSON round-tripping the way the SSE path serializes events.
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect(roundTripped.unparsable).toBe(true);
-  expect(roundTripped.choices).toEqual([]);
-});
-
-test("registerTmuxPrompt without the unparsable flag leaves it undefined (back-compat)", async () => {
-  const { registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
-  const { req } = registerTmuxPrompt({
-    taskId: "tNormal", runId: "rN",
-    paneText: "Do you want to proceed?",
-    choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
-    fingerprint: "fp-normal",
-  });
-
-  expect(req.unparsable).toBeUndefined();
-
-  const pending = listPendingForTask("tNormal");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { unparsable?: boolean }).unparsable).toBeUndefined();
-
-  // Round-tripping through JSON must not invent the key (JSON.stringify
-  // drops `undefined` properties, matching how the SSE payload would look).
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect("unparsable" in roundTripped).toBe(false);
-});
-
-/* ── hideKeys (issue #298): display-only, threaded for unnumbered menus ── */
-
-test("registerTmuxPrompt with hideKeys:true creates a request carrying the flag, broadcast + listPendingForTask included, and it survives JSON serialization", async () => {
-  const { registerTmuxPrompt, listPendingForTask, setBroadcaster } = await import("./interactions.ts");
-  const broadcasted: unknown[] = [];
-  setBroadcaster((req) => broadcasted.push(req));
-
-  const { req } = registerTmuxPrompt({
-    taskId: "tHideKeys", runId: "rH",
-    paneText: "❯ No, keep browser tools off\n  Yes, use my browser\n\nEnter to confirm · Esc to keep browser tools off",
-    choices: [{ key: "1", label: "No, keep browser tools off" }, { key: "2", label: "Yes, use my browser" }],
-    fingerprint: "fp-hide-keys",
-    hideKeys: true,
-  });
-
-  expect(req.hideKeys).toBe(true);
-  // The keys themselves are untouched — the answer route validates them and
-  // `dismissTmuxPrompt` navigates by arrow keys, never by typing them.
-  expect(req.choices.map((c) => c.key)).toEqual(["1", "2"]);
-
-  // Broadcast payload carries the flag.
-  expect(broadcasted).toHaveLength(1);
-  expect((broadcasted[0] as { hideKeys?: boolean }).hideKeys).toBe(true);
-
-  // listPendingForTask (the SSE-replay / snapshot path) carries it too.
-  const pending = listPendingForTask("tHideKeys");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { hideKeys?: boolean }).hideKeys).toBe(true);
-
-  // Must survive JSON round-tripping the way the SSE path serializes events.
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect(roundTripped.hideKeys).toBe(true);
-  expect(roundTripped.choices.map((c: { key: string }) => c.key)).toEqual(["1", "2"]);
-});
-
-test("registerTmuxPrompt without hideKeys leaves it undefined (numbered/yes-no/slider prompts keep their visible keys)", async () => {
-  const { registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
-  const { req } = registerTmuxPrompt({
-    taskId: "tNoHideKeys", runId: "rNH",
-    paneText: "Do you want to proceed?",
-    choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
-    fingerprint: "fp-no-hide-keys",
-  });
-
-  expect(req.hideKeys).toBeUndefined();
-  const pending = listPendingForTask("tNoHideKeys");
-  expect((pending[0] as { hideKeys?: boolean }).hideKeys).toBeUndefined();
-
-  // Round-tripping through JSON must not invent the key.
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect("hideKeys" in roundTripped).toBe(false);
-});
-
-test("an unparsable prompt resolves via the __external__ sentinel (scrapeOnce sweep path), leaves the pending list, and fans out a resolved event", async () => {
-  const { registerTmuxPrompt, answerTmuxPrompt, listPendingForTask, setResolvedBroadcaster } =
-    await import("./interactions.ts");
-  const resolved: Array<{ id: string; kind: string }> = [];
-  setResolvedBroadcaster((r) => resolved.push({ id: r.id, kind: r.kind }));
-
-  const { id, req, answer } = registerTmuxPrompt({
-    taskId: "tExternal", runId: "rE",
-    paneText: "Set up auto mode for your environment?",
-    choices: [],
-    fingerprint: "fp-external",
-    unparsable: true,
-  });
-  expect(listPendingForTask("tExternal")).toHaveLength(1);
-
-  // The scraper sweep resolves a fallback card the same way it resolves any
-  // other tmux_prompt whose fingerprint no longer matches the live pane.
-  expect(answerTmuxPrompt(id, { key: "__external__" })).toBe(true);
-  await expect(answer).resolves.toEqual({ key: "__external__" });
-
-  expect(listPendingForTask("tExternal")).toHaveLength(0);
-  expect(resolved).toEqual([{ id: req.id, kind: "tmux_prompt" }]);
-});
-
 test("empty choices array passes the reserved-key validation (no choices to reject)", async () => {
   const { registerTmuxPrompt } = await import("./interactions.ts");
   expect(() => registerTmuxPrompt({
@@ -474,26 +326,25 @@ test("empty choices array passes the reserved-key validation (no choices to reje
     paneText: "?",
     choices: [],
     fingerprint: "fp-empty-choices",
-    unparsable: true,
   })).not.toThrow();
 });
 
 test("answer* paths emit on the resolved broadcaster", async () => {
   const {
     setResolvedBroadcaster,
-    registerScrapedAskQuestions, resolveScrapedAskQuestions,
+    registerAskQuestions, resolveAskQuestions,
     registerTmuxPrompt, answerTmuxPrompt,
     cancelPendingForTask,
   } = await import("./interactions.ts");
   const seen: Array<{ id: string; kind: string }> = [];
   setResolvedBroadcaster((r) => { seen.push({ id: r.id, kind: r.kind }); });
 
-  const q = registerScrapedAskQuestions({
+  const q = registerAskQuestions({
     taskId: "tR", runId: "rR",
     questions: [{ question: "?", options: [{ label: "A" }] }],
     fingerprint: "fp-rq",
   });
-  resolveScrapedAskQuestions(q.id);
+  resolveAskQuestions(q.id);
 
   const t = registerTmuxPrompt({
     taskId: "tR", runId: "rR",
@@ -612,15 +463,15 @@ test("registerFxPermission broadcasts the card, and answering it fires the resol
 });
 
 test("listPendingForTask returns fx_permission entries alongside the other kinds, in createdAt order", async () => {
-  const { registerScrapedAskQuestions, registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
-  registerScrapedAskQuestions({
+  const { registerAskQuestions, registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
+  registerAskQuestions({
     taskId: "tFxMixed", runId: "rM",
     questions: [{ question: "?", options: [{ label: "A" }] }],
     fingerprint: "fp-fx-mixed-ask",
   });
   registerTmuxPrompt({
     taskId: "tFxMixed", runId: "rM",
-    paneText: "?", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-fx-mixed-tmux",
+    paneText: "?", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-fx-mixed-card",
   });
   await makeFxPermission("tFxMixed", "rM");
 
@@ -638,7 +489,7 @@ test("listPendingForTask returns fx_permission entries alongside the other kinds
  * the listener threw learns it's gone too) before rethrowing the original
  * error to the caller. Covered here for the real in-process awaiter
  * (`fx_permission`) and one sibling kind (`tmux_prompt`) — `ask_questions`
- * shares the identical rollback shape (see `registerScrapedAskQuestions` in
+ * shares the identical rollback shape (see `registerAskQuestions` in
  * interactions.ts) and is not re-covered per kind here.
  * ────────────────────────────────────────────────────────────────────── */
 
@@ -683,7 +534,7 @@ test("registerTmuxPrompt rolls back the same way when the broadcaster throws (si
   let thrown: unknown;
   try {
     registerTmuxPrompt({
-      taskId: "tTmuxThrow", runId: "r1",
+      taskId: "tCardThrow", runId: "r1",
       paneText: "?", choices: [{ key: "1", label: "Yes" }], fingerprint: "fp-throw",
     });
   } catch (err) {
@@ -693,185 +544,17 @@ test("registerTmuxPrompt rolls back the same way when the broadcaster throws (si
   expect((thrown as Error).message).toBe("kaboom");
 
   expect(__testing.tmuxPromptsSize()).toBe(0);
-  expect(listPendingForTask("tTmuxThrow")).toHaveLength(0);
+  expect(listPendingForTask("tCardThrow")).toHaveLength(0);
 
   expect(resolved).toHaveLength(1);
-  expect(resolved[0]).toEqual({ id: resolved[0]!.id, taskId: "tTmuxThrow", kind: "tmux_prompt" });
+  expect(resolved[0]).toEqual({ id: resolved[0]!.id, taskId: "tCardThrow", kind: "tmux_prompt" });
 });
 
 /* ── nav passthrough (claude 2.1.245 /effort slider) ──────────────────── */
 
-test("registerTmuxPrompt with nav:\"horizontal\" carries it through req, broadcast, and listPendingForTask, and it survives JSON serialization", async () => {
-  const { registerTmuxPrompt, listPendingForTask, answerTmuxPrompt, setBroadcaster } =
-    await import("./interactions.ts");
-  const broadcasted: unknown[] = [];
-  setBroadcaster((req) => broadcasted.push(req));
-
-  const { id, req, answer } = registerTmuxPrompt({
-    taskId: "tNavHorizontal", runId: "rNH",
-    paneText: "←/→ to adjust · Enter to confirm",
-    choices: [{ key: "1", label: "low" }, { key: "2", label: "high" }],
-    cursorIndex: 1,
-    nav: "horizontal",
-    fingerprint: "fp-nav-horizontal",
-  });
-
-  expect(req.nav).toBe("horizontal");
-
-  // Broadcast payload carries the flag.
-  expect(broadcasted).toHaveLength(1);
-  expect((broadcasted[0] as { nav?: string }).nav).toBe("horizontal");
-
-  // listPendingForTask (the SSE-replay / snapshot path) carries it too.
-  const pending = listPendingForTask("tNavHorizontal");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { nav?: string }).nav).toBe("horizontal");
-
-  // Must survive JSON round-tripping the way the SSE path serializes events.
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect(roundTripped.nav).toBe("horizontal");
-
-  answerTmuxPrompt(id, { key: "2" });
-  await answer;
-});
-
-test("registerTmuxPrompt without nav leaves it undefined (back-compat; dismissal path treats undefined as vertical)", async () => {
-  const { registerTmuxPrompt, listPendingForTask, answerTmuxPrompt } =
-    await import("./interactions.ts");
-
-  const { id, req, answer } = registerTmuxPrompt({
-    taskId: "tNavUndefined", runId: "rNU",
-    paneText: "Do you want to proceed?",
-    choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
-    fingerprint: "fp-nav-undefined",
-  });
-
-  expect(req.nav).toBeUndefined();
-
-  const pending = listPendingForTask("tNavUndefined");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { nav?: string }).nav).toBeUndefined();
-
-  // Round-tripping through JSON must not invent the key (JSON.stringify
-  // drops `undefined` properties, matching how the SSE payload would look).
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect("nav" in roundTripped).toBe(false);
-
-  answerTmuxPrompt(id, { key: "1" });
-  await answer;
-});
-
-test("registerTmuxPrompt with nav:\"vertical\" explicitly is preserved as \"vertical\"", async () => {
-  const { registerTmuxPrompt, listPendingForTask, answerTmuxPrompt } =
-    await import("./interactions.ts");
-
-  const { id, req, answer } = registerTmuxPrompt({
-    taskId: "tNavVertical", runId: "rNV",
-    paneText: "Choose an option:",
-    choices: [{ key: "1", label: "A" }, { key: "2", label: "B" }],
-    cursorIndex: 0,
-    nav: "vertical",
-    fingerprint: "fp-nav-vertical",
-  });
-
-  expect(req.nav).toBe("vertical");
-
-  const pending = listPendingForTask("tNavVertical");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { nav?: string }).nav).toBe("vertical");
-
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect(roundTripped.nav).toBe("vertical");
-
-  answerTmuxPrompt(id, { key: "1" });
-  await answer;
-});
-
 /* ── confirmKey passthrough (claude 2.1.245 bare /model picker's "s to use
  * this session only") — same round-trip shape as the nav tests above:
  * req → broadcast → listPendingForTask → JSON. ─────────────────────────── */
-
-test("registerTmuxPrompt with confirmKey:\"s\" carries it through req, broadcast, and listPendingForTask, and it survives JSON serialization", async () => {
-  const { registerTmuxPrompt, listPendingForTask, answerTmuxPrompt, setBroadcaster } =
-    await import("./interactions.ts");
-  const broadcasted: unknown[] = [];
-  setBroadcaster((req) => broadcasted.push(req));
-
-  const { id, req, answer } = registerTmuxPrompt({
-    taskId: "tConfirmKeyS", runId: "rCKS",
-    paneText: "Enter to set as default · s to use this session only · Esc to cancel",
-    choices: [{ key: "1", label: "Default" }, { key: "2", label: "Opus" }],
-    cursorIndex: 1,
-    confirmKey: "s",
-    fingerprint: "fp-confirmkey-s",
-  });
-
-  expect(req.confirmKey).toBe("s");
-
-  // Broadcast payload carries the flag.
-  expect(broadcasted).toHaveLength(1);
-  expect((broadcasted[0] as { confirmKey?: string }).confirmKey).toBe("s");
-
-  // listPendingForTask (the SSE-replay / snapshot path) carries it too.
-  const pending = listPendingForTask("tConfirmKeyS");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { confirmKey?: string }).confirmKey).toBe("s");
-
-  // Must survive JSON round-tripping the way the SSE path serializes events.
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect(roundTripped.confirmKey).toBe("s");
-
-  answerTmuxPrompt(id, { key: "2" });
-  await answer;
-});
-
-test("registerTmuxPrompt without confirmKey leaves it undefined (back-compat; dismissal path treats undefined as Enter)", async () => {
-  const { registerTmuxPrompt, listPendingForTask, answerTmuxPrompt } =
-    await import("./interactions.ts");
-
-  const { id, req, answer } = registerTmuxPrompt({
-    taskId: "tConfirmKeyUndefined", runId: "rCKU",
-    paneText: "Do you want to proceed?",
-    choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
-    fingerprint: "fp-confirmkey-undefined",
-  });
-
-  expect(req.confirmKey).toBeUndefined();
-
-  const pending = listPendingForTask("tConfirmKeyUndefined");
-  expect(pending).toHaveLength(1);
-  expect((pending[0] as { confirmKey?: string }).confirmKey).toBeUndefined();
-
-  // Round-tripping through JSON must not invent the key (JSON.stringify
-  // drops `undefined` properties, matching how the SSE payload would look).
-  const roundTripped = JSON.parse(JSON.stringify(pending[0]));
-  expect("confirmKey" in roundTripped).toBe(false);
-
-  answerTmuxPrompt(id, { key: "1" });
-  await answer;
-});
-
-test("registerTmuxPrompt rejects a confirmKey that isn't a single printable ASCII letter — 'Enter' (a key NAME, not a keystroke)", async () => {
-  const { registerTmuxPrompt } = await import("./interactions.ts");
-  expect(() => registerTmuxPrompt({
-    taskId: "t-confirmkey-enter", runId: "r1",
-    paneText: "?",
-    choices: [{ key: "1", label: "Yes" }],
-    confirmKey: "Enter",
-    fingerprint: "fp-confirmkey-enter",
-  })).toThrow(/confirmKey/);
-});
-
-test("registerTmuxPrompt rejects a confirmKey that isn't a single printable ASCII letter — 'C-c' (a tmux control-key name)", async () => {
-  const { registerTmuxPrompt } = await import("./interactions.ts");
-  expect(() => registerTmuxPrompt({
-    taskId: "t-confirmkey-cc", runId: "r1",
-    paneText: "?",
-    choices: [{ key: "1", label: "Yes" }],
-    confirmKey: "C-c",
-    fingerprint: "fp-confirmkey-cc",
-  })).toThrow(/confirmKey/);
-});
 
 test("Cursor ask registers, answers, skips, and returns the same card for a duplicate tool call", async () => {
   const { registerCursorAskQuestions, answerCursorAsk, listOpenCursorAsks } = await import("./db.ts").then(async (db) => {
@@ -926,6 +609,29 @@ test("Cursor ask registers, answers, skips, and returns the same card for a dupl
   expect(await skip.answer).toEqual({ outcome: "skipped" });
 });
 
+test("the boot rebuild of a saved Cursor question makes no card for a run an agent host serves, and one for any other run", async () => {
+  const { registerCursorAskQuestions, markCursorRunHostServed, listPendingForTask, __testing } = await import("./interactions.ts");
+  const questions = [{ id: "q", prompt: "Pick?", options: [{ id: "a", label: "Alpha" }] }];
+  markCursorRunHostServed("rHostServed");
+  const hosted = registerCursorAskQuestions({
+    taskId: "tHostServed", runId: "rHostServed", toolCallId: "call-hosted", delivery: "restart-followup", questions, persist: false,
+  });
+  expect(listPendingForTask("tHostServed")).toHaveLength(0);
+  // The replay's own request, with its stable id, is the card.
+  const replayed = registerCursorAskQuestions({
+    taskId: "tHostServed", runId: "rHostServed", toolCallId: "call-hosted", delivery: "live", questions, cardId: "stable-card-1",
+  });
+  expect(replayed.id).toBe("stable-card-1");
+  expect(replayed.id).not.toBe(hosted.id);
+  expect(listPendingForTask("tHostServed").map((r) => r.id)).toEqual(["stable-card-1"]);
+
+  registerCursorAskQuestions({
+    taskId: "tNotHosted", runId: "rNotHosted", toolCallId: "call-other", delivery: "restart-followup", questions, persist: false,
+  });
+  expect(listPendingForTask("tNotHosted")).toHaveLength(1);
+  __testing.reset();
+});
+
 test("cancelPendingForTask writes cancelled for a Cursor card and does not write skipped", async () => {
   const { registerCursorAskQuestions, cancelPendingForTask } = await import("./interactions.ts");
   const { db } = await import("./db.ts");
@@ -948,7 +654,7 @@ test("cancelPendingForTask writes cancelled for a Cursor card and does not write
 test("retargetLiveCursorAsksForRun releases only that run's live Cursor card and leaves the row open", async () => {
   const {
     registerCursorAskQuestions,
-    registerScrapedAskQuestions,
+    registerAskQuestions,
     retargetLiveCursorAsksForRun,
     listPendingForTask,
     answerCursorAsk,
@@ -983,7 +689,7 @@ test("retargetLiveCursorAsksForRun releases only that run's live Cursor card and
     delivery: "restart-followup",
     questions: [{ id: "q2", prompt: "Later?", options: [{ id: "b", label: "Beta" }] }],
   });
-  const scraper = registerScrapedAskQuestions({
+  const fakeCard = registerAskQuestions({
     taskId: "tRetarget",
     runId: "rRetarget",
     questions: [{ question: "Pane?", options: [{ label: "Yes" }] }],
@@ -1007,7 +713,7 @@ test("retargetLiveCursorAsksForRun releases only that run's live Cursor card and
   const older = pending.find((p) => p.kind === "ask_questions" && p.toolCallId === "call-older");
   if (!older || older.kind !== "ask_questions") throw new Error("expected older ask");
   expect(older.delivery).toBe("live");
-  expect(pending.some((p) => p.kind === "ask_questions" && p.id === scraper.id)).toBe(true);
+  expect(pending.some((p) => p.kind === "ask_questions" && p.id === fakeCard.id)).toBe(true);
   const row = db.query<{ outcome: string | null }, [string, string]>(
     `SELECT outcome FROM cursor_asks WHERE task_id = ? AND tool_call_id = ?`,
   ).get("tRetarget", "call-live");
@@ -1036,27 +742,17 @@ test("retargetLiveCursorAsksForRun releases only that run's live Cursor card and
   answerCursorAsk(already.id, { outcome: "cancelled" });
 });
 
-test("a scraper ask card still has no awaiter", async () => {
-  const { registerScrapedAskQuestions, answerCursorAsk } = await import("./interactions.ts");
-  const req = registerScrapedAskQuestions({
+test("a fake-driver ask card has no awaiter", async () => {
+  const { registerAskQuestions, answerCursorAsk } = await import("./interactions.ts");
+  const req = registerAskQuestions({
     taskId: "tScraperStill",
     runId: "rScraperStill",
     questions: [{ question: "Q", options: [{ label: "A" }] }],
-    fingerprint: "fp-scraper-still",
+    fingerprint: "fp-fake-still",
   });
-  expect(req.source).toBe("scraper");
+  expect(req.source).toBe("claude-fake");
   expect(answerCursorAsk(req.id, { outcome: "skipped" })).toBe(false);
 });
-
-test("registerTmuxPrompt accepts a single-letter confirmKey regardless of case", async () => {
-  const { registerTmuxPrompt } = await import("./interactions.ts");
-  expect(() => registerTmuxPrompt({
-    taskId: "t-confirmkey-upper", runId: "r1",
-    paneText: "?",
-    choices: [{ key: "1", label: "Yes" }],
-    confirmKey: "S",
-    fingerprint: "fp-confirmkey-upper",
-  })).not.toThrow();});
 
 
 /* ───────────────────────── OpenCode permission + form cards ───────────────────────── */
@@ -1163,8 +859,8 @@ test("registerOpencodeAskQuestions is idempotent per (task, form id)", async () 
   expect(__testing.askQuestionsSize()).toBe(1);
 });
 
-test("answerOpencodeAsk resolves answered / skipped once, and a scraper or cursor card is not answerable through it", async () => {
-  const { answerOpencodeAsk, registerScrapedAskQuestions, __testing } = await import("./interactions.ts");
+test("answerOpencodeAsk resolves answered / skipped once, and a fake-driver or cursor card is not answerable through it", async () => {
+  const { answerOpencodeAsk, registerAskQuestions, __testing } = await import("./interactions.ts");
   const a = await makeOpencodeAsk("tOcA3", "form_3");
   expect(answerOpencodeAsk(a.id, { outcome: "answered", answer: { color: "r", tags: ["x"] } })).toBe(true);
   await expect(a.answer).resolves.toEqual({ outcome: "answered", answer: { color: "r", tags: ["x"] } });
@@ -1175,7 +871,7 @@ test("answerOpencodeAsk resolves answered / skipped once, and a scraper or curso
   expect(answerOpencodeAsk(b.id, { outcome: "skipped", message: "later" })).toBe(true);
   await expect(b.answer).resolves.toEqual({ outcome: "skipped", message: "later" });
 
-  const scraped = registerScrapedAskQuestions({
+  const scraped = registerAskQuestions({
     taskId: "tOcA3", runId: "r", questions: [{ question: "?", options: [{ label: "A" }] }], fingerprint: "fp-oc-a3",
   });
   expect(answerOpencodeAsk(scraped.id, { outcome: "skipped" })).toBe(false);
@@ -1387,7 +1083,7 @@ test("registerTmuxPrompt masks a typed OAuth code in the stored, broadcast and l
   const { req } = registerTmuxPrompt({
     taskId: "tRedact", runId: "rR",
     paneText: "Browser didn't open?\n Paste code here if prompted > abc123-synthetic#xyz",
-    choices: [], fingerprint: "fp-redact", answerKind: "code",
+    choices: [], fingerprint: "fp-redact",
   });
   expect(req.paneText).toContain("Paste code here if prompted > ••••");
   expect(JSON.stringify(req)).not.toContain("abc123");
@@ -1406,54 +1102,10 @@ test("registerTmuxPrompt leaves a pane text without a code prompt byte-identical
   expect(req.paneText).toBe(text);
 });
 
-test("registerTmuxPrompt carries answerKind enter/code and held, and omits them for a plain choice card", async () => {
-  const { registerTmuxPrompt } = await import("./interactions.ts");
-  const enter = registerTmuxPrompt({
-    taskId: "tKind", runId: "rK", paneText: "Login successful. Press Enter to continue…",
-    choices: [], fingerprint: "fp-kind-enter", answerKind: "enter",
-  }).req;
-  expect(enter.answerKind).toBe("enter");
-  expect(enter.held).toBeUndefined();
-  const code = registerTmuxPrompt({
-    taskId: "tKind", runId: "rK", paneText: "Paste code here if prompted >",
-    choices: [], fingerprint: "fp-kind-code", answerKind: "code",
-  }).req;
-  expect(code.answerKind).toBe("code");
-  const held = registerTmuxPrompt({
-    taskId: "tKind", runId: "rK", paneText: "x",
-    choices: [{ key: "1", label: "No, exit" }, { key: "2", label: "Yes, add it" }],
-    fingerprint: "fp-kind-held", held: true,
-  }).req;
-  expect(held.held).toBe(true);
-  expect(held.answerKind).toBeUndefined();
-  const plain = registerTmuxPrompt({
-    taskId: "tKind", runId: "rK", paneText: "x", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-kind-plain",
-    answerKind: "choice",
-  }).req;
-  expect(plain.answerKind).toBeUndefined();
-  expect(JSON.parse(JSON.stringify(enter)).answerKind).toBe("enter");
-});
-
-test("registerTmuxPrompt refuses answerKind enter/code with choices or unparsable", async () => {
-  const { registerTmuxPrompt } = await import("./interactions.ts");
-  for (const answerKind of ["enter", "code"] as const) {
-    expect(() => registerTmuxPrompt({
-      taskId: "tKindBad", runId: "r", paneText: "x", choices: [{ key: "1", label: "Y" }],
-      fingerprint: `fp-bad-${answerKind}-1`, answerKind,
-    })).toThrow(/takes no choices/);
-    expect(() => registerTmuxPrompt({
-      taskId: "tKindBad", runId: "r", paneText: "x", choices: [], unparsable: true,
-      fingerprint: `fp-bad-${answerKind}-2`, answerKind,
-    })).toThrow(/never unparsable/);
-  }
-});
-
 test("the answer sentinels are reserved: a choice key may not start with __", async () => {
-  const { registerTmuxPrompt, TMUX_ENTER_ANSWER, TMUX_CODE_ANSWER } = await import("./interactions.ts");
-  expect(TMUX_ENTER_ANSWER).toBe("__enter__");
-  expect(TMUX_CODE_ANSWER).toBe("__code__");
+  const { registerTmuxPrompt } = await import("./interactions.ts");
   expect(() => registerTmuxPrompt({
-    taskId: "tSent", runId: "r", paneText: "x", choices: [{ key: TMUX_ENTER_ANSWER, label: "x" }, { key: "2", label: "y" }],
+    taskId: "tSent", runId: "r", paneText: "x", choices: [{ key: "__enter__", label: "x" }, { key: "2", label: "y" }],
     fingerprint: "fp-sent",
   })).toThrow(/reserved/);
 });

@@ -1,15 +1,15 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AppEvent, Harness, HarnessQuota } from "../../shared/types.ts";
+import { HARNESS_QUOTA_STALE_MS } from "../../shared/harness-limits.ts";
 import { USAGE_MIN_REFRESH_MS } from "../../shared/types.ts";
-import type { UsageProviderOpts } from "./poller.ts";
 
 // Set AGETOR_DATA_DIR before any import that pulls in db.ts. ES imports
 // hoist before top-level code, so we use dynamic `await import()` below
@@ -18,7 +18,7 @@ import type { UsageProviderOpts } from "./poller.ts";
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-poller-"));
 const { db, harnesses, harnessUsage } = await import("../db.ts");
 const { subscribeAppEvents } = await import("../quit-guard.ts");
-const { pollAllUsage, refreshOne, __setUsageProviderForTest, __resetIdeReadConsentForTest } =
+const { pollAllUsage, refreshOne, noteRateLimitEvent, USAGE_PROVIDERS, __setUsageProviderForTest } =
   await import("./poller.ts");
 const { noteAntigravityTier, __testing: antigravityUsage } = await import("./antigravity-usage.ts");
 
@@ -28,7 +28,7 @@ function fakeQuota(overrides: Partial<HarnessQuota> = {}): HarnessQuota {
     kind: "claude-code",
     planType: null,
     status: "ok",
-    source: "api",
+    source: "sdk",
     fetchedAtMs: Date.now(),
     meters: [{ id: "five_hour", label: "5 hour", usedPercent: 50, resetsAtMs: null }],
     reason: null,
@@ -54,17 +54,15 @@ if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   db.run(`UPDATE harnesses SET enabled = 0 WHERE id IN ('codex', 'cursor', 'gemini', 'antigravity')`);
   db.run(`DELETE FROM harnesses WHERE is_builtin = 0`);
   db.run(`DELETE FROM harness_usage`);
-  __resetIdeReadConsentForTest();
   // claude-code is enabled for every test, so a `pollAllUsage` sweep would
-  // otherwise run the REAL provider (keychain read + a network call with the
-  // developer's own token). Tests that care install their own fake over this.
+  // otherwise run the REAL provider (a host child asking the developer's own
+  // `claude`). Tests that care install their own fake over this.
   __setUsageProviderForTest("claude-code", async () => fakeQuota());
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   __setUsageProviderForTest("claude-code", null);
   __setUsageProviderForTest("codex", null);
-  __setUsageProviderForTest("cursor", null);
   __setUsageProviderForTest("gemini", null);
   __setUsageProviderForTest("antigravity", null);
   antigravityUsage.reset();
@@ -164,258 +162,139 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("pollAllUsage no-ops on an overlapping call whi
   expect(calls).toBe(1);
 });
 
-// `allowIdeRead` gating (macOS Sequoia TCC cross-app-data-read spam fix —
-// see refreshOne's doc in poller.ts and cursor-usage.ts's discoverCursorCookie).
-// Cursor is the only provider consuming this today, so these tests exercise
-// `refreshOne` against the "cursor" harness with a recording fake provider.
-test.skipIf(AGETOR_WINDOWS_SKIP)("refreshOne passes allowIdeRead:false when there's no prior snapshot and no force", async () => {
+// Cursor has no usage meter any more (it read a browser cookie): no provider, no row, no Refresh. A leftover
+// Cursor harness is a harness like gemini for this module, and its tasks are unaffected.
+test.skipIf(AGETOR_WINDOWS_SKIP)("cursor has no usage provider: refreshOne answers null, forced or not, and nothing is stored", async () => {
   harnesses.setEnabled("cursor", true);
+  expect(Object.keys(USAGE_PROVIDERS).sort()).toEqual(["antigravity", "claude-code", "codex"]);
 
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-
-  await refreshOne("cursor");
-
-  expect(capturedOpts?.allowIdeRead).toBe(false);
+  expect(await refreshOne("cursor")).toBeNull();
+  expect(await refreshOne("cursor", { force: true })).toBeNull();
+  expect(harnessUsage.get("cursor")).toBeNull();
 });
 
-// D26(i): consent is in memory only. A stored `ok` or `error` row — which
-// an agent can write straight into agetor.sqlite — must not open the
-// cross-app read; only a forced refresh in this process does.
-test.skipIf(AGETOR_WINDOWS_SKIP)("refreshOne keeps allowIdeRead:false for a stored ok snapshot (agent-seeded or from a previous launch)", async () => {
-  harnesses.setEnabled("cursor", true);
-  harnessUsage.upsert(
-    fakeQuota({
-      harnessId: "cursor",
-      kind: "cursor",
-      status: "ok",
-      fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000,
-    }),
-  );
-
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-
-  await refreshOne("cursor");
-  expect(capturedOpts?.allowIdeRead).toBe(false);
-
-  // The same holds through the background sweep.
-  harnessUsage.upsert({ ...harnessUsage.get("cursor")!, fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000 });
-  let sweptOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    sweptOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-  await pollAllUsage();
-  expect(sweptOpts).toBeDefined();
-  expect(sweptOpts?.allowIdeRead).toBe(false);
-});
-
-// Cold-start guarantee: the `unavailable` snapshot that the SKIP path itself
-// upserts (allowIdeRead:false → provider returns unavailable → refreshOne
-// stores it) must NOT re-open the cross-app read on the next sweep. Gating on
-// mere snapshot existence (`!= null`) would re-trip the TCC prompt one interval
-// after boot; gating on `status === "ok"` does not.
-test.skipIf(AGETOR_WINDOWS_SKIP)("refreshOne keeps allowIdeRead:false when the only prior snapshot is unavailable (skip-path)", async () => {
-  harnesses.setEnabled("cursor", true);
-  harnessUsage.upsert(
-    fakeQuota({
-      harnessId: "cursor",
-      kind: "cursor",
-      status: "unavailable",
-      meters: [],
-      reason: "skipped in background",
-      fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000,
-    }),
-  );
-
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor", status: "unavailable", meters: [] });
-  });
-
-  await refreshOne("cursor");
-
-  expect(capturedOpts?.allowIdeRead).toBe(false);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("refreshOne passes allowIdeRead:true when force:true, even with no prior snapshot", async () => {
-  harnesses.setEnabled("cursor", true);
-
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-
-  await refreshOne("cursor", { force: true });
-
-  expect(capturedOpts?.allowIdeRead).toBe(true);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("refreshOne keeps allowIdeRead:false for a stored error snapshot", async () => {
-  harnesses.setEnabled("cursor", true);
-  harnessUsage.upsert(
-    fakeQuota({
-      harnessId: "cursor",
-      kind: "cursor",
-      status: "error",
-      meters: [],
-      reason: "login expired",
-      fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000,
-    }),
-  );
-
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-
-  await refreshOne("cursor");
-
-  expect(capturedOpts?.allowIdeRead).toBe(false);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a forced refresh grants the IDE read to later background sweeps of that harness only, in this process", async () => {
-  harnesses.setEnabled("cursor", true);
-  const seen: Array<{ id: string; allow: boolean | undefined }> = [];
-  __setUsageProviderForTest("cursor", async (h: Harness, opts?: UsageProviderOpts) => {
-    seen.push({ id: h.id, allow: opts?.allowIdeRead });
-    return fakeQuota({ harnessId: h.id, kind: "cursor", fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000 });
-  });
-
-  await refreshOne("cursor", { force: true });
-  await refreshOne("cursor");
-  expect(seen.map((s) => s.allow)).toEqual([true, true]);
-
-  // A relaunch forgets it, whatever the database says.
-  __resetIdeReadConsentForTest();
-  await refreshOne("cursor");
-  expect(seen.at(-1)?.allow).toBe(false);
-});
-
-// D26(i): the consent is keyed on the harness id the user refreshed. A
-// second cursor harness (another account, another HOME) has its own Cursor
-// database, and the user's click on the first one says nothing about it.
-test.skipIf(AGETOR_WINDOWS_SKIP)("a forced refresh grants the IDE read to that harness id only, not a second harness of the same kind", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pollAllUsage skips an enabled cursor harness (and a second cursor account) without storing a row", async () => {
   harnesses.setEnabled("cursor", true);
   harnesses.insert({ id: "secondary-cursor", kind: "cursor", label: "Cursor (secondary)" });
   harnesses.setEnabled("secondary-cursor", true);
-  const seen: Array<{ id: string; allow: boolean | undefined }> = [];
-  __setUsageProviderForTest("cursor", async (h: Harness, opts?: UsageProviderOpts) => {
-    seen.push({ id: h.id, allow: opts?.allowIdeRead });
-    // Already stale, so the next call refetches instead of serving the cache.
-    return fakeQuota({ harnessId: h.id, kind: "cursor", fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000 });
+  const seen: string[] = [];
+  __setUsageProviderForTest("claude-code", async (h: Harness) => {
+    seen.push(h.id);
+    return fakeQuota();
   });
 
-  await refreshOne("cursor", { force: true });
-  await refreshOne("secondary-cursor");
-  expect(seen).toEqual([
-    { id: "cursor", allow: true },
-    { id: "secondary-cursor", allow: false },
-  ]);
-
-  // The background sweep: the refreshed harness reads, the other doesn't.
-  seen.length = 0;
   await pollAllUsage();
-  expect(seen.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
-    { id: "cursor", allow: true },
-    { id: "secondary-cursor", allow: false },
-  ]);
 
-  // Refreshing the second one grants it too, independently.
-  seen.length = 0;
-  await refreshOne("secondary-cursor", { force: true });
-  await refreshOne("secondary-cursor");
-  expect(seen.map((s) => s.allow)).toEqual([true, true]);
+  expect(seen).toEqual(["claude-code"]);
+  expect(harnessUsage.get("cursor")).toBeNull();
+  expect(harnessUsage.get("secondary-cursor")).toBeNull();
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a forced refresh of a disabled harness grants nothing (it never reaches the provider)", async () => {
-  // cursor stays disabled from beforeEach.
-  let calls = 0;
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    calls++;
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-
-  expect(await refreshOne("cursor", { force: true })).toBeNull();
-  expect(calls).toBe(0);
-
-  // Enabling it later doesn't inherit a consent from the refused click.
-  harnesses.setEnabled("cursor", true);
-  await refreshOne("cursor");
-  expect(calls).toBe(1);
-  expect(capturedOpts?.allowIdeRead).toBe(false);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a forced refresh of an unknown harness id grants nothing to a harness created later with that id", async () => {
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "late-cursor", kind: "cursor" });
-  });
-
-  expect(await refreshOne("late-cursor", { force: true })).toBeNull();
-  harnesses.insert({ id: "late-cursor", kind: "cursor", label: "Cursor (late)" });
-  harnesses.setEnabled("late-cursor", true);
-  await refreshOne("late-cursor");
-  expect(capturedOpts?.allowIdeRead).toBe(false);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a provider throw on a forced refresh is stored as error (the read was allowed), and consent still holds", async () => {
-  harnesses.setEnabled("cursor", true);
-  __setUsageProviderForTest("cursor", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a provider that throws is stored as an error snapshot, not propagated", async () => {
+  __setUsageProviderForTest("claude-code", async () => {
     throw new Error("provider regressed");
   });
 
-  const quota = await refreshOne("cursor", { force: true });
-  expect(quota?.status).toBe("error");
-  expect(quota?.reason).toBe("provider regressed");
-  expect(harnessUsage.get("cursor")?.status).toBe("error");
+  const quota = await refreshOne("claude-code", { force: true });
 
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor" });
-  });
-  harnessUsage.upsert({ ...harnessUsage.get("cursor")!, fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000 });
-  await refreshOne("cursor");
-  expect(capturedOpts?.allowIdeRead).toBe(true);
+  expect(quota).toMatchObject({ status: "error", reason: "provider regressed", meters: [] });
+  expect(harnessUsage.get("claude-code")?.status).toBe("error");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a provider throw on a non-allowed sweep is stored unavailable, and does not open the read next sweep", async () => {
-  harnesses.setEnabled("cursor", true);
-  __setUsageProviderForTest("cursor", async () => {
-    throw new Error("provider regressed");
+test.skipIf(AGETOR_WINDOWS_SKIP)("a provider is called with the harness alone: nothing asks it to read another app", async () => {
+  let args: unknown[] = [];
+  __setUsageProviderForTest("claude-code", async (...a: unknown[]) => {
+    args = a;
+    return fakeQuota();
+  });
+  await refreshOne("claude-code", { force: true });
+  expect(args).toHaveLength(1);
+});
+
+// A Claude `rate_limit_event` seen during a turn moves the meters without another read (T42 calls this).
+describe("noteRateLimitEvent", () => {
+  const event = (info: Record<string, unknown>) => ({ type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("starts a snapshot when none is fresh, saves it, and broadcasts it", async () => {
+    const events: AppEvent[] = [];
+    trackSubscribe((e) => events.push(e));
+    const now = Date.now();
+
+    const quota = await noteRateLimitEvent("claude-code", event({ status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.9, resetsAt: Math.floor(now / 1000) + 3600 }), now);
+
+    expect(quota).toMatchObject({ harnessId: "claude-code", status: "ok", source: "sdk", fetchedAtMs: now, planType: null });
+    expect(quota?.meters).toEqual([{ id: "five_hour", label: "Session (5h)", usedPercent: 90, resetsAtMs: Math.floor(now / 1000) * 1000 + 3_600_000 }]);
+    expect(harnessUsage.get("claude-code")).toEqual(quota);
+    expect(events.some((e) => e.type === "harness_usage" && e.quota.harnessId === "claude-code")).toBe(true);
   });
 
-  await refreshOne("cursor");
+  test.skipIf(AGETOR_WINDOWS_SKIP)("replaces its own window in a fresh snapshot and keeps the others and the plan", async () => {
+    const now = Date.now();
+    harnessUsage.upsert(
+      fakeQuota({
+        planType: "max",
+        fetchedAtMs: now - 60_000,
+        meters: [
+          { id: "five_hour", label: "Session (5h)", usedPercent: 10, resetsAtMs: null },
+          { id: "seven_day", label: "Weekly", usedPercent: 51, resetsAtMs: null },
+        ],
+      }),
+    );
 
-  expect(harnessUsage.get("cursor")?.status).toBe("unavailable");
+    const quota = await noteRateLimitEvent("claude-code", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }), now);
 
-  let capturedOpts: UsageProviderOpts | undefined;
-  __setUsageProviderForTest("cursor", async (_h: Harness, opts?: UsageProviderOpts) => {
-    capturedOpts = opts;
-    return fakeQuota({ harnessId: "cursor", kind: "cursor", status: "unavailable", meters: [] });
+    expect(quota?.planType).toBe("max");
+    expect(quota?.meters.map((m) => [m.id, m.usedPercent]).sort()).toEqual([["five_hour", 40], ["seven_day", 51]]);
   });
-  // Backdate the stored row past the freshness floor so the provider runs.
-  const stored = harnessUsage.get("cursor")!;
-  harnessUsage.upsert({ ...stored, fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000 });
 
-  await refreshOne("cursor");
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stale snapshot is not vouched for by the newer event: it starts over", async () => {
+    const now = Date.now();
+    harnessUsage.upsert(
+      fakeQuota({ planType: "max", fetchedAtMs: now - HARNESS_QUOTA_STALE_MS - 1000, meters: [{ id: "seven_day", label: "Weekly", usedPercent: 51, resetsAtMs: null }] }),
+    );
 
-  expect(capturedOpts).toBeDefined();
-  expect(capturedOpts?.allowIdeRead).toBe(false);
+    const quota = await noteRateLimitEvent("claude-code", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }), now);
+
+    expect(quota?.meters.map((m) => m.id)).toEqual(["five_hour"]);
+    expect(quota?.planType).toBeNull();
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an event-sourced snapshot is partial: refreshOne still runs the full read inside the floor, then the floor holds", async () => {
+    const now = Date.now();
+    const partial = await noteRateLimitEvent("claude-code", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }), now);
+    expect(partial?.meters.map((m) => m.id)).toEqual(["five_hour"]);
+
+    let calls = 0;
+    const full = fakeQuota({
+      fetchedAtMs: now + 5,
+      meters: [
+        { id: "five_hour", label: "Session (5h)", usedPercent: 41, resetsAtMs: null },
+        { id: "seven_day", label: "Weekly", usedPercent: 51, resetsAtMs: null },
+      ],
+    });
+    __setUsageProviderForTest("claude-code", async () => {
+      calls++;
+      return full;
+    });
+
+    // Non-forced and well inside USAGE_MIN_REFRESH_MS of the event's stamp: the one-meter snapshot must not satisfy it.
+    expect(await refreshOne("claude-code")).toEqual(full);
+    expect(calls).toBe(1);
+    expect(harnessUsage.get("claude-code")).toEqual(full);
+
+    // The full read is complete, so the floor applies to it as before.
+    expect(await refreshOne("claude-code")).toEqual(full);
+    expect(calls).toBe(1);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("anything else changes nothing: a non-event, an unknown harness, a non-Claude harness", async () => {
+    expect(await noteRateLimitEvent("claude-code", { type: "assistant" })).toBeNull();
+    expect(await noteRateLimitEvent("no-such-harness", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }))).toBeNull();
+    harnesses.setEnabled("antigravity", true);
+    expect(await noteRateLimitEvent("antigravity", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }))).toBeNull();
+    expect(harnessUsage.get("claude-code")).toBeNull();
+    expect(harnessUsage.get("antigravity")).toBeNull();
+  });
 });
 
 // Antigravity is read only on demand (`USAGE_ON_DEMAND_KINDS`): each read

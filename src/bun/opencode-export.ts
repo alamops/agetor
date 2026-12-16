@@ -7,7 +7,7 @@ import {
   normalizeOpencodeTool,
   opencodeErrorMessage,
   type OpencodeUsageTotals,
-} from "./opencode-tmux.ts";
+} from "./opencode-map-helpers.ts";
 
 /**
  * OpenCode session exports (`docs/plans/add-opencode-harness.md` D-12),

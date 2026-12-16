@@ -9,7 +9,7 @@ import type { AgentKind, Harness, RunEventStream } from "../shared/types.ts";
 const dataDirForTest = mkdtempSync(path.join(tmpdir(), "agetor-agents-copilot-db-"));
 process.env.AGETOR_DATA_DIR = dataDirForTest;
 const { buildCommand, buildHarnessTerminalCommand, harnessEnv, resolveBin, spawnAgent } = await import("./agents.ts");
-const { copilotUsagePath } = await import("./copilot-tmux.ts");
+const { copilotUsagePath } = await import("./copilot-events.ts");
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 
 afterAll(() => {

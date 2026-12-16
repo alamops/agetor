@@ -72,11 +72,10 @@ test("notifyFor: kinds per run status", () => {
 });
 
 test("notifyFor: a blocked column's kind follows its reason", () => {
-  const blocked = (reason?: "api-error" | "approval" | "session-died" | "unknown-command" | "pipeline") =>
+  const blocked = (reason?: "api-error" | "approval" | "session-died" | "pipeline") =>
     notifyFor({ kind: "column", taskId: T, runId: "r", column: "blocked", prev: "running", ts: 1, reason }, T)?.kind;
   expect(blocked("api-error")).toBe("api-error");
   expect(blocked("session-died")).toBe("session-ended");
-  expect(blocked("unknown-command")).toBe("unknown-command");
   expect(blocked("approval")).toBe("blocked");
   expect(blocked("pipeline")).toBe("blocked");
   expect(blocked(undefined)).toBe("blocked");
@@ -259,4 +258,9 @@ test("notifyFor: a harness-stack block names its cause like the app and the head
   const unusable = blocked("harness-swap-failed");
   expect(unusable?.title).toBe("Agetor — No usable backup account");
   expect(unusable?.kind).toBe("blocked");
+});
+
+test("a turn held on its agent host's background work is silent; the release notifies once (T33 F-D)", () => {
+  expect(notifyFor({ kind: "run-status", taskId: T, runId: "r", status: "succeeded", reason: "held", ts: 1 }, T)).toBeNull();
+  expect(notifyFor({ kind: "run-status", taskId: T, runId: "r", status: "succeeded", ts: 1 }, T)?.title).toContain("succeeded");
 });

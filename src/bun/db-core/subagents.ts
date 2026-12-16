@@ -305,6 +305,10 @@ export function makeOpencodeStoppedChildren(conn: Database) {
         );
       }).immediate();
     },
+    /** Withdraw the note made at `at` (stamp it expired). One statement: a note made since is left as it is. */
+    withdraw(childSessionId: string, at: number): void {
+      conn.run(`UPDATE opencode_stopped_children SET stopped_at = 0 WHERE child_session_id = ? AND stopped_at = ?`, [childSessionId, at]);
+    },
     /** When agetor last noted this child as stopped (epoch ms), or null. */
     stoppedAt(childSessionId: string): number | null {
       const row = conn.query<{ at: number }, [string]>(

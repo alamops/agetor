@@ -157,6 +157,25 @@ one-way rewrites are not undone (decision 31). New ACP integration (elicitation
 as question cards, mid-turn steering, the context chip, agy's own subagents)
 and pipeline delegation are in scope (decisions 18–27).
 
+### Agent host (T50, 2026-12-08)
+
+The driver runs over an `AcpTransport` (docs/plans/agent-host-claude-sdk.md
+§3.1): today's direct `agy acp` child by default, or an agent host that owns
+the child and keeps the log. Nothing here changes what the boundary allows. The
+child is still the unmodified `agy`, started with the same argument list; no
+Google endpoint, OAuth token or internal flag is added, and the argument
+denylist (`AGY_INTERNAL_FLAGS`) is checked before a child or a host exists.
+A launch with an API-key account and no key fails closed before a host is
+started. The key (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, and any other variable
+named like a key, token or secret) goes to the host in `acp.redact`, so the host
+replaces it with `[redacted]` in every line the agent writes before the line is
+logged; the frozen driver options in the host's state file hold no environment.
+The host replies to no permission request itself (policy `none`): a request with
+no core connected waits, and a core that joins gets it as a card again, with a
+card id derived from the run and the request id. Steering stays a second
+`session/prompt`; the host log records it with its `queued_inputs` id, and a
+bare `end_turn` without `usage` is still "superseded", not the end of the turn.
+
 ## Spec text (rev 10, verbatim)
 
 # Antigravity ACP Compliance Spec

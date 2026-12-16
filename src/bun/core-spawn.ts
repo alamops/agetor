@@ -31,7 +31,8 @@
 //      stay isolated from Agetor's TCC grants.
 
 import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { disclaimEnabled, resolveDisclaimBin } from "./disclaim.ts";
 import { gitHelperAvailable, isTrustedGitExecutable, resolveGitHelperBin } from "./git-helper.ts";
@@ -50,8 +51,7 @@ export const SCRUBBED_ENV_KEYS: readonly string[] = ["AGETOR_API_TOKEN"];
  * It must be the LIVE `process.env`: `Bun.spawn` without an `env` option hands
  * the child the env snapshot Bun captured at process start, so the PATH that
  * `rehydratePath()` builds at boot never reached children when Agetor was
- * launched from Finder (launchd's minimal `/usr/bin:/bin`). See the same note
- * on tmux-resolution.ts's former `tmuxClientEnv()`.
+ * launched from Finder (launchd's minimal `/usr/bin:/bin`).
  */
 export function childEnv(
   extra?: Record<string, string | undefined>,
@@ -163,6 +163,37 @@ function spawnError(
   return err;
 }
 
+/** The command name each agent CLI is installed under. */
+const AGENT_CLI_NAMES = new Set(["claude", "codex", "cursor-agent", "gemini", "fx", "agy", "opencode", "copilot"]);
+
+/**
+ * Where a test's own stand-ins live: this process's temp folder, read when the CLI is started (N44: `/tmp` as a whole is
+ * not it, other programs write there), and this repository's sources.
+ */
+function stubRoots(): string[] {
+  const tmp = tmpdir();
+  let real = tmp;
+  try {
+    real = realpathSync(tmp);
+  } catch {
+    /* no temp folder yet: the spelling is all there is */
+  }
+  return [tmp, real, path.resolve(import.meta.dir, ".."), path.resolve(import.meta.dir, "../../e2e")];
+}
+
+/**
+ * The test guard (`src/test-preload.ts` and the e2e backend set `AGETOR_TEST_NO_REAL_AGENTS`): an agent CLI that is not a
+ * test's own stand-in is never run. The CLIs on a developer's machine are signed in, and a test that unpins a binary or
+ * names it bare would otherwise reach one. Every spawn passes through here, however the path was found.
+ */
+function refusedAgentCli(file: string, env: Record<string, string | undefined>, cwd: string | undefined): boolean {
+  if (process.env.AGETOR_TEST_NO_REAL_AGENTS !== "1") return false;
+  const resolved = resolveExecutable(file, env, cwd);
+  if (!resolved) return false;
+  if (!AGENT_CLI_NAMES.has(path.basename(resolved).replace(/\.(exe|cmd|bat)$/i, ""))) return false;
+  return !stubRoots().some((root) => !path.relative(root, resolved).startsWith("..") && !path.isAbsolute(path.relative(root, resolved)));
+}
+
 type SpawnOpts = Parameters<typeof Bun.spawn>[1];
 
 /**
@@ -248,6 +279,9 @@ export function coreSpawn(
   // so an argument with `"`/`%`/`&` never reaches cmd.exe parsing (and never
   // trips Bun's .cmd metacharacter guard).
   const command = directWindowsArgv(argv);
+  // Asked about what was named and about what runs: a `.cmd` shim's own name is the agent's, its interpreter's is not (S76).
+  const refused = [argv[0], command[0]].find((f) => f !== undefined && refusedAgentCli(f, env, opts.cwd));
+  if (refused !== undefined) throw spawnError(refused, "ENOENT", "exec", "async");
   if (disclaimEnabled() && command.length > 0) {
     const file = command[0]!;
     if (cwdProblem(opts.cwd)) throw spawnError(file, "ENOENT", "cwd", "async");
@@ -283,24 +317,28 @@ export function coreSpawnSync(
   const env = childEnv(undefined, (opts.env ?? process.env) as Record<string, string | undefined>);
   const options = { ...opts, env } as SpawnSyncOptions;
   const cwd = opts.cwd === undefined ? undefined : String(opts.cwd);
+  const named = file;
   const shim = resolveCmdShim(file);
   if (shim) {
     file = shim[0]!;
     args = [...shim.slice(1), ...args];
   }
-  if (disclaimEnabled()) {
-    const failed = (error: NodeJS.ErrnoException): SpawnSyncReturns<string | Buffer> => {
-      (error as NodeJS.ErrnoException & { spawnargs?: string[] }).spawnargs = args;
-      return {
-        pid: undefined as unknown as number,
-        output: null as unknown as Array<string | Buffer | null>,
-        stdout: null as unknown as string | Buffer,
-        stderr: null as unknown as string | Buffer,
-        status: undefined as unknown as null,
-        signal: null,
-        error,
-      };
+  const failed = (error: NodeJS.ErrnoException): SpawnSyncReturns<string | Buffer> => {
+    (error as NodeJS.ErrnoException & { spawnargs?: string[] }).spawnargs = args;
+    return {
+      pid: undefined as unknown as number,
+      output: null as unknown as Array<string | Buffer | null>,
+      stdout: null as unknown as string | Buffer,
+      stderr: null as unknown as string | Buffer,
+      status: undefined as unknown as null,
+      signal: null,
+      error,
     };
+  };
+  // The refusal names the CLI that was refused: a `.cmd` shim's own name, not the interpreter it runs through (N53).
+  const refused = [named, file].find((f) => refusedAgentCli(f, env, cwd));
+  if (refused !== undefined) return failed(spawnError(refused, "ENOENT", "exec", "sync"));
+  if (disclaimEnabled()) {
     if (cwdProblem(cwd)) return failed(spawnError(file, "ENOENT", "cwd", "sync"));
     const resolved = resolveExecutable(file, env, cwd);
     if (!resolved) return failed(spawnError(file, unresolvedCode(file, cwd), "exec", "sync"));

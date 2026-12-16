@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import type { Subprocess } from "bun";
 import type { FxRecoveryPayload, FxUsagePayload, RunEventStream, Speed } from "../shared/types.ts";
 import {
   FX_PROVIDER_STATUS_PREFIX,
@@ -12,9 +11,22 @@ import {
 } from "../shared/types.ts";
 import { fxRecoverySummaryLine, isFxRecoveryResumable, parseFxRecoveryMeta } from "../shared/fx-recovery.ts";
 import { isImagePath } from "../shared/attachments.ts";
-import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { SENT_FILES_TOOL_NAME } from "../shared/sent-files.ts";
-import type { ChunkHandler, SpawnedAgent } from "./claude-tmux.ts";
+import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
+import {
+  createAcpHostTransport,
+  createDirectAcpTransport,
+  readFirstPromptMsg,
+  type AcpFrozenDriver,
+  type AcpHostLaunchOptions,
+  type AcpHostTransport,
+  type AcpLineMeta,
+  type AcpLogOnlyFallback,
+  type AcpTransport,
+} from "./acp-host-transport.ts";
+import { FxRowIds, type FxRowKind } from "./fx-events.ts";
+import type { AcpAutoReply } from "./host/protocol.ts";
+import { readHostState } from "./host/registry.ts";
 // Type only: the module reaches the data dir, which this driver doesn't load.
 import type { AcpMcpServerHttp } from "./pipeline-mcp-registration.ts";
 import {
@@ -32,35 +44,25 @@ import {
  *
  * ── Architecture ──
  *
- * claude-tmux.ts / codex-tmux.ts / cursor-tmux.ts / gemini-tmux.ts each host
- * their CLI inside a *detached tmux session* so a turn survives an agetor
- * restart, and observe it indirectly (tailing a log file, or scraping a
- * pane). `fx acp` is a stateful RPC *server* over stdio instead: the moment
- * its stdin pipe or parent process disappears, its session is gone — there
- * is nothing on the other end to reattach to. So this driver spawns `fx acp`
- * as a **plain `Bun.spawn` child with piped stdio**, no tmux, one process
- * per turn, driven live over the pipe rather than tailed from a file:
+ * `fx acp` is a stateful RPC *server* over stdio: the moment its stdin pipe or
+ * parent process disappears, its session is gone. This driver talks to it over an `AcpTransport`, one process per
+ * turn, driven live over the pipe:
  *
- *   - No `reattachFxSession` export, by design — see above. Boot
- *     reconciliation flips a still-`running` row to `orphaned` the same way
- *     it would for any other agent kind whose session vanished.
- *   - No on-disk log this driver reads: `--log-file` is fx's OWN debug log
- *     (for fx's own troubleshooting); this driver only ensures its parent
+ *   - **A direct child** (the default until T60 wires the host): a plain
+ *     `coreSpawn` child with piped stdio that dies with the core. Nothing
+ *     here installs a process exit or signal hook; `reapLiveFxProcs()` kills
+ *     the direct children and `headless.ts` calls it on shutdown.
+ *   - **An agent host** (`spawnFxOnHost`, `reattachFxOnHost`): a detached
+ *     process owns `fx acp` and a durable log of everything it said and was
+ *     told. The log is the truth: this driver is rebuilt after a core restart
+ *     and replays the log from record 1 through the SAME code (§3.1 of
+ *     docs/plans/agent-host-claude-sdk.md), so what it saves and what it
+ *     decides come from the log alone. Row ids are `<kind>:<run>:<record seq>:<index>`
+ *     (`fx-events.ts`), never a counter shared by the process, so a replay saves
+ *     the same rows (`INSERT OR IGNORE`). The pipeline step token is redacted by
+ *     the host before it writes a line and minted again on attach.
+ *   - `--log-file` is fx's OWN debug log; this driver only ensures its parent
  *     directory exists.
- *   - `seenLineUuids` dedup still applies, matching the other three
- *     drivers, even though there's no reattach-replay path requiring it.
- *   - **Reaping**: every spawned child is tracked in `liveFxProcs`.
- *     `process.on("exit", …)` covers normal exit and Electrobun's
- *     `Utils.quit()` path; `SIGINT`/`SIGTERM`/`SIGHUP` handlers are always
- *     installed and always reap — but ownership of the *exit* is decided at
- *     signal-delivery time, not at module-load time (see the `FX_REAP_SIGNALS`
- *     comment below for why that distinction matters: `headless.ts` imports
- *     this module — and so registers these handlers — before it installs its
- *     own). A handler only calls `process.exit` itself when
- *     `process.listenerCount(sig) === 1` at the moment the signal arrives,
- *     i.e. it's the sole listener; otherwise some other (app-level) handler
- *     owns the shutdown sequence, and that handler is expected to call the
- *     exported `reapLiveFxProcs()` itself before it exits.
  *
  * ── Settlement invariant for carded (ask/auto) permission requests ──
  *
@@ -832,20 +834,41 @@ interface AcpEnvelope {
 }
 
 interface PendingRpc {
-  resolve: (result: unknown) => void;
+  resolve: (reply: { result: unknown; seq: number }) => void;
   reject: (err: Error) => void;
 }
 
 /** One steer sent during the running turn, awaiting fx's deferred reply. */
 interface PendingSteer {
   text: string;
-  /** Never rejects: an RPC error, a transport failure or settlement all
-   *  resolve `"dropped"`. */
-  outcome: Promise<"absorbed" | "dropped">;
-  /** Set once `outcome` has resolved, so the synchronous teardown path
-   *  (`reportSteerOutcomes` from `settleFx`) can tell an already-absorbed
-   *  steer apart from one still in flight. */
+  /** The `queued_inputs` id of the message. A run on a host records it with the line, so a replay sends the steer again. */
+  msg?: string;
+  /** Set the moment the reply line is read (`absorbed` or not), or when it is known not to come. Read synchronously. */
   settled?: "absorbed" | "dropped";
+}
+
+/** The reply to the turn's main `session/prompt`, kept until the steers' replies are in (or the grace ran out). */
+interface PromptReply {
+  result?: { stopReason?: string; usage?: unknown };
+  error?: RpcError;
+}
+
+/** Registers the card of one permission request. `cardId` is a function of the run and the request id, so a replay of
+ *  the request makes the same card again (T60 wires it into `interactions.ts`, which picks a random id today). */
+export type FxRegisterPermission = (args: {
+  cardId: string;
+  taskId: string;
+  runId: string;
+  toolCall: FxPermissionToolCall;
+  options: FxPermissionOption[];
+  mode: FxMode;
+}) => { id: string; answer: Promise<FxPermissionAnswer> };
+
+const defaultRegisterPermission: FxRegisterPermission = ({ cardId: _cardId, ...args }) => registerFxPermission(args);
+
+/** The card of one `session/request_permission` request, with the id every replay of the request derives again. */
+export function fxCardId(runId: string, rpcId: number | string): string {
+  return `fx-permission:${runId}:${typeof rpcId}:${rpcId}`;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -855,21 +878,38 @@ interface PendingSteer {
 interface FxSessionState {
   taskId: string;
   runId: string;
-  proc: Subprocess<"pipe", "pipe", "pipe">;
+  /** How the child is reached: a direct child (today's default) or an agent host (docs/architecture/harness-fx.md). */
+  transport: AcpTransport;
   mode: FxMode;
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
+  registerPermission: FxRegisterPermission;
+  /** The ids of every row this driver saves: a function of the run and the host log record (`fx-events.ts`). */
+  ids: FxRowIds;
+  /** The log record of the line being handled. */
+  curSeq: number;
+  /** The log record the driver's own rows (status lines of the handshake, the settle) name. It is the record of the
+   *  reply the awaiting code resumed on (set where the await resumes), never "the last line read": the lines of a
+   *  chunk are all dispatched before an `await` continues, so that would differ between a live run and a replay. */
+  rowSeq: number;
 
   nextRpcId: number;
   pending: Map<number, PendingRpc>;
-  stdoutBuf: string;
   stderrRing: string[];
+  /** The timers of the handshake steps, so an abandoned handshake leaves none behind. */
+  stepTimers: Set<ReturnType<typeof setTimeout>>;
 
   sessionId: string | null;
+  /** The session step is over (a `session/new`, `session/resume` or `session/load` answered). */
+  sessionReady: boolean;
+  /** Log-only: updates are not this run's until the `session/new` or `session/load` reply line is seen. */
+  logOnlyGate: boolean;
   /** Set while a `session/load` fallback is awaiting its response, so the
    *  replayed `session/update` history it carries is discarded (the run's
    *  own persisted events already cover it). */
   suppressUpdates: boolean;
+  /** The id of that `session/load` request: its reply line ends the discard, in log-only mode too. */
+  suppressRpcId?: number;
   /** ACP request id → interactions-registry card id, for every currently
    *  OPEN `fx_permission` card (ask/auto mode only — yolo/unknown-mode
    *  requests never register a card, they answer synchronously and never
@@ -879,7 +919,6 @@ interface FxSessionState {
    *  invariant" note. Entries are removed by `respondPermissionRequest`
    *  itself once its `await answer` resolves. */
   cardIdByRequestId: Map<number | string, string>;
-  seq: number;
   seenLineUuids: Set<string>;
   /** Folds `agent_message_chunk`/`agent_thought_chunk` deltas into whole
    *  messages — every chunk passes through it via `emit`; see the class
@@ -920,46 +959,38 @@ interface FxSessionState {
    *  the session-title sentinel.
    *
    *  **Cleared in `handleLine`, not in the `await sendRpc(...)` continuation
-   *  in `runFxTurn`.** `pumpStdout` drains a whole stdout chunk
-   *  synchronously, dispatching every complete line it contains to
-   *  `handleLine` in one pass; the `await` on the `session/resume` call only
-   *  resumes as a microtask AFTER that synchronous pass finishes. So a
-   *  `session/update` notification fx writes into the SAME stdout chunk as
-   *  the `session/resume` response — after the response line, still before
-   *  agetor's own `session/prompt` — would reach `handleServerNotification`
-   *  while `replaying` was still `true` if the flag were only flipped by the
-   *  awaiting code, dropping a genuinely-live update as if it were replay.
-   *  `handleLine`'s reply branch clears `replaying` (and `lastRecoveryJson`,
-   *  `replayRpcId`) the instant it observes the matching reply line, which
-   *  is correctly ordered relative to every other line in that same chunk;
-   *  `runFxTurn`'s resets after `await sendRpc(...)` resolves are kept as
-   *  belt-and-braces (idempotent — a no-op once `handleLine` already did it)
-   *  for the success/error/timeout paths that never reach `handleLine` at
-   *  all. Latent today — fx emits nothing between the `session/resume`
-   *  response and agetor's own `session/prompt` — but real for a future
-   *  0.0.9-style structured-replay frame that lands late. See
-   *  `replayRpcId`. */
+   *  in `runFxTurn`.** The lines of one stdout chunk are all dispatched to
+   *  `handleLine` before the `await` on the `session/resume` call resumes as a
+   *  microtask. So a `session/update` notification fx writes into the SAME
+   *  chunk as the `session/resume` response — after the response line, still
+   *  before agetor's own `session/prompt` — would reach
+   *  `handleServerNotification` while `replaying` was still `true` if the flag
+   *  were only flipped by the awaiting code, dropping a genuinely-live update
+   *  as if it were replay. `handleLine`'s reply branch clears `replaying` (and
+   *  `lastRecoveryJson`, `replayRpcId`) the instant it observes the matching
+   *  reply line, which is correctly ordered relative to every other line in
+   *  that same chunk; `runFxTurn`'s resets after `await sendRpc(...)` resolves
+   *  are kept as belt-and-braces (idempotent). See `replayRpcId`. */
   replaying?: boolean;
   /** The JSON-RPC id of the in-flight `session/resume` call, set right
-   *  before `sendRpc(state, "session/resume", …)` is issued and read (then
-   *  cleared) by `handleLine`'s reply branch to know WHICH reply line means
-   *  "the replay window closed" — see `replaying`'s doc above for why that
-   *  can't just be "whenever `runFxTurn`'s await resumes". Cleared on both
-   *  the success and error reply paths. */
+   *  before it is issued and read (then cleared) by `handleLine`'s reply
+   *  branch to know WHICH reply line means "the replay window closed" — see
+   *  `replaying`'s doc above. Cleared on both the success and error reply
+   *  paths. */
   replayRpcId?: number;
   /** Set when a `paused` recovery update arrives while `replaying` is true
    *  — i.e. `session/resume` replayed a paused checkpoint onto this run.
    *  Read once a NORMAL (non-`continueRecovery`) `session/prompt` call has
    *  actually RESOLVED with a result (any stopReason) — never before it's
-   *  sent, and never on an RpcError/timeout/death path, all of which
-   *  `return` before reaching that point and so correctly leave this flag
-   *  untouched: fx consumes the checkpoint the moment an ordinary prompt
-   *  runs (`prompt.zig` closes the interrupted turn), so `runFxTurn` emits a
-   *  `{state:"cleared"}` sentinel and resets this flag right after the
-   *  prompt resolves — otherwise a succeeded follow-up turn would still show
-   *  a stale Resume affordance from the replayed pause, and (the bug this
-   *  timing fixes) a transport-level prompt failure would wrongly clear the
-   *  Resume affordance for a checkpoint that's actually still intact in fx. */
+   *  sent, and never on an RpcError/timeout/death path, all of which leave
+   *  this flag untouched: fx consumes the checkpoint the moment an ordinary
+   *  prompt runs (`prompt.zig` closes the interrupted turn), so the settle
+   *  emits a `{state:"cleared"}` sentinel and resets this flag right after
+   *  the prompt resolves — otherwise a succeeded follow-up turn would still
+   *  show a stale Resume affordance from the replayed pause, and (the bug
+   *  this timing fixes) a transport-level prompt failure would wrongly clear
+   *  the Resume affordance for a checkpoint that's actually still intact in
+   *  fx. */
   replayedPaused?: boolean;
   /** The last NON-replayed recovery payload observed this turn (i.e. one
    *  that arrived live, not via `session/resume`'s history replay) — read by
@@ -985,16 +1016,33 @@ interface FxSessionState {
    *  resolves (result or error). A steer is only possible inside that
    *  window — fx answers a steer outside it by starting a new turn. */
   promptInFlight: boolean;
+  /** The id of the main `session/prompt`, once written. Its reply line ends the turn. */
+  promptRpcId?: number;
+  /** The main prompt's reply, once read; the turn concludes when every steer is answered, or the grace ran out. */
+  promptReply?: PromptReply;
+  /** The turn's end has been worked out (exactly once). */
+  concluded: boolean;
+  /** `continueRecovery` turns send no prompt text and clear nothing at the end. */
+  continueRecovery: boolean;
+  /** The launch model id, for the breadcrumbs of effort and speed. */
+  model?: string;
   /** Steers sent this turn, keyed by their JSON-RPC id. An entry is deleted
    *  the moment it is reported (`reportSteerOutcomes`), which is what makes
    *  every dropped steer reach `onSteerDropped` exactly once. */
   pendingSteers: Map<number, PendingSteer>;
   /** See `FxLaunchOptions.onSteerDropped`. */
-  onSteerDropped?: (text: string) => boolean;
+  onSteerDropped?: FxLaunchOptions["onSteerDropped"];
   /** `STEER_SETTLE_GRACE_MS` unless a test overrides it. */
   steerSettleGraceMs: number;
+  graceTimer?: ReturnType<typeof setTimeout>;
 
   resolved: boolean;
+  /** The core let go of the transport: nothing more is emitted and nothing settles (a host owns the agent). */
+  detached: boolean;
+  /** The handshake is not followed any more (log-only, §3.1 rule 5): lines are only mapped. */
+  logOnly: boolean;
+  /** The agent's stdout has ended. */
+  ended: boolean;
   killRequested: boolean;
   /** Set the moment a cancel is requested — from then on, any inbound
    *  `session/request_permission` (including one racing the cancel drain or
@@ -1011,83 +1059,55 @@ interface FxSessionState {
 
 const fxSessions = new Map<string, FxSessionState>(); // taskId -> state
 
-/** Every currently-spawned `fx acp` child, tracked so a mid-turn agetor exit
- *  doesn't leak an orphaned process (see the file header's "Architecture"
- *  section — a bare child does NOT die with its parent on POSIX). Registered
- *  in `spawnFxViaAcp`, unregistered in `settleFx`. */
-const liveFxProcs = new Set<Subprocess<"pipe", "pipe", "pipe">>();
+/** The direct children this process started. A host owns its agent and outlives the core, so only a direct child is
+ *  ever reaped; there are no exit or signal hooks here (docs/architecture/harness-fx.md). */
+const liveDirectTransports = new Set<AcpTransport>();
 
+/** Kill every direct fx child. `headless.ts` calls it on shutdown; a child on a host is not touched. */
 export function reapLiveFxProcs(): void {
-  for (const proc of liveFxProcs) {
+  for (const transport of liveDirectTransports) {
     try {
-      proc.kill("SIGKILL");
+      transport.kill("SIGKILL");
     } catch {
       // already gone
     }
   }
 }
 
-process.on("exit", reapLiveFxProcs);
-
-// Belt-and-suspenders for the signals `exit` doesn't cover: Node/Bun's
-// default handler for SIGINT/SIGTERM/SIGHUP terminates the process WITHOUT
-// running "exit" listeners, so a bare Ctrl-C on `bun run dev` (SIGINT) or a
-// plain `kill`/service-manager stop (SIGTERM/SIGHUP) would otherwise leak a
-// still-running `fx acp` child with write access to the task's worktree.
-//
-// Ownership of the *exit* is decided at SIGNAL-DELIVERY time, not at
-// module-load time. Module import order runs this file's top-level code (and
-// so registers these handlers) before an app-level shutdown owner gets a
-// chance to register its own — e.g. `headless.ts` imports
-// orchestrator → agents → fx-acp before `runDaemon()` installs its own
-// SIGINT/SIGTERM handlers, so checking `listenerCount(sig) === 0` at module
-// load always found this the sole listener and always exited here first,
-// pre-empting `headless.ts`'s `shutdown()` (which removes the core creds file
-// and logs a "shutting down" line) from ever running. Instead: install
-// unconditionally, always reap, and only call `process.exit` when — AT THE
-// MOMENT THE SIGNAL FIRES — `process.listenerCount(sig) === 1`, i.e. this is
-// still the only listener. When another handler is also registered for the
-// signal, that handler owns the shutdown sequence; it is expected to call the
-// exported `reapLiveFxProcs()` itself before it exits (see `headless.ts`'s
-// `shutdown()`). This repo has no OTHER app-level quit handler today besides
-// `headless.ts` (Electrobun's confirm-on-quit path calls `Utils.quit()`,
-// which DOES fire "exit" and is covered by the hook above), but any future
-// one is likewise free to become the sole owner of a signal's shutdown
-// sequence without racing this one.
-const FX_REAP_SIGNALS: Array<[NodeJS.Signals, number]> = [
-  ["SIGINT", 2],
-  ["SIGTERM", 15],
-  ["SIGHUP", 1],
-];
-for (const [sig, num] of FX_REAP_SIGNALS) {
-  process.on(sig, () => {
-    reapLiveFxProcs();
-    if (process.listenerCount(sig) === 1) process.exit(128 + num);
-  });
-}
-
 /* ────────────────────────────────────────────────────────────────────────── *
  * Wire I/O.
  * ────────────────────────────────────────────────────────────────────────── */
 
-function writeMessage(state: FxSessionState, msg: Record<string, unknown>): void {
+function writeMessage(state: FxSessionState, msg: Record<string, unknown>, meta?: { msg?: string }): void {
+  if (state.detached) return;
   try {
-    // FileSink write/flush may return a Promise; a broken pipe rejects it later,
-    // and that must not become an unhandled rejection.
-    void Promise.resolve(state.proc.stdin.write(`${JSON.stringify(msg)}\n`)).catch(() => {});
-    void Promise.resolve(state.proc.stdin.flush()).catch(() => {});
+    state.transport.writeLine(JSON.stringify(msg), meta);
   } catch {
-    // Pipe already closed — the process is dead or dying. The `exited`
-    // watcher (installed in spawnFxViaAcp) settles the turn; nothing to do
-    // here beyond not throwing out of a fire-and-forget write.
+    // Pipe already closed — the process is dead or dying. The end-of-output
+    // handler settles the turn; nothing to do here beyond not throwing out of
+    // a fire-and-forget write.
   }
 }
 
-function sendRpc(state: FxSessionState, method: string, params: unknown): Promise<unknown> {
+/** Writes a request and returns its id (the id is read from `nextRpcId` synchronously, so it is the one the line goes out with). */
+function writeRequest(state: FxSessionState, method: string, params: unknown, meta?: { msg?: string }): number {
   const id = state.nextRpcId++;
+  writeMessage(state, { jsonrpc: "2.0", id, method, params }, meta);
+  return id;
+}
+
+/** A request whose reply the caller awaits. The reply carries the log record it came from. */
+function sendRpc(
+  state: FxSessionState,
+  method: string,
+  params: unknown,
+  onId?: (id: number) => void,
+): Promise<{ result: unknown; seq: number }> {
+  const id = state.nextRpcId;
   return new Promise((resolve, reject) => {
     state.pending.set(id, { resolve, reject });
-    writeMessage(state, { jsonrpc: "2.0", id, method, params });
+    onId?.(id);
+    writeRequest(state, method, params);
   });
 }
 
@@ -1117,7 +1137,9 @@ function respondCancelled(state: FxSessionState, id: number | string): void {
  *  Shared by the yolo (`allow_once` → `allow_always` → any option) and
  *  fail-closed (`reject_once` → `reject_always` → cancelled, deliberately
  *  no first-option fallback — an unrecognized request must never silently
- *  become an allow) synchronous-answer arms of the permission policy. */
+ *  become an allow) synchronous-answer arms of the permission policy. Over a
+ *  host the same two policies are the launch policy (`fxHostAutoReply`), and
+ *  the host answers instead of this code. */
 function answerByKind(
   state: FxSessionState,
   id: number | string,
@@ -1160,11 +1182,14 @@ class RpcTimeoutError extends Error {}
 class RpcError extends Error {
   code: number | undefined;
   rawMessage: string;
-  constructor(message: string, code: number | undefined, rawMessage?: string) {
+  /** The host log record of the error reply (the ids of the rows it causes name it). */
+  seq: number;
+  constructor(message: string, code: number | undefined, rawMessage?: string, seq = 0) {
     super(message);
     this.name = "RpcError";
     this.code = code;
     this.rawMessage = rawMessage ?? message;
+    this.seq = seq;
   }
 }
 
@@ -1179,18 +1204,58 @@ export function fxSessionNotFoundStatus(sessionId: string): string {
   return `previous fx session ${sessionId} not found — starting a fresh session (earlier context didn't carry over)`;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+/** A handshake request, awaited with a timeout. The clock starts when sending is on (`transport.onLive`): it is off
+ *  while a replay runs, since the reply may be many records away. Resumes with `state.rowSeq` at the reply's record. */
+async function call(state: FxSessionState, method: string, params: unknown, onId?: (id: number) => void): Promise<unknown> {
+  const reply = sendRpc(state, method, params, onId);
+  try {
+    const r = await withTimeout(state, reply, RPC_HANDSHAKE_TIMEOUT_MS, method);
+    state.rowSeq = r.seq;
+    return r.result;
+  } catch (err) {
+    if (err instanceof RpcError) state.rowSeq = err.seq;
+    throw err;
+  }
+}
+
+function withTimeout<T>(state: FxSessionState, p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new RpcTimeoutError(`timed out waiting for ${label} (${ms}ms)`)), ms);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let over = false;
+    state.transport.onLive(() => {
+      if (over || state.detached) return;
+      timer = setTimeout(() => reject(new RpcTimeoutError(`timed out waiting for ${label} (${ms}ms)`)), ms);
+      state.stepTimers.add(timer);
+    });
+    const done = (): void => {
+      over = true;
+      if (timer) {
+        clearTimeout(timer);
+        state.stepTimers.delete(timer);
+      }
+    };
     p.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e instanceof Error ? e : new Error(String(e))); },
+      (v) => { done(); resolve(v); },
+      (e) => { done(); reject(e instanceof Error ? e : new Error(String(e))); },
     );
   });
 }
 
+/** Stop following the handshake (log-only, or the core let go): no timer is left running and no awaiting step
+ *  resumes. The awaiting code is dropped with its promises, not rejected, so nothing it would emit is emitted. */
+function abandonHandshake(state: FxSessionState): void {
+  for (const t of state.stepTimers) clearTimeout(t);
+  state.stepTimers.clear();
+  state.pending.clear();
+}
+
+/** A status line of the driver's own, named after the record the awaiting code resumed on (`state.rowSeq`). */
+function emitStatus(state: FxSessionState, data: string, seq: number = state.rowSeq): void {
+  emit(state, "status", data, state.ids.next("status", seq));
+}
+
 /** Emit a chunk through the run's `line_uuid` dedup gate, mirroring the other
- *  drivers' `seenLineUuids` pattern (see cursor-tmux.ts / gemini-tmux.ts),
+ *  drivers' `seenLineUuids` pattern (as the other drivers do),
  *  then through the session's `FxTextCoalescer`: an `assistant`/`thinking`
  *  delta is buffered rather than delivered, and any other chunk first
  *  flushes whatever text is buffered ahead of itself — so every non-text
@@ -1212,7 +1277,7 @@ function emit(
   // lines remain in the pipe until SIGTERM actually closes the stream, and
   // those trailing updates would otherwise append events to a run the
   // orchestrator has already finalized (or, post-delete, to a missing row).
-  if (state.resolved) return;
+  if (state.resolved || state.detached) return;
   if (lineUuid) {
     if (state.seenLineUuids.has(lineUuid)) return;
     state.seenLineUuids.add(lineUuid);
@@ -1223,7 +1288,7 @@ function emit(
 /** Deliver whatever text the coalescer is holding — a no-op when it holds
  *  nothing. Same settled-turn gate as `emit`. */
 function flushText(state: FxSessionState): void {
-  if (state.resolved) return;
+  if (state.resolved || state.detached) return;
   deliver(state, state.coalescer.flush());
 }
 
@@ -1235,14 +1300,16 @@ function deliver(state: FxSessionState, chunks: FxChunk[]): void {
  * Inbound line dispatch.
  * ────────────────────────────────────────────────────────────────────────── */
 
-function handleLine(state: FxSessionState, line: string): void {
+function handleLine(state: FxSessionState, line: string, meta: AcpLineMeta): void {
+  if (state.detached) return;
+  state.curSeq = meta.seq;
   const trimmed = line.trim();
   if (!trimmed) return;
   let msg: AcpEnvelope;
   try {
     msg = JSON.parse(trimmed);
   } catch {
-    emit(state, "status", `fx acp: malformed line from stdout: ${trimmed.slice(0, 200)}`);
+    emitStatus(state, `fx acp: malformed line from stdout: ${trimmed.slice(0, 200)}`, meta.seq);
     return;
   }
 
@@ -1250,45 +1317,102 @@ function handleLine(state: FxSessionState, line: string): void {
   const isReply = hasId && ("result" in msg || "error" in msg);
   if (isReply) {
     const id = typeof msg.id === "number" ? msg.id : Number(msg.id);
-    const pending = state.pending.get(id);
-    if (!pending) return; // stale/unknown id — ignore
-    state.pending.delete(id);
     // Close the `session/resume` replay window the instant its reply LINE
-    // is observed, not whenever `runFxTurn`'s `await sendRpc(...)` happens
-    // to resume as a microtask — see `FxSessionState.replaying`'s doc for
-    // why those can differ within one stdout chunk. Covers both the
-    // success and error reply shapes; `runFxTurn`'s own resets after the
-    // `await` are a harmless no-op once this has already run.
+    // is observed, not whenever `runFxTurn`'s `await` happens to resume as a
+    // microtask — see `FxSessionState.replaying`'s doc for why those can
+    // differ within one stdout chunk. Covers both the success and error
+    // reply shapes (and a log-only run, whose handshake is not followed).
     if (state.replaying && state.replayRpcId === id) {
       state.replaying = false;
       state.lastRecoveryJson = undefined;
       state.replayRpcId = undefined;
     }
+    if (state.suppressRpcId === id) {
+      state.suppressUpdates = false;
+      state.suppressRpcId = undefined;
+    }
+    if (state.logOnly) {
+      handleLogOnlyReply(state, msg, id, meta);
+      return;
+    }
+    if (id === state.promptRpcId) {
+      onMainPromptReply(state, msg, meta.seq);
+      return;
+    }
+    const steer = state.pendingSteers.get(id);
+    if (steer) {
+      onSteerReply(state, steer, msg);
+      return;
+    }
+    const pending = state.pending.get(id);
+    if (!pending) return; // stale/unknown id — ignore
+    state.pending.delete(id);
     if (msg.error) {
       const rawMessage = msg.error.message ?? "fx acp error";
-      pending.reject(
-        new RpcError(`${rawMessage} (code ${msg.error.code ?? "?"})`, msg.error.code, rawMessage),
-      );
+      pending.reject(new RpcError(`${rawMessage} (code ${msg.error.code ?? "?"})`, msg.error.code, rawMessage, meta.seq));
     } else {
-      pending.resolve(msg.result);
+      pending.resolve({ result: msg.result, seq: meta.seq });
     }
     return;
   }
 
   if (typeof msg.method === "string" && hasId) {
-    handleServerRequest(state, msg.method, msg.id!, msg.params);
+    handleServerRequest(state, msg.method, msg.id!, msg.params, meta);
     return;
   }
 
   if (typeof msg.method === "string") {
-    handleServerNotification(state, msg.method, msg.params);
+    if (state.logOnly && state.logOnlyGate) return; // the history `session/load` replays is not this run's
+    handleServerNotification(state, msg.method, msg.params, meta.seq);
     return;
   }
 
   // Neither a reply, a request, nor a notification — forward-compat ignore.
 }
 
-function handleServerRequest(state: FxSessionState, method: string, id: number | string, params: unknown): void {
+/** Log-only: the handshake is not followed. Updates are mapped, open requests become cards, and the turn ends when
+ *  every `session/prompt` the log holds has its reply (`meta.allPromptsReplied`, §3.1 rule 5). */
+function handleLogOnlyReply(state: FxSessionState, msg: AcpEnvelope, id: number, meta: AcpLineMeta): void {
+  if (meta.sessionReply && !msg.error) {
+    // The history `session/load` replays comes before this reply and is not this run's: the gate opens on it.
+    state.logOnlyGate = false;
+    state.sessionReady = true;
+    const reported = (msg.result as { sessionId?: unknown } | null | undefined)?.sessionId;
+    if (typeof reported === "string") {
+      state.sessionId = reported;
+      state.onSessionId?.(reported);
+    }
+    return;
+  }
+  if (!meta.promptReply) return;
+  // The log's own request ids, not this driver's (a driver of another version numbers its requests differently):
+  // the first prompt reply the log holds is the main prompt's, the steers' deferred replies follow it.
+  if (state.promptReply === undefined) {
+    state.promptRpcId = id;
+    state.promptReply = promptReplyOf(msg, meta.seq);
+  }
+  if (meta.allPromptsReplied === true && state.promptReply) {
+    // No steer outcome is known from a log the driver did not follow: anything still pending is dropped.
+    state.promptInFlight = false;
+    concludeTurn(state);
+  }
+}
+
+function promptReplyOf(msg: AcpEnvelope, seq: number): PromptReply {
+  if (msg.error) {
+    const rawMessage = msg.error.message ?? "fx acp error";
+    return { error: new RpcError(`${rawMessage} (code ${msg.error.code ?? "?"})`, msg.error.code, rawMessage, seq) };
+  }
+  return { result: msg.result as PromptReply["result"] };
+}
+
+function handleServerRequest(
+  state: FxSessionState,
+  method: string,
+  id: number | string,
+  params: unknown,
+  meta: AcpLineMeta,
+): void {
   if (method === "session/request_permission") {
     // `void`d because ask/auto mode now `await`s a card answer that may take
     // arbitrarily long (a human, not a promise that resolves this tick) —
@@ -1308,6 +1432,7 @@ function handleServerRequest(state: FxSessionState, method: string, id: number |
     // now never come. Answer `cancelled` and drop the request's bookkeeping
     // so a later cancelFxTurn/settleFx sweep doesn't try to resolve an id
     // that's already dead.
+    const at = meta.seq;
     void respondPermissionRequest(
       state,
       id,
@@ -1317,17 +1442,19 @@ function handleServerRequest(state: FxSessionState, method: string, id: number |
             toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
           }
         | undefined,
+      meta,
     ).catch((err) => {
-      emit(state, "status", `fx acp: permission handling failed: ${errMessage(err)}`);
-      respondCancelled(state, id);
+      emitStatus(state, `fx acp: permission handling failed: ${errMessage(err)}`, at);
+      if (meta.answered === undefined && !state.transport.answersPermissions) respondCancelled(state, id);
       state.cardIdByRequestId.delete(id);
     });
     return;
   }
   // fx advertised no fs/terminal capabilities at `initialize` — it
   // shouldn't ask for them, but don't silently ignore it if it does.
-  emit(state, "status", `fx acp: unsupported request from agent: ${method}`);
-  respondRpcError(state, id, -32601, "Method not found");
+  emitStatus(state, `fx acp: unsupported request from agent: ${method}`, meta.seq);
+  // The log holds the answer already: it is not written again.
+  if (meta.answered === undefined) respondRpcError(state, id, -32601, "Method not found");
 }
 
 async function respondPermissionRequest(
@@ -1339,7 +1466,17 @@ async function respondPermissionRequest(
         toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
       }
     | undefined,
+  meta: AcpLineMeta,
 ): Promise<void> {
+  // Over a host the host's launch policy answers `yolo` and an unknown mode by itself (P7, `fxHostAutoReply`), so
+  // a turn goes on with no core connected: this driver stays out of it, a second answer would reach fx twice. A
+  // request the log holds the answer to (given by a card, by the host, or before an earlier replay) makes no card
+  // and is not answered again. Both still end the prose before the request, as a live run does.
+  if (state.transport.answersPermissions || meta.answered !== undefined) {
+    flushText(state);
+    return;
+  }
+
   // A request that arrives once cancellation is underway (or after the turn
   // already settled) must not be policy-answered — in auto/yolo mode the
   // permissive arm would authorize fx to START a new tool action in the
@@ -1415,12 +1552,13 @@ async function respondPermissionRequest(
     // is the only thing that replies — see the file header's "Settlement
     // invariant" note. Reversing this order would let both this call and the
     // catch-all's `respondCancelled` write a reply for the same id.
-    emit(state, "status", "fx acp: permission request had no options — auto-cancelled");
+    emitStatus(state, "fx acp: permission request had no options — auto-cancelled", meta.seq);
     respondCancelled(state, id);
     return;
   }
 
-  const { id: cardId, answer } = registerFxPermission({
+  const { id: cardId, answer } = state.registerPermission({
+    cardId: fxCardId(state.runId, id),
     taskId: state.taskId,
     runId: state.runId,
     toolCall,
@@ -1444,8 +1582,9 @@ async function respondPermissionRequest(
   // same-tick turn-end) WHILE this card was open — the stdin pipe backing
   // `respondRpc` may already be closing/closed by the time the await above
   // returns, so a resolution arriving after settlement must not attempt a
-  // reply at all (see header: Settlement invariant).
-  if (state.resolved) {
+  // reply at all (see header: Settlement invariant). The same when the core
+  // let go of the transport: the answer is the next core's to write.
+  if (state.resolved || state.detached) {
     return;
   }
 
@@ -1472,7 +1611,7 @@ async function respondPermissionRequest(
   }
 }
 
-function handleServerNotification(state: FxSessionState, method: string, params: unknown): void {
+function handleServerNotification(state: FxSessionState, method: string, params: unknown, seq: number): void {
   if (method !== "session/update") return; // forward-compat ignore
   if (state.suppressUpdates) return; // discarding replay during session/load fallback
   const update = (params as { update?: Record<string, unknown> } | undefined)?.update;
@@ -1488,7 +1627,7 @@ function handleServerNotification(state: FxSessionState, method: string, params:
   // `ctx.replaying` handling for how its terminal summary line is
   // separately suppressed) and the session-title sentinel.
   if (state.replaying && update?.sessionUpdate !== "session_info_update") return;
-  if (update) dispatchSessionUpdate(state, update);
+  if (update) dispatchSessionUpdate(state, update, seq);
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -1791,6 +1930,15 @@ export class FxTextCoalescer {
     return [out];
   }
 
+  /** Forget the buffered message without delivering it: the core let go of the agent, and the next driver saves
+   *  the whole message under its own id (a cut-off row would be kept by INSERT OR IGNORE, F37). */
+  drop(): void {
+    this.stream = null;
+    this.text = "";
+    this.lineUuid = undefined;
+    this.messageId = undefined;
+  }
+
   /** True while a message is buffered and not yet flushed. */
   get pending(): boolean {
     return this.stream !== null;
@@ -1829,6 +1977,22 @@ export interface FxUpdateCtx {
   lastRecovery?: FxRecoveryPayload;
   reviewHeldWarned?: boolean;
   internalToolIds?: Set<string>;
+  /** The row ids of a driver that follows the host log (`fx-events.ts`): with it, every id is a function of `seq`, the
+   *  log record of `update`, and `nextSeq` is not used. Without it (the fake driver of `agents.ts`, the mapper tests)
+   *  the legacy counter ids are used. */
+  ids?: FxRowIds;
+  /** The host log record `update` came from. With `ids`. */
+  seq?: number;
+}
+
+/** The id of one row of `kind` the mapper makes: of the record with `ids`, else the counter's. */
+function rowUuid(ctx: FxUpdateCtx, kind: FxRowKind): string {
+  return ctx.ids ? ctx.ids.next(kind, ctx.seq ?? 0) : `fx:${ctx.runId}:${ctx.nextSeq()}`;
+}
+
+/** The id of a tool row: with `ids` it carries the run id (a tool call id repeats from turn to turn). */
+function toolRowUuid(ctx: FxUpdateCtx, toolCallId: string, phase: "use" | "result" | "sent-files:use" | "sent-files:result"): string {
+  return ctx.ids ? ctx.ids.tool(toolCallId, phase) : `fx:tool:${toolCallId}:${phase}`;
 }
 
 /** fx ≥0.0.14's host-facing tool identity, read from a `tool_call`'s
@@ -1883,7 +2047,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
           .split("\n")
           .map((line) => line.trim())
           .filter((line) => line !== "")
-          .map((line) => ({ stream: "status" as const, data: line, lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}` }));
+          .map((line) => ({ stream: "status" as const, data: line, lineUuid: rowUuid(ctx, "status") }));
       }
       // messageId (fx ≥0.0.8) is stable across one logical message and
       // regenerated only at message-kind boundaries — threaded onto the
@@ -1891,7 +2055,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
       // messages it otherwise couldn't tell apart. Absent on 0.0.7 and
       // earlier; tolerated as undefined.
       const messageId = typeof update.messageId === "string" ? update.messageId : undefined;
-      return [{ stream: "assistant", data: text, lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`, messageId }];
+      return [{ stream: "assistant", data: text, lineUuid: rowUuid(ctx, "assistant"), messageId }];
     }
 
     case "agent_thought_chunk": {
@@ -1901,7 +2065,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
       // header) — read defensively the same way, in case fx starts sending
       // one; absence is tolerated identically to the assistant branch.
       const messageId = typeof update.messageId === "string" ? update.messageId : undefined;
-      return [{ stream: "thinking", data: text, lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`, messageId }];
+      return [{ stream: "thinking", data: text, lineUuid: rowUuid(ctx, "thinking"), messageId }];
     }
 
     case "tool_call": {
@@ -1912,7 +2076,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
             // still worth emitting (a seq-based id renders fine on its
             // own), it just can never pair with a result (see the
             // tool_call_update branch).
-            `seq${ctx.nextSeq()}`;
+            `seq${ctx.ids ? (ctx.seq ?? 0) : ctx.nextSeq()}`;
       const fxName = toolCallName(update);
       // fx's human-facing `title`, carried alongside `name` only when it
       // actually adds information: fx ≥0.0.8 puts the real tool id in
@@ -1958,7 +2122,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
             ...(meta.internal ? { internal: true } : {}),
             ...(meta.mcp ? { mcp: meta.mcp } : {}),
           }),
-          lineUuid: `fx:tool:${id}:use`,
+          lineUuid: toolRowUuid(ctx, id, "use"),
         },
       ];
     }
@@ -1983,7 +2147,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
             isError: status === "failed",
             ...(internal ? { internal: true } : {}),
           }),
-          lineUuid: `fx:tool:${id}:result`,
+          lineUuid: toolRowUuid(ctx, id, "result"),
         },
       ];
 
@@ -2017,7 +2181,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
             stream: "status",
             data:
               "⚠ fx held this tool call — its safety reviewer (auto mode) is unavailable on this account, so tools can't run. Switch this task's mode to Full access (or Ask) to let tools run, or set FX_REVIEW_MODEL to a reviewer model your account can reach (in the environment of an fx harness you add under Settings → Harnesses).",
-            lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`,
+            lineUuid: rowUuid(ctx, "status"),
           });
         }
       }
@@ -2051,7 +2215,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
           chunks.push({
             stream: "tool_use",
             data: JSON.stringify({ id: sentFilesId, name: SENT_FILES_TOOL_NAME, input, serverSide: false }),
-            lineUuid: `fx:tool:${id}:sent-files:use`,
+            lineUuid: toolRowUuid(ctx, id, "sent-files:use"),
           });
 
           const n = links.length;
@@ -2068,7 +2232,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
                 mediaType: l.mimeType,
               })),
             }),
-            lineUuid: `fx:tool:${id}:sent-files:result`,
+            lineUuid: toolRowUuid(ctx, id, "sent-files:result"),
           });
         }
       }
@@ -2105,7 +2269,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
         {
           stream: "tool_use",
           data: JSON.stringify({ id: "fx-plan", name: "TodoWrite", input: { todos }, serverSide: false }),
-          lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`,
+          lineUuid: rowUuid(ctx, "tool_use"),
         },
       ];
     }
@@ -2132,7 +2296,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
         {
           stream: "status",
           data: FX_USAGE_STATUS_PREFIX + JSON.stringify({ used, size, ...(cost ? { cost } : {}) }),
-          lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`,
+          lineUuid: rowUuid(ctx, "status"),
         },
       ];
     }
@@ -2179,7 +2343,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
           chunks.push({
             stream: "status",
             data: FX_RECOVERY_STATUS_PREFIX + JSON.stringify(emittedPayload),
-            lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`,
+            lineUuid: rowUuid(ctx, "status"),
           });
           if (ctx.replaying) {
             // session/resume replaying this session's prior history onto a
@@ -2204,7 +2368,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
             ctx.lastRecovery = recovery;
             const summary = fxRecoverySummaryLine(recovery);
             if (summary !== null) {
-              chunks.push({ stream: "status", data: summary, lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}` });
+              chunks.push({ stream: "status", data: summary, lineUuid: rowUuid(ctx, "status") });
             }
           }
         }
@@ -2234,7 +2398,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
           chunks.push({
             stream: "status",
             data: FX_SESSION_TITLE_STATUS_PREFIX + title,
-            lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}`,
+            lineUuid: rowUuid(ctx, "status"),
           });
         }
       }
@@ -2255,7 +2419,7 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
       if (!title) return [];
       const severity = (update as { severity?: unknown }).severity;
       const prefix = severity === "warning" || severity === "error" ? "⚠ " : "";
-      return [{ stream: "status", data: `${prefix}fx: ${title}`, lineUuid: `fx:${ctx.runId}:${ctx.nextSeq()}` }];
+      return [{ stream: "status", data: `${prefix}fx: ${title}`, lineUuid: rowUuid(ctx, "status") }];
     }
 
     case "user_message_chunk":
@@ -2274,16 +2438,19 @@ export function mapFxUpdate(update: Record<string, unknown>, ctx: FxUpdateCtx): 
 }
 
 /** `dispatchSessionUpdate` is the stateful adapter around the pure
- *  `mapFxUpdate`: it supplies `ctx` from the session's own runId/seq
- *  counter (plus `lastTitle`, read from and written back to
- *  `state.lastTitle` so the `session_info_update` dedupe persists across
- *  calls — see `FxSessionState.lastTitle`) and routes every resulting chunk
- *  through `emit` (dedup + settled-turn gating), same as before the
- *  extraction. */
-function dispatchSessionUpdate(state: FxSessionState, update: Record<string, unknown>): void {
+ *  `mapFxUpdate`: it supplies `ctx` from the session's own state (the row ids
+ *  of the host log record `seq` the update came from, plus `lastTitle`, read
+ *  from and written back to `state.lastTitle` so the `session_info_update`
+ *  dedupe persists across calls — see `FxSessionState.lastTitle`) and routes
+ *  every resulting chunk through `emit` (dedup + settled-turn gating), same as
+ *  before the extraction. */
+function dispatchSessionUpdate(state: FxSessionState, update: Record<string, unknown>, seq: number): void {
   const ctx: FxUpdateCtx = {
     runId: state.runId,
-    nextSeq: () => state.seq++,
+    // Every id comes from `ids` and the record: there is no counter shared across the run.
+    nextSeq: () => seq,
+    ids: state.ids,
+    seq,
     lastTitle: state.lastTitle,
     lastRecoveryJson: state.lastRecoveryJson,
     replaying: state.replaying,
@@ -2305,64 +2472,25 @@ function dispatchSessionUpdate(state: FxSessionState, update: Record<string, unk
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * stdout/stderr pumps.
+ * The end of the agent's output.
  * ────────────────────────────────────────────────────────────────────────── */
 
-async function pumpStdout(state: FxSessionState): Promise<void> {
-  const stream = state.proc.stdout;
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      state.stdoutBuf += decoder.decode(value, { stream: true });
-      let nl: number;
-      while ((nl = state.stdoutBuf.indexOf("\n")) >= 0) {
-        const line = state.stdoutBuf.slice(0, nl);
-        state.stdoutBuf = state.stdoutBuf.slice(nl + 1);
-        handleLine(state, line);
-      }
-      // `stdoutBuf.length` is UTF-16 code units, not bytes — comparing it
-      // directly against a byte-denominated cap under-triggers for
-      // multi-byte UTF-8 text. A UTF-8 char is at most 4 bytes → at most ~3x
-      // the UTF-16 units it can produce (surrogate pairs are 2 units for up
-      // to 4 bytes), so `length` is always >= `byteLength / 3`; that makes
-      // `length * 3 >= MAX` a cheap, always-safe pre-check before paying for
-      // the exact `Buffer.byteLength` computation.
-      if (
-        state.stdoutBuf.length * 3 >= MAX_STDOUT_BUFFER_BYTES &&
-        Buffer.byteLength(state.stdoutBuf, "utf8") > MAX_STDOUT_BUFFER_BYTES
-      ) {
-        failTurn(state, `${SESSION_DIED_STATUS_PREFIX}fx stdout exceeded ${MAX_STDOUT_BUFFER_BYTES} bytes without a newline`);
-        return;
-      }
-    }
-  } catch {
-    // Stream closed — normal on process exit; the `exited` watcher handles
-    // settlement.
+/** The agent's stdout ended (EOF, or the host's `exit`/`fail` record). A turn whose prompt already has its reply ends
+ *  here, steers still unanswered counting as dropped. Any other turn died: that is decided a macrotask later, when
+ *  every line has been dispatched and every continuation has run, which is the order a replay has too. */
+function onStdoutEnd(state: FxSessionState): void {
+  if (state.detached) return;
+  state.ended = true;
+  if (state.promptReply && !state.concluded && !state.resolved) {
+    state.rowSeq = state.curSeq;
+    concludeTurn(state);
   }
-}
-
-async function pumpStderr(state: FxSessionState): Promise<void> {
-  const stream = state.proc.stderr;
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const text = decoder.decode(value, { stream: true });
-      for (const raw of text.split("\n")) {
-        const trimmed = raw.trim();
-        if (!trimmed) continue;
-        state.stderrRing.push(trimmed);
-        if (state.stderrRing.length > STDERR_RING_SIZE) state.stderrRing.shift();
-      }
-    }
-  } catch {
-    // noop — stderr closing is normal on exit.
-  }
+  setTimeout(() => {
+    if (state.resolved || state.detached) return;
+    state.rowSeq = state.curSeq;
+    const tail = state.stderrRing.length > 0 ? `\n${state.stderrRing.join("\n")}` : "";
+    failTurn(state, `${SESSION_DIED_STATUS_PREFIX}fx process exited unexpectedly${tail}`);
+  }, 0);
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -2379,9 +2507,11 @@ async function pumpStderr(state: FxSessionState): Promise<void> {
  * failure paths already call `killProc` themselves before reaching here
  * (so the process is dead before the failure status chunk is even
  * observable); calling it again here is a no-op there via `killRequested`.
+ * Over a host the kill is the host's `stop`. A core that let go of the
+ * transport settles nothing: the run is the next core's.
  */
 function settleFx(state: FxSessionState, code: number): void {
-  if (state.resolved) return;
+  if (state.resolved || state.detached) return;
   // Last chance for buffered prose: an `end_turn` (or a cancel, or a death)
   // arrives with the message's trailing deltas still in the coalescer,
   // since nothing after them ever forced a flush. Wrapped because a
@@ -2393,8 +2523,8 @@ function settleFx(state: FxSessionState, code: number): void {
     /* settlement proceeds regardless */
   }
   // Teardown paths (death, a cancel that timed out, dropFxSession) reach
-  // here without `runFxTurn`'s post-prompt `settlePendingSteers`: every
-  // steer still unreported counts as dropped and is handed back now, before
+  // here without the prompt reply's own conclusion: every steer still
+  // unreported counts as dropped and is handed back now, before
   // `resolveDone`, so the caller has it queued by the time `done` resolves.
   // A no-op on the normal path, which already reported them all.
   state.promptInFlight = false;
@@ -2404,12 +2534,13 @@ function settleFx(state: FxSessionState, code: number): void {
     /* settlement proceeds regardless */
   }
   state.resolved = true;
+  if (state.graceTimer) clearTimeout(state.graceTimer);
   // Identity-checked: a cross-kind agent switch or a fresh turn on the same
   // task can already have replaced this taskId's map entry with a newer
   // state by the time this (older) state settles — an unconditional delete
   // would unregister the wrong (still-live) session.
   if (fxSessions.get(state.taskId) === state) fxSessions.delete(state.taskId);
-  liveFxProcs.delete(state.proc);
+  liveDirectTransports.delete(state.transport);
   killProc(state);
   // Sweep any still-open fx_permission card so it never outlives the
   // driver — process death mid-card (the most common way settleFx runs
@@ -2420,8 +2551,9 @@ function settleFx(state: FxSessionState, code: number): void {
     answerFxPermission(cardId, { cancelled: true });
   }
   state.cardIdByRequestId.clear();
-  for (const pending of state.pending.values()) pending.reject(new Error("fx session settled"));
-  state.pending.clear();
+  const settled = new Error("fx session settled");
+  for (const pending of [...state.pending.values()]) pending.reject(settled);
+  abandonHandshake(state);
   state.resolveDone(code);
 }
 
@@ -2429,19 +2561,21 @@ function settleFx(state: FxSessionState, code: number): void {
  *  path in this file funnels through here so a timeout/death/protocol-error
  *  race can't double-fire. `settleFx` itself terminates the process. */
 function failTurn(state: FxSessionState, message: string): void {
-  if (state.resolved) return;
-  emit(state, "status", message);
+  if (state.resolved || state.detached) return;
+  emitStatus(state, message);
   settleFx(state, 1);
 }
 
 function killProc(state: FxSessionState): void {
   if (state.killRequested) return;
   state.killRequested = true;
-  try { state.proc.kill("SIGTERM"); } catch { /* already gone */ }
+  try { state.transport.kill("SIGTERM"); } catch { /* already gone */ }
+  // A host does its own TERM and KILL after its `stop`; a direct child is ours to finish.
+  if (state.transport.kind !== "direct") return;
   const timer = setTimeout(() => {
-    try { state.proc.kill("SIGKILL"); } catch { /* already gone */ }
+    try { state.transport.kill("SIGKILL"); } catch { /* already gone */ }
   }, KILL_GRACE_MS);
-  state.proc.exited.then(() => clearTimeout(timer)).catch(() => clearTimeout(timer));
+  state.transport.exited.then(() => clearTimeout(timer)).catch(() => clearTimeout(timer));
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -2469,10 +2603,16 @@ function fxSteeringCapable(initResult: unknown): boolean {
  * `session/prompt` isn't in flight yet (still in the handshake) or any
  * more, there is no session id, or the text is empty or over fx's 64 KiB
  * limit. A false answer means the caller queues the line as a new turn.
+ * Over a host a steer must name its message (`msg`, the `queued_inputs`
+ * id): the host records it with the line, and a replay sends the steer
+ * again through this function with the text of that message. A steer with
+ * no `msg` is declined (the caller queues it), since no replay could
+ * reproduce it.
  *
  * The steer RPC has no timeout: fx defers its reply until the turn ends.
- * Its outcome is collected by `settlePendingSteers` once the main prompt
- * resolves; a steer fx didn't deliver goes back through `onSteerDropped`.
+ * Its outcome is read from the reply line (`onSteerReply`) and collected
+ * when the turn concludes; a steer fx didn't deliver goes back through
+ * `onSteerDropped`.
  *
  * Accepted risk: a steer that lands after fx's turn stopped taking input is
  * started by fx itself as the next turn in the same process. Its reply is a
@@ -2481,47 +2621,42 @@ function fxSteeringCapable(initResult: unknown): boolean {
  * down that in-process turn. The model may see a few seconds of duplicate
  * work; the message is never lost.
  */
-function steerFx(state: FxSessionState, line: string): boolean {
-  if (state.resolved || state.killRequested || state.cancelRequested) return false;
+function steerFx(state: FxSessionState, line: string, msg?: string, fromLog = false): boolean {
+  if (state.resolved || state.detached || state.killRequested || state.cancelRequested) return false;
   if (!state.steeringSupported || !state.promptInFlight || !state.sessionId) return false;
   if (line.length === 0 || Buffer.byteLength(line, "utf8") > STEER_MAX_BYTES) return false;
-  // `sendRpc` assigns `state.nextRpcId` synchronously, so reading it first
-  // is exactly the id this steer goes out with.
-  const id = state.nextRpcId;
-  const entry: PendingSteer = { text: line, outcome: Promise.resolve("dropped") };
-  entry.outcome = sendRpc(state, "session/prompt", {
-    sessionId: state.sessionId,
-    prompt: [{ type: "text", text: line }],
-    _meta: { fx: { steer: true } },
-  }).then(
-    (result): "absorbed" | "dropped" =>
-      (result as { _meta?: { fx?: { steering?: unknown } } } | null | undefined)?._meta?.fx?.steering === "absorbed"
-        ? "absorbed"
-        : "dropped",
-    // Any RpcError (-32600 "not delivered because the turn ended first",
-    // -32602 size limit, the main turn's own error echoed to every steer),
-    // or settlement rejecting the pending entry. Swallowed here on purpose:
-    // a steer's failure is never the turn's failure.
-    (): "dropped" => "dropped",
-  ).then((outcome) => {
-    entry.settled = outcome;
-    return outcome;
-  });
-  state.pendingSteers.set(id, entry);
+  // During a replay the request ids are those of the steers already recorded in the log: a steer the user sends then would
+  // take one of them (the user's message lost, the old steer reaching fx twice). It waits in the queue, like Antigravity's
+  // (S27). The steer the replay itself makes from the log (`fromLog`) is the one that owns its id.
+  if (state.transport.kind === "host" && (msg === undefined || (state.transport.replaying && !fromLog))) return false;
+  const id = writeRequest(
+    state,
+    "session/prompt",
+    {
+      sessionId: state.sessionId,
+      prompt: [{ type: "text", text: line }],
+      _meta: { fx: { steer: true } },
+    },
+    msg !== undefined ? { msg } : undefined,
+  );
+  state.pendingSteers.set(id, { text: line, ...(msg !== undefined ? { msg } : {}) });
   return true;
 }
 
-/** Once the main `session/prompt` has resolved, wait (at most `graceMs`) for
- *  every pending steer's deferred reply, then report them. */
-async function settlePendingSteers(state: FxSessionState, graceMs: number): Promise<void> {
-  if (state.pendingSteers.size === 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const grace = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, graceMs);
-  });
-  await Promise.race([Promise.all(Array.from(state.pendingSteers.values(), (e) => e.outcome)), grace]);
-  clearTimeout(timer);
-  reportSteerOutcomes(state);
+/** A steer's deferred reply, read where it is read (`handleLine`). `absorbed` is the only outcome that keeps the
+ *  text; an error (-32600 "not delivered because the turn ended first", -32602 size limit, the main turn's own
+ *  error echoed to every steer) or any other reply is a drop, and never the turn's failure. */
+function onSteerReply(state: FxSessionState, entry: PendingSteer, msg: AcpEnvelope): void {
+  entry.settled =
+    !msg.error && (msg.result as { _meta?: { fx?: { steering?: unknown } } } | null | undefined)?._meta?.fx?.steering === "absorbed"
+      ? "absorbed"
+      : "dropped";
+  if (state.promptReply && allSteersSettled(state)) concludeTurn(state);
+}
+
+function allSteersSettled(state: FxSessionState): boolean {
+  for (const entry of state.pendingSteers.values()) if (entry.settled === undefined) return false;
+  return true;
 }
 
 /** Report every pending steer exactly once (the entry is deleted as it is
@@ -2530,18 +2665,19 @@ async function settlePendingSteers(state: FxSessionState, graceMs: number): Prom
  *  `FX_STEER_DROPPED_STATUS` line only when the caller reports it queued the
  *  text (a teardown discards it, and the line would promise a turn that never
  *  comes). Synchronous, so `settleFx` can call it right before
- *  `resolveDone`. */
+ *  `resolveDone`. While a replay runs the call says so (`replayed`): the
+ *  caller has seen this steer before, and queues its text once. */
 function reportSteerOutcomes(state: FxSessionState): void {
   for (const [id, entry] of Array.from(state.pendingSteers)) {
     state.pendingSteers.delete(id);
     if (entry.settled === "absorbed") continue;
     let queued = false;
     try {
-      queued = state.onSteerDropped?.(entry.text) === true;
+      queued = state.onSteerDropped?.(entry.text, { ...(entry.msg !== undefined ? { msg: entry.msg } : {}), replayed: state.transport.replaying }) === true;
     } catch {
       /* the caller's queue failing must not stop settlement */
     }
-    if (queued) emit(state, "status", FX_STEER_DROPPED_STATUS);
+    if (queued) emitStatus(state, FX_STEER_DROPPED_STATUS);
   }
 }
 
@@ -2565,9 +2701,11 @@ async function waitUntilResolved(state: FxSessionState, timeoutMs: number): Prom
  * pending inbound permission request as `cancelled` so fx isn't stuck
  * waiting on us, give the pending `session/prompt` a few seconds to resolve
  * with `stopReason: "cancelled"` on its own, then force-kill if it hasn't.
+ * The wait starts when sending is on: a replay of a Stop walks the records
+ * that followed it, and what they say ends the turn.
  */
 async function cancelFxTurn(state: FxSessionState): Promise<void> {
-  if (state.resolved) return;
+  if (state.resolved || state.detached || state.cancelRequested) return;
   state.cancelRequested = true;
   if (state.sessionId) sendNotification(state, "session/cancel", { sessionId: state.sessionId });
   // Drain every still-open carded (ask/auto) permission request through the
@@ -2581,13 +2719,15 @@ async function cancelFxTurn(state: FxSessionState): Promise<void> {
     answerFxPermission(cardId, { cancelled: true });
   }
 
+  await new Promise<void>((resolve) => state.transport.onLive(resolve));
+  if (state.resolved || state.detached) return;
   await waitUntilResolved(state, CANCEL_WAIT_MS);
-  if (!state.resolved) {
+  if (!state.resolved && !state.detached) {
     killProc(state);
     // The orchestrator derives cancelled-vs-failed from its own
-    // `handle.cancelled` flag (see cursor-tmux.ts's identical comment on
-    // `killCursorState`) — the code passed here is immaterial to the
+    // `handle.cancelled` flag — the code passed here is immaterial to the
     // recorded run status.
+    state.rowSeq = state.curSeq;
     settleFx(state, 1);
   }
 }
@@ -2726,45 +2866,29 @@ async function applyFxEffort(
   // which is wrong even for `effort === "auto"`).
   if (parsed === null || parsed.values.length === 0) {
     if (effort === "auto") return;
-    emit(
-      state,
-      "status",
-      `fx: ${modelLabel} exposes no reasoning-effort setting — running at fx's default`,
-      `fx:${state.runId}:${state.seq++}`,
-    );
+    emitStatus(state, `fx: ${modelLabel} exposes no reasoning-effort setting — running at fx's default`);
     return;
   }
   if (!parsed.values.includes(effort)) {
-    emit(
+    emitStatus(
       state,
-      "status",
       `fx: effort ${effort} isn't offered for ${modelLabel} (offers: ${parsed.values.join(", ")}) — running at fx's default`,
-      `fx:${state.runId}:${state.seq++}`,
     );
     return;
   }
   if (parsed.current === effort) return;
   try {
-    await withTimeout(
-      sendRpc(state, "session/set_config_option", {
-        sessionId: state.sessionId,
-        configId: "effort",
-        value: effort,
-      }),
-      RPC_HANDSHAKE_TIMEOUT_MS,
-      "session/set_config_option",
-    );
+    await call(state, "session/set_config_option", {
+      sessionId: state.sessionId,
+      configId: "effort",
+      value: effort,
+    });
     if (state.resolved) return;
     // success — silent, nothing to emit.
   } catch (err) {
     if (state.resolved) return;
     const message = err instanceof RpcError ? (err.rawMessage ?? err.message) : String(err);
-    emit(
-      state,
-      "status",
-      `fx: couldn't set effort ${effort} — ${message} — running at fx's default`,
-      `fx:${state.runId}:${state.seq++}`,
-    );
+    emitStatus(state, `fx: couldn't set effort ${effort} — ${message} — running at fx's default`);
   }
 }
 
@@ -2844,18 +2968,14 @@ async function applyFxSpeed(
     const entry = parseFxSpeedOption(configOptions, tier);
     if (entry === null) {
       if (wanted) {
-        emit(state, "status", fxSpeedNotOfferedLine(tier, modelLabel), `fx:${state.runId}:${state.seq++}`);
+        emitStatus(state, fxSpeedNotOfferedLine(tier, modelLabel));
       }
       continue;
     }
     const value = wanted ? "true" : "false";
     if (entry.current === value) continue;
     try {
-      const reply = await withTimeout(
-        sendRpc(state, "session/set_config_option", { sessionId: state.sessionId, configId: tier, value }),
-        RPC_HANDSHAKE_TIMEOUT_MS,
-        "session/set_config_option",
-      );
+      const reply = await call(state, "session/set_config_option", { sessionId: state.sessionId, configId: tier, value });
       if (state.resolved) return;
       // Success is silent. Prefer fx's own refreshed view (it reflects the
       // lanes' mutual exclusion); fall back to patching the one entry we
@@ -2872,13 +2992,11 @@ async function applyFxSpeed(
       if (state.resolved) return;
       const message = err instanceof RpcError ? (err.rawMessage ?? err.message) : String(err);
       const label = fxSpeedTierLabel(tier);
-      emit(
+      emitStatus(
         state,
-        "status",
         wanted
           ? `fx: couldn't set ${label} — ${message} — running without it`
           : `fx: couldn't turn off ${label} — ${message}`,
-        `fx:${state.runId}:${state.seq++}`,
       );
     }
   }
@@ -2907,7 +3025,34 @@ function maybeEmitPromptUsage(state: FxSessionState, usage: unknown): void {
   }
   if (!any) return;
   const payload: FxUsagePayload = { turn };
-  emit(state, "status", FX_USAGE_STATUS_PREFIX + JSON.stringify(payload), `fx:${state.runId}:${state.seq++}`);
+  emitStatus(state, FX_USAGE_STATUS_PREFIX + JSON.stringify(payload));
+}
+
+/** The version of this driver's request order. Bump it when the order of the handshake's requests changes: a run
+ *  frozen under an older version keeps that order (§3.1 rule 5). Version 1: `initialize`, `session/new` (or
+ *  `session/resume`, then `session/load`), `session/set_config_option` for the effort, then for the speed lanes,
+ *  `session/prompt`. */
+export const FX_ACP_DRIVER_VERSION = 1;
+
+/** One step of the handshake before `session/prompt`: `initialize`; the session (`session/new`, or `session/resume`
+ *  falling back to `session/load`); the effort (`session/set_config_option`, when one is set); the speed lanes. */
+export type FxHandshakeStep = "initialize" | "session" | "effort" | "speed";
+export type FxHandshakeOrders = Readonly<Record<number, readonly FxHandshakeStep[]>>;
+
+/** The request order of every driver version this code can still reproduce. A change of order is a new version with
+ *  a new entry here; the entries of older versions stay, so a run frozen under one is replayed in its own order
+ *  (the log holds those requests in that order, and the walk waits for each, F34). */
+export const FX_HANDSHAKE_ORDERS: FxHandshakeOrders = {
+  1: ["initialize", "session", "effort", "speed"],
+};
+
+/** The order of `version`; a version with no entry (only the current one can lack it) gets the current order. */
+export function fxHandshakeOrder(version: number, orders: FxHandshakeOrders = FX_HANDSHAKE_ORDERS): readonly FxHandshakeStep[] {
+  const own = orders[version];
+  if (own) return own;
+  const current = orders[FX_ACP_DRIVER_VERSION];
+  if (!current) throw new RangeError(`no handshake order for the current fx driver version ${FX_ACP_DRIVER_VERSION}`);
+  return current;
 }
 
 async function runFxTurn(
@@ -2932,6 +3077,7 @@ async function runFxTurn(
     /** See `FxLaunchOptions.mcpServers`. */
     mcpServers?: AcpMcpServerHttp[];
   },
+  order: readonly FxHandshakeStep[],
 ): Promise<void> {
   // A continue-recovery turn only makes sense against a prior session — fx
   // ≥0.0.8's `_meta.fx.continueRecovery` resumes a paused checkpoint by
@@ -2959,93 +3105,42 @@ async function runFxTurn(
     if (providerEmitted) return;
     const value = extractFxProviderValue(result);
     if (value) {
-      emit(state, "status", FX_PROVIDER_STATUS_PREFIX + value, `fx:${state.runId}:${state.seq++}`);
+      emitStatus(state, FX_PROVIDER_STATUS_PREFIX + value);
       providerEmitted = true;
     }
   }
 
-  // 1. initialize
-  let initResult: unknown;
-  try {
-    initResult = await withTimeout(
-      sendRpc(state, "initialize", {
-        // Send the NUMBER 1 — ACP's schema defines protocolVersion as a
-        // number and this driver has always sent one, so nothing here
-        // changes. Re-verified 2026-09-14 on both 0.0.10 and 0.0.8: a
-        // *stringified* protocolVersion (`"1"`) IS rejected with
-        // `-32602 "Invalid initialize params"`
-        // (scratchpad/spikes/fx-0010-probe/acp-0.0.10-pv-str1-out.txt,
-        // acp-0.0.8-pv-str1-out.txt) — an earlier pass of this comment
-        // wrongly dropped that fact as "never spike-verified". Separately,
-        // an unrecognized but well-typed NUMERIC protocolVersion, e.g. 999,
-        // is accepted leniently rather than rejected. Neither fact changes
-        // what this driver sends.
-        protocolVersion: 1,
-        // `session.notices` (any non-null value — `server.zig` checks
-        // `notices != .null`) opts into fx ≥0.0.14's structured `notice`
-        // updates instead of `[context] …` agent text; older fx ignores the
-        // unknown key.
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-          session: { notices: {} },
-        },
-        clientInfo: { name: "agetor", version: "0" },
-      }),
-      RPC_HANDSHAKE_TIMEOUT_MS,
-      "initialize",
-    );
-  } catch (err) {
-    failTurn(state, describeHandshakeFailure(err, "initialize", RPC_HANDSHAKE_TIMEOUT_MS));
-    return;
-  }
-  if (state.resolved) return;
-  state.steeringSupported = fxSteeringCapable(initResult);
   let mcpServers: AcpMcpServerHttp[] = [];
-  if (opts.mcpServers?.length) {
-    if (fxHttpMcpCapable(initResult)) mcpServers = opts.mcpServers;
-    else emit(state, "status", FX_MCP_UNSUPPORTED_STATUS, `fx:${state.runId}:${state.seq++}`);
-  }
+  /** The result of the session request that took: what `configOptions` the effort and speed steps read. */
+  let sessionResult: unknown;
 
-  // 2. session/new | session/resume (+ session/load fallback)
   // `session/new`, used for a fresh turn and as the fallback when fx no
   // longer has the session a follow-up names. `false` once the turn settled.
   const startNewSession = async (): Promise<boolean> => {
-    let sessionResult: { sessionId?: string; configOptions?: unknown } | undefined;
+    let result: { sessionId?: string; configOptions?: unknown } | undefined;
     try {
-      sessionResult = (await withTimeout(
-        sendRpc(state, "session/new", { cwd: opts.cwd, mcpServers, ...profileMcpMeta }),
-        RPC_HANDSHAKE_TIMEOUT_MS,
-        "session/new",
-      )) as typeof sessionResult;
+      result = (await call(state, "session/new", { cwd: opts.cwd, mcpServers, ...profileMcpMeta })) as typeof result;
     } catch (err) {
       failTurn(state, describeHandshakeFailure(err, "session/new", RPC_HANDSHAKE_TIMEOUT_MS));
       return false;
     }
     if (state.resolved) return false;
 
-    const sessionId = typeof sessionResult?.sessionId === "string" ? sessionResult.sessionId : null;
+    const sessionId = typeof result?.sessionId === "string" ? result.sessionId : null;
     if (!sessionId) {
       failTurn(state, "fx acp: session/new response had no sessionId");
       return false;
     }
     state.sessionId = sessionId;
     state.onSessionId?.(sessionId);
-    maybeEmitProvider(sessionResult);
-
-    // Apply the task's stored effort, then its speed lane — best-effort,
-    // never throw, never fail the turn (see applyFxEffort/applyFxSpeed).
-    // No `session/set_mode` follows: on fx 0.0.14 it would write the user's
-    // own `~/.fx/settings.json` profile, so `FX_PERMISSION_MODE` is the only
-    // mode channel (see the file header's 0.0.11–0.0.14 facts).
-    await applyFxEffort(state, sessionResult, opts);
-    if (state.resolved) return false;
-    await applyFxSpeed(state, sessionResult, opts);
-    return !state.resolved;
+    maybeEmitProvider(result);
+    sessionResult = result;
+    return true;
   };
 
-  if (opts.resumeSessionId) {
-    state.sessionId = opts.resumeSessionId;
+  /** `session/resume`, then `session/load` when fx can't resume: true when the turn goes on to its prompt. */
+  const resumeSession = async (resumeSessionId: string): Promise<boolean> => {
+    state.sessionId = resumeSessionId;
     let resumed = false;
     // fx replays the session's prior `session/update` history (including a
     // still-`paused` recovery checkpoint, if there is one) onto THIS run
@@ -3062,42 +3157,37 @@ async function runFxTurn(
     // instead (`state.suppressUpdates`, which drops EVERY kind including
     // `session_info_update`) and needs no flag of its own.
     state.replaying = true;
-    // Recorded so `handleLine`'s reply branch can close the replay window
-    // the instant it SEES this reply's line — see `FxSessionState.replaying`
-    // and `replayRpcId`'s docs. `sendRpc` assigns `state.nextRpcId` and
-    // increments it synchronously before this call returns, so reading it
-    // first is exactly the id the resume request goes out with.
-    state.replayRpcId = state.nextRpcId;
-    let resumeResult: unknown;
     try {
-      resumeResult = await withTimeout(
-        sendRpc(state, "session/resume", {
-          sessionId: opts.resumeSessionId,
+      // The id is recorded as the request is issued, so `handleLine`'s reply branch can close the replay
+      // window the instant it SEES this reply's line — see `FxSessionState.replaying` and `replayRpcId`.
+      const result = await call(
+        state,
+        "session/resume",
+        {
+          sessionId: resumeSessionId,
           // Resume carries the key only when there is a server to register.
           ...(mcpServers.length ? { mcpServers } : {}),
           ...profileMcpMeta,
-        }),
-        RPC_HANDSHAKE_TIMEOUT_MS,
-        "session/resume",
+        },
+        (id) => {
+          state.replayRpcId = id;
+        },
       );
       // Belt-and-braces: `handleLine`'s reply branch already cleared
       // `replaying`/`lastRecoveryJson`/`replayRpcId` the instant it observed
-      // this reply's line (see its doc for why that matters within one
-      // stdout chunk) — these are a no-op on that path. They still matter
-      // on their own for a resolution that DIDN'T go through `handleLine`
-      // (none exist today, but keeping the resets here costs nothing and
-      // guards against future codepaths that resolve `sendRpc` another way).
-      // Reset the dedupe key the replay window just seeded — see finding #2
-      // ("replay-seeded dedupe can swallow the first live payload of a
-      // resumed turn") in the file header's recovery-channel facts. Without
-      // this, a live update right after replay that happens to be
-      // byte-identical to the last replayed one (e.g. a continueRecovery
-      // turn that immediately re-pauses at the same attempt/message) would
-      // be silently deduped against the replay and never reach the user.
+      // this reply's line — these are a no-op on that path. Reset the dedupe
+      // key the replay window just seeded — see finding #2 ("replay-seeded
+      // dedupe can swallow the first live payload of a resumed turn") in the
+      // file header's recovery-channel facts. Without this, a live update
+      // right after replay that happens to be byte-identical to the last
+      // replayed one (e.g. a continueRecovery turn that immediately re-pauses
+      // at the same attempt/message) would be silently deduped against the
+      // replay and never reach the user.
       state.replaying = false;
       state.lastRecoveryJson = undefined;
       state.replayRpcId = undefined;
-      maybeEmitProvider(resumeResult);
+      maybeEmitProvider(result);
+      sessionResult = result;
       resumed = true;
     } catch (err) {
       state.replaying = false;
@@ -3105,7 +3195,7 @@ async function runFxTurn(
       state.replayRpcId = undefined;
       if (isTimeoutError(err)) {
         failTurn(state, describeHandshakeFailure(err, "session/resume", RPC_HANDSHAKE_TIMEOUT_MS));
-        return;
+        return false;
       }
       // Method-not-found / invalid-params / -32600 (or any other resume
       // error) — fall back to session/load below. `-32600` is JSON-RPC's
@@ -3116,111 +3206,177 @@ async function runFxTurn(
       // unsupported, `session/load`'s own outcome (below) is what decides
       // the turn.
     }
-    if (state.resolved) return;
-    if (resumed) {
-      // Apply the task's stored effort and speed before session/prompt —
-      // resumeResult carries the same configOptions shape session/new does
-      // (see applyFxEffort/applyFxSpeed). Best-effort: never throw, never
-      // fail the turn.
-      await applyFxEffort(state, resumeResult, opts);
-      if (state.resolved) return;
-      await applyFxSpeed(state, resumeResult, opts);
-      if (state.resolved) return;
-    }
-    if (!resumed) {
-      // fx replays the session's prior `session/update` history while
-      // `session/load` is pending — 0.0.9+: structured `tool_call`/
-      // `tool_call_update` frames plus assistant text, source-verified
-      // `sessions.zig sendActiveHistoryUpdates`/`sendExecutionHistory` — the
-      // run's own persisted events already cover that history, so it's
-      // still discarded wholesale here rather than double-emitted.
-      state.suppressUpdates = true;
-      let startedFresh = false;
-      try {
-        const loadResult = await withTimeout(
-          sendRpc(state, "session/load", {
-            sessionId: opts.resumeSessionId,
-            cwd: opts.cwd,
-            mcpServers,
-            ...profileMcpMeta,
-          }),
-          RPC_HANDSHAKE_TIMEOUT_MS,
-          "session/load",
-        );
-        maybeEmitProvider(loadResult);
-        state.suppressUpdates = false;
-        // loadResult carries the same configOptions shape session/new/resume
-        // do — apply the task's stored effort and speed here too, before
-        // session/prompt.
-        await applyFxEffort(state, loadResult, opts);
-        if (state.resolved) return;
-        await applyFxSpeed(state, loadResult, opts);
-        if (state.resolved) return;
-      } catch (err) {
-        state.suppressUpdates = false;
-        if (isTimeoutError(err)) {
-          failTurn(state, describeHandshakeFailure(err, "session/load", RPC_HANDSHAKE_TIMEOUT_MS));
-        } else if (err instanceof RpcError && err.code === -32600) {
-          // Credential re-check failed here too (0.0.5+, confirmed through
-          // 0.0.10 — see the file header) — authoritative either way it reads: the same gate
-          // resume just hit (load can't do better), or a non-auth "Invalid
-          // Request" for which `session/load` was precisely the graceful
-          // path to try. Surface fx's text verbatim, no wrapper.
-          failTurn(state, err.rawMessage);
-        } else if (!opts.continueRecovery && isFxSessionNotFound(err)) {
-          // fx 0.0.15 saves a session only once its first turn starts, so an
-          // id whose first prompt never began (an expired login, a Stop
-          // during the handshake) is gone. Start over rather than fail every
-          // follow-up on the same id; the new id replaces it for the next
-          // turn. A continue-recovery turn has nothing to continue.
-          emit(state, "status", fxSessionNotFoundStatus(opts.resumeSessionId));
-          if (!(await startNewSession())) return;
-          startedFresh = true;
-        } else {
-          failTurn(state, `fx acp: failed to resume session ${opts.resumeSessionId}: ${errMessage(err)}`);
-        }
-        // Only the fresh-session fallback goes on to the prompt.
-        if (!startedFresh) return;
+    if (state.resolved) return false;
+    if (resumed) return true;
+
+    // fx replays the session's prior `session/update` history while
+    // `session/load` is pending — 0.0.9+: structured `tool_call`/
+    // `tool_call_update` frames plus assistant text, source-verified
+    // `sessions.zig sendActiveHistoryUpdates`/`sendExecutionHistory` — the
+    // run's own persisted events already cover that history, so it's
+    // still discarded wholesale here rather than double-emitted.
+    state.suppressUpdates = true;
+    try {
+      const loadResult = await call(
+        state,
+        "session/load",
+        {
+          sessionId: resumeSessionId,
+          cwd: opts.cwd,
+          mcpServers,
+          ...profileMcpMeta,
+        },
+        (id) => {
+          state.suppressRpcId = id;
+        },
+      );
+      state.suppressUpdates = false;
+      state.suppressRpcId = undefined;
+      maybeEmitProvider(loadResult);
+      sessionResult = loadResult;
+      return !state.resolved;
+    } catch (err) {
+      state.suppressUpdates = false;
+      state.suppressRpcId = undefined;
+      if (isTimeoutError(err)) {
+        failTurn(state, describeHandshakeFailure(err, "session/load", RPC_HANDSHAKE_TIMEOUT_MS));
+      } else if (err instanceof RpcError && err.code === -32600) {
+        // Credential re-check failed here too (0.0.5+, confirmed through
+        // 0.0.10 — see the file header) — authoritative either way it reads: the same gate
+        // resume just hit (load can't do better), or a non-auth "Invalid
+        // Request" for which `session/load` was precisely the graceful
+        // path to try. Surface fx's text verbatim, no wrapper.
+        failTurn(state, err.rawMessage);
+      } else if (!opts.continueRecovery && isFxSessionNotFound(err)) {
+        // fx 0.0.15 saves a session only once its first turn starts, so an
+        // id whose first prompt never began (an expired login, a Stop
+        // during the handshake) is gone. Start over rather than fail every
+        // follow-up on the same id; the new id replaces it for the next
+        // turn. A continue-recovery turn has nothing to continue.
+        emitStatus(state, fxSessionNotFoundStatus(resumeSessionId));
+        return startNewSession();
+      } else {
+        failTurn(state, `fx acp: failed to resume session ${resumeSessionId}: ${errMessage(err)}`);
       }
+      return false;
     }
-    if (state.resolved) return;
-  } else if (!(await startNewSession())) {
-    return;
+  };
+
+  for (const step of order) {
+    if (step === "initialize") {
+      let initResult: unknown;
+      try {
+        initResult = await call(state, "initialize", {
+          // Send the NUMBER 1 — ACP's schema defines protocolVersion as a
+          // number and this driver has always sent one, so nothing here
+          // changes. Re-verified 2026-09-14 on both 0.0.10 and 0.0.8: a
+          // *stringified* protocolVersion (`"1"`) IS rejected with
+          // `-32602 "Invalid initialize params"`
+          // (scratchpad/spikes/fx-0010-probe/acp-0.0.10-pv-str1-out.txt,
+          // acp-0.0.8-pv-str1-out.txt). Separately, an unrecognized but
+          // well-typed NUMERIC protocolVersion, e.g. 999, is accepted
+          // leniently rather than rejected. Neither fact changes what this
+          // driver sends.
+          protocolVersion: 1,
+          // `session.notices` (any non-null value — `server.zig` checks
+          // `notices != .null`) opts into fx ≥0.0.14's structured `notice`
+          // updates instead of `[context] …` agent text; older fx ignores the
+          // unknown key.
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+            session: { notices: {} },
+          },
+          clientInfo: { name: "agetor", version: "0" },
+        });
+      } catch (err) {
+        failTurn(state, describeHandshakeFailure(err, "initialize", RPC_HANDSHAKE_TIMEOUT_MS));
+        return;
+      }
+      if (state.resolved) return;
+      state.steeringSupported = fxSteeringCapable(initResult);
+      if (opts.mcpServers?.length) {
+        if (fxHttpMcpCapable(initResult)) mcpServers = opts.mcpServers;
+        else emitStatus(state, FX_MCP_UNSUPPORTED_STATUS);
+      }
+    } else if (step === "session") {
+      const ok = opts.resumeSessionId ? await resumeSession(opts.resumeSessionId) : await startNewSession();
+      if (!ok || state.resolved) return;
+      state.sessionReady = true;
+    } else if (step === "effort") {
+      // Apply the task's stored effort — best-effort, never throw, never fail
+      // the turn (see applyFxEffort). No `session/set_mode` follows: on fx
+      // 0.0.14 it would write the user's own `~/.fx/settings.json` profile,
+      // so `FX_PERMISSION_MODE` is the only mode channel (see the file
+      // header's 0.0.11–0.0.14 facts).
+      await applyFxEffort(state, sessionResult, opts);
+      if (state.resolved) return;
+    } else {
+      await applyFxSpeed(state, sessionResult, opts);
+      if (state.resolved) return;
+    }
   }
+  if (state.resolved) return;
 
   // 3. session/prompt — the ONLY turn-completion signal; no timeout. A
   // continue-recovery turn sends fx's documented `_meta.fx.continueRecovery`
   // shape instead of a normal text prompt: an EMPTY `prompt` array (fx
   // rejects a continue call that also carries new prompt content — see the
-  // -32602 handling below) plus the `continueRecovery: true` flag telling fx
-  // to resume the paused response it already has a checkpoint for.
+  // -32602 handling in `concludeTurn`) plus the `continueRecovery: true` flag
+  // telling fx to resume the paused response it already has a checkpoint for.
   const promptParams = opts.continueRecovery
     ? { sessionId: state.sessionId, prompt: [], _meta: { fx: { continueRecovery: true } } }
     : { sessionId: state.sessionId, prompt: [{ type: "text", text: opts.promptText }] };
 
-  let promptResult: { stopReason?: string; usage?: unknown } | undefined;
-  try {
-    // `sendRpc` writes synchronously, so the steering window opens exactly
-    // when the prompt hits fx's stdin.
-    const prompt = sendRpc(state, "session/prompt", promptParams);
-    state.promptInFlight = true;
-    promptResult = (await prompt) as typeof promptResult;
-  } catch (err) {
-    state.promptInFlight = false;
-    if (state.resolved) return; // already settled via cancel/death
-    // Steers sent during this turn are answered with the same RPC error
-    // (fx echoes the turn's error to every steer, absorbed or not), right
-    // after it — collect and hand them back before the failure settles.
-    await settlePendingSteers(state, state.steerSettleGraceMs);
-    if (state.resolved) return;
-    if (err instanceof RpcError && err.code === -32600) {
+  // The reply is handled where it is read (`handleLine` → `onMainPromptReply`), on its own record: this only
+  // sends. The steering window opens exactly when the prompt hits fx's stdin.
+  state.promptRpcId = writeRequest(state, "session/prompt", promptParams);
+  state.promptInFlight = true;
+}
+
+/** The reply to the main `session/prompt`, read on its own line. The turn ends here unless steers are still
+ *  unanswered: fx writes each steer's deferred reply right after the main response (a cancelled turn included), so the
+ *  turn waits for them (`onSteerReply`), at most `steerSettleGraceMs` once sending is on. */
+function onMainPromptReply(state: FxSessionState, msg: AcpEnvelope, seq: number): void {
+  if (state.promptReply || state.resolved || state.detached) return;
+  state.promptInFlight = false;
+  state.promptReply = promptReplyOf(msg, seq);
+  state.rowSeq = seq;
+  if (allSteersSettled(state)) {
+    concludeTurn(state);
+    return;
+  }
+  state.transport.onLive(() => {
+    if (state.concluded || state.resolved || state.detached) return;
+    state.graceTimer = setTimeout(() => {
+      state.rowSeq = state.curSeq;
+      concludeTurn(state);
+    }, state.steerSettleGraceMs);
+  });
+}
+
+/** The turn's end, worked out once from the main prompt's reply: the steers still unanswered are handed back first
+ *  (before `done` resolves, so the caller has them queued), then the status lines, then the settle. */
+function concludeTurn(state: FxSessionState): void {
+  const reply = state.promptReply;
+  if (state.concluded || state.resolved || state.detached || !reply) return;
+  state.concluded = true;
+  state.promptInFlight = false;
+  if (state.graceTimer) clearTimeout(state.graceTimer);
+  state.rowSeq = state.curSeq;
+  reportSteerOutcomes(state);
+  if (state.resolved) return;
+
+  if (reply.error) {
+    const err = reply.error;
+    if (err.code === -32600) {
       // Credential re-check failed mid-prompt (0.0.5+, confirmed through
       // 0.0.10 — see the file header) — fx's text is user-actionable on its
       // own; surface it verbatim (via rawMessage, with no "(code -32600)"
       // suffix) instead of wrapping it in our own "session/prompt failed:"
       // prefix.
       failTurn(state, err.rawMessage);
-    } else if (opts.continueRecovery && err instanceof RpcError && err.code === -32602) {
+    } else if (state.continueRecovery && err.code === -32602) {
       // fx's own validation errors for a continue-recovery call are
       // user-actionable on their own — "No paused model response to
       // continue", "This session does not support durable recovery",
@@ -3234,16 +3390,6 @@ async function runFxTurn(
     }
     return;
   }
-  state.promptInFlight = false;
-  if (state.resolved) return; // cancel/death already settled us
-
-  // fx writes each steer's deferred reply right after the main prompt's
-  // response (a cancelled turn included — its steers come back
-  // `steering:"dropped"`). Collect them BEFORE the stopReason switch so a
-  // dropped steer's text is handed to `onSteerDropped` — and queued by the
-  // caller — before `settleFx` resolves `done`.
-  await settlePendingSteers(state, state.steerSettleGraceMs);
-  if (state.resolved) return;
 
   // A NORMAL (non-continue) prompt just RAN on a session whose replay
   // carried a `paused` recovery checkpoint — fx consumes that checkpoint the
@@ -3257,15 +3403,14 @@ async function runFxTurn(
   // death, which leaves the checkpoint intact in fx while every Resume
   // affordance had already vanished from agetor) — and before the
   // stopReason switch below, so it lands regardless of how the turn ended.
-  // The RpcError/timeout/death paths above all `return` before reaching
-  // here, so they correctly emit nothing and leave `replayedPaused` as-is.
-  // Reset the two fields that fed it so a later replay in the SAME process
-  // (there isn't one today, but nothing here relies on that) can't
-  // re-trigger this branch a second time.
-  if (!opts.continueRecovery && state.replayedPaused) {
+  // The error and death paths above all return before reaching here, so they
+  // correctly emit nothing and leave `replayedPaused` as-is. Reset the two
+  // fields that fed it so a later replay in the SAME process can't re-trigger
+  // this branch a second time.
+  if (!state.continueRecovery && state.replayedPaused) {
     const cleared: FxRecoveryPayload = { state: "cleared" };
     const clearedJson = JSON.stringify(cleared);
-    emit(state, "status", FX_RECOVERY_STATUS_PREFIX + clearedJson, `fx:${state.runId}:${state.seq++}`);
+    emitStatus(state, FX_RECOVERY_STATUS_PREFIX + clearedJson);
     state.lastRecoveryJson = clearedJson;
     state.lastRecovery = undefined;
     state.replayedPaused = false;
@@ -3276,9 +3421,9 @@ async function runFxTurn(
   // Read BEFORE the stopReason switch so it lands on the run regardless of
   // how the turn ended (including a `refused` turn, whose `usage` is
   // typically `{}` and so emits nothing).
-  maybeEmitPromptUsage(state, promptResult?.usage);
+  maybeEmitPromptUsage(state, reply.result?.usage);
 
-  const stopReason = promptResult?.stopReason ?? "unknown";
+  const stopReason = reply.result?.stopReason ?? "unknown";
   switch (stopReason) {
     case "end_turn":
       settleFx(state, 0);
@@ -3307,7 +3452,7 @@ async function runFxTurn(
     case "max_output_tokens":
     case "max_turn_requests":
     case "max_model_turns":
-      emit(state, "status", `fx turn ended: ${stopReason}`);
+      emitStatus(state, `fx turn ended: ${stopReason}`);
       settleFx(state, 1);
       return;
     case "refusal":
@@ -3320,7 +3465,7 @@ async function runFxTurn(
       // when THIS run is the one that actually paused, never a resumed
       // follow-up merely replaying an old checkpoint. See
       // `fxRefusedStatusLine` for the resumability check itself.
-      emit(state, "status", fxRefusedStatusLine(stopReason, state.lastRecovery));
+      emitStatus(state, fxRefusedStatusLine(stopReason, state.lastRecovery));
       settleFx(state, 1);
       return;
     }
@@ -3328,7 +3473,7 @@ async function runFxTurn(
       // Includes fx 0.0.14's `yielded`, which fx sends only when the host
       // gave the turn a deadline — agetor never sets one, so it can't occur
       // here and needs no case of its own.
-      emit(state, "status", `fx turn ended with unexpected stopReason: ${stopReason}`);
+      emitStatus(state, `fx turn ended with unexpected stopReason: ${stopReason}`);
       settleFx(state, 1);
   }
 }
@@ -3378,7 +3523,7 @@ function describeHandshakeFailure(err: unknown, step: string, timeoutMs: number)
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Public surface — mirrors cursor-tmux.ts / gemini-tmux.ts's export shape so
+ * Public surface — mirrors the export shape of the other drivers so
  * the orchestrator/agents.ts wiring is mechanical.
  * ────────────────────────────────────────────────────────────────────────── */
 
@@ -3388,12 +3533,13 @@ export interface FxLaunchOptions {
   /** fx argv from `buildCommand` — `[fxBin, "acp", "--model", id,
    *  "--log-file", <dataDir>/fx-logs/<runId>.log]`. This driver does not
    *  append anything to it; the prompt rides over the ACP `session/prompt`
-   *  call, not argv. */
-  argv: string[];
+   *  call, not argv. Used by the default (direct) transport; a host launch
+   *  has them already. */
+  argv?: string[];
   /** Env to forward into the fx process (`FX_PERMISSION_MODE` + any harness
    *  env, e.g. a HOME override). Merged on top of `process.env` so PATH and
-   *  friends still resolve. */
-  env: Record<string, string>;
+   *  friends still resolve. Used by the default (direct) transport. */
+  env?: Record<string, string>;
   cwd: string;
   /** The prompt text, delivered via `session/prompt`'s `prompt` array. */
   promptText: string;
@@ -3454,97 +3600,117 @@ export interface FxLaunchOptions {
    *  its text, always BEFORE `done` resolves, so the caller can queue it as
    *  the next turn. Returns whether it did: `FX_STEER_DROPPED_STATUS` is
    *  written only on `true`. Never called for an absorbed steer. */
-  onSteerDropped?: (text: string) => boolean;
+  onSteerDropped?: (text: string, info?: { msg?: string; replayed: boolean }) => boolean;
   /** Test-only override of `STEER_SETTLE_GRACE_MS`. */
   steerSettleGraceMs?: number;
+  /** How the child is reached. Default: today's direct `coreSpawn` child that dies with the core. */
+  transport?: AcpTransport;
+  /** Default: `registerFxPermission` (the card id is chosen there; T60 gives it the stable one). */
+  registerPermission?: FxRegisterPermission;
+  /** The driver version the run was frozen with: it picks the request order (`FX_HANDSHAKE_ORDERS`), so a run
+   *  started under an older order is replayed in that order (§3.1 rule 5). Default: this code's own version. */
+  driverVersion?: number;
+  /** The request order of each driver version. Tests give another table; production uses `FX_HANDSHAKE_ORDERS`. */
+  handshakeOrders?: FxHandshakeOrders;
+  /** Which launch of the run's message this host is (1 for the first; a restart is 2): in every row id of a host above the first, so its
+   *  records, which number from 1 again, do not collide with the first host's rows. Default 1 (an earlier build's ids). */
+  hostOrdinal?: number;
+}
+
+/** The bearer tokens of the MCP servers: what fx's errors and stderr may echo (it echoes the params it was sent). */
+export function fxMcpSecrets(servers: AcpMcpServerHttp[] | undefined): string[] {
+  return (servers ?? []).flatMap((s) => s.headers.map((h) => h.value.replace(/^Bearer /, ""))).filter(Boolean);
 }
 
 /** Strip the MCP servers' bearer tokens from emitted text: fx's errors and
  *  stderr may echo the params it was sent, and chunks are persisted. */
 function redactMcpSecrets(onChunk: ChunkHandler, servers: AcpMcpServerHttp[] | undefined): ChunkHandler {
-  const secrets = (servers ?? [])
-    .flatMap((s) => s.headers.map((h) => h.value.replace(/^Bearer /, "")))
-    .filter(Boolean);
+  const secrets = fxMcpSecrets(servers);
   if (secrets.length === 0) return onChunk;
   return (stream, data, lineUuid) =>
     onChunk(stream, secrets.reduce((text, secret) => text.replaceAll(secret, "[redacted]"), data), lineUuid);
 }
 
+/** What `spawnFxViaAcp` returns: the plain handle, `steer` taking the message id a host records, and whether the end
+ *  of the turn was read from a log being replayed. */
+export interface FxAgent extends SpawnedAgent {
+  /** Fold a follow-up into the running turn. Over a host `msg` (the `queued_inputs` id) is required: without it the
+   *  steer is declined and the caller queues it. */
+  steer: (line: string, msg?: string) => boolean;
+}
+
 /**
- * Spawn one fx `acp` turn as a plain child process (no tmux — see the file
- * header for why) and drive it over stdio. Returns a `SpawnedAgent` whose
- * `done` resolves when the turn ends: 0 on `stopReason: "end_turn"`, 1 on
- * every other outcome — `cancelled`; fx's real wire stop reasons
- * (`max_output_tokens`, `max_model_turns`, `refused`); the ACP-canonical
- * names kept for forward compatibility (`max_tokens`, `max_turn_requests`,
- * `refusal`); a protocol error; or process death (see the stopReason switch
- * in `runFxTurn` and the file header).
+ * Drive one fx `acp` turn over a transport (see the file header for
+ * why): by default a direct child with piped stdio that dies with the core, or
+ * an agent host that keeps it running while the core is away (`spawnFxOnHost`,
+ * `reattachFxOnHost`). Returns a `SpawnedAgent` whose `done` resolves when
+ * the turn ends: 0 on `stopReason: "end_turn"`, 1 on every other outcome —
+ * `cancelled`; fx's real wire stop reasons (`max_output_tokens`,
+ * `max_model_turns`, `refused`); the ACP-canonical names kept for forward
+ * compatibility (`max_tokens`, `max_turn_requests`, `refusal`); a protocol
+ * error; or process death (see `concludeTurn` and the file header).
  */
-export function spawnFxViaAcp(opts: FxLaunchOptions): SpawnedAgent {
-  ensureLogDirForArgv(opts.argv);
-  const env = childEnv(opts.env);
-  const [bin, ...rest] = opts.argv;
-  if (!bin) {
-    const done = Promise.resolve(1);
-    opts.onChunk("stderr", "fx acp: empty argv — nothing to spawn", undefined);
-    return { kill: () => { /* nothing to kill */ }, writeInput: () => false, done };
+export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
+  let transport: AcpTransport;
+  if (opts.transport) {
+    transport = opts.transport;
+  } else if (opts.argv && opts.env) {
+    const [bin] = opts.argv;
+    if (!bin) {
+      opts.onChunk("stderr", "fx acp: empty argv — nothing to spawn", undefined);
+      return { kill: () => { /* nothing to kill */ }, steer: () => false, done: Promise.resolve(1) };
+    }
+    ensureLogDirForArgv(opts.argv);
+    // The child goes through `coreSpawn` (the one place that disclaims and scrubs the master API token from `env`).
+    transport = createDirectAcpTransport({ argv: opts.argv, cwd: opts.cwd, env: opts.env, label: "fx" });
+    liveDirectTransports.add(transport);
+  } else {
+    throw new TypeError("spawnFxViaAcp: pass a transport, or the argv and env of the direct child");
   }
 
   // `opts.model` isn't threaded through from `agents.ts` until wave 2 (see
   // `FxLaunchOptions.model`'s doc) — fall back to the argv's own `--model`
-  // value so `applyFxEffort`'s breadcrumb names a real model in the
-  // meantime, and forever after for any caller that omits it. Note this
-  // reads `opts.argv`, the ORIGINAL fx argv — the disclaim wrap `coreSpawn`
-  // applies below only changes what is handed to `Bun.spawn`, so model
-  // recovery is unaffected.
-  const model = opts.model ?? argvValueAfter(opts.argv, "--model");
+  // value so `applyFxEffort`'s breadcrumb names a real model.
+  const model = opts.model ?? (opts.argv ? argvValueAfter(opts.argv, "--model") : undefined);
 
-  // fx has no tmux server to disclaim (see the file header — plain
-  // Bun.spawn over piped stdio), so the child itself goes through
-  // `coreSpawn`, the one place that disclaims (via POSIX_SPAWN_SETEXEC, which
-  // preserves Bun's own pid and the piped stdio fds into fx) and the one that
-  // scrubs the master API token from `env` (already built with `childEnv`).
-  const proc = coreSpawn([bin, ...rest], {
-    cwd: opts.cwd,
-    env,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  }) as Subprocess<"pipe", "pipe", "pipe">;
-  liveFxProcs.add(proc);
-
-  // Built before `state` so both `resolveDone` and `done` can be assigned
-  // as plain fields on the state object at construction time (the executor
-  // runs synchronously, so `resolveDone` is already the real resolver by
-  // the time the object literal below evaluates it) — `waitUntilResolved`
-  // needs `state.done` to race against, not just a resolver to call.
   let resolveDone: (code: number) => void = () => { /* replaced synchronously below */ };
   const done = new Promise<number>((resolve) => { resolveDone = resolve; });
 
   const state: FxSessionState = {
     taskId: opts.taskId,
     runId: opts.runId,
-    proc,
+    transport,
     mode: opts.mode,
     onChunk: redactMcpSecrets(opts.onChunk, opts.mcpServers),
     onSessionId: opts.onSessionId,
+    registerPermission: opts.registerPermission ?? defaultRegisterPermission,
+    ids: new FxRowIds(opts.runId, opts.hostOrdinal),
+    curSeq: 0,
+    rowSeq: 0,
     nextRpcId: 1,
     pending: new Map(),
-    stdoutBuf: "",
     stderrRing: [],
+    stepTimers: new Set(),
     sessionId: opts.resumeSessionId ?? null,
+    sessionReady: false,
+    logOnlyGate: false,
     suppressUpdates: false,
     cardIdByRequestId: new Map(),
-    seq: 0,
     seenLineUuids: new Set(),
     coalescer: new FxTextCoalescer(),
     internalToolIds: new Set(),
     steeringSupported: false,
     promptInFlight: false,
+    concluded: false,
+    continueRecovery: opts.continueRecovery === true,
+    model,
     pendingSteers: new Map(),
     onSteerDropped: opts.onSteerDropped,
     steerSettleGraceMs: opts.steerSettleGraceMs ?? STEER_SETTLE_GRACE_MS,
     resolved: false,
+    detached: false,
+    logOnly: false,
+    ended: false,
     killRequested: false,
     cancelRequested: false,
     resolveDone,
@@ -3552,37 +3718,92 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): SpawnedAgent {
   };
   fxSessions.set(opts.taskId, state);
 
-  const stdoutPump = pumpStdout(state);
-  void pumpStderr(state);
+  transport.onStdout((line, meta) => handleLine(state, line, meta));
+  transport.onStderr((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    state.stderrRing.push(trimmed);
+    if (state.stderrRing.length > STDERR_RING_SIZE) state.stderrRing.shift();
+  });
+  transport.onFatal((message) => {
+    state.rowSeq = state.curSeq;
+    failTurn(state, `${SESSION_DIED_STATUS_PREFIX}${message}`);
+  });
 
   // Death watch: an unexpected process exit before we've settled the turn
   // (initialize/session/new/prompt never got their response) is a genuine
   // death, not an orderly finish — surface the shared sentinel + last stderr
-  // for context. We wait for the stdout pump to drain first: `proc.exited`
-  // can resolve before the pump has finished reading and dispatching
-  // whatever fx already flushed to the pipe (e.g. the terminal
-  // `session/prompt` response, or a protocol-error reply) — racing ahead of
-  // that would clobber an actionable result/error with a generic
-  // "session died" status.
-  state.proc.exited.then(async (code) => {
-    await stdoutPump.catch(() => { /* pump's own catch already handled/logged failure */ });
-    if (state.resolved) return;
-    const tail = state.stderrRing.length > 0 ? `\n${state.stderrRing.join("\n")}` : "";
-    failTurn(state, `${SESSION_DIED_STATUS_PREFIX}fx process exited unexpectedly (code ${code})${tail}`);
-  }).catch(() => { /* proc.exited doesn't reject in practice, but stay defensive */ });
+  // for context. The verdict waits until the output has ended AND the exit
+  // code is known, then one macrotask more: the exit can be known before the
+  // last lines were dispatched (the terminal `session/prompt` response, or a
+  // protocol-error reply), and racing ahead of them would clobber an
+  // actionable result/error with a generic "session died" status.
+  let exitCode: number | null | undefined;
+  const judgeDeath = (): void => {
+    if (!state.ended || exitCode === undefined) return;
+    setTimeout(() => {
+      if (state.resolved || state.detached) return;
+      state.rowSeq = state.curSeq;
+      const tail = state.stderrRing.length > 0 ? `\n${state.stderrRing.join("\n")}` : "";
+      failTurn(state, `${SESSION_DIED_STATUS_PREFIX}fx process exited unexpectedly (code ${exitCode})${tail}`);
+    }, 0);
+  };
+  transport.onStdoutEnd(() => {
+    onStdoutEnd(state);
+    judgeDeath();
+  });
+  void transport.exited.then((code) => {
+    exitCode = code;
+    judgeDeath();
+  }).catch(() => { /* `exited` doesn't reject in practice, but stay defensive */ });
 
-  void runFxTurn(state, {
-    cwd: opts.cwd,
-    promptText: opts.promptText,
-    resumeSessionId: opts.resumeSessionId,
-    continueRecovery: opts.continueRecovery,
-    effort: opts.effort,
-    model,
-    speed: opts.speed,
-    profileMcpServers: opts.profileMcpServers,
-    mcpServers: opts.mcpServers,
-  }).catch((err) => {
+  const order = fxHandshakeOrder(opts.driverVersion ?? FX_ACP_DRIVER_VERSION, opts.handshakeOrders);
+  void runFxTurn(
+    state,
+    {
+      cwd: opts.cwd,
+      promptText: opts.promptText,
+      resumeSessionId: opts.resumeSessionId,
+      continueRecovery: opts.continueRecovery,
+      effort: opts.effort,
+      model,
+      speed: opts.speed,
+      profileMcpServers: opts.profileMcpServers,
+      mcpServers: opts.mcpServers,
+    },
+    order,
+  ).catch((err) => {
     failTurn(state, `fx acp: unexpected driver error: ${errMessage(err)}`);
+  });
+
+  transport.start({
+    // A recorded Stop is the user's Stop again.
+    cancel: () => {
+      void cancelFxTurn(state);
+    },
+    // A recorded steer is the steer again, with the text of its queued message.
+    steer: (msg, text) => {
+      steerFx(state, text, msg, true);
+    },
+    logOnly: () => {
+      // The session gate stays as it is: a handshake cut off before the session reply must not let the history of
+      // `session/load` in as this run's rows. The reply, when the log holds it, opens it.
+      state.logOnly = true;
+      state.logOnlyGate = !state.sessionReady;
+      abandonHandshake(state);
+    },
+    detached: () => {
+      // The core lets go; the host keeps the agent. A message still half received is dropped, not flushed under its
+      // final id: INSERT OR IGNORE would keep the cut-off row (F37). Nothing settles.
+      state.detached = true;
+      state.coalescer.drop();
+      if (state.graceTimer) clearTimeout(state.graceTimer);
+      abandonHandshake(state);
+      if (fxSessions.get(state.taskId) === state) fxSessions.delete(state.taskId);
+      liveDirectTransports.delete(state.transport);
+      for (const cardId of state.cardIdByRequestId.values()) answerFxPermission(cardId, { cancelled: true });
+      state.cardIdByRequestId.clear();
+    },
   });
 
   return {
@@ -3592,10 +3813,296 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): SpawnedAgent {
     // when that declines it folds into the orchestrator's queue and is
     // delivered as a fresh turn (new process, `--resume`-equivalent via
     // `session/resume`/`session/load`), same as cursor/gemini.
-    writeInput: () => false,
-    steer: (line: string) => steerFx(state, line),
+    steer: (line: string, msg?: string) => steerFx(state, line, msg),
     done,
   };
+}
+
+// -- over an agent host -----------------------------------------------------------------------------------------
+
+/** What an fx host stores as its frozen driver options (`HostLaunch.driver`): no secrets, no environment. The step
+ *  token is not here: it is recomputed from `pipelineStepTaskId` when a core attaches again. */
+export interface FxFrozenDriver extends AcpFrozenDriver {
+  taskId: string;
+  runId: string;
+  cwd: string;
+  mode: string;
+  model: string | null;
+  resumeSessionId: string | null;
+  continueRecovery: boolean;
+  effort: string | null;
+  speed: Speed | null;
+  profileMcpServers: boolean | null;
+  /** The pipeline step whose MCP server the session registers, when it does. */
+  pipelineStepTaskId: string | null;
+  /** The host's launch ordinal (see `FxLaunchOptions.hostOrdinal`); absent in options an earlier build froze, which read as 1. */
+  hostOrdinal?: number;
+}
+
+/**
+ * P7, F35: the host answers `session/request_permission` by this policy, so a turn goes on with no core
+ * connected. It is today's decision of `respondPermissionRequest`: `yolo` (Full access) takes `allow_once`, then
+ * `allow_always`, then whatever is offered; a mode this code doesn't know takes `reject_once`, then
+ * `reject_always`, and is cancelled when neither is offered; `auto` and `ask` leave the request to the core, which
+ * makes a card of it (fx's `auto` does not auto-allow).
+ */
+export function fxHostAutoReply(mode: string): AcpAutoReply {
+  if (mode === "yolo") return { kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true, cancelWhenStopped: true };
+  if (mode === "auto" || mode === "ask") return { kind: "none" };
+  return { kind: "by-kind", prefer: ["reject_once", "reject_always"], fallbackToFirst: false };
+}
+
+export function freezeFxDriver(
+  o: Pick<FxLaunchOptions, "taskId" | "runId" | "cwd" | "mode" | "resumeSessionId" | "continueRecovery" | "effort" | "speed" | "profileMcpServers" | "hostOrdinal"> & {
+    model?: string;
+    pipelineStepTaskId?: string;
+  },
+): FxFrozenDriver {
+  return {
+    version: FX_ACP_DRIVER_VERSION,
+    taskId: o.taskId,
+    runId: o.runId,
+    cwd: o.cwd,
+    mode: o.mode,
+    model: o.model ?? null,
+    resumeSessionId: o.resumeSessionId ?? null,
+    continueRecovery: o.continueRecovery === true,
+    effort: o.effort ?? null,
+    speed: o.speed ?? null,
+    profileMcpServers: o.profileMcpServers ?? null,
+    pipelineStepTaskId: o.pipelineStepTaskId ?? null,
+    ...(o.hostOrdinal !== undefined && o.hostOrdinal > 1 ? { hostOrdinal: o.hostOrdinal } : {}),
+  };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** The frozen options a host holds, or null when they are not ours. */
+export function parseFrozenFxDriver(v: unknown): FxFrozenDriver | null {
+  if (!isRecord(v)) return null;
+  const { version, taskId, runId, cwd, mode, model, resumeSessionId, continueRecovery, effort, speed, profileMcpServers, pipelineStepTaskId, hostOrdinal } = v;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
+  if (typeof taskId !== "string" || typeof runId !== "string" || typeof cwd !== "string" || typeof mode !== "string") return null;
+  if (model !== null && typeof model !== "string") return null;
+  if (resumeSessionId !== null && typeof resumeSessionId !== "string") return null;
+  if (typeof continueRecovery !== "boolean") return null;
+  if (effort !== null && typeof effort !== "string") return null;
+  if (speed !== null && speed !== "fast" && speed !== "ultrafast") return null;
+  if (profileMcpServers !== null && typeof profileMcpServers !== "boolean") return null;
+  if (pipelineStepTaskId !== null && typeof pipelineStepTaskId !== "string") return null;
+  return {
+    version, taskId, runId, cwd, mode, model, resumeSessionId, continueRecovery, effort, speed, profileMcpServers, pipelineStepTaskId,
+    ...(typeof hostOrdinal === "number" && Number.isInteger(hostOrdinal) && hostOrdinal > 1 ? { hostOrdinal } : {}),
+  };
+}
+
+/** What a driver on a host adds to the plain handle. */
+export interface FxHostAgent extends FxAgent {
+  /** Let go of the host without ending it: the driver drops what is half done and settles nothing (P3). */
+  dispose(): void;
+}
+
+export interface FxHostSeams {
+  /** The text of a queued message (a first prompt that must be sent again, or a recorded steer). Default: `queued_inputs`. */
+  steerText?: (msg: string) => Promise<string | null>;
+  registerPermission?: FxRegisterPermission;
+  /** Replay stall limit (§3.1 rule 5); tests lower it. */
+  stallMs?: number;
+  /** The size of one page of the replayed history (`REPLAY_PAGE_RECORDS`, `REPLAY_PAGE_BYTES`). */
+  pageRecords?: number;
+  pageBytes?: number;
+  handshakeOrders?: FxHandshakeOrders;
+  steerSettleGraceMs?: number;
+}
+
+export interface FxHostLaunch extends Omit<FxLaunchOptions, "transport" | "driverVersion" | "handshakeOrders" | "registerPermission"> {
+  dataDir: string;
+  /** The first prompt's `queued_inputs` id; `promptText` is its text. */
+  firstMsg: string;
+  /** The pipeline step whose server `mcpServers` registers: frozen, so a later core can mint the token again. */
+  pipelineStepTaskId?: string;
+  hostOptions?: AcpHostLaunchOptions["hostOptions"];
+}
+
+export type FxHostResult =
+  | {
+      outcome: "ready";
+      agent: FxHostAgent;
+      transport: AcpHostTransport;
+      hostId: string;
+      /** The host may still be starting (§3.2 "unknown"): keep the run. */
+      launchPending: boolean;
+    }
+  /** The agent never started. */
+  | { outcome: "failed"; hostId: string; message: string };
+
+function hostAgent(agent: FxAgent, transport: AcpHostTransport): FxHostAgent {
+  return Object.assign(agent, { dispose: () => transport.dispose() });
+}
+
+async function defaultSteerText(msg: string): Promise<string | null> {
+  // Loaded here, not at the top: the data directory is opened by this import, which the pure parts of this file avoid.
+  const { queuedInputs } = await import("./db-async.ts");
+  return (await queuedInputs.get(msg))?.expanded ?? null;
+}
+
+/** How many times the message was launched (`queued_inputs.attempts`), or null when the row cannot be read. */
+async function storedLaunchCount(msg: string): Promise<number | null> {
+  const { queuedInputs } = await import("./db-async.ts");
+  return (await queuedInputs.get(msg).catch(() => null))?.attempts ?? null;
+}
+
+/**
+ * Start an fx turn on a new host and drive it. T60 calls this from `spawnAgent`: the host starts fx (`acp` mode,
+ * `fxHostAutoReply(mode)`, the pipeline step token in `acp.redact` so it never reaches the log), and this process
+ * holds the driver. Over a host nothing is lost when the core goes: `reattachFxOnHost` builds the same driver again
+ * and replays the log.
+ */
+export async function spawnFxOnHost(opts: FxHostLaunch & FxHostSeams): Promise<FxHostResult> {
+  if (!opts.argv || !opts.env) throw new TypeError("spawnFxOnHost: the agent's argv and env are required");
+  ensureLogDirForArgv(opts.argv);
+  const model = opts.model ?? argvValueAfter(opts.argv, "--model");
+  // The message's stored launch count: 2 for the host a restart (§3.3 row 6) starts after a first one that never read the prompt.
+  const hostOrdinal = opts.hostOrdinal ?? Math.max(1, (await storedLaunchCount(opts.firstMsg)) ?? 1);
+  const made = await createAcpHostTransport({
+    dataDir: opts.dataDir,
+    taskId: opts.taskId,
+    runId: opts.runId,
+    currentDriverVersion: FX_ACP_DRIVER_VERSION,
+    driver: freezeFxDriver({ ...opts, hostOrdinal, ...(model !== undefined ? { model } : {}) }),
+    how: {
+      launch: {
+        argv: opts.argv,
+        cwd: opts.cwd,
+        env: opts.env,
+        first: { msg: opts.firstMsg, text: opts.promptText },
+        acp: { autoReply: fxHostAutoReply(opts.mode), redact: fxMcpSecrets(opts.mcpServers) },
+        ...(opts.hostOptions ? { hostOptions: opts.hostOptions } : {}),
+      },
+    },
+    steerText: opts.steerText ?? defaultSteerText,
+    ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+    ...(opts.pageRecords !== undefined ? { pageRecords: opts.pageRecords } : {}),
+    ...(opts.pageBytes !== undefined ? { pageBytes: opts.pageBytes } : {}),
+  });
+  if (made.outcome === "failed") return made;
+  const { dataDir: _dataDir, firstMsg: _firstMsg, pipelineStepTaskId: _step, hostOptions: _hostOptions, ...launch } = opts;
+  void _dataDir; void _firstMsg; void _step; void _hostOptions;
+  const agent = spawnFxViaAcp({
+    ...launch,
+    hostOrdinal,
+    ...(model !== undefined ? { model } : {}),
+    transport: made.transport,
+    ...(opts.registerPermission ? { registerPermission: opts.registerPermission } : {}),
+    ...(opts.handshakeOrders ? { handshakeOrders: opts.handshakeOrders } : {}),
+  });
+  return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, hostId: made.hostId, launchPending: made.launchPending };
+}
+
+export interface FxReattach extends FxHostSeams {
+  dataDir: string;
+  hostId: string;
+  onChunk: ChunkHandler;
+  onSessionId?: (id: string) => void;
+  onSteerDropped?: FxLaunchOptions["onSteerDropped"];
+  /** The MCP servers of the frozen pipeline step, with a token minted again. Default: the step's `pipeline` server
+   *  on this core's loopback port with `stepTokenFor(step)`. */
+  mcpServers?: (pipelineStepTaskId: string) => Promise<AcpMcpServerHttp[]>;
+  /** What a log-only follow builds its driver from when the host's frozen options cannot be read (or the first prompt's
+   *  text is gone from `queued_inputs`): the run's own facts (§3.1 rule 5). Absent, those cases are `bad-driver` /
+   *  `no-first-prompt` and the caller waits. */
+  logOnlyFallback?: AcpLogOnlyFallback<FxFrozenDriver>;
+}
+
+export type FxReattachResult =
+  | { outcome: "ready"; agent: FxHostAgent; transport: AcpHostTransport; frozen: FxFrozenDriver }
+  /** No usable `<id>.json`, so no frozen options: §3.3 row 10 (orphan). */
+  | { outcome: "no-state"; reason: string }
+  | { outcome: "bad-driver" }
+  /** The first prompt's text is not in `queued_inputs`, and the log may not hold the prompt yet. */
+  | { outcome: "no-first-prompt" };
+
+async function defaultMcpServers(stepTaskId: string): Promise<AcpMcpServerHttp[]> {
+  // Loaded here: both modules reach the data directory and the API port.
+  const { stepTokenFor } = await import("./pipeline-mcp.ts");
+  const { acpMcpServer, pipelineMcpUrl } = await import("./pipeline-mcp-registration.ts");
+  return [acpMcpServer(pipelineMcpUrl(stepTaskId), stepTokenFor(stepTaskId))];
+}
+
+/**
+ * Join a running or dead fx host after a core restart (§3.3 rows 4 to 8): build the driver from the frozen options
+ * the host holds and the first prompt, and replay the log from record 1 through it (§3.1). The result reports
+ * through `agent.done` (the run's real end, from the log),
+ * `transport.restartNeeded` (§3.3 row 6: nothing was sent, start the run again) and `transport.onGone` (the host
+ * died; `done` has settled only if the log held an `exit`: otherwise §3.3 row 8 is T60's). The step token is
+ * minted again here: the driver never reads it from the log (the host redacted it before it wrote a line).
+ */
+export async function reattachFxOnHost(opts: FxReattach): Promise<FxReattachResult> {
+  let st: ReturnType<typeof readHostState>;
+  try {
+    st = readHostState(opts.dataDir, opts.hostId);
+  } catch (e) {
+    return { outcome: "no-state", reason: e instanceof Error ? e.message : String(e) }; // not a host id
+  }
+  if (st.kind !== "ok") return { outcome: "no-state", reason: st.kind === "missing" ? "missing" : st.reason };
+  let frozen = parseFrozenFxDriver(st.state.driver);
+  if (!frozen) {
+    if (!opts.logOnlyFallback) return { outcome: "bad-driver" };
+    frozen = { ...opts.logOnlyFallback, version: FX_ACP_DRIVER_VERSION + 1 }; // a driver this code cannot reproduce: log-only
+  }
+  const firstMsg = await readFirstPromptMsg(opts.dataDir, opts.hostId);
+  const steerText = opts.steerText ?? defaultSteerText;
+  // A continueRecovery turn sends no prompt text, so the text of its first message is not needed (only that it was sent).
+  let promptText: string | null;
+  if (frozen.continueRecovery) promptText = firstMsg === null ? null : "";
+  else promptText = firstMsg === null ? null : await steerText(firstMsg);
+  if (promptText === null) {
+    // No prompt in the log yet (the host is still starting): the caller asks again. A prompt whose text is gone from
+    // `queued_inputs` can never be sent again: the run is followed from its log only.
+    if (firstMsg === null || !opts.logOnlyFallback) return { outcome: "no-first-prompt" };
+    promptText = "";
+    if (frozen.version <= FX_ACP_DRIVER_VERSION) frozen = { ...frozen, version: FX_ACP_DRIVER_VERSION + 1 };
+  }
+  const mcpServers = frozen.pipelineStepTaskId !== null ? await (opts.mcpServers ?? defaultMcpServers)(frozen.pipelineStepTaskId) : undefined;
+  const made = await createAcpHostTransport({
+    dataDir: opts.dataDir,
+    taskId: frozen.taskId,
+    runId: frozen.runId,
+    currentDriverVersion: FX_ACP_DRIVER_VERSION,
+    driver: frozen,
+    how: { attach: { hostId: opts.hostId, acp: { autoReply: fxHostAutoReply(frozen.mode) } } },
+    steerText,
+    ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+    ...(opts.pageRecords !== undefined ? { pageRecords: opts.pageRecords } : {}),
+    ...(opts.pageBytes !== undefined ? { pageBytes: opts.pageBytes } : {}),
+  });
+  if (made.outcome === "failed") return { outcome: "no-state", reason: made.message };
+  const agent = spawnFxViaAcp({
+    taskId: frozen.taskId,
+    runId: frozen.runId,
+    cwd: frozen.cwd,
+    promptText,
+    mode: frozen.mode as FxMode,
+    ...(frozen.resumeSessionId !== null ? { resumeSessionId: frozen.resumeSessionId } : {}),
+    continueRecovery: frozen.continueRecovery,
+    effort: frozen.effort,
+    ...(frozen.model !== null ? { model: frozen.model } : {}),
+    speed: frozen.speed,
+    ...(frozen.profileMcpServers !== null ? { profileMcpServers: frozen.profileMcpServers } : {}),
+    ...(frozen.hostOrdinal !== undefined ? { hostOrdinal: frozen.hostOrdinal } : {}),
+    ...(mcpServers ? { mcpServers } : {}),
+    onChunk: opts.onChunk,
+    ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
+    ...(opts.onSteerDropped ? { onSteerDropped: opts.onSteerDropped } : {}),
+    ...(opts.steerSettleGraceMs !== undefined ? { steerSettleGraceMs: opts.steerSettleGraceMs } : {}),
+    transport: made.transport,
+    driverVersion: frozen.version,
+    ...(opts.registerPermission ? { registerPermission: opts.registerPermission } : {}),
+    ...(opts.handshakeOrders ? { handshakeOrders: opts.handshakeOrders } : {}),
+  });
+  return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, frozen };
 }
 
 /** True when a live fx turn is registered for this task. */
@@ -3607,7 +4114,7 @@ export function fxSessionActive(taskId: string): boolean {
  * Tear down a task's fx session: kill the child process (if any) and dispose
  * in-memory state. Best-effort and non-throwing — called from deleteTask /
  * archiveTask and on a cross-kind agent switch. Safe to call when no fx
- * session exists for this task.
+ * session exists for this task. Over a host the kill is the host's `stop`.
  */
 export function dropFxSession(taskId: string): void {
   const state = fxSessions.get(taskId);
@@ -3615,7 +4122,3 @@ export function dropFxSession(taskId: string): void {
   killProc(state);
   if (!state.resolved) settleFx(state, 1);
 }
-
-// Intentionally no `reattachFxSession` export — see the file header's
-// "Architecture" section for why a mid-turn agetor restart orphans an fx run
-// by design rather than reattaching to it.

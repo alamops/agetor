@@ -2336,7 +2336,7 @@ test("an answer overlay closed while its POST is in flight reports the result bu
     listTasks: async () => [taskA],
     pendingInteractions: async () => [{
       kind: "tmux_prompt", id: "tp1", taskId: "taskA", runId: "runA", createdAt: 0,
-      paneText: "Login successful. Press Enter to continue…", choices: [], fingerprint: "fp", answerKind: "enter",
+      paneText: "Allow this command?", choices: [{ key: "1", label: "Yes, continue" }], fingerprint: "fp",
     }],
     answerTmuxPrompt: () => new Promise<{ ok: boolean }>((resolve) => { settle = resolve; }),
   } as unknown as AgetorClient;
@@ -2347,7 +2347,7 @@ test("an answer overlay closed while its POST is in flight reports the result bu
     await wait(120);
     stdin.write("g");
     await wait(120);
-    expect(lastFrame() ?? "").toContain("Continue (press Enter)");
+    expect(lastFrame() ?? "").toContain("Yes, continue");
     stdin.write(ENTER); // posts the answer; the POST hangs
     await wait(80);
     stdin.write("\u001b"); // Esc closes the overlay while it is in flight

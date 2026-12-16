@@ -19,7 +19,21 @@ export type RunRow = {
   opencode_session_id: string | null;
   copilot_session_id: string | null;
   origin: string | null;
+  // Migration 100: the host process that serves the run, and whether the run
+  // waits for a folder-trust answer. Absent on a row read from a database that
+  // predates it only in tests that build the table by hand.
+  host_id?: string | null;
+  awaiting_trust?: number;
 };
+
+/** The agent-host columns of a run (migration 100). Optional on the shared `Run`
+ *  type until `src/shared/types.ts` carries them; `toRun` always sets both. */
+export interface RunHostFields {
+  /** The host process serving the run; null: no host owns it. */
+  hostId?: string | null;
+  /** True while the run waits for the user's answer to a folder-trust card. */
+  awaitingTrust?: boolean;
+}
 
 /** Every per-kind session-id column on `runs` — the closed whitelist
  *  `runs.sessionIdsForTask` interpolates into its SQL. */
@@ -157,7 +171,7 @@ export function resolveAnchoredMinId(args: {
   return anchorId;
 }
 
-export const toRun = (r: RunRow): Run => ({
+export const toRun = (r: RunRow): Run & RunHostFields => ({
   id: r.id,
   taskId: r.task_id,
   agent: r.agent as Run["agent"],
@@ -175,6 +189,8 @@ export const toRun = (r: RunRow): Run => ({
   opencodeSessionId: r.opencode_session_id,
   copilotSessionId: r.copilot_session_id,
   origin: (r.origin as Run["origin"]) ?? null,
+  hostId: r.host_id ?? null,
+  awaitingTrust: (r.awaiting_trust ?? 0) === 1,
 });
 
 /**
@@ -225,13 +241,34 @@ export function makeRuns(conn: Database) {
      *  only the continuation-run factory does) so `?? null` keeps a
      *  user-initiated run's row explicitly NULL rather than the JS `undefined`
      *  bun:sqlite would otherwise bind. */
-    insert(r: Run): Run {
+    insert(r: Run & RunHostFields): Run & RunHostFields {
+      const hostId = r.hostId ?? null;
+      const awaitingTrust = r.awaitingTrust === true;
       conn.run(
-        `INSERT INTO runs (id, task_id, agent, status, started_at, ended_at, exit_code, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [r.id, r.taskId, r.agent, r.status, r.startedAt, r.endedAt, r.exitCode, r.tmuxSession, r.claudeSessionId, r.codexSessionId, r.cursorSessionId, r.geminiSessionId, r.fxSessionId ?? null, r.antigravitySessionId ?? null, r.opencodeSessionId ?? null, r.copilotSessionId ?? null, r.origin ?? null],
+        `INSERT INTO runs (id, task_id, agent, status, started_at, ended_at, exit_code, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, origin, host_id, awaiting_trust)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [r.id, r.taskId, r.agent, r.status, r.startedAt, r.endedAt, r.exitCode, r.tmuxSession, r.claudeSessionId, r.codexSessionId, r.cursorSessionId, r.geminiSessionId, r.fxSessionId ?? null, r.antigravitySessionId ?? null, r.opencodeSessionId ?? null, r.copilotSessionId ?? null, r.origin ?? null, hostId, awaitingTrust ? 1 : 0],
       );
-      return { ...r, origin: r.origin ?? null };
+      return { ...r, origin: r.origin ?? null, hostId, awaitingTrust };
+    },
+    /** Record (or clear, with null) the host process that serves a run. The
+     *  only writer of `runs.host_id` after the insert. A missing run changes
+     *  nothing; the return says whether a row was updated. */
+    setHostId(runId: string, hostId: string | null): boolean {
+      return conn.run(`UPDATE runs SET host_id = ? WHERE id = ?`, [hostId, runId]).changes > 0;
+    },
+    /** Mark a run as waiting (or no longer waiting) for the user's answer to a
+     *  folder-trust card. The only writer of `runs.awaiting_trust` after the
+     *  insert. Returns whether a row was updated. */
+    setAwaitingTrust(runId: string, awaiting: boolean): boolean {
+      return conn.run(`UPDATE runs SET awaiting_trust = ? WHERE id = ?`, [awaiting ? 1 : 0, runId]).changes > 0;
+    },
+    /** Every `running` run that a host serves (`host_id` set), oldest first:
+     *  what boot walks to reconnect to each host (section 3.3). */
+    listRunningWithHost(): Array<Run & RunHostFields> {
+      return conn.query<RunRow, []>(
+        `SELECT * FROM runs WHERE status = 'running' AND host_id IS NOT NULL ORDER BY started_at, rowid`,
+      ).all().map(toRun);
     },
     /**
      * The last run (any status) of every non-archived task that ever recorded
@@ -271,12 +308,6 @@ export function makeRuns(conn: Database) {
         )
         .all(since)
         .map((r) => ({ runId: r.runId, taskId: r.taskId, agent: r.agent, sessionId: r.sessionId, archived: r.archived === 1 }));
-    },
-    /** Set (or clear) the tmux session name a run is recorded under. `update`
-     *  leaves the column alone; only an OpenCode follow-up whose transport
-     *  turned out different from the one guessed at insert corrects it. */
-    setTmuxSession(id: string, name: string | null): void {
-      conn.run(`UPDATE runs SET tmux_session = ? WHERE id = ?`, [name, id]);
     },
     update(id: string, patch: Partial<Run>): Run | null {
       const row = conn.query<RunRow, [string]>(`SELECT * FROM runs WHERE id = ?`).get(id);
@@ -332,7 +363,7 @@ export function makeRuns(conn: Database) {
      *  (`subagent_id IS NULL`, like `seenLineUuidsForTask`), or `null` if the
      *  run has none yet.
      *
-     *  Backs `reapIdleSessions`'s idempotence guard: a re-reap regression
+     *  Backed the idle reaper's idempotence guard (the reaper is gone): a re-reap regression
      *  would try to append the identical hibernate breadcrumb to the same run
      *  again, and comparing against the last persisted event's exact text is
      *  enough to catch that without a full row fetch. The breadcrumb itself is
@@ -459,9 +490,9 @@ export function makeRuns(conn: Database) {
       );
     },
     /**
-     * Find a run's persisted `tool_use` event by its `id` (claude-tmux's
+     * Find a run's persisted `tool_use` event by its `id` (the
      * `{ id, name, input, serverSide }` shape — see the `case "tool_use"`
-     * branch in `claude-tmux.ts`). Backs the sent-files map-miss fallback in
+     * branch in `claude-transcript.ts`). Backs the sent-files map-miss fallback in
      * the orchestrator (plan §3, decision 4): the in-memory
      * `toolUseId → SentFilesRequest` map is per-run and non-persistent, so an
      * agetor restart mid-flight or a reattach replay can miss it, and this is
@@ -1123,6 +1154,13 @@ export function makeRuns(conn: Database) {
         .all(sessionId)
         .map((r) => r.task_id);
     },
+    /** Tasks with a Claude run of an earlier, tmux-based build (`legacy-tmux/`): what waits while old sessions cannot be looked for. */
+    taskIdsWithLegacyClaudeSession(): string[] {
+      return conn
+        .query<{ task_id: string }, []>(`SELECT DISTINCT task_id FROM runs WHERE tmux_session IS NOT NULL AND claude_session_id IS NOT NULL`)
+        .all()
+        .map((r) => r.task_id);
+    },
     /** True when any run already records this Claude session id. Not a
      *  uniqueness check — several runs on one task share an id. */
     hasClaudeSessionId(sessionId: string): boolean {
@@ -1133,11 +1171,11 @@ export function makeRuns(conn: Database) {
       return row != null;
     },
     /** Return every JSONL line uuid already persisted across *every* run of
-     *  this task. Used by `reattachSession` to seed the in-memory dedup set so
+     *  this task. Used by `followLegacyRunOf` to seed the in-memory dedup set so
      *  re-tailing the per-session JSONL from offset 0 (after an agetor
      *  restart) skips events we already streamed in the previous process.
      *
-     *  Scoped to the task (not just the reattached run) on purpose: one tmux
+     *  Scoped to the task (not just the reattached run) on purpose: one Claude
      *  session = one JSONL file = all of a task's turns. The replay from
      *  offset 0 will encounter end_turn lines from prior, already-`succeeded`
      *  run rows; without those uuids in the dedup set the dispatcher would

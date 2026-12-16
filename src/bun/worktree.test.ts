@@ -379,7 +379,7 @@ test("gitWritableRoots finds every linked worktree's common dir from a multi-rep
 // resolves with its own correct, independent result — rather than requiring
 // a caller to serialize them one at a time the way a sync spawn effectively
 // would. Deliberately no wall-clock assertion (documented flake class for
-// fake-tmux/subprocess timing in this repo) — Promise.all + result equality
+// subprocess timing in this repo) — Promise.all + result equality
 // is the whole check.
 test("gitWritableRoots resolves correctly when several calls are in flight concurrently (no serialization required)", async () => {
   const { prepareWorkdir, gitWritableRoots } = await import("./worktree.ts");
@@ -402,7 +402,7 @@ test("gitWritableRoots resolves correctly when several calls are in flight concu
 // End-to-end wiring of the codex spawn path: buildCodexCommand resolves the
 // cwd's external git dirs and feeds them to buildCommand's sandbox decision.
 // This is the seam spawnAgent uses; covering it here (where real worktrees
-// exist) locks the cwd→sandbox contract without standing up tmux.
+// exist) locks the cwd→sandbox contract without starting a real agent.
 const codexHarness = {
   id: "codex", kind: "codex" as const, label: "codex",
   isBuiltin: true, home: null, bin: null, env: {}, enabled: true,

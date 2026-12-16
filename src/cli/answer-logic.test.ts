@@ -1,6 +1,5 @@
 import { test, expect } from "bun:test";
 import {
-  askAnswerFailureText,
   askQuestionTakesText,
   buildAskAnswer,
   CUSTOM_OPTION,
@@ -67,17 +66,6 @@ test("askQuestionTakesText: Claude and Cursor questions always do; a form questi
   expect(askQuestionTakesText(form("opencode"), q({ allowCustom: true }))).toBe(true);
   expect(askQuestionTakesText(form("opencode"), q({ allowCustom: false }))).toBe(false);
   expect(askQuestionTakesText(form("antigravity"), q())).toBe(false);
-});
-
-test("askAnswerFailureText: the server's reason is escaped; the error or the fallback stand in", () => {
-  expect(askAnswerFailureText({ reason: "nothing was sent" }, "failed")).toBe("nothing was sent");
-  expect(askAnswerFailureText({ reason: "bad\u001b[31m red\nline" }, "failed")).not.toContain("\u001b");
-  expect(askAnswerFailureText({ reason: "bad\u001b[31m red\nline" }, "failed")).not.toContain("\n");
-  expect(askAnswerFailureText({ error: "run gone" }, "failed")).toBe("run gone");
-  expect(askAnswerFailureText({ reason: "   " }, "failed")).toBe("failed");
-  expect(askAnswerFailureText({}, "failed")).toBe("failed");
-  expect(askAnswerFailureText({ reason: "not saved", unsavedAnswer: "Red.\u001b[31m Notes: x" }, "failed")).toMatch(/^not saved: Red\./);
-  expect(askAnswerFailureText({ reason: "not saved", unsavedAnswer: "\u001b[31m" }, "failed")).not.toContain("\u001b");
 });
 
 // ── OpenCode cards ───────────────────────────────────────────────────────

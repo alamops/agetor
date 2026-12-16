@@ -1,4 +1,4 @@
-import type { AppEvent } from "../shared/types.ts";
+import type { AppEvent, QuitTasksChoice } from "../shared/types.ts";
 
 /**
  * Coordinates "warn before quit when runs are active". Three actors share
@@ -49,31 +49,37 @@ export function broadcastAppEvent(e: AppEvent): void {
 
 let forceQuit = false;
 let forceQuitCompletely = false;
+let forceQuitTasks: QuitTasksChoice = "keep";
 let quitCompletely = false;
+let quitStopTasks = false;
 
 /** Non-null iff the next Utils.quit() should be allowed through; the value
- *  says whether it was armed as a "quit completely". Consuming — calling this
- *  resets the flag so a follow-up quit won't be auto-allowed. Truthiness is
- *  the "allowed" answer, so callers that only need that keep working. */
-export function consumeForceQuit(): { completely: boolean } | null {
+ *  says whether it was armed as a "quit completely" and what the quit does
+ *  about the running tasks (`tasks`: "keep" leaves the agents working in their
+ *  hosts, "stop" is "Stop all and quit"). Consuming — calling this resets the
+ *  flag so a follow-up quit won't be auto-allowed. Truthiness is the "allowed"
+ *  answer, so callers that only need that keep working. */
+export function consumeForceQuit(): { completely: boolean; tasks: QuitTasksChoice } | null {
   if (!forceQuit) return null;
-  const completely = forceQuitCompletely;
+  const out = { completely: forceQuitCompletely, tasks: forceQuitTasks };
   forceQuit = false;
   forceQuitCompletely = false;
-  return { completely };
+  forceQuitTasks = "keep";
+  return out;
 }
 
 /** Arm the force-quit flag. Called by `POST /app/force-quit` after the
- *  webview's confirm dialog returns "Quit anyway" (or "Quit completely"). Returns
- *  `true` when this call actually flipped the flag — `false` means a previous
- *  call already armed it. Callers (the endpoint) use the return value to
- *  dedupe rapid retries: only the first request queues the Utils.quit() side
- *  effect, the rest are no-ops. A repeat call never downgrades or upgrades the
- *  mode the first one chose. */
-export function armForceQuit(opts?: { completely?: boolean }): boolean {
+ *  webview's confirm dialog returns its choice, and by the quit machinery
+ *  itself when it re-issues a held quit. Returns `true` when this call
+ *  actually flipped the flag — `false` means a previous call already armed it.
+ *  Callers (the endpoint) use the return value to dedupe rapid retries: only
+ *  the first request queues the Utils.quit() side effect, the rest are no-ops.
+ *  A repeat call never downgrades or upgrades the mode the first one chose. */
+export function armForceQuit(opts?: { completely?: boolean; tasks?: QuitTasksChoice }): boolean {
   if (forceQuit) return false;
   forceQuit = true;
   forceQuitCompletely = opts?.completely === true;
+  forceQuitTasks = opts?.tasks === "stop" ? "stop" : "keep";
   return true;
 }
 
@@ -89,5 +95,18 @@ export function requestQuitCompletely(): void {
 export function consumeQuitCompletely(): boolean {
   if (!quitCompletely) return false;
   quitCompletely = false;
+  return true;
+}
+
+/** Mark the next quit as one that also stops the tasks (`agetor daemon stop --stop-tasks`) without arming the
+ *  force-quit bypass: a quit with tasks running still asks first, and the answer of the dialog decides. One-shot. */
+export function requestQuitStopTasks(): void {
+  quitStopTasks = true;
+}
+
+/** True (once) when a request asked for the next quit to stop the tasks. */
+export function consumeQuitStopTasks(): boolean {
+  if (!quitStopTasks) return false;
+  quitStopTasks = false;
   return true;
 }

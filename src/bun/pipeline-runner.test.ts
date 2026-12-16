@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -19,7 +19,6 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux -V probe in agent-status passes
 
 // The runner only processes settle/column events once subscribed — in the
 // real app `index.ts`/`headless.ts` call this at boot; tests must call it
@@ -845,6 +844,61 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("M1: handoff status:\"blocked\" records a step-
   const advancedRecord = done.pipelineRun!.history.find((h) => h.taskId === stepA!.id);
   expect(advancedRecord?.outcome).toBe("advanced-manually");
   await waitUntilIdle(parentId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review N41: a step's Retry refused for a session of the old build records no failed step", async () => {
+  const { createTask, startTask } = await import("./orchestrator.ts");
+  const { tasks, pipelines, runs } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+  const { cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
+  const legacy = await import("./legacy-tmux/index.ts");
+  const { FakeProcs } = await import("./legacy-tmux/test-table.ts");
+
+  process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
+  try {
+    const profile = await makeProfile("legacy-retry");
+    const A = newStep({ name: "A", agentProfileId: profile.id, instructions: `${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+    const pipeline = pipelines.insert({ name: uniqueName("legacy-retry-pipeline"), graph: { steps: [A], edges: [], startStepId: A.id }, maxSteps: 25 });
+    const created = await createTask({ title: "legacy retry", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+    if ("error" in created) throw new Error(created.error);
+    const parentId = created.task.id;
+    liveParentIds.push(parentId);
+    const started = await startTask(parentId);
+    if ("error" in started) throw new Error(started.error);
+    await waitFor(() => (tasks.stepsForParent(parentId)[0]?.column === "running" ? true : undefined));
+    const stepId = tasks.stepsForParent(parentId)[0]!.id;
+    const cancelled = await cancelPipelineRun(parentId);
+    if ("error" in cancelled) throw new Error(cancelled.error);
+    await waitFor(() => {
+      const h = tasks.get(parentId)?.pipelineRun?.history.find((r) => r.taskId === stepId);
+      return h?.outcome === "cancelled" ? h : undefined;
+    });
+    await waitFor(() => (runs.listForTask(stepId).every((r) => r.status !== "running") ? true : undefined));
+    const blockedBefore = tasks.get(parentId)!.pipelineRun!.blocked.map((b) => b.kind);
+
+    // A session of the old build turns out to be at work on the step.
+    const session = crypto.randomUUID();
+    const procs = new FakeProcs();
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude"); // the legacy server
+    procs.add(200, 100, `claude --session-id ${session}`);
+    procs.add(300, 200, "/bin/zsh -c source /c/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 99'");
+    await legacy.sweepLegacyTmux({
+      process: procs.deps([]), dataDirPath: DATA_DIR, hasRunningSubagents: async () => false,
+      taskIdsForSession: async (sid) => (sid === session ? [stepId] : []), runLineUuids: async () => new Set(), transcriptsOf: async () => [],
+    });
+    expect(legacy.legacyBusy(stepId)).toBe(true);
+    try {
+      const retried = await retryPipelineStep(parentId);
+      expect("error" in retried ? retried.error : "started").toContain("started before the update");
+      expect(tasks.get(parentId)!.pipelineRun!.blocked.map((b) => b.kind)).toEqual(blockedBefore);
+    } finally {
+      await legacy.dropLegacyTask(stepId);
+      await legacy.whenLegacyGone(stepId);
+    }
+  } finally {
+    delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
+  }
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("M2: a step-cap block carries a pending launch; retryPipelineStep extends the cap and continues", async () => {
@@ -1831,8 +1885,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(":missing (never fixed) — exactly one reminde
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a reminder send that fails AFTER the send budget is not recorded as delivered — the step blocks with the real reason", async () => {
   // Regression for the bounded `sendInput`: the reminder used to await the
-  // HTTP-only 1.5 s budget, so a send that was refused (or withheld — the
-  // claude modal grace is the same 1.5 s) after it came back
+  // HTTP-only 1.5 s budget, so a send that was refused after it came back
   // `{ delivered: true, pending: true }` and was stamped as a sent reminder.
   // Here the refusal is made slow by holding the step's teardown FIFO past
   // the budget, then lands on the step-worktree guard.
@@ -3809,13 +3862,13 @@ interface LiveRun {
  *  `active` handle — and hold it open until the test calls `finish()`, so the
  *  order in which overlapping runs end is exactly the test's. */
 async function openLiveRun(taskId: string, reply: string | null, trigger: "notification" | "user" = "notification"): Promise<LiveRun> {
-  const { openContinuationRun } = await import("./claude-tmux.ts");
+  const { openContinuationRun } = await import("./claude-session-tailer.ts");
   const { tasks, runs } = await import("./db.ts");
   const hooks = openContinuationRun(taskId, trigger);
   if (!hooks) throw new Error("no continuation run factory is installed");
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((res) => { resolveDone = res; });
-  hooks.onAdopted({ kill: () => resolveDone(0), writeInput: () => true, done });
+  hooks.onAdopted({ kill: () => resolveDone(0), done });
   // The adoption writes its run row (and points `task.runId` at it) through
   // the run's queue.
   const { __continuationOpenedForTest } = await import("./orchestrator.ts");

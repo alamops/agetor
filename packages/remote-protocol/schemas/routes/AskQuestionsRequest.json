@@ -30,10 +30,11 @@
     "source": {
       "type": "string",
       "enum": [
-        "scraper",
+        "claude-fake",
         "cursor",
         "opencode",
-        "antigravity"
+        "antigravity",
+        "claude-host"
       ]
     },
     "title": {
@@ -114,9 +115,6 @@
             ],
             "additionalProperties": false
           }
-        },
-        "hasTypeRow": {
-          "type": "boolean"
         },
         "allowCustom": {
           "type": "boolean"

@@ -356,10 +356,6 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/updates/status": { GET: app({ headless501: true }) },
   "/updates/check": { POST: app({ headless501: true }) },
   "/updates/apply": { POST: app({ headless501: true }) },
-  "/tmux-source": {
-    GET: CLI,
-    POST: APP,
-  },
 
   // Harnesses, agents, saved prompts, pipelines and bundles.
   "/usage": { GET: CLI },
@@ -429,10 +425,11 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/bundle/import": { POST: CLI },
   "/harnesses/:id/usage": { GET: CLI },
   "/harnesses/:id/account-usage": { GET: CLI },
-  // Desktop-only: a forced refresh grants the usage poller's cross-app read
-  // (Cursor's IDE database, opened in-process), which would prompt under
-  // Agetor's name — and the stored ok/error snapshot keeps it on for every
-  // later background sweep. No CLI command calls it.
+  // Desktop-only: a forced refresh starts the agent's own CLI or SDK to read
+  // its usage (Claude's through the host, Codex's `app-server`, Antigravity's
+  // `agy usage`), the one on-demand read the user asks for from the window.
+  // Usage comes only from those; Agetor reads no login token, cookie or IDE
+  // database for it. No CLI command calls it.
   "/harnesses/:id/usage/refresh": { POST: APP },
   "/harnesses/:id/shell-env": { GET: CLI },
   "/harnesses/:id/open-terminal": { POST: APP },
@@ -482,9 +479,11 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/worktrees/:id/git-status": { GET: CLI },
   "/tasks/:id/runs": { GET: remote("observe") },
   "/tasks/:id/subagents": { GET: remote("observe") },
+  "/tasks/:id/background-tasks": { GET: CLI },
+  "/tasks/:id/background-tasks/:bgId/stop": { POST: CLI },
+  "/tasks/:id/subagents/:subId/stop": { POST: CLI },
   "/tasks/:id/diff": { GET: CLI },
   "/tasks/:id/diff/blob": { GET: APP },
-  "/tasks/:id/open-tmux": { POST: APP },
   "/tasks/:id/git-status": { GET: remote("observe", "none", "heavy") },
   "/tasks/:id/teardown-preview": { GET: CLI },
   "/runs/:id/cancel": { POST: remote("respond", "none", "stop") },
@@ -521,6 +520,10 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     // Deleting a draft only removes: no unlock needed.
     DELETE: remote("respond"),
   },
+  // The task's message queue (T61): app and CLI. The plan opens no phone route for it.
+  "/tasks/:id/queue": { GET: CLI, PUT: CLI },
+  "/tasks/:id/queue/:messageId": { DELETE: CLI },
+  "/tasks/:id/queue/:messageId/send-again": { POST: CLI },
   "/tasks/:id/agent-profile": { DELETE: CLI },
   "/tasks/:id/seen": {
     POST: remote("respond"),
@@ -577,8 +580,6 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/remote-access/devices": { GET: CLI, DELETE: CLI },
   "/remote-access/devices/:id": { DELETE: CLI },
   "/remote-access/log": { GET: CLI },
-  // The Mac's Detach button for a phone's terminal.
-  "/tasks/:id/phone-terminal": { DELETE: CLI },
   "/tasks/:id/terminals": {
     GET: APP,
     POST: APP,

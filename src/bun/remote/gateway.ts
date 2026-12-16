@@ -3,7 +3,7 @@
  * Companion from its parts and ties it to the process:
  *
  *   key helper (lazy) → registry → link gate → relay link → session manager → session ops (router, subscriptions, signed decisions,
- *   push registration, revoke-self, terminal) ; the phone sink on the notification policy ; the daily and minutely schedulers
+ *   push registration, revoke-self) ; the phone sink on the notification policy ; the daily and minutely schedulers
  *
  * The relay link is up only while the owner's remote switch is on AND (a device is trusted OR the pairing window is open). Anything that
  * turns that false (the switch off, the C3 probe reset, the last device revoked) ends every session and drops the link within a second.
@@ -42,7 +42,6 @@ import { createLiveLookups, createRouter, type Router } from "./router.ts";
 import { createSessionManager, type SessionManager } from "./session.ts";
 import { registerSessionOp } from "./session-dispatch.ts";
 import { createSubscriptions, type Subscriptions } from "./subscriptions.ts";
-import { createLiveTerminalDeps, createTerminalManager, type TerminalManager } from "./terminal.ts";
 import type { ContentTarget, DevicePrincipal, PhoneChannel } from "./types.ts";
 
 export type GatewayMode = "app" | "background" | "headless";
@@ -89,7 +88,6 @@ export interface GatewayStatus {
   companion: boolean;
   relay: { url: string | null; state: "off" | "unconfigured" | "connecting" | "up" | "down" };
   bindWarning: string | null;
-  attachedTerminals: Array<{ taskId: string; deviceId: string; deviceName: string; since: number }>;
   activeSessions: number;
   pairing: { open: boolean; expiresAt: number | null };
 }
@@ -103,7 +101,6 @@ export interface RemoteGateway {
   auditHead(): Promise<RemoteAuditHead | null>;
   registry: Registry | null;
   audit: Audit | null;
-  terminals: TerminalManager | null;
   sessions: SessionManager | null;
   /** End every session and drop the link (the owner's kill switches reach it through the registry and the gate too). */
   stop(): Promise<void>;
@@ -121,12 +118,11 @@ const DISABLED: RemoteGateway = {
   enabled: false,
   cancelPairing: async () => undefined,
   status: () => ({
-    companion: false, relay: { url: null, state: "off" }, bindWarning: null, attachedTerminals: [], activeSessions: 0, pairing: { open: false, expiresAt: null },
+    companion: false, relay: { url: null, state: "off" }, bindWarning: null, activeSessions: 0, pairing: { open: false, expiresAt: null },
   }),
   auditHead: async () => null,
   registry: null,
   audit: null,
-  terminals: null,
   sessions: null,
   stop: async () => undefined,
 };
@@ -264,12 +260,11 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     // opens the groups on whatever link comes up next.
     if (stopped || link !== l) return;
     const trustedIds = new Set(trusted.map((r) => r.id));
-    // Leave the mailbox of a device that is no longer trusted (a revoke or an expiry made behind this gateway's back): end its session and
-    // its terminal too, instead of keeping it up until the next restart.
+    // Leave the mailbox of a device that is no longer trusted (a revoke or an expiry made behind this gateway's back): end its session
+    // instead of keeping it up until the next restart.
     for (const name of [...linkGroups]) {
       if (name === PAIRING_GROUP || trustedIds.has(name)) continue;
       sessions.endDeviceSessions(name, "revoked");
-      terminals.detachForDevice(name, "revoked");
       linkAdapter.close(name);
     }
     for (const row of trusted) {
@@ -282,7 +277,6 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
 
   function dropLink(reason: string): void {
     sessions?.endAllSessions(reason);
-    terminals.stop();
     for (const subs of subsBySession.values()) subs.closeAll();
     subsBySession.clear();
     link?.closeAll();
@@ -315,8 +309,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     }
   });
 
-  // ── terminals, router, sessions ──────────────────────────────────────────────────────────────────────────────────────
-  const terminals = createTerminalManager({ decisions, audit, ...createLiveTerminalDeps(), broadcast });
+  // ── router, sessions ──────────────────────────────────────────────────────────────────────────────────────
   const lookups = createLiveLookups();
   const router: Router = createRouter({
     limiter, idempotency, decisions, audit, lookups, broadcast,
@@ -333,7 +326,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     macName: getName,
     routes: (level) => remoteRoutesFor(level),
     isRemoval: (type, body) => {
-      if (type === "terminal-detach" || type === "unsubscribe") return true;
+      if (type === "unsubscribe") return true;
       if (type !== "request") return false;
       const b = body as { method: string; path: string };
       return router.isStopCall(b.method, b.path);
@@ -454,22 +447,13 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
       while (ch.queuedBytes() > 0 && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
       await registry.revoke(ch.principal.deviceId, "self");
     }),
-
-    registerSessionOp("terminal-attach", async (ch, body) => {
-      const b = body as { id: string; taskId: string; cols: number; rows: number; payload: unknown; sig: string };
-      await terminals.attach(ch, b);
-    }),
-    registerSessionOp("terminal-input", async (ch, body) => terminals.input(ch, body as { taskId: string; data: string })),
-    registerSessionOp("terminal-resize", async (ch, body) => terminals.resize(ch, body as { taskId: string; cols: number; rows: number })),
-    registerSessionOp("terminal-detach", async (ch, body) => terminals.detach(ch, (body as { taskId: string }).taskId)),
   ];
   stopFns.push(...ops);
 
-  // ── revocation reaches the live session and everything attached to it ─────────────────────────────────────────────────
+  // ── revocation reaches the live session ─────────────────────────────────────────────────
   stopFns.push(
     registry.onRevoked((deviceId, reason) => {
       sessions.endDeviceSessions(deviceId, "revoked");
-      terminals.detachForDevice(deviceId, "revoked");
       linkAdapter.close(deviceId);
       void phoneSink.alertOtherDevices(deviceId, "device-revoked").catch(() => undefined);
       void reason;
@@ -524,14 +508,12 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
       companion: true,
       relay: { url: relayUrl(), state: relayState },
       bindWarning,
-      attachedTerminals: terminals.attachedTerminals(),
       activeSessions: sessions.activeSessions().length,
       pairing: { open: pairing.isOpen(), expiresAt: pairing.status().expiresAt },
     }),
     auditHead: () => audit.head(),
     registry,
     audit,
-    terminals,
     sessions,
     async stop() {
       if (stopped) return;
@@ -560,7 +542,6 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
 
 /** The lowest device level that may ask for a challenge on a target (the router checks the route's own level again at the call). */
 function challengeLevel(t: ContentTarget): RemoteLevel {
-  if (t.kind === "terminal") return "configure";
   if (t.kind === "claude-plan" && t.row === "auto") return "operate";
   return "respond";
 }

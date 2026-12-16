@@ -6,9 +6,9 @@
  * child's data-access prompts (e.g. kTCCServiceSystemPolicyAppData, "would
  * like to access data from other apps") to whichever ancestor is marked the
  * *responsible process* — by default, the process that called posix_spawn/
- * fork+exec. When Agetor (a signed, notarized app) spawns tmux, which in
- * turn hosts `claude`/`codex`/etc., every one of those descendants inherits
- * Agetor's responsibility. So when claude (or an MCP/plugin it loads) reads
+ * fork+exec. When Agetor (a signed, notarized app) spawns an agent (or the
+ * agent host that runs it), every descendant, `claude`/`codex`/etc. included,
+ * inherits Agetor's responsibility. So when claude (or an MCP/plugin it loads) reads
  * another app's Application Support directory, the OS prompts "Agetor would
  * like to access data from other apps" — never the actual accessing binary
  * — and because the *responsible identity* (Agetor) differs from the

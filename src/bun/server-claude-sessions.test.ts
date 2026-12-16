@@ -10,7 +10,6 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cs-routes-"));
 process.env.AGETOR_DATA_DIR ??= DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER ??= "fake";
 process.env.AGETOR_CLAUDE_BIN ??= "/bin/echo";
-process.env.AGETOR_TMUX_BIN ??= "/bin/echo";
 
 const BASE = "http://127.0.0.1:4648";
 const home = mkdtempSync(path.join(tmpdir(), "cc-http-home-"));
@@ -149,4 +148,30 @@ test("checkout rejects a branch that is not a non-empty string", async () => {
   const res = await post("/claude-sessions/checkout", { sessionId: "anything", branch: 5 });
   expect(res.status).toBe(400);
   expect(await res.json()).toEqual({ error: "branch must be a non-empty string" });
+});
+
+test.skipIf(process.platform === "win32")("review N41: Run on a task an old session still works on is a conflict, not a bad request", async () => {
+  const orchestrator = await import("./orchestrator.ts");
+  const legacy = await import("./legacy-tmux/index.ts");
+  const { FakeProcs } = await import("./legacy-tmux/test-table.ts");
+  const created = await orchestrator.createTask({ title: "n41", prompt: "p", agent: "claude-code", workdir: home, isolation: "none" });
+  if ("error" in created) throw new Error(created.error);
+  const taskId = created.task.id;
+  const session = randomUUID();
+  const procs = new FakeProcs();
+  procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude"); // the legacy server
+  procs.add(200, 100, `claude --session-id ${session}`);
+  procs.add(300, 200, "/bin/zsh -c source /c/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 99'");
+  await legacy.sweepLegacyTmux({
+    process: procs.deps([]), dataDirPath: DATA_DIR, hasRunningSubagents: async () => false,
+    taskIdsForSession: async (sid) => (sid === session ? [taskId] : []), runLineUuids: async () => new Set(), transcriptsOf: async () => [],
+  });
+  try {
+    const res = await post(`/tasks/${taskId}/start`, {});
+    expect({ status: res.status, code: ((await res.json()) as { code?: string }).code }).toEqual({ status: 409, code: "legacy-session" });
+  } finally {
+    await legacy.dropLegacyTask(taskId);
+    await legacy.whenLegacyGone(taskId);
+    tasks.delete(taskId);
+  }
 });

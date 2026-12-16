@@ -1,13 +1,14 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { describe, test, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
+import { describe, test, expect, afterAll, beforeEach, afterEach, setSystemTime } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentKind, Harness } from "../shared/types.ts";
+import { snapshotTestEnv } from "./test-data-dir.ts";
 
 // agent-status.ts imports `harnesses` from db.ts, which opens its sqlite
 // connection at module-load time — a plain top-level `import` is hoisted
@@ -33,7 +34,6 @@ if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   delete process.env.AGETOR_CLAUDE_BIN;
   delete process.env.AGETOR_GEMINI_BIN;
   delete process.env.AGETOR_FX_BIN;
-  delete process.env.AGETOR_TMUX_BIN;
   sandbox = null;
   // The fx auth-status memoization (agent-status.ts's getCachedStatus) is
   // module-level state that would otherwise leak between tests that happen
@@ -41,30 +41,23 @@ if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   __testing.clearStatusCache();
 });
 
+// The tests below delete the preload's binary pins to resolve through a planted PATH: put them back for the later files.
+const restoreBins = snapshotTestEnv(["AGETOR_CODEX_BIN", "AGETOR_CLAUDE_BIN", "AGETOR_GEMINI_BIN", "AGETOR_FX_BIN"]);
+afterAll(restoreBins);
+
 if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
   if (sandbox) rmSync(sandbox, { recursive: true, force: true });
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real binary (claude needs tmux too)", async () => {
-  // /bin/echo stands in for both claude and tmux so the dual probe passes
-  // without either CLI installed. We don't assert the version string — just
-  // that the probe completes and reports available.
+test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real binary", async () => {
+  // /bin/echo stands in for claude so the probe passes without the CLI installed. We
+  // don't assert the version string — just that the probe completes and reports available.
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
   const status = await checkAgent("claude-code");
   expect(status.available).toBe(true);
   expect(status.path).toBe("/bin/echo");
   expect(status.reason).toBeNull();
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code is unavailable when tmux is missing, with the install hint", async () => {
-  process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-  process.env.AGETOR_TMUX_BIN = "definitely-not-tmux-xyz123";
-  const status = await checkAgent("claude-code");
-  expect(status.available).toBe(false);
-  expect(status.reason).toContain("tmux");
-  expect(status.installHint).toContain("tmux");
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=false with install hint when the bin is missing", async () => {
@@ -76,7 +69,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=false with install hint when
   expect(status.installHint).toContain("codex");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real gemini binary (no tmux dependency, like codex)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real gemini binary (like codex)", async () => {
   process.env.AGETOR_GEMINI_BIN = "/bin/echo";
   const status = await checkAgent("gemini");
   expect(status.available).toBe(true);
@@ -113,8 +106,6 @@ function plantFakeNativeClaude(): { harnessHome: string } {
   writeFileSync(realBinary, "#!/bin/sh\necho 9.9.9 (fake)\n", { mode: 0o755 });
   symlinkSync(realBinary, path.join(sysBinDir, "claude"));
   process.env.PATH = `${sysBinDir}:${process.env.PATH}`;
-  // tmux probe needs to pass — point at any binary that exits 0 on --version.
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
   const harnessHome = path.join(sandbox, "harness");
   mkdirSync(harnessHome, { recursive: true });
@@ -1299,8 +1290,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     writeFileSync(path.join(acct, ".claude.json"), "{}");
   }
 
-  beforeEach(() => { process.env.AGETOR_TMUX_BIN = "/bin/echo"; });
-
   test.skipIf(AGETOR_WINDOWS_SKIP)("logged-out JSON on exit 1 -> loggedIn:false with the login hint", async () => {
     const c = plantClaude(`echo '{"loggedIn": false, "authMethod": "none"}'; exit 1`);
     withClaudeJson(c.account);
@@ -1525,4 +1514,62 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness version and help probe cachin
       setSystemTime();
     }
   });
+});
+
+// A CLI that resolves but cannot be started (its interpreter is gone, or the test guard refuses it): `coreSpawn` throws
+// before there is a process. `GET /harnesses` answered 500 for every harness, and an unawaited check ended the core.
+test.skipIf(AGETOR_WINDOWS_SKIP)("a CLI that cannot be started reads as unavailable with no version, never a rejection", async () => {
+  sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-unstartable-"));
+  // fx runs all three probes: `--version`, `acp --help` and `status --json`.
+  for (const [kind, name] of [["claude-code", "claude"], ["codex", "codex"], ["fx", "fx"]] as const) {
+    const bin = path.join(sandbox, name);
+    writeFileSync(bin, "#!/nonexistent/agetor-test/interpreter\n", { mode: 0o755 });
+    const status = await checkHarness({ ...builtin(kind), bin }, { freshVersion: true, freshAuth: true });
+    expect(status.path).toBe(bin);
+    expect(status.version ?? null).toBeNull();
+    // S77: installed, and unusable: it says so instead of reading as ready.
+    expect({ kind, available: status.available, reason: status.reason }).toEqual({ kind, available: false, reason: `\`${bin}\` can't be started` });
+  }
+});
+
+// The CLI is gone between its probes: the ones after `--version` find nothing to start.
+test.skipIf(AGETOR_WINDOWS_SKIP)("S77: a CLI that stops being startable after its version was read is not available", async () => {
+  sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-vanishing-"));
+  for (const [kind, name] of [["claude-code", "claude"], ["fx", "fx"]] as const) {
+    const bin = path.join(sandbox, name);
+    writeFileSync(bin, `#!/bin/sh\nrm "$0"\necho "1.2.3"\n`, { mode: 0o755 });
+    const status = await checkHarness({ ...builtin(kind), bin }, { freshVersion: true, freshAuth: true });
+    expect({ kind, available: status.available, reason: status.reason }).toEqual({ kind, available: false, reason: `\`${bin}\` can't be started` });
+  }
+});
+
+// S83: the production macOS path. With the disclaim helper in front of a CLI whose interpreter is gone, nothing throws: the
+// helper exits 127 (`native/disclaim/disclaim.c`). The throw tests above cover only the other path.
+test.skipIf(AGETOR_WINDOWS_SKIP)("S83: a CLI whose launcher exits 127 or 126 reads as unavailable, not as installed", async () => {
+  sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-exit127-"));
+  for (const code of [127, 126]) {
+    const bin = path.join(sandbox, `codex-${code}`);
+    writeFileSync(bin, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+    const status = await checkHarness({ ...builtin("codex"), id: `codex-exit-${code}`, bin }, { freshVersion: true });
+    expect({ code, available: status.available, reason: status.reason }).toEqual({ code, available: false, reason: `\`${bin}\` can't be started` });
+  }
+});
+
+// S82: whether a CLI can start depends on the harness's env (a re-homed HOME, a PATH of its own). Two harnesses on one
+// binary are two answers: the one that cannot start must not make the other read "can't be started".
+test.skipIf(AGETOR_WINDOWS_SKIP)("S82: a harness whose env makes the shared binary exit 127 does not fail the harness that can run it", async () => {
+  sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-two-envs-"));
+  const bin = path.join(sandbox, "mycli");
+  writeFileSync(bin, `#!/bin/sh\nif [ "$BAD" = 1 ]; then exit 127; fi\nsleep 0.3\necho 1.0.0\n`, { mode: 0o755 });
+  const good: Harness = { ...builtin("codex"), id: "codex-two-envs-good", bin };
+  const bad: Harness = { ...builtin("codex"), id: "codex-two-envs-bad", isBuiltin: false, bin, env: { BAD: "1" } };
+  const show = (s: { harnessId: string; available: boolean; reason: string | null }) => `${s.harnessId}:${s.available}:${s.reason ?? ""}`;
+  expect(show(await checkHarness(good))).toBe(`${good.id}:true:`);
+  expect((await checkHarness(bad)).available).toBe(false);
+  // Alone, and together, over several polls: the good one stays available, the bad one stays unavailable.
+  expect(show(await checkHarness(good))).toBe(`${good.id}:true:`);
+  for (let poll = 0; poll < 3; poll += 1) {
+    const [a, b] = await Promise.all([checkHarness(good), checkHarness(bad)]);
+    expect({ poll, good: show(a), bad: b.available }).toEqual({ poll, good: `${good.id}:true:`, bad: false });
+  }
 });

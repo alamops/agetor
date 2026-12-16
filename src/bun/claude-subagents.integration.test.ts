@@ -4,13 +4,13 @@
  * files (not synthetic fixtures) when they're present on this machine, exercised
  * through the actual HTTP server routes the webview uses.
  *
- * Flow under test (production code paths, nothing stubbed except the tmux spawn
+ * Flow under test (production code paths, nothing stubbed except the Claude session spawn
  * — `attachSubagentWatcher` is invoked exactly as `attachTailer` does it):
  *   real agent-*.jsonl  →  watcher  →  mapJsonlEventToChunks  →  run_events
  *   (tagged subagent_id) + `subagents` registry  →  GET /tasks/:id/subagents
  *   and the GET /tasks/:id/events SSE replay (subagentId threaded through).
  *
- * Safe: its own temp DATA_DIR + dedicated port, no tmux, no claude spawn, never
+ * Safe: its own temp DATA_DIR + dedicated port, no claude spawn, never
  * touches a running agetor instance. Skips cleanly on a machine/CI without the
  * sample transcripts.
  */

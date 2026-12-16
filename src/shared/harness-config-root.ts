@@ -7,9 +7,9 @@
  *
  * It describes the spawn exactly. A spawn's environment is Agetor's own
  * process env, overlaid by the home-derived vars `harnessEnv` (agents.ts)
- * pins, overlaid by the harness's `env` map; claude-tmux's
- * `pinClaudeConfigDir` then pins this process's `CLAUDE_CONFIG_DIR` (or unsets
- * it) when the harness pins none, so the long-lived tmux server's env never
+ * pins, overlaid by the harness's `env` map; `pinClaudeConfigDir`
+ * (claude-launch-env.ts) then pins this process's `CLAUDE_CONFIG_DIR` (or unsets
+ * it) when the harness pins none, so an unrelated long-lived process's env never
  * leaks in.
  *
  *  - claude-code: the spawn pins `CLAUDE_CONFIG_DIR` = the env map's own value,

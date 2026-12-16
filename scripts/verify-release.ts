@@ -14,6 +14,14 @@
 //
 //   bun scripts/verify-release.ts --layout path/to/Some.app
 //
+// The agent host's packaging (docs/plans/agent-host-claude-sdk.md T13) is checked too: the daemon
+// folder holds agent-host.js, the main bundle carries the patched Electrobun update script
+// (patches/electrobun@*.patch, P24: the Windows update waits only for programs running from the
+// app's own folder), the update address is the stable one on a stable build, and a Windows app folder
+// bundles the expected Bun (`--windows-layout`, run by the Windows release job):
+//
+//   bun scripts/verify-release.ts --windows-layout path/to/build-win/stable-win-x64/Agetor [--channel stable]
+//
 // And the dictation helper's packaging (docs/plans/agetor-whisper.md T2): the
 // helper, its voice-activity model and licences in Contents/Resources/app/bin,
 // the microphone entitlement (the boolean true) and both Info.plists. See
@@ -25,6 +33,15 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
+import {
+  DEFAULT_UPDATE_BASE_URL,
+  MIN_WINDOWS_BUN_VERSION,
+  STOCK_BUN_WAIT_LINE,
+  UPDATE_SCRIPT_FALLBACK_LINE,
+  UPDATE_SCRIPT_MARKER,
+  WINDOWS_BUN_VERSION,
+  compareVersions,
+} from "./build-channel.ts";
 import { DICTATION_MIN_OS, DICTATION_USAGE_TEXT, MIN_OS_KEY, USAGE_KEY, readPlistValues, type PlistValues } from "./patch-dictation-plist.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
 
@@ -64,7 +81,7 @@ const HELPER_REL = "Contents/MacOS/agetor-login-item";
  * nothing from src/).
  */
 const PLIST_LABELS = ["sh.alamops.agetor.daemon", "sh.alamops.agetor.canary.daemon"];
-const DAEMON_JS = ["login-daemon.js", "headless.js"];
+const DAEMON_JS = ["login-daemon.js", "headless.js", "agent-host.js"];
 
 export interface LayoutCheck {
   name: string;
@@ -297,6 +314,105 @@ export async function verifyReleaseBundles(app: string, opts: { companion?: bool
       add(`no companion in ${rel}`, !hasMarker, hasMarker ? "the marker is present" : "no marker");
     }
   }
+  return checks;
+}
+
+// --- no tmux, psmux or terminfo in any bundle ----------------------------------------------------------------------------
+
+/** File names that mean a terminal multiplexer shipped: `tmux`, `psmux`, `pmux` (with or without `.exe`), `tmux-*`, `*.terminfo`, ncurses' licence. */
+const MULTIPLEXER_FILE = /^(?:(?:tmux|psmux|pmux)(?:\.exe)?|tmux-.*|.*\.terminfo|license-ncurses.*)$/i;
+
+/**
+ * The app holds no tmux or psmux binary and no terminfo database: agents run under the agent host, which needs neither. Walks the whole
+ * tree under `root` (symlinks are not followed) and fails with the first few offending paths, so a copy step that comes back to
+ * electrobun.config.ts, or a vendor folder that reappears, cannot ship unnoticed. A missing `root` fails closed.
+ */
+export async function verifyNoMultiplexer(root: string): Promise<LayoutCheck[]> {
+  const name = "no tmux, psmux or terminfo in the app";
+  if (!existsSync(root)) return [{ name, ok: false, detail: `${root} is missing` }];
+  const found: string[] = [];
+  async function walk(dir: string): Promise<void> {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (/^terminfo$/i.test(e.name)) found.push(full.slice(root.length + 1));
+        else await walk(full);
+      } else if (MULTIPLEXER_FILE.test(e.name)) {
+        found.push(full.slice(root.length + 1));
+      }
+    }
+  }
+  await walk(root);
+  return [{ name, ok: found.length === 0, detail: found.length ? `found ${found.slice(0, 5).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}` : "none" }];
+}
+
+// --- the agent host's packaging, the patched update script, the Windows Bun -----------------------------------------------
+
+/**
+ * The patched Electrobun update script is in this bundled main bundle (`bun/index.js`): it carries the marker the patch adds and not
+ * the stock line that waits for any `bun.exe` on the machine (P24). Electrobun's updater is compiled into the main bundle on every
+ * platform, so a macOS build proves the patch applied too. A missing bundle fails.
+ */
+export async function verifyUpdateScriptPatch(mainBundle: string): Promise<LayoutCheck[]> {
+  if (!existsSync(mainBundle)) return [{ name: "main bundle exists", ok: false, detail: `${mainBundle} is missing` }];
+  const text = await Bun.file(mainBundle).text();
+  const patched = text.includes(UPDATE_SCRIPT_MARKER);
+  const stock = text.includes(STOCK_BUN_WAIT_LINE);
+  return [
+    { name: "update script is patched", ok: patched, detail: patched ? `carries ${UPDATE_SCRIPT_MARKER}` : `${UPDATE_SCRIPT_MARKER} is missing: patches/electrobun@*.patch was not applied` },
+    { name: "update script falls back when the check cannot run", ok: text.includes(UPDATE_SCRIPT_FALLBACK_LINE), detail: `the line "${UPDATE_SCRIPT_FALLBACK_LINE}" must separate a clean check from one that failed, or the update never waits when PowerShell is blocked` },
+    { name: "update script no longer waits for any bun.exe", ok: !stock, detail: stock ? `still contains "${STOCK_BUN_WAIT_LINE}"` : "clean" },
+  ];
+}
+
+/**
+ * Where the built app looks for updates (Resources/version.json `baseUrl`). A stable build must hold the GitHub address: the canary-only
+ * override (P24) must never reach a release. Any other channel only has to be an https (or localhost) address.
+ */
+export async function verifyUpdateAddress(versionJson: string, channel: string): Promise<LayoutCheck[]> {
+  if (!existsSync(versionJson)) return [{ name: "version.json exists", ok: false, detail: `${versionJson} is missing` }];
+  let baseUrl: unknown;
+  try {
+    baseUrl = (JSON.parse(await Bun.file(versionJson).text()) as { baseUrl?: unknown }).baseUrl;
+  } catch {
+    return [{ name: "version.json parses", ok: false, detail: "not valid JSON" }];
+  }
+  if (channel === "stable") {
+    return [{ name: "update address is the release address", ok: baseUrl === DEFAULT_UPDATE_BASE_URL, detail: `baseUrl is ${JSON.stringify(baseUrl)}, a stable build must have ${DEFAULT_UPDATE_BASE_URL}` }];
+  }
+  const ok = typeof baseUrl === "string" && /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:|\/|$))/.test(baseUrl);
+  return [{ name: "update address is usable", ok, detail: `baseUrl is ${JSON.stringify(baseUrl)}` }];
+}
+
+/**
+ * A built Windows app folder (the one holding bin/ and Resources/): it bundles the Bun the Windows build pins (1.4.5, never older than
+ * 1.3.14: P23), carries the patched update script, ships daemon/agent-host.js, holds the right update address and holds no tmux, psmux or terminfo. Never throws: every
+ * problem is a failed check.
+ */
+export async function verifyWindowsApp(app: string, opts: { channel?: string } = {}): Promise<LayoutCheck[]> {
+  const checks: LayoutCheck[] = [];
+  const add = (name: string, ok: boolean, detail?: string) => checks.push({ name, ok, detail });
+  const resources = join(app, "Resources");
+
+  const buildJson = join(resources, "build.json");
+  let bunVersion: string | null = null;
+  if (existsSync(buildJson)) {
+    try {
+      const v = (JSON.parse(await Bun.file(buildJson).text()) as { bunVersion?: unknown }).bunVersion;
+      bunVersion = typeof v === "string" ? v : null;
+    } catch {
+      bunVersion = null;
+    }
+  }
+  add("bundled Bun version", bunVersion === WINDOWS_BUN_VERSION, `build.json bunVersion is ${JSON.stringify(bunVersion)}, expected ${WINDOWS_BUN_VERSION}`);
+  add("bundled Bun is not older than the minimum", bunVersion !== null && compareVersions(bunVersion, MIN_WINDOWS_BUN_VERSION) >= 0, `minimum ${MIN_WINDOWS_BUN_VERSION}`);
+  add("bundled bun.exe exists", existsSync(join(app, "bin", "bun.exe")), "bin/bun.exe");
+
+  checks.push(...(await verifyUpdateScriptPatch(join(resources, "app", "bun", "index.js"))));
+  const host = join(resources, "app", "daemon", "agent-host.js");
+  add("daemon agent-host.js", existsSync(host), existsSync(host) ? "Resources/app/daemon/agent-host.js" : "Resources/app/daemon/agent-host.js is missing");
+  checks.push(...(await verifyUpdateAddress(join(resources, "version.json"), opts.channel ?? "stable")));
+  checks.push(...(await verifyNoMultiplexer(app)));
   return checks;
 }
 
@@ -535,9 +651,8 @@ async function verifyArtifacts() {
     }
     console.log("    codesign:  app satisfies its Designated Requirement");
 
-    // The nested binaries we ship under Contents/Resources/app/bin/ (tmux + its
-    // dylibs, AgetorNotifier.app, disclaim, AgetorGit.app) are NOT signed by
-    // electrobun — its
+    // The nested binaries we ship under Contents/Resources/app/bin/ (AgetorNotifier.app,
+    // AgetorKeyHelper.app, disclaim, AgetorGit.app) are NOT signed by electrobun — its
     // codesign pass covers Frameworks, Contents/MacOS/**, Resources/app/bun/
     // *.node, the launcher and the outer bundle, without --deep. They must
     // therefore be Developer ID + hardened runtime + secure timestamp before the
@@ -587,17 +702,36 @@ async function verifyArtifacts() {
       await rm(inner2.root, { recursive: true, force: true });
     }
 
-    // The dictation helper, the microphone entitlement and the two Info.plists: the inner bundle again, then the wrapper.
+    // The agent host's packaging and the update script / address (T13): same inner bundle.
     const inner3 = await extractInnerApp(app);
     try {
+      console.log("    agent host and update (inner bundle):");
+      const channel = buildSubdir.replace(/-macos-.*$/, "");
+      const resourcesDir = join(inner3.app, "Contents/Resources");
+      const hostChecks = [
+        ...(await verifyUpdateScriptPatch(join(resourcesDir, "app/bun/index.js"))),
+        ...(await verifyUpdateAddress(join(resourcesDir, "version.json"), channel)),
+        ...(await verifyNoMultiplexer(inner3.app)),
+      ];
+      if (!printChecks(hostChecks, "      ")) {
+        const bad = hostChecks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail ?? ""}`);
+        fail(`the update packaging is wrong:\n   • ${bad.join("\n   • ")}`);
+      }
+    } finally {
+      await rm(inner3.root, { recursive: true, force: true });
+    }
+
+    // The dictation helper, the microphone entitlement and the two Info.plists: the inner bundle again, then the wrapper.
+    const inner4 = await extractInnerApp(app);
+    try {
       console.log("    dictation (inner bundle and wrapper):");
-      const dictationChecks = [...(await verifyDictationLayout(inner3.app)), ...(await verifyDictationWrapper(app))];
+      const dictationChecks = [...(await verifyDictationLayout(inner4.app)), ...(await verifyDictationWrapper(app))];
       if (!printChecks(dictationChecks, "      ")) {
         const bad = dictationChecks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail ?? ""}`);
         fail(`the dictation packaging is wrong:\n   • ${bad.join("\n   • ")}`);
       }
     } finally {
-      await rm(inner3.root, { recursive: true, force: true });
+      await rm(inner4.root, { recursive: true, force: true });
     }
 
     const spctl = await run(["spctl", "--assess", "--type", "execute", "-vv", app]);
@@ -634,6 +768,14 @@ if (import.meta.main) {
     if (!target || !existsSync(target)) fail("usage: bun scripts/verify-release.ts --layout <path to .app>");
     console.log(`background host layout of ${target}:`);
     process.exit(printChecks(await verifyBackgroundLayout(target), "  ") ? 0 : 1);
+  }
+  const winIdx = process.argv.indexOf("--windows-layout");
+  if (winIdx !== -1) {
+    const target = process.argv[winIdx + 1];
+    if (!target || !existsSync(target)) fail("usage: bun scripts/verify-release.ts --windows-layout <path to the app folder> [--channel stable|canary]");
+    const channelIdx = process.argv.indexOf("--channel");
+    console.log(`Windows app layout of ${target}:`);
+    process.exit(printChecks(await verifyWindowsApp(target, { channel: channelIdx !== -1 ? process.argv[channelIdx + 1] : "stable" }), "  ") ? 0 : 1);
   }
   await verifyArtifacts();
 }

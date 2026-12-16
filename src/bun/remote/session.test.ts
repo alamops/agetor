@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -296,6 +296,28 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
     expect((await r.phone.next<{ code: string }>("error")).code).toBe("unknown-op");
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an old client's terminal messages get unknown-op and reach no handler, even one registered under that name (P16)", async () => {
+    const r = await rig();
+    const reached: string[] = [];
+    for (const t of ["terminal-attach", "terminal-input", "terminal-resize", "terminal-detach"]) unregister.push(registerSessionOp(t, async () => void reached.push(t)));
+    await r.connect();
+    const oldAttach = {
+      id: "a-1", taskId: "t1", cols: 80, rows: 24, sig: "55".repeat(64),
+      payload: { v: 1, kind: "terminal-attach", deviceId: r.deviceId, sessionHash: "01".repeat(32), challenge: "02".repeat(16), taskId: "t1", tmuxSession: "agetor-0123456789ab", contentHash: `sha256:${"cd".repeat(32)}`, ts: 1795560000000 },
+    };
+    await r.phone.sendRaw("terminal-attach", oldAttach);
+    expect(await r.phone.next<{ code: string }>("error")).toMatchObject({ code: "unknown-op" });
+    await r.phone.sendRaw("terminal-input", { taskId: "t1", data: "bHMK" });
+    expect((await r.phone.next<{ code: string }>("error")).code).toBe("unknown-op");
+    await r.phone.sendRaw("terminal-resize", { taskId: "t1", cols: 100, rows: 30 });
+    expect((await r.phone.next<{ code: string }>("error")).code).toBe("unknown-op");
+    await r.phone.sendRaw("terminal-detach", { taskId: "t1" });
+    expect((await r.phone.next<{ code: string }>("error")).code).toBe("unknown-op");
+    // The session lives on: an unknown op is refused, it does not end the session.
+    expect(r.manager.activeSessions()).toHaveLength(1);
+    expect(reached).toEqual([]);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a handler that throws is an internal error to the phone, not a crash", async () => {
     const r = await rig();
     unregister.push(registerSessionOp("subscribe-global", async () => { throw new Error("secret detail"); }));
@@ -412,38 +434,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S2: removals past the in-flight cap", (
   });
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S3: an op already dispatched when its session ends", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("an ordered op waiting behind a slow one never runs once the session has ended", async () => {
-    const r = await rig();
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((res) => void (release = res));
-    let resizeStarted = false;
-    let resizeDone = false;
-    const detached: string[] = [];
-    unregister.push(registerSessionOp("terminal-resize", async () => {
-      resizeStarted = true;
-      await gate;
-      resizeDone = true;
-    }));
-    unregister.push(registerSessionOp("terminal-detach", async (_ch, body) => void detached.push((body as { taskId: string }).taskId)));
-    await r.connect();
-    await r.phone.terminal.resize("t1", 80, 24);
-    await until(() => resizeStarted);
-    await r.phone.terminal.detach("t1");
-    // The detach frame is decrypted and dispatched (queued behind the resize) once the relay has it acknowledged.
-    await until(() => relay!.mailboxes().every((m) => m.queuedForCore === 0));
-    r.manager.endDeviceSessions(r.deviceId, "revoked");
-    expect(r.manager.activeSessions()).toHaveLength(0);
-    release();
-    await until(() => resizeDone);
-    // The queued op would run in the microtasks right after the resize settles; give them every chance to.
-    for (let i = 0; i < 10; i++) await Promise.resolve();
-    await sleep(20);
-    expect(detached).toEqual([]);
-  });
-});
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ordered terminal ops", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and a late listener", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S1: the handshake frame delivered again after the session opened is dropped, and the session lives on", async () => {
     const r = await rig();
     const seen: string[] = [];
@@ -461,33 +452,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ord
     expect(seen).toEqual(["after"]);
     expect(r.phone.ended).toBe(false);
     expect(r.manager.activeSessions()).toHaveLength(1);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S2: terminal ops of one session run one at a time, in arrival order, while other ops stay concurrent", async () => {
-    const r = await rig();
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((res) => void (release = res));
-    const order: string[] = [];
-    unregister.push(
-      registerSessionOp("terminal-resize", async (_ch, body) => {
-        const b = body as { cols: number };
-        order.push(`resize-${b.cols}-start`);
-        if (b.cols === 100) await gate;
-        order.push(`resize-${b.cols}-end`);
-      }),
-      registerSessionOp("terminal-detach", async () => void order.push("detach")),
-      registerSessionOp("subscribe-global", async (_ch, body) => void order.push(`sub-${(body as { sub: string }).sub}`)),
-    );
-    await r.connect();
-    await r.phone.terminal.resize("t1", 100, 30); // blocked, like an attach still awaiting its lookup
-    await until(() => order.includes("resize-100-start"));
-    await r.phone.terminal.detach("t1"); // arrives while the first is in flight: it must wait its turn
-    await r.phone.subscribeGlobal("x"); // a different kind of op is not held
-    await until(() => order.includes("sub-x"), 1500);
-    expect(order).toEqual(["resize-100-start", "sub-x"]);
-    release();
-    await until(() => order.includes("detach"));
-    expect(order).toEqual(["resize-100-start", "sub-x", "resize-100-end", "detach"]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S2: a listener added to a session that already ended is told at once, so what it set up is torn down", async () => {

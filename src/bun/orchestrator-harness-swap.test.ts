@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -25,7 +25,7 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-harness-swap-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Every other env var this file sets is restored in afterAll: `bun test` runs
 // every file in one process (review S25).
-const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_TMUX_BIN", "AGETOR_CODEX_DRIVER", "AGETOR_CODEX_BIN"] as const;
+const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_DRIVER", "AGETOR_CODEX_BIN"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
@@ -36,13 +36,12 @@ const stub = (name: string, body: string): string => {
   chmodSync(p, 0o755);
   return p;
 };
-process.env.AGETOR_TMUX_BIN = stub("tmux", "exit 1");
 
 let db: typeof import("./db.ts");
 let orch: typeof import("./orchestrator.ts");
 let stacks: typeof import("./harness-stacks.ts");
 let failover: typeof import("./harness-failover.ts");
-let claude: typeof import("./claude-tmux.ts");
+let claudeSessionPath: typeof import("./claude-session-path.ts");
 let restore: () => void;
 let seq = 0;
 
@@ -52,7 +51,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   orch = await import("./orchestrator.ts");
   stacks = await import("./harness-stacks.ts");
   failover = await import("./harness-failover.ts");
-  claude = await import("./claude-tmux.ts");
+  claudeSessionPath = await import("./claude-session-path.ts");
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
@@ -140,7 +139,7 @@ function statusLines(runId: string): string[] {
  * that needs "this account already has a conversation" must write it itself.
  */
 function seedPriorConversation(task: Task, harnessId: string, sessionId: string): string {
-  const encoded = claude.encodeProjectPath(task.workdir);
+  const encoded = claudeSessionPath.claudeProjectDirName(task.workdir);
   const transcript = path.join(home(harnessId), "projects", encoded, `${sessionId}.jsonl`);
   mkdirSync(path.dirname(transcript), { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -190,6 +189,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(runs[1]!.agent).toBe(idB);
     expect(runs[1]!.origin).toBe("harness-swap");
     expect(runs[1]!.claudeSessionId).toBe(`fake-swap-${task.id}`);
+    // A successor on an agent host names no terminal session (boot row 9 would take it for a run an earlier build left) and
+    // starts through a saved message: its continuation prompt is in the queue, hidden, for this run (T60 review S3).
+    expect(runs[1]!.tmuxSession ?? null).toBeNull();
+    const { listAllForTask } = await import("./queued-inputs.ts");
+    const swapMessages = (await listAllForTask(task.id)).filter((m) => m.echoedRunId === runs[1]!.id || m.deliveredRunId === runs[1]!.id);
+    expect(swapMessages).toHaveLength(1);
+    expect(swapMessages[0]!.hidden).toBe(true);
+    // The transfer's machine prompt has no user text: what the tray would get back is empty, the wrapper is what the agent is sent (`expanded`).
+    expect(swapMessages[0]!.raw).toBe("");
+    expect(swapMessages[0]!.expanded).toContain("harness-stack-continuation");
 
     const noticeRaw = statusLines(runs[1]!.id).find((l) => l.startsWith("harness-swap: "));
     expect(noticeRaw).toBeTruthy();
@@ -200,8 +209,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(formatHarnessSwapNotice(notice!)).not.toContain("Agetor");
 
     // The transcript really moved to the backup account.
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
-    const copied = path.join(homeB, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
+    const { claudeProjectDirName } = await import("./claude-session-path.ts");
+    const copied = path.join(homeB, "projects", claudeProjectDirName(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(copied)).toBe(true);
     expect(existsSync(path.join(homeA, "projects"))).toBe(true);
 
@@ -286,6 +295,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
       expect(successor!.codexSessionId).toBe(threadId);
       const { composeHarnessStackContinuationPrompt, parseHarnessSwapNotice } = await import("../shared/harness-stack.ts");
       expect(prompts).toEqual([composeHarnessStackContinuationPrompt([])]);
+      // The continuation prompt was saved before the launch and is delivered to the successor, which names no terminal session.
+      expect(successor!.tmuxSession ?? null).toBeNull();
+      const { listAllForTask } = await import("./queued-inputs.ts");
+      const swapMessage = (await listAllForTask(task.id)).find((m) => m.deliveredRunId === successor!.id);
+      expect(swapMessage?.state).toBe("delivered");
+      expect(swapMessage?.hidden).toBe(true);
+      // The machine prompt has no user text: what the tray would get back for it is empty, never Agetor's wrapper.
+      expect(swapMessage?.raw).toBe("");
+      expect(swapMessage?.expanded).toContain("harness-stack-continuation");
       expect(existsSync(path.join(rootB, rel))).toBe(true);
       expect(db.harnessSessionHandoffs.get(task.id, idB, "codex_session_id")?.sessionId).toBe(threadId);
       // The real prose classified as quota with its parsed 3 PM reset, which
@@ -518,8 +536,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(blocked.harnessState?.allExhausted).toBeTruthy();
     // The first turn recorded a session id AND a transcript on A. Delete the
     // file: the retry then has a recorded conversation it cannot move.
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
-    const transcript = path.join(homeA, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
+    const { claudeProjectDirName } = await import("./claude-session-path.ts");
+    const transcript = path.join(homeA, "projects", claudeProjectDirName(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(transcript)).toBe(true);
     unlinkSync(transcript);
 
@@ -927,18 +945,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     const prevPromptHook = orch.__setHarnessSwapPromptHookForTest((hookedTaskId, prompt) => {
       if (hookedTaskId === task.id) prompts.push(prompt);
     });
-    // A live turn can accumulate more than one main-stream user row: a REPL
-    // follow-up typed while it runs folds into the SAME run, and one send can
-    // be stored twice (live echo + the CLI's JSONL twin). Seed both shapes so
-    // this test proves the successor replays the WHOLE request in order — a
-    // regression that sent only the newest raw row would fail here (R11-S3).
+    // A live turn can accumulate more than one main-stream user row: a follow-up
+    // sent while it runs folds into the SAME run. On an agent host every send is one row
+    // (its echo and the transcript's line are the same row, tagged with the message id), so
+    // the folded follow-up is seeded that way. This test proves the successor replays the
+    // WHOLE request in order — a regression that sent only the newest raw row would fail
+    // here (R11-S3). The echo/twin pairing itself is covered by shared/user-message.test.ts.
     const folded = "also update the docs";
     const prevObserved = orch.__setHarnessLimitObservedHookForTest((hookedTaskId, runId) => {
       if (hookedTaskId !== task.id) return;
-      db.runs.appendEvent(runId, "user", folded);
-      // The CLI's JSONL twin of the original prompt carries a line uuid; the
-      // clean retry pairs it with the live echo of the same send.
-      db.runs.appendEvent(runId, "user", task.prompt, `twin-${runId}`);
+      db.runs.appendEvent(runId, "user", folded, `msg-${runId}`);
     });
     try {
       const started = await orch.startTask(task.id);
@@ -954,15 +970,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(runs[1]!.agent).toBe(idB);
     // The successor replays the user's own request (the plan's "original
     // prompt"), hidden behind the continuation wrapper so the transcript does
-    // not show the same bubble twice. The folded follow-up and the duplicate
-    // twin are composed by `composeCleanRetryText`, not resent raw.
+    // not show the same bubble twice. The folded follow-up is composed by
+    // `composeCleanRetryText`, not resent raw.
     const { wrapHarnessStackContinuation } = await import("../shared/harness-stack.ts");
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toBe(wrapHarnessStackContinuation(`${task.prompt}\n\n${folded}`));
     // No tool_use on the first turn → no transfer, no handoff on the backup.
     expect(db.harnessSessionHandoffs.get(task.id, idB, "claude_session_id")).toBeNull();
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
-    const copied = path.join(homeB, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
+    const { claudeProjectDirName } = await import("./claude-session-path.ts");
+    const copied = path.join(homeB, "projects", claudeProjectDirName(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(copied)).toBe(false);
     // The new run's first status is still the visible notice, but it must not
     // claim a transferred conversation that never happened.
@@ -1375,48 +1391,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a pane limit passthrough drops the paused REPL session", async () => {
-    const idA = `pane-pass-a-${seq}`;
-    const idB = `pane-pass-b-${seq}`;
-    alias(idA, home(idA));
-    alias(idB, home(idB));
-    const stack = await stacks.harnessStacks.create({ label: "pane-pass", kind: "claude-code", members: [idA, idB] });
-    const task = makeTask(idA, `pane limit ${FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER}`);
-    // The pane notice leaves the REPL parked; model that state explicitly.
-    claude.__forTest.installSession(task.id, path.join(DATA_DIR, "pane-session.jsonl"));
-
-    let observed = 0;
-    const prev = orch.__setHarnessLimitObservedHookForTest(async (observedTaskId) => {
-      orch.__setHarnessLimitObservedHookForTest(null);
-      expect(observedTaskId).toBe(task.id);
-      observed++;
-      // No swap target left when the settlement resolves (M1 window).
-      await stacks.harnessStacks.delete(stack.id);
-    });
-    try {
-      await orch.startTask(task.id);
-      await waitFor(() => {
-        const rows = db.runs.listForTask(task.id);
-        return rows.length > 0 && rows.every((r) => r.status !== "running");
-      });
-    } finally {
-      orch.__setHarnessLimitObservedHookForTest(prev);
-    }
-
-    // The limit really reached the settlement (a run that never limited would
-    // also leave no session), and the passthrough minted no successor.
-    expect(observed).toBe(1);
-    const rows = db.runs.listForTask(task.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.status).toBe("failed");
-
-    // The normal settle owns the run now; the paused session must not survive
-    // to swallow the next message into a REPL waiting on a limit nobody will
-    // continue.
-    expect(claude.hasSessionState(task.id)).toBe(false);
-  }, 15_000);
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a limit on a stack deleted mid-turn is recorded failed, never a false success", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a limit on a stack deleted mid-turn is recorded failed, never a false success", async () => {
     const idA = `gone-a-${seq}`;
     const idB = `gone-b-${seq}`;
     alias(idA, home(idA));

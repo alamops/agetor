@@ -4,10 +4,10 @@
  * The exact shapes are the ones
  * `docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md` proved.
  *
- * The step token never goes in argv, a URL or `tmux -e`:
+ * The step token never goes in argv or a URL:
  *   - claude-code reads it from a 0600 JSON file named on `--mcp-config`;
  *   - codex reads it from a variable that the launching `sh` sources from a
- *     0600 env file and deletes before it starts codex (codex-tmux.ts);
+ *     0600 env file and deletes before it starts codex (codex-exec.ts);
  *   - fx takes it in the ACP session params, on the child's stdin.
  *
  * The files are `<dataDir>/pipeline-mcp.<stepTaskId>.…`, rewritten at every

@@ -8,11 +8,9 @@ const PLAN_MODAL = "Would you like to proceed?\n 1. Yes, and use auto mode\n 2. 
 
 const lookups = (over: Partial<ClassifyLookups> = {}): ClassifyLookups => ({
   tmuxPrompt: async (id) => {
-    const cards: Record<string, { taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; answerKind: string | null }> = {
-      bash: { taskId: "t1", paneText: "Allow this command?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for ls commands" }, { key: "3", label: "No, and tell Claude what to do differently" }, { key: "4", label: "Maybe" }], answerKind: null },
-      plan: { taskId: "t1", paneText: PLAN_MODAL, choices: [{ key: "1", label: "Yes, and use auto mode" }, { key: "2", label: "Yes, manually approve edits" }, { key: "3", label: "Tell Claude what to change" }], answerKind: null },
-      enter: { taskId: "t1", paneText: "Press Enter to continue", choices: [], answerKind: "enter" },
-      code: { taskId: "t1", paneText: "Paste code here", choices: [], answerKind: "code" },
+    const cards: Record<string, { taskId: string; paneText: string; choices: Array<{ key: string; label: string }>}> = {
+      bash: { taskId: "t1", paneText: "Allow this command?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for ls commands" }, { key: "3", label: "No, and tell Claude what to do differently" }, { key: "4", label: "Maybe" }] },
+      plan: { taskId: "t1", paneText: PLAN_MODAL, choices: [{ key: "1", label: "Yes, and use auto mode" }, { key: "2", label: "Yes, manually approve edits" }, { key: "3", label: "Tell Claude what to change" }] },
     };
     return cards[id] ?? null;
   },
@@ -97,7 +95,7 @@ describe("content", () => {
   });
 });
 
-describe("tmux cards (D8, D9)", () => {
+describe("Claude host cards (D8, D9)", () => {
   const answer = (id: string, body: unknown) => call("POST", "/tmux-prompts/:id/answer", { id }, body);
 
   test("an exact 'Yes' is consent over the card; 'No' removes", async () => {
@@ -110,10 +108,10 @@ describe("tmux cards (D8, D9)", () => {
     expect(await answer("bash", { key: "4" })).toMatchObject({ class: "never" });
     expect(await answer("bash", { key: "9" })).toMatchObject({ class: "never" });
   });
-  test("the OAuth code card is never, and an Enter-only card is consent", async () => {
-    expect(await answer("code", { code: "abc" })).toMatchObject({ class: "never" });
-    expect(await answer("enter", { enter: true })).toMatchObject({ class: "consent", stepUp: "signed" });
-    expect(await answer("bash", { enter: true })).toMatchObject({ class: "never" });
+  test("a code or an Enter answer is never, whatever card it names", async () => {
+    expect(await answer("bash", { code: "abc" })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    expect(await answer("bash", { enter: true })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    expect(await answer("plan", { enter: true })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
   });
   test("more than one answer field, or none, is refused", async () => {
     expect((await answer("bash", { key: "1", reject: true })).class).toBe("never");
@@ -173,5 +171,23 @@ describe("fail closed", () => {
   test("a write route with no class rule is never; the base level is never lowered", async () => {
     expect(await call("POST", "/brand/new", { id: "x" })).toMatchObject({ class: "never", reason: "no class rule for this route" });
     expect((await call("POST", "/tasks/:id/switch-account", { id: "t1" }, {}, "", POLICY({ level: "configure", stepUp: "none" }))).level).toBe("configure");
+  });
+});
+
+describe("the folder-trust card (7.3: a phone answers only the card Agetor registered)", () => {
+  const TRUST_TEXT = "Trust these folders for Claude Code?\n  /Users/me/projects/api";
+  const trustLookups = (trustCard: boolean | undefined) =>
+    lookups({ tmuxPrompt: async () => ({ taskId: "t1", paneText: TRUST_TEXT, choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }], ...(trustCard === undefined ? {} : { trustCard }) }) });
+  const answer = (key: string, l: ClassifyLookups) => classifyRoute({ method: "POST", route: "/tmux-prompts/:id/answer", params: { id: "c1" }, query: new URLSearchParams(), body: { key } }, POLICY(), l);
+
+  test("on the registered card Trust is a signed consent bound to the card, and Don't trust removes", async () => {
+    expect(await answer("1", trustLookups(true))).toMatchObject({ class: "consent", stepUp: "signed", taskId: "t1", target: { kind: "tmux-card", taskId: "t1", promptId: "c1" } });
+    expect(await answer("2", trustLookups(true))).toMatchObject({ class: "remove", stepUp: "none" });
+  });
+
+  test("the same text under a card the lookup does not mark as the trust card, or one that cannot tell, is answered on the Mac", async () => {
+    for (const mark of [false, undefined]) {
+      for (const key of ["1", "2"]) expect(await answer(key, trustLookups(mark)), `${mark} ${key}`).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    }
   });
 });

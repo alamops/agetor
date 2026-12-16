@@ -27,44 +27,11 @@
         "$ref": "#/definitions/TmuxPromptChoice"
       }
     },
-    "cursorIndex": {
-      "type": "number"
-    },
-    "nav": {
-      "type": "string",
-      "enum": [
-        "vertical",
-        "horizontal"
-      ]
-    },
-    "confirmKey": {
-      "type": "string"
-    },
     "fingerprint": {
       "type": "string"
     },
     "createdAt": {
       "type": "number"
-    },
-    "unparsable": {
-      "type": "boolean"
-    },
-    "hideKeys": {
-      "type": "boolean"
-    },
-    "answerKind": {
-      "type": "string",
-      "enum": [
-        "choice",
-        "enter",
-        "code"
-      ]
-    },
-    "held": {
-      "type": "boolean"
-    },
-    "identity": {
-      "type": "string"
     }
   },
   "required": [

@@ -162,7 +162,6 @@ test.describe("edit task details in the backlog", () => {
   test.use({
     backendEnv: {
       AGETOR_CLAUDE_BIN: process.execPath,
-      AGETOR_TMUX_BIN: process.execPath,
       AGETOR_CURSOR_BIN: process.execPath,
       AGETOR_CODEX_BIN: process.execPath,
       AGETOR_GEMINI_BIN: process.execPath,

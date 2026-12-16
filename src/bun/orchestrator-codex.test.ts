@@ -1,16 +1,16 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect, beforeAll } from "bun:test";
+import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 // db.ts captures AGETOR_DATA_DIR at first import.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-codex-orch-"));
-// Drive codex through the in-process fake (no tmux, no real CLI). The fake
+// Drive codex through the in-process fake (no real CLI). The fake
 // emits canned chunks and calls onSessionId with a synthetic thread id, so we
 // can exercise the orchestrator's codex session bookkeeping + multi-turn
 // routing deterministically.
@@ -18,6 +18,12 @@ process.env.AGETOR_CODEX_DRIVER = "fake";
 // Availability probe (`checkHarness`) still runs in startTask; point the codex
 // bin at /bin/echo so `--version` succeeds on CI hosts without codex.
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // These tests rely on the fake's default ~20ms resolve window; another file
@@ -30,10 +36,10 @@ async function settle(ms = 80) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (codex) sets tmux_session + persists the thread id as codex_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (codex) runs on an agent host (no terminal session), saves the first prompt and persists the thread id as codex_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
+  const { listAllForTask } = await import("./queued-inputs.ts");
   harnesses.setEnabled("codex", true);
 
   const created = await createTask({
@@ -53,8 +59,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (codex) sets tmux_session + persists
   await settle();
   const list = runs.listForTask(taskId);
   expect(list.length).toBe(1);
-  // Both kinds now host their run in a per-task tmux session.
-  expect(list[0]?.tmuxSession).toBe(sessionNameFor(taskId));
+  // A run on an agent host names no terminal session; its first prompt was saved before the launch (P20), moved to
+  // `sending` with the run, and delivered once the host launched the agent.
+  expect(list[0]?.tmuxSession).toBeNull();
+  const saved = (await listAllForTask(taskId)).filter((m) => m.source === "launch");
+  expect(saved.map((m) => [m.raw, m.state, m.deliveredRunId])).toEqual([["do a thing", "delivered", list[0]?.id ?? null]]);
   // The fake delivers a synthetic thread id via onSessionId → codex_session_id.
   expect(list[0]?.codexSessionId).toBe(`fake-codex-thread-${taskId}`);
   expect(list[0]?.claudeSessionId).toBeNull();
@@ -95,6 +104,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (codex, idle) spawns a NEW run row t
   // The resumed turn carries the same thread id forward.
   const newRun = list.find((r) => r.id === newRunId);
   expect(newRun?.codexSessionId).toBe(`fake-codex-thread-${taskId}`);
+  // The follow-up was saved before its run started (P20) and delivered once the host launched the agent.
+  const { listAllForTask } = await import("./queued-inputs.ts");
+  const turns = (await listAllForTask(taskId)).filter((m) => m.source === "turn");
+  expect(turns.map((m) => [m.raw, m.state, m.deliveredRunId])).toEqual([["turn two", "delivered", newRunId || null]]);
+  expect(newRun?.tmuxSession).toBeNull();
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (codex, busy) queues the follow-up; it spawns after the active turn resolves", async () => {
@@ -144,3 +158,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (codex, busy) queues the follow-up; 
     delete process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS;
   }
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

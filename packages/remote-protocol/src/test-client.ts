@@ -15,10 +15,10 @@
  */
 import { x25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
-import { concat, fromHex, fromUtf8, randomBytes, toBase64, toHex, utf8 } from "./bytes.ts";
+import { concat, fromHex, fromUtf8, randomBytes, toHex, utf8 } from "./bytes.ts";
 import { canonicalBytes } from "./canonical-json.ts";
 import { PROLOGUE_PREFIX, SESSION_TAG_BYTES } from "./constants.ts";
-import { contentHashOf, decisionBytes, terminalAttachBytes, unlockBytes, type DecisionPayload, type TerminalAttachPayload } from "./decision.ts";
+import { contentHashOf, decisionBytes, unlockBytes, type DecisionPayload } from "./decision.ts";
 import { coreId, mailboxId, mailboxKey, pairingMailboxKey, sasCode, utcDate } from "./derive.ts";
 import { Reassembler, seal } from "./envelope.ts";
 import { signEs256 } from "./es256.ts";
@@ -556,24 +556,6 @@ export class TestPhone {
     await this.sendMessage("revoke-self", { id });
     await this.next("ok", (v: { id: string }) => v.id === id).catch(() => undefined);
   }
-
-  readonly terminal = {
-    attach: async (taskId: string, tmuxSession: string, size = { cols: 80, rows: 24 }, override: { signWith?: Uint8Array } = {}): Promise<void> => {
-      const issued = await this.challenge({ kind: "terminal", taskId, tmuxSession });
-      const payload: TerminalAttachPayload = {
-        v: 1, kind: "terminal-attach", deviceId: this.deviceId!, sessionHash: toHex(this.handshakeHash!), challenge: issued.challenge,
-        taskId, tmuxSession, contentHash: contentHashOf(issued.contentBytes), ts: this.now(),
-      };
-      const id = `a${this.nextId++}`;
-      await this.sendMessage("terminal-attach", { id, taskId, cols: size.cols, rows: size.rows, payload, sig: toHex(signEs256(override.signWith ?? this.approveSecret, terminalAttachBytes(payload))) });
-    },
-    input: (taskId: string, data: string | Uint8Array) => this.sendMessage("terminal-input", { taskId, data: toBase64(typeof data === "string" ? utf8(data) : data) }),
-    resize: (taskId: string, cols: number, rows: number) => this.sendMessage("terminal-resize", { taskId, cols, rows }),
-    detach: (taskId: string) => this.sendMessage("terminal-detach", { taskId }),
-    /** The text of every `terminal-output` received for a task so far. */
-    output: (taskId: string): string =>
-      this.log.filter((m) => m.type === "terminal-output" && m.value.taskId === taskId).map((m) => fromUtf8(fromBase64Lenient(String(m.value.data)))).join(""),
-  };
 }
 
 function fromBase64Lenient(s: string): Uint8Array {

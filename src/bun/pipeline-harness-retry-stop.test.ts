@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -18,17 +18,22 @@ import type { PipelineRunState, Task } from "../shared/types.ts";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-pipeline-stack-stop-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Restored in afterAll: `bun test` runs every file in one process (S25).
-const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_TMUX_BIN"] as const;
+const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 let db: typeof import("./db.ts");
 let stacks: typeof import("./harness-stacks.ts");
 let failover: typeof import("./harness-failover.ts");
 let runner: typeof import("./pipeline-runner.ts");
 let restore: () => void;
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
@@ -355,3 +360,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline Stop and a pending harness-stack 
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

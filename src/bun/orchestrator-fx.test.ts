@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -79,11 +79,10 @@ process.env.AGETOR_FX_BIN = fxBinPath;
 // The model-null fallback regression test below wants a second, non-fx kind
 // under its own fake driver to prove `task.model ?? DEFAULT_MODEL[kind]`
 // isn't an fx-specific fallback. claude-code's `checkHarness` pre-flight
-// additionally probes tmux (see agent-status.ts's TMUX_MISSING_REASON), so
+// probes the claude binary, so
 // both bins need a stand-in — same convention as orchestrator-claude-plan.test.ts.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 // The spawn-throw hardening test below needs a kind whose FAKE spawn path
 // still calls the real `buildCommand` synchronously (gemini's does, to keep
@@ -303,10 +302,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) proceeds when the harness repor
   expect(list[0]?.status).toBe("succeeded");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) sets tmux_session (inert, for row-shape symmetry) + persists the discovered session id as fx_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) runs on an agent host (no terminal session) + persists the discovered session id as fx_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
   const created = await createTask({
@@ -326,9 +324,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) sets tmux_session (inert, for r
   await settle();
   const list = runs.listForTask(taskId);
   expect(list.length).toBe(1);
-  // Every kind gets a `tmuxSession` name on its run row for shape symmetry,
-  // even though fx (ACP/stdio, no tmux at all) never uses it.
-  expect(list[0]?.tmuxSession).toBe(sessionNameFor(taskId));
+  // An fx run lives in an agent host: its row names no terminal session.
+  expect(list[0]?.tmuxSession).toBeNull();
   // fx's ACP session id is DISCOVERED (like codex's thread id), not
   // pre-generated — the fake stands in with a predictable value.
   expect(list[0]?.fxSessionId).toBe(`fake-fx-session-${taskId}`);
@@ -479,6 +476,12 @@ function userEvents(taskId: string, runs: { eventsForTask: (id: string) => { run
   return runs.eventsForTask(taskId).filter((e) => e.stream === "user" && e.data.includes(text));
 }
 
+/** The run that delivered the queued message starting with `prefix`: the order messages were sent in. */
+async function deliveringRun(taskId: string, prefix: string): Promise<string | null | undefined> {
+  const { queuedInputs } = await import("./db.ts");
+  return queuedInputs.list(taskId, { includeDelivered: true }).find((m) => m.raw.startsWith(prefix))?.deliveredRunId;
+}
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("fx steer accepted: a mid-turn follow-up joins the running turn — one run row, its bubble on that run, nothing queued", async () => {
   process.env.AGETOR_FAKE_FX_STEER_HOLD_MS = "250";
   try {
@@ -606,10 +609,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx steer dropped after a later follow-up queue
 
     const ordered = [...runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
     const events = runs.eventsForTask(taskId);
-    // Run 2 sends the dropped steer (its bubble already sits on run 1, so it
-    // echoes none); run 3 sends the queued follow-up, which echoes as before.
-    expect(events.some((e) => e.runId === ordered[1]!.id && e.stream === "user")).toBe(false);
-    expect(events.some((e) => e.runId === ordered[2]!.id && e.stream === "user" && e.data.startsWith("queued second"))).toBe(true);
+    // Run 2 sends the dropped steer and run 3 the queued follow-up. Both bubbles
+    // already sit on run 1, where they were typed, so neither run echoes one.
+    expect(events.some((e) => e.runId !== ordered[0]!.id && e.runId !== firstRunId && e.stream === "user")).toBe(false);
+    for (const text of ["steered first", "queued second"]) {
+      expect(userEvents(taskId, runs, text).map((e) => e.runId)).toEqual([firstRunId]);
+    }
+    expect(await deliveringRun(taskId, "steered first")).toBe(ordered[1]!.id);
+    expect(await deliveringRun(taskId, "queued second")).toBe(ordered[2]!.id);
   } finally {
     delete process.env.AGETOR_FAKE_FX_STEER_HOLD_MS;
   }
@@ -639,9 +646,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx: a follow-up sent while an earlier one is q
     await waitFor(() => runs.listForTask(taskId).every((r) => r.status !== "running"), 8000);
 
     const ordered = [...runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
-    const events = runs.eventsForTask(taskId);
-    expect(events.some((e) => e.runId === ordered[1]!.id && e.stream === "user" && e.data.startsWith("queued first"))).toBe(true);
-    expect(events.some((e) => e.runId === ordered[2]!.id && e.stream === "user" && e.data === "sent second")).toBe(true);
+    // Each bubble is written once, on the run it was typed on; the turns that
+    // send them (runs 2 and 3) write none. The launch order is the send order.
+    expect(userEvents(taskId, runs, "queued first").map((e) => e.runId)).toEqual([firstRunId]);
+    expect(userEvents(taskId, runs, "sent second").map((e) => e.runId)).toEqual([firstRunId]);
+    expect(await deliveringRun(taskId, "queued first")).toBe(ordered[1]!.id);
+    expect(await deliveringRun(taskId, "sent second")).toBe(ordered[2]!.id);
   } finally {
     delete process.env.AGETOR_FAKE_FX_STEER_HOLD_MS;
   }
@@ -752,7 +762,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx steer pending when the user presses Stop: t
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("fx without a steer-capable agent: a busy follow-up still queues into a second run, with its bubble on both runs as before", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fx without a steer-capable agent: a busy follow-up still queues into a second run, with one bubble on the run it was typed on", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
   const { __getFakeDriver } = await import("./agents.ts");
@@ -765,9 +775,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx without a steer-capable agent: a busy follo
   expect(runs.listForTask(taskId).length).toBe(1);
 
   await waitFor(() => runs.listForTask(taskId).length === 2 && runs.listForTask(taskId).every((r) => r.status !== "running"), 5000);
-  const secondRun = runs.listForTask(taskId).find((r) => r.id !== firstRunId)!;
   const bubbles = userEvents(taskId, runs, "queued plain");
-  expect(bubbles.map((b) => b.runId).sort()).toEqual([firstRunId, secondRun.id].sort());
+  expect(bubbles.map((b) => b.runId)).toEqual([firstRunId]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("cancelRun (fx) mid-turn records the run cancelled and returns the task to ready", async () => {
@@ -982,7 +991,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileTaskSession preserves mode/model/effo
 test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans has no reattach path for fx: a mid-boot running fx run always flips to orphaned, task back to ready", async () => {
   const { db, tasks, runs, harnesses } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
   const taskId = `task-fx-orphan-${crypto.randomUUID()}`;
@@ -1028,7 +1036,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans has no reattach path for fx: 
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: sessionNameFor(taskId),
+    tmuxSession: `agetor-${taskId.slice(0, 12)}`, // a legacy row: the column outlives the terminal driver
     claudeSessionId: null,
     codexSessionId: null,
     cursorSessionId: null,
@@ -1493,7 +1501,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("resumeFxRecovery: an fx task whose latest run 
 test.skipIf(AGETOR_WINDOWS_SKIP)("resumeFxRecovery: an fx task with a failed run but no recovery sentinel → 400 'no paused fx response to resume'", async () => {
   const { resumeFxRecovery } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
   const taskId = `task-fx-plain-fail-${crypto.randomUUID()}`;
@@ -1514,7 +1521,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("resumeFxRecovery: an fx task with a failed run
     startedAt: now,
     endedAt: now,
     exitCode: 1,
-    tmuxSession: sessionNameFor(taskId),
+    tmuxSession: `agetor-${taskId.slice(0, 12)}`, // a legacy row: the column outlives the terminal driver
     claudeSessionId: null,
     codexSessionId: null,
     cursorSessionId: null,
@@ -1656,7 +1663,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnFxRun refactor equivalence: an ordinary s
 test.skipIf(AGETOR_WINDOWS_SKIP)("spawnFxRun (Phase 8 review #10): missing-harness branch returns { spawned: false, error } instead of a bare truthy runId for a run that never started", async () => {
   const { __testing } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
 
   const taskId = `task-fx-missing-harness-${crypto.randomUUID()}`;
   const now = Date.now();
@@ -1685,7 +1691,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnFxRun (Phase 8 review #10): missing-harne
   // row's own status.
   const run = runs.get(result.runId);
   expect(run?.status).toBe("failed");
-  expect(run?.tmuxSession).toBe(sessionNameFor(taskId));
+  expect(run?.tmuxSession).toBeNull();
 
   // The task bounced back to `ready` with no active run, same recovery path
   // as every other spawnFxRun failure branch (and as `startTask`'s own

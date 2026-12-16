@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,6 +21,12 @@ const ENV_KEYS = [
   "FAKE_CODEX_VERSION",
 ] as const;
 const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
+
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const [k, v] of savedEnv) {
     if (v === undefined) delete process.env[k];
@@ -30,7 +36,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
 
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-codex-queue-floor-"));
 
-// Drive codex through the in-process fake (no tmux, no real CLI).
+// Drive codex through the in-process fake (no real CLI).
 process.env.AGETOR_CODEX_DRIVER = "fake";
 
 // Hold every fake CODEX turn in flight for 400ms (the generic fake branch's
@@ -220,3 +226,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("control: a queued codex follow-up on a non-flo
   const backlog = tasks.get(taskId)?.backlog ?? [];
   expect(backlog).toEqual([]);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());

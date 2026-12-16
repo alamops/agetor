@@ -72,7 +72,6 @@ struct PairResult {
 private let levelChoices: [(id: String, title: String, detail: String)] = [
     ("respond", "Respond", "Read tasks, answer questions, approve plans and stop runs."),
     ("operate", "Operate", "Everything in Respond, plus switching accounts and previewing any file on this Mac."),
-    ("configure", "Configure", "Everything in Operate, plus typing into a task's terminal as you."),
 ]
 
 /// The only place a device can ever be added. It draws no text from an agent: only the phone's cleaned name, as plain text.
@@ -241,7 +240,6 @@ final class PairingController: NSObject, NSWindowDelegate {
             return
         }
         let level = levelChoices[max(0, levelPopup.indexOfSelectedItem)].id
-        if level == "configure" && !confirmConfigure(name: p.request.name) { return }
         finishing = true
         pairButton.isEnabled = false
         statusLabel.stringValue = "Waiting for Touch ID…"
@@ -257,16 +255,6 @@ final class PairingController: NSObject, NSWindowDelegate {
             }
             DispatchQueue.main.async { self?.finish(result) }
         }
-    }
-
-    private func confirmConfigure(name: String) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Give \"\(name)\" Configure access?"
-        alert.informativeText = "A Configure phone can attach to a task's terminal and type anything you could, with your full privileges. Choose Configure only for a phone you carry yourself."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Allow Configure")
-        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Canonical JSON of exactly {id, name, platform, session_pub, approve_pub, push_pub, level, enrolled_at}, signed by the

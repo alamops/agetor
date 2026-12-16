@@ -9,7 +9,7 @@ import { RemoteAccessView, type RemoteAccessViewProps } from "./RemoteAccessSect
 const NOW = 1_800_000_000_000;
 const status = (over: Partial<RemoteAccessStatus> = {}): RemoteAccessStatus => ({
   enabled: true, preview: true, companion: true, relay: { url: "wss://relay.example/ws", state: "up" }, devices: { trusted: 1, untrusted: 1 }, bindWarning: null,
-  macName: "Ana's Mac", attachedTerminals: [], auditHead: null, ...over,
+  macName: "Ana's Mac", auditHead: null, ...over,
 });
 const dev = (over: Partial<RemoteDeviceDto> = {}): RemoteDeviceDto => ({
   id: "ab".repeat(16), name: "Ana's iPhone", platform: "ios", appVersion: "1", level: "operate", trust: "trusted", enrolledAt: NOW - 1000, lastSeenAt: NOW - 120_000, pushRegistered: true, online: true, ...over,

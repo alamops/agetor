@@ -11,6 +11,7 @@ import "./core-log-boot.ts";
 import { writeFileSync, existsSync } from "node:fs";
 import path, { isAbsolute } from "node:path";
 import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Tray, Updater, Utils } from "electrobun/bun";
+import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
@@ -33,17 +34,20 @@ import {
   reconcileHarnessFailover,
   reconcileOrphans,
   reconcilePendingHarnessSwaps,
+  releaseBootLimitSettlements,
   rearmFxAutoResumes,
   sweepArchivedTeardowns,
-  reapIdleSessions,
   stopFxAutoResumeTimers,
-  stopPostTurnHibernateTimers,
   subscribeGlobal,
   subscribeKeepAwakeActivity,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
+import { disposeSdkSessions, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
+import { createQuitAgents, decideWhileQuitting, drainQuitCore } from "./quit-tasks.ts";
+import { QUIT_DICTATION_MS, QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
+import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
@@ -54,14 +58,12 @@ import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts"
 import { beginLagLabel, startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
-import { ensureDisclaimedServer } from "./tmux-resolution.ts";
-import { closeTmuxControlClient, terminateTmuxControlClientSync } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { coreSpawn } from "./core-spawn.ts";
 import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
-import { KEEP_AWAKE_PREF } from "../shared/keep-awake.ts";
-import { SESSION_REAP_SWEEP_MS, USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX } from "../shared/types.ts";
+import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
+import { USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX, type QuitTasksChoice } from "../shared/types.ts";
 import { pollAllUsage } from "./usage/poller.ts";
 import { resolveThemePreference, resolveFontSizePreference, buildWindowHash } from "./window-url.ts";
 import {
@@ -69,6 +71,7 @@ import {
   broadcastAppEvent,
   consumeForceQuit,
   consumeQuitCompletely,
+  consumeQuitStopTasks,
   hasAppEventListeners,
   requestQuitCompletely,
 } from "./quit-guard.ts";
@@ -186,7 +189,7 @@ async function getMainViewUrl(): Promise<string> {
 // launchd hands the process a minimal PATH that's missing every place users
 // actually install dev CLIs (/opt/homebrew/bin, ~/.nvm/…, ~/.npm-global/bin,
 // asdf shims, …). Source the user's login-shell PATH once at boot so
-// `Bun.which("claude")` / "codex" / "tmux" can find what's there. Has to run
+// `Bun.which("claude")` / "codex" can find what's there. Has to run
 // before the API server starts handling /agents probes. Idempotent and safe
 // in dev runs — the merge dedupes.
 await rehydratePath();
@@ -450,10 +453,8 @@ async function confirmKeepOff(): Promise<boolean> {
 
 // Decide the disclaim switch BEFORE any agent host starts (P5): it stays ON
 // while the question is open, and only an explicit "Keep it off" turns it off.
-// Must also run before reconcileOrphans(): reconciliation issues `has-session`
-// probes against agetor's tmux socket, and the first tmux command to touch
-// a socket auto-starts its server — un-disclaimed, if ensureDisclaimedServer()
-// didn't run first — leaving every session that server ever hosts un-disclaimed too.
+// Boot starts nothing in a terminal multiplexer (C6): the sessions an earlier version left are followed from the process
+// table and their files (`legacy-tmux/`), so nothing here prepares a server for them.
 // The db worker opens the database and runs migrations while the rest of boot
 // proceeds; the gate stays shut until it is ready (awaited before
 // reconcileOrphans below). /health and /info answer meanwhile. A failure is
@@ -477,7 +478,6 @@ try {
     confirmKeepOff: IS_MAC ? confirmKeepOff : undefined,
     log: (m) => console.log(m),
   });
-  await ensureDisclaimedServer();
   // Subscribe the pipeline runner to the global lifecycle stream BEFORE
   // reconcileOrphans() runs, so a step task's boot-time orphan→ready
   // transition (an ordinary `run-status` "orphaned" event, fired by
@@ -501,6 +501,8 @@ try {
   } catch (err) {
     console.warn("[agetor] could not read the keep-awake preference:", err);
   }
+  // Idle Claude sessions follow the same setting (docs/architecture/agent-host.md, "Idle Claude sessions").
+  setIdleSessionsFollow(parseKeepAwakePreference(keepAwakePref));
   // `isActive` matters in "while tasks are running" mode (and is ignored in
   // the default "while Agetor is open" mode, which holds unconditionally).
   initKeepAwake({
@@ -554,30 +556,11 @@ try {
   failBoot(err);
 }
 
-// Heal any archive/delete teardown (tmux kill, terminal shells, worktree
+// Heal any archive/delete teardown (terminal shells, worktree
 // detach) that was deferred to the in-memory teardown queue but never ran
 // because agetor quit or crashed before the job fired. Fire-and-forget — it
 // only enqueues jobs onto that queue, keyed to this instance's own task ids.
 await sweepArchivedTeardowns();
-
-// Idle-session reaper (docs/plans/reduce-cpu-and-memory.md §3.1, T4): kills
-// claude REPL tmux sessions that have sat idle (no turn in flight, nothing
-// pending, no activity) for IDLE_SESSION_REAP_MS, reclaiming their ~300–500MB
-// "node" process and per-session timers. A 30s delay before the first sweep
-// lets `reconcileOrphans` above finish reattaching live sessions first, so a
-// task that's mid-reattach isn't mistaken for idle. Errors are swallowed —
-// this is best-effort background hygiene, never something that should crash
-// the app.
-setTimeout(() => {
-  reapIdleSessions().catch((err) => {
-    console.error("[agetor] idle-session reap (post-boot) failed:", err);
-  });
-}, 30_000);
-setInterval(() => {
-  reapIdleSessions().catch((err) => {
-    console.error("[agetor] idle-session reap (interval) failed:", err);
-  });
-}, SESSION_REAP_SWEEP_MS);
 
 // Per-harness usage poller (docs/plans/harness-usage-tracker.md §7): fetches
 // quota/usage snapshots for every enabled harness on a background cadence, so
@@ -680,6 +663,8 @@ startPeriodicDiscovery();
 
 // The boot restore above is done: let the routes through (boot-gate.ts).
 markBootReady();
+// A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
+releaseBootLimitSettlements();
 
 // The Companion gateway (docs/architecture/remote-gateway.md): composed once the routes are up, in whichever core owns the port. With the
 // Companion compiled out this is a no-op that never touches the key helper. It stops in the quit sequence below.
@@ -797,8 +782,8 @@ const quitLaunchGate = createQuitLaunchGate({
   launchesInFlight,
   waitForLaunchesToSettle,
   freezeLaunches: freezeLaunchesForQuit,
-  requeueQuit: ({ completely }) => {
-    armForceQuit({ completely });
+  requeueQuit: ({ completely, tasks }) => {
+    armForceQuit({ completely, tasks });
     Utils.quit();
   },
   timeoutMs: HANDOFF_LAUNCH_SETTLE_MS,
@@ -806,10 +791,23 @@ const quitLaunchGate = createQuitLaunchGate({
 });
 // The quit effects read the decision of the pass that starts the sequence, so
 // the handler records it before its first `allowQuit` call.
-let quitDecision = { completely: false, stopSupervisor: false, backgroundArmed: false };
+let quitDecision: { completely: boolean; stopSupervisor: boolean; backgroundArmed: boolean; tasks: QuitTasksChoice } = {
+  completely: false,
+  stopSupervisor: false,
+  backgroundArmed: false,
+  tasks: "keep",
+};
+// True from the start of the quit sequence until it re-issues the quit: a `before-quit` in between asks nothing (S59).
+let quitSequenceRunning = false;
 const quitSequencer = createQuitSequencer({
-  run: () =>
-    runQuitSequence({
+  run: (wanted) => {
+    quitSequenceRunning = true;
+    // The sequence acts on the decision of the pass that started it; a later pass (a second Cmd+Q) does not change it, except
+    // that a "Stop all" it asks for is never lost: the sequencer keeps the strongest tasks choice, and the agents' step
+    // applies it in the effects or, when it comes later, from the drain (S46).
+    const decision = { ...quitDecision };
+    const agents = createQuitAgents(() => wanted.tasks());
+    return runQuitSequence({
       // Every effect is synchronous today; the sequence awaits whatever one
       // returns, so an effect that becomes async (a db-async write) is awaited
       // here before the worker is closed.
@@ -818,13 +816,13 @@ const quitSequencer = createQuitSequencer({
         // Bounded like headless's SHUTDOWN_FREEZE_WAIT_MS, so a wedged database
         // worker can't hold this past the sequence cap with the creds file still
         // on disk (removeCoreCreds below must always run).
-        await Promise.race([launchesFreezing, Bun.sleep(3_000)]);
+        await Promise.race([launchesFreezing, Bun.sleep(QUIT_FREEZE_WAIT_MS)]);
         // Sessions end and the relay link closes before the process goes (a quit hands the mailbox to whoever serves the port next).
-        await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(1_000)]).catch(() => undefined);
+        await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(QUIT_GATEWAY_STOP_MS)]).catch(() => undefined);
         // Voice dictation: model downloads stop (their `.partial` files stay), then the helper's stdin closes so it frees its model
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
-        await Promise.race([closeDictation(), Bun.sleep(2_000)]).catch(() => undefined);
-        const { completely, stopSupervisor, backgroundArmed } = quitDecision;
+        await Promise.race([closeDictation(), Bun.sleep(QUIT_DICTATION_MS)]).catch(() => undefined);
+        const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request
         // written with none running would otherwise linger for the next supervisor
         // to start (the background turned on later, or the next login).
@@ -846,14 +844,17 @@ const quitSequencer = createQuitSequencer({
         } catch (err) {
           console.warn("[agetor] stopping idle OpenCode servers on quit failed:", err);
         }
-        await Promise.race([
-          closeTmuxControlClient({ killControlIfSole: completely || !backgroundArmed }),
-          Bun.sleep(500),
-        ]).catch(() => undefined);
+        // The agents. "keep": only the connections to the agent hosts close, every agent goes on in its host, and what an earlier
+        // version left in terminal sessions is kept for the next core to follow (§7.5). "stop" is "Stop all and quit": every
+        // task is stopped, `stop` goes to every host of this data folder (2 s), the old sessions are ended (verified).
+        await agents.apply();
         removeCoreCreds(dataDir);
       },
-    }),
+      drain: () => drainQuitCore(() => agents.apply()),
+    });
+  },
   requeue: ({ completely }) => {
+    quitSequenceRunning = false;
     armForceQuit({ completely });
     Utils.quit();
   },
@@ -867,9 +868,10 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
   // Both one-shots are consumed inside: a vetoed quit loses nothing, since
   // when the user confirms in the webview `POST /app/force-quit {completely}`
   // carries the intent again (quit-launch-gate.ts `decideBeforeQuit`).
-  const decision = decideBeforeQuit({
+  const deps: Parameters<typeof decideBeforeQuit>[0] = {
     consumeForceQuit,
     consumeQuitCompletely,
+    consumeQuitStopTasks,
     gate: quitLaunchGate,
     hasSupervisor: supervisor !== null,
     // This hook cannot await. The database snapshot (`runningTasksSnapshot`)
@@ -878,7 +880,9 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
     // process is driving or starting right now (`liveRunTaskIds`, read
     // synchronously): a run started just before Quit is always named.
     runningTaskIds: () => quitRunningTasks(runningTasksSnapshot.current(), liveRunTaskIds()).map((t) => t.taskId),
-  });
+  };
+  // While the sequence runs nothing is asked: the sequencer absorbs the quit and keeps the stronger choice.
+  const decision = quitSequenceRunning ? decideWhileQuitting(deps) : decideBeforeQuit(deps);
   if (decision.kind === "veto") {
     event.response = { allow: false };
     return;
@@ -908,16 +912,15 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
     completely: decision.completely,
     stopSupervisor: decision.stopSupervisor,
     backgroundArmed,
+    tasks: decision.tasks,
   };
-  event.response = { allow: quitSequencer.allowQuit(decision.completely) };
+  event.response = { allow: quitSequencer.allowQuit(decision.completely, decision.tasks) };
 });
 
 // Stop the fx auto-resume engine's in-memory timers on the way out (Phase 8
-// review #7) — mirrors fx-acp.ts's own `process.on("exit", reapLiveFxProcs)`
-// (see that file's doc for why `"exit"` is the right event here: it covers
-// both a normal process exit AND the `Utils.quit()` path this app's own
-// `before-quit` handler above ultimately allows through, unlike SIGINT/
-// SIGTERM which fx-acp's handlers already own separately). Unlike
+// review #7). `"exit"` is the right event here: it covers both a normal
+// process exit AND the `Utils.quit()` path this app's own `before-quit`
+// handler above ultimately allows through. Unlike
 // `headless.ts`'s `shutdown()`, this app has no single synchronous teardown
 // function to hook into — the confirm-on-quit flow above just flips
 // `event.response.allow` and lets Electrobun's own quit sequence run — so a
@@ -927,7 +930,8 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 // about letting the process exit at all; it touches no persisted
 // `fxRecovery` row — `rearmFxAutoResumes()` re-arms from the DB on next boot.
 process.on("exit", stopFxAutoResumeTimers);
-process.on("exit", stopPostTurnHibernateTimers);
+// A direct `fx acp` child dies with the core (an fx on an agent host is not touched).
+process.on("exit", reapLiveFxProcs);
 // Release the sleep assertion synchronously on the way out (the helper also
 // self-terminates — caffeinate waits on this pid, Linux reads EOF — but this
 // closes the gap on a normal quit).
@@ -940,11 +944,12 @@ process.on("exit", () => {
 // Detach the OpenCode turns and close the hub's streams (the servers and their
 // turns keep running; the next core adopts and reattaches them).
 process.on("exit", stopOpencodeServerDriver);
+// An agent host keeps running past the core (quit with "keep"): only the connections to it close.
+process.on("exit", disposeSdkSessions);
 // Same for the retention timers (a running pass is told to stop between
 // chunks; trimmed rows stay trimmed and the next boot resumes) and the lag
 // sampler.
 process.on("exit", () => {
-  terminateTmuxControlClientSync();
   stopRetentionTimers();
   stopLagMonitor();
 });
@@ -953,6 +958,14 @@ process.on("exit", () => {
 // that the UI subscribes to via SSE to render the "update ready" banner.
 // Defers its first probe 5s past boot so it doesn't slow window open.
 startUpdaterLoop();
+
+// Windows: an update stopped the background supervisor so the installer would not wait for its `bun.exe` (P6). This new app
+// starts it again when the background option is still on. A no-op everywhere else and when no update stopped it.
+try {
+  if (resumeBackgroundAfterUpdate(defaultUpdateBackgroundDeps(dataDir))) console.log("[agetor] started the background supervisor again after the update");
+} catch (err) {
+  console.warn("[agetor] starting the background supervisor again after the update failed:", err);
+}
 
 /** Lifecycle wrapper around BrowserWindow construction. Handles:
  *   - idempotency (concurrent reopen events share one in-flight build),

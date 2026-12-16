@@ -1,7 +1,98 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { discoverTestFiles, EXCLUSIVE_FILES, parseCliArgs, partitionShards, planUnits, weightOf } from "./test-ci.ts";
+import { discoverTestFiles, EXCLUSIVE_FILES, parseCliArgs, partitionShards, planUnits, watchdogMs, weightOf } from "./test-ci.ts";
+import { OPENCODE_SUITE_PARTS } from "../src/bun/opencode-server-test-util.ts";
+import { KINDS as ACP_HOST_KINDS } from "../src/bun/orchestrator-acp-host-test-util.ts";
+
+const ROOT_DIR = path.resolve(import.meta.dir, "..");
+// Cached: the S40 walk reads every test file and every test-util each one imports, the same utils again for each file, and
+// uncached that cost 5.5 s on a loaded CI runner (past the 5 s test limit). The repository does not change during the run.
+const readCache = new Map<string, string>();
+const read = (file: string): string => {
+  const at = path.resolve(ROOT_DIR, file);
+  let text = readCache.get(at);
+  if (text === undefined) {
+    text = readFileSync(at, "utf8");
+    readCache.set(at, text);
+  }
+  return text;
+};
+const PINNED = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"];
+/** What a test names when it starts a host, or points one at something: the launcher, the host seams, the clocks. */
+const HOST_SEAM = /AGETOR_HOST_[A-Z]|\blaunchHost\b|__setHostEnvForTest|\bhostEnv:/;
+const NAMES_A_SEAM_BUT_STARTS_NO_HOST: Record<string, string> = {
+  "src/bun/host/claude-process.test.ts": "builds the launch options and runs the process wrapper in this process",
+  "src/bun/host/claude-sdk-mode.test.ts": "drives the mode in this process against a fake query",
+  "src/bun/host/socket-server.test.ts": "serves the protocol from this process",
+  "src/bun/opencode-server-direct.test.ts": "the same suite as the opencode-server host files with the server as a child of this process",
+};
+const KIND = "(CLAUDE|CODEX|CURSOR|GEMINI|FX|ANTIGRAVITY|COPILOT|OPENCODE)";
+
+/**
+ * Whether `source` can start a host without naming a seam: it starts work, and brings its own agent for some kind, by
+ * taking the fake driver away or by pointing the kind's binary at something it built without forcing the fake driver.
+ */
+function bringsItsOwnAgent(source: string): boolean {
+  // Comments, and the restore of a saved value (`if (x === undefined) delete ...; else ...`), take nothing away.
+  const code = source.replace(/^\s*(\/\/|\*|\/\*).*$/gm, "").replace(/^.*[=!]==? undefined\b.*\bdelete process\.env.*$/gm, "");
+  if (!/\b(startTask|spawnAgent|sendInput|startPipeline\w*|spawn[A-Z]\w*(ViaAcp|OnHost|Ask))\(|\/start\b/.test(code)) return false;
+  if (new RegExp(`delete process\\.env\\.AGETOR_${KIND}_DRIVER|AGETOR_${KIND}_DRIVER"?\\s*[:,=]\\s*undefined`).test(code)) return true;
+  for (const [, kind, value] of code.matchAll(new RegExp(`AGETOR_${KIND}_BIN(?:"?\\]?\\s*=(?!=)|"?\\s*[:,])\\s*([A-Za-z_][^;,\\n)]*)`, "g"))) {
+    if (/^(undefined|saved|prev|original|process\.env)/i.test(value!.trim())) continue;
+    if (!new RegExp(`AGETOR_${kind}_DRIVER"?\\]?\\s*[:,=]\\s*"fake"`).test(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * Files the walk above finds that start no host (counted with a probe in `launchHost`): a pre-flight, a seam or a fake
+ * stands in before one is launched. A file that starts one belongs in `EXCLUSIVE_FILES`, not here.
+ */
+const BRINGS_AN_AGENT_BUT_STARTS_NO_HOST = [
+  "src/bun/agents-copilot.test.ts",
+  "src/bun/agents.test.ts",
+  "src/bun/copilot-real-binary.test.ts",
+  "src/bun/orchestrator-blocked.test.ts",
+  "src/bun/orchestrator-boot-lifecycle.test.ts",
+  "src/bun/orchestrator-session-harness.test.ts",
+];
+
+/** `file` and every `*-test-util.ts` it imports, directly or through another one. */
+function withTestUtils(file: string, seen = new Set<string>()): string[] {
+  seen.add(file);
+  for (const m of read(file).matchAll(/(?:from|import\()\s*"(\.{1,2}\/[^"]*test-util\.ts)"/g)) {
+    const util = path.posix.join(path.posix.dirname(file), m[1]!);
+    if (!seen.has(util)) withTestUtils(util, seen);
+  }
+  return [...seen];
+}
+
+/**
+ * The variables of `PINNED` that `source` gives a folder of its own: assigned a path built here (`mkdtemp`, `join`,
+ * `resolve`, or a const holding one), one by one or in a `for (const [k, d] of [["KEY", "name"], ...])` loop.
+ * Assigning a saved value back (a restore) is not a pin, and neither is a commented-out line.
+ */
+function pinsOf(source: string): Set<string> {
+  const code = source.replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+  const isFolder = (value: string, depth = 0): boolean => {
+    if (/\b(mkdtempSync|join|resolve)\(/.test(value)) return true;
+    if (depth > 4 || !/^\w+$/.test(value)) return false;
+    const declared = new RegExp(`\\b(?:const|let) ${value}(?:: string)? = ([^;\\n]+)`).exec(code);
+    return declared !== null && isFolder(declared[1]!.trim(), depth + 1);
+  };
+  const pins = new Set<string>();
+  for (const key of PINNED) {
+    const values = code.matchAll(new RegExp(`process\\.env(?:\\.${key}|\\["${key}"\\])\\s*=(?!=)\\s*([^;\\n]+)`, "g"));
+    if ([...values].some((m) => isFolder(m[1]!.trim()))) pins.add(key);
+  }
+  const loops = /for \(const \[(\w+), \w+\] of \[(\[.*?\])\](?: as const)?\)\s*\{?\s*process\.env\[\1\]\s*=\s*([^;\n]+)/g;
+  for (const [, , tuples, value] of code.matchAll(loops)) {
+    if (!isFolder(value!.trim())) continue;
+    for (const [, key] of tuples!.matchAll(/\["(\w+)",/g)) if (PINNED.includes(key!)) pins.add(key!);
+  }
+  return pins;
+}
 
 describe("scripts/test-ci sharding & planning", () => {
   test("partitionShards covers every discovered src/ test file exactly once", () => {
@@ -29,6 +120,85 @@ describe("scripts/test-ci sharding & planning", () => {
       const exCount = s.filter((f) => EXCLUSIVE_FILES.has(f)).length;
       expect(exCount).toBeLessThanOrEqual(Math.ceil(EXCLUSIVE_FILES.size / 4));
     }
+  });
+
+  test("every test file that starts real hosts is exclusive and pins HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and the data folder (S40)", () => {
+    const marked = discoverTestFiles().filter((f) => withTestUtils(f).some((x) => HOST_SEAM.test(read(x))));
+    // A stale entry below is a hole: each one must still be a file the walk finds (and, for an unmarked one, still unmarked).
+    for (const f of Object.keys(NAMES_A_SEAM_BUT_STARTS_NO_HOST)) expect(marked, `${f} no longer names a host seam`).toContain(f);
+    const own = discoverTestFiles().filter((f) => !f.endsWith("test-ci.test.ts") && bringsItsOwnAgent(read(f)));
+    for (const f of BRINGS_AN_AGENT_BUT_STARTS_NO_HOST) expect(own, `${f} brings no agent any more`).toContain(f);
+    const starters = [...new Set([
+      ...marked.filter((f) => !(f in NAMES_A_SEAM_BUT_STARTS_NO_HOST)),
+      ...own.filter((f) => !BRINGS_AN_AGENT_BUT_STARTS_NO_HOST.includes(f)),
+    ])];
+    expect(starters.length).toBeGreaterThan(40);
+
+    const problems = starters.flatMap((f) => {
+      const pinned = new Set(withTestUtils(f).flatMap((x) => [...pinsOf(read(x))]));
+      const missing = PINNED.filter((key) => !pinned.has(key));
+      return [
+        ...(EXCLUSIVE_FILES.has(f) ? [] : [`${f} is not in EXCLUSIVE_FILES`]),
+        ...(missing.length === 0 ? [] : [`${f} does not pin ${missing.join(", ")}`]),
+      ];
+    });
+    expect(problems).toEqual([]);
+  });
+
+  // Nothing has been timed on a runner: each unit has to fit its watchdog on one three times slower than the machine the
+  // weights were measured on.
+  test("every unit fits its watchdog three times over (S61)", () => {
+    const limit = Number(/--unit-timeout-ms (\d+)/.exec(read(".github/workflows/ci.yml"))![1]);
+    const { parallel, exclusive } = planUnits(discoverTestFiles(), parseCliArgs(["--shard", "1/1", "--unit-timeout-ms", String(limit)]));
+    const tight = [...parallel, ...exclusive].filter((u) => u.estimatedS * 3 * 1000 > watchdogMs(u, limit)).map((u) => `${u.label}: ${u.estimatedS} s of ${watchdogMs(u, limit) / 1000} s`);
+    expect(tight).toEqual([]);
+  });
+
+  // The suite is split across entry files (S61): a part no file asks for would silently run nowhere.
+  test("every part of the OpenCode host suite is run by exactly one test file", () => {
+    const claimed = discoverTestFiles().flatMap((f) =>
+      [...read(f).matchAll(/setupOpencodeServerSuite\("host", \[([^\]]*)\]\)/g)].flatMap((call) => [...call[1]!.matchAll(/"(\w+)"/g)].map((part) => part[1]!)),
+    );
+    expect(claimed.sort()).toEqual([...OPENCODE_SUITE_PARTS].sort());
+  });
+
+  test("every kind of the ACP host suite is run by exactly one test file", () => {
+    const claimed = discoverTestFiles().flatMap((f) => [...read(f).matchAll(/^describeKind\("(\w+)"\);/gm)].map((call) => call[1]!));
+    expect(claimed.sort()).toEqual(ACP_HOST_KINDS.map((k) => k.kind).sort());
+  });
+
+  test("the S40 walk finds a new file that names no seam (N20)", () => {
+    const stub = 'process.env.AGETOR_CODEX_BIN = stubPath;\nawait startTask(id);';
+    expect(bringsItsOwnAgent(stub)).toBe(true);
+    expect(bringsItsOwnAgent('delete process.env.AGETOR_CURSOR_DRIVER;\nspawnAgent(a);')).toBe(true);
+    expect(bringsItsOwnAgent('setEnv("AGETOR_FX_DRIVER", undefined);\nawait fetch(`${base}/tasks/${id}/start`);')).toBe(true);
+    expect(bringsItsOwnAgent(`process.env.AGETOR_CODEX_DRIVER = "fake";\n${stub}`)).toBe(false);
+    expect(bringsItsOwnAgent("if (saved === undefined) delete process.env.AGETOR_CODEX_DRIVER;\nawait startTask(id);")).toBe(false);
+    expect(bringsItsOwnAgent('process.env.AGETOR_CODEX_BIN = "/bin/echo";\nawait startTask(id);')).toBe(false);
+  });
+
+  test("the S40 check can fail: putting a saved value back is not a pin", () => {
+    const restoresOnly = [
+      "const savedHome = process.env.HOME;",
+      "process.env.HOME = savedHome;",
+      "process.env.CLAUDE_CONFIG_DIR = saved.CLAUDE_CONFIG_DIR;",
+      "for (const [k, v] of Object.entries(saved)) process.env[k] = v;",
+      'const restore = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);',
+      '// process.env.CODEX_HOME = path.join(ROOT, "codex");',
+    ].join("\n");
+    expect([...pinsOf(restoresOnly)]).toEqual([]);
+
+    const pins = [
+      'const ROOT = mkdtempSync("/tmp/x-");',
+      'const CONFIG = path.join(ROOT, "claude");',
+      'process.env.HOME = path.join(ROOT, "home");',
+      "process.env.CLAUDE_CONFIG_DIR = CONFIG;",
+      "process.env.AGETOR_DATA_DIR = ROOT;",
+      'for (const [k, d] of [["CODEX_HOME", "codex"]] as const) {',
+      "  process.env[k] = path.join(ROOT, d);",
+      "}",
+    ].join("\n");
+    expect([...pinsOf(pins)].sort()).toEqual([...PINNED].sort());
   });
 
   test("planUnits keeps every file, isolates slow/exclusive files, and respects batch limits", () => {

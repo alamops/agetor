@@ -1,13 +1,11 @@
 /**
  * TT8 — opt-in integration test that drives the REAL GitHub Copilot CLI binary
- * through agetor's own `buildCommand` + `spawnCopilotViaTmux`, against an
+ * through agetor's own `buildCommand` + `spawnCopilotOnHost` (a real agent host), against an
  * in-process fake OpenAI-compatible provider (BYOK). No GitHub auth, no
  * network, no billing.
  *
- * Skipped unless ALL of these hold:
- *   - `AGETOR_COPILOT_REAL_BIN` names an executable whose `--version` output
- *     contains "GitHub Copilot CLI"
- *   - `tmux` is on PATH
+ * Skipped unless `AGETOR_COPILOT_REAL_BIN` names an executable whose `--version` output contains
+ * "GitHub Copilot CLI".
  *
  *   AGETOR_COPILOT_REAL_BIN=/path/to/copilot bun test src/bun/copilot-real-binary.test.ts
  *
@@ -23,15 +21,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Harness, RunEventStream } from "../shared/types.ts";
 
-// db.ts captures AGETOR_DATA_DIR at first import (agents.ts and copilot-tmux.ts
-// import it). The dir holds the db singleton's open sqlite file for the whole
+// db.ts captures AGETOR_DATA_DIR at first import (agents.ts and copilot-exec.ts
+// reach it). The dir holds the db singleton's open sqlite file for the whole
 // run, so it is deliberately left for the OS to reap. Paths below are always
 // derived through the drivers' own helpers, never from this value, because
 // another test file in the same process may have imported db.ts first.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-copilot-tt8-db-"));
 
 const REAL_BIN = process.env.AGETOR_COPILOT_REAL_BIN?.trim() || "";
-const realTmux = Bun.which("tmux");
 
 function probeVersion(bin: string): string {
   if (!bin) return "";
@@ -43,11 +40,13 @@ function probeVersion(bin: string): string {
   }
 }
 const binVersion = probeVersion(REAL_BIN);
-const enabled = binVersion.includes("GitHub Copilot CLI") && realTmux !== null;
+const enabled = binVersion.includes("GitHub Copilot CLI");
 const suite = enabled ? describe : describe.skip;
 
 const { buildCommand } = await import("./agents.ts");
-const { COPILOT_LOGIN_STATUS_TEXT, copilotUsagePath, dropCopilotSession, spawnCopilotViaTmux } = await import("./copilot-tmux.ts");
+const { COPILOT_LOGIN_STATUS_TEXT, copilotUsagePath } = await import("./copilot-events.ts");
+const { spawnCopilotOnHost } = await import("./copilot-exec.ts");
+const { dataDir } = await import("./db-path.ts");
 const { FX_USAGE_STATUS_PREFIX } = await import("../shared/types.ts");
 const { startFakeCopilotProvider } = await import("./test-support/copilot-fake-provider.ts");
 import type { FakeProvider } from "./test-support/copilot-fake-provider.ts";
@@ -62,30 +61,29 @@ const TURN_T = 120_000;
 
 suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
   let provider: FakeProvider;
-  let prevTmuxBin: string | undefined;
   let prevCopilotBin: string | undefined;
-  const taskIds: string[] = [];
+  let prevGuard: string | undefined;
+  const hosted: Array<{ kill(): void }> = [];
 
   beforeAll(() => {
-    // Other test files in the same process leak AGETOR_TMUX_BIN=/bin/echo.
-    prevTmuxBin = process.env.AGETOR_TMUX_BIN;
     prevCopilotBin = process.env.AGETOR_COPILOT_BIN;
-    process.env.AGETOR_TMUX_BIN = realTmux!;
     process.env.AGETOR_COPILOT_BIN = REAL_BIN;
+    // This opt-in suite runs a real CLI on purpose, against the fake provider below.
+    prevGuard = process.env.AGETOR_TEST_NO_REAL_AGENTS;
+    delete process.env.AGETOR_TEST_NO_REAL_AGENTS;
     provider = startFakeCopilotProvider({ slowMs: 60_000 });
   });
 
   afterAll(async () => {
     await provider.stop();
-    if (prevTmuxBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevTmuxBin;
     if (prevCopilotBin === undefined) delete process.env.AGETOR_COPILOT_BIN;
     else process.env.AGETOR_COPILOT_BIN = prevCopilotBin;
+    if (prevGuard !== undefined) process.env.AGETOR_TEST_NO_REAL_AGENTS = prevGuard;
     rmSync(scratch, { recursive: true, force: true });
   });
 
   afterEach(async () => {
-    for (const id of taskIds.splice(0)) await dropCopilotSession(id);
+    for (const agent of hosted.splice(0)) agent.kill();
   });
 
   function byokEnv(): Record<string, string> {
@@ -117,8 +115,8 @@ suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
     cwd: string;
     /** Harness env map; defaults to the BYOK provider env. */
     harnessEnv?: Record<string, string>;
-    /** Extra pane env layered over the built command's (e.g. an isolated HOME). */
-    paneEnv?: Record<string, string>;
+    /** Extra env layered over the built command's (e.g. an isolated HOME). */
+    extraEnv?: Record<string, string>;
     /** Multi-repository checkouts, passed as `--add-dir` like the orchestrator does. */
     extraDirectories?: string[];
   }
@@ -128,7 +126,6 @@ suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
     const taskId = t.taskId ?? `tt8${suffix}00`;
     const runId = `run-tt8-${suffix}`;
     const sessionId = t.sessionId ?? randomUUID();
-    if (!taskIds.includes(taskId)) taskIds.push(taskId);
     const harness: Harness = {
       id: "copilot",
       kind: "copilot",
@@ -149,19 +146,24 @@ suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
       ...(t.extraDirectories ? { extraDirectories: t.extraDirectories } : {}),
     });
     const chunks: Chunk[] = [];
-    const agentP = spawnCopilotViaTmux({
+    const agentP = spawnCopilotOnHost({
+      dataDir,
       taskId,
       runId,
       argv: cmd.cmd,
-      env: { ...(cmd.env ?? {}), ...(t.paneEnv ?? {}) },
+      env: { ...(cmd.env ?? {}), ...(t.extraEnv ?? {}) },
       cwd: t.cwd,
       promptText: t.prompt,
+      messageId: `msg-${runId}`,
       onChunk: (stream, data, lineUuid) => chunks.push({ stream, data, lineUuid }),
       sessionId,
       copilotHome: t.home,
       mode,
       model: MODEL,
       stripClassicTokens: cmd.stripClassicTokens ?? [],
+    }).then((agent) => {
+      hosted.push(agent);
+      return agent;
     });
     return { taskId, runId, sessionId, chunks, agentP, cmd };
   }
@@ -370,7 +372,7 @@ suite(`copilot real binary (${binVersion.trim().split("\n")[0] ?? ""})`, () => {
     const r = await runTurn({
       prompt: "say hi",
       harnessEnv: { COPILOT_AUTO_UPDATE: "false", GH_TOKEN: "", GITHUB_TOKEN: "", COPILOT_GITHUB_TOKEN: "" },
-      paneEnv: { HOME: isolatedHome },
+      extraEnv: { HOME: isolatedHome },
       ...ws,
     });
     expect(r.code).not.toBe(0);

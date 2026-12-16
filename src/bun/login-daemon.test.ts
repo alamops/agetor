@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -25,6 +25,7 @@ import {
   type CoreCreds,
 } from "./core-creds.ts";
 import { readLoginDaemonState, requestSupervisorStop } from "./login-daemon-state.ts";
+import { readProcId } from "./host/process-tree.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
 /**
@@ -130,8 +131,7 @@ function env(dir: string, port: number, bundle: string, handoffGraceMs = 8000): 
     AGETOR_LOGIN_ITEM_LABEL: "test.agetor.daemon",
     AGETOR_LOGIN_DAEMON_TICK_MS: "200",
     AGETOR_LOGIN_DAEMON_HANDOFF_GRACE_MS: String(handoffGraceMs),
-    // Keep the core off the real machine: no tmux, no CLIs, no notifications.
-    AGETOR_TMUX_BIN: "/bin/echo",
+    // Keep the core off the real machine: no CLIs, no notifications.
     AGETOR_CLAUDE_DRIVER: "fake",
     AGETOR_CODEX_DRIVER: "fake",
     AGETOR_CODEX_BIN: "/bin/echo",
@@ -321,6 +321,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(
     try {
       await until("state parked", () => readLoginDaemonState(dir)?.state === "parked");
       expect(readLoginDaemonState(dir)?.corePid).toBeNull();
+      // The record carries the supervisor's own process identity, the form `endVerified` compares.
+      const self = await readProcId(sup.pid);
+      expect(self).not.toBeNull();
+      expect(self).not.toBe("lookup-failed");
+      expect(readLoginDaemonState(dir)?.procStart).toBe((self as { start: string }).start);
+      expect(readLoginDaemonState(dir)?.procCmd).toBe((self as { cmd: string }).cmd);
       // Let several ticks pass while parked, then look for any database file.
       await Bun.sleep(1500);
       expect(readLoginDaemonState(dir)?.state).toBe("parked");

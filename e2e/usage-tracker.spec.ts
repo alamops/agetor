@@ -18,10 +18,10 @@ import type { HarnessQuota } from "../src/shared/types.ts";
  * turns that row into the `usage` state the bar renders from.
  *
  * Only the built-in `claude-code` harness is enabled by default (see
- * migration 038's seed data), and `AGETOR_CLAUDE_BIN`/`AGETOR_TMUX_BIN`
- * point at `/bin/echo` in every worker's backend (e2e/fixtures.ts), so its
+ * migration 038's seed data), and `AGETOR_CLAUDE_BIN`
+ * points at `/bin/echo` in every worker's backend (e2e/fixtures.ts), so its
  * account is deterministically available — no dependency on a real
- * `claude`/`tmux` install on the machine running these tests. The other
+ * `claude` install on the machine running these tests. The other
  * built-ins seeded by migration 046 (`codex`, `cursor`, `gemini`, `fx`) ship
  * `enabled=0` and `visibleTopbarAgents` (src/mainview/lib/usage.ts) keeps the
  * bar's model to enabled harnesses only, so none of them gets a row in the

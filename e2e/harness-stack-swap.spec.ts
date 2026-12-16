@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import {
@@ -186,12 +186,14 @@ test.describe("harness-stack swap", () => {
     // The conversation itself moved: the successor resumes the transferred
     // session id and the copied transcript exists under the backup's home.
     expect(runs[1]!.claude_session_id).toBe(`fake-swap-${taskId}`);
+    // Claude runs with the resolved directory as its cwd (macOS reaches its temp folder through a symlink), so the
+    // transcript folder is named after the real path.
     const copied = path.join(
       backend.dataDir,
       "harnesses",
       b,
       "projects",
-      backend.dataDir.replace(/[^a-zA-Z0-9]/g, "-"),
+      realpathSync(backend.dataDir).replace(/[^a-zA-Z0-9]/g, "-"),
       `fake-swap-${taskId}.jsonl`,
     );
     expect(existsSync(copied)).toBe(true);

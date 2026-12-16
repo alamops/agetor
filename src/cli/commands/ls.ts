@@ -117,7 +117,7 @@ export async function cmdLs(
     return;
   }
   // `GET /harness-stacks` is a plain DB read. Deliberately not `/harnesses`:
-  // that route probes every harness's CLI (model catalogs, login, tmux), a
+  // that route probes every harness's CLI (model catalogs, login), a
   // fan-out `ls` must not trigger just to render a `2/3` suffix. Fall back to
   // the combined payload only for an older daemon without the stacks route.
   const stacksPayload = typeof client.listHarnessStacks === "function"

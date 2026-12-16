@@ -85,7 +85,7 @@ describe("basic tool turn (v2-http-tool-turn)", () => {
   });
 });
 
-describe("shape compatibility with the tmux mapper", () => {
+describe("shape compatibility with the one-shot `run` mapper (mapOpencodePart, still used by opencode-run-events.ts and opencode-export.ts)", () => {
   const { chunks } = run("v2-http-tool-turn.jsonl");
 
   test("tool_use / tool_result / assistant data are byte-identical to mapOpencodePart for the equivalent part", () => {
@@ -96,16 +96,16 @@ describe("shape compatibility with the tmux mapper", () => {
       tool: "shell",
       state: { status: "completed", input: { command: "echo hi" }, output: "hi\n", title: "shell" },
     };
-    const [tmuxUse, tmuxResult] = mapOpencodePart(part).chunks;
-    expect(chunks[0]!.stream).toBe(tmuxUse!.stream);
-    expect(chunks[0]!.data).toBe(tmuxUse!.data);
-    expect(chunks[1]!.stream).toBe(tmuxResult!.stream);
-    expect(chunks[1]!.data).toBe(tmuxResult!.data);
-    const [tmuxText] = mapOpencodePart({ type: "text", id: "prt_t", text: "OK" }).chunks;
-    expect(chunks[3]).toMatchObject({ stream: tmuxText!.stream, data: tmuxText!.data });
+    const [runUse, runResult] = mapOpencodePart(part).chunks;
+    expect(chunks[0]!.stream).toBe(runUse!.stream);
+    expect(chunks[0]!.data).toBe(runUse!.data);
+    expect(chunks[1]!.stream).toBe(runResult!.stream);
+    expect(chunks[1]!.data).toBe(runResult!.data);
+    const [runText] = mapOpencodePart({ type: "text", id: "prt_t", text: "OK" }).chunks;
+    expect(chunks[3]).toMatchObject({ stream: runText!.stream, data: runText!.data });
   });
 
-  test("a failed tool is byte-identical to the tmux error part", () => {
+  test("a failed tool is byte-identical to the `run` mapper's error part", () => {
     const m = createOpencodeEventMapper({ sessionId: "ses_s" });
     m.feed({ type: "session.tool.input.started", data: { sessionID: "ses_s", assistantMessageID: "msg_a", id: "call_1", name: "read" } });
     const [, res] = [
@@ -116,15 +116,15 @@ describe("shape compatibility with the tmux mapper", () => {
     expect(res!.data).toBe(mapOpencodePart(part).chunks[1]!.data);
   });
 
-  test("thinking data equals the tmux reasoning chunk", () => {
+  test("thinking data equals the `run` mapper's reasoning chunk", () => {
     const m = createOpencodeEventMapper({ sessionId: "ses_s" });
     const [c] = m.feed({ type: "session.reasoning.ended", data: { sessionID: "ses_s", assistantMessageID: "msg_a", ordinal: 0, text: "hmm" } });
     const [t] = mapOpencodePart({ type: "reasoning", id: "prt_r", text: "hmm" }).chunks;
     expect(c).toMatchObject({ stream: t!.stream, data: t!.data });
   });
 
-  test("the usage status line equals the tmux step_finish line for the same tokens", () => {
-    // The tmux mapper builds its line from exactly these two helpers.
+  test("the usage status line equals the `run` mapper's step_finish line for the same tokens", () => {
+    // The `run` mapper builds its line from exactly these two helpers.
     const expected = FX_USAGE_STATUS_PREFIX + JSON.stringify(opencodeUsagePayload({ input: 12596, output: 39, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0.0019127999999999999 }));
     expect(chunks.find(isUsage)!.data).toBe(expected);
   });
@@ -650,11 +650,11 @@ describe("usage only for completed messages (R-S7)", () => {
 });
 
 describe("db-free module graph (R-S8)", () => {
-  test("opencode-events.ts and opencode-map-helpers.ts import neither db.ts nor the tmux driver", () => {
+  test("opencode-events.ts and opencode-map-helpers.ts import neither db.ts nor a driver", () => {
     for (const f of ["opencode-events.ts", "opencode-map-helpers.ts"]) {
       const src = readFileSync(path.join(import.meta.dir, f), "utf8");
       const imports = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]!);
-      expect(imports.filter((i) => /db\.ts|opencode-tmux|claude-tmux|core-spawn|orchestrator/.test(i))).toEqual([]);
+      expect(imports.filter((i) => /db\.ts|opencode-run|core-spawn|orchestrator/.test(i))).toEqual([]);
     }
   });
 });

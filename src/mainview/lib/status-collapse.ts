@@ -7,11 +7,11 @@
 // `status` chunk — so a long-running task's `run_events` history can carry
 // many identical `permission-mode: auto` chips in a row, one per turn, even
 // though the mode never actually changed. The server now emits these
-// on-change only (see `mapParsedEventToChunks` in `claude-tmux.ts`), which
+// on-change only (see `mapParsedEventToChunks` in `claude-transcript.ts`), which
 // stops NEW spam, but it can't rewrite history that's already persisted.
 //
-// session hibernated: a tmux 3.6a bug in `probeSessionActivity`'s
-// `display-message` probe made it report every session as "never attached,
+// session hibernated: a bug in an earlier build's `probeSessionActivity`
+// status probe made it report every session as "never attached,
 // idle since 1970" regardless of actual state, so the idle-session reaper
 // re-reaped (and re-appended the hibernate breadcrumb for) the same
 // finished task on every 5-minute sweep — up to 50 consecutive identical
@@ -43,7 +43,7 @@ const HIBERNATE_PREFIX = "session hibernated after ";
  * creates new events before it can idle out again), so only truly
  * back-to-back identical chips are reaper spam — any intervening event, even
  * an unrelated status line, means the next one is real and must be kept.
- * Reaper spam is always same-run consecutive (`reapIdleSessions` appends to
+ * Reaper spam is always same-run consecutive (the idle reaper of an earlier build, now gone, appended to
  * the task's newest run), which is why the rule requires a matching `runId`:
  * the main tab's JSONL-rebuild path re-stamps a rebuilt run's events with
  * synthetic clustered timestamps and keeps only `status` events from live

@@ -7,7 +7,8 @@
 #   git tag windows-build-1.2.4 && git push origin windows-build-1.2.4
 #
 # The release tag is `v<package.json version>`; the job builds the installer,
-# updater bundle/manifest and the standalone CLI, verifies the CLI checksum and
+# updater bundle/manifest and the standalone CLI, verifies the app layout
+# (`scripts/verify-release.ts --windows-layout`) and the CLI checksum, and
 # adds the Windows assets to that release. upload-release.ts replaces only the
 # asset names this build produces, so the macOS DMG/tarball on the same release
 # are preserved.
@@ -70,6 +71,12 @@ jobs:
           bun run build:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           bun run build:cli
+          exit $LASTEXITCODE
+
+      - name: Verify the Windows app layout
+        shell: pwsh
+        run: |
+          bun scripts/verify-release.ts --windows-layout build-win/stable-win-x64/Agetor --channel stable
           exit $LASTEXITCODE
 
       - name: Verify the CLI checksum

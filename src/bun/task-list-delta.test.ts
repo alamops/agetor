@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -340,7 +340,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("an interaction card registers and resolves through the delta", async () => {
     const a = makeTask();
     const first = await getDelta("");
-    const req = interactions.registerScrapedAskQuestions({
+    const req = interactions.registerAskQuestions({
       taskId: a,
       runId: "run-x",
       questions: [{ question: "Pick", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }],
@@ -350,7 +350,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
     expect(d1.decorations[a]?.pendingInteractions).toBe(1);
     expect(d1.snapshot).toBe(false);
     expect(d1.tasks).toEqual([]);
-    interactions.resolveScrapedAskQuestions(req.id);
+    interactions.resolveAskQuestions(req.id);
     const d2 = await getDelta("", d1.cursor);
     expect(d2.decorations[a]?.pendingInteractions).toBe(0);
   });
@@ -372,7 +372,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
     const step = makeTask(null, { pipelineParentId: parent });
     interactions.notePipelineParent(step, parent);
     const first = await getDelta("");
-    interactions.registerScrapedAskQuestions({
+    interactions.registerAskQuestions({
       taskId: step,
       runId: "run-x",
       questions: [{ question: "Pick", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }],

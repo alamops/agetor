@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -220,7 +220,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a registry record that appears during the tran
     readRegistry: () => {
       probes.push(appeared ? 1 : 0);
       return appeared
-        ? [{ sessionId, pid: 42, procStart: "Thu Oct 16 12:00:00 2026", kind: null, tmux: null }]
+        ? [{ sessionId, pid: 42, procStart: "Thu Oct 16 12:00:00 2026", kind: null }]
         : [];
     },
     pidAlive: () => true,

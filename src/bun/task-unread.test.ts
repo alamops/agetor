@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -14,13 +14,12 @@ import type { Task } from "../shared/types.ts";
 // race with a sibling test file that already imported db.ts (see the same
 // convention in orchestrator.test.ts / task-events.test.ts). The claude fake
 // driver env vars steer the orchestrator-integration tests below through an
-// in-process fake instead of tmux + a real CLI; setting them here (rather
+// in-process fake instead of a real CLI; setting them here (rather
 // than inside those test bodies) matches task-events.test.ts's rationale —
 // AGETOR_CLAUDE_DRIVER=fake is harmless for every other test in this file.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-task-unread-"));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 // Unique port, distinct from every other *.test.ts file's AGETOR_API_PORT
 // (see the convention comment repeated across sibling *-endpoint.test.ts
@@ -373,7 +372,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a run that never emits an assistant chunk (use
 
     // Default fake driver: onChunk("user", prompt) fires synchronously at
     // spawn (real makeChunkHandler code path — the exact same closure a real
-    // claude-tmux run would use), then onChunk("stdout", ...) at ~5ms, then
+    // real claude run would use), then onChunk("stdout", ...) at ~5ms, then
     // onChunk("status", "turn complete") + resolveDone(0) at ~20ms. None of
     // "user"/"stdout"/"status" are the "assistant" stream the detector keys
     // on, so the watermark should never move.

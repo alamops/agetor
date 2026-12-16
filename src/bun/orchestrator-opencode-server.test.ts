@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,7 +12,7 @@ import type { Run, Task } from "../shared/types.ts";
 // The orchestrator's wiring of the OpenCode v2 server driver
 // (docs/plans/opencode-server-driver.md, T11): the REAL driver, hub and server
 // manager against the fake OpenCode server (`fixtures/opencode/fake-serve.ts`,
-// hosted by the stub binary as a child of this process, no tmux). Covers
+// hosted by the stub binary as a child of this process). Covers
 // start, steer, queued steer, Stop, restart reattach, server wake (its
 // deferral, and plan R3: a wake after a Stop or onto a parked card runs, one
 // with no card is interrupted), the transports that must NOT take the server
@@ -26,6 +26,15 @@ setDefaultTimeout(60_000);
 // db.ts captures AGETOR_DATA_DIR at first import: top level, before any import of it.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-opencode-orch-server-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
+// The "kill switch" and "OpenCode 1.x" cases start a real one-shot host: HOME and the other agents' folders are this file's own (S40).
+const { snapshotTestEnv } = await import("./test-data-dir.ts");
+const restorePins = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
+if (!AGETOR_WINDOWS_SKIP) {
+  process.env.HOME = path.join(DATA_DIR, "home");
+  process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
+  process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
+  for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) mkdirSync(d, { recursive: true });
+}
 
 const savedEnv: Record<string, string | undefined> = {};
 function setEnv(k: string, v: string | undefined): void {
@@ -38,7 +47,7 @@ const STUB_BIN = path.resolve(import.meta.dir, "fixtures/opencode/stub-opencode.
 const WORKDIR = path.join(DATA_DIR, "work");
 mkdirSync(WORKDIR, { recursive: true });
 
-/** A binary that answers `--version` / `auth` like an OpenCode 1.x build (the tmux path is chosen, never launched). */
+/** A binary that answers `--version` / `auth` like an OpenCode 1.x build (the one-shot `run` path is chosen). */
 const V1_BIN = path.join(DATA_DIR, "opencode-v1");
 writeFileSync(V1_BIN, ['#!/bin/sh', 'if [ "$1" = "--version" ]; then echo "1.19.4"; exit 0; fi', 'if [ "$1" = "auth" ]; then echo "[]"; exit 0; fi', "exit 0", ""].join("\n"));
 chmodSync(V1_BIN, 0o755);
@@ -47,10 +56,6 @@ const SLOW_VERSION_FLAG = path.join(DATA_DIR, "slow-version");
 const SLOW_VERSION_BIN = path.join(DATA_DIR, "opencode-slow-version");
 writeFileSync(SLOW_VERSION_BIN, ["#!/bin/sh", `if [ "$1" = "--version" ] && [ -f "${SLOW_VERSION_FLAG}" ]; then sleep 3; fi`, `exec "${STUB_BIN}" "$@"`, ""].join("\n"));
 chmodSync(SLOW_VERSION_BIN, 0o755);
-/** A tmux that refuses everything: a launch through the legacy driver fails at once, after its breadcrumb is written. */
-const NO_TMUX = path.join(DATA_DIR, "tmux-refuses");
-writeFileSync(NO_TMUX, "#!/bin/sh\nexit 1\n");
-chmodSync(NO_TMUX, 0o755);
 
 let db: typeof import("./db.ts");
 let orch: typeof import("./orchestrator.ts");
@@ -66,7 +71,7 @@ let fakeMarkers: typeof import("./fixtures/opencode/fake-serve.ts").FAKE_OC_MARK
 let restoreHarnesses: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
-  // Other files in this process leave their own values behind (the fake driver, a fake tmux, a stub bin).
+  // Other files in this process leave their own values behind (the fake driver, a stub bin).
   setEnv("AGETOR_OPENCODE_DRIVER", undefined);
   setEnv("AGETOR_OPENCODE_TRANSPORT", undefined);
   setEnv("AGETOR_OPENCODE_BIN", STUB_BIN);
@@ -75,9 +80,6 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   setEnv("FAKE_OC_SPEED", "0.1");
   // Well under the hub's 45 s stall watchdog, so a quiet stream is never read as stalled.
   setEnv("FAKE_OC_HEARTBEAT_MS", "2000");
-  // Sibling files leave a fake tmux (often /bin/echo) behind: this file's
-  // servers run on the direct host, and the legacy-path tests pin their own.
-  setEnv("AGETOR_TMUX_BIN", undefined);
   db = await import("./db.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -108,6 +110,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   serverMod.__forTest.reapDirect();
   serverMod.__forTest.forget();
   restoreHarnesses?.();
+  restorePins();
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -122,7 +125,7 @@ const HARNESS_IDS = [
   "opencode-cold2", "opencode-cold3", "opencode-slow", "opencode-crash", "opencode-s1",
   "opencode-r4", "opencode-r4b", "opencode-r4c", "opencode-sf1", "opencode-sf3", "opencode-sf5", "opencode-stuck", "opencode-crash2", "opencode-gone",
   "opencode-k3", "opencode-k3b", "opencode-k3c", "opencode-k3d", "opencode-k3e", "opencode-k3f", "opencode-blind", "opencode-stuck2",
-  "opencode-ts1", "opencode-ts2", "opencode-ts3", "opencode-ts4", "opencode-mint",
+  "opencode-ts1", "opencode-ts2", "opencode-ts3", "opencode-ts4", "opencode-mint", "opencode-m16",
 ];
 /** A fake running at this speed answers slowly enough that an interrupt sent at an execution's start always lands before it ends. */
 const R4_SPEED = "50";
@@ -532,7 +535,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a wake after the user's Stop becomes an agent 
     const woke = runsOf(task.id)[expected - 1]!;
     expect(woke.origin).toBe("agent");
     expect(woke.opencodeSessionId).toBe(sid);
-    expect(woke.tmuxSession).toBeNull(); // a server turn has no tmux session of its own
+    expect(woke.tmuxSession).toBeNull(); // a server turn has no session name of its own
     expect(db.tasks.get(task.id)!.column).toBe("running");
     expect(db.tasks.get(task.id)!.runId).toBe(woke.id);
     await waitFor(() => eventsOf(woke.id, "tool_use").length > 0, 30_000, "the woken turn's tool step");
@@ -570,6 +573,54 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a live turn with a background subagent
     expect(runsOf(task.id).some((r) => r.origin === "agent")).toBe(false);
   } finally {
     await serverMod.stopOpencodeServer("opencode-r4");
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("M16: POST /tasks/:id/subagents/:subId/stop interrupts the OpenCode child session; the main turn goes on and the child's notice is the Stop's tail", async () => {
+  addSlowHarness("opencode-m16");
+  const port = 4469;
+  const savedPort = process.env.AGETOR_API_PORT;
+  process.env.AGETOR_API_PORT = String(port);
+  const { startApiServer, API_TOKEN } = await import("./server.ts");
+  const api = startApiServer() as unknown as { stop: () => void };
+  const post = (p: string) => fetch(`http://127.0.0.1:${port}${p}`, { method: "POST", headers: { authorization: `Bearer ${API_TOKEN}` } });
+  try {
+    const task = await newTask({ prompt: `launch ${fakeMarkers.bgslow}`, agent: "opencode-m16" });
+    const first = await start(task);
+    await waitFor(() => eventsOf(first, "tool_use").length >= 2, 60_000, "the parent's own shell step");
+    await waitFor(() => db.subagents.listForTask(task.id).some((x) => x.status === "running"), 30_000, "the background child");
+    const sid = sessionOf(task.id)!;
+    const row = db.subagents.listForTask(task.id).find((x) => x.status === "running")!;
+    expect(row.parentKind).toBe("opencode_subagent");
+    const [child] = await subagentsMod.listOpenOpencodeChildSessions(task.id);
+    expect(child).toBeDefined();
+    expect(child! in (await serverClient("opencode-m16").activeSessions())).toBe(true);
+
+    expect((await post(`/tasks/${task.id}/subagents/no-such-row/stop`)).status).toBe(404);
+    const res = await post(`/tasks/${task.id}/subagents/${row.id}/stop`);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(res.status).toBe(200);
+    // The child's session was interrupted through the server, after it was noted as agetor's own Stop (R4).
+    await expectInterrupted(child!, "opencode-m16");
+    expect(await subagentsMod.wasOpencodeChildStoppedByAgetor(child!)).toBe(true);
+    await waitFor(() => db.subagents.listForTask(task.id).every((x) => x.status !== "running"), 20_000, "the child row");
+    // The main turn goes on: the run is not cancelled, and the child's "cancelled" notice is read as the Stop's tail.
+    expect(db.runs.get(first)!.status).not.toBe("cancelled");
+    const notices = await cancelledNotices(sid, "opencode-m16");
+    expect(notices.delivered.length + notices.parked).toBe(1);
+    expect(wakesOf(sid)).not.toContain("minted");
+    // Stopped already: not running any more.
+    expect((await post(`/tasks/${task.id}/subagents/${row.id}/stop`)).status).toBe(409);
+    expect(await orch.cancelRun(first)).toBe(true);
+    // The Stop settles the run a moment after the call returns. Stopping the server under it would leave a `running`
+    // row that the restart tests below count as an orphan.
+    await settled(task.id);
+    expect(db.runs.get(first)!.status).toBe("cancelled");
+  } finally {
+    api.stop();
+    if (savedPort === undefined) delete process.env.AGETOR_API_PORT;
+    else process.env.AGETOR_API_PORT = savedPort;
+    await serverMod.stopOpencodeServer("opencode-m16");
   }
 });
 
@@ -811,7 +862,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop during a follow-up's pending spawn, with 
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot linger candidates: a recently orphaned child counts, one orphaned past the re-check window does not", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot linger candidates: an orphaned child counts at any age (no clock ends the following, P21)", async () => {
   const task = await newTask({ prompt: "quick" });
   const runId = await start(task);
   await settled(task.id);
@@ -819,13 +870,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot linger candidates: a recently orphaned ch
   const child = `ses_lingerchild${task.id.replace(/-/g, "").slice(0, 12)}`;
   await subagentsMod.registerOpencodeChildSession({ taskId: task.id, runId, parentSessionId: sid, childSessionId: child, depth: 1, background: true });
   const now = Date.now();
-  const mine = async () => (await orch.__opencodeServerForTest.lingerCandidates([], now)).filter((c) => c.taskId === task.id);
-  db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "orphaned", now - subagentsMod.ORPHAN_RECHECK_MAX_AGE_MS - 1000);
-  expect(await mine()).toEqual([]);
+  const mine = async () => (await orch.__opencodeServerForTest.lingerCandidates([])).filter((c) => c.taskId === task.id);
+  const expected = [{ taskId: task.id, runId, harnessId: "opencode", sessionId: sid }];
+  db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "orphaned", now - 7 * 24 * 60 * 60 * 1000);
+  expect(await mine()).toEqual(expected);
   db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "orphaned", now - 60_000);
-  expect(await mine()).toEqual([{ taskId: task.id, runId, harnessId: "opencode", sessionId: sid }]);
+  expect(await mine()).toEqual(expected);
   // A task with a run still running is reattached instead, never lingered.
-  expect((await orch.__opencodeServerForTest.lingerCandidates([task.id], now)).filter((c) => c.taskId === task.id)).toEqual([]);
+  expect((await orch.__opencodeServerForTest.lingerCandidates([task.id])).filter((c) => c.taskId === task.id)).toEqual([]);
   db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "failed", now);
 });
 
@@ -886,7 +938,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("restart with changed harness settings: the rea
   const runId = await start(task);
   await waitFor(() => pending(task.id).length === 1, 30_000, "the permission card");
   const before = serverMod.getOpencodeServer("opencode-fp2")!;
-  expect(db.runs.get(runId)!.tmuxSession).toBeNull(); // a server turn has no tmux session of its own
+  expect(db.runs.get(runId)!.tmuxSession).toBeNull(); // a server turn has no session name of its own
   orch.stopOpencodeServerDriver();
   interactions.__testing.reset();
   serverMod.__forTest.forget();
@@ -1056,8 +1108,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("delete with a permission card open cancels the
   await expectInterrupted(sid);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("the kill switch sends an OpenCode 2 turn down the legacy tmux path (no server, breadcrumb without agetor)", async () => {
-  setEnv("AGETOR_TMUX_BIN", NO_TMUX);
+test.skipIf(AGETOR_WINDOWS_SKIP)("the kill switch sends an OpenCode 2 turn down the one-shot `run` path (no server, breadcrumb without agetor)", async () => {
   setEnv("AGETOR_OPENCODE_TRANSPORT", "run");
   try {
     db.harnesses.insert({ id: "opencode-ks", kind: "opencode", label: "OpenCode (kill switch)", bin: STUB_BIN });
@@ -1073,25 +1124,19 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the kill switch sends an OpenCode 2 turn down 
     expect(statusOf(runId).some((l) => l.includes("Ask mode needs OpenCode 2"))).toBe(false);
   } finally {
     setEnv("AGETOR_OPENCODE_TRANSPORT", undefined);
-    setEnv("AGETOR_TMUX_BIN", undefined);
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("an OpenCode 1.x CLI takes the tmux path; Ask there runs without approvals and says so", async () => {
-  setEnv("AGETOR_TMUX_BIN", NO_TMUX);
-  try {
-    db.harnesses.insert({ id: "opencode-v1", kind: "opencode", label: "OpenCode 1", bin: V1_BIN });
-    db.harnesses.setEnabled("opencode-v1", true);
-    const task = await newTask({ agent: "opencode-v1", mode: "ask" });
-    const res = await orch.startTask(task.id);
-    const runId = "runId" in res ? res.runId : (db.runs.listForTask(task.id)[0]?.id ?? "");
-    await settled(task.id);
-    expect(statusOf(runId)[0]).toMatch(/^opencode 1\.x · server=n\/a · /);
-    expect(statusOf(runId).some((s) => s.includes("Ask mode needs OpenCode 2"))).toBe(true);
-    expect(serverMod.getOpencodeServer("opencode-v1")).toBeNull();
-  } finally {
-    setEnv("AGETOR_TMUX_BIN", undefined);
-  }
+test.skipIf(AGETOR_WINDOWS_SKIP)("an OpenCode 1.x CLI takes the one-shot `run` path; Ask there runs without approvals and says so", async () => {
+  db.harnesses.insert({ id: "opencode-v1", kind: "opencode", label: "OpenCode 1", bin: V1_BIN });
+  db.harnesses.setEnabled("opencode-v1", true);
+  const task = await newTask({ agent: "opencode-v1", mode: "ask" });
+  const res = await orch.startTask(task.id);
+  const runId = "runId" in res ? res.runId : (db.runs.listForTask(task.id)[0]?.id ?? "");
+  await settled(task.id);
+  expect(statusOf(runId)[0]).toMatch(/^opencode 1\.x · server=n\/a · /);
+  expect(statusOf(runId).some((s) => s.includes("Ask mode needs OpenCode 2"))).toBe(true);
+  expect(serverMod.getOpencodeServer("opencode-v1")).toBeNull();
 });
 
 /* ── A Stop's undelivered steers (K3), the wake input rebuild, the persisted watch ── */
@@ -1105,7 +1150,7 @@ function installedRequeueHandler(): (a: { taskId: string; runId: string; texts: 
   return h;
 }
 /** Wrap the installed handler; `after` sees the task right after the orchestrator handled the call. Returns the restore. */
-function watchRequeue(after: (a: { taskId: string; runId: string; texts: string[]; uncertain: string[] }) => void): () => void {
+function watchRequeue(after: (a: { taskId: string; runId: string; texts: string[]; uncertain: string[] }) => void | Promise<void>): () => void {
   const prev = installedRequeueHandler();
   driverMod.setOpencodeSteerRequeueHandler((a) => {
     prev(a);
@@ -1149,7 +1194,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
     await orch.pendingTeardown(archived.task.id);
     await requeue({ taskId: archived.task.id, runId: archived.runId, texts: ["ARCH-P"], uncertain: ["ARCH-U"] });
     expect(runsOf(archived.task.id)).toHaveLength(1);
-    expect(orch.__opencodeServerForTest.queuedFollowUps(archived.task.id)).toBe(0);
+    expect(await orch.__opencodeServerForTest.queuedFollowUps(archived.task.id)).toBe(0);
     expect(backlogTexts(archived.task.id)).toEqual(["ARCH-P", "ARCH-U"]);
     expect(statusOf(archived.runId)).toContain("2 undelivered messages not sent — the task was archived; saved to your backlog, resend from the tray");
 
@@ -1167,7 +1212,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
       await held;
     }
 
-    // The process is exiting: the tray, never a turn that would be cut off.
+    // The process is exiting: no turn that would be cut off, and no tray either (M11): the message stays queued for the next owner's boot pump.
     const frozen = await finishedTask("opencode-k3");
     await orch.freezeLaunches();
     try {
@@ -1176,7 +1221,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
       orch.__resetLaunchFreezeForTest();
     }
     expect(runsOf(frozen.task.id)).toHaveLength(1);
-    expect(backlogTexts(frozen.task.id)).toEqual(["FROZEN-P"]);
+    expect(backlogTexts(frozen.task.id)).toEqual([]);
+    expect(await orch.__opencodeServerForTest.queuedFollowUps(frozen.task.id)).toBe(1);
 
     // Switched to another OpenCode harness since the stopped run: the tray, not a turn on the new harness.
     const switched = await finishedTask("opencode-k3");
@@ -1195,7 +1241,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
     try {
       await requeue({ taskId: doomed.task.id, runId: doomed.runId, texts: ["DEL-P"], uncertain: ["DEL-U"] });
       expect(runsOf(doomed.task.id)).toHaveLength(1);
-      expect(orch.__opencodeServerForTest.queuedFollowUps(doomed.task.id)).toBe(0);
+      expect(await orch.__opencodeServerForTest.queuedFollowUps(doomed.task.id)).toBe(0);
       expect(backlogTexts(doomed.task.id)).toEqual([]);
     } finally {
       releaseDelete();
@@ -1221,7 +1267,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive with Stop of a turn holding a steer Op
     await waitFor(() => doneHandled(runId), 20_000, "the done handler");
     expect(db.runs.get(runId)!.status).toBe("cancelled");
     expect(runsOf(task.id)).toHaveLength(1);
-    expect(orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
+    expect(await orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
     expect(db.tasks.get(task.id)!.archivedAt).not.toBeNull();
     expect(await serverClient("opencode-k3c").listInbox(sessionOf(task.id)!)).toEqual([]);
   } finally {
@@ -1232,9 +1278,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive with Stop of a turn holding a steer Op
 test.skipIf(AGETOR_WINDOWS_SKIP)("delete of a turn holding a steer OpenCode never delivered: the steer is dropped with the task, never queued or run", async () => {
   addHarness("opencode-k3d");
   const seen: { texts: string[]; queued: number; runs: number }[] = [];
-  const restore = watchRequeue((a) =>
-    seen.push({ texts: [...a.texts, ...a.uncertain], queued: orch.__opencodeServerForTest.queuedFollowUps(a.taskId), runs: db.runs.listForTask(a.taskId).length }),
-  );
+  const restore = watchRequeue(async (a) => {
+    seen.push({ texts: [...a.texts, ...a.uncertain], queued: await orch.__opencodeServerForTest.queuedFollowUps(a.taskId), runs: db.runs.listForTask(a.taskId).length });
+  });
   try {
     const task = await newTask({ prompt: `first ${fakeMarkers.slow}`, agent: "opencode-k3d" });
     const runId = await start(task);
@@ -1273,7 +1319,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a harness switch (to another OpenCode harness,
       await waitFor(() => backlogTexts(task.id).includes(text), 20_000, `the steer in the tray (${target})`);
       await waitFor(() => doneHandled(runId), 20_000, "the done handler");
       expect(runsOf(task.id)).toHaveLength(1);
-      expect(orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
+      expect(await orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
       expect(statusOf(runId)).toContain("undelivered message not sent — the task switched harness; saved to your backlog, resend from the tray");
     }
   } finally {
@@ -1662,4 +1708,28 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("busy gate: a failed harness read for a new car
     spy.mockRestore();
     warn.mockRestore();
   }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review S10: the session id is on the run row before the first prompt is posted", async () => {
+  const { getDbRpc } = await import("./db-rpc.ts");
+  const rpc = getDbRpc() as { call: (m: string, method: string, args: readonly unknown[]) => Promise<unknown> };
+  const original = rpc.call;
+  const writes: Array<{ promptedBeforeTheWrite: boolean }> = [];
+  rpc.call = async (m, method, args) => {
+    const sessionId = m === "runs" && method === "update" ? (args[1] as { opencodeSessionId?: string } | undefined)?.opencodeSessionId : undefined;
+    if (sessionId) {
+      await sleep(1_500); // a slow write: the database worker is busy
+      const sent = (await serverClient().listMessages(sessionId, { limit: 20, order: "asc" })).data as Array<{ type?: string }>;
+      writes.push({ promptedBeforeTheWrite: sent.some((x) => x.type === "user") });
+    }
+    return original.call(rpc, m, method, args);
+  };
+  try {
+    const task = await newTask({ prompt: "s10 first prompt" });
+    await start(task);
+    await settled(task.id);
+  } finally {
+    rpc.call = original;
+  }
+  expect(writes[0]).toEqual({ promptedBeforeTheWrite: false });
 });

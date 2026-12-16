@@ -12,7 +12,6 @@ import type {
 import type { Task, TmuxPromptAnswerBody } from "../../shared/types.ts";
 import {
   answerFlagsError,
-  askAnswerFailureText,
   askQuestionTakesText,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
@@ -24,12 +23,9 @@ import {
   OPENCODE_REJECT_REASON_PROMPT,
   OPENCODE_SKIP_CHOICE,
   parseAnswerArgs,
-  tmuxAnswerBody,
-  tmuxAnswerFailure,
-  tmuxCardKind,
-  tmuxCardRows,
-  tmuxCodeProblem,
-  TMUX_HELD_HINT,
+  claudeCardAnswerBody,
+  claudeCardAnswerFailure,
+  claudeCardRows,
   type OpencodeAskChoice,
   planOpencodePermissionReply,
   type AnswerArgs,
@@ -87,7 +83,7 @@ export async function cmdAnswer(args: string[], flags: Flags): Promise<void> {
       const ok = await answerAsk(client, req);
       if (!ok) return; // cancelled
     } else if (req.kind === "tmux_prompt") {
-      const ok = await answerTmux(client, req);
+      const ok = await answerClaudeCard(client, req);
       if (!ok) return;
     } else if (isOpencodePermission(req)) {
       const ok = await answerOpencodePermission(client, req, opts);
@@ -230,7 +226,7 @@ async function answerFormAsk(client: AgetorClient, req: AskQuestionsRequest, opt
   }
   try {
     const res = await client.answerAskQuestions(req.id, answers);
-    out(res.ok ? c.green("✓ answered") : c.red(askAnswerFailureText(res, "failed to answer")));
+    out(res.ok ? c.green("✓ answered") : c.red("failed to answer"));
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       out(c.dim("already being answered elsewhere"));
@@ -276,7 +272,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
       if (req.source === "cursor" && picks.includes(CURSOR_SKIP)) {
         try {
           const res = await client.answerAskQuestions(req.id, { skip: true });
-          out(res.ok ? c.green("✓ skipped") : c.red(askAnswerFailureText(res, "failed to skip")));
+          out(res.ok ? c.green("✓ skipped") : c.red("failed to skip"));
         } catch (e) {
           if (e instanceof ApiError && e.status === 409) {
             out(c.dim("already being answered elsewhere"));
@@ -312,7 +308,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
   }
   try {
     const res = await client.answerAskQuestions(req.id, answers);
-    out(res.ok ? c.green("✓ answered") : c.red(askAnswerFailureText(res, "failed to answer")));
+    out(res.ok ? c.green("✓ answered") : c.red("failed to answer"));
   } catch (e) {
     // 409: another client (the app, the TUI, a second `agetor answer`) is
     // answering this same card right now — nothing was sent on our behalf.
@@ -351,43 +347,24 @@ async function promptCustom(): Promise<string | null> {
   return (text as string).trim();
 }
 
-async function answerTmux(client: AgetorClient, req: TmuxPromptRequest): Promise<boolean> {
-  // The pane is third-party text (claude, and whatever claude printed): it goes
-  // through the terminal-text helper like every other stored string.
+async function answerClaudeCard(client: AgetorClient, req: TmuxPromptRequest): Promise<boolean> {
+  // The card text is third-party text (claude, and whatever claude printed): it goes through the terminal-text helper like
+  // every other stored string.
   out(c.dim(escapeFreeText(req.paneText)));
-  if (req.held === true) out(c.yellow(TMUX_HELD_HINT));
-  let body: TmuxPromptAnswerBody;
-  if (tmuxCardKind(req) === "code") {
-    // A password prompt keeps the code out of the scrollback, and out of the
-    // history of anything that records the screen.
-    const code = await p.password({
-      message: "Sign-in code (typed into Claude's prompt)",
-      validate: (v) => tmuxCodeProblem(v ?? "") ?? undefined,
-    });
-    if (p.isCancel(code)) return cancel();
-    body = { code: (code as string).trim() };
-  } else {
-    // Choice labels come from the pane: third-party text, escaped like the pane.
-    const options = tmuxCardRows(req).map((r) => ({ ...r, label: escapeFreeText(r.label) }));
-    const choice = await p.select({ message: "Choose", options });
-    if (p.isCancel(choice)) return cancel();
-    body = tmuxAnswerBody(choice as string);
-  }
+  // Choice labels are third-party text too, escaped like the card text.
+  const options = claudeCardRows(req).map((r) => ({ ...r, label: escapeFreeText(r.label) }));
+  const choice = await p.select({ message: "Choose", options });
+  if (p.isCancel(choice)) return cancel();
+  const body: TmuxPromptAnswerBody = claudeCardAnswerBody(choice as string);
   try {
     const res = await client.answerTmuxPrompt(req.id, body);
-    if (res.ok && res.held) {
-      // Claude refused the confirm and the card came back: it is still waiting.
-      out(c.yellow(`${TMUX_HELD_HINT} Run \`agetor answer\` again.`));
-    } else {
-      out(res.ok ? c.green("✓ answered") : c.red(escapeFreeText(res.error ?? "failed to answer")));
-    }
+    out(res.ok ? c.green("✓ answered") : c.red(escapeFreeText(res.error ?? "failed to answer")));
   } catch (e) {
-    // The route's refusal (409 the prompt changed or is being answered, 410 the
-    // session is gone, 400 invalid input) carries a fixed sentence that never
-    // quotes a typed code. Nothing was answered: exit nonzero, and stop here
-    // rather than walk on to the next card as if this one went through.
+    // The route's refusal (409 the prompt changed or is being answered, 410 the session is gone, 400 invalid input)
+    // carries a fixed sentence. Nothing was answered: exit nonzero, and stop here rather than walk on to the next card
+    // as if this one went through.
     if (e instanceof ApiError) {
-      out(c.red(escapeFreeText(tmuxAnswerFailure(e.status, e.message, e.body))));
+      out(c.red(escapeFreeText(claudeCardAnswerFailure(e.status, e.message, e.body))));
       process.exitCode = 1;
       return false;
     }
@@ -411,7 +388,7 @@ async function answerFx(client: AgetorClient, req: FxPermissionRequest): Promise
       { value: DISMISS, label: "Dismiss (reject)" },
     ],
   });
-  // Esc mirrors every sibling (answerAsk/answerTmux): it aborts the whole
+  // Esc mirrors every sibling (answerAsk/answerClaudeCard): it aborts the whole
   // `agetor answer` loop via cancel(), leaving the interaction pending —
   // only the explicit "Dismiss (reject)" row posts `{ cancel: true }`.
   if (p.isCancel(choice)) return cancel();

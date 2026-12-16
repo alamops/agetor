@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { quitDialogModel, quitTitlesPreview, type QuitRequestEvent } from "./quit-dialog.ts";
+import {
+  forceQuitTasksFor,
+  quitDialogModel,
+  quitTitlesPreview,
+  QUIT_COMPLETELY_NOTE,
+  QUIT_NO_CORE_NOTE,
+  type QuitRequestEvent,
+} from "./quit-dialog.ts";
 
 const ev = (over: Partial<QuitRequestEvent> = {}): QuitRequestEvent => ({
   type: "quit_request",
@@ -25,23 +32,38 @@ describe("quitTitlesPreview", () => {
   });
 });
 
-describe("quitDialogModel — plain (no background core)", () => {
-  test("keeps the sentence and buttons the app has always shown", () => {
-    // Recovered from the pre-change App.tsx confirm({...}) call.
+describe("forceQuitTasksFor: the button to the /app/force-quit `tasks` value", () => {
+  test("keep sends keep, stop sends stop, cancel sends nothing", () => {
+    expect(forceQuitTasksFor("keep")).toBe("keep");
+    expect(forceQuitTasksFor("stop")).toBe("stop");
+    expect(forceQuitTasksFor("cancel")).toBeNull();
+  });
+});
+
+describe("quitDialogModel: two choices and Cancel, the spec's words", () => {
+  test("the buttons are, in order, keep (the default), stop and cancel with the spec's labels", () => {
     const m = quitDialogModel(ev());
-    expect(m.title).toBe("Quit Agetor?");
-    expect(m.body).toBe(
-      "2 tasks are still running. They will keep running in the background; you can reconnect to them next time you open Agetor.",
-    );
-    expect(m.actions).toEqual(["quit", "cancel"]);
-    expect(m.labels.quit).toBe("Quit anyway");
-    expect(m.labels.cancel).toBe("Stay open");
+    expect(m.actions).toEqual(["keep", "stop", "cancel"]);
+    expect(m.labels).toEqual({
+      keep: "Quit and keep tasks running",
+      stop: "Stop all tasks and quit",
+      cancel: "Cancel",
+    });
   });
 
-  test("singular count uses 'task is'", () => {
-    const m = quitDialogModel(ev({ runningRunCount: 1, runningTaskTitles: ["Only"] }));
-    expect(m.body).toStartWith("1 task is still running.");
-    expect(m.titlesPreview).toBe("Only");
+  test("each choice says what it does, as the spec's table words it", () => {
+    const m = quitDialogModel(ev());
+    expect(m.descriptions.keep).toBe(
+      "Agent hosts keep working. On the next start, live turns reconnect and finished ones load their result.",
+    );
+    expect(m.descriptions.stop).toContain("background work included");
+    expect(m.descriptions.stop).toContain("queued messages move to the backlog tray");
+    expect(m.descriptions.stop).toContain("pipelines wait for a retry");
+  });
+
+  test("the body counts the running tasks, singular and plural", () => {
+    expect(quitDialogModel(ev()).body).toBe("2 tasks are still running.");
+    expect(quitDialogModel(ev({ runningRunCount: 1 })).body).toBe("1 task is still running.");
   });
 
   test("title preview is truncated to three plus an ellipsis, or null with none", () => {
@@ -50,43 +72,27 @@ describe("quitDialogModel — plain (no background core)", () => {
   });
 });
 
-describe("quitDialogModel — armed (parked supervisor will take over)", () => {
-  test("offers Quit / Quit completely / Cancel and promises the tasks keep running", () => {
-    const m = quitDialogModel(ev({ backgroundArmed: true }));
-    expect(m.title).toBe("Quit Agetor?");
-    expect(m.actions).toEqual(["quit", "quit-completely", "cancel"]);
-    expect(m.labels).toEqual({ quit: "Quit", "quit-completely": "Quit completely", cancel: "Cancel" });
-    expect(m.body).toContain("keep running in the background");
-    expect(m.body).not.toContain("will stop");
-    expect(m.titlesPreview).toBe("Alpha, Beta");
+describe("quitDialogModel: the no-background-core note", () => {
+  test("without a background core the dialog adds the spec's sentence", () => {
+    const m = quitDialogModel(ev({ backgroundArmed: false }));
+    expect(QUIT_NO_CORE_NOTE).toBe("Queued messages and next pipeline steps will wait until you reopen Agetor.");
+    expect(m.notes).toEqual([QUIT_NO_CORE_NOTE]);
   });
 
-  test("singular and plural", () => {
-    expect(quitDialogModel(ev({ backgroundArmed: true, runningRunCount: 1 })).body).toStartWith("1 task is");
-    expect(quitDialogModel(ev({ backgroundArmed: true, runningRunCount: 3 })).body).toStartWith("3 tasks are");
+  test("with a background core waiting to take over there is no note", () => {
+    expect(quitDialogModel(ev({ backgroundArmed: true })).notes).toEqual([]);
   });
 });
 
-describe("quitDialogModel — completely", () => {
-  test("warns that the tasks will stop and offers only Quit completely / Cancel", () => {
-    const m = quitDialogModel(ev({ completely: true }));
-    expect(m.title).toBe("Quit Agetor completely?");
-    expect(m.body).toContain("stops the background core");
-    expect(m.body).toContain("will stop");
-    expect(m.actions).toEqual(["quit", "cancel"]);
-    expect(m.labels.quit).toBe("Quit completely");
-    expect(m.labels.cancel).toBe("Cancel");
-  });
-
-  test("wins over backgroundArmed", () => {
-    const m = quitDialogModel(ev({ completely: true, backgroundArmed: true }));
-    expect(m.title).toBe("Quit Agetor completely?");
-    expect(m.actions).toEqual(["quit", "cancel"]);
-  });
-
-  test("singular count and title preview", () => {
-    const m = quitDialogModel(ev({ completely: true, runningRunCount: 1, runningTaskTitles: ["x", "y", "z", "w"] }));
-    expect(m.body).toStartWith("1 task is still running.");
-    expect(m.titlesPreview).toBe("x, y, z, …");
+describe("quitDialogModel: Quit Agetor Completely", () => {
+  test("shows the same choices and Cancel; the only difference is the title and a note that the core stops", () => {
+    const plain = quitDialogModel(ev({ backgroundArmed: true }));
+    const completely = quitDialogModel(ev({ backgroundArmed: true, completely: true }));
+    expect(completely.title).toBe("Quit Agetor completely?");
+    expect(plain.title).toBe("Quit Agetor?");
+    expect(completely.actions).toEqual(plain.actions);
+    expect(completely.labels).toEqual(plain.labels);
+    expect(completely.notes).toContain(QUIT_COMPLETELY_NOTE);
+    expect(completely.notes).toContain(QUIT_NO_CORE_NOTE);
   });
 });

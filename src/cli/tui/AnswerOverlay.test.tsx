@@ -170,7 +170,7 @@ test("multi-select: space toggles, Enter submits the set in pick order", async (
   expect(captured).toEqual({ id: "q2", answers: [{ selected: ["X", "Z"] }] });
 });
 
-test("tmux prompt: choosing a key sends { key }", async () => {
+test("claude host card: choosing a key sends { key }", async () => {
   let captured: unknown = null;
   const req = {
     kind: "tmux_prompt", id: "p1", taskId: "t1", runId: "r1", paneText: "Proceed?",
@@ -185,7 +185,7 @@ test("tmux prompt: choosing a key sends { key }", async () => {
   expect(captured).toEqual({ id: "p1", body: { key: "1" } });
 });
 
-test("tmux prompt: the trailing Reject entry sends { reject:true }", async () => {
+test("claude host card: the trailing Reject entry sends { reject:true }", async () => {
   let captured: unknown = null;
   const req = {
     kind: "tmux_prompt", id: "p2", taskId: "t1", runId: "r1", paneText: "Proceed?",
@@ -875,87 +875,43 @@ test("opencode question: card text with control characters is shown escaped", as
   ui.unmount();
 });
 
-// ── tmux enter / OAuth code cards (docs/plans/claude-enter-to-confirm-prompts.md T12) ──
+// ── Claude host cards (`tmux_prompt`, the kept card kind) ──
 
-test("tmux enter card: Continue is the first row and Enter sends { enter:true }", async () => {
+test("a Claude card: its choices are the rows, Enter sends the chosen { key } and the last row sends { reject:true }", async () => {
   let captured: unknown = null;
   let done = "";
   const req = {
-    kind: "tmux_prompt", id: "pe", taskId: "t1", runId: "r1", paneText: "Login successful. Press Enter to continue…",
-    choices: [], answerKind: "enter",
+    kind: "tmux_prompt", id: "pe", taskId: "t1", runId: "r1", paneText: "Allow this command?",
+    choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
   } as unknown as AnyRequest;
-  const { stdin, lastFrame } = render(
+  const first = render(
     <AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />,
   );
   await wait();
-  expect(lastFrame()).toContain("Continue (press Enter)");
-  expect(lastFrame()).toContain("Reject / Esc");
-  stdin.write(ENTER);
+  expect(first.lastFrame()).toContain("Yes");
+  expect(first.lastFrame()).toContain("Reject / Esc");
+  first.stdin.write(ENTER);
   await wait();
-  expect(captured).toEqual({ id: "pe", body: { enter: true } });
+  expect(captured).toEqual({ id: "pe", body: { key: "1" } });
   expect(done).toBe("✓ answered");
-});
 
-test("tmux enter card: the second row sends { reject:true }", async () => {
-  let captured: unknown = null;
-  const req = {
-    kind: "tmux_prompt", id: "pe2", taskId: "t1", runId: "r1", paneText: "Press Enter to retry.",
-    choices: [], answerKind: "enter",
-  } as unknown as AnyRequest;
-  const { stdin } = render(
+  const second = render(
     <AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
   );
   await wait();
-  stdin.write(DOWN);
+  second.stdin.write(DOWN);
+  second.stdin.write(DOWN);
   await wait();
-  stdin.write(ENTER);
+  second.stdin.write(ENTER);
   await wait();
-  expect(captured).toEqual({ id: "pe2", body: { reject: true } });
+  expect(captured).toEqual({ id: "pe", body: { reject: true } });
 });
 
-test("tmux code card: typing shows only masks, Enter submits { code }, nothing echoes the code", async () => {
-  let captured: unknown = null;
+test("a Claude card: a 409 shows the prompt-changed sentence; Esc closes without answering", async () => {
   let done = "";
   const req = {
-    kind: "tmux_prompt", id: "pc", taskId: "t1", runId: "r1", paneText: "Paste code here if prompted > ••••",
-    choices: [], answerKind: "code",
-  } as unknown as AnyRequest;
-  const { stdin, lastFrame } = render(
-    <AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />,
-  );
-  await wait();
-  stdin.write("test-code-123");
-  await wait();
-  expect(lastFrame()).not.toContain("test-code-123");
-  expect(lastFrame()).toContain("•".repeat(13));
-  stdin.write(ENTER);
-  await wait();
-  expect(captured).toEqual({ id: "pc", body: { code: "test-code-123" } });
-  expect(done).toBe("✓ answered");
-  expect(done).not.toContain("test-code-123");
-});
-
-test("tmux code card: an empty code is refused locally with a hint, nothing is posted", async () => {
-  let captured: unknown = null;
-  const req = {
-    kind: "tmux_prompt", id: "pc2", taskId: "t1", runId: "r1", paneText: "Paste code here if prompted >",
-    choices: [], answerKind: "code",
-  } as unknown as AnyRequest;
-  const { stdin, lastFrame } = render(
-    <AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
-  );
-  await wait();
-  stdin.write(ENTER);
-  await wait();
-  expect(captured).toBeNull();
-  expect(lastFrame()).toContain("Paste the code first.");
-});
-
-test("tmux card: a 409 shows the prompt-changed sentence; Esc closes without answering", async () => {
-  let done = "";
-  const req = {
-    kind: "tmux_prompt", id: "pe3", taskId: "t1", runId: "r1", paneText: "Press Enter to continue…",
-    choices: [], answerKind: "enter", held: true,
+    kind: "tmux_prompt", id: "pe3", taskId: "t1", runId: "r1", paneText: "Allow this command?",
+    choices: [{ key: "1", label: "Yes" }],
   } as unknown as AnyRequest;
   const client = {
     pendingInteractions: async () => [req],
@@ -965,7 +921,6 @@ test("tmux card: a 409 shows the prompt-changed sentence; Esc closes without ans
   } as unknown as AgetorClient;
   const first = render(<AnswerOverlay client={client} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />);
   await wait();
-  expect(first.lastFrame()).toContain("Claude didn't take the first keypress");
   first.stdin.write(ENTER);
   await wait();
   expect(done).toBe("! the prompt changed — run `agetor answer` again");
@@ -1291,26 +1246,7 @@ test("a note on the first of two questions moves on; the answer goes out once, w
   });
 });
 
-test("an answer the core did not deliver closes with its reason, escaped", async () => {
-  const req = claudeQuestion();
-  let done = "";
-  const client = {
-    pendingInteractions: async () => [req],
-    answerAskQuestions: async () => ({
-      ok: false, withheld: true, savedToBacklog: true, delivery: "drive",
-      reason: "notes field \u001b[31mcouldn't be confirmed, so nothing was sent",
-    }),
-  } as unknown as AgetorClient;
-  const { stdin } = render(<AnswerOverlay client={client} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />);
-  await wait();
-  stdin.write(ENTER);
-  await wait();
-  expect(done).toContain("couldn't be confirmed, so nothing was sent");
-  expect(done.startsWith("! ")).toBe(true);
-  expect(done).not.toContain("\u001b");
-});
-
-test("an answer refused without a reason still closes with 'answer failed'", async () => {
+test("an answer refused by the core still closes with 'answer failed'", async () => {
   const req = claudeQuestion();
   let done = "";
   const client = {
@@ -1324,7 +1260,7 @@ test("an answer refused without a reason still closes with 'answer failed'", asy
   expect(done).toBe("answer failed");
 });
 
-test("n on a tmux or fx card does nothing", async () => {
+test("n on a Claude host card or an fx card does nothing", async () => {
   const req = {
     kind: "fx_permission", id: "fx-n", taskId: "t1", runId: "r1", createdAt: 0,
     toolCall: { toolCallId: "tc", title: "Write", kind: "edit" },
@@ -1370,4 +1306,69 @@ test("a note over the length limit stays in the box on its own question; shorten
     expect(sent.answers.map((a) => a.custom?.length)).toEqual([max, undefined]);
     unmount();
   }
+});
+
+// S33: a folder-trust card lists every folder the user is trusting; the overlay used to show the last two lines of it.
+const trustText = [
+  "Agetor wants Claude to work in these folders. Trust them?",
+  "",
+  "/Users/me/projects/alpha",
+  "/Users/me/projects/beta",
+  "/Users/me/projects/gamma",
+  "/Users/me/projects/delta",
+  "",
+  "Claude can read, edit and run commands in a folder you trust.",
+].join("\n");
+
+test("claude host card: the whole card text is shown, not its last two lines", async () => {
+  const req = {
+    kind: "tmux_prompt", id: "trust1", taskId: "t1", runId: "r1", paneText: trustText,
+    choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+  } as unknown as AnyRequest;
+  const { lastFrame } = render(
+    <AnswerOverlay client={fakeClient(req, () => {})} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  const frame = lastFrame() ?? "";
+  for (const line of trustText.split("\n").filter(Boolean)) expect(frame).toContain(line);
+  expect(frame).not.toContain("PgUp/PgDn"); // it fits: nothing to scroll
+});
+
+test("claude host card: a card text taller than the window scrolls with PgDn and PgUp, and the options stay answerable", async () => {
+  const folders = Array.from({ length: 60 }, (_, i) => `/Users/me/projects/folder-${String(i).padStart(2, "0")}`);
+  let captured: unknown = null;
+  const req = {
+    kind: "tmux_prompt", id: "trust2", taskId: "t1", runId: "r1", paneText: folders.join("\n"),
+    choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+  } as unknown as AnyRequest;
+  const { stdin, lastFrame } = render(
+    <AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  expect(lastFrame()).toContain("folder-00");
+  expect(lastFrame()).not.toContain("folder-59");
+  expect(lastFrame()).toContain("PgUp/PgDn to scroll");
+  for (let i = 0; i < 20; i++) stdin.write(ESC + "[6~"); // PgDn, well past the end
+  await wait();
+  expect(lastFrame()).toContain("folder-59");
+  expect(lastFrame()).not.toContain("folder-00");
+  stdin.write(ESC + "[5~"); // PgUp
+  await wait();
+  expect(lastFrame()).not.toContain("folder-59");
+  stdin.write(ENTER); // the cursor is still on "Trust"
+  await wait();
+  expect(captured).toEqual({ id: "trust2", body: { key: "1" } });
+});
+
+test("claude host card: control characters in the card text are escaped", async () => {
+  const req = {
+    kind: "tmux_prompt", id: "trust3", taskId: "t1", runId: "r1", paneText: "/tmp/evil\u001b[31mred\n/tmp/ok",
+    choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+  } as unknown as AnyRequest;
+  const { lastFrame } = render(
+    <AnswerOverlay client={fakeClient(req, () => {})} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  expect(lastFrame()).not.toContain("\u001b[31m");
+  expect(lastFrame()).toContain("/tmp/ok");
 });

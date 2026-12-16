@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -98,7 +98,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a harness env CLAUDE_CONFIG_DIR is the scanned
   expect(dirs).not.toContain(path.join(root, "not-this-home"));
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("scan hides owned, worktree, agetor tmux, temp agetor, and empty transcripts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("scan hides owned, worktree, temp agetor, and empty transcripts", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -125,14 +125,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("scan hides owned, worktree, agetor tmux, temp 
     sessionId: "in-worktree",
     cwd: wt,
     lines: [userLine(wt, "wt")],
-  });
-  plant({
-    home: root,
-    dirName: enc,
-    sessionId: "ours",
-    cwd,
-    lines: [userLine(cwd, "tmux")],
-    registry: { sessionId: "ours", pid: 1, tmux: "agetor-07b34738-b02:@1.%1", kind: "interactive" },
   });
   const tempCwd = path.join(tmpdir(), "agetor-scan-fixture", "proj");
   plant({

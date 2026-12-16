@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -9,13 +9,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ColumnId } from "../shared/types.ts";
-import type { ContinuationHooks, SpawnedAgent } from "./claude-tmux.ts";
+import type { ContinuationHooks, SpawnedAgent } from "./agent-types.ts";
 import { CONTINUATION_STATUS_TEXT, type ContinuationTrigger } from "../shared/types.ts";
 
 /*
  * Covers `startContinuationRun` (src/bun/orchestrator.ts, ~line 1365) — the
  * factory the orchestrator installs via `setContinuationRunFactory` at
- * module init (claude-tmux.ts wiring, see docs/plans/
+ * module init (claude-session-tailer.ts wiring, see docs/plans/
  * fix-stream-list-stalls-with-bg-agents.md sections 4/T4a and 5/TT5).
  *
  * `startContinuationRun` is NOT exported. The only way to reach it from a
@@ -34,18 +34,16 @@ import { CONTINUATION_STATUS_TEXT, type ContinuationTrigger } from "../shared/ty
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
 
 // Every OTHER override is scoped to this file and restored afterwards — see
-// subagent-hold.test.ts's comment on why AGETOR_CLAUDE_DRIVER=fake /
-// AGETOR_TMUX_BIN=/bin/echo must not leak into files (like reconcile.test.ts)
-// that deliberately exercise the real driver.
+// subagent-hold.test.ts's comment on why AGETOR_CLAUDE_DRIVER=fake
+// must not leak into files that deliberately exercise the real driver.
 const ENV_OVERRIDES: Record<string, string> = {
   AGETOR_CLAUDE_DRIVER: "fake", // not actually used to spawn here (we call the
   // factory directly), but harmless and keeps this file consistent with its
   // siblings in case a future test in here calls startTask/sendInput's spawn
   // path.
   AGETOR_CLAUDE_BIN: "/bin/echo",
-  AGETOR_TMUX_BIN: "/bin/echo", // tmux probe + every `tmux(...)` call (pasteFollowUp,
-  // sessionLiveness, etc.) becomes a no-op success — required for the
-  // fold-while-busy test (#4), which drives real claude-tmux code paths.
+  // the tailer's death-watch probes, etc.) becomes a no-op success — required for the
+  // fold-while-busy test (#4), which drives real claude-session-tailer code paths.
   AGETOR_CLAUDE_ARGS: "",
   AGETOR_CODEX_DRIVER: "fake",
   AGETOR_CODEX_BIN: "/bin/echo",
@@ -63,7 +61,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // `setContinuationRunFactory(startContinuationRun)`) to have run before we
   // try to capture the factory.
   await import("./orchestrator.ts");
-  const { setContinuationRunFactory } = await import("./claude-tmux.ts");
+  const { setContinuationRunFactory } = await import("./claude-session-tailer.ts");
   realFactory = setContinuationRunFactory(null);
   setContinuationRunFactory(realFactory); // restore immediately — see file header.
   if (!realFactory) {
@@ -206,7 +204,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an archived task gets no continuation run (che
   tasks.update(taskId, { archivedAt: Date.now() });
 
   // The decision that needs the row is made where the row is written: the
-  // factory answers claude-tmux synchronously, then declines the write.
+  // factory answers the tailer synchronously, then declines the write.
   await openFactory(taskId);
   expect(tasks.get(taskId)?.runId).toBe(priorRunId);
   expect(tasks.get(taskId)?.column).toBe("review");
@@ -220,6 +218,21 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archiving a task through archiveTask stops the
   const archived = await archiveTask(taskId);
   expect("error" in archived).toBe(false);
   expect(realFactory!(taskId)).toBeNull();
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("N32: a continuation opened late is dated by the line that opened it, not by when the core got to it", async () => {
+  const taskId = await createTaskWithAgent("continuation-late", "claude-code");
+  await seedPriorRun(taskId, { claudeSessionId: `sess-${randomUUID()}`, column: "review" });
+  const { tasks, runs } = await import("./db.ts");
+  const lineAt = Date.now() - 60_000;
+  const open = realFactory! as (taskId: string, trigger: "notification", lineAt?: number) => ContinuationHooks | null;
+  expect(open(taskId, "notification", lineAt)).not.toBeNull();
+  const { __continuationOpenedForTest } = await import("./orchestrator.ts");
+  await __continuationOpenedForTest(taskId);
+  const startedAt = runs.get(tasks.get(taskId)!.runId!)!.startedAt;
+  // its own turn, recorded after the line, is not "older than the run"; the turn before it, stamped within ms of the line, is
+  expect(startedAt).toBeLessThanOrEqual(lineAt + 1_000);
+  expect(startedAt).toBeGreaterThan(lineAt);
 });
 
 // ── 2. Happy path ────────────────────────────────────────────────────────────
@@ -243,7 +256,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("happy path: new run row (origin continuation, 
   expect(newRun?.status).toBe("running");
   expect(newRun?.origin).toBe("continuation");
   expect(newRun?.claudeSessionId).toBe(priorSessionId);
-  expect(newRun?.tmuxSession).not.toBeNull();
+  expect(newRun?.tmuxSession).toBeNull(); // a continuation run has no terminal session of its own
 
   const events = runs.events(newRunId);
   expect(
@@ -307,7 +320,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("onAdopted registers the continuation run as ac
   let killed = false;
   const handle: SpawnedAgent = {
     kill: () => { killed = true; },
-    writeInput: () => true,
     done: neverDone(),
   };
   hooks.onAdopted(handle);
@@ -332,7 +344,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler resolves the run: exit 0 -> 
 
   let resolveDone!: (code: number) => void;
   const donePromise = new Promise<number>((r) => { resolveDone = r; });
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
+  hooks.onAdopted({ kill: () => {}, done: donePromise });
 
   resolveDone(0);
   await wait(75);
@@ -352,7 +364,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler + a running subagent: the #9
 
   let resolveDone!: (code: number) => void;
   const donePromise = new Promise<number>((r) => { resolveDone = r; });
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
+  hooks.onAdopted({ kill: () => {}, done: donePromise });
 
   resolveDone(0);
   await wait(75);
@@ -364,59 +376,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler + a running subagent: the #9
   expect(tasks.get(taskId)?.column).toBe("running");
 });
 
-// ── 4. Fold-while-busy for a continuation run ───────────────────────────────
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up sent while the continuation run is in flight folds into it (busy branch), not a new row", async () => {
-  // sendClaudeTurn's fold path requires BOTH `hasSessionState(taskId)` (a
-  // real, in-memory claude-tmux SessionState — NOT something
-  // startContinuationRun touches) AND `active.has(task.runId)` (populated by
-  // onAdopted above). claude-tmux.ts exposes `__forTest.installSession` for
-  // exactly this — the same seam orchestrator.test.ts's own
-  // "sendInput folds a follow-up into the in-flight run" test uses — so this
-  // IS cheap to drive with the fake driver + /bin/echo tmux stub; no skip
-  // needed.
-  const taskId = await createTaskWithAgent("continuation-fold", "claude-code");
-  await seedPriorRun(taskId, { claudeSessionId: `sess-${randomUUID()}` });
-
-  const hooks = (await openFactory(taskId))!;
-  const { tasks, runs } = await import("./db.ts");
-  const newRunId = tasks.get(taskId)!.runId!;
-
-  const donePromise = neverDone(); // stays "in flight" for the whole test
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
-
-  const claudeTmux = await import("./claude-tmux.ts");
-  const dir = mkdtempSync(path.join(tmpdir(), "agetor-cont-fold-"));
-  const jsonlPath = path.join(dir, `${randomUUID()}.jsonl`);
-  writeFileSync(jsonlPath, "");
-  claudeTmux.__forTest.installSession(taskId, jsonlPath);
-  try {
-    const { sendInput } = await import("./orchestrator.ts");
-    const sent = await sendInput(newRunId, "follow-up while continuation is in flight");
-    expect(sent.delivered).toBe(true);
-    if (sent.delivered) expect(sent.runId).toBe(newRunId);
-
-    // No third run row: exactly the seeded prior run + the continuation run.
-    const rows = runs.listForTask(taskId);
-    expect(rows.length).toBe(2);
-    expect(rows.some((r) => r.id === newRunId)).toBe(true);
-
-    const events = runs.eventsForTask(taskId);
-    expect(
-      events.some(
-        (e) => e.stream === "user" && e.data.includes("follow-up while continuation is in flight"),
-      ),
-    ).toBe(true);
-  } finally {
-    claudeTmux.__forTest.uninstallSession(taskId);
-  }
-});
-
 // ── 5. Codex — is the factory actually agent-kind-guarded? ─────────────────
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("codex task → no continuation run is adopted (agent-kind guard)", async () => {
-  // In production this factory is only ever invoked from claude-tmux.ts's
-  // `dispatchLine` — codex-tmux.ts never references
+  // In production this factory is only ever invoked from claude-session-tailer.ts's
+  // `dispatchLine` — no codex driver references
   // `continuationRunFactory`/`setContinuationRunFactory` at all (grepped;
   // zero hits), so a codex task's session never reaches this path today.
   // `startContinuationRun`'s own body (orchestrator.ts ~1365) now guards on
@@ -437,7 +401,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("codex task → no continuation run is adopted 
   });
 
   // The kind needs the row, so the guard runs where the run row is written:
-  // the factory answers claude-tmux synchronously and the write declines.
+  // the factory answers the tailer synchronously and the write declines.
   await openFactory(taskId);
 
   const { tasks, runs } = await import("./db.ts");
@@ -518,7 +482,7 @@ async function openContinuation(taskId: string): Promise<{
   let finish!: (code: number) => void;
   let fail!: (err: Error) => void;
   const done = new Promise<number>((resolve, reject) => { finish = resolve; fail = reject; });
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done });
+  hooks.onAdopted({ kill: () => {}, done });
   return { runId, finish, fail };
 }
 

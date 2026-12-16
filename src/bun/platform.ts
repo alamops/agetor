@@ -2,7 +2,7 @@
  * Small platform primitives shared by the core's process, path and terminal
  * code. Agetor ships for macOS, Windows and Linux; every place that used to
  * assume a POSIX host (a `/bin/sh` child, a `:` PATH separator, a login-shell
- * probe, a tmux binary named `tmux`) funnels through here instead.
+ * probe, a binary named `claude`) funnels through here instead.
  *
  * Kept dependency-free (only `node:os` / `node:path`) so it can be imported by
  * the desktop core, the headless core and their tests without pulling in
@@ -86,11 +86,11 @@ export function windowsCommandLine(argv: readonly string[]): string {
 /**
  * A command line for `cmd.exe /d /s /c` that runs `argv` and, on failure,
  * pauses so the window a user opened stays readable. Only used for terminal
- * attach windows, never for a core spawn.
+ * windows a user opens, never for a core spawn.
  */
 export function windowsPauseOnErrorCommandLine(argv: readonly string[]): string {
   const line = windowsCommandLine(argv);
-  return `${line} || (echo. & echo Agetor could not attach to the tmux session. & pause)`;
+  return `${line} || (echo. & echo Agetor could not run the command. & pause)`;
 }
 
 /** Normalize a path for display/transport where a POSIX slash is expected. */

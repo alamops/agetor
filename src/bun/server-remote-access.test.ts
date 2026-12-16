@@ -1,5 +1,5 @@
 // The control routes under /remote-access (docs/architecture/remote-gateway.md): status, devices, revoke, revoke all, the audit log, the Mac's
-// name, the phone terminal's Detach. A real API server on a throwaway data dir, the fake key helper, and (for the revoke scenarios) the real
+// name (the phone terminal's Detach route is gone). A real API server on a throwaway data dir, the fake key helper, and (for the revoke scenarios) the real
 // gateway against the local relay with a headless phone, so a revoke over HTTP is observed ending a LIVE session.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -13,14 +13,13 @@ import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-type
 import { REMOTE_ACCESS_PREF_KEY, type RemoteAccessStatus } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
-const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN", "AGETOR_TMUX_BIN"] as const;
+const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN"] as const;
 const savedEnv: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-remote-access-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 const BASE = "http://127.0.0.1:4851";
 
 let server: { stop: () => void };
@@ -126,7 +125,7 @@ describe("GET /remote-access", () => {
       const res = await call("GET", "/remote-access", { token });
       expect(res.status).toBe(200);
       const s = (await res.json()) as RemoteAccessStatus;
-      expect(s).toMatchObject({ enabled: false, preview: true, companion: true, relay: { state: "off" }, devices: { trusted: 1, untrusted: 1 }, bindWarning: null, attachedTerminals: [] });
+      expect(s).toMatchObject({ enabled: false, preview: true, companion: true, relay: { state: "off" }, devices: { trusted: 1, untrusted: 1 }, bindWarning: null });
       expect(typeof s.macName).toBe("string");
       expect(s.macName.length).toBeGreaterThan(0);
     }
@@ -230,7 +229,7 @@ describe("the audit log", () => {
   });
 });
 
-describe("the Mac's name and the phone terminal's Detach", () => {
+describe("the Mac's name and the removed phone-terminal Detach route", () => {
   test("PUT /preferences/remoteMacName is validated and stored cleaned", async () => {
     expect((await call("PUT", "/preferences/remoteMacName", { body: { value: "" } })).status).toBe(400);
     expect((await call("PUT", "/preferences/remoteMacName", { body: { value: "‮​" } })).status).toBe(400);
@@ -242,9 +241,8 @@ describe("the Mac's name and the phone terminal's Detach", () => {
     expect((await (await call("GET", "/remote-access")).json() as RemoteAccessStatus).macName).toBe(stored as string);
   });
 
-  test("DELETE /tasks/:id/phone-terminal reports whether anything was attached", async () => {
+  test("DELETE /tasks/:id/phone-terminal is gone", async () => {
     const res = await call("DELETE", "/tasks/t1/phone-terminal", { token: cli });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, detached: false });
+    expect(res.status).toBe(404);
   });
 });

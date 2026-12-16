@@ -40,7 +40,7 @@ interface Props {
   pendingProfileMcp: Record<string, boolean>;
   onClearCooldown: (h: Harness, model: string | null) => void;
   onRestore: (h: Harness) => void;
-  /** The per-kind Behaviour block (tmux source, auto-trust, session scan, fx auto-resume). */
+  /** The per-kind Behaviour block (session scan, fx auto-resume). */
   behaviour: HarnessBehaviourProps;
 }
 

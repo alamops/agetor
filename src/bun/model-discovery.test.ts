@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -887,7 +887,7 @@ const CLAUDE_KEY = "modelCatalog:kind:claude-code";
 
 /** A stub `claude` that answers `--version` and the `initialize` control request. */
 function plantClaudeStub(models: unknown[], opts: { account?: unknown } = {}): string {
-  const dir = mkdtempSync(path.join("/tmp", "agetor-md-claude-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-md-claude-"));
   const reply = path.join(dir, "reply.json");
   writeFileSync(reply, `${JSON.stringify({ models, ...(opts.account ? { account: opts.account } : {}) })}\n`);
   const bin = path.join(dir, "claude");
@@ -1054,7 +1054,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("refreshAllModels: a held copilot catalog store
   harnesses.setEnabled("copilot", true);
   // A stub copilot that reports a version, answers `help config` with one
   // model, and logs every invocation but `--version`.
-  const dir = mkdtempSync(path.join("/tmp", "agetor-md-copilot-ver-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-md-copilot-ver-"));
   const log = path.join(dir, "calls.log");
   const bin = path.join(dir, "copilot");
   const version = "GitHub Copilot CLI 1.0.200";
@@ -1134,7 +1134,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("refreshAllModels: a sweep probes copilot for a
   const wasEnabled = copilot?.enabled ?? false;
   harnesses.setEnabled("copilot", true);
   // A stub copilot that records every invocation and answers nothing.
-  const dir = mkdtempSync(path.join("/tmp", "agetor-md-copilot-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-md-copilot-"));
   const log = path.join(dir, "calls.log");
   const bin = path.join(dir, "copilot");
   writeFileSync(bin, `#!/bin/sh\necho "$*" >> '${log}'\nexit 0\n`, { mode: 0o755 });
@@ -1226,7 +1226,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: the boot sweep and the periodic t
   preferences.delete("modelCatalog:kind:antigravity");
   // A stub agy that records every invocation and lists one model, until the
   // `signed-out` flag file makes it fail the way a signed-out agy does.
-  const dir = mkdtempSync(path.join("/tmp", "agetor-md-agy-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-md-agy-"));
   const log = path.join(dir, "calls.log");
   const signedOut = path.join(dir, "signed-out");
   const bin = path.join(dir, "agy");
@@ -1343,7 +1343,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: the boot sweep and the periodic t
 test.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: `agy models` runs as an account that is On, with its binary and env, the built-in row first", async () => {
   resetAll();
   preferences.delete("modelCatalog:kind:antigravity");
-  const dir = mkdtempSync(path.join("/tmp", "agetor-md-agy-as-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-md-agy-as-"));
   const log = path.join(dir, "calls.log");
   const plant = (name: string): string => {
     const bin = path.join(dir, name);

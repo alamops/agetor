@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -13,7 +13,7 @@ import path from "node:path";
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-min-cli-"));
 
 // Drive codex through the in-process fake so a run that's allowed to start
-// actually completes without tmux/the real CLI — same as
+// actually completes without the real CLI — same as
 // orchestrator-codex.test.ts. The pre-flight under test runs BEFORE the
 // driver is ever chosen, so this only matters for the "starts" assertions.
 process.env.AGETOR_CODEX_DRIVER = "fake";

@@ -99,15 +99,21 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { abbreviateHome, cn } from "@/lib/utils";
-import { tmuxChoiceLabel, tmuxPromptAnswerKind } from "@/lib/tmux-prompt";
-import { TmuxPromptAnswerControls } from "@/components/kanban/TmuxPromptAnswerControls";
+import { tmuxChoiceLabel } from "@/lib/tmux-prompt";
+import { SubagentStopButton } from "@/components/kanban/SubagentStopButton";
+import { TrustCard } from "@/components/kanban/TrustCard";
+import { RunNotes } from "@/components/kanban/RunNotes";
+import { BackgroundCommands } from "@/components/kanban/BackgroundCommands";
+import { QueuedMessages } from "@/components/kanban/QueuedMessages";
+import { shouldPollBackgroundCommands } from "@/lib/background-commands";
+import { runIsReconnecting } from "@/lib/run-notes";
+import { trustCardView } from "@/lib/trust-card";
 import {
   formatHarnessSwapNotice,
   isHarnessStackContinuation,
   parseHarnessSwapNotice,
 } from "../../../shared/harness-stack.ts";
 import { harnessStackBannerView } from "@/lib/harness-stack-banner";
-import { PhoneAttachedBanner } from "@/components/kanban/PhoneAttachedBanner";
 import { agentSwitchPatch } from "@/lib/agent-switch";
 import { groupStickySections, type StickyItem } from "@/lib/sticky-sections";
 import { stackPickerOptions, stackPositionFor } from "@/lib/stack-badge";
@@ -230,6 +236,15 @@ const ESCAPE_HIGHER_LAYERS = '[role="dialog"][aria-modal="true"], [data-popover-
  */
 function harnessKindOf(harnessId: string, harnesses: Harness[]): AgentKind {
   return harnesses.find((h) => h.id === harnessId)?.kind ?? "claude-code";
+}
+
+/**
+ * Whether an open card keeps the composer from sending. Claude's host holds a message typed while a question, permission or
+ * plan card is open in its queue and sends it once the card is answered (plan §7.4, owner decision 9), so Claude is never
+ * blocked; every other kind has nowhere to hold it (fx parks the turn on the card), so the draft can only be stashed.
+ */
+export function cardBlocksSend(kind: AgentKind, openCards: number): boolean {
+  return openCards > 0 && kind !== "claude-code";
 }
 
 /** Stable empty-array reference for `RunEventList`'s `plans` prop on a task
@@ -622,7 +637,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
   }, [open, mountedTask]);
 
   // Escape closes the panel — but only when no higher-priority dismissable
-  // layer is up: a modal Dialog (confirm, edit, settings, tmux-missing —
+  // layer is up: a modal Dialog (confirm, edit, settings —
   // each renders `[role="dialog"][aria-modal="true"]`), an open search-select
   // / multi-search-select popover (marked with `[data-popover-open]`), the
   // floating quote pill (marked with `[data-quote-open]` — see
@@ -1462,8 +1477,8 @@ function RunPanelBody({
     // window is occluded / minimized / on another Space. If the user
     // backgrounds agetor mid-turn, the scheduled rAF never fires, buffered
     // events pile up, and the stream looks frozen until the window is
-    // re-activated (which is why "open the tmux session" — i.e. clicking back
-    // into agetor — appeared to "refresh" it). So the buffer races the rAF
+    // re-activated (which is why clicking back into agetor appeared to
+    // "refresh" it). So the buffer races the rAF
     // against a setTimeout fallback (for when the webview isn't painting), and
     // we also drain on visibility/focus the instant the window returns. The
     // arm/flush bookkeeping (and the re-arm-after-flush invariant that fixes
@@ -1829,6 +1844,10 @@ function RunPanelBody({
   const runActiveRef = useRef(false);
   const subagentActiveRef = useRef(false);
   const interactionPendingRef = useRef(false);
+  // A note that an earlier build's session holds the task sits on a finished run and goes when that session does, with no
+  // event of its own: the runs poll stays on while one shows (review M22).
+  const legacyNoted = runs.some((r) => !!r.legacyNote);
+  const legacyNotedRef = useRef(false);
   const runsPollKickRef = useRef<() => void>(() => {});
   const subagentsPollKickRef = useRef<() => void>(() => {});
   const runsPollEvaluateRef = useRef<() => void>(() => {});
@@ -1838,6 +1857,7 @@ function RunPanelBody({
     runActiveRef.current = latestRun?.status === "running";
     subagentActiveRef.current = subagentList.some((s) => s.status === "running");
     interactionPendingRef.current = interactions.length > 0;
+    legacyNotedRef.current = legacyNoted;
     // Re-arm (or re-suspend) both polls now that the activity picture changed
     // — e.g. the latest run just resolved (stop) or a subagent just finished
     // while the run was already idle (also stop; the reverse case, a run/
@@ -1845,7 +1865,7 @@ function RunPanelBody({
     // effects below, but this keeps both polls honest either way).
     runsPollEvaluateRef.current();
     subagentsPollEvaluateRef.current();
-  }, [latestRun?.status, subagentList, interactions.length]);
+  }, [latestRun?.status, subagentList, interactions.length, legacyNoted]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1900,7 +1920,7 @@ function RunPanelBody({
     // SSE event, so a change on the server side is never missed for long.
     const evaluate = () => {
       const shouldRun = !document.hidden
-        && (runActiveRef.current || subagentActiveRef.current || interactionPendingRef.current);
+        && (runActiveRef.current || subagentActiveRef.current || interactionPendingRef.current || legacyNotedRef.current);
       if (shouldRun === armed) return;
       armed = shouldRun;
       if (shouldRun) startTimer(); else stopTimer();
@@ -2262,7 +2282,7 @@ function RunPanelBody({
   }, [latestRun?.id, latestRun?.status, latestRun?.claudeSessionId, rebuildEpoch]);
 
   /** All run ids that share `rebuilt.sessionId`. A single claude session
-   *  spans every turn within one tmux session, and each turn is its own
+   *  spans every turn within one agent host session, and each turn is its own
    *  run row, so the rebuild's events stand in for events from any run
    *  with that sessionId — not just the latest one. */
   const rebuiltRunIds = useMemo(() => {
@@ -2672,9 +2692,9 @@ function RunPanelBody({
   //   • `canControl` — Stop button is only meaningful when there's an in-flight
   //     turn (column running/blocked). Stopping a finished run is a no-op.
   //   • `canSend`   — once the task has ever been run, the user can keep
-  //     talking to it. When the tmux session is dead (orphan-reconciled, app
+  //     talking to it. When the session is dead (orphan-reconciled, app
   //     restarted, run cancelled, …), the backend's `spawnResumedSession`
-  //     spins up a fresh tmux + `claude --resume <claudeSessionId>` so the
+  //     starts a fresh agent host that resumes `<claudeSessionId>` so the
   //     conversation continues from the same JSONL transcript. `task.runId`
   //     is null in that orphan-reconciled state, so we fall back to the most
   //     recent run id to identify which task → which claude session to
@@ -2704,9 +2724,8 @@ function RunPanelBody({
   const resumableRunId = liveRunId
     ?? (kind === "claude-code" && runs.length > 0 ? runs[0]!.id : null);
   // Send is enabled whenever the task has ever been run. While a turn is
-  // in flight, the backend pastes the new prompt into the live tmux session —
-  // claude queues it in its TUI input buffer and replays it as part of the
-  // current response. The message folds into the active run (recorded in the
+  // in flight, the backend hands the new prompt to the live agent host, which
+  // queues it behind the running turn. The message folds into the active run (recorded in the
   // conversation stream, no new run row), so the task stays a single in-flight
   // run rather than stacking queued rows that could strand "running".
   // An imported session (Claude Code or OpenCode, `importedSessionOf`) can't
@@ -2715,17 +2734,17 @@ function RunPanelBody({
   const importedSession = importedSessionOf(task);
   const canSend = !!resumableRunId && (!importedSession || importedSession.status === "ready");
   // While a native modal (question / plan / permission prompt) is pending,
-  // the agent is blocked on it — a typed message would go astray instead of
-  // reaching the agent (and the run would hang "working"). This gate is
-  // kind-agnostic over the `interactions` array: for claude, a typed message
-  // would paste into the live tmux modal instead of reaching claude; for fx,
-  // the turn is parked awaiting the ACP permission reply, so a follow-up
-  // would only sit in `fxTurnQueue` behind an unanswered card. Either way the
-  // gate keeps the UX consistent across kinds: answer via the card above, or
-  // press Stop to cancel cleanly first. AskUserQuestion's own card carries a
-  // per-question text box (a note with an option, or your own answer), so typed
-  // input isn't lost.
-  const modalPending = interactions.length > 0;
+  // the agent is blocked on it. For fx the turn is parked awaiting the ACP
+  // permission reply, so a follow-up would only sit in `fxTurnQueue` behind an
+  // unanswered card; the other kinds have no queue for it either. The gate is
+  // kind-agnostic over the `interactions` array for them: answer via the card
+  // above, or press Stop to cancel cleanly first, and Enter stashes the draft.
+  // Claude is the exception (plan §7.4, owner decision 9): its host keeps a
+  // message typed while a card is open in the queue, shows it as queued and
+  // sends it once the card is answered (`sdkSendGate` → "card"), so Send stays
+  // open for it and `claudeCardOpen` only changes the placeholder.
+  const claudeCardOpen = interactions.length > 0 && kind === "claude-code";
+  const modalPending = cardBlocksSend(kind, interactions.length);
 
   const [input, setInput] = useState("");
   const [sendRefs, setSendRefs] = useState<TaskReference[]>([]);
@@ -3763,9 +3782,9 @@ function RunPanelBody({
     const line = input.trim();
     if (!line && !sendRefs.length) return;
     if (!resumableRunId) return;
-    // Never deliver while a native modal is up: claude is blocked on it inside
-    // the tmux REPL, so the keystrokes would paste into the modal instead of
-    // reaching the agent (and the run would hang "working"). The Send button is
+    // Never deliver while a native modal is up: claude is blocked on it, so
+    // the message would not reach the agent until the modal is answered (and
+    // the run would hang "working"). The Send button is
     // already disabled here, but the textarea now stays typable while a prompt
     // is pending — so you can stash a draft — which means Enter can reach this
     // function. Guard it at the source rather than relying on the field.
@@ -3839,32 +3858,6 @@ function RunPanelBody({
             logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
           });
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the paste was withheld and the server
-        // already re-stashed this exact message into the task's backlog tray
-        // rather than lose it (orchestrator's `sendInput` / `handlePasteWithheld`).
-        // Clear the composer + persisted draft exactly like the delivered
-        // branch above: the text now lives in the tray, so leaving it here
-        // too would duplicate it on next send. Refresh the tray right away
-        // instead of waiting for the next 2s task poll, and toast the
-        // outcome — there's no run/turn here to carry a status line the way
-        // a mid-turn withhold would.
-        if (currentTaskIdRef.current === sentTaskId) {
-          setInput("");
-          setSendRefs([]);
-          cancelDraftSaveTimer();
-          draftGenRef.current++;
-          lastSavedDraftRef.current = null;
-          draftPristineRef.current = false;
-        }
-        clears.push(clearDraftTracked(sentTaskId));
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        // Not per-task display state — surface regardless of which task the
-        // panel is showing now, same as any other toast.
-        toast(res.reason);
       } else if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(res.reason);
       }
@@ -3972,20 +3965,6 @@ function RunPanelBody({
             logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
           });
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // `item` was never deleted above (delivery failed), so it's still
-        // sitting in `backlogItems` — do NOT delete it here. The server's
-        // re-stash (`restashPasteWithheldText`, orchestrator.ts) now dedupes
-        // against the WHOLE backlog rather than just its most-recent item
-        // (finding #3, §10 re-review), so it recognizes `item`'s own text is
-        // already present and does NOT write a duplicate entry — no local
-        // filtering needed here any more. Just refetch and adopt whatever the
-        // server has.
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        toast(res.reason);
       } else if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(res.reason);
       }
@@ -4102,17 +4081,6 @@ function RunPanelBody({
             logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
           });
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the canned commit/push message was
-        // withheld and stashed into the backlog tray instead of being lost.
-        // Refresh the tray right away and toast the outcome; there's no
-        // run/turn here to carry a status line the way a mid-turn withhold
-        // would.
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        toast(res.reason);
       } else if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(res.reason);
       }
@@ -4359,7 +4327,7 @@ function RunPanelBody({
     // `resolveConflictsSent` in the guard turns the 5s "Sent to agent"
     // confirmation window into a lockout, not just a label — otherwise the
     // button re-enables the instant `resolvingConflicts` resets in `finally`
-    // and a second click pastes a duplicate merge prompt into the live tmux
+    // and a second click sends a duplicate merge prompt to the live
     // session (`sendRunInput` is deliberately retry:false).
     if (!resumableRunId || modalPending || sending || backlogBusy || resolvingConflicts || resolveConflictsSent) return;
     // Belt-and-braces against the stale-`prStatus` case: even though the
@@ -4408,17 +4376,6 @@ function RunPanelBody({
           setResolveConflictsSentKey(sentKey);
           resolveConflictsSentTimerRef.current = setTimeout(() => setResolveConflictsSentKey(null), 5_000);
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the merge/resolve-conflicts prompt was
-        // withheld and stashed into the backlog tray instead of being lost.
-        // Refresh the tray right away; toast (not toast.error — nothing
-        // failed, the message just landed somewhere other than the agent)
-        // since the button can be hidden by the time this resolves.
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        toast(res.reason);
       } else {
         if (currentTaskIdRef.current === sentTaskId) setSendHint(res.reason);
         // The button can be hidden by the time this resolves — archived,
@@ -4849,8 +4806,6 @@ function RunPanelBody({
             })}
           </div>
         )}
-        {/* Keyed by task: its `busy` flag resets on a task switch (RunPanel is one long-lived instance, docs/architecture/run-panel.md). */}
-        <PhoneAttachedBanner key={`phone-banner-${task.id}`} taskId={task.id} taskTitle={task.title} />
         <HarnessStackBanner
           task={task}
           stacks={stacks}
@@ -5090,8 +5045,8 @@ function RunPanelBody({
 
       {/* Task details. Editable inline when the task is idle — agent / mode /
           model / effort each PATCH the task on change, and if a live claude
-          tmux session exists the backend mirrors the change via slash commands
-          so the conversation context survives the edit. */}
+          session exists the backend applies the change to it so the
+          conversation context survives the edit. */}
       <TaskDetails
         task={task}
         agents={agents}
@@ -5109,7 +5064,6 @@ function RunPanelBody({
         liveBranch={activeGitStatus?.branch ?? null}
         repoStatusFor={gitStatusForRepo}
         onViewPullRequest={onViewPullRequest}
-        tmuxSession={latestRun?.tmuxSession ?? null}
         // "Has this task ever run" for the Agent-details dialog's status
         // line — the union of every signal in scope, since each is
         // individually incomplete: `runs` (this component's own polled
@@ -5155,6 +5109,7 @@ function RunPanelBody({
 
       {showSubagentTabs && (
         <SubagentTabs
+          taskId={task.id}
           subagents={subagentList}
           active={activeStream}
           onSelect={(id) => {
@@ -5163,6 +5118,39 @@ function RunPanelBody({
           }}
         />
       )}
+
+      {/* Notes about the run itself (legacy start, reconnecting, sign in) and the
+          background commands the host still runs, each with its own Stop. Both
+          render nothing when there is nothing to say. */}
+      <RunNotes runs={runs} events={events} />
+      {/* A session an earlier build left still holds the task and no run of it is live: the header has no Stop then,
+          and messages wait for the session (review M22). A followed run keeps its note in RunNotes and its own Stop. */}
+      {(() => {
+        const held = runs.find((r) => r.taskId === task.id && r.status !== "running" && r.legacyNote);
+        if (!held) return null;
+        return (
+          <div className="shrink-0 border-b border-border/60 px-3 py-2">
+            <Notice
+              tone="warning"
+              data-testid="run-legacy-held"
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="run-legacy-stop"
+                  onClick={() => void api.cancelRun(held.id).catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Could not stop the earlier session."))}
+                >
+                  Stop earlier session
+                </Button>
+              }
+            >
+              {held.legacyNote}
+            </Notice>
+          </div>
+        );
+      })()}
+      <BackgroundCommands key={`background-commands-${task.id}`} taskId={task.id} enabled={shouldPollBackgroundCommands(task, kind)} />
 
       {/* Full-bleed section with inner padding, matching RunsList /
           TerminalsSection above — the card itself is rounded, so it needs the
@@ -5295,42 +5283,23 @@ function RunPanelBody({
                   plans={kind === "cursor" || kind === "copilot" || kind === "claude-code" ? plans : NO_PLANS}
                   onOpenPlan={onOpenPlan}
                   agentKind={kind}
-                  onAskAnswerWithheld={(reason) => {
-                    // Same informational framing as `send()`'s withheld branch
-                    // above: claude was showing some OTHER blocking modal when
-                    // the ask-card answer tried to land as a follow-up turn, or
-                    // its notes field couldn't be confirmed, so the server
-                    // re-stashed the answer into the backlog tray instead of
-                    // losing it. Refresh the tray right away and toast (not
-                    // toast.error — nothing failed).
-                    toast(reason);
-                    // Captured before the async gap — see `currentTaskIdRef`'s
-                    // doc comment: this panel may have switched to a different
-                    // task by the time `getTask` resolves.
-                    const sentTaskId = task.id;
-                    void api.getTask(sentTaskId).then((fresh) => {
-                      if (currentTaskIdRef.current !== sentTaskId) return;
-                      setBacklogItems(fresh.backlog);
-                    }).catch(() => {});
-                  }}
-                  onAskAnswerUnsaved={(reason, text) => {
-                    // The answer is not in the tray and the card is gone, so the words go
-                    // to this task's composer. With another task open by now, the panel
-                    // closed, or a send or Save for later about to clear the composer,
-                    // they stay in a toast that waits to be dismissed.
-                    if (bodyMountedRef.current && currentTaskIdRef.current === task.id && !composerBusyRef.current) {
-                      toast.error(`${reason}. It is in the message box.`);
-                      setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text));
-                    } else {
-                      toast.error(reason, { description: text, duration: Infinity, closeButton: true });
-                    }
-                  }}
                 />
               </HandoffViewContext.Provider>
             </TranscriptContent>
           )}
         </div>
       </div>
+
+      {/* The task's message queue: what was typed that no turn has read yet, and
+          what may not have been delivered (Send again / Dismiss). Main stream only. */}
+      {activeStream === "main" && !task.pipelineId && (
+        <QueuedMessages
+          key={`queued-messages-${task.id}`}
+          taskId={task.id}
+          enabled={!archived}
+          reconnecting={runIsReconnecting(events, latestRun)}
+        />
+      )}
 
       {/* Messages backlog — saved drafts to send later. Sits just above the
           composer so the "stash a thought / send it when ready" loop is one
@@ -5365,7 +5334,7 @@ function RunPanelBody({
       )}
 
       {/* Bottom-fixed input. Enabled the moment the task has had at least one
-          run — the backend reattaches to the live tmux session if there is one,
+          run — the backend reattaches to the live session if there is one,
           or spawns a fresh one seeded with the previous turn's last response
           when the original session is gone. The button is given the same fixed
           height as the textarea so they baseline together. The whole dock is
@@ -5612,7 +5581,7 @@ function RunPanelBody({
             toolbarEnd={
               // Distinguish "live session exists" from "needs resume" — not
               // "turn in flight". `liveRunId` (task.runId) stays set while the
-              // tmux session is alive (including between turns) and is only
+              // session is alive (including between turns) and is only
               // null once the session is gone (orphan-reconciled), which is the
               // resume path. Keying off `canControl` here would mislabel the
               // common "session alive, no turn in flight" state as a resume.
@@ -5644,6 +5613,8 @@ function RunPanelBody({
             placeholder={
               modalPending
                 ? "Answer the prompt above — or type a message and Save it for later."
+                : claudeCardOpen
+                ? "Answer the prompt above — a message you send now waits in the queue until you do."
                 : importedSession?.kind === "opencode" && importedSession.status === "importing"
                 ? "OpenCode history is still importing — type a message and Save it for later."
                 : importedSession?.kind === "opencode" && importedSession.status === "failed"
@@ -5666,7 +5637,7 @@ function RunPanelBody({
             // when we can't send: that's the point of "Save for later".
             // Sending is gated separately — the Send button below plus the
             // `canSend` / `modalPending` guards inside `send()` — so a
-            // keystroke can never leak into a live tmux modal. Note: the
+            // message can never be delivered behind a live modal. Note: the
             // composer internally also disables its Extensions picker on
             // `!workdir.trim()`, a condition this dock's old inline JSX
             // never checked (`task.workdir` is required at task-create
@@ -6291,14 +6262,35 @@ export function TranscriptContent({ subagent, empty, children }: {
   );
 }
 
+/**
+ * One tab with its Stop button beside it. The button is a sibling of the tab
+ * button (never nested in it), and it is there only for a running item the
+ * harness can end alone (`canStopSubagentTab`).
+ */
+export function SubagentTabItem({ s, selected, onSelect, taskId }: {
+  s: Subagent;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  taskId: string;
+}) {
+  return (
+    <div role="presentation" className="flex shrink-0 items-center">
+      <SubagentTab s={s} selected={selected} onSelect={onSelect} />
+      <SubagentStopButton taskId={taskId} subagent={s} />
+    </div>
+  );
+}
+
 function SubagentTabs({
   subagents,
   active,
   onSelect,
+  taskId,
 }: {
   subagents: Subagent[];
   active: string;
   onSelect: (id: string) => void;
+  taskId: string;
 }) {
   // Running agents sort first, right after Main, so what's live is always the
   // closest thing to hand (see `sortSubagentTabs`). Then collapse a large
@@ -6339,7 +6331,7 @@ function SubagentTabs({
         Main
       </button>
       {shown.map((s) => (
-        <SubagentTab key={s.id} s={s} selected={active === s.id} onSelect={onSelect} />
+        <SubagentTabItem key={s.id} s={s} selected={active === s.id} onSelect={onSelect} taskId={taskId} />
       ))}
       {overflow.length > 0 && (
         <button
@@ -6677,8 +6669,6 @@ const RunEventList = memo(function RunEventList({
   plans = [],
   onOpenPlan,
   agentKind,
-  onAskAnswerWithheld,
-  onAskAnswerUnsaved,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -6745,17 +6735,6 @@ const RunEventList = memo(function RunEventList({
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
    *  per-tool_use JSON-parse cost for a value nothing consumes). */
   agentKind?: AgentKind;
-  /** Forwarded to `AskQuestionsCard` — fires when an ask-card answer came back
-   *  `{ ok: false, withheld: true, savedToBacklog: true, reason }`: some OTHER
-   *  blocking modal was up when the answer tried to land as a follow-up turn, or
-   *  the Claude drive couldn't confirm a note in Claude's notes field and saved
-   *  the answer to the Messages tray instead of sending it. The caller toasts the
-   *  outcome and refreshes the backlog tray exactly like the composer's own
-   *  withheld branch. */
-  onAskAnswerWithheld?: (reason: string) => void;
-  /** Forwarded to `AskQuestionsCard` — the answer was neither sent nor saved to the
-   *  Messages tray (the write failed); `text` is the answer, for the caller to keep. */
-  onAskAnswerUnsaved?: (reason: string, text: string) => void;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -6819,7 +6798,7 @@ const RunEventList = memo(function RunEventList({
   // (mirrors what `resolveClaudePlan` server-side is about to resolve),
   // falling back to scanning `normalised` for the latest `ExitPlanMode`
   // tool_use when no matching plan record has landed yet (a brief race: the
-  // tmux scraper can catch the modal before the orchestrator's chunk handler
+  // card can arrive before the orchestrator's chunk handler
   // has processed the `tool_use` chunk that creates the plan row).
   const latestPlanMarkdown = useMemo(() => {
     for (let i = plans.length - 1; i >= 0; i--) {
@@ -7097,8 +7076,6 @@ const RunEventList = memo(function RunEventList({
               key={`int-${it.id}`}
               req={it}
               onResolved={onResolved}
-              onWithheld={onAskAnswerWithheld}
-              onUnsaved={onAskAnswerUnsaved}
             />
           );
         case "tmux_prompt":
@@ -7596,8 +7573,8 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
   const handoffCards = useHandoffView().enabled;
 
   // Normalize once, up front, and feed every branch below from this single
-  // string instead of the raw wire `text`: CR→LF (tmux's paste-buffer
-  // artifact — see event-dedup.ts) then `normalizeDeliveredUserText`
+  // string instead of the raw wire `text`: CR→LF (a paste-buffer
+  // artifact of older events — see event-dedup.ts) then `normalizeDeliveredUserText`
   // (shared/user-message.ts) — which strips agetor's former typed lead-in
   // line (retired; only historical events carry it)
   // and unwraps claude CLI's `<pasted_content id="…">…</pasted_content
@@ -8796,7 +8773,6 @@ function TaskDetails({
   liveBranch,
   repoStatusFor,
   onViewPullRequest,
-  tmuxSession,
   hasRun,
 }: {
   task: Task;
@@ -8837,10 +8813,6 @@ function TaskDetails({
   repoStatusFor: (name: string) => TaskGitStatus | null;
   /** The panel's in-app PR view (same handler as the header's PR button). */
   onViewPullRequest: (input: { projectPath: string; prUrl: string }) => void;
-  /** Tmux session name from the latest run (claude-code only). `null` when
-   *  no run has spawned a session yet — the Tmux row hides itself in that
-   *  case rather than presenting an Attach button that's guaranteed to 404. */
-  tmuxSession: string | null;
   /** Whether this task has ever run — see the call site's doc comment
    *  (`RunPanelBody`) for how this is derived. Threaded through to
    *  `AgentProfileDetailsDialog`'s status line only. */
@@ -9578,30 +9550,6 @@ function TaskDetails({
                 <dd className="min-w-0 truncate font-mono">{task.baseRef.slice(0, 12)}</dd>
               </>
             )}
-            {kind === "claude-code" && tmuxSession && (
-              <>
-                <dt className="text-muted-foreground">Tmux</dt>
-                <dd className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-mono" title={tmuxSession}>
-                    {tmuxSession}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-6 shrink-0 px-2 text-[11px]"
-                    onClick={() => {
-                      void api.openTmux(task.id).catch((err: unknown) => {
-                        const msg = err instanceof Error ? err.message : "Could not attach to tmux session";
-                        toast.error(msg);
-                      });
-                    }}
-                    title={`Attach to the tmux session in a new Terminal window (tmux attach -t ${tmuxSession})`}
-                  >
-                    <Terminal className="mr-1 size-3" /> Attach
-                  </Button>
-                </dd>
-              </>
-            )}
             {task.references.length > 0 && (
               <>
                 <dt className="text-muted-foreground self-start">Files</dt>
@@ -9937,8 +9885,8 @@ export function askAnswerReview(
 }
 
 /**
- * Card for claude's built-in AskUserQuestion (scraper-sourced from the tmux
- * pane), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
+ * Card for claude's built-in AskUserQuestion (raised by the Claude agent
+ * host), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
  * One claude tool call can carry multiple sub-questions; we render each with
  * its own radio/checkbox group + a text box that takes a note next to a pick,
  * or your own answer when nothing is picked. A single Send button at the
@@ -9955,19 +9903,9 @@ export function askAnswerReview(
 export function AskQuestionsCard({
   req,
   onResolved,
-  onWithheld,
-  onUnsaved,
 }: {
   req: Extract<PendingInteraction, { kind: "ask_questions" }>;
   onResolved: (id: string) => void;
-  /** Fires when the answer came back withheld-and-saved (see `RunEventList`'s
-   *  `onAskAnswerWithheld` doc): either the message fallback was held by some
-   *  other blocking modal, or the Claude drive couldn't confirm a note in
-   *  Claude's own notes field and saved the answer to the Messages tray instead
-   *  of sending it. */
-  onWithheld?: (reason: string) => void;
-  /** See `RunEventList`'s `onAskAnswerUnsaved` doc. */
-  onUnsaved?: (reason: string, text: string) => void;
 }) {
   // One entry per question. selected = picked option values; custom = the text
   // box (a note beside a pick, or a custom answer when nothing is picked).
@@ -10049,39 +9987,17 @@ export function AskQuestionsCard({
     setSubmitting(true);
     try {
       const res = await api.answerAskQuestions(req.id, askCardAnswerBody(req, answers));
-      // The server resolves the card regardless of outcome (see its own
-      // doc), so keeping it up wouldn't let the user retry: on the drive
-      // path no Escape is sent, and a modal that is still open is simply
-      // re-collected by the pane scraper as a fresh card. A withheld-and-saved
-      // outcome is purely informational — surface it exactly like the
-      // composer's own withheld branch (toast + backlog refresh); any other
-      // failed delivery gets its own toast so the vanished card isn't silent.
-      // Two routes produce it: some OTHER blocking modal came up while
-      // delivering the follow-up turn, or the drive couldn't confirm a note in
-      // Claude's notes field and saved the answer to the Messages tray, with
-      // nothing sent.
-      if (res.withheld && res.savedToBacklog) {
-        onWithheld?.(res.reason ?? "Your answer was saved to the Messages tray");
-      } else if (res.unsavedAnswer && onUnsaved) {
-        onUnsaved(res.reason ?? "Your answer was not sent", res.unsavedAnswer);
-      } else if (!res.ok) {
-        // The server's own `reason` is the most specific explanation; the
-        // copy below is the fallback when it sent none. `delivery` says what
-        // was attempted: absent means NOTHING was (the card was already
-        // resolved), so that is neutral feedback, not an error — and no
-        // fresh card is coming. The fresh-card copy is reserved for a failed
-        // drive, which can leave the modal open for the scraper to
-        // re-collect.
-        const reason = res.reason?.trim();
+      // The server resolves the card regardless of outcome, so keeping it up
+      // wouldn't let the user retry. A failed delivery gets its own toast so
+      // the vanished card isn't silent.
+      if (!res.ok) {
+        // `delivery` says what was attempted: absent means NOTHING was (the
+        // card was already resolved), so that is neutral feedback, not an
+        // error and no fresh card is coming.
         if (res.delivery === undefined) {
-          toast(reason || "This question was already resolved");
+          toast("This question was already resolved");
         } else {
-          toast.error(
-            reason
-              || (res.delivery === "message"
-                ? `Answer didn't reach ${agentName} — answer it in the terminal or resend from the composer`
-                : `Answer didn't reach ${agentName} — a fresh card will appear; answer it there or in the terminal`),
-          );
+          toast.error(`Answer didn't reach ${agentName} — resend it from the composer`);
         }
       }
       onResolved(req.id);
@@ -10309,15 +10225,13 @@ export function AskQuestionsCard({
 }
 
 /**
- * Card for a REPL modal the tmux pane scraper caught — typically a
- * plan-mode safety dialog, `/login`, model picker, or any prompt the
- * PreToolUse hook system never sees. Clicking a choice ships the
- * literal key (e.g. `"1"`) back to the server, which `tmux send-keys`-es
- * it into the pane so claude reads it as the user's keypress.
+ * Card for a prompt the Claude agent host raised — a permission, plan,
+ * MCP link or sign-in request. Clicking a choice ships its key
+ * (e.g. `"1"`) back to the server, which answers the host's pending request.
  *
  * The card's appearance is intentionally pane-like (monospace, dark
- * background) so the user recognises that they're looking at what's
- * actually on the tmux screen, not an agetor-synthesised question.
+ * background) so it reads as claude's own prompt rather than an
+ * agetor-synthesised question.
  */
 // claude's TUI keyboard-shortcut footers and working-spinner status line —
 // meaningless when answering through agetor's buttons, and they bury the
@@ -10344,11 +10258,6 @@ function TmuxPromptCard({
 }) {
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Only used by the unparsable-fallback branch below, but declared here
-  // (unconditionally) to satisfy the rules of hooks — this component has
-  // early returns above where these would otherwise live.
-  const [openError, setOpenError] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
   const send = async (key: string) => {
     if (submitting) return;
     setSubmitting(key);
@@ -10379,23 +10288,10 @@ function TmuxPromptCard({
   // `PlanCard` summary button now (see `RunEventList`'s `blocks` memo),
   // not an inline expanded body, so this card is the only place the full
   // text is shown at decision time.
-  // `req.unparsable` must win over the plan layout: an unparsable card's only
-  // correct action is the terminal hand-off below, even if its pane text
-  // happens to quote plan wording.
-  // `hideKeys` is set only for an UNNUMBERED menu (the Chrome startup prompt,
-  // the workspace-trust dialog). A genuine ExitPlanMode approval is a
-  // NUMBERED prompt, so it can never carry the flag — while an unnumbered
-  // card's wider preview could quote "written up a plan" / "Would you like to
-  // proceed" from scrollback above the dialog. Without this guard that quote
-  // would swap the card to the plan layout, whose button filter keeps only
-  // `Yes …` rows and would drop the Chrome prompt's "No, keep browser tools
-  // off" choice.
-  // Enter-only screens and the OAuth code prompt are not menus: they have
-  // their own card (T11, docs/plans/claude-enter-to-confirm-prompts.md).
-  if (tmuxPromptAnswerKind(req) !== "choice") {
-    return <TmuxPromptAnswerControls req={req} onResolved={onResolved} />;
-  }
-  const isPlan = req.unparsable !== true && !req.hideKeys && CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
+  // The folder-trust card of a Claude run (§7.3): every repository it waits on, with "Trust" and "Don't trust".
+  const trustView = trustCardView(req);
+  if (trustView) return <TrustCard req={req} view={trustView} onResolved={onResolved} />;
+  const isPlan = CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
   if (isPlan) {
     const planLabel = (label: string): string => {
       const l = label.toLowerCase();
@@ -10462,56 +10358,6 @@ function TmuxPromptCard({
     );
   }
 
-  // Footer-gated / stuck-turn fallback: the scraper saw *something* claude
-  // is blocked on but couldn't parse it into choices. There's nothing to
-  // click — the only correct action is handing the user off to the real
-  // terminal, where the existing `__external__` sweep notices the prompt
-  // was answered and clears this card on its own.
-  if (req.unparsable === true) {
-    const openInTerminal = async () => {
-      if (opening) return;
-      setOpening(true);
-      setOpenError(null);
-      try {
-        await api.openTmux(req.taskId);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : "Could not attach to tmux session";
-        setOpenError(msg);
-      } finally {
-        setOpening(false);
-      }
-    };
-    return (
-      <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-warning">
-            <Terminal className="size-3.5" aria-hidden /> Claude is asking something Agetor can’t read
-          </span>
-        </div>
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
-          {cleanPromptPane(req.paneText)}
-        </pre>
-        <div className="mt-3 flex items-center justify-end gap-2">
-          <Button
-            onClick={() => void openInTerminal()}
-            size="sm"
-            variant="secondary"
-            disabled={opening}
-          >
-            <Terminal className="mr-1 size-3.5" aria-hidden />
-            {opening ? "Opening…" : "Open in Terminal"}
-          </Button>
-        </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          Answering the prompt in the terminal resolves this card automatically.
-        </p>
-        {openError && (
-          <p className="mt-2 text-right text-[11px] text-destructive">{openError}</p>
-        )}
-      </div>
-    );
-  }
-
   return (
     <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
       <div className="mb-2 flex items-center justify-between">
@@ -10522,11 +10368,6 @@ function TmuxPromptCard({
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
         {cleanPromptPane(req.paneText)}
       </pre>
-      {req.held === true && (
-        <p className="mt-2 text-[11px] text-warning" data-testid="tmux-prompt-held-hint">
-          Claude didn’t take the first keypress — choose again.
-        </p>
-      )}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         {req.choices.map((c) => {
           // Visual hint only: dim out the "negative" choice so it doesn't
@@ -10543,7 +10384,7 @@ function TmuxPromptCard({
               variant={isNegative ? "outline" : "secondary"}
               disabled={submitting !== null}
             >
-              {submitting === c.key ? "Sending…" : tmuxChoiceLabel(c, req.hideKeys)}
+              {submitting === c.key ? "Sending…" : tmuxChoiceLabel(c)}
             </Button>
           );
         })}
@@ -10558,7 +10399,7 @@ function TmuxPromptCard({
 /**
  * Card for fx's ACP `session/request_permission` — the ACP-native analog
  * of `TmuxPromptCard` above, but a real in-process RPC awaiter rather than
- * a scraped tmux pane: resolving the interaction (via `answerFxPermission`)
+ * a scraped screen: resolving the interaction (via `answerFxPermission`)
  * directly unblocks fx's turn, so there's no keystroke leg and no
  * "already resolved" scraper race to guard against beyond the ordinary
  * network-failure retry.

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -9,7 +9,6 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir } from "../test-data-dir.ts";
-import { PHONE_TERMINAL_KINDS } from "./harness-kind.ts";
 
 const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-remote-harness-kind-"));
 process.env.AGETOR_DATA_DIR = dataDir;
@@ -44,10 +43,5 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness id → kind", () => {
     expect(runsWithoutAsking({ agent: kind, mode: "auto" })).toBe(true);
     // the raw id is an unknown kind, which is why the live reads resolve it first
     expect(runsWithoutAsking({ agent: "claude-second-account", mode: "plan" })).toBe(true);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the phone terminal covers the tmux-hosted per-task kinds and not the ACP ones", () => {
-    for (const k of ["claude-code", "codex", "gemini", "copilot", "opencode"]) expect(PHONE_TERMINAL_KINDS.has(k)).toBe(true);
-    for (const k of ["cursor", "fx", "antigravity"]) expect(PHONE_TERMINAL_KINDS.has(k)).toBe(false);
   });
 });

@@ -695,8 +695,8 @@ export function DiffDialog({ open, task, onClose }: Props) {
     setBusy(true);
     setHint(null);
     try {
-      // Re-check right before delivering — load-bearing: a message reaching a
-      // live tmux native prompt pastes into the modal instead of the agent.
+      // Re-check right before delivering — load-bearing: a prompt
+      // waiting for a response has to be answered first (see the hint below).
       const pending = await api.listPendingInteractions(task.id);
       if (pending.length > 0) {
         setInteractions(pending);
@@ -705,19 +705,6 @@ export function DiffDialog({ open, task, onClose }: Props) {
       }
       const composed = composeDiffMessage(draft.trim(), messageBlocks);
       const res = await api.sendRunInput(resumableRunId, composed);
-      if (!res.delivered && res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the paste was withheld and the server
-        // already re-stashed this exact message into the task's backlog tray
-        // (orchestrator's `sendInput` / `handlePasteWithheld`) rather than
-        // lose it. Nothing failed, so clear the composer + selection exactly
-        // like the delivered branch above (the text now lives in the tray —
-        // leaving it here too would duplicate it on next send/save), and
-        // toast the outcome instead of treating it as an error. Don't also
-        // call addBacklogItem: that would double-stash the server's copy.
-        clearSelection();
-        toast(res.reason);
-        return;
-      }
       if (!res.delivered) {
         setHint(res.reason);
         return;

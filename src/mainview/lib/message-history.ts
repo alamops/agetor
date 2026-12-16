@@ -19,7 +19,7 @@ import { isHarnessStackContinuation } from "../../shared/harness-stack.ts";
  * claude CLI's `<pasted_content id="…">…</pasted_content id="…">` wrapper
  * around it (see docs/plans/pasted-content-tags.md D2) — BEFORE stripping a
  * launched-from-profile preamble: a first prompt over the argv budget is
- * itself delivered by paste (`claude-tmux.ts`'s deferred-paste path), so its
+ * itself delivered by paste (an earlier build's deferred-paste path), so its
  * JSONL twin can be the lead-in + wrapper AROUND the whole
  * `<agent_instructions_defined_by_the_user>…</agent_instructions_defined_by_the_user>`
  * block, not just around the user's own prompt text —

@@ -206,23 +206,6 @@ test("ensureInstalled (owned worktree): writes a clean settings file — no hook
   expect(existsSync(path.join(cwd, ".claude", "CLAUDE.md"))).toBe(false);
 });
 
-test("ensureInstalledForCwd: cleans up inside an agetor-owned worktree", async () => {
-  const { ensureInstalledForCwd } = await import("./hook-installer.ts");
-  // Simulate an agetor-owned worktree path. `dataDir` is the AGETOR_DATA_DIR
-  // we set at the top of this file, so anything under it counts as owned.
-  const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", "fake-task");
-  require("node:fs").mkdirSync(owned, { recursive: true });
-
-  const paths = await ensureInstalledForCwd(owned, "ask");
-  expect(paths).not.toBeNull();
-  const settings = readSettings(owned) as {
-    hooks?: { PreToolUse?: Array<{ matcher: string }> };
-    mcpServers?: Record<string, unknown>;
-  };
-  expect(settings.hooks?.PreToolUse).toBeUndefined();
-  expect(settings.mcpServers).toBeUndefined();
-});
-
 test("ensureInstalled preserves `permissions.allow` and other keys across re-spawns (regression)", async () => {
   // Repro of the bug where ensureInstalled built a fresh settings object
   // on every call, clobbering pre-existing `permissions.allow` entries
@@ -284,8 +267,8 @@ test("ensureInstalled: strips permission entries claude's parser would reject (o
   expect(settings.permissions.allow).toEqual(["Bash(git status)", "Edit(/repo/src/**)"]);
 });
 
-test("ensureInstalledMerged / ensureInstalled / ensureInstalledForCwd all resolve { settingsFile } pointing at the exact settings.local.json path", async () => {
-  const { ensureInstalledMerged, ensureInstalled, ensureInstalledForCwd } = await import("./hook-installer.ts");
+test("ensureInstalledMerged / ensureInstalled resolve { settingsFile } pointing at the exact settings.local.json path", async () => {
+  const { ensureInstalledMerged, ensureInstalled } = await import("./hook-installer.ts");
 
   const cwd1 = makeCwd();
   const r1 = await ensureInstalledMerged(cwd1);
@@ -294,11 +277,6 @@ test("ensureInstalledMerged / ensureInstalled / ensureInstalledForCwd all resolv
   const cwd2 = makeCwd();
   const r2 = await ensureInstalled(cwd2);
   expect(r2).toEqual({ settingsFile: path.join(cwd2, ".claude", "settings.local.json") });
-
-  const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", "shape-task");
-  require("node:fs").mkdirSync(owned, { recursive: true });
-  const r3 = await ensureInstalledForCwd(owned, "ask");
-  expect(r3).toEqual({ settingsFile: path.join(owned, ".claude", "settings.local.json") });
 });
 
 test("ensureInstalled (owned worktree): overwrites malformed JSON instead of refusing — the self-heal branch ensureInstalledMerged's refuse path deliberately does NOT take", async () => {
@@ -388,4 +366,57 @@ test("ensureInstalledMerged: does NOT strip a user repo's own permission entries
 
   const settings = readSettings(cwd) as { permissions: { allow: string[] } };
   expect(settings.permissions.allow).toEqual(["Bash(git status)", "Bash(echo $((1+1)))"]);
+});
+
+// S43: `repairClaudeSettings` is what a Claude launch calls (claude-sdk-driver.ts `spawnClaudeSdk`).
+test("repairClaudeSettings: a folder with no settings file gets none, and a clean file is not rewritten", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  expect(await repairClaudeSettings(cwd)).not.toBeNull();
+  expect(existsSync(path.join(cwd, ".claude"))).toBe(false);
+
+  const dir = path.join(cwd, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  const raw = '{"permissions":{"allow":["Bash(git status)"]},\n   "model":"x"}'; // not the formatting JSON.stringify writes
+  writeFileSync(path.join(dir, "settings.local.json"), raw);
+  await repairClaudeSettings(cwd);
+  expect(readFileSync(path.join(dir, "settings.local.json"), "utf8")).toBe(raw);
+});
+
+test("repairClaudeSettings: strips a stale hook and a stale mcpServers.agetor from the user's repository, and keeps its permission rules", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  const dir = path.join(cwd, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "settings.local.json"), JSON.stringify({
+    permissions: { allow: ["Bash()", "Bash(git status)"] },
+    hooks: { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: "/old/agetor-approval-hook.sh" }] }] },
+    mcpServers: { agetor: { command: "/old" } },
+  }));
+  await repairClaudeSettings(cwd);
+  // A user's repository keeps its own rules, even a bad one: only Agetor's leftovers go.
+  expect(readSettings(cwd)).toEqual({ permissions: { allow: ["Bash()", "Bash(git status)"] } });
+});
+
+test("repairClaudeSettings: inside Agetor's own worktrees it also drops the permission rules Claude would reject", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  // `bun test` runs every file in one process: the data folder is the one db-path settled on, not necessarily this file's env value.
+  const { dataDir } = await import("./db-path.ts");
+  const owned = path.join(dataDir, "worktrees", `t-${Date.now()}`);
+  const dir = path.join(owned, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash()", "Bash(git status)"] } }));
+  await repairClaudeSettings(owned);
+  expect(readSettings(owned)).toEqual({ permissions: { allow: ["Bash(git status)"] } });
+});
+
+test("repairClaudeSettings: a malformed file in the user's repository is left as it is, and nothing throws", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  const dir = path.join(cwd, ".claude");
+  require("node:fs").mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "settings.local.json"), "{ not json");
+  expect(await repairClaudeSettings(cwd)).toBeNull();
+  expect(readFileSync(path.join(dir, "settings.local.json"), "utf8")).toBe("{ not json");
+  expect(await repairClaudeSettings(path.join(cwd, "missing"))).toBeNull();
 });

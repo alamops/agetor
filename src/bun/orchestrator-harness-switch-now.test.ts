@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,16 +21,12 @@ const FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER = "__agetor_fake_claude_limit_clean_
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-switch-now-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_TMUX_BIN", "AGETOR_FAKE_CLAUDE_TURN_MS", "AGETOR_FAKE_CLAUDE_SESSION_DIED", "AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS"] as const;
+const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_FAKE_CLAUDE_TURN_MS", "AGETOR_FAKE_CLAUDE_SESSION_DIED", "AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 const binDir = mkdtempSync(path.join(tmpdir(), "agetor-switch-now-bin-"));
 {
-  const tmux = path.join(binDir, "tmux");
-  writeFileSync(tmux, "#!/bin/sh\nexit 1\n");
-  chmodSync(tmux, 0o755);
-  process.env.AGETOR_TMUX_BIN = tmux;
 }
 
 let db: typeof import("./db.ts");
@@ -40,6 +36,12 @@ let failover: typeof import("./harness-failover.ts");
 let history: typeof import("./harness-swap-history.ts");
 let restore: () => void;
 let seq = 0;
+
+// Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
+let dropNewTasks: (() => void) | undefined;
+beforeAll(async () => {
+  dropNewTasks = (await import("./test-data-dir.ts")).snapshotTestTasks((await import("./db.ts")).db);
+});
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
@@ -1251,7 +1253,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn's background agents are stop
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the claude death watch keeps probing the REPL while they run", async () => {
-    const { setHeldSessionProbe } = await import("./claude-tmux.ts");
+    const { setHeldSessionProbe } = await import("./claude-session-tailer.ts");
     const { stack, task, subagentId } = await failedWithAgent("q1probe");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
@@ -1378,7 +1380,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("only a held card or a FAILED blocked one i
   }, 20_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn on a blocked card still holds, and the death watch probes it; a stopped card is not probed", async () => {
-    const { setHeldSessionProbe } = await import("./claude-tmux.ts");
+    const { setHeldSessionProbe } = await import("./claude-session-tailer.ts");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
     const failed = await cardWithAgent("a1failed", "blocked", "failed");
@@ -1400,7 +1402,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("only a held card or a FAILED blocked one i
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the held-session probe is one worker call per tick and returns no Task row (review S4)", async () => {
-    const { setHeldSessionProbe } = await import("./claude-tmux.ts");
+    const { setHeldSessionProbe } = await import("./claude-session-tailer.ts");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
     const { spyOn } = await import("bun:test");
@@ -1466,3 +1468,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a restart before a switch-now move started
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 });
+
+// A `running` row left here is read by the files after this one (boot reconcile, the daemon's idle check).
+afterAll(() => dropNewTasks?.());
