@@ -434,12 +434,12 @@ export class SdkSession {
   private readonly ownMessageIds = new Set<string>();
   stopUnread: string[] = [];
   /**
-   * The messages marked `delivered` when the transcript showed Claude read them (`onMessageRead`), each with its write
-   * (the delivered row, or null when nothing moved). The queue shows only what Claude has not read yet, so a message
-   * leaves it as soon as its turn starts or it is folded in, not when the turn ends. A Stop that names one as unread
-   * hands it back (`settleMessages`).
+   * The `delivered` writes `onMessageRead` has started and that have not finished, by message id. The queue shows only
+   * what Claude has not read yet, so a message leaves it as soon as its turn starts or it is folded in, not when the turn
+   * ends. An entry goes when its write ends, so one that failed is tried again at the next line for the message, and
+   * `settleMessages` waits for it before it reads the row.
    */
-  private readonly readDeliveries = new Map<string, Promise<unknown>>();
+  private readonly readWrites = new Map<string, Promise<void>>();
   private chain: Promise<void> = Promise.resolve();
   private begun = false;
   private readonly replayMode: boolean;
@@ -533,9 +533,14 @@ export class SdkSession {
    * queue stops showing it as "Sending" while Claude works on it. A message the host's Stop listed as unread stays as it is.
    */
   private onMessageRead(id: string): void {
-    if (!this.ownMessageIds.has(id) || this.readDeliveries.has(id) || this.stopUnread.includes(id)) return;
+    if (!this.ownMessageIds.has(id) || this.readWrites.has(id) || this.stopUnread.includes(id)) return;
     const run = this.runs.find((x) => !x.settled && x.msgIds.has(id));
-    this.readDeliveries.set(id, markDelivered(id, run?.runId ?? null).catch(() => null));
+    const write: Promise<void> = markDelivered(id, run?.runId ?? null)
+      .then(() => undefined, () => undefined)
+      .finally(() => {
+        if (this.readWrites.get(id) === write) this.readWrites.delete(id);
+      });
+    this.readWrites.set(id, write);
   }
 
   /**
@@ -1403,10 +1408,7 @@ export class SdkSession {
 
   /** The turn ends the run: nothing it carries is waited for. */
   private async finishTurn(run: RunEntry, r: Extract<HostRecord, { k: "turn" }>): Promise<void> {
-    for (const m of new Set([...r.uuids, ...run.msgIds])) {
-      await markDelivered(m, run.runId).catch(() => undefined);
-      this.readDeliveries.delete(m);
-    }
+    for (const m of new Set([...r.uuids, ...run.msgIds])) await markDelivered(m, run.runId).catch(() => undefined);
     if (!r.ok) {
       let text = r.error ?? "the turn failed";
       if (this.limitRejected) {
@@ -1561,17 +1563,19 @@ export class SdkSession {
    */
   private async settleMessages(runId: string, ids: readonly string[], turnListed: ReadonlySet<string> = new Set()): Promise<void> {
     for (const id of ids) {
-      // A delivery its transcript line started is written first, so what follows sees the row as it ends up.
-      const readDelivery = this.readDeliveries.get(id);
-      this.readDeliveries.delete(id);
-      const deliveredOnRead = readDelivery !== undefined && (await readDelivery) !== null;
+      // A delivery its transcript line started is written first, so what follows reads the row as it ends up.
+      await this.readWrites.get(id);
       // What Stop cancelled before Claude took it (`sdk stop`'s `unread`: the ones it listed and the ones the interrupt cancelled) was
       // not read, whatever the transcript's line for it shows: a message cancelled mid-fold is not delivered, it goes to the tray.
       const cancelled = this.stopUnread.includes(id);
-      if (!cancelled && (deliveredOnRead || (await hasRead(this.tailer, id).catch(() => false)))) await markDelivered(id, runId).catch(() => undefined);
-      // Cancelled, but marked delivered when its line was read (no `turn` record listed it): back to waiting, as a `sending` one goes.
-      else if (cancelled && deliveredOnRead && !turnListed.has(id)) await revokeDelivery(id, runId).catch(() => undefined);
-      else await requeue(id).catch(() => undefined); // not read: waiting again, so it can go to the tray
+      if (!cancelled && (await hasRead(this.tailer, id).catch(() => false))) {
+        await markDelivered(id, runId).catch(() => undefined);
+        continue;
+      }
+      const back = await requeue(id).catch(() => null); // not read: waiting again, so it can go to the tray
+      // A cancelled message its transcript line marked delivered (by this core, or by one before a restart: the row says which run
+      // delivered it) waits again too. One the stopped turn's own record listed stays delivered.
+      if (back === null && cancelled && !turnListed.has(id)) await revokeDelivery(id, runId).catch(() => undefined);
     }
     // While the host is alive it may still read the queue: only what waits moves (every unread message was put back
     // to waiting above). Once the host has ended nothing can deliver, so everything left moves.

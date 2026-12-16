@@ -473,6 +473,46 @@ describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before
     expect((await tasks.get(t.taskId))?.backlog.map((m) => m.text)).toEqual(["taken, then cancelled"]);
     await t.orchestrator.deleteTask(t.taskId);
   });
+
+  test("after a restart: a message an earlier core delivered from its line, that Stop lists as unread, still goes to the tray", async () => {
+    const { queuedInputs, tasks } = await import("./db-async.ts");
+    const { markDelivered } = await import("./queued-inputs.ts");
+    const t = await sendingMessages("run-read-restart", ["read before the restart, then cancelled"]);
+    const [m1] = t.ids as [string];
+    // what the core before the restart did when it read the line; this core reads the transcript from after it, so it never
+    // sees the line itself
+    await markDelivered(m1, "run-read-restart");
+    appendFileSync(t.file, `${JSON.stringify(user(m1))}\n`);
+    t.s.tailer.offset = (await Bun.file(t.file).text()).length;
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [m1] } } as never);
+    t.entry.stopRequested = true;
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [], ok: false } as never);
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(130);
+    await waitFor(() => db.query("SELECT id FROM queued_inputs WHERE id = ?").get(m1) === null, "M1 out of the queue");
+    expect(await queuedInputs.get(m1)).toBeNull(); // without the fix: still `delivered`, never in the tray
+    expect((await tasks.get(t.taskId))?.backlog.map((m) => m.text)).toEqual(["read before the restart, then cancelled"]);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("a message the stopped turn's own record lists stays delivered, even when Stop lists it as unread", async () => {
+    const { queuedInputs, tasks } = await import("./db-async.ts");
+    const t = await sendingMessages("run-read-listed", ["listed by the turn"]);
+    const [m1] = t.ids as [string];
+    appendFileSync(t.file, `${JSON.stringify(user(m1))}\n`);
+    await tailer.drainTranscript(t.s.tailer, {});
+    await waitFor(() => (db.query("SELECT state FROM queued_inputs WHERE id = ?").get(m1) as { state: string } | null)?.state === "delivered", "M1 delivered");
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "stop", reason: "stop", interrupt: "cancel-queued", tasksStopped: [], unread: [m1] } } as never);
+    t.entry.stopRequested = true;
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [m1], ok: false } as never);
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(130);
+    expect((await queuedInputs.get(m1))?.state).toBe("delivered");
+    expect((await tasks.get(t.taskId))?.backlog ?? []).toEqual([]);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
 });
 
 describe.skipIf(WINDOWS_SKIP)("S15: a replay reads the first transcript file from where the live run started", () => {
