@@ -67,10 +67,7 @@ describe("a host as a real process", () => {
     const { peakMb: peak, samples } = await sampler;
     expect(samples).toBeGreaterThan(5); // the loop really sampled while output was flowing
     expect(peak).toBeGreaterThan(10);
-    // Windows reads the working set, which starts higher than a POSIX RSS for the same bun (CI measured 103 to 105 MB on
-    // windows-latest, also on main): the bound there leaves room for that start, and still fails a host that holds the
-    // 20 MB it was not asked to read (about 40 MB more as JS strings).
-    expect(peak).toBeLessThan(process.platform === "win32" ? 125 : 100);
+    expect(peak).toBeLessThan(100);
     // nothing was lost: 20 MB of 'x' lines (99 x + newline each) is in the log, ending with the exit record
     let bytes = 0;
     let lines = 0;
