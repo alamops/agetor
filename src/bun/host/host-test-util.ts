@@ -226,7 +226,7 @@ export interface RssSampler {
  * that loops over `Get-Process` (its working set) and reads its lines as they come: a PowerShell per sample costs about half a
  * second on a hosted runner, which leaves a short-lived process with a handful of samples.
  */
-export function startRssSampler(pid: number, intervalMs = 40): RssSampler {
+export function startRssSampler(pid: number, intervalMs = 40, onSample?: (mb: number) => void): RssSampler {
   let peakMb = 0;
   let samples = 0;
   let markReady!: () => void;
@@ -234,6 +234,7 @@ export function startRssSampler(pid: number, intervalMs = 40): RssSampler {
   const note = (mb: number): void => {
     peakMb = Math.max(peakMb, mb);
     samples += 1;
+    onSample?.(mb);
     if (samples === 1) markReady();
   };
   let done: Promise<{ peakMb: number; samples: number }>;

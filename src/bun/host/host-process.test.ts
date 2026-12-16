@@ -51,7 +51,24 @@ function logSize(dd: string, id: string): number {
 }
 
 describe("a host as a real process", () => {
-  for (const round of [1, 2, 3, 4, 5, 6, 7, 8]) test(`20 MB of output with no reader keeps the host under 100 MB, and every line is in the log (diag ${round})`, async () => {
+  for (const round of [1, 2, 3, 4, 5, 6]) test(`diag: ungated 20 MB, the old timing (${round})`, async () => {
+    const dd = makeDataDir("ahu-");
+    dirs.push(dd);
+    const id = newId();
+    const TOTAL = 20 * 1024 * 1024;
+    const t0 = performance.now();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100") }));
+    const host = startHostProcess(dd, id, FAST_ENV);
+    pids.push(host.pid);
+    const series: string[] = [];
+    // sample from the moment of the spawn, before the state file
+    const sampler = startRssSampler(host.pid, 40, (mb) => series.push(`${Math.round(performance.now() - t0)}ms:${mb.toFixed(0)}MB/${(logSize(dd, id) / 1048576).toFixed(1)}`));
+    await host.exited;
+    const { peakMb } = await sampler.done;
+    console.log(`[diag-ungated] peak=${peakMb.toFixed(1)} series=${series.join(" ")}`);
+  }, 120_000);
+
+  for (const round of [1, 2]) test(`20 MB of output with no reader keeps the host under 100 MB, and every line is in the log (diag ${round})`, async () => {
     const dd = makeDataDir("ahm-");
     dirs.push(dd);
     const id = newId();
