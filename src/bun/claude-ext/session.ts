@@ -418,14 +418,14 @@ class Child {
   }
 
   private async leave(): Promise<void> {
-    const process = this.process;
-    if (!process) return;
-    process.end();
+    const child = this.process;
+    if (!child) return;
+    child.end();
     let cancel = (): void => {};
     const late = new Promise<"late">((resolve) => (cancel = this.host.timer(() => resolve("late"), this.host.exitWaitMs)));
-    const how = await Promise.race([process.exited.catch(() => {}), late]);
+    const how = await Promise.race([child.exited.catch(() => {}), late]);
     cancel();
-    if (how === "late") await process.kill().catch(() => {});
+    if (how === "late") await child.kill().catch(() => {});
   }
 }
 

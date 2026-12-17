@@ -569,7 +569,7 @@ function HeldNotice({ count, impact, turnOpen, busy, onApply }: { count: number;
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <Button type="button" size="sm" blocked={busy || turnOpen} onClick={() => onApply("now")} data-testid="claude-ext-plugins-apply-now">{busy ? "Applying…" : "Apply now"}</Button>
         <Button type="button" size="sm" variant="outline" blocked={busy} onClick={() => onApply("next-session")} data-testid="claude-ext-plugins-apply-next">From the next session</Button>
-        {turnOpen ? <span className="text-2xs text-muted-foreground">Claude is working. You can apply this when its turn ends.</span> : null}
+        {turnOpen ? <span className="text-2xs">Claude is working. You can apply this when its turn ends.</span> : null}
       </div>
     </Notice>
   );
@@ -592,7 +592,7 @@ function List({ title, testId, count, empty, children }: { title: string; testId
   return (
     <section aria-label={title} data-testid={testId} className="space-y-2">
       <h3 className="text-sm font-medium">{title} <span className="font-normal text-muted-foreground">{count}</span></h3>
-      {count === 0 ? <p className="text-xs text-muted-foreground">{empty}</p> : <ul className="divide-y divide-border/60 rounded-md border border-border/60">{children}</ul>}
+      {count === 0 ? <p className="text-xs text-muted-foreground">{empty}</p> : <ul className="divide-y divide-border/60 rounded-md border border-border">{children}</ul>}
     </section>
   );
 }

@@ -364,7 +364,7 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
     withCommand(command);
     const plugins = () => ok("GET /claude-ext/plugins", scope);
     const row = async (id: string) => (await plugins()).installed.find((p) => p.id === id);
-    const act = (what: "update" | "enable" | "disable" | "uninstall", param: string) => ok(`POST /claude-ext/plugins/:id/${what}`, scope, { param, body: { scope: "user" } });
+    const act = (what: "update" | "turn-on" | "turn-off" | "uninstall", param: string) => ok(`POST /claude-ext/plugins/:id/${what}`, scope, { param, body: { scope: "user" } });
 
     expect(await ok("POST /claude-ext/marketplaces", scope, { body: { source: market, scope: "user" } })).toMatchObject({ ok: true, name: "fixture-market" });
     const before = await plugins();
@@ -396,9 +396,9 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
     put(manifest, { ...readJson(manifest), version: "1.1.0" });
     await act("update", "notes@fixture-market");
     expect(await row("notes@fixture-market")).toMatchObject({ version: "1.1.0", enabled: true });
-    await act("disable", "notes@fixture-market");
+    await act("turn-off", "notes@fixture-market");
     expect(await row("notes@fixture-market")).toMatchObject({ enabled: false });
-    await act("enable", "notes@fixture-market");
+    await act("turn-on", "notes@fixture-market");
     expect(await row("notes@fixture-market")).toMatchObject({ enabled: true });
 
     expect(await ok("POST /claude-ext/plugins/install", scope, { body: { plugin: "reports@fixture-market", scope: "user" } })).toMatchObject({ needsOptions: true });

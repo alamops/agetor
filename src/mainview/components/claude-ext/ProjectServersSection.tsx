@@ -43,10 +43,10 @@ export const entryText = (entry: unknown): string => JSON.stringify(entry, null,
 export function FileEntry({ row, entry, testId }: { row: ServerRow; entry: unknown; testId?: string }) {
   return (
     <div className="space-y-1">
-      <p className="break-all text-muted-foreground">
+      <p className="break-all">
         In <code className="font-mono" data-testid={testId && `${testId}-folder`}>{escapeControlChars(row.project!.folder)}</code>, file <code className="font-mono">.mcp.json</code>:
       </p>
-      <ExactText strict text={entryText(entry)} label={`Entry of ${escapeControlChars(row.name)}`} testId={testId && `${testId}-entry`} />
+      <ExactText strict text={entryText(entry)} label={`Entry of ${escapeControlChars(row.name)}`} testId={testId && `${testId}-entry`} className="text-foreground" />
       <p className="break-words" data-testid={testId && `${testId}-runs`}>{mcpDefinitionNote(entry)}</p>
     </div>
   );
@@ -81,7 +81,7 @@ function DecisionCard({ row, context, holdOff, busy, onApprove, onReject }: {
     <div className="space-y-2 rounded-md border border-warning/40 bg-warning/5 p-2.5 text-xs" data-testid="claude-ext-servers-decision" data-state={info.state}>
       <p className="break-words">{decisionReason(row, holdOff)}</p>
       {seen ? <FileEntry row={row} entry={info.entry} testId="claude-ext-servers-decision" /> : <p className="break-words">{NO_ENTRY}</p>}
-      {canApprove ? <p className="text-muted-foreground" data-testid="claude-ext-servers-decision-when">{approvalWhen(row, context)}</p> : null}
+      {canApprove ? <p data-testid="claude-ext-servers-decision-when">{approvalWhen(row, context)}</p> : null}
       {canApprove || canReject ? (
         <div className="flex flex-wrap gap-2">
           {canApprove ? (
@@ -96,7 +96,7 @@ function DecisionCard({ row, context, holdOff, busy, onApprove, onReject }: {
           ) : null}
         </div>
       ) : !seen ? null : (
-        <p className="break-words text-muted-foreground">It cannot be approved right now, because Agetor could not find out which repository the file belongs to.</p>
+        <p className="break-words">It cannot be approved right now, because Agetor could not find out which repository the file belongs to.</p>
       )}
     </div>
   );
@@ -127,7 +127,7 @@ export function ProjectServersSection({ context, holdOff, rows, renderRow, isBus
   if (rows.length === 0 && note === null) return null;
   return (
     <section aria-labelledby="claude-ext-servers-project" className="space-y-2" data-testid="claude-ext-servers-group" data-source="project">
-      <h3 id="claude-ext-servers-project" className="text-xs font-semibold text-muted-foreground">This repository</h3>
+      <h3 id="claude-ext-servers-project" className="text-sm font-medium">This repository</h3>
       {note ? <Notice tone="muted" icon={<FolderGit2 className="size-3.5" />} data-testid="claude-ext-servers-project-note">{note}</Notice> : null}
       {rows.length > 0 ? (
         <ul className="space-y-2">

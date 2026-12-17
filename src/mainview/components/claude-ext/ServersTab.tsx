@@ -177,7 +177,7 @@ function SessionNotices({ taskId, overview, data, isBusy, onApply, onRestart }: 
               </Button>
             )}
           </div>
-          {context.turnOpen ? <p className="text-muted-foreground">Claude is working. “Apply now” is possible when this turn ends.</p> : null}
+          {context.turnOpen ? <p>Claude is working. “Apply now” is possible when this turn ends.</p> : null}
         </Notice>
       ) : null}
       {live && (restart || strict || violated.length > 0) ? (
@@ -285,7 +285,7 @@ function ServerRowItem({ row, busy, formOpen, highlighted, handlers, rowRef, dec
       data-status={row.status}
       aria-busy={busy || undefined}
       className={cn(
-        "min-w-0 space-y-2 rounded-md border border-border/60 p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "min-w-0 space-y-2 rounded-md border border-border p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         highlighted && "border-primary/60 bg-accent/40",
       )}
     >
@@ -308,6 +308,8 @@ function ServerRowItem({ row, busy, formOpen, highlighted, handlers, rowRef, dec
             onCheckedChange={(on) => handlers.toggle(row, on)}
             aria-label={`${name} on or off. ${SERVER_SWITCH_NOTE}`}
             title={SERVER_SWITCH_NOTE}
+            // On the right, also when a narrow window puts it on a line of its own.
+            className="ml-auto"
             data-testid="claude-ext-servers-switch"
           />
         ) : null}
@@ -695,7 +697,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         <Plus aria-hidden className="size-3.5" /> Add server
       </Button>
       {adding ? (
-        <section aria-label="Add a server" className="space-y-3 rounded-md border border-border/60 p-3" data-ext-form="" data-testid="claude-ext-servers-add-panel">
+        <section aria-label="Add a server" className="space-y-3 rounded-md border border-border p-3" data-ext-form="" data-testid="claude-ext-servers-add-panel">
           <SegmentedControl
             aria-label="How to add it"
             size="sm"
@@ -703,7 +705,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
             value={addMode}
             disabled={addBusy}
             onChange={(v) => setAddMode(v as AddMode)}
-            items={ADD_MODES.map((m) => ({ ...m, testId: `claude-ext-servers-add-mode-${m.value}`, ...(addBusy ? { title: "Wait until the server is added" } : {}) }))}
+            items={ADD_MODES.map((m) => ({ ...m, testId: `claude-ext-servers-add-mode-${m.value}`, title: addBusy ? "Wait until the server is added" : m.label }))}
           />
           {/* All three stay, so a half-filled one is still there after a look at another. */}
           {ADD_MODES.map(({ value }) => {
@@ -725,7 +727,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         const headingId = `claude-ext-servers-${source}`;
         return (
           <section key={source} aria-labelledby={headingId} className="space-y-2" data-testid="claude-ext-servers-group" data-source={source}>
-            <h3 id={headingId} className="truncate text-xs font-semibold text-muted-foreground">{title ?? rows[0]!.sourceLabel}</h3>
+            <h3 id={headingId} className="truncate text-sm font-medium">{title ?? rows[0]!.sourceLabel}</h3>
             <ul className="space-y-2">{rows.map((row) => renderRow(row, null))}</ul>
           </section>
         );

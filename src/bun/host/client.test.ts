@@ -9,6 +9,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
 import { rejectionMessage, rejectionOf } from "../rejection-test-util.ts";
+import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
+
+// The hosts this file runs in-process set the process-wide disclaim switch.
+const restoreDisclaimSwitch = snapshotDisclaimSwitch();
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "cli-"));
 // `bun test` shares one process: every pin below is put back in `afterAll` (S60).
@@ -48,6 +52,7 @@ type ProcessTable = import("./process-tree.ts").ProcessTable;
 
 const dirs: string[] = [ROOT];
 const pids: number[] = [];
+afterAll(() => restoreDisclaimSwitch());
 afterAll(() => {
   for (const pid of pids) {
     try {

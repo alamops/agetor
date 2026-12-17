@@ -155,7 +155,7 @@ export function PluginInstallConfirm(props: PluginInstallConfirmProps) {
   const titleId = useId();
   const descriptionId = useId();
   return createPortal(
-    <Dialog open onClose={props.onClose} closeOnBackdrop={false} className="max-h-[85vh] overflow-y-auto" labelledBy={titleId} describedBy={descriptionId}>
+    <Dialog open onClose={props.onClose} closeOnBackdrop={false} className="max-h-[85vh] max-w-xl overflow-y-auto" labelledBy={titleId} describedBy={descriptionId}>
       <PluginInstallConfirmBody {...props} titleId={titleId} descriptionId={descriptionId} />
     </Dialog>,
     document.body,

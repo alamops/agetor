@@ -5315,8 +5315,9 @@ function RunPanelBody({
           the task it was opened for. */}
       {claudeTask && (
         // Always there for a Claude task, and without a size of its own: the focus of a button that took its own block away
-        // (an answer, Apply now, Restart) goes here instead of to the top of the page.
-        <div ref={focusHomeRef} tabIndex={-1} role="group" aria-label="What the extensions need" className="shrink-0 focus-visible:outline-none">
+        // (an answer, Apply now, Restart) goes here instead of to the top of the page. In a short window it gives up height
+        // before the message box does, but with something to say it never becomes an empty strip.
+        <div ref={focusHomeRef} tabIndex={-1} role="group" aria-label="What the extensions need" className="flex min-h-0 shrink-[1000] flex-col focus-visible:outline-none [&:not(:empty)]:min-h-14">
           <ClaudeExtNotice key={`claude-ext-notice-${task.id}`} taskId={task.id} overview={extOverview} turnOpen={active} onOpenManager={openManager} />
         </div>
       )}
@@ -5393,7 +5394,9 @@ function RunPanelBody({
         // converting path 1 to a layout effect (see the pin-paths comment
         // above), is what closes that hole.
         data-testid="transcript-log"
-        className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 text-xs leading-relaxed [overflow-anchor:none]"
+        // It takes what is left, and starts from 6rem: in a short window the notice above it shrinks too, not only this. Both
+        // shrink long before the blocks with a size of their own (the task details, a todo card) give up any of theirs.
+        className="min-w-0 flex-[1_1000_6rem] overflow-y-auto overflow-x-hidden p-3 text-xs leading-relaxed [overflow-anchor:none]"
       >
         <div ref={logContentRef}>
           {/* "Load earlier messages" — only meaningful once we have a real DB

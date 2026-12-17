@@ -190,7 +190,7 @@ function SkillSourceForm({ reading, error, onLook, onCancel, source, onSource }:
   return (
     <form onSubmit={submit} aria-labelledby={headingId} noValidate className="space-y-4" data-testid="claude-ext-skills-import-form">
       <div className="space-y-1">
-        <h3 id={headingId} ref={headingRef} tabIndex={-1} className="text-sm font-semibold focus-visible:outline-none">Import skills</h3>
+        <h3 id={headingId} ref={headingRef} tabIndex={-1} className="text-sm font-medium focus-visible:outline-none">Import skills</h3>
         <p className="text-xs text-muted-foreground">You see every file before anything is added.</p>
       </div>
       <Field>
@@ -289,7 +289,7 @@ export function SkillImportReview(p: SkillImportReviewProps) {
   return (
     <section aria-labelledby="claude-ext-skills-import-title" className="space-y-4" data-testid="claude-ext-skills-import-review">
       <div className="space-y-1">
-        <h3 id="claude-ext-skills-import-title" ref={p.headingRef} tabIndex={-1} className="text-sm font-semibold focus-visible:outline-none">
+        <h3 id="claude-ext-skills-import-title" ref={p.headingRef} tabIndex={-1} className="text-sm font-medium focus-visible:outline-none">
           {skills.length === 1 ? "Import this skill?" : `Import these ${skills.length} skills?`}
         </h3>
         <p className="break-all font-mono text-2xs text-muted-foreground">{escapeControlChars(preview.source)}</p>

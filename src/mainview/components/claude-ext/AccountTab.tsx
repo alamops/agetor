@@ -315,7 +315,7 @@ function SignInSection({ data, flow }: { data: AccountResponse | null; flow: Acc
           ) : null}
           {flow.phase === "failed" && !flow.problem ? (
             <Notice tone="danger" data-testid="claude-ext-account-sign-in-failed">
-              <p className="break-words">{data?.signInError ? freeText(data.signInError) : "The sign-in failed. Start it again."}</p>
+              <p className="whitespace-pre-line break-words">{data?.signInError ? freeText(data.signInError) : "The sign-in failed. Start it again."}</p>
             </Notice>
           ) : null}
           <p className="break-words text-xs text-muted-foreground">{intentConfirm({ kind: "login" }, contextOf(data))?.description}</p>

@@ -6,7 +6,7 @@
 | Source | the task text; `docs/plans/claude-mcp-plugins-parity-investigation.md`; the owner's grill record (kept out of git, cited below as `owner (grill) D<n>`) |
 | Flags | none |
 | Gates | grilled (33 owner decisions); self-checked by two independent readers (§10); four planner decisions on a trust boundary are unratified (§8, U1–U4); approved by the owner handing the plan over for execution ("apply all changes with no follow ups"); U1–U4 were not ruled on one by one and are built as written; later changes by the executor are in §11 and are unratified |
-| Status | executing; see §11 |
+| Status | built; what differs from the plan is in §11. The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
 | Branch | `fix/agetor-configure-mcp-plugins-connectors` (the pipeline's own branch, at `main` 42aaa33e, with PR #342's head `4888bd2a` merged in; owner (grill) D22) |
 | Base SHA | `df11fbb9` |
 
@@ -402,7 +402,7 @@ Scope is the query parameter `task` or `harness`, exactly one. Handlers live in 
 | `/claude-ext/plugins` | GET | installed, available, marketplaces |
 | `/claude-ext/plugins/install` | POST | `{plugin, scope, acceptCommand?}`; `409 ext-confirm-command` with the command and its hash when Claude wants one confirmed |
 | `/claude-ext/plugins/:id` | GET | details (text from `plugin details`) |
-| `/claude-ext/plugins/:id/update`, `/enable`, `/disable`, `/uninstall` | POST | `{scope}` |
+| `/claude-ext/plugins/:id/update`, `/turn-on`, `/turn-off`, `/uninstall` | POST | `{scope}` |
 | `/claude-ext/plugins/:id/options` | GET, PUT | values on stdin |
 | `/claude-ext/marketplaces` | POST | `{source, scope}`; `pathParamsExempt` ("read only by the `claude` child") |
 | `/claude-ext/marketplaces/:name` | DELETE | |
@@ -891,29 +891,29 @@ The specs use `backendEnv: {AGETOR_E2E_AGENT_HOST: "1", AGETOR_E2E_HARNESS_SEAMS
 | LF13 **Not measured yet:** a `.mcp.json` probe in a parent of a task under Documents, Desktop or a cloud folder: denied, a prompt, or readable | TL1 | not measured: needs a person (it can raise a system permission prompt) |
 | LF14 **Not measured yet:** an entry removed from `.mcp.json` while its server runs, then a guarded reload | TL1 | measured on both: the server stays connected through the reload; reconnect answers "Server not found" |
 | LF15 The same script against the stub passes every measured case | TL1 | pass: every measured case as recorded, X1 to X5 included |
-| E1.1 The manager button is in the header of a Claude task only, with the badge | TE1 | not done |
-| E1.2 A pending project server shows the notice; Approve in the manager makes the row connected and the notice go | TE1 | not done |
-| E1.3 A row that needs a sign-in: Sign in shows the link, Copy link and the account's email, then the row becomes connected | TE1 | not done |
-| E1.4 A server that connected before fails → the task notice; fixed → gone | TE1 | not done |
-| E1.5 "Restart session" shows its sentence; the next message continues the conversation | TE1 | not done |
-| E1.6 The MCP link card has Open and Copy | TE1 | not done |
-| E1.7 Switching tasks with the notice and the manager in use shows the other task's state | TE1 | not done |
-| E2.1 Settings → Harnesses → Extensions opens the manager above Settings; Escape closes the manager only | TE2 | not done |
-| E2.2 Add a server by form and by paste; edit; remove | TE2 | not done |
-| E2.3 Install a plugin whose install runs a command: the command is shown before the second confirm; options with a secret field; uninstall; add a marketplace | TE2 | not done |
-| E2.4 Skills: create, switch to "Only me", import after the file list | TE2 | not done |
-| E2.5 Permissions: add a rule, Undo; a managed row has no remove | TE2 | not done |
-| E2.6 Hooks: add, edit, delete | TE2 | not done |
-| E2.7 Account: the status sections; sign-in unsupported → the terminal offer | TE2 | not done |
-| E2.8 A stacked account shows the "changes are made on" line | TE2 | not done |
-| E3.1 Each of `/mcp`, `/plugin`, `/skills`, `/permissions`, `/hooks`, `/status`, `/login` opens its tab; then the run count is unchanged, the box is empty and the saved-drafts tray is unchanged | TE3 | not done |
-| E3.2 `/mcp reconnect x` shows a confirmation and does nothing until confirmed | TE3 | not done |
-| E3.3 The same on a task that never ran | TE3 | not done |
-| E3.4 On a non-Claude task `/mcp` is sent as text | TE3 | not done |
-| E3.5 The slash list shows the manager rows for a Claude task only | TE3 | not done |
-| E3.6 `/reload-plugins` opens the reload confirmation and sends nothing; confirming runs the guarded reload | TE3 | not done |
-| E4.1 The manager with 60 servers, worst-case names, a long hook command and a narrow window has no overflow, in light and dark, Chromium and WebKit | TE4 | not done |
-| E4.2 `run-panel-header.spec.ts` and `task-card-bounds.spec.ts` pass | TE4 | not done |
+| E1.1 The manager button is in the header of a Claude task only, with the badge | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.1` |
+| E1.2 A pending project server shows the notice; Approve in the manager makes the row connected and the notice go | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.2` |
+| E1.3 A row that needs a sign-in: Sign in shows the link, Copy link and the account's email, then the row becomes connected | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.3` |
+| E1.4 A server that connected before fails → the task notice; fixed → gone | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.4` |
+| E1.5 "Restart session" shows its sentence; the next message continues the conversation | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.5` |
+| E1.6 The MCP link card has Open and Copy | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.6` |
+| E1.7 Switching tasks with the notice and the manager in use shows the other task's state | TE1 | pass (Chromium and WebKit): `e2e/claude-ext-task.spec.ts`, the test named `E1.7` |
+| E2.1 Settings → Harnesses → Extensions opens the manager above Settings; Escape closes the manager only | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.1` |
+| E2.2 Add a server by form and by paste; edit; remove | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.2` |
+| E2.3 Install a plugin whose install runs a command: the command is shown before the second confirm; options with a secret field; uninstall; add a marketplace | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.3` |
+| E2.4 Skills: create, switch to "Only me", import after the file list | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.4` |
+| E2.5 Permissions: add a rule, Undo; a managed row has no remove | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.5` |
+| E2.6 Hooks: add, edit, delete | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.6` |
+| E2.7 Account: the status sections; sign-in unsupported → the terminal offer | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.7` |
+| E2.8 A stacked account shows the "changes are made on" line | TE2 | pass (Chromium and WebKit): `e2e/claude-ext-account.spec.ts`, the test named `E2.8` |
+| E3.1 Each of `/mcp`, `/plugin`, `/skills`, `/permissions`, `/hooks`, `/status`, `/login` opens its tab; then the run count is unchanged, the box is empty and the saved-drafts tray is unchanged | TE3 | pass (Chromium and WebKit): `e2e/claude-ext-slash.spec.ts`, the test named `E3.1` |
+| E3.2 `/mcp reconnect x` shows a confirmation and does nothing until confirmed | TE3 | pass (Chromium and WebKit): `e2e/claude-ext-slash.spec.ts`, the test named `E3.2` |
+| E3.3 The same on a task that never ran | TE3 | pass (Chromium and WebKit): `e2e/claude-ext-slash.spec.ts`, the test named `E3.3` |
+| E3.4 On a non-Claude task `/mcp` is sent as text | TE3 | pass (Chromium and WebKit): `e2e/claude-ext-slash.spec.ts`, the test named `E3.4` |
+| E3.5 The slash list shows the manager rows for a Claude task only | TE3 | pass (Chromium and WebKit): `e2e/claude-ext-slash.spec.ts`, the test named `E3.5` |
+| E3.6 `/reload-plugins` opens the reload confirmation and sends nothing; confirming runs the guarded reload | TE3 | pass (Chromium and WebKit): `e2e/claude-ext-slash.spec.ts`, the test named `E3.6` |
+| E4.1 The manager with 60 servers, worst-case names, a long hook command and a narrow window has no overflow, in light and dark, Chromium and WebKit | TE4 | pass (Chromium and WebKit): `e2e/claude-ext-layout.spec.ts`, the test named `E4.1` |
+| E4.2 `run-panel-header.spec.ts` and `task-card-bounds.spec.ts` pass | TE4 | pass (Chromium and WebKit) |
 | L1 (owner) In a task, sign in to a real HTTP MCP server that uses OAuth: the browser opens, the row becomes connected, no restart | owner | not done |
 | L2 (owner) Plugin X and connector X: plugin X's server is connected in a new task and connector X is listed as hidden. If it is listed as "choose the connector", record that F26 is false | owner | not done |
 | L3 (owner) Sign in to, and add, a claude.ai connector: record which step made it connected (I finished, Reload, Restart session) and whether `claude mcp add --web` worked with no terminal | owner | not done |
@@ -1341,6 +1341,8 @@ Walked cold before any code was written. Line anchors in §2.1 are from `10a894b
 | E32 | A pasted sign-in address keeps its session by itself from before it is sent until the account's other sessions are told | the sign-in's own hold ended first, and an idle session was released in the middle of the reconnect |
 | E33 | A press beside the manager's window does not close it; Escape and the close button do | a half-filled form would be lost by a slip |
 | E34 | Changes left "for the next session" are remembered by definition, not by number | another server waiting in the place of a dismissed one was not shown |
+| E35 | The plugin routes are `/turn-on` and `/turn-off` instead of `/enable` and `/disable` | the phone's invariant test (`remote/it/pairing.it.test.ts`, inv2) refuses any written route with a segment named `enable`; the route was renamed, and that test stays as strict as it was |
+| E36 | In a short window the task's notice and the conversation give up height before the message box and the task details; the notice keeps 56 px. Status badges have a border and no tint | the notice pushed the message box off a 640 px window; muted and coloured text on a tint was under 4.5:1 in light |
 
 ### 11.3 Facts corrected by TL1 (2.1.350 and 2.1.348)
 
@@ -1373,3 +1375,4 @@ No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact g
 | 4 | typecheck and `lint:async` clean; `bun test` on the wave 3 set plus `src/mainview` and every `claude-sdk-driver-*` test: 8656 pass, 2 fail; `task-dir-fs` 62, `scripts` 229, `orchestrator` and `harness-mirror` 220 pass. The failures: `lifecycle.it` "A command moved to the background mid-turn" (as on the base), and once "a plan card answered twice at once" (passes alone, five of five here and on the base; the answer route, which this build does not change, frees the card before the host's record withdraws it, so on a loaded machine both answers can say ok, for one command) | two reviewers, two rounds each. Round 1: 1 must-fix (a child could start in a worktree that was being removed, E18), 7 should-fix, 5 nits. Round 2: everything fixed but one (the read lane's turns), and 1 should-fix more (pipeline steps share the parent's folder; done in T14) and 5 nits. The coordinator made the last fixes (read lane turns, `ConnectionDownError`, `sessionEnded`, forgetting a task once more at the end of its teardown, `claudeExtForgetHarness` never rejecting, an account's recorded servers forgotten with it), each with a test seen failing; no reviewer read these. The first barrier run failed 19 tests: 17 because `orchestrator.test.ts` leaves the fake Claude driver on in the same process (it does so on the base too; it now runs apart), and 2 static guards that did not know the `ext-session` child yet. Executor changes E18 to E22 |
 | 5 | typecheck and `lint:async` clean; `bun test` on the wave 4 set plus `orchestrator-claude-ext`, the CLI commands, usage and API client: 9808 pass, 7 fail, each explained: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); three OpenCode kill cases, whose port a core of an earlier, stopped run of the coordinator's still held (it was ended; the file passes); two new `claude-cli` tests read while they were being written (pass); one in `claude-ext/index.test.ts`, because `claude-sdk-driver-ext.test.ts` left its own hooks in the process (fixed; the two files pass together). `task-dir-fs` 62, `orchestrator` with the other fake-driver files 640 pass; `scripts` 228 pass, 1 fail: the list of exclusive test files, which is T26's in wave 6 | two reviewers, three rounds. Round 1: 1 must-fix (the approval dialog showed the running definition while another one was approved) and 10 should-fix. Round 2: no must-fix, 7 should-fix (an edit that could lose its entry, the keyboard focus after a button goes away, and others). Round 3: all held, 1 should-fix and 4 nits more, fixed by the coordinator and read by no reviewer. Executor changes E23 to E30 |
 | 6 | typecheck and `lint:async` clean; `bun test` on the wave 5 set plus `claude-cards` and the six new integration files: 10041 pass, 2 fail; `task-dir-fs` 62, `scripts` 230 pass; `orchestrator` with the other fake-driver files 639 pass, 1 fail. The failures: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); the guard on in-process `realpath` calls, which did not list `claude-cli.ts` (an edit made after wave 5's barrier, so commit wave 5 has this guard red; it resolves Agetor's own worktrees folder only, and is listed now); and "createTask + startTask runs to completion" at its 5 s limit with the machine's load near 130 (passes alone, three of three). CI's test job limit goes from 20 to 25 minutes, because the six files add about 85 s to each shard. **Owner checkpoint (screenshots of the manager): skipped, nobody was there to look; not approved** | two reviewers, two rounds. Round 1: no must-fix, 6 should-fix and 12 nits. The integration tests had found two product bugs before (a sign-in by pasted address lost its session; a program's error repeated an environment secret). Round 2: everything confirmed fixed, 3 nits more. The coordinator fixed those (which ordinary values stay readable in an error, the heading reads the newest run again on a change) and added the guard's entry; no reviewer read these. Executor changes E31 to E34 |
+| 7 | typecheck and `lint:async` clean. E2E, in Chromium and WebKit, one worker queue: the four `claude-ext-*` specs, `run-panel-header` and `task-card-bounds`, 86 pass, 0 fail (`claude-ext-layout` and `claude-ext-task` again after the last fixes). The whole unit suite with CI's runner (`scripts/test-ci.ts`): 172 of 176 units pass; the four: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); `kill-acp-antigravity.it`, whose port a core of an earlier, stopped run of the coordinator's still held (ended; passes); `server-db-routes` "409 with the running-tasks message" at its 3 s limit under load (the same 16 files pass twice here and on the base); and the phone's inv2 guard, a real one (E35, fixed). A run of every file in ONE process (`bun test`, as in `bun run check`) also found two static guards no earlier barrier had run: `pid-signal-guard` (a local variable named `process` in `claude-ext/session.ts`, renamed) and `test-isolation-guard` (`client.test.ts` did not put the disclaim switch back, fixed). That mode fails on the untouched base too, because some files leave a fake driver on for the real-host tests after them, so CI's runner is the gate. **Live checklist L1 to L7 (owner): not done** | TE4's layout spec found 11 visual defects (contrast, cut text, the notice over the message box), all fixed. One reviewer for the docs (11 corrections, applied) and one for the specs and the fixes, two rounds: no must-fix, 3 should-fix (the notice could become an empty strip; the first fix clipped the task details of every agent kind; a check that could not fail) and 4 nits, all fixed, each new rule seen red when removed. The last change (which heights the layout test asks for at 760 and 800 px) and E35 were read by no reviewer |

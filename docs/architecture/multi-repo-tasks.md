@@ -678,6 +678,11 @@ subdirectory selections under one root are not serialized against each other.)
   (`mergeAgentCapabilities`, first occurrence of a command name / extension
   insert wins); the CLI/TUI `@`-warning exemption unions the extension names
   of every scope. The non-git workspace root is never a discovery scope.
+  For Claude, what its own files keep per repository (local MCP servers,
+  `local` and `project` plugins) is looked up under the source repository for
+  each worktree ([prompt-composer.md](prompt-composer.md)). In the
+  [extensions manager](claude-extensions.md) a multi-repository task offers
+  "All my projects" only: its working folder is no repository.
 - **Card** — a worktree icon + repository count ("1 repository" /
   "N repositories", `repositoryCountLabel`) with a hover tooltip naming
   every repository, instead of the single workdir/branch line. Board text

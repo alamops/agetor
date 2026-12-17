@@ -143,8 +143,8 @@ export function ServerPasteForm({ scope, context, onClose }: Omit<ServerFormProp
           <ul className="max-h-40 space-y-0.5 overflow-y-auto">
             {pasted.servers.map((s, i) => (
               <li key={s.name ?? i} className="break-all">
-                <span className="font-medium">{s.name ?? "No name yet"}</span> <span className="font-mono text-2xs text-muted-foreground">{escapeControlChars(s.target)}</span>
-                <p className="break-words text-muted-foreground">{s.note}</p>
+                <span className="font-medium">{s.name ?? "No name yet"}</span> <span className="font-mono text-2xs">{escapeControlChars(s.target)}</span>
+                <p className="break-words">{s.note}</p>
               </li>
             ))}
           </ul>

@@ -263,7 +263,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
   if (!start) {
     const inTerminal = signIn.error instanceof ClaudeExtApiError && signIn.error.code === "ext-signin-unsupported";
     return (
-      <div ref={root} {...FOCUS_HOME} className="space-y-2 rounded-md border border-border/60 p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" role="group" aria-label={`Sign in to ${shown}`} data-testid={testId}>
+      <div ref={root} {...FOCUS_HOME} className="space-y-2 rounded-md border border-border p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" role="group" aria-label={`Sign in to ${shown}`} data-testid={testId}>
         {signIn.error ? (
           <>
             <RequestError title="The sign-in could not start" error={signIn.error} testId={`${testId}-error`} />
@@ -289,7 +289,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
   const url = start.authUrl!;
   const inTask = "task" in scope;
   return (
-    <div ref={root} {...FOCUS_HOME} className="space-y-2 rounded-md border border-border/60 p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" role="group" aria-label={`Sign in to ${shown}`} data-testid={testId} data-step={expired ? "expired" : step}>
+    <div ref={root} {...FOCUS_HOME} className="space-y-2 rounded-md border border-border p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" role="group" aria-label={`Sign in to ${shown}`} data-testid={testId} data-step={expired ? "expired" : step}>
       {who}
       {expired ? (
         <>

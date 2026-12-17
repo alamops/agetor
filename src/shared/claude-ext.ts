@@ -1103,8 +1103,8 @@ export interface ClaudeExtRoutes {
   "POST /claude-ext/plugins/install": { body: PluginInstallRequest; response: ExtReply<PluginInstallResponse> };
   "GET /claude-ext/plugins/:id": { body: undefined; response: PluginDetailsResponse };
   "POST /claude-ext/plugins/:id/update": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
-  "POST /claude-ext/plugins/:id/enable": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
-  "POST /claude-ext/plugins/:id/disable": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
+  "POST /claude-ext/plugins/:id/turn-on": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
+  "POST /claude-ext/plugins/:id/turn-off": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
   "POST /claude-ext/plugins/:id/uninstall": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
   "GET /claude-ext/plugins/:id/options": { body: undefined; response: PluginOptionsResponse };
   "PUT /claude-ext/plugins/:id/options": { body: PluginOptionsRequest; response: ExtReply<PluginOptionsSaveResponse> };

@@ -181,8 +181,8 @@ const ANSWERS: { [R in ClaudeExtRoute]: ClaudeExtRoutes[R]["response"] } = {
   "POST /claude-ext/plugins/install": { ...CHANGED, id: "lint@tools", needsOptions: false },
   "GET /claude-ext/plugins/:id": { id: "lint@tools", text: "Hooks: 1\nSkills: 2", source: "example/tools" },
   "POST /claude-ext/plugins/:id/update": CHANGED,
-  "POST /claude-ext/plugins/:id/enable": CHANGED,
-  "POST /claude-ext/plugins/:id/disable": CHANGED,
+  "POST /claude-ext/plugins/:id/turn-on": CHANGED,
+  "POST /claude-ext/plugins/:id/turn-off": CHANGED,
   "POST /claude-ext/plugins/:id/uninstall": CHANGED,
   "GET /claude-ext/plugins/:id/options": {
     id: "lint@tools",
@@ -308,8 +308,8 @@ const VERB_CASES: Record<string, { args: string[]; stdin?: string; url: string; 
   "plugin ls": { args: [], url: `GET /claude-ext/plugins${q}` },
   "plugin install": { args: ["lint@tools"], url: `POST /claude-ext/plugins/install${q}`, body: { plugin: "lint@tools", scope: "user" } },
   "plugin update": { args: ["lint@tools"], url: `POST /claude-ext/plugins/lint%40tools/update${q}`, body: { scope: "user" } },
-  "plugin enable": { args: ["lint@tools"], url: `POST /claude-ext/plugins/lint%40tools/enable${q}`, body: { scope: "user" } },
-  "plugin disable": { args: ["lint@tools"], url: `POST /claude-ext/plugins/lint%40tools/disable${q}`, body: { scope: "user" } },
+  "plugin enable": { args: ["lint@tools"], url: `POST /claude-ext/plugins/lint%40tools/turn-on${q}`, body: { scope: "user" } },
+  "plugin disable": { args: ["lint@tools"], url: `POST /claude-ext/plugins/lint%40tools/turn-off${q}`, body: { scope: "user" } },
   "plugin uninstall": { args: ["lint@tools"], url: `POST /claude-ext/plugins/lint%40tools/uninstall${q}`, body: { scope: "user" } },
   "plugin options": { args: ["lint@tools"], url: `GET /claude-ext/plugins/lint%40tools/options${q}` },
   "plugin details": { args: ["lint@tools"], url: `GET /claude-ext/plugins/lint%40tools${q}` },
@@ -998,13 +998,13 @@ describe("output", () => {
   });
 
   test("a held change, a waiting one and a note are said", async () => {
-    handlers["POST /claude-ext/plugins/:id/enable"] = () => ({ ...CHANGED, held: true });
+    handlers["POST /claude-ext/plugins/:id/turn-on"] = () => ({ ...CHANGED, held: true });
     await cli(["plugin", "enable", "lint@tools", ...T]);
     expect(text()).toContain("full price");
     expect(text()).toContain("agetor claude apply --task abcdefgh");
     expect(text()).toContain("agetor claude apply --next-session --task abcdefgh");
     outputs.length = 0;
-    handlers["POST /claude-ext/plugins/:id/enable"] = () => ({ ...CHANGED, waiting: 2, note: "Another file says otherwise" });
+    handlers["POST /claude-ext/plugins/:id/turn-on"] = () => ({ ...CHANGED, waiting: 2, note: "Another file says otherwise" });
     await cli(["plugin", "enable", "lint@tools", ...T]);
     expect(text()).toContain("2 changes waiting");
     expect(text()).toContain("Another file says otherwise");

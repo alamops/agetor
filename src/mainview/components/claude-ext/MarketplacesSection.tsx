@@ -45,12 +45,12 @@ export function MarketplacesSection(p: MarketplacesSectionProps) {
       {p.marketplaces.length === 0 ? (
         <p className="text-xs text-muted-foreground">No marketplace was added yet. Plugins are installed from one.</p>
       ) : (
-        <ul className="divide-y divide-border/60 rounded-md border border-border/60">
+        <ul className="divide-y divide-border/60 rounded-md border border-border">
           {p.marketplaces.map((m) => <Row key={m.name} row={m} busy={p.busyOf(m.name)} readOnly={p.readOnly} onUpdate={p.onUpdate} onRemove={p.onRemove} />)}
         </ul>
       )}
       {p.readOnly ? null : (
-        <div className="space-y-3 rounded-md border border-border/60 p-3">
+        <div className="space-y-3 rounded-md border border-border p-3">
           <ExtTextField
             label="Add a marketplace"
             mono

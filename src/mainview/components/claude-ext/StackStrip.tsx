@@ -140,8 +140,8 @@ export function StackStrip({ accounts, currentHarnessId, onChecked }: StackStrip
           return (
             <li key={id} data-testid={`claude-ext-account-stack-${id}`} className="flex min-w-0 items-start gap-3 px-3 py-2">
               <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 truncate text-xs font-medium" title={label}>{label}</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 max-w-full truncate text-xs font-medium" title={label}>{label}</span>
                   {id === currentHarnessId ? <span className={cn(PILL, EXT_TONE_CLASS.muted)}>This account</span> : null}
                   {member.isWriteAccount ? <span className={cn(PILL, EXT_TONE_CLASS.muted)}>Changes are made here</span> : null}
                 </div>

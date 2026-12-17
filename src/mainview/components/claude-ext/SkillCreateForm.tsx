@@ -124,7 +124,7 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
 
   return (
     <form onSubmit={(e) => void submit(e)} aria-labelledby={headingId} noValidate className="space-y-4" data-testid="claude-ext-skills-create-form">
-      <h3 id={headingId} className="text-sm font-semibold">New skill</h3>
+      <h3 id={headingId} className="text-sm font-medium">New skill</h3>
       <ExtTextField
         ref={nameRef}
         label="Name"

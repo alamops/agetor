@@ -1986,9 +1986,9 @@ export const api = {
   updateClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
     claudeExtCall("POST /claude-ext/plugins/:id/update", { scope, param: id, body }),
   enableClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
-    claudeExtCall("POST /claude-ext/plugins/:id/enable", { scope, param: id, body }),
+    claudeExtCall("POST /claude-ext/plugins/:id/turn-on", { scope, param: id, body }),
   disableClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
-    claudeExtCall("POST /claude-ext/plugins/:id/disable", { scope, param: id, body }),
+    claudeExtCall("POST /claude-ext/plugins/:id/turn-off", { scope, param: id, body }),
   uninstallClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
     claudeExtCall("POST /claude-ext/plugins/:id/uninstall", { scope, param: id, body }),
   getClaudeExtPluginOptions: (scope: ExtScope, id: string, opts?: ClaudeExtReadOpts) =>

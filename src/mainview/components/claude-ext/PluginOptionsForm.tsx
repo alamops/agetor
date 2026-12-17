@@ -176,6 +176,7 @@ function OptionField({ option: o, draft, onChange, error, disabled }: {
       <Field controlId={controlId}>
         <FieldLabel id={`${controlId}-label`} htmlFor={controlId} className="block">{label}{o.required ? <span className="font-normal"> (required)</span> : null}</FieldLabel>
         <Picker
+          title={text ? escapeControlChars(text) : undefined}
           id={controlId}
           labelId={`${controlId}-label`}
           testId={testId}

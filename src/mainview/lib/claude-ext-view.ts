@@ -11,10 +11,10 @@ export type ExtTone = "success" | "warning" | "danger" | "muted";
 
 /** A small status badge in each tone. */
 export const EXT_TONE_CLASS: Record<ExtTone, string> = {
-  success: "bg-success/15 text-success",
-  warning: "bg-warning/15 text-warning",
-  danger: "bg-danger/15 text-danger",
-  muted: "bg-muted text-muted-foreground",
+  success: "border border-success/40 text-success",
+  warning: "border border-warning/40 text-warning",
+  danger: "border border-danger/40 text-danger",
+  muted: "border border-border text-muted-foreground",
 };
 
 /* ── Sentences used in more than one place ──────────────────────────────── */

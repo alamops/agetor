@@ -552,18 +552,25 @@ transfer target the directory the CLI really reads.
   primary defines replaces the backup's whole array** — a union kept a server's
   old and new `args` side by side and left a server in both
   `enabledMcpjsonServers` and `disabledMcpjsonServers` — objects deep-merge,
-  and `env`, `mcpServers`, `enabledPlugins` and `extraKnownMarketplaces`
-  entries are replaced, owned and propagated **per name**
-  (`SETTINGS_NAMED_CONTAINERS`; a row an earlier run recorded for the whole
-  `extraKnownMarketplaces` key is dropped, a preexisted one staying as an
-  un-owned restore pointer; every other nested object still deep-merges, see
+  and `env`, `mcpServers`, `enabledPlugins`, `extraKnownMarketplaces` and
+  `skillOverrides` (a skill switched on or off) entries are replaced, owned and
+  propagated **per name** (`SETTINGS_NAMED_CONTAINERS`; a row an earlier run
+  recorded for the whole `extraKnownMarketplaces` key is dropped, a preexisted
+  one staying as an un-owned restore pointer; one for the whole
+  `skillOverrides` key is split into a row per name while nobody edited the
+  value (`splitWholeKeyRow`), so a switch that was copied can still be taken
+  back; every other nested object still deep-merges, see
   Known limitations); `hooks` and `permissions` are replaced outright by the primary's in
   full mode, so an edited hook does not run twice on the backup and a revoked
   permission does not survive there; a primary without the key leaves the
   backup's alone) and only the `mcpServers` / `enabledPlugins` keys of
   `.claude.json` plus the `mcpServers` of each `projects.<path>` entry
   (`claude mcp add` defaults to project scope), each server replaced whole by
-  name, with backup-only servers kept; no other per-project field crosses.
+  name, with backup-only servers kept, and each entry's two on/off lists
+  (`disabledMcpServers`, `enabledMcpServers`; `PROJECT_TOGGLE_LISTS`), merged
+  name by name: a server the primary has in one list leaves the backup's other
+  list (that entry is saved first), and a name only the backup switched stays.
+  No other per-project field crosses.
   Copy the user-level instruction
   files (`CLAUDE.md`, `output-styles/`), `skills/`, `commands/`, `agents/`,
   the installed plugin payload (`plugins/cache/`), the marketplaces and
@@ -692,8 +699,8 @@ transfer target the directory the CLI really reads.
   runs a command — Claude Code 2.1.319's own list: `apiKeyHelper`,
   `awsAuthRefresh`, `awsCredentialExport`, `fileSuggestion`, `gcpAuthRefresh`,
   `otelHeadersHelper`, `policyHelpers`, `processWrapper`, `proxyAuthHelper`,
-  `statusLine`, `subagentStatusLine` (Codex: `notify`); plugins and MCP
-  servers are still mirrored. The backup's own value of every skipped key
+  `statusLine`, `subagentStatusLine` (Codex: `notify`); plugins, MCP
+  servers and the on/off switches of skills and servers are still mirrored. The backup's own value of every skipped key
   survives; the primary still wins the keys that are not skipped (`model`, …).
   Safe mode also refuses every `settings.json` `env` variable that runs a
   command when it is set (`isCommandRunningEnvKey`): `NODE_OPTIONS`, `BASH_ENV`,
@@ -756,7 +763,13 @@ Restore's JSON writes use too). A merged `config.toml` is skipped when its
 text equals the backup's.
 `mirrorForSwap` is single-flight per destination account and all mirror work
 for one destination is serialized, so a stack save and N tasks swapping onto
-the same backup never interleave. Before any other I/O, mirror, both transfer
+the same backup never interleave. The [Claude extensions
+manager](claude-extensions.md#accounts-in-a-stack) makes its own edits of an
+account's configuration in the same queue (`withAccountConfigLock`), so an edit
+and a mirror, preview or Restore of that account never overlap. The lock is not
+re-entrant: `mirrorStack`, `mirrorForSwap`, `previewMirror`, `restoreMirror`,
+`claimServerSwitch` and `deleteMirrorStateForHarness` take it themselves and are
+called after it is released. Before any other I/O, mirror, both transfer
 adapters and cleanup resolve each account root (and, for Claude, each
 `.claude.json` directory) lexically and refuse it when it lands in a
 protected home folder its stored path did not name — a root swapped for a
@@ -843,7 +856,8 @@ serialized (`serializeForDestination`).
 one `harness_mirror_provenance` row: `scope` (`file`, `key`, `link`), `path`
 (relative to the account's config root; `.claude.json` is relative to its own
 directory), `key` (`''` for a file or link; the key path for a merged file —
-`env.FOO`, `mcpServers.x`, `projects.<path>.mcpServers.x` in JSON, a table
+`env.FOO`, `mcpServers.x`, `projects.<path>.mcpServers.x` in JSON, and
+`projects.<path>.disabledMcpServers.x` for the member `x` of an on/off list; a table
 header or top-level key in `config.toml`), the hash of what the mirror wrote
 (sha256 of the file, of the canonical JSON value or TOML text; the target for a
 link), the source's mtime and size (a cheap "nothing changed" check), whether
@@ -879,7 +893,14 @@ needed) writes no intent row: a crash past its copy is healed by the next run,
 which finds the file equal to the source and adopts it, but a primary deletion
 or a Restore that comes before that run reads the file as edited and keeps it
 (known narrow window; closing it needs a second hash per row). An added link gets its row, whose value is the known target,
-before `symlinkSync`. Re-adding a file or link the backup had deleted keeps the row's
+before `symlinkSync`. One row is written without the mirror writing the value:
+when a server is switched in a session that runs on a backup, Claude stores the
+switch there itself, and Agetor makes the same one on the primary. The two are
+then equal and the mirror would take the backup's for the account's own, so
+`claimServerSwitch` records it as the mirror's (an added item; an original saved
+for it is dropped), and switching back on the primary reaches the backup. It
+does nothing for a primary, an account outside a stack or an entry that is not
+there, and never edits the file. Re-adding a file or link the backup had deleted keeps the row's
 `preexisted`/`backup_ref`, so Restore still puts the original back.
 
 **Deletion propagation.** Only when the primary's config root is a real
@@ -1066,6 +1087,10 @@ row after the same checks:
   reported, and its original not restored);
 - an item the mirror added is removed while unedited, kept when edited, and
   simply forgotten when already gone;
+- added rows are handled before originals go back, so a server that moved from
+  one on/off list to the other is not in both for a moment; a server the account
+  has since switched the other way is kept, its original not restored, and the
+  warning says so;
 - a merged TOML file whose restored text would not parse is left alone;
 - a merged file the mirror created, known only from its created-file marker
   and never guessed from the keys (an account's own `{}` or comment-only
@@ -2084,8 +2109,8 @@ account move and every blocked outcome. The trigger per path is the table under
 - **A nested member the primary removes from a deep-merged `settings.json`
   object stays on the backups.** Only top-level keys and the members of the
   per-name containers (`env`, `mcpServers`, `enabledPlugins`,
-  `extraKnownMarketplaces`) are owned and propagated; any other nested object
-  deep-merges, so a member the primary drops is never removed from a backup.
+  `extraKnownMarketplaces`, `skillOverrides`) are owned and propagated; any
+  other nested object deep-merges, so a member the primary drops is never removed from a backup.
 
 ## Risks
 

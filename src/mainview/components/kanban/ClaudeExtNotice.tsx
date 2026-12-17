@@ -174,8 +174,8 @@ function AskFieldControl({ field, value, error, locked, onChange }: {
   const describedBy = [description && fieldDescriptionId(id), error && `${id}-error`].filter(Boolean).join(" ") || undefined;
   if (typeof value !== "string") {
     return (
-      <fieldset className="space-y-1" aria-describedby={describedBy} disabled={locked}>
-        <legend className="text-xs font-medium text-muted-foreground">{label}{field.required ? " (required)" : ""}</legend>
+      <fieldset className="min-w-0 space-y-1" aria-describedby={describedBy} disabled={locked}>
+        <legend className="break-words text-xs font-medium text-muted-foreground">{label}{field.required ? " (required)" : ""}</legend>
         {field.options.map((o, i) => (
           <label key={i} className="flex items-start gap-2 text-xs">
             <input
@@ -187,19 +187,19 @@ function AskFieldControl({ field, value, error, locked, onChange }: {
             <span className="min-w-0 break-words">{freeText(o.label)}</span>
           </label>
         ))}
-        {description ? <p id={fieldDescriptionId(id)} className="text-2xs text-muted-foreground">{description}</p> : null}
+        {description ? <p id={fieldDescriptionId(id)} className="break-words text-2xs text-muted-foreground">{description}</p> : null}
         {problem}
       </fieldset>
     );
   }
   return (
     <Field controlId={id}>
-      <FieldLabel htmlFor={id}>{label}{field.required ? " (required)" : ""}</FieldLabel>
+      <FieldLabel htmlFor={id} className="min-w-0 break-words">{label}{field.required ? " (required)" : ""}</FieldLabel>
       <Select id={id} value={value} disabled={locked} aria-invalid={error ? true : undefined} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)}>
         <option value="">Choose…</option>
         {field.options.map((o, i) => <option key={i} value={String(i)}>{freeText(o.label)}</option>)}
       </Select>
-      {description ? <FieldDescription>{description}</FieldDescription> : null}
+      {description ? <FieldDescription className="break-words">{description}</FieldDescription> : null}
       {problem}
     </Field>
   );
@@ -244,7 +244,7 @@ export function AskRow({ ask, busy, onAnswer }: AskRowProps) {
       <p className="break-words font-medium">{ask.url === undefined ? `The MCP server ${server} asks for input.` : `The MCP server ${server} asks you to open a link.`}</p>
       {ask.message ? <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{freeText(ask.message)}</p> : null}
       {ask.url === undefined ? (
-        <form className="space-y-2 pt-1" onSubmit={submit}>
+        <form className="mt-1 space-y-2 rounded-md border border-border bg-background p-2" onSubmit={submit}>
           {fields.map((f) => (
             <AskFieldControl
               key={f.name}
@@ -302,7 +302,7 @@ export function ClaudeExtNoticeView({ overview: o, turnOpen, isBusy, onOpen, onR
   const restart = live ? o.restart : null;
   const severe = o.strict !== null || o.violations.length > 0;
   return (
-    <div className="max-h-[45vh] shrink-0 space-y-1.5 overflow-y-auto border-b border-border/60 px-3 py-2" data-testid="claude-ext-notice">
+    <div className="max-h-[45vh] min-h-0 shrink space-y-1.5 overflow-y-auto border-b border-border/60 px-3 py-2" data-testid="claude-ext-notice">
       {severe || restart !== null ? (
         <Notice
           tone={severe ? "danger" : restart === "stale-server" ? "warning" : "info"}
@@ -328,7 +328,7 @@ export function ClaudeExtNoticeView({ overview: o, turnOpen, isBusy, onOpen, onR
             ) : null}
           </div>
           {live ? (
-            <p className="text-muted-foreground">
+            <p>
               {RESTART_SESSION_NOTE}
               {turnOpen ? " Claude is working: you can restart when this turn ends." : ""}
             </p>
@@ -382,7 +382,7 @@ export function ClaudeExtNoticeView({ overview: o, turnOpen, isBusy, onOpen, onR
               From the next session
             </Button>
           </div>
-          {turnOpen ? <p className="text-muted-foreground">Claude is working: you can apply now when this turn ends.</p> : null}
+          {turnOpen ? <p>Claude is working: you can apply now when this turn ends.</p> : null}
         </Notice>
       ) : null}
     </div>

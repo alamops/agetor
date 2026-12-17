@@ -341,7 +341,7 @@ export function EntrySource({ row, testId }: { row: { sourceLabel: string; path:
 /** Where a row's buttons would be, for one that nobody can change here. */
 export function ReadOnlyMark({ testId }: { testId: string }) {
   return (
-    <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground" data-testid={testId}>
+    <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground" data-testid={testId}>
       Read-only
     </span>
   );

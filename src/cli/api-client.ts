@@ -350,10 +350,10 @@ export class AgetorClient {
       this.req("GET", `/claude-ext/plugins/${extName(id)}${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
     updatePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/update">): ExtAnswer<"POST /claude-ext/plugins/:id/update"> =>
       this.req("POST", `/claude-ext/plugins/${extName(id)}/update${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    enablePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/enable">): ExtAnswer<"POST /claude-ext/plugins/:id/enable"> =>
-      this.req("POST", `/claude-ext/plugins/${extName(id)}/enable${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    disablePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/disable">): ExtAnswer<"POST /claude-ext/plugins/:id/disable"> =>
-      this.req("POST", `/claude-ext/plugins/${extName(id)}/disable${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
+    enablePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/turn-on">): ExtAnswer<"POST /claude-ext/plugins/:id/turn-on"> =>
+      this.req("POST", `/claude-ext/plugins/${extName(id)}/turn-on${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
+    disablePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/turn-off">): ExtAnswer<"POST /claude-ext/plugins/:id/turn-off"> =>
+      this.req("POST", `/claude-ext/plugins/${extName(id)}/turn-off${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
     uninstallPlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/uninstall">): ExtAnswer<"POST /claude-ext/plugins/:id/uninstall"> =>
       this.req("POST", `/claude-ext/plugins/${extName(id)}/uninstall${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
     pluginOptions: (scope: ExtScope, id: string): ExtAnswer<"GET /claude-ext/plugins/:id/options"> =>
