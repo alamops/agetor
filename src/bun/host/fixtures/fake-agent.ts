@@ -3,8 +3,9 @@
 //   oneshot <exitCode>         read stdin to EOF, print `got:<text>` and a line on stderr, exit
 //   acp [perm] [delay=<ms>]    JSON-RPC lines on stdio: initialize, session/new, session/prompt (with
 //                              an optional permission request first), debug/env; exits on EOF
-//   spam <bytes> <lineBytes> [gate]  write that much output in lines of that size, then exit 0; with `gate`, wait for
-//                              that file first (at most two minutes, so a failed test leaves nothing behind)
+//   spam <bytes> <lineBytes> [gate] [startGate]  write that much output in lines of that size, then exit 0; with `gate`,
+//                              wait for that file before exiting, and with `startGate`, wait for that one before writing
+//                              (each at most two minutes, so a failed test leaves nothing behind; `-` is no gate)
 //   bigline <bytes> [char] [tail]  one line of that size (of `char`, default y), then `after` if tail is given; exit 0
 //   sleep                      print `ready` and wait; SIGTERM ends it
 //   stubborn                   print `ready`, ignore SIGTERM
@@ -19,6 +20,12 @@ async function readAllStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Wait for `file` to exist, at most two minutes. Nothing to wait for when it is missing or `-`. */
+async function waitForFile(file: string | undefined): Promise<void> {
+  if (!file || file === "-") return;
+  for (let i = 0; i < 6000 && !(await Bun.file(file).exists()); i += 1) await Bun.sleep(20);
 }
 
 async function writeBig(total: number, lineBytes: number): Promise<void> {
@@ -85,9 +92,9 @@ if (mode === "oneshot") {
   });
   process.stdin.on("end", () => process.exit(0));
 } else if (mode === "spam") {
+  await waitForFile(args[3]);
   await writeBig(Number(args[0]), Number(args[1] ?? 100));
-  const gate = args[2];
-  if (gate) for (let i = 0; i < 6000 && !(await Bun.file(gate).exists()); i += 1) await Bun.sleep(20);
+  await waitForFile(args[2]);
   process.exit(0);
 } else if (mode === "bigline") {
   const n = Number(args[0]);
