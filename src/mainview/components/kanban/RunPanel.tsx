@@ -1068,6 +1068,16 @@ function RunPanelBody({
   const [rebuilt, setRebuilt] = useState<
     { sessionId: string; events: RunEvent[]; maxLiveEventIdAtSnapshot: number } | null
   >(null);
+  /** The snapshot's mask as the SSE batch flush reads it (see the effect
+   *  next to `rebuiltRunIds`). `owner` is the `rebuilt` value it was made for. */
+  const rebuiltMaskRef = useRef<
+    { maxLiveEventIdAtSnapshot: number; runIds: Set<string>; owner: object } | null
+  >(null);
+  /** Drop the snapshot, and its mask with it, at once. */
+  const clearRebuilt = () => {
+    rebuiltMaskRef.current = null;
+    setRebuilt(null);
+  };
   const [rebuildBusy, setRebuildBusy] = useState(false);
   const [rebuildNote, setRebuildNote] = useState<string | null>(null);
   /** Bumped when a snapshot reset replaces the whole stream window (see the
@@ -1291,7 +1301,7 @@ function RunPanelBody({
     setHasMoreEarlier(false);
     historyGenRef.current++;
     setLoadingEarlier(false);
-    setRebuilt(null);
+    clearRebuilt();
     setRebuildNote(null);
     setStreamGapNotice(false);
     setInteractions([]);
@@ -1394,10 +1404,11 @@ function RunPanelBody({
     const snapshot = { maxLiveEventIdAtSnapshot: boundary };
     const masked = new Set(runsRef.current.filter((r) => r.claudeSessionId === sessionId).map((r) => r.id));
     if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
-    setRebuilt({ sessionId, events: rebuiltEvents, ...snapshot });
-    // Published now, not when the effect that mirrors `rebuilt` runs: a batch
-    // flushed before then must already clear this snapshot for a newer event.
-    rebuiltMaskRef.current = { ...snapshot, runIds: masked };
+    const next = { sessionId, events: rebuiltEvents, ...snapshot };
+    setRebuilt(next);
+    // Published now, not by an effect: a batch flushed before an effect runs
+    // must already clear this snapshot for a newer event.
+    rebuiltMaskRef.current = { ...snapshot, runIds: masked, owner: next };
     return true;
   };
 
@@ -1603,7 +1614,7 @@ function RunPanelBody({
             ),
           );
           if (invalidated) {
-            setRebuilt(null);
+            clearRebuilt();
             setRebuildNote(null);
           }
         }
@@ -1764,7 +1775,7 @@ function RunPanelBody({
           setHasMoreEarlier(meta.hasMore);
           // The JSONL splice masked the old window; drop it and let the
           // auto-rebuild effect recompute it for the current latest run.
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
           setRebuildEpoch((n) => n + 1);
           setActiveMatchId(null);
@@ -2265,7 +2276,7 @@ function RunPanelBody({
       // clearing them doesn't change `latestRun`, the only thing gating
       // re-runs, and is a no-op (bails to the same reference) once already
       // clear.
-      setRebuilt((prev) => (prev ? null : prev));
+      clearRebuilt();
       setRebuildNote((prev) => (prev ? null : prev));
       return;
     }
@@ -2317,11 +2328,15 @@ function RunPanelBody({
    *  effect-setup time — without this ref it would keep checking against a
    *  stale (or even already-cleared) snapshot instead of the current one.
    *  `null` (no active snapshot) short-circuits the check entirely. */
-  const rebuiltMaskRef = useRef<{ maxLiveEventIdAtSnapshot: number; runIds: Set<string> } | null>(null);
+  //  The ref is set and cleared where `rebuilt` is (`installRebuild`,
+  //  `clearRebuilt`), never by this effect: an effect still pending from an
+  //  earlier render would put back a mask a later install replaced. The effect
+  //  only follows the run ids of the snapshot the ref already holds.
   useEffect(() => {
-    rebuiltMaskRef.current = rebuilt && rebuiltRunIds
-      ? { maxLiveEventIdAtSnapshot: rebuilt.maxLiveEventIdAtSnapshot, runIds: rebuiltRunIds }
-      : null;
+    const mask = rebuiltMaskRef.current;
+    if (mask && rebuilt && rebuiltRunIds && mask.owner === rebuilt) {
+      rebuiltMaskRef.current = { ...mask, runIds: rebuiltRunIds };
+    }
   }, [rebuilt, rebuiltRunIds]);
 
   /** The task's own (main) agent events — everything not tagged to a subagent.
@@ -3852,7 +3867,7 @@ function RunPanelBody({
         // stays pinned on the pre-send transcript and the user's own
         // message never appears.
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         // Refresh the runs list right away so the new run row appears
@@ -3965,7 +3980,7 @@ function RunPanelBody({
           }
         }
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         // No optimistic git-status touch here (main's #94 dropped that): the
@@ -4083,7 +4098,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, message);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         void api.listRuns(sentTaskId).then((list) => {
@@ -4375,7 +4390,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, prompt);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         void api.listRuns(sentTaskId).then((list) => {
