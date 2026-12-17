@@ -3525,7 +3525,9 @@ async function startTaskInner(
   // `AGENT_OPTIONS.fx.modes[0]` is "Full access", and for antigravity the default of the harness's sign-in class. Mirror
   // that same resolution here (`defaultModeForHarness`) so the opening breadcrumb reports what actually launched.
   // Persisted (and sent with its row id) so a stream resumed after a reconnect sees it exactly once, like the drift lines.
-  const opening = [
+  // A Stop already recorded for this run (one taken during the start's claim, adopted above) means nothing will launch:
+  // the run says only why it was cancelled, with no opening lines.
+  const opening = pendingCancelRunIds.has(runId) ? [] : [
     saveStatusLineQuietly(
       runId,
       taskId,
