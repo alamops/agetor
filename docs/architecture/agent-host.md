@@ -122,7 +122,7 @@ One id per user message: the `queued_inputs` row id is also the SDK `uuid`, so C
 | Delete, archive | host stopped and confirmed before worktree removal; run cancelled | same | same; rows settled | host stopped | wait for start, then stop | forced end; never waits more than 5 s |
 | Switch harness | host stopped; run cancelled; queue kept | same | same | host stopped | same | forced end |
 | Account switch | this turn settles, then a new host | not started while a card is open | after the hold ends | old host stopped, session copied | refused | refused |
-| Quit, keep | connection closed | connection closed | connection closed | asked to end (`stop` with `ifIdle`) | quit waits for the start | nothing |
+| Quit, keep | connection closed | connection closed | connection closed | in Done: asked to end (`stop` with `ifIdle`); otherwise kept | quit waits for the start | nothing |
 | Card moved to Done | ends once idle | ends once answered and idle | ends once the work is over | asked to end | nothing | nothing |
 | Stop all and quit | cancelled; queue to tray | same, card gone | background work ended; Review | host stopped | stopped | forced end |
 | Core crash, reopen | boot rows 4 to 8 | card returns | second pass | next message resumes | liveness table | row 5 |
@@ -135,13 +135,13 @@ Stopping a Claude task (P19) stops each listed background task (ambient ones are
 
 ## Idle Claude sessions
 
-A Claude session has no idle clock: after its turn the host stays, so a follow-up starts at once and background work Claude started (an ambient watcher included) keeps going. Each idle session is a `claude` process with its MCP servers, a few hundred MB, so what keeps one follows the keep-awake setting (`setIdleSessionsFollow`, set at boot from `keepAwake` and on every `PUT /preferences/keepAwake`; [keep-awake.md](keep-awake.md)):
+A Claude session has no idle clock: after its turn the host stays, so a follow-up starts at once and background work Claude started (an ambient watcher included) keeps going. Only a task in **Done** gives up its idle session; a task in Running, Review or Blocked keeps its host whatever the keep-awake setting and however many sessions are idle (owner decision). An idle session there is often one between a background command, subagent or wake-up ending and Claude's turn about it, and ending it in that gap threw the turn away (the SDK closes stdin, then sends SIGTERM 2 s later, so `claude` exited with 143).
 
-- **While Agetor is open** (the default): idle sessions stay. Past `IDLE_SESSION_CAP` (8) idle sessions, the one idle the longest ends.
-- **While tasks are running** and **Off**: a session ends as soon as it is idle.
-- In every mode, a session of a task in Done ends once idle (`noteSdkTaskColumnChanged`, called by the task PATCH when the card moves to Done), and a quit that keeps the tasks ends the idle ones (`releaseIdleSessionsOnQuit`, from `applyQuitTasks`). Stop, delete, archive and Stop all end the session as before, working or not.
+- A session of a task in Done ends once idle (`noteSdkTaskColumnChanged`, called by the task PATCH when the card moves to Done).
+- A quit that keeps the tasks ends the idle sessions of tasks in Done (`releaseIdleSessionsOnQuit`, from `applyQuitTasks`) and keeps the rest.
+- Stop, delete, archive and Stop all end the session as before, working or not.
 
-"Idle" is decided twice. The core counts a session idle (`SdkSession.isIdle`, `idleSince`) when the host is followed live, no turn runs, no run of ours is open, no question or permission card waits and the host holds no work (`holdsWork`); `reviewIdleSessions` runs whenever one goes idle, the setting changes or a card moves to Done, and picks the sessions to end (`pickIdleSessionsToRelease`). It sends them `stop` with `ifIdle`, and the host decides again from its own state as it handles the command (`idleForRelease` in `host/claude-sdk-mode.ts`: nothing `isBusy` counts and no background task at all, an ambient one included). A message, a question or a task that arrived in between keeps the session, so this never ends work. An ended session is the same end as any host exit: the card stays where it is, and the next message resumes the conversation on a new host (`resume` with the session id).
+"Idle" is decided twice. The core counts a session idle (`SdkSession.isIdle`, `idleSince`) when the host is followed live, no turn runs, no run of ours is open, no question or permission card waits and the host holds no work (`holdsWork`); `reviewIdleSessions` runs whenever one goes idle or a card moves to Done, and picks the sessions of tasks in Done (`pickIdleSessionsToRelease`). It sends them `stop` with `ifIdle`, and the host decides again from its own state as it handles the command (`idleForRelease` in `host/claude-sdk-mode.ts`: nothing `isBusy` counts, no background task at all, an ambient one included, and no background task that ended by itself whose turn has not ended yet: a `task_notification` that is not `stopped` keeps the session until the next `result`). A message, a question or a task that arrived in between keeps the session, so this never ends work. An ended session is the same end as any host exit: the card stays where it is, and the next message resumes the conversation on a new host (`resume` with the session id).
 
 ## Queued messages
 

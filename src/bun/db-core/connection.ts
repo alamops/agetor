@@ -13,6 +13,10 @@ export const DB_MMAP_SIZE_BYTES = 256 * 1024 * 1024;
 export const DB_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export function applyConnectionPragmas(conn: Database, busyTimeoutMs = 5000): void {
+  // The wait comes first: `journal_mode` takes a lock, and without a busy timeout a connection opened while another one
+  // still holds the file (a database worker restarted right after a crash, before the old thread let go) fails at once
+  // with "database is locked" instead of waiting. The wait is set again at the end, with the reason it has its length.
+  conn.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
   conn.exec("PRAGMA journal_mode = WAL;");
   // WAL + NORMAL is SQLite's documented sweet spot for a local single-writer
   // app. WAL already makes every transaction atomic and the database consistent
