@@ -51,3 +51,27 @@ export function applyConnectionPragmas(conn: Database, busyTimeoutMs = 5000): vo
 
 /** The wait the main-thread connection (kill-switch mode) uses once migrated. */
 export const SHORT_BUSY_TIMEOUT_MS = 100;
+
+const octetLengthSupport = new WeakMap<Database, boolean>();
+
+/**
+ * SQL for the byte length of a TEXT/BLOB column, read from the record header
+ * without loading the value. `octet_length()` (SQLite 3.43+) is answered from
+ * the header, so the run_events byte budgets never touch a body or its
+ * overflow pages. `LENGTH(CAST(col AS BLOB))`, the fallback for an older
+ * SQLite (macOS 14's system library may predate 3.43), returns the same number
+ * but loads every value: on a task whose newest 3,000 events hold 157 MB it took
+ * 801 ms cold against 111 ms (docs/architecture/persistence.md).
+ */
+export function sqlByteLength(conn: Database, column: string): string {
+  let ok = octetLengthSupport.get(conn);
+  if (ok === undefined) {
+    try {
+      ok = conn.query<{ n: number }, []>(`SELECT octet_length('é') AS n`).get()?.n === 2;
+    } catch {
+      ok = false;
+    }
+    octetLengthSupport.set(conn, ok);
+  }
+  return ok ? `octet_length(${column})` : `LENGTH(CAST(${column} AS BLOB))`;
+}

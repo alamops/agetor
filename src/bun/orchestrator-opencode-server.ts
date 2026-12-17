@@ -13,6 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { harnesses, op, opencodeWatchTombstones, runs, subagents, tasks, type AppendedEvent } from "./db-async.ts";
+import { forgetTodoRows } from "./todo-rows-cache.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import type { AgentKind, ColumnId, GlobalEvent, Harness, Run, RunEvent, Subagent, Task } from "../shared/types.ts";
 import type { OpencodeTransport } from "../shared/opencode.ts";
@@ -448,6 +449,7 @@ function replaceMainEvent(runId: string, taskId: string, lineUuid: string, data:
     runId,
     async () => {
       if (!(await runs.replaceMainEventDataByLineUuid(runId, lineUuid, data))) return null;
+      forgetTodoRows(taskId);
       const callId = (JSON.parse(data) as { id?: unknown } | null)?.id;
       return typeof callId === "string" ? await runs.findToolUseEvent(runId, callId) : null;
     },

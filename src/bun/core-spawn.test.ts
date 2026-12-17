@@ -362,7 +362,8 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     await proc.exited;
     expect(out).toContain("git version");
     expect(recorded(log)).toEqual([[helper, gitPath, "--version"]]);
-  });
+    // Runs the real /usr/bin/git, an xcrun shim on macOS: its first lookup took over 5 s on a loaded CI runner.
+  }, 30_000);
 
   test("git helper is default-denied; only app authority or explicit policy enables it", async () => {
     const { bin, log } = recordingHelper("git-authority-helper");
@@ -389,7 +390,8 @@ describe.skipIf(!darwin)("coreSpawn disclaim wrapping", () => {
     await app.exited;
     expect(recorded(log).at(-1)).toEqual([helper, gitPath, "--version"]);
     expect(currentGitHelperAuthority()).toBe(false);
-  });
+    // Runs the real /usr/bin/git, an xcrun shim on macOS: its first lookup took over 5 s on a loaded CI runner.
+  }, 30_000);
 
   test("caller policy { gitHelper: false } runs a git target directly through the disclaim helper", async () => {
     const { bin, log } = recordingHelper("git-nohelper-disclaim-helper");

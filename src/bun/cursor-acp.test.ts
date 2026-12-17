@@ -273,6 +273,27 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call_update grows rawInput and emits rawO
   });
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("a growing tool call, rewritten in place, drops its own task's cached todo rows", async () => {
+  const { hasTodoRows, todoRowsEntry, forgetTodoRows } = await import("./todo-rows-cache.ts");
+  const { runs } = await import("./db.ts");
+  const real = runs.replaceMainEventDataByLineUuid;
+  const rewritten: string[] = [];
+  runs.replaceMainEventDataByLineUuid = (runId, lineUuid) => { rewritten.push(`${runId} ${lineUuid}`); return true; };
+  try {
+    const { agent, taskId, runId } = launch("tool");
+    todoRowsEntry(taskId);
+    todoRowsEntry("cursor-other-task");
+    expect(await agent.done).toBe(0);
+    await waitFor(() => rewritten.length > 0);
+    await waitFor(() => !hasTodoRows(taskId));
+    expect(rewritten).toEqual([`${runId} tool_call:${runId}:sh-1:started`]);
+    expect(hasTodoRows("cursor-other-task")).toBe(true);
+  } finally {
+    runs.replaceMainEventDataByLineUuid = real;
+    forgetTodoRows("cursor-other-task");
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("a tool_call_update after the result does not emit another tool_use", async () => {
   const { agent, chunks } = launch("tool-after-result");
   expect(await agent.done).toBe(0);
