@@ -55,6 +55,7 @@ import { UpdateBanner } from "@/components/updater/UpdateBanner";
 import { WorktreesDialog } from "@/components/worktrees/WorktreesDialog";
 import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
+import { ClaudeExtDialog } from "@/components/claude-ext/ClaudeExtDialog";
 import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist";
 import type { UpdateSnapshot } from "@/lib/api";
 import { useConfirm } from "@/components/ui/confirm";
@@ -68,6 +69,7 @@ import { runStatusToastKind } from "@/lib/run-status-toast";
 import { OwedPipelineAlerts } from "@/lib/owed-pipeline-alerts";
 import { findTaskById } from "@/lib/notification-open";
 import { publishCloneProgress } from "@/lib/clone-progress";
+import { publishClaudeExtChanged, setClaudeExtStreamReady } from "@/lib/claude-ext-store";
 import { DictationProvider } from "@/components/dictation/DictationProvider";
 import { applyDictationModelEvent } from "@/lib/dictation/store";
 import { publishBackgroundStatus } from "@/lib/background";
@@ -1437,6 +1439,12 @@ function AppInner() {
         applyDictationModelEvent(ev);
         return;
       }
+      if (ev.type === "claude_ext_changed") {
+        // Forwarded to the extensions manager's store: the run panel, the
+        // pickers and the manager read it there, with no stream of their own.
+        publishClaudeExtChanged(ev);
+        return;
+      }
       if (ev.type === "agent_models_changed") {
         // The model-discovery scheduler re-probed one or more harnesses and
         // at least one catalog changed — refetch both the kind-level and
@@ -1507,7 +1515,7 @@ function AppInner() {
       }
       if (ev.type !== "quit_request") return;
       setQuitRequest(ev);
-    });
+    }, setClaudeExtStreamReady); // The store reads nothing again before this stream is open, and catches up when it comes back.
     return cancel;
   }, [refreshAgents, refreshAgentModels, refreshHarnessModels, openTask, openPipelineAttention]);
 
@@ -3338,6 +3346,10 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onAcknowledge={() => setWelcomeAcknowledged(true)}
         onSkip={dismissOnboarding}
       />
+      {/* Claude's MCP servers, plugins, skills, permissions, hooks and account.
+          Once for the whole app: `openClaudeExt` opens it from a task or from
+          an account in Settings, above which it shows. */}
+      <ClaudeExtDialog />
     </div>
   );
 }

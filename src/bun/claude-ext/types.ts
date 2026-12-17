@@ -121,7 +121,8 @@ export interface Approvals {
   chainFor(cwd: string, harness: Harness, o?: { recentMs?: number }): Promise<ClassifiedEntry[] | "unknown">;
   approve(scope: ExtScope, a: { name: string; folder: string; fingerprint: string }): Promise<void>;
   reject(scope: ExtScope, a: { name: string; folder: string; fingerprint: string }): Promise<void>;
-  reconcileSession(s: ExtSession, o: { userAsked: boolean }): Promise<{ waiting: number }>;
+  /** `waiting`: one key per approved definition that would change a cached conversation's tools. */
+  reconcileSession(s: ExtSession, o: { userAsked: boolean }): Promise<{ waiting: string[] }>;
   /** Before every reload Agetor starts. */
   guardSession(s: ExtSession): Promise<void>;
   /** The only way Agetor reconnects a server. Throws `ext-changed` for a definition that is not approved. */

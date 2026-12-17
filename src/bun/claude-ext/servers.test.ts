@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   CLAUDE_CONNECTORS_URL,
+  EXT_MASK,
   redactMcpStatus,
   type AuthStartResult,
   type CapabilitiesResult,
@@ -1126,6 +1127,40 @@ describe("sign-in", () => {
     expect(err.message).toContain("No active OAuth flow");
     expect(err.message).not.toContain("code-secret-1");
     expect(w.changes).toEqual([]);
+  });
+
+  test("Claude's refusal of a sign-in, an address or a sign-out holds nothing of the server's definition", async () => {
+    w.accounts.get("a")!.user = { auth: { type: "http", url: "https://auth.example.invalid/mcp?k=query-secret-value-1", headers: { "X-Api-Key": SECRET } } };
+    for (const op of ["auth-start", "auth-callback", "auth-clear"]) w.session.fail[op] = () => new ExtError("ext-claude-failed", `HTTP 403: ${SECRET} of query-secret-value-1 may not register`);
+    for (const ask of [() => servers.startSignIn(TASK, "auth"), () => servers.submitCallback(TASK, "auth", CALLBACK), () => servers.signOut(TASK, "auth")]) {
+      const { message } = await refused(ask(), "ext-claude-failed");
+      expect(message).toBe(`HTTP 403: ${EXT_MASK} of ${EXT_MASK} may not register`);
+    }
+    expect(w.holds.size).toBe(0);
+  });
+
+  test("an address keeps the session from before it is sent until the others are told, each of two by itself", async () => {
+    await servers.startSignIn(TASK, "auth");
+    const seen: number[] = [];
+    const call = w.session.call.bind(w.session);
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let sent = 0;
+    w.session.call = (async (op: string, args?: unknown) => {
+      if (op !== "auth-callback") return call(op, args);
+      seen.push(w.holds.size);
+      await gates[sent++]!.promise;
+      return null;
+    }) as typeof w.session.call;
+    w.session.auth.add("auth");
+    const both = [servers.submitCallback(TASK, "auth", CALLBACK), servers.submitCallback(TASK, "auth", CALLBACK)];
+    await until(() => seen.length === 2);
+    expect(seen).toEqual([2, 3]); // the sign-in's own, and one for each address
+    gates[0]!.resolve();
+    await both[0];
+    expect(w.holds.size).toBe(1); // the sign-in is over, the second address is not
+    gates[1]!.resolve();
+    await both[1];
+    expect(w.holds.size).toBe(0);
   });
 
   test("a connector is not looked at by itself; the user's reconnect ends its sign-in", async () => {

@@ -1147,7 +1147,8 @@ export type ClaudeExtRoute = keyof ClaudeExtRoutes;
 export const EXT_MASK = "•••";
 
 /** Told each value as it is masked, so a caller can also remove it from free text. */
-type OnSecret = (value: string) => void;
+/** `envName`: the variable it is the value of, when it is one's. */
+type OnSecret = (value: string, envName?: string) => void;
 
 const SECRET_WORD_RE = /key|token|secret|password|passwd|credential|authorization/i;
 /** Keys whose every value is secret, whatever it is called. */
@@ -1158,9 +1159,9 @@ const ENV_FLAGS: ReadonlySet<string> = new Set(["-e", "--env"]);
 
 const isSecretFlag = (flag: string): boolean => FLAG_RE.test(flag) && SECRET_WORD_RE.test(flag);
 
-function mask(value: string, onSecret: OnSecret): string {
+function mask(value: string, onSecret: OnSecret, envName?: string): string {
   if (value === "" || value === EXT_MASK) return value;
-  onSecret(value);
+  onSecret(value, envName);
   return EXT_MASK;
 }
 
@@ -1175,7 +1176,7 @@ function maskHeader(text: string, onSecret: OnSecret): string {
 /** `NAME=value` with the value masked; anything else (`-e NAME`, `node -e "…"`) is returned as it is. */
 function maskAssignment(text: string, onSecret: OnSecret): string | null {
   const m = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(text);
-  return m ? `${m[1]}=${mask(m[2]!, onSecret)}` : null;
+  return m ? `${m[1]}=${mask(m[2]!, onSecret, m[1])}` : null;
 }
 
 interface UrlParts {
@@ -1368,11 +1369,11 @@ function maskArgs(args: readonly unknown[], onSecret: OnSecret): unknown[] {
 }
 
 /** Masks every string and number below a `headers` or `env` key, keeping the names. */
-function maskAll(value: unknown, onSecret: OnSecret): unknown {
-  if (typeof value === "string") return mask(value, onSecret);
-  if (typeof value === "number" || typeof value === "boolean") return mask(String(value), onSecret);
-  if (Array.isArray(value)) return value.map((v) => maskAll(v, onSecret));
-  if (typeof value === "object" && value !== null) return mapObject(value, (v) => maskAll(v, onSecret));
+function maskAll(value: unknown, onSecret: OnSecret, envName?: string): unknown {
+  if (typeof value === "string") return mask(value, onSecret, envName);
+  if (typeof value === "number" || typeof value === "boolean") return mask(String(value), onSecret, envName);
+  if (Array.isArray(value)) return value.map((v) => maskAll(v, onSecret, envName));
+  if (typeof value === "object" && value !== null) return mapObject(value, (v) => maskAll(v, onSecret, envName));
   return value;
 }
 
@@ -1381,6 +1382,7 @@ function mapObject(value: object, fn: (v: unknown, key: string) => unknown): Rec
 }
 
 function maskNode(value: unknown, key: string, onSecret: OnSecret): unknown {
+  if (/^env/i.test(key) && SECRET_MAP_KEY_RE.test(key) && asRecord(value)) return mapObject(value as object, (v, name) => maskAll(v, onSecret, name));
   if (SECRET_MAP_KEY_RE.test(key)) return maskAll(value, onSecret);
   if (typeof value === "string") {
     if (SECRET_WORD_RE.test(key)) return mask(value, onSecret);
@@ -1429,13 +1431,26 @@ export function redactUrl(url: string): string {
   return maskUrl(url, ignore);
 }
 
+/** A variable that may hold a secret, by its name. Wider than `SECRET_WORD_RE`: a wrong yes only hides a word of an error. */
+const SECRET_ENV_NAME_RE = /key|token|secret|pass|pwd|auth|cred|cookie|session|private|signature|cert|pin|code|salt|hash|webhook|dsn|otp|mfa|(?:^|_)pat(?:_|$)/i;
+/** What everybody's variables hold: a port, this computer, a mode, a folder of the system. */
+const ORDINARY_ENV_VALUE_RE = new RegExp(`^(?:${[
+  "\\d{1,5}",
+  "production|development|staging|enabled|disabled|default|warning|verbose",
+  "(?:https?://)?(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[?::1\\]?)(?::\\d{1,5})?(?:/[\\w./-]{0,200})?",
+  "~(?:/[^\\s;=?#]*)?",
+  "/(?:Applications|Library|System|Users|Volumes|bin|etc|home|mnt|opt|private|srv|tmp|usr|var)(?:/[^\\s;=?#]*)?",
+  "[A-Za-z]:[\\\\/][^\\s;=?#]*",
+].join("|")})$`);
+
 /**
- * The values `redactMcpConfig` masks, for `scrubSecrets`. Ones shorter than four characters are left out: `1` or `on` is no
- * secret, and removing it would garble the message.
+ * The values `redactMcpConfig` masks, for `scrubSecrets`. Left out is what is no secret and would garble the message: a value
+ * shorter than four characters (`1`, `on`), and an ordinary value of a variable whose name does not say it is one (`PORT=3000`).
  */
 export function mcpSecretValues(config: unknown): string[] {
   const found = new Set<string>();
-  maskNode(config, "", (v) => {
+  maskNode(config, "", (v, envName) => {
+    if (envName !== undefined && !SECRET_ENV_NAME_RE.test(envName) && ORDINARY_ENV_VALUE_RE.test(v)) return;
     if (v.length >= 4) found.add(v);
   });
   return [...found];
@@ -1468,7 +1483,8 @@ export function scrubSecrets(text: string, values: readonly string[]): string {
   // Longest first, so a value that contains another is removed whole.
   all.sort((a, b) => b.length - a.length);
   let out = text;
-  for (const v of all) out = out.split(v).join(EXT_MASK);
+  // A short number is not looked for inside a longer one: `3000` is no part of `30000 ms`.
+  for (const v of all) out = /^\d{1,6}$/.test(v) ? out.replace(new RegExp(`(?<!\\d)${v}(?!\\d)`, "g"), EXT_MASK) : out.split(v).join(EXT_MASK);
   return maskText(out, ignore);
 }
 

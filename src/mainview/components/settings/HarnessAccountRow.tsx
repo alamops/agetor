@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { BarChart3, RotateCcw, Terminal, Trash2 } from "lucide-react";
+import { BarChart3, Blocks, RotateCcw, Terminal, Trash2 } from "lucide-react";
 import { api, type AccountUsageDay, type HarnessesPayload } from "@/lib/api";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { abbreviateHome, cn, formatTokens } from "@/lib/utils";
 import { clampPercent, tierColorVar, warnTier } from "@/lib/usage";
+import { openClaudeExt } from "@/lib/claude-ext-store";
 import type { CooldownChip } from "@/lib/stack-editor";
 import { quotaSummary } from "../../../shared/harness-stack.ts";
 import { claudeIdFromCliModel } from "../../../shared/claude-model-id.ts";
@@ -226,6 +227,20 @@ export function AccountRow(props: AccountRowProps) {
           onCheckedChange={() => props.onToggleEnabled(h)}
           aria-label={h.enabled ? `Disable ${h.label}` : `Enable ${h.label}`}
         />
+        {/* claude-code only: the manager is for Claude Code's servers,
+            plugins and skills. It opens above Settings. */}
+        {h.kind === "claude-code" && (
+          <Button
+            size="icon"
+            variant="ghost"
+            data-testid="harness-extensions"
+            onClick={() => openClaudeExt({ scope: { harness: h.id } })}
+            aria-label={`Extensions of ${h.label}`}
+            title="Extensions — this account's MCP servers, plugins and skills"
+          >
+            <Blocks className="size-4" />
+          </Button>
+        )}
         {/* claude-code only: no other kind has a local usage source
             wired yet, and the route 400s for them. */}
         {h.kind === "claude-code" && (

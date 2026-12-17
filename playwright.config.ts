@@ -125,7 +125,7 @@ export default defineConfig({
     {
       name: "webkit",
       use: { ...devices["Desktop Safari"] },
-      testMatch: /(task-card-bounds|antigravity-acp|antigravity-integration|pipelines-delegation|dictation|agent-host-restart|quit-choices|claude-trust|stop-subagent|claude-ask-notes)\.spec\.ts/,
+      testMatch: /(task-card-bounds|antigravity-acp|antigravity-integration|pipelines-delegation|dictation|agent-host-restart|quit-choices|claude-trust|stop-subagent|claude-ask-notes|claude-ext-task|claude-ext-account|claude-ext-slash|claude-ext-layout)\.spec\.ts/,
     },
   ],
   webServer: {

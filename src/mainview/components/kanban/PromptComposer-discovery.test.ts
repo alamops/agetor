@@ -5,9 +5,12 @@
 // `discoverAgentCapabilities` — the request half of `useAgentCapabilities` —
 // with `api.listAgentCapabilities` spied (no React harness, house convention).
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { createElement } from "react";
 import { api } from "@/lib/api";
+import { __forTest } from "@/lib/claude-ext-store";
 import { MULTI_SCOPE_CONCURRENCY } from "@/lib/use-project-files";
-import { discoverAgentCapabilities } from "./PromptComposer";
+import { mount, until } from "../claude-ext/servers-test-host";
+import { discoverAgentCapabilities, useAgentCapabilities } from "./PromptComposer";
 
 type Caps = Awaited<ReturnType<typeof api.listAgentCapabilities>>;
 
@@ -91,5 +94,75 @@ describe("discoverAgentCapabilities", () => {
     spies.push(spy);
     const merged = await discoverAgentCapabilities("claude-code", dirs(3));
     expect(merged?.commands.map((c) => c.name)).toEqual(["/t/disc-1", "/t/disc-2"]);
+  });
+});
+
+describe("a refresh of lists that are shown", () => {
+  test("a discovery that could read nothing says so", async () => {
+    const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => { throw new Error("offline"); }) as typeof api.listAgentCapabilities);
+    spies.push(spy);
+    expect(await discoverAgentCapabilities("claude-code", dirs(2))).toBeNull();
+    expect(await discoverAgentCapabilities("claude-code", dirs(1))).toBeNull();
+  });
+
+  test("useAgentCapabilities reads again when the Claude extensions changed, once for several changes", async () => {
+    let name = "before";
+    const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => caps(name)) as typeof api.listAgentCapabilities);
+    spies.push(spy);
+    __forTest.reset();
+    const seen: string[][] = [];
+    const Probe = () => {
+      seen.push(useAgentCapabilities("claude-code", { dir: "/t/repo" }).commands.map((c) => c.name));
+      return null;
+    };
+    const screen = await mount(createElement(Probe));
+    try {
+      await until("the first lists", () => seen.at(-1)?.[0] === "before");
+      expect(spy).toHaveBeenCalledTimes(1);
+      name = "after";
+      const before = seen.length;
+      __forTest.seed({ version: 1 });
+      __forTest.seed({ version: 2 });
+      await until("the new lists", () => seen.at(-1)?.[0] === "after");
+      expect(spy).toHaveBeenCalledTimes(2);
+      // The old ones stayed until then.
+      expect(seen.slice(before).some((list) => list.length === 0)).toBe(false);
+    } finally {
+      await screen.unmount();
+      __forTest.reset();
+    }
+  });
+
+  test("a failed read keeps the lists of the same scope, and never those of the scope before", async () => {
+    let answer: () => Promise<Caps> = async () => caps("first");
+    const spy = spyOn(api, "listAgentCapabilities").mockImplementation((() => answer()) as typeof api.listAgentCapabilities);
+    spies.push(spy);
+    __forTest.reset();
+    let shown: string[] = [];
+    const Probe = ({ dir }: { dir: string }) => {
+      shown = useAgentCapabilities("claude-code", { dir }).commands.map((c) => c.name);
+      return null;
+    };
+    const screen = await mount(createElement(Probe, { dir: "/t/one" }));
+    try {
+      await until("the first lists", () => shown[0] === "first");
+      answer = async () => { throw new Error("offline"); };
+      __forTest.seed({ version: 1 });
+      await until("the failed refresh", () => spy.mock.calls.length === 2);
+      // A render lets what the failure would have changed show up first.
+      await screen.render(createElement(Probe, { dir: "/t/one" }));
+      expect(shown).toEqual(["first"]);
+
+      // The other scope's first read is still under way when a change comes: what follows is no refresh of lists it has.
+      answer = () => new Promise<Caps>(() => {});
+      await screen.render(createElement(Probe, { dir: "/t/two" }));
+      await until("its first read", () => spy.mock.calls.length === 3);
+      answer = async () => { throw new Error("offline"); };
+      __forTest.seed({ version: 2 });
+      await until("the lists of the scope before are gone", () => spy.mock.calls.length === 4 && shown.length === 0);
+    } finally {
+      await screen.unmount();
+      __forTest.reset();
+    }
   });
 });

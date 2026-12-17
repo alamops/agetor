@@ -4,7 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
-  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
+  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, Blocks, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
   Play, Pencil, Sparkles, Square, Terminal, Trash2, Workflow, Wrench, X,
 } from "lucide-react";
 import { api, ApiError, commitPushPrompt, type AgentModelMap, type PendingInteraction } from "@/lib/api";
@@ -107,6 +107,10 @@ import { BackgroundCommands } from "@/components/kanban/BackgroundCommands";
 import { QueuedMessages } from "@/components/kanban/QueuedMessages";
 import { shouldPollBackgroundCommands } from "@/lib/background-commands";
 import { runIsReconnecting } from "@/lib/run-notes";
+import { openClaudeExt, useClaudeExtOverview } from "@/lib/claude-ext-store";
+import { managerBadge, managerButtonTitle } from "@/lib/claude-ext-view";
+import { ClaudeExtNotice, ClaudeLinkActions } from "@/components/kanban/ClaudeExtNotice";
+import { focusHomeRef } from "@/components/claude-ext/focus-home";
 import { trustCardView } from "@/lib/trust-card";
 import {
   formatHarnessSwapNotice,
@@ -138,6 +142,7 @@ import {
   type AgentKind,
   type AgentProfile,
   type AgentStatus,
+  type AvailableCommand,
   type Harness,
   type HarnessLimitState,
   type HarnessStack,
@@ -180,6 +185,9 @@ import {
 } from "../../../shared/model-catalog.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import { parseIssueUrl } from "../../../shared/issue-task.ts";
+import { MANAGER_SLASH_COMMANDS, type ManagerSlashTarget } from "../../../shared/claude-ext.ts";
+import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
+import { claudeLinkCardUrl } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
 import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation/controller";
@@ -216,7 +224,7 @@ import { deriveTodoProgress } from "@/lib/todo-progress";
 import { TodoProgressCard } from "./TodoProgressCard";
 import { PlanDialog, PlanStatusBadge } from "./PlanDialog";
 import { ASSISTANT_MD_COMPONENTS, ExternalLink, MD_URL_TRANSFORM, MdImageScopeContext, EMPTY_MD_IMAGE_SCOPE, type MdImageScope } from "./md-components";
-import { MachineLabel, CommandOutputBody, MessageSegments, hasAuthoredContent, HandoffReminderBadge } from "./MessageSegments";
+import { MachineLabel, CommandOutputBody, MessageSegments, OpenManagerButton, hasAuthoredContent, HandoffReminderBadge, managerCommandLines } from "./MessageSegments";
 import { CompactionSummaryBlock } from "./CompactionSummaryBlock";
 import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue } from "@/components/handoff/handoff-context";
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
@@ -245,6 +253,49 @@ function harnessKindOf(harnessId: string, harnesses: Harness[]): AgentKind {
  */
 export function cardBlocksSend(kind: AgentKind, openCards: number): boolean {
   return openCards > 0 && kind !== "claude-code";
+}
+
+/**
+ * Whether the extensions manager is for this task: a Claude Code task that runs an agent itself. A pipeline parent runs none,
+ * and an account the list does not have (a deleted one) is not known to be Claude, whatever `harnessKindOf` falls back to.
+ * A built-in harness has its kind as its id, so it is known before the list is in; any other account is `loading` until then
+ * (the list always has the built-in ones, so an empty list is one that was not read yet).
+ */
+export function claudeExtensionsOf(task: Pick<Task, "agent" | "pipelineId">, harnesses: readonly Pick<Harness, "id" | "kind">[]): "yes" | "no" | "loading" {
+  if (task.pipelineId) return "no";
+  const claude: AgentKind = "claude-code";
+  if (Object.hasOwn(AGENT_OPTIONS, task.agent)) return task.agent === claude ? "yes" : "no";
+  if (harnesses.length === 0) return "loading";
+  return harnesses.some((h) => h.id === task.agent && h.kind === claude) ? "yes" : "no";
+}
+
+/**
+ * The manager tab a message opens instead of being sent: a Claude task's, with nothing but the command in it. `wait` while it
+ * is not known whether the task is one: the same text is a message for another agent.
+ */
+export function managerSlashOf(extensions: "yes" | "no" | "loading", text: string, references: readonly TaskReference[]): ManagerSlashTarget | "wait" | null {
+  const target = extensions !== "no" && references.length === 0 ? managerSlashTarget(text) : null;
+  return target !== null && extensions === "loading" ? "wait" : target;
+}
+
+/** Said when a manager command was kept in the box, see `managerSlashOf`. */
+export const ACCOUNTS_LOADING_HINT = "The accounts are still loading. Try again in a moment.";
+
+/** The slash list of a Claude task: the manager's commands first, then what the agent has, without a second row of the same name. */
+export function withManagerCommands(commands: readonly AvailableCommand[]): AvailableCommand[] {
+  const own = new Set(MANAGER_SLASH_COMMANDS.map((c) => c.name));
+  return [...MANAGER_SLASH_COMMANDS, ...commands.filter((c) => !own.has(c.name))];
+}
+
+/**
+ * What Enter does in the composer. A manager command opens the manager in every state, also before the first run and while a
+ * card is open, because nothing is sent, and waits in every state while the account is not known. Otherwise the draft is
+ * saved where it cannot be sent, and an archived task, whose saved messages are frozen, does nothing.
+ */
+export function composerEnterAction(s: { manager: ReturnType<typeof managerSlashOf>; canSend: boolean; modalPending: boolean; archived: boolean }): "manager" | "wait" | "send" | "save" | "nothing" {
+  if (s.manager !== null) return s.manager === "wait" ? "wait" : "manager";
+  if (s.canSend && !s.modalPending) return "send";
+  return s.archived ? "nothing" : "save";
 }
 
 /** Stable empty-array reference for `RunEventList`'s `plans` prop on a task
@@ -1024,6 +1075,15 @@ function RunPanelBody({
 }) {
   const archived = task.archivedAt != null;
   const kind = harnessKindOf(task.agent, harnesses);
+  const extensions = claudeExtensionsOf(task, harnesses);
+  const claudeTask = extensions === "yes";
+  // Opens the manager. The window gives the focus back to what had it, so that must still be there then: the header's button
+  // always is, unlike a notice or a saved message that the visit used up.
+  const managerButtonRef = useRef<HTMLButtonElement>(null);
+  const openManager = (to: Partial<ManagerSlashTarget> = {}, returnTo: HTMLElement | null = managerButtonRef.current) => {
+    returnTo?.focus({ preventScroll: true });
+    openClaudeExt({ scope: { task: task.id }, ...to });
+  };
   /** The task id this render's async handlers should be writing state for.
    *  RunPanelBody is NOT remounted on task switch (see `RunPanel`'s call
    *  site in App.tsx), so an async handler (`send`, `saveForLater`,
@@ -1373,6 +1433,9 @@ function RunPanelBody({
     setCreatePrsOpen(false);
     setChipBusy(false);
     setPrMenu(null);
+    // The next task's overview of its Claude extensions is read once its own
+    // stream is ready.
+    setExtTaskId(null);
     // `editingId` (the backlog tray's inline-editor state) lives inside the
     // `BacklogTray` child component, not here — it's reset by keying that
     // component on `task.id` at its call site below instead (a fresh mount
@@ -1382,6 +1445,24 @@ function RunPanelBody({
     if (resolveConflictsSentTimerRef.current) clearTimeout(resolveConflictsSentTimerRef.current);
     resolveConflictsSentTimerRef.current = null;
   }, [task.id]);
+
+  // Claude's MCP servers, plugins and skills: the header button's count and
+  // the notice, from the manager's store (its events come over the app stream,
+  // so this opens none). The first read waits for this task's stream like the
+  // other fetches of a switch; an archived task runs nothing that could need
+  // the user.
+  const [extTaskId, setExtTaskId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!claudeTask || archived) return;
+    let cancelled = false;
+    void awaitStreamReady(task.id).then(() => {
+      if (!cancelled) setExtTaskId(task.id);
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `awaitStreamReady` is a new function every render and reads refs only.
+  }, [task.id, claudeTask, archived]);
+  const extOverview = useClaudeExtOverview(claudeTask && !archived && extTaskId === task.id ? task.id : null);
+  const extBadge = managerBadge(extOverview);
 
   // Latest run for this task — drives the send button, indicator, and
   // JSONL rebuild target. Newest first in `runs`.
@@ -3805,7 +3886,36 @@ function RunPanelBody({
   // submit: a transcript that lands meanwhile waits for it and is placed after
   // the clear instead of being wiped by it (R-M2). With nothing dictated this
   // costs nothing: `sendNow` starts at once.
-  const send = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
+  const send = (): Promise<void> => interceptManagerSlash() ? Promise.resolve() : trackComposerSubmit(task.id, sendRef.current, sendNow);
+
+  // `/mcp`, `/plugin` and the like open the extensions manager on a Claude
+  // task: Claude itself answers that they are not available here. Nothing is
+  // sent and nothing is saved, so none of the gates of a send apply; the box is
+  // emptied the way a delivered send empties it, saved draft included.
+  const managerSlash = managerSlashOf(extensions, input, sendRefs);
+  const interceptManagerSlash = (): boolean => {
+    if (!managerSlash || sending || backlogBusy) return false;
+    if (managerSlash === "wait") {
+      setSendHint(ACCOUNTS_LOADING_HINT);
+      return true;
+    }
+    const taskId = task.id;
+    // Back to the box, not to the Send button, which is disabled once the box is empty.
+    openManager(managerSlash, sendRef.current);
+    void trackComposerSubmit(taskId, sendRef.current, async (clears) => {
+      onComposerChange("");
+      setSendHint(null);
+      cancelDraftSaveTimer();
+      draftGenRef.current++;
+      lastSavedDraftRef.current = null;
+      draftPristineRef.current = false;
+      clears.push(clearDraftTracked(taskId));
+    });
+    return true;
+  };
+  useEffect(() => {
+    if (extensions !== "loading") setSendHint((hint) => (hint === ACCOUNTS_LOADING_HINT ? null : hint));
+  }, [extensions]);
   const sendNow = async (clears: Promise<unknown>[]) => {
     const line = input.trim();
     if (!line && !sendRefs.length) return;
@@ -3956,6 +4066,17 @@ function RunPanelBody({
   // one — same run row, streamed events, scroll-to-bottom. Only removes the
   // item once the send is actually accepted.
   const sendBacklogItem = async (item: BacklogMessage) => {
+    // A saved manager command is not for Claude either: it opens the manager and is used up.
+    const manager = managerSlashOf(extensions, item.text, item.references);
+    if (manager === "wait") {
+      setSendHint(ACCOUNTS_LOADING_HINT);
+      return;
+    }
+    if (manager && !sending && !backlogBusy) {
+      openManager(manager);
+      await removeBacklogItem(item.id);
+      return;
+    }
     if (!resumableRunId || sending || backlogBusy || modalPending) return;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
@@ -4481,6 +4602,14 @@ function RunPanelBody({
     multiScopesOrNull(multiRepoScopes) ?? fileScope,
     { awaitReady: () => awaitStreamReady(task.id) },
   );
+  // The manager's slash commands are offered where `interceptManagerSlash`
+  // takes them: in a Claude task's message box, not in New Task.
+  const composerCapabilities = useMemo(
+    () => (claudeTask ? { ...capabilities, commands: withManagerCommands(capabilities.commands) } : capabilities),
+    // `capabilities` is a new object every render; its lists are not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [claudeTask, capabilities.commands, capabilities.extensions],
+  );
   const savedPromptsState = useSavedPrompts();
   // Stable identity for RunEventList/UserMessageBlock's display-only path
   // shortening (see the `pathRoots` prop doc) — both are memoized, so a
@@ -4740,6 +4869,37 @@ function RunPanelBody({
               <FolderOpen className="size-4" />
             </Button>
           </Tooltip>
+          {/* The manager of Claude's MCP servers, plugins and skills. The
+              count is what waits for the user, or, muted, the servers that are
+              just not connected; the tooltip says it in words. */}
+          {claudeTask && (
+            <Tooltip align="end" label={managerButtonTitle(extOverview)}>
+              <Button
+                ref={managerButtonRef}
+                size="icon"
+                variant="outline"
+                className="relative"
+                onClick={() => openManager()}
+                aria-label="Manage extensions"
+                data-testid="claude-ext-button"
+              >
+                <Blocks className="size-4" />
+                {extBadge && (
+                  <span
+                    aria-hidden
+                    data-testid="claude-ext-badge"
+                    data-tone={extBadge.tone}
+                    className={cn(
+                      "absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold leading-none",
+                      extBadge.tone === "warning" ? "bg-warning text-warning-foreground" : "border border-border bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {extBadge.count > 99 ? "99+" : extBadge.count}
+                  </span>
+                )}
+              </Button>
+            </Tooltip>
+          )}
           {/* Stop targets the main run. Hide it while viewing a read-only
               background-agent tab so the control doesn't read as "stop this
               agent" — switch back to Main to stop the task. */}
@@ -5151,6 +5311,15 @@ function RunPanelBody({
           background commands the host still runs, each with its own Stop. Both
           render nothing when there is nothing to say. */}
       <RunNotes runs={runs} events={events} />
+      {/* What this task's MCP servers need from the user. Keyed per task: a half-filled form of a server's request belongs to
+          the task it was opened for. */}
+      {claudeTask && (
+        // Always there for a Claude task, and without a size of its own: the focus of a button that took its own block away
+        // (an answer, Apply now, Restart) goes here instead of to the top of the page.
+        <div ref={focusHomeRef} tabIndex={-1} role="group" aria-label="What the extensions need" className="shrink-0 focus-visible:outline-none">
+          <ClaudeExtNotice key={`claude-ext-notice-${task.id}`} taskId={task.id} overview={extOverview} turnOpen={active} onOpenManager={openManager} />
+        </div>
+      )}
       {/* A session an earlier build left still holds the task and no run of it is live: the header has no Stop then,
           and messages wait for the session (review M22). A followed run keeps its note in RunNotes and its own Stop. */}
       {(() => {
@@ -5311,6 +5480,7 @@ function RunPanelBody({
                   plans={kind === "cursor" || kind === "copilot" || kind === "claude-code" ? plans : NO_PLANS}
                   onOpenPlan={onOpenPlan}
                   agentKind={kind}
+                  claudeExt={claudeTask}
                 />
               </HandoffViewContext.Provider>
             </TranscriptContent>
@@ -5354,6 +5524,10 @@ function RunPanelBody({
           busy={sending || backlogBusy}
           readOnly={archived}
           startingFolder={task.worktreePath ?? task.workdir}
+          opensManager={(item) => {
+            const manager = managerSlashOf(extensions, item.text, item.references);
+            return manager !== null && manager !== "wait";
+          }}
           onSend={sendBacklogItem}
           onEdit={editBacklogItem}
           onDelete={removeBacklogItem}
@@ -5443,8 +5617,10 @@ function RunPanelBody({
             // Pass the hoisted results down (see the comment above
             // `capabilities`'s declaration) so this dock's remounts don't
             // refire the composer's own internal fetches.
-            capabilities={capabilities}
+            capabilities={composerCapabilities}
             savedPrompts={savedPromptsState}
+            // The picker gave the focus to its own button, which stays.
+            onManageExtensions={claudeTask ? () => openClaudeExt({ scope: { task: task.id } }) : undefined}
             // The dock's own wrapper above already gives every child
             // `space-y-1.5` (it used to be one flat list of siblings); both
             // spacing props here flatten the composer's default two-tier
@@ -5619,11 +5795,15 @@ function RunPanelBody({
                 align="end"
                 side="top"
                 className="shrink-0"
-                label={`${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
+                label={managerSlash === "wait"
+                  ? ACCOUNTS_LOADING_HINT
+                  : managerSlash
+                  ? "Open the extensions manager — Enter"
+                  : `${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
               >
                 <Button
                   onClick={() => void send()}
-                  disabled={!canSend || sending || backlogBusy || modalPending || (!input.trim() && sendRefs.length === 0)}
+                  disabled={sending || backlogBusy || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0)))}
                   aria-label="Send"
                   className="shrink-0 gap-1.5 px-3"
                 >
@@ -5689,14 +5869,13 @@ function RunPanelBody({
                 // the first run, or while a prompt is pending). Swallowing
                 // Enter there would be a dead key, so it does the thing the
                 // user means: stash the draft. `send()` guards both states
-                // too, so this is the only place that decides.
-                if (!canSend || modalPending) {
-                  // Archived tasks can't stash drafts (server freezes the
-                  // backlog) — swallow Enter instead of surfacing a 400.
-                  if (!archived) void saveForLater();
-                  return;
-                }
-                void send();
+                // too, so this is the only place that decides. Archived
+                // tasks can't stash drafts (server freezes the backlog) —
+                // swallow Enter instead of surfacing a 400. A manager
+                // command goes first: `send()` opens the manager with it.
+                const action = composerEnterAction({ manager: managerSlash, canSend, modalPending, archived });
+                if (action === "save") void saveForLater();
+                else if (action !== "nothing") void send();
               }
             }}
             hint={sendHint}
@@ -5784,7 +5963,7 @@ const BACKLOG_ICON_BTN =
  * house collapse idiom (`CompactionSummaryBlock`). Collapse is blocked while a
  * row is inline-editing so an unsaved edit can never be discarded.
  */
-function BacklogTray({
+export function BacklogTray({
   fileScope,
   fileScopes,
   items,
@@ -5792,6 +5971,7 @@ function BacklogTray({
   busy,
   readOnly,
   startingFolder,
+  opensManager,
   onSend,
   onEdit,
   onDelete,
@@ -5815,6 +5995,8 @@ function BacklogTray({
    *  tasks. The drafts stay visible so they aren't silently hidden. */
   readOnly: boolean;
   startingFolder: string;
+  /** Whether "sending" a message opens the extensions manager, which needs no session to send to. */
+  opensManager: (item: BacklogMessage) => boolean;
   onSend: (item: BacklogMessage) => void;
   onEdit: (
     itemId: string,
@@ -5935,6 +6117,7 @@ function BacklogTray({
                 await onEdit(item.id, patch);
                 setEditingId(null);
               }}
+              opensManager={opensManager(item)}
               onSend={() => onSend(item)}
               onDelete={() => onDelete(item.id)}
               onMove={(dir) => onMove(item.id, dir)}
@@ -5962,6 +6145,7 @@ function BacklogItemRow({
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
+  opensManager,
   onSend,
   onDelete,
   onMove,
@@ -5979,6 +6163,7 @@ function BacklogItemRow({
   onStartEdit: () => void;
   onCancelEdit: () => void;
   onSaveEdit: (patch: { text: string; references: TaskReference[] }) => Promise<void> | void;
+  opensManager: boolean;
   onSend: () => void;
   onDelete: () => void;
   onMove: (dir: -1 | 1) => void;
@@ -6169,7 +6354,9 @@ function BacklogItemRow({
             align="end"
             side="top"
             label={
-              canSend
+              opensManager
+                ? "Open the extensions manager"
+                : canSend
                 ? "Send now"
                 : "Can't send right now — run the task, or answer the pending prompt first"
             }
@@ -6177,11 +6364,11 @@ function BacklogItemRow({
             <button
               type="button"
               className={BACKLOG_ICON_BTN}
-              disabled={!canSend || busy}
+              disabled={!(canSend || opensManager) || busy}
               onClick={onSend}
-              aria-label="Send now"
+              aria-label={opensManager ? "Open the extensions manager" : "Send now"}
             >
-              <Send className="size-3.5" />
+              {opensManager ? <Blocks className="size-3.5" /> : <Send className="size-3.5" />}
             </button>
           </Tooltip>
           <Tooltip align="end" side="top" label="Delete">
@@ -6699,6 +6886,7 @@ const RunEventList = memo(function RunEventList({
   plans = [],
   onOpenPlan,
   agentKind,
+  claudeExt = false,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -6765,6 +6953,8 @@ const RunEventList = memo(function RunEventList({
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
    *  per-tool_use JSON-parse cost for a value nothing consumes). */
   agentKind?: AgentKind;
+  /** The task has the extensions manager (`claudeExtensionsOf`): an earlier `/mcp`-family message gets an "Open" action. */
+  claudeExt?: boolean;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -6773,6 +6963,7 @@ const RunEventList = memo(function RunEventList({
   // runs renders as ugly prefixed text while only the in-flight events get
   // proper cards.
   const normalised = useMemo(() => events.map(normalizeLegacyEvent), [events]);
+  const managerCommands = useMemo(() => (claudeExt ? managerCommandLines(normalised) : null), [claudeExt, normalised]);
 
   // Formatted handoff usage (`docs/plans/formatted-handoff.md` D21): for an
   // assistant event holding a real `<handoff>` block, whether the runner
@@ -6999,7 +7190,7 @@ const RunEventList = memo(function RunEventList({
             wrap(
               key,
               evid,
-              <UserMessageBlock text={e.data} taskId={taskId} pathRoots={pathRoots} />,
+              <UserMessageBlock text={e.data} taskId={taskId} pathRoots={pathRoots} managerCommand={managerCommands?.get(evid)} />,
               stickyUserMessages ? "sticky top-0 z-10" : undefined,
             ),
           ];
@@ -7168,7 +7359,7 @@ const RunEventList = memo(function RunEventList({
     // finished") spill out at the bottom.
     out.push(...(interactionByIndex.get(normalised.length) ?? []).map(renderInteraction));
     return out;
-  }, [normalised, interactionByIndex, resultByToolId, onInteractionResolved, taskId, pathRoots, planByToolCallId, onOpenPlan, latestPlanMarkdown, latestPlanPromptId, stickyUserMessages, handoffUsageByRun]);
+  }, [normalised, interactionByIndex, resultByToolId, onInteractionResolved, taskId, pathRoots, planByToolCallId, onOpenPlan, latestPlanMarkdown, latestPlanPromptId, stickyUserMessages, handoffUsageByRun, managerCommands]);
 
   // Scopes every `MdImage` under this list (assistant/user bubbles, tagged
   // segments, the plan-approval preview) to this task's id + roots without
@@ -7590,7 +7781,13 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
 // importing back from this file (that used to be a circular import: PlanDialog
 // -> RunPanel -> PlanDialog). See md-components.tsx's doc comment.
 
-const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoots }: { text: string; taskId?: string; pathRoots?: readonly (string | null | undefined)[] }) {
+export const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoots, managerCommand }: {
+  text: string;
+  taskId?: string;
+  pathRoots?: readonly (string | null | undefined)[];
+  /** The manager command this turn sent, or got answered (`managerCommandLines`): offers to open the manager with it. */
+  managerCommand?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [needsToggle, setNeedsToggle] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -7779,6 +7976,8 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
     expanded ? "max-h-[40vh] overflow-y-auto" : "max-h-[4.8rem] overflow-hidden",
   );
 
+  const openManager = managerCommand && taskId ? <OpenManagerButton taskId={taskId} command={managerCommand} /> : null;
+
   return (
     <div className="flex justify-end">
       <div ref={bubbleRef} className="max-w-[85%] rounded-2xl rounded-br-md border border-primary/30 bg-card px-3 py-1.5 text-foreground shadow-sm">
@@ -7789,17 +7988,19 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
             <div ref={contentRef} className={collapseClassName}>
               <CommandOutputBody output={parsed.output} />
             </div>
+            {openManager && <div className="mt-1">{openManager}</div>}
           </>
         ) : parsed?.kind === "command" ? (
           <>
             <div className="mb-0.5 text-[9px] font-semibold uppercase tracking-wide text-primary/80">
               you
             </div>
-            <div className="mb-1">
+            <div className="mb-1 flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary">
                 <SquareSlash className="size-3" />
                 {parsed.command.name}
               </span>
+              {openManager}
             </div>
             {commandArgsText && (
               <div ref={contentRef} className={collapseClassName}>
@@ -10269,7 +10470,7 @@ export function AskQuestionsCard({
 // `cleanPromptPane` (see `@/lib/prompt-noise` for the pattern list and the
 // rationale for each). Display-only; the parsed choices are unaffected.
 
-function TmuxPromptCard({
+export function TmuxPromptCard({
   req,
   onResolved,
   planMarkdown = null,
@@ -10388,6 +10589,7 @@ function TmuxPromptCard({
     );
   }
 
+  const linkUrl = claudeLinkCardUrl(req);
   return (
     <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
       <div className="mb-2 flex items-center justify-between">
@@ -10398,6 +10600,8 @@ function TmuxPromptCard({
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
         {cleanPromptPane(req.paneText)}
       </pre>
+      {/* An MCP server asks to visit an address: the text above cannot be clicked. */}
+      {linkUrl && <div className="mt-2"><ClaudeLinkActions url={linkUrl} /></div>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         {req.choices.map((c) => {
           // Visual hint only: dim out the "negative" choice so it doesn't

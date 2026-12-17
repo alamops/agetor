@@ -438,12 +438,12 @@ describe("approve and reject", () => {
     expect(s.changes()).toEqual([]);
     s.turn = false;
     const restarted = makeApprovals(w.deps);
-    expect(await restarted.reconcileSession(s, { userAsked: false })).toEqual({ waiting: 1 });
+    expect((await restarted.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(1);
     expect(s.changes()).toEqual(["dynamic-add asked"]);
     // The memory is used up: a session that lost the server later has to be asked about it.
     s.dynamic.clear();
     s.rows.clear();
-    expect(await restarted.reconcileSession(s, { userAsked: false })).toEqual({ waiting: 2 });
+    expect((await restarted.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(2);
   });
 
   test("an approval during a turn is forgotten when the server is rejected before the turn ends", async () => {
@@ -454,7 +454,7 @@ describe("approve and reject", () => {
     await w.approvals.reject({ task: s.taskId }, seen(w, "docs"));
     await w.decide("docs", "approved");
     s.turn = false;
-    expect(await w.approvals.reconcileSession(s, { userAsked: false })).toEqual({ waiting: 1 });
+    expect((await w.approvals.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(1);
     expect(s.changes()).toEqual([]);
   });
 
@@ -472,7 +472,7 @@ describe("approve and reject", () => {
       await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
       expect(s.changes()).toEqual(["hold ", "reconnect docs"]);
       expect(s.running("docs")).toEqual(next);
-      expect(await w.approvals.reconcileSession(s, { userAsked: true })).toEqual({ waiting: 0 });
+      expect((await w.approvals.reconcileSession(s, { userAsked: true })).waiting).toHaveLength(0);
       expect(s.changes()).toEqual([]);
     }
   });
@@ -496,7 +496,7 @@ describe("approve and reject", () => {
       await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
       const first = confirmed ? s.changes() : [...s.reconnects];
       expect(first).toEqual(confirmed ? ["reconnect docs"] : ["docs"]);
-      for (let i = 0; i < 3; i += 1) expect(await w.approvals.reconcileSession(s, { userAsked: false })).toEqual({ waiting: 0 });
+      for (let i = 0; i < 3; i += 1) expect((await w.approvals.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(0);
       expect([s.changes(), s.reconnects.length, s.gaveUp]).toEqual([[], confirmed ? 0 : 1, 0]);
     }
   });
@@ -535,7 +535,7 @@ describe("approve and reject", () => {
     await idle;
     expect(s.changes()).toEqual([]);
     s.turn = false;
-    expect(await approvals.reconcileSession(s, { userAsked: false })).toEqual({ waiting: 0 });
+    expect((await approvals.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(0);
     expect(s.changes()).toEqual(["dynamic-add docs"]);
   });
 
@@ -566,18 +566,18 @@ describe("reconcileSession", () => {
 
   test("adds a wanted server with no finished turn, and nothing the second time", async () => {
     const { s, run } = await live(["docs"]);
-    expect(await run()).toEqual({ waiting: 0 });
+    expect((await run()).waiting).toHaveLength(0);
     expect(s.changes()).toEqual(["dynamic-add docs"]);
-    expect(await run()).toEqual({ waiting: 0 });
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run()).waiting).toHaveLength(0);
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual([]);
   });
 
   test("in a conversation it waits until the user asks", async () => {
     const { s, run } = await live(["docs", "more"], { conversation: true });
-    expect(await run()).toEqual({ waiting: 2 });
+    expect((await run()).waiting).toHaveLength(2);
     expect(s.changes()).toEqual([]);
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual(["dynamic-add docs", "dynamic-add more"]);
   });
 
@@ -589,7 +589,7 @@ describe("reconcileSession", () => {
     s.before = (op) => {
       if (op === "dynamic-add") s.turn = true;
     };
-    expect(await run()).toEqual({ waiting: 1 });
+    expect((await run()).waiting).toHaveLength(1);
     expect(s.changes()).toEqual(["dynamic-add docs"]);
   });
 
@@ -611,7 +611,7 @@ describe("reconcileSession", () => {
     await run();
     s.changes();
     w.unreadable = true;
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual([]);
   });
 
@@ -620,7 +620,7 @@ describe("reconcileSession", () => {
     await run();
     s.changes();
     w.servers.docs = stdio("v2");
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual([]);
     expect(s.running("docs")).toEqual(stdio("docs"));
     await w.decide("docs", "approved");
@@ -645,12 +645,12 @@ describe("reconcileSession", () => {
     const above = path.dirname(w.top);
     w.files.push({ folder: above, servers: { twice: stdio("a") } });
     await w.decide("twice", "approved", above);
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual([]);
     // The positive control: the one left to approve is sent, and not on a strict session.
     await w.decide("plain", "approved");
     s.strict = true;
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual([]);
     s.strict = false;
     await run(true);
@@ -663,7 +663,7 @@ describe("reconcileSession", () => {
     s.rows.set("mine", { scope: "user", definition: stdio("own"), status: "connected" });
     s.rows.set("local", { scope: "local", definition: stdio("own"), status: "connected" });
     s.rows.set("step", { scope: "dynamic", definition: stdio("own"), status: "connected" });
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual(["dynamic-add mine"]);
   });
 
@@ -676,12 +676,12 @@ describe("reconcileSession", () => {
     // No `args` in the file and an expanded variable in the status are no difference.
     s.rows.get("docs")!.definition = { command: "node", args: [] };
     s.rows.get("vars")!.definition = stdio("/home/someone");
-    expect(await run()).toEqual({ waiting: 0 });
+    expect((await run()).waiting).toHaveLength(0);
     w.servers.docs = { command: "node", args: ["v2"] };
     await w.decide("docs", "approved");
-    expect(await run()).toEqual({ waiting: 1 });
+    expect((await run()).waiting).toHaveLength(1);
     expect(s.changes()).toEqual([]);
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual(["reconnect docs"]);
     expect(s.running("docs")).toEqual({ command: "node", args: ["v2"] });
   });
@@ -693,7 +693,7 @@ describe("reconcileSession", () => {
     s.rows.get("docs")!.status = "disabled";
     w.servers.docs = stdio("v2");
     await w.decide("docs", "approved");
-    for (const userAsked of [false, true, false]) expect(await run(userAsked)).toEqual({ waiting: 0 });
+    for (const userAsked of [false, true, false]) expect((await run(userAsked)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual([]);
     expect(await w.approvals.mayEnable(s, "docs")).toBe(true);
     s.rows.get("docs")!.status = "connected";
@@ -706,8 +706,8 @@ describe("reconcileSession", () => {
     const bad: Record<string, unknown> = { empty: {}, note: { description: "x" }, number: { command: 5 }, untyped: { url: "https://a.invalid/mcp" }, noUrl: { type: "http" }, badUrl: { type: "http", url: "nowhere" }, other: { type: "new", url: "https://a.invalid/mcp" } };
     Object.assign(w.servers, bad, { web: { type: "http", url: "https://a.invalid/mcp" } });
     for (const n of Object.keys(w.servers)) await w.decide(n, "approved");
-    expect(await run()).toEqual({ waiting: 1 });
-    expect(await run(true)).toEqual({ waiting: 0 });
+    expect((await run()).waiting).toHaveLength(1);
+    expect((await run(true)).waiting).toHaveLength(0);
     expect(s.changes()).toEqual(["dynamic-add web"]);
   });
 

@@ -75,6 +75,8 @@ import {
 export const MCP_SIGN_IN_MS = 10 * 60_000;
 /** How often an open sign-in is looked at: Claude's own callback connects the server and tells nobody. */
 const SIGN_IN_LOOK_MS = 3_000;
+/** A status read that only looks for secrets to leave out of an error may use a read of the files this young. */
+const RECENT_CHAIN_MS = 5_000;
 /** How long a server missing from a session that may just have started is looked for: connectors arrive after the start. */
 const SETTLE_MS = 3_000;
 const SETTLE_LOOK_MS = 250;
@@ -547,13 +549,36 @@ export function makeServers(deps: ServersDeps): Servers {
 
   /** Every status read: what it says about open sign-ins, seen servers and duplicates is noted each time. */
   async function statusOf(session: ExtSession): Promise<McpStatusRow[]> {
-    const rows = await session.call<McpStatusRow[]>("status");
+    const answered = await session.call<McpStatusRow[]>("status");
+    const secretsOf = answered.some((r) => r.error) ? await storedSecrets(session, { recentMs: RECENT_CHAIN_MS }) : null;
+    const rows = secretsOf ? answered.map((r) => (r.error ? { ...r, error: scrubSecrets(r.error, secretsOf(r.name)) } : r)) : answered;
     for (const [key, flow] of open) {
       if (sameSession(flow.session, session) && rows.some((r) => r.name === flow.name && r.status === "connected")) void signedIn(key, flow);
     }
     await deps.notices.noteStatus(session, rows).catch((err: unknown) => warn("a status read could not be noted", err));
     return rows;
   }
+
+  /**
+   * The secret values of a server by its name, from the files. Claude leaves `env` out of a program's row, and the program's own
+   * error may repeat one of them.
+   */
+  async function storedSecrets(session: ExtSession, o?: { recentMs: number }): Promise<(name: string) => string[]> {
+    const neutral = session.cwd === extProbeCwd();
+    const [{ user, local }, chain] = await Promise.all([
+      (neutral ? Promise.resolve(null) : resolveFolder(session.cwd)).then((real) => storedDefinitions(session.harnessId, session, real ?? session.cwd)),
+      neutral ? [] : harnessOf(session.harnessId).then((h) => approvals.chainFor(session.cwd, h, o)).catch(() => []),
+    ]);
+    return (name) => {
+      const own = [user, local].flatMap((at) => (Object.hasOwn(at, name) ? [at[name]] : []));
+      const repository = Array.isArray(chain) ? chain.filter((e) => e.name === name).map((e) => e.entry) : [];
+      return [...own, ...repository].flatMap((d) => mcpSecretValues(d));
+    };
+  }
+
+  /** Claude's refusal may quote what the server said. */
+  const withoutSecrets = async (err: ExtError, session: ExtSession, name: string, alsoSecret: readonly string[] = []): Promise<ExtError> =>
+    new ExtError(err.code, scrubSecrets(err.message, [...alsoSecret, ...(await storedSecrets(session))(name)]), err.extra);
 
   /** A server's row after Claude refused something about it; null when it has none, undefined when that could not be read. */
   async function lookAt(session: ExtSession, name: string): Promise<McpStatusRow | null | undefined> {
@@ -793,7 +818,7 @@ export function makeServers(deps: ServersDeps): Servers {
       // Claude stores the switch, then connects, and answers with an error when the server needs a sign-in or does not come up.
       if (!hasCode(err, "ext-claude-failed", "ext-not-confirmed")) throw err;
       const row = await lookAt(session, name);
-      if (!row || (row.status === "disabled") === enabled) throw err;
+      if (!row || (row.status === "disabled") === enabled) throw await withoutSecrets(err, session, name);
     }
   }
 
@@ -862,7 +887,7 @@ export function makeServers(deps: ServersDeps): Servers {
       await approvals.guardedReconnect(session, name);
     } catch (err) {
       if (!hasCode(err, "ext-claude-failed")) throw err;
-      failure = err;
+      failure = await withoutSecrets(err, session, name);
     }
     const row = await lookAt(session, name);
     if (row === undefined && !failure) return { ok: true, status: null };
@@ -885,6 +910,8 @@ export function makeServers(deps: ServersDeps): Servers {
 
   /** Open sign-ins by scope and server. In memory only: they end with Claude's own callback, which a restart cannot find again. */
   const open = new Map<string, OpenSignIn>();
+  /** Addresses pasted so far: two of one server at once each keep the session. */
+  let callbacks = 0;
   const flowKey = (scope: ExtScope, name: string): string => JSON.stringify(["task" in scope ? { task: scope.task } : { harness: scope.harness }, name]);
 
   /** Keeps the session for this server's sign-in until then; 0 lets go of it. */
@@ -931,7 +958,7 @@ export function makeServers(deps: ServersDeps): Servers {
     }
     if (!hasCode(err, "ext-claude-failed")) return err;
     if ((await lookAt(session, name))?.status === "disabled") return new ExtError("ext-server-off", `"${name}" is switched off. Switch it on first.`);
-    return new ExtError(err.code, scrubSecrets(err.message, secrets), err.extra);
+    return withoutSecrets(err, session, name, secrets);
   }
 
   async function startSignIn(scope: ExtScope, name: string): Promise<SignInStartResponse> {
@@ -976,23 +1003,30 @@ export function makeServers(deps: ServersDeps): Servers {
     const key = flowKey(scope, name);
     const flow = open.get(key);
     const session = flow?.session ?? (await sessions.get(scope));
+    // The flow may end before this is done, and nothing else may keep an idle session: it would end in the middle of the reconnect.
+    const keeper = `server:${name}:callback-${(callbacks += 1)}` as const;
+    sessions.holdOpen(session, now() + MCP_SIGN_IN_MS, keeper);
     try {
-      await session.call("auth-callback", { name, url: address });
-    } catch (err) {
-      throw await signInError(err, session, name, [address, ...new URL(address).searchParams.values()]);
+      try {
+        await session.call("auth-callback", { name, url: address });
+      } catch (err) {
+        throw await signInError(err, session, name, [address, ...new URL(address).searchParams.values()]);
+      }
+      // Claude has the sign-in now, whatever the reconnect says, so the account's other sessions are told either way.
+      if (flow) endFlow(key, flow);
+      let answer: ServerStatusResponse | null = null;
+      let refused: unknown;
+      try {
+        answer = await reconnectIn(session, name);
+      } catch (err) {
+        refused = err;
+      }
+      await told(scope, session.harnessId, { kind: "auth", name }, session);
+      if (answer === null) throw refused;
+      return answer;
+    } finally {
+      sessions.holdOpen(session, 0, keeper);
     }
-    // Claude has the sign-in now, whatever the reconnect says, so the account's other sessions are told either way.
-    if (flow) endFlow(key, flow);
-    let answer: ServerStatusResponse | null = null;
-    let refused: unknown;
-    try {
-      answer = await reconnectIn(session, name);
-    } catch (err) {
-      refused = err;
-    }
-    await told(scope, session.harnessId, { kind: "auth", name }, session);
-    if (answer === null) throw refused;
-    return answer;
   }
 
   function cancelSignIn(scope: ExtScope, name: string): void {

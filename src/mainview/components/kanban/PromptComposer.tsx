@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import { api, type AvailableCommand, type AvailableExtension } from "@/lib/api";
 import { mergeAgentCapabilities } from "@/lib/agent-capabilities";
+import { useClaudeExtVersion } from "@/lib/claude-ext-store";
 import { Textarea } from "@/components/ui/textarea";
 import type { DictateProp } from "../dictation/DictationMic.tsx";
 import { FieldLabel } from "@/components/ui/field";
@@ -186,6 +187,9 @@ export interface PromptComposerDictation {
  * `textareaWrapperClassName`; the field keeps `textareaClassName`.
  */
 
+/** Several changes of the Claude extensions come together (an action's end and its event); one read is enough for them. */
+const CAPABILITIES_REFRESH_DELAY_MS = 300;
+
 /**
  * Fetches the `/` autocomplete commands and Extensions-picker entries
  * reachable for a given agent, scoped by the SAME `{ dir, ref? }` pair the
@@ -211,6 +215,10 @@ export interface PromptComposerDictation {
  * `opts.awaitReady` gates a multi-repository discovery (one request per
  * repository) on the caller's event stream — see
  * {@link discoverAgentCapabilities}. A single scope never waits.
+ *
+ * The lists are read again when the Claude extensions changed
+ * (`useClaudeExtVersion`): a server, plugin or skill was added, removed or
+ * switched. The old ones stay until then, also when that read fails.
  */
 export function useAgentCapabilities(
   agent: string,
@@ -229,25 +237,38 @@ export function useAgentCapabilities(
   // there would find nothing from any selected repository.
   const scopes: FileScope[] = !scope ? [] : Array.isArray(scope) ? scope : [scope];
   const scopeKey = scopes.map((s) => `${s.dir}\0${s.ref ?? ""}`).join("\0");
+  const version = useClaudeExtVersion();
+  const askedRef = useRef<{ key: string; version: number } | null>(null);
+  // The scopes whose lists are shown: only these survive a failed read.
+  const shownRef = useRef<string | null>(null);
 
   useEffect(() => {
     const targets = scopes.filter((s) => !!s.dir?.trim());
-    if (!enabled || targets.length === 0) { setCommands([]); setExtensions([]); return; }
+    if (!enabled || targets.length === 0) { askedRef.current = null; shownRef.current = null; setCommands([]); setExtensions([]); return; }
+    const key = `${agent}\0${scopeKey}`;
+    const refresh = askedRef.current?.key === key && askedRef.current.version !== version;
+    askedRef.current = { key, version };
     let cancelled = false;
-    void discoverAgentCapabilities(agent, targets, {
+    const load = () => void discoverAgentCapabilities(agent, targets, {
       awaitReady: awaitReadyRef.current,
       isCurrent: () => !cancelled,
     }).then((merged) => {
-      if (cancelled || !merged) return;
-      setCommands(merged.commands);
-      setExtensions(merged.extensions);
+      if (cancelled || (!merged && shownRef.current === key)) return;
+      shownRef.current = merged ? key : null;
+      setCommands(merged?.commands ?? []);
+      setExtensions(merged?.extensions ?? []);
     });
-    return () => { cancelled = true; };
+    const timer = refresh ? setTimeout(load, CAPABILITIES_REFRESH_DELAY_MS) : null;
+    if (timer === null) load();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
     // Deps are primitives (scopeKey aggregates dir/ref strings), not the
     // `scope` object, so a fresh-identity scope with equal fields never
     // refetches.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent, scopeKey, enabled]);
+  }, [agent, scopeKey, enabled, version]);
 
   return { commands, extensions };
 }
@@ -263,6 +284,9 @@ export function useAgentCapabilities(
  * discovery per repository; `isCurrent` is re-checked before each request
  * and a superseded call resolves `null` having fetched nothing more. A
  * single scope fetches at once, unchanged.
+ *
+ * A discovery that could not read any scope resolves `null` too: whether the
+ * lists shown until then stay is the hook's to decide.
  */
 export async function discoverAgentCapabilities(
   agent: string,
@@ -287,10 +311,10 @@ export async function discoverAgentCapabilities(
         .catch(() => null),
   );
   if (!isCurrent()) return null;
+  if (results.every((r) => r === null)) return null;
   // Union in scope order, first occurrence wins (a name declared in two
-  // repositories appears once). A failed scope contributes nothing; an
-  // all-failed discovery still settles to empty lists, exactly like the
-  // single-scope contract. The merge itself is the tested pure helper in
+  // repositories appears once). A failed scope contributes nothing. The
+  // merge itself is the tested pure helper in
   // `src/mainview/lib/agent-capabilities.ts`.
   return mergeAgentCapabilities(results);
 }
@@ -526,6 +550,8 @@ export interface PromptComposerProps {
    * mount-fetches while this prop is supplied.
    */
   savedPrompts?: { savedPrompts: SavedPrompt[]; reload: () => void };
+  /** Opens the Claude extensions manager from the Extensions picker. Passed for a Claude task only. */
+  onManageExtensions?: () => void;
   rows?: number;
   placeholder?: string;
   /** `null` renders no `<label>` at all (RunPanel's send dock has none —
@@ -660,6 +686,7 @@ export function PromptComposer({
   capture,
   capabilities,
   savedPrompts: savedPromptsProp,
+  onManageExtensions,
   rows = 6,
   placeholder = "What should the agent do? Type / for commands, @ for files.",
   label = "Prompt",
@@ -1204,6 +1231,7 @@ export function PromptComposer({
               textareaRef={ref}
               placement={placement}
               disabled={disabled || !fileScope?.dir?.trim()}
+              onManage={onManageExtensions}
             />
             {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
             {toolbarEnd && <div className="flex justify-end gap-2">{toolbarEnd}</div>}
@@ -1223,6 +1251,7 @@ export function PromptComposer({
               placement={placement}
               align={actions ? "left" : "right"}
               disabled={disabled || !fileScope?.dir?.trim()}
+              onManage={onManageExtensions}
             />
             {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
             {toolbarEnd && <div className="ml-auto flex shrink-0 items-center gap-2">{toolbarEnd}</div>}

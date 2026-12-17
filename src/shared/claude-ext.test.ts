@@ -132,6 +132,25 @@ describe("redactMcpConfig", () => {
     expect(new Set(values)).toEqual(new Set(["abcd1234", "envvalue", "u:passw0rd", "passw0rd", "queryvalue"]));
   });
 
+  describe("an error keeps the ordinary values of a server's environment", () => {
+    const env = { PORT: "3000", NODE_ENV: "production", HOST: "127.0.0.1", BASE: "http://localhost:3000", HOME_DIR: "/Users/me" };
+    const scrubbed = (text: string, of: Record<string, string>): string => scrubSecrets(text, mcpSecretValues({ command: "r", env: of }));
+    test.each([
+      "connect ECONNREFUSED 127.0.0.1:3000",
+      "Cannot find module '/Users/me/app/production/index.js' after 30000 ms",
+      "fetch http://localhost:3000 failed",
+    ])("%s", (text) => expect(scrubbed(text, env)).toBe(text));
+
+    test("but not when the variable's name says it is a secret, nor what is not ordinary", () => {
+      expect(scrubbed("pin 3000 after 30000 ms", { DOOR_PIN: "3000" })).toBe(`pin ${M} after 30000 ms`);
+      expect(scrubbed("code 48213 of 9918841203377", { OTP: "48213", ACCOUNT_KEY: "8841203377" })).toBe(`code ${M} of 991${M}`);
+      expect(scrubbed("no /Users/me here", { SESSION_DIR: "/Users/me" })).toBe(`no ${M} here`);
+      for (const value of ["https://hooks.example.invalid/T0/B0/x1y2", "/9j/4AAQSkZJRg", "hunter2", "http://u:pw12@localhost:3000", "http://localhost:3000/?t=abcd1234", "/usr/bin/tool hunter2x9", "/etc/x;t=hunter2x9"]) {
+        expect(scrubbed(`sent ${value} there`, { PLACE: value })).not.toContain(value);
+      }
+    });
+  });
+
   test("200k hostile characters are handled in linear time, everywhere", () => {
     const N = 200_000;
     const fill = (s: string): string => s.repeat(Math.ceil(N / s.length));

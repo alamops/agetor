@@ -78,9 +78,9 @@ interface SessionState {
   /** Claude held a reload back for its cost, or the reload failed too often to go on trying: the user decides. */
   held: boolean;
   /** Approved servers that would change a cached conversation's tools, from the last reconcile. */
-  waiting: number;
-  /** As many of them as the user left to the next session. */
-  dismissed: number;
+  waiting: string[];
+  /** Those of them the user left to the next session. */
+  dismissed: Set<string>;
   /** Failures in a row, per step. */
   tries: Map<string, number>;
   /** One thing at a time per session. */
@@ -101,7 +101,7 @@ interface Change {
 const noMarks = (): Marks => ({ reload: false, reconnect: new Set(), skills: false, auth: new Set(), toggles: new Map(), reconcile: false });
 
 const newState = (marks: Marks): SessionState => ({
-  marks, held: false, waiting: 0, dismissed: 0, tries: new Map(), tail: Promise.resolve(), nextPass: null, launch: null,
+  marks, held: false, waiting: [], dismissed: new Set(), tries: new Map(), tail: Promise.resolve(), nextPass: null, launch: null,
 });
 
 /** This session will never do it: its host is an older build, or its `claude` does not know the request. */
@@ -167,7 +167,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
   }
 
   const liveOf = (taskId: string): ExtSession | undefined => sessions.live().find((s) => s.taskId === taskId);
-  const visible = (st: SessionState): number => Math.max(0, st.waiting - st.dismissed);
+  const visible = (st: SessionState): number => st.waiting.filter((w) => !st.dismissed.has(w)).length;
 
   // -- one session, one step at a time ------------------------------------------
 
@@ -217,7 +217,6 @@ export function makePropagate(deps: PropagateDeps): Propagate {
     st.marks.reconcile = false;
     try {
       st.waiting = (await approvals.reconcileSession(s, { userAsked })).waiting;
-      st.dismissed = Math.min(st.dismissed, st.waiting);
     } catch (e) {
       if (!cannot(e)) st.marks.reconcile = true;
       throw e;
@@ -516,7 +515,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
           st.held = false;
           marks.reload = false;
           marks.reconnect.clear();
-          st.dismissed = st.waiting;
+          st.dismissed = new Set(st.waiting);
           return;
         }
         refuseOpenTurn(s);
@@ -528,7 +527,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
             throw e;
           }
         }
-        st.dismissed = 0;
+        st.dismissed.clear();
         await reconcile(s, st, true);
         await takeMarks(s, st);
       });

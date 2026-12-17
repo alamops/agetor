@@ -336,12 +336,12 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
   /* ── reconcile ── */
 
   /** Compares what should run with what the host says runs, and sends the difference. Nothing is remembered between two calls but the asks. */
-  async function reconcile(s: ExtSession, userAsked: boolean): Promise<{ waiting: number }> {
+  async function reconcile(s: ExtSession, userAsked: boolean): Promise<{ waiting: string[] }> {
     const sessions = deps.sessions();
-    if (sessions.turnOpen(s)) return { waiting: 0 };
+    if (sessions.turnOpen(s)) return { waiting: [] };
     const [caps, rows, chain] = await Promise.all([s.call<CapabilitiesResult>("capabilities"), s.call<ClaudeExtOpResult<"status">>("status"), chainOf(s)]);
     // A file that cannot be read says nothing about what runs already.
-    if (chain === "unknown") return { waiting: 0 };
+    if (chain === "unknown") return { waiting: [] };
     const asks = s.kind === "live" && s.taskId !== undefined ? (await readAsks()).filter((a) => a.task === s.taskId) : [];
     const askOf = (e: Judged): Ask | undefined => asks.find((a) => a.name === e.name && a.fingerprint === e.fingerprint);
     const atOnce = userAsked || !sessions.hasConversation(s);
@@ -351,7 +351,7 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     const failures: unknown[] = [];
     /** Asks that could not be carried out now: kept for the next time. */
     const left = new Set<Ask>();
-    let waiting = 0;
+    const waiting: string[] = [];
     /** One change. A turn that has opened meanwhile stops them all; a failure stops only its own. */
     const send = async (change: () => Promise<unknown>): Promise<boolean> => {
       if (sessions.turnOpen(s)) return false;
@@ -401,7 +401,7 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       }
       if (change === null) continue;
       if ((atOnce || ask) && (await send(change))) continue;
-      waiting += 1;
+      waiting.push(JSON.stringify([e.name, e.fingerprint]));
       if (ask) left.add(ask);
     }
 

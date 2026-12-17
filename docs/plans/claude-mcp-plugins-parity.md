@@ -809,73 +809,73 @@ The specs use `backendEnv: {AGETOR_E2E_AGENT_HOST: "1", AGETOR_E2E_HARNESS_SEAMS
 
 | Case | Task | Test name or live result |
 | --- | --- | --- |
-| I1.1 A live task session lists the stub's servers; no row holds a header or environment value | TI1 | not done |
-| I1.2 Off → status `disabled`; on → `connected`; the stub's `.claude.json` holds the repository-keyed entry | TI1 | not done |
-| I1.3 Reconnect of a failed server → `connected` | TI1 | not done |
-| I1.4 Sign-in: start returns an address, the stub completes it, the row is `connected` with the same host pid, and a seen-row exists | TI1 | not done |
-| I1.5 Sign-in on a server that is off → `ext-server-off`; on a stdio server → Claude's message | TI1 | not done |
-| I1.6 Sign-out → `needs-auth` | TI1 | not done |
-| I1.7 While the stub holds a turn open: status and on/off answer; the guarded reload answers `ext-busy`; an approve answers "connects when the turn ends" and connects at the turn's end | TI1 | not done |
-| I1.8 A session with a sign-in open is not released when the idle clock passes; it is released after the sign-in finishes or ten minutes pass | TI1 | not done |
-| I1.9 `CLAUDE_STUB_EXT_UNSUPPORTED` for the sign-in requests → `ext-signin-unsupported`; for every request → `ext-cli-too-old`; a host with no `request` (simulated at the socket) → `ext-unsupported`; nothing hangs | TI1 | not done |
-| I1.10 After twenty requests the host log's last sequence number is unchanged and the log holds no reply | TI1 | not done |
-| I1.11 Drop the core's connection and attach a new client: requests answer, the approved dynamic servers are still connected, `capabilities` reports the launch hold | TI1 | not done |
-| I1.12 An MCP request that arrives with no open run is in `overview.asks`; answering it reaches the stub | TI1 | not done |
-| I1.13 Two approvals sent together both end connected; a reject removes a server that was connected live; an approve made during a turn, followed by a core restart, still connects at the next idle | TI1 | not done |
-| I2.1 An unapproved `.mcp.json` server is absent from the stub's started-servers record; the task starts; `overview.pending` names it with the command it would run | TI2 | not done |
-| I2.2 Approve → connected on the same host pid; the next launch loads it as a project server | TI2 | not done |
-| I2.3 The definition changes after approval → the next launch holds it as `pending-changed`; a reconnect on the old session is refused `ext-changed` | TI2 | not done |
-| I2.4 Reject → still held; no pending notice | TI2 | not done |
-| I2.5 A `.mcp.json` in a parent folder is held too | TI2 | not done |
-| I2.6 An unreadable `.mcp.json` → a strict launch: no MCP server starts except a pipeline step's own; `overview.strict` is set | TI2 | not done |
-| I2.7 The stub reports version 2.1.300: with a pending server the launch is strict; with none it is normal | TI2 | not done |
-| I2.8 A plugin server and a connector share an address: the launch carries the connector in `deniedMcpServers`, the plugin server is `connected`, the connector is listed as hidden with the reason | TI2 | not done |
-| I2.9 The census fails → the launch proceeds with no deny-list and nothing is stored; the next launch tries again | TI2 | not done |
-| I2.10 No enabled plugin declares a server → no census child is started (spawn count is 0) | TI2 | not done |
-| I2.11 The hold is present on: a first start, a follow-up after an idle release, "Restart session", a stack swap continuation, and a boot relaunch of a message the host never took | TI2 | not done |
-| I2.12 A terminal approval in `.claude.json` is adopted once; a git-tracked `settings.local.json` and the repository's own `.claude/settings.json` are not honoured | TI2 | not done |
-| I2.13 A server added to `.mcp.json` after launch is not started by the guarded reload; a plain SDK reload in the same stub does start it (the red case) | TI2 | not done |
-| I2.14 `AGETOR_CLAUDE_EXT_HOLD=0` → no hold at launch and none before a reload; the overview says the hold is off | TI2 | not done |
-| I2.15 A `.mcp.json` planted above the neutral folder is not started by a census, nor by an account's manager child | TI2 | not done |
-| I2.16 One name in the repository's root and in a subfolder: approving one keeps it held; approving both loads it from the next launch, and it is never connected live | TI2 | not done |
-| I2.17 A key added to an approved entry (`headersHelper`) → `pending-changed`, and the next launch holds it | TI2 | not done |
-| I2.18 An approved entry that uses `${VAR}` is not connected live; the overview says `restart: "load-approved"`; after "Restart session" it runs with the variable expanded | TI2 | not done |
-| I2.19 With a changed definition waiting: a sign-in finishing in another session, a sign-in callback, a manager reconnect and off-then-on all leave the old copy running and answer `ext-changed` | TI2 | not done |
-| I2.20 A live session whose status lacks an enabled plugin's server while a connector with the same address is present adds it to the census and sets `restart: "duplicate-found"`; the next launch denies the connector | TI2 | not done |
-| I2.21 A repository whose own settings enable every project server is still held (F28) | TI2 | not done |
-| I3.1 `?harness=` is served by one child; a second request reuses it; it closes after the idle clock; killing it makes the next request start a new one | TI3 | not done |
-| I3.2 Add from a form, from JSON and from a line, with a secret header: the stub's argv record holds no secret; the row is listed redacted | TI3 | not done |
-| I3.3 Edit and remove | TI3 | not done |
-| I3.4 Connector add succeeds; when the command fails the answer carries the link | TI3 | not done |
-| I3.5 Plugins: list, install, install that needs a command confirmed (409, then accepted by hash), update, enable, disable, uninstall, options on stdin, details; marketplaces add, remove, update | TI3 | not done |
-| I3.6 Skills: list, the four states, create, import preview and import from a folder and from a local Git repository, reload | TI3 | not done |
-| I3.7 Rules: add, remove, undo; folders add and remove; an unparsable file is refused and unchanged; a concurrent change gives `ext-settings-conflict` | TI3 | not done |
-| I3.8 Hooks: add, update, remove; an entry that changed underneath is refused `ext-changed` | TI3 | not done |
-| I3.9 Account: read; sign-in start, code and wait; with the requests unsupported → `terminal: true` | TI3 | not done |
-| I3.10 Scopes `local` and `project` are refused for an account and for a multi-repository task; an untrusted folder is served from the neutral folder with the "trust this folder first" row | TI3 | not done |
-| I3.11 A phone caller gets 403 `not-remote` and a step token 401 on every route; the CLI token is accepted on every route, approve included; the import preview's path is refused when the path probe denies it | TI3 | not done |
-| I3.12 The child ran no hook, wrote no session file and sent no prompt (the stub's own record) | TI3 | not done |
-| I3.13 An edit that changes only the address keeps the stored header value | TI3 | not done |
-| I3.14 A rule that exists only in the worktree's local file is listed with that file and removed there; removing a rule that is nowhere answers `not-found` | TI3 | not done |
-| I3.15 A slow install answers `pending` within 1.5 s and its job returns the result | TI3 | not done |
-| I3.16 Deleting and archiving a task close its child before the worktree is removed (the child's pid is gone first) | TI3 | not done |
-| I3.17 With `CLAUDECODE` set in the core's environment, adding a server still works (F30) | TI3 | not done |
-| I3.18 A `settings.json` that is a symbolic link is refused and both the link and its target are unchanged | TI3 | not done |
-| I4.1 Two live sessions of one account: a sign-in in A makes B reconnect when B is idle | TI4 | not done |
-| I4.2 On/off in A reaches B (same repository) and not C (another repository) | TI4 | not done |
-| I4.3 A config change: idle B is guarded then reloaded now; busy C at its turn's end | TI4 | not done |
-| I4.4 A held reload counts in `waitingChanges`; "Apply now" reloads; "From the next session" clears it | TI4 | not done |
-| I4.5 Stack: a change asked on a backup is written on the first account and copied, skill switches and on/off lists included; a sign-in is not copied; in safe mode a rule edit stays on the first account and the answer says so; an on/off made on a backup is on the first account too | TI4 | not done |
-| I4.6 After a core restart every live session is caught up once when idle | TI4 | not done |
-| I4.7 An approval reaches a session of another account in the same repository | TI4 | not done |
-| I4.8 A server that connected before now fails → `attention` and one app event; a never-connected one → `quiet`; fixed → withdrawn, one event | TI4 | not done |
-| I5.1 Each area's `ls --json` equals the route's body | TI5 | not done |
-| I5.2 `mcp add-json <name> -` reads stdin; the secret is absent from the output | TI5 | not done |
-| I5.3 `install`, `approve`, `marketplace add`, `hooks add`, `skills import`: no terminal and no `--yes` → exit 1 and nothing changed; `--yes` → done | TI5 | not done |
-| I5.4 `mcp login --no-wait` prints the link; without it the command returns when the row is `connected` | TI5 | not done |
-| I5.5 A server name holding an escape sequence is printed escaped | TI5 | not done |
-| I5.6 `restart`, `reload`, `undo` | TI5 | not done |
-| I6.1 One secret string given as a header, an environment value, a URL query value and a plugin option is absent from: every route answer, the app events, `core.log`, the host log, the stub's argv record, an error forwarded from a failing `claude` command, and the CLI's output | TI6 | not done |
+| I1.1 A live task session lists the stub's servers; no row holds a header or environment value | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.1` |
+| I1.2 Off → status `disabled`; on → `connected`; the stub's `.claude.json` holds the repository-keyed entry | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.2` |
+| I1.3 Reconnect of a failed server → `connected` | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.3` |
+| I1.4 Sign-in: start returns an address, the stub completes it, the row is `connected` with the same host pid, and a seen-row exists | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.4` |
+| I1.5 Sign-in on a server that is off → `ext-server-off`; on a stdio server → Claude's message | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.5` |
+| I1.6 Sign-out → `needs-auth` | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.6` |
+| I1.7 While the stub holds a turn open: status and on/off answer; the guarded reload answers `ext-busy`; an approve answers "connects when the turn ends" and connects at the turn's end | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.7` |
+| I1.8 A session with a sign-in open is not released when the idle clock passes; it is released after the sign-in finishes or ten minutes pass | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.8` |
+| I1.9 `CLAUDE_STUB_EXT_UNSUPPORTED` for the sign-in requests → `ext-signin-unsupported`; for every request → `ext-cli-too-old`; a host with no `request` (simulated at the socket) → `ext-unsupported`; nothing hangs | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.9` |
+| I1.10 After twenty requests the host log's last sequence number is unchanged and the log holds no reply | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.10` |
+| I1.11 Drop the core's connection and attach a new client: requests answer, the approved dynamic servers are still connected, `capabilities` reports the launch hold | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.11` |
+| I1.12 An MCP request that arrives with no open run is in `overview.asks`; answering it reaches the stub | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.12` |
+| I1.13 Two approvals sent together both end connected; a reject removes a server that was connected live; an approve made during a turn, followed by a core restart, still connects at the next idle | TI1 | pass: `src/bun/claude-ext/it-live-session.test.ts`, the test named `I1.13` |
+| I2.1 An unapproved `.mcp.json` server is absent from the stub's started-servers record; the task starts; `overview.pending` names it with the command it would run | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.1` |
+| I2.2 Approve → connected on the same host pid; the next launch loads it as a project server | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.2` |
+| I2.3 The definition changes after approval → the next launch holds it as `pending-changed`; a reconnect on the old session is refused `ext-changed` | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.3` |
+| I2.4 Reject → still held; no pending notice | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.4` |
+| I2.5 A `.mcp.json` in a parent folder is held too | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.5` |
+| I2.6 An unreadable `.mcp.json` → a strict launch: no MCP server starts except a pipeline step's own; `overview.strict` is set | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.6` |
+| I2.7 The stub reports version 2.1.300: with a pending server the launch is strict; with none it is normal | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.7` |
+| I2.8 A plugin server and a connector share an address: the launch carries the connector in `deniedMcpServers`, the plugin server is `connected`, the connector is listed as hidden with the reason | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.8` |
+| I2.9 The census fails → the launch proceeds with no deny-list and nothing is stored; the next launch tries again | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.9` |
+| I2.10 No enabled plugin declares a server → no census child is started (spawn count is 0) | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.10` |
+| I2.11 The hold is present on: a first start, a follow-up after an idle release, "Restart session", a stack swap continuation, and a boot relaunch of a message the host never took | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.11` |
+| I2.12 A terminal approval in `.claude.json` is adopted once; a git-tracked `settings.local.json` and the repository's own `.claude/settings.json` are not honoured | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.12` |
+| I2.13 A server added to `.mcp.json` after launch is not started by the guarded reload; a plain SDK reload in the same stub does start it (the red case) | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.13` |
+| I2.14 `AGETOR_CLAUDE_EXT_HOLD=0` → no hold at launch and none before a reload; the overview says the hold is off | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.14` |
+| I2.15 A `.mcp.json` planted above the neutral folder is not started by a census, nor by an account's manager child | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.15` |
+| I2.16 One name in the repository's root and in a subfolder: approving one keeps it held; approving both loads it from the next launch, and it is never connected live | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.16` |
+| I2.17 A key added to an approved entry (`headersHelper`) → `pending-changed`, and the next launch holds it | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.17` |
+| I2.18 An approved entry that uses `${VAR}` is not connected live; the overview says `restart: "load-approved"`; after "Restart session" it runs with the variable expanded | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.18` |
+| I2.19 With a changed definition waiting: a sign-in finishing in another session, a sign-in callback, a manager reconnect and off-then-on all leave the old copy running and answer `ext-changed` | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.19` |
+| I2.20 A live session whose status lacks an enabled plugin's server while a connector with the same address is present adds it to the census and sets `restart: "duplicate-found"`; the next launch denies the connector | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.20` |
+| I2.21 A repository whose own settings enable every project server is still held (F28) | TI2 | pass: `src/bun/claude-ext/it-launch.test.ts`, the test named `I2.21` |
+| I3.1 `?harness=` is served by one child; a second request reuses it; it closes after the idle clock; killing it makes the next request start a new one | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.1` |
+| I3.2 Add from a form, from JSON and from a line, with a secret header: the stub's argv record holds no secret; the row is listed redacted | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.2` |
+| I3.3 Edit and remove | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.3` |
+| I3.4 Connector add succeeds; when the command fails the answer carries the link | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.4` |
+| I3.5 Plugins: list, install, install that needs a command confirmed (409, then accepted by hash), update, enable, disable, uninstall, options on stdin, details; marketplaces add, remove, update | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.5` |
+| I3.6 Skills: list, the four states, create, import preview and import from a folder and from a local Git repository, reload | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.6` |
+| I3.7 Rules: add, remove, undo; folders add and remove; an unparsable file is refused and unchanged; a concurrent change gives `ext-settings-conflict` | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.7` |
+| I3.8 Hooks: add, update, remove; an entry that changed underneath is refused `ext-changed` | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.8` |
+| I3.9 Account: read; sign-in start, code and wait; with the requests unsupported → `terminal: true` | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.9` |
+| I3.10 Scopes `local` and `project` are refused for an account and for a multi-repository task; an untrusted folder is served from the neutral folder with the "trust this folder first" row | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.10` |
+| I3.11 A phone caller gets 403 `not-remote` and a step token 401 on every route; the CLI token is accepted on every route, approve included; the import preview's path is refused when the path probe denies it | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.11` |
+| I3.12 The child ran no hook, wrote no session file and sent no prompt (the stub's own record) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.12` |
+| I3.13 An edit that changes only the address keeps the stored header value | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.13` |
+| I3.14 A rule that exists only in the worktree's local file is listed with that file and removed there; removing a rule that is nowhere answers `not-found` | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.14` |
+| I3.15 A slow install answers `pending` within 1.5 s and its job returns the result | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.15` |
+| I3.16 Deleting and archiving a task close its child before the worktree is removed (the child's pid is gone first) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.16` |
+| I3.17 With `CLAUDECODE` set in the core's environment, adding a server still works (F30) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.17` |
+| I3.18 A `settings.json` that is a symbolic link is refused and both the link and its target are unchanged | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.18` |
+| I4.1 Two live sessions of one account: a sign-in in A makes B reconnect when B is idle | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.1` |
+| I4.2 On/off in A reaches B (same repository) and not C (another repository) | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.2` |
+| I4.3 A config change: idle B is guarded then reloaded now; busy C at its turn's end | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.3` |
+| I4.4 A held reload counts in `waitingChanges`; "Apply now" reloads; "From the next session" clears it | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.4` |
+| I4.5 Stack: a change asked on a backup is written on the first account and copied, skill switches and on/off lists included; a sign-in is not copied; in safe mode a rule edit stays on the first account and the answer says so; an on/off made on a backup is on the first account too | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.5` |
+| I4.6 After a core restart every live session is caught up once when idle | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.6` |
+| I4.7 An approval reaches a session of another account in the same repository | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.7` |
+| I4.8 A server that connected before now fails → `attention` and one app event; a never-connected one → `quiet`; fixed → withdrawn, one event | TI4 | pass: `src/bun/claude-ext/it-propagate.test.ts`, the test named `I4.8` |
+| I5.1 Each area's `ls --json` equals the route's body | TI5 | pass: `src/cli/commands/claude-ext.it.test.ts`, the test named `I5.1` |
+| I5.2 `mcp add-json <name> -` reads stdin; the secret is absent from the output | TI5 | pass: `src/cli/commands/claude-ext.it.test.ts`, the test named `I5.2` |
+| I5.3 `install`, `approve`, `marketplace add`, `hooks add`, `skills import`: no terminal and no `--yes` → exit 1 and nothing changed; `--yes` → done | TI5 | pass: `src/cli/commands/claude-ext.it.test.ts`, the test named `I5.3` |
+| I5.4 `mcp login --no-wait` prints the link; without it the command returns when the row is `connected` | TI5 | pass: `src/cli/commands/claude-ext.it.test.ts`, the test named `I5.4` |
+| I5.5 A server name holding an escape sequence is printed escaped | TI5 | pass: `src/cli/commands/claude-ext.it.test.ts`, the test named `I5.5` |
+| I5.6 `restart`, `reload`, `undo` | TI5 | pass: `src/cli/commands/claude-ext.it.test.ts`, the test named `I5.6` |
+| I6.1 One secret string given as a header, an environment value, a URL query value and a plugin option is absent from: every route answer, the app events, `core.log`, the host log, the stub's argv record, an error forwarded from a failing `claude` command, and the CLI's output | TI6 | pass: `src/bun/claude-ext/it-secrets.test.ts`, the test named `I6.1` |
 | LF1 Hold, "Server not found", and `setMcpServers` (F3–F6) | TL1 | pass on 2.1.350 and 2.1.348 (`scripts/claude-ext-facts.ts`) |
 | LF2 `.mcp.json` in parent folders (F7) | TL1 | pass on both; when two folders define one name, the nearest folder's entry runs |
 | LF3 The guarded reload and the changed definition (F8, F9) | TL1 | pass on both |
@@ -1337,6 +1337,10 @@ Walked cold before any code was written. Line anchors in §2.1 are from `10a894b
 | E28 | CLI forms the plan did not list: `--client-secret` and `login --code -` (from stdin), `--folder`, `--scope local-worktree`, `skills create … -`. `--yes` accepts at most three commands a plugin asks for | each covers something the app can do; the cap ends a plugin that asks for ever |
 | E29 | `components/claude-ext/common.tsx` holds what all tabs say the same way (failures, "Show file", exact text); number fields are plain text fields that check what was typed | five copies had begun to differ; a browser reports a bad number as empty, so a wrong time limit was dropped silently |
 | E30 | `components/claude-ext/focus-home.ts`: when a press takes its own button away, the keyboard focus goes to the row, else to the tab; a field that waits for an answer is read-only, not disabled | the browser put the focus on the page, so a keyboard user started again from the top of the window after every Approve or Remove |
+| E31 | An error text (a server's row, a refused switch, reconnect, sign-in or sign-out) is searched for the values of the server's stored definition. Ordinary values of a variable whose name does not say it is a secret (a port, this computer's address, `production`, a system folder) stay readable; in a definition every environment value is masked as before | a program's own error can repeat a secret Claude left out of the row, and masking `PORT=3000` made an error unreadable |
+| E32 | A pasted sign-in address keeps its session by itself from before it is sent until the account's other sessions are told | the sign-in's own hold ended first, and an idle session was released in the middle of the reconnect |
+| E33 | A press beside the manager's window does not close it; Escape and the close button do | a half-filled form would be lost by a slip |
+| E34 | Changes left "for the next session" are remembered by definition, not by number | another server waiting in the place of a dismissed one was not shown |
 
 ### 11.3 Facts corrected by TL1 (2.1.350 and 2.1.348)
 
@@ -1368,3 +1372,4 @@ No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact g
 | 3 | typecheck and `lint:async` clean; `bun test` on `src/bun/claude-ext`, `src/bun/host`, `src/bun/fixtures`, `src/shared`, the Claude driver, SDK options, route-policy and guard tests: 4363 pass, 1 fail (`lifecycle.it` "A command moved to the background mid-turn", the same failure as on the untouched base); `task-dir-fs` 62 pass, `scripts` 3 pass | two reviewers, one per half, two rounds. Round 1: no must-fix, 13 should-fix, 5 nits. Round 2 on the fixes: 16 of 18 held, and it found 3 should-fix and 4 nits more. All fixed. The last fixes were read by the coordinator only, not by a reviewer. Executor changes E14 to E17; new measured fact X6 |
 | 4 | typecheck and `lint:async` clean; `bun test` on the wave 3 set plus `src/mainview` and every `claude-sdk-driver-*` test: 8656 pass, 2 fail; `task-dir-fs` 62, `scripts` 229, `orchestrator` and `harness-mirror` 220 pass. The failures: `lifecycle.it` "A command moved to the background mid-turn" (as on the base), and once "a plan card answered twice at once" (passes alone, five of five here and on the base; the answer route, which this build does not change, frees the card before the host's record withdraws it, so on a loaded machine both answers can say ok, for one command) | two reviewers, two rounds each. Round 1: 1 must-fix (a child could start in a worktree that was being removed, E18), 7 should-fix, 5 nits. Round 2: everything fixed but one (the read lane's turns), and 1 should-fix more (pipeline steps share the parent's folder; done in T14) and 5 nits. The coordinator made the last fixes (read lane turns, `ConnectionDownError`, `sessionEnded`, forgetting a task once more at the end of its teardown, `claudeExtForgetHarness` never rejecting, an account's recorded servers forgotten with it), each with a test seen failing; no reviewer read these. The first barrier run failed 19 tests: 17 because `orchestrator.test.ts` leaves the fake Claude driver on in the same process (it does so on the base too; it now runs apart), and 2 static guards that did not know the `ext-session` child yet. Executor changes E18 to E22 |
 | 5 | typecheck and `lint:async` clean; `bun test` on the wave 4 set plus `orchestrator-claude-ext`, the CLI commands, usage and API client: 9808 pass, 7 fail, each explained: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); three OpenCode kill cases, whose port a core of an earlier, stopped run of the coordinator's still held (it was ended; the file passes); two new `claude-cli` tests read while they were being written (pass); one in `claude-ext/index.test.ts`, because `claude-sdk-driver-ext.test.ts` left its own hooks in the process (fixed; the two files pass together). `task-dir-fs` 62, `orchestrator` with the other fake-driver files 640 pass; `scripts` 228 pass, 1 fail: the list of exclusive test files, which is T26's in wave 6 | two reviewers, three rounds. Round 1: 1 must-fix (the approval dialog showed the running definition while another one was approved) and 10 should-fix. Round 2: no must-fix, 7 should-fix (an edit that could lose its entry, the keyboard focus after a button goes away, and others). Round 3: all held, 1 should-fix and 4 nits more, fixed by the coordinator and read by no reviewer. Executor changes E23 to E30 |
+| 6 | typecheck and `lint:async` clean; `bun test` on the wave 5 set plus `claude-cards` and the six new integration files: 10041 pass, 2 fail; `task-dir-fs` 62, `scripts` 230 pass; `orchestrator` with the other fake-driver files 639 pass, 1 fail. The failures: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); the guard on in-process `realpath` calls, which did not list `claude-cli.ts` (an edit made after wave 5's barrier, so commit wave 5 has this guard red; it resolves Agetor's own worktrees folder only, and is listed now); and "createTask + startTask runs to completion" at its 5 s limit with the machine's load near 130 (passes alone, three of three). CI's test job limit goes from 20 to 25 minutes, because the six files add about 85 s to each shard. **Owner checkpoint (screenshots of the manager): skipped, nobody was there to look; not approved** | two reviewers, two rounds. Round 1: no must-fix, 6 should-fix and 12 nits. The integration tests had found two product bugs before (a sign-in by pasted address lost its session; a program's error repeated an environment secret). Round 2: everything confirmed fixed, 3 nits more. The coordinator fixed those (which ordinary values stay readable in an error, the heading reads the newest run again on a change) and added the guard's entry; no reviewer read these. Executor changes E31 to E34 |

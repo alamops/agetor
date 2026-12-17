@@ -23,11 +23,14 @@ import type React from "react";
 import { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ChevronRight, GitFork, Terminal } from "lucide-react";
+import { ChevronRight, GitFork, Settings2, Terminal } from "lucide-react";
+import { openClaudeExt } from "@/lib/claude-ext-store";
 import { cn } from "@/lib/utils";
 import {
   isMachineEmittedMessage,
+  normalizeDeliveredUserText,
   parseForkedSkillLaunch,
+  parseUserMessage,
   forkedSkillLabel,
   parseMessageSegments,
   stripAnsiSgr,
@@ -37,6 +40,7 @@ import {
   type TagSegment,
 } from "../../../shared/user-message.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "../../../shared/agent-profile.ts";
+import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { USER_MD_COMPONENTS, MD_URL_TRANSFORM } from "./md-components";
 import { UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 
@@ -79,6 +83,56 @@ export function CommandOutputBody({ output }: { output: string }) {
     >
       {output || "—"}
     </div>
+  );
+}
+
+/** Cheap look before a user turn is parsed: a typed or expanded slash command, or a local command's output. */
+const MAYBE_COMMAND = /^\s*(?:\/[a-z]|<command-(?:message|name|args)>|<local-command-stdout>)/;
+
+/**
+ * The manager commands (`/mcp`, `/plugin install x`, …) among a Claude task's
+ * user turns, by position: at the command itself and at the output that
+ * answered it. Such a turn went to Claude before the manager took these
+ * commands over, and Claude answered that they are not available. An output
+ * whose command is out of view is recognized by naming the command first.
+ */
+export function managerCommandLines(events: readonly { stream: string; data: string }[]): Map<number, string> {
+  const out = new Map<number, string>();
+  let last: string | null = null;
+  events.forEach((e, i) => {
+    if (e.stream !== "user") return;
+    const parsed = MAYBE_COMMAND.test(e.data) ? parseUserMessage(normalizeDeliveredUserText(e.data.replace(/\r\n?/g, "\n"))) : null;
+    if (parsed?.kind === "command" && parsed.command.references.length === 0) {
+      const line = `${parsed.command.name} ${parsed.command.args}`.trim();
+      last = managerSlashTarget(line) ? line : null;
+      if (last !== null) out.set(i, last);
+    } else if (parsed?.kind === "command-output") {
+      const named = last ?? /^\/[a-z-]+(?= isn['’]t available)/.exec(parsed.output)?.[0] ?? null;
+      if (named !== null && managerSlashTarget(named)) out.set(i, named);
+      last = null;
+    } else {
+      last = null;
+    }
+  });
+  return out;
+}
+
+/** "Open" beside a manager command of an earlier turn: shows its tab and row, and starts nothing, not even a question. */
+export function OpenManagerButton({ taskId, command }: { taskId: string; command: string }) {
+  const open = () => {
+    const target = managerSlashTarget(command);
+    if (target) openClaudeExt({ scope: { task: taskId }, tab: target.tab, ...(target.focus === undefined ? {} : { focus: target.focus }) });
+  };
+  return (
+    <button
+      type="button"
+      data-testid="open-claude-ext"
+      onClick={open}
+      aria-label={`Open the extensions manager for ${command.split(" ")[0]}`}
+      className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Settings2 className="size-3" aria-hidden /> Open
+    </button>
   );
 }
 

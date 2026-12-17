@@ -35,7 +35,7 @@ class FakeSession implements ExtSession {
   costs = false;
   strict = false;
   /** What `reconcileSession` reports as waiting when the user did not ask. */
-  waiting = 0;
+  waiting: string[] = [];
   rows: McpStatusRow[] = [];
   /** Errors by step, each thrown once per entry. */
   fail = new Map<string, Error[]>();
@@ -128,7 +128,7 @@ function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?:
         const f = s as FakeSession;
         if (f.turnOpen) f.log.push("RECONCILE IN A TURN");
         await f.step(`reconcile asked=${userAsked}`);
-        if (userAsked) f.waiting = 0;
+        if (userAsked) f.waiting = [];
         return { waiting: f.waiting };
       },
       guardedReconnect: (s, name) => (s as FakeSession).step(`reconnect ${name}`),
@@ -223,7 +223,7 @@ describe("who takes a change (§3.11, §7.2)", () => {
     const w = world([a, b]);
     const p = makePropagate({
       sessions: { live: () => [a, b], turnOpen: () => false, close: async () => {}, staleChildren: (ids) => void w.stale.push({ harnessIds: ids, except: undefined, asked: 0 }) },
-      approvals: { guardSession: (s) => (s as FakeSession).step("guard"), reconcileSession: async () => ({ waiting: 0 }), guardedReconnect: async () => {}, mayEnable: async () => true, forgetRecent: () => {} },
+      approvals: { guardSession: (s) => (s as FakeSession).step("guard"), reconcileSession: async () => ({ waiting: [] }), guardedReconnect: async () => {}, mayEnable: async () => true, forgetRecent: () => {} },
       notices: { changed: (id) => void w.told.push(id), refresh: async () => {} },
       getHarness: async (id) => ({ id }) as Harness,
       stackView: async () => { throw new Error("database is restarting"); },
@@ -534,7 +534,7 @@ describe("an approved server that waits for the user", () => {
   test("is counted, applied on request, and stays away once it was left to the next session", async () => {
     const acting = new FakeSession("acting", "first");
     const other = new FakeSession("other", "elsewhere");
-    other.waiting = 1;
+    other.waiting = ["one"];
     const w = world([acting, other]);
     expect(await w.p.afterChange("first", { kind: "approval" }, acting)).toEqual({ waiting: 0, held: false });
     await until("the other counts it", () => w.p.waitingChanges("other") === 1);
@@ -543,9 +543,15 @@ describe("an approved server that waits for the user", () => {
     await w.p.sessionIdle("other");
     expect(w.p.waitingChanges("other")).toBe(0);
     // A second approval is a new question.
-    other.waiting = 2;
+    other.waiting = ["one", "two"];
     await w.p.afterChange("first", { kind: "approval" }, acting);
     await until("the new one counts", () => w.p.waitingChanges("other") === 1);
+
+    // Also when it comes just as the first one goes: what was left to the next session is that one, not a number.
+    await w.p.apply(other, "next-session");
+    other.waiting = ["three"];
+    await w.p.afterChange("first", { kind: "approval" }, acting);
+    await until("the one in its place counts", () => w.p.waitingChanges("other") === 1);
 
     expect(await w.p.apply(other, "now")).toEqual({ waiting: 0, held: false });
     expect(other.changes.at(-1)).toBe("reconcile asked=true");
@@ -554,7 +560,7 @@ describe("an approved server that waits for the user", () => {
 
   test("the asking session hears that its own approval waits for a choice", async () => {
     const s = new FakeSession("t", "first");
-    s.waiting = 1;
+    s.waiting = ["one"];
     const w = world([s]);
     expect(await w.p.afterChange("first", { kind: "approval" }, s)).toEqual({ waiting: 1, held: true });
   });

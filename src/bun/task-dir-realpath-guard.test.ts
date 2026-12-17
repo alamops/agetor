@@ -39,6 +39,10 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
     why: "folderRealPath resolves in-process on Windows only, which has no protected folders; everywhere else a child does it",
     sites: ['import { realpathSync } from "node:fs";', "return realpathSync.native(dir);"],
   },
+  "src/bun/claude-ext/claude-cli.ts": {
+    why: "resolves the worktrees folder itself, the core's own under the data directory, so that a worktree has one key; nothing below it",
+    sites: ['import { realpathSync } from "node:fs";', "return realpathSync(given) + folder.slice(given.length);"],
+  },
   "src/bun/worktree.ts": {
     why: "resolves WORKTREES_DIR, the core's own folder under the data directory, and nothing below it",
     sites: [
