@@ -390,6 +390,7 @@ import {
   startRunOnLiveHost,
   stopSdkTask,
   cleanupHostFilesWhenDead,
+  hostGoneWithin,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -15905,7 +15906,12 @@ async function dropOneshotHost(taskId: string, opts: { withTask?: boolean } = {}
       }
       if ( (st.state.mode !== "oneshot" && st.state.mode !== "acp") || isOpencodeServerHostState(st.state)) continue;
       const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
-      if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
+      // A host that did not answer may be one that already wrote its `exit` (a delete kills the run's handle first) and closed
+      // its connection: it is not hung, and gets 5 s to go before anything is forced, as in `stopSdkTask`. A forced stop
+      // deletes `<id>.json`, and with no `.json` a host whose log was written in the last 30 s reads as starting, so its files
+      // could not be deleted with the task (CI: K13 "Cursor × delete", "the host's files to be removed" timed out).
+      const exited = res?.kind === "still-running" && !res.answered && (await hostGoneWithin(id, 5000));
+      if (res && !exited && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
       await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0 }).catch(() => undefined); // S70: a delete waits for no agent
       const open = taskRuns.some((r) => r.id === st.state.runId && r.status === "running");
       await cleanupHostFilesWhenDead(id, { withTask: opts.withTask === true, allRunsSettled: opts.withTask === true || !open, waitMs: 5000 });
