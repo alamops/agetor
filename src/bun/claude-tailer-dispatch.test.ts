@@ -896,3 +896,196 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("review S47: a line that cannot be parsed, or a
   expect(rows.map((r) => r[0].split(":")[0])).toEqual(["jsonl parse error", "jsonl read error"]);
   for (const [, id] of rows) expect(id).toBeTruthy();
 });
+
+/** `n` assistant text lines of about `bytes` each, numbered in their text. */
+function textLines(n: number, bytes: number, from = 0): string {
+  let out = "";
+  for (let i = from; i < from + n; i++) {
+    out += JSON.stringify({
+      type: "assistant", uuid: `bl-${i}`,
+      message: { id: `msg-bl-${i}`, role: "assistant", content: [{ type: "text", text: `line ${i} ${"y".repeat(bytes)}` }], stop_reason: null },
+    }) + "\n";
+  }
+  return out;
+}
+
+function lineNumbers(recorded: { stream: string; data: string }[]): number[] {
+  return recorded
+    .filter((r) => r.stream === "assistant")
+    .map((r) => /line (\d+) /.exec(r.data)?.[1])
+    .filter((m): m is string => m !== undefined)
+    .map(Number);
+}
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("flush: a backlog over 1 MB is drained in steps, every line once and in order", async () => {
+  const { __forTest } = await import("./claude-tailer-test-util.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-flush-backlog-"));
+  const jsonlPath = path.join(dir, "session.jsonl");
+  writeFileSync(jsonlPath, textLines(1500, 2000)); // ~3 MB
+  const taskId = "task-flush-backlog";
+  const state = __forTest.installSession(taskId, jsonlPath);
+  const recorded: { stream: string; data: string }[] = [];
+  void __forTest.pushTurnSlot(state, (stream, data) => recorded.push({ stream, data }));
+  // A second flush while the first drains (a poll tick) must not dispatch anything twice.
+  let done = false;
+  const seen: number[] = [];
+  const sample = () => { seen.push(lineNumbers(recorded).length); if (!done) setImmediate(sample); };
+  setImmediate(sample);
+  const first = __forTest.flush(state);
+  const second = __forTest.flush(state);
+  await Promise.all([first, second]);
+  done = true;
+  await __forTest.flush(state);
+  expect(lineNumbers(recorded)).toEqual(Array.from({ length: 1500 }, (_, i) => i));
+  // The event loop ran while the backlog was part-way through: never one 3 MB dispatch.
+  expect(seen.some((n) => n > 0 && n < 1500)).toBe(true);
+  expect(state.offset).toBe(Bun.file(jsonlPath).size);
+  __forTest.uninstallSession(taskId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("drain: a line longer than a read step is read whole, and the lines after it still arrive in order", async () => {
+  const { __forTest, drainTranscript } = await import("./claude-tailer-test-util.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-drain-long-line-"));
+  const jsonlPath = path.join(dir, "session.jsonl");
+  // Line 0 is ~1.2 MB (several 256 KB steps), then 600 short lines.
+  writeFileSync(jsonlPath, textLines(1, 1_200_000) + textLines(600, 500, 1));
+  const taskId = "task-drain-long-line";
+  const state = __forTest.installSession(taskId, jsonlPath);
+  const recorded: { stream: string; data: string }[] = [];
+  void __forTest.pushTurnSlot(state, (stream, data) => recorded.push({ stream, data }));
+  const res = await drainTranscript(state);
+  expect(res.atEnd).toBe(true);
+  expect(lineNumbers(recorded)).toEqual(Array.from({ length: 601 }, (_, i) => i));
+  expect(state.offset).toBe(Bun.file(jsonlPath).size);
+  __forTest.uninstallSession(taskId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("drain: after a line longer than a read step, the steps go back to their normal size", async () => {
+  const { __forTest, drainTranscript } = await import("./claude-tailer-test-util.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-drain-step-"));
+  const jsonlPath = path.join(dir, "session.jsonl");
+  // Line 0 (~1.2 MB) grows the step to 2 MB; ~3 MB of short lines follow.
+  writeFileSync(jsonlPath, textLines(1, 1_200_000) + textLines(3000, 1000, 1));
+  const taskId = "task-drain-step";
+  const state = __forTest.installSession(taskId, jsonlPath);
+  // The cursor moves once per step, before the step's lines are dispatched.
+  const cursors = new Set<number>([0]);
+  void __forTest.pushTurnSlot(state, () => { cursors.add(state.offset); });
+  await drainTranscript(state);
+  const ends = [...cursors];
+  const steps = ends.slice(1).map((end, i) => end - ends[i]!);
+  expect(steps[0]!).toBeGreaterThan(1_200_000);
+  expect(steps.length).toBeGreaterThan(5);
+  // Each of these is one dispatch with no yield inside it.
+  expect(Math.max(...steps.slice(1))).toBeLessThanOrEqual(256 * 1024);
+  __forTest.uninstallSession(taskId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("flush: disposing the session stops a backlog drain, which dispatches nothing more", async () => {
+  const { __forTest, disposeTailerState } = await import("./claude-tailer-test-util.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-flush-dispose-"));
+  const jsonlPath = path.join(dir, "session.jsonl");
+  writeFileSync(jsonlPath, textLines(1500, 2000)); // ~3 MB
+  const taskId = "task-flush-dispose";
+  const state = __forTest.installSession(taskId, jsonlPath);
+  let dispatched = 0;
+  let atDispose = -1;
+  const turn = __forTest.pushTurnSlot(state, (stream) => {
+    if (stream !== "assistant") return;
+    dispatched++;
+    // Between two steps of the drain, as a Stop or a delete would land.
+    if (atDispose < 0) { atDispose = 0; setImmediate(() => { atDispose = dispatched; disposeTailerState(state); }); }
+  }).catch(() => "disposed");
+  await __forTest.flush(state);
+  expect(await turn).toBe("disposed");
+  expect(atDispose).toBeGreaterThan(0);
+  expect(atDispose).toBeLessThan(1500);
+  // The cursor is where the last dispatched step ended: nothing was read past
+  // the dispose, so nothing could open a run for lines with no turn slot.
+  expect(state.offset).toBeLessThan(Bun.file(jsonlPath).size);
+  expect(dispatched).toBe(atDispose);
+  __forTest.uninstallSession(taskId);
+});
+
+/** Run `fn` with a continuation factory that only counts: each call is a run
+ *  the orchestrator would have opened. */
+async function withCountedContinuations(fn: (opened: () => number) => Promise<void>): Promise<void> {
+  const { setContinuationRunFactory } = await import("./claude-session-tailer.ts");
+  let opened = 0;
+  const real = setContinuationRunFactory(() => { opened++; return null; });
+  try {
+    await fn(() => opened);
+  } finally {
+    setContinuationRunFactory(real);
+  }
+}
+
+// What a Stop or a delete leaves behind: the turn queue is emptied, so a line
+// dispatched now would look like Claude going on by itself and open a run.
+for (const [name, lines, bytes] of [["a few lines", 5, 10], ["a 3 MB backlog", 1500, 2000]] as const) {
+  for (const read of ["flush", "drainTranscript", "drainForTurnEnd", "switchFile"] as const) {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`dispose: ${read} still reading ${name} dispatches nothing and opens no run`, async () => {
+      const tailer = await import("./claude-tailer-test-util.ts");
+      const { __forTest, disposeTailerState } = tailer;
+      const dir = mkdtempSync(path.join(tmpdir(), "agetor-dispose-read-"));
+      const jsonlPath = path.join(dir, "session.jsonl");
+      writeFileSync(jsonlPath, textLines(lines, bytes));
+      const taskId = `task-dispose-${read}-${lines}`;
+      const state = __forTest.installSession(taskId, jsonlPath);
+      const recorded: { stream: string; data: string }[] = [];
+      const turn = __forTest.pushTurnSlot(state, (stream, data) => recorded.push({ stream, data })).catch(() => "disposed");
+      await withCountedContinuations(async (opened) => {
+        const reading = read === "switchFile"
+          ? tailer.switchFile(state, "11111111-2222-4333-8444-555555555555")
+          : tailer[read](state);
+        disposeTailerState(state); // the read is waiting for the file
+        await reading;
+        expect(await turn).toBe("disposed");
+        expect(opened()).toBe(0);
+        expect(recorded).toEqual([]);
+        // Not one line was dispatched, whatever else a line would have set off, and the cursor stays.
+        expect(state.seenLineUuids.size).toBe(0);
+        expect(state.offset).toBe(0);
+        expect(state.jsonlPath).toBe(jsonlPath); // a dead session does not move on to a new file
+      });
+      __forTest.uninstallSession(taskId);
+    });
+  }
+}
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispose: from inside a batch, the rest of the batch is not dispatched", async () => {
+  const { __forTest, disposeTailerState, drainTranscript } = await import("./claude-tailer-test-util.ts");
+  for (const read of [__forTest.flush, drainTranscript]) {
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-dispose-batch-"));
+    const jsonlPath = path.join(dir, "session.jsonl");
+    writeFileSync(jsonlPath, textLines(5, 10));
+    const state = __forTest.installSession("task-dispose-batch", jsonlPath);
+    let dispatched = 0;
+    const turn = __forTest.pushTurnSlot(state, (stream) => {
+      if (stream !== "assistant") return;
+      dispatched++;
+      disposeTailerState(state);
+    }).catch(() => "disposed");
+    await withCountedContinuations(async (opened) => {
+      await read(state);
+      expect(await turn).toBe("disposed");
+      expect(opened()).toBe(0);
+      expect(dispatched).toBe(1);
+      expect(state.seenLineUuids.size).toBe(1);
+    });
+    __forTest.uninstallSession("task-dispose-batch");
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispose: no path can open a run for a disposed session, not even a line handed over directly", async () => {
+  const { __forTest, disposeTailerState } = await import("./claude-tailer-test-util.ts");
+  const state = __forTest.installSession("task-dispose-direct", path.join(tmpdir(), "agetor-none.jsonl"));
+  await withCountedContinuations(async (opened) => {
+    __forTest.dispatchLine(state, textLines(1, 10).trim());
+    expect(opened()).toBe(1); // a live session with no turn: Claude went on by itself
+    disposeTailerState(state);
+    __forTest.dispatchLine(state, textLines(1, 10, 1).trim());
+    expect(opened()).toBe(1);
+  });
+  __forTest.uninstallSession("task-dispose-direct");
+});

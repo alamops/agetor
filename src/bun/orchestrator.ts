@@ -48,6 +48,7 @@ import { preflightCatalogFor } from "./model-discovery.ts";
 import { OPENCODE_DEFAULT_MODEL, formatOpencodeTurnBreadcrumb, opencodeMajor, type OpencodeTransport } from "../shared/opencode.ts";
 import { importedSessionOf } from "../shared/imported-session.ts";
 import { deriveTodoProgress, summarizeTodoProgress } from "../shared/todo-progress.ts";
+import { forgetTodoRows, refreshTodoRows } from "./todo-rows-cache.ts";
 import { ISSUE_SNAPSHOT_FILENAME, normalizeIssueUrl, parseIssueUrl } from "../shared/issue-task.ts";
 import { providerRepoForDir } from "./git-provider.ts";
 import {
@@ -390,6 +391,7 @@ import {
   startRunOnLiveHost,
   stopSdkTask,
   cleanupHostFilesWhenDead,
+  hostGoneWithin,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -3701,8 +3703,9 @@ function isTodoFamilyChunk(stream: RunEvent["stream"], data: string): boolean {
  * this in try/catch too, belt-and-braces.
  */
 async function maybeUpdateTodoProgress(taskId: string): Promise<void> {
-  const events = await runs.todoRelevantEventsForTask(taskId);
-  const summary = summarizeTodoProgress(deriveTodoProgress(events));
+  // Only the rows after the last one read (todo-rows-cache.ts).
+  const rows = await refreshTodoRows(taskId, (afterId) => runs.todoRelevantEventsForTask(taskId, afterId));
+  const summary = summarizeTodoProgress(deriveTodoProgress(rows));
   // Compared with the stored summary and written in one transaction.
   await op("orchestrator.setTodoProgress", [taskId, summary]);
 }
@@ -14537,6 +14540,7 @@ export async function archiveTask(
   registeredRunTasks.delete(taskId);
   dropPendingAssistantNote(taskId);
   pendingClaudePlanCache.delete(taskId);
+  forgetTodoRows(taskId);
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
@@ -15173,6 +15177,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   registeredRunTasks.delete(taskId);
   dropPendingAssistantNote(taskId);
   pendingClaudePlanCache.delete(taskId);
+  forgetTodoRows(taskId);
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
@@ -15905,7 +15910,12 @@ async function dropOneshotHost(taskId: string, opts: { withTask?: boolean } = {}
       }
       if ( (st.state.mode !== "oneshot" && st.state.mode !== "acp") || isOpencodeServerHostState(st.state)) continue;
       const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
-      if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
+      // A host that did not answer may be one that already wrote its `exit` (a delete kills the run's handle first) and closed
+      // its connection: it is not hung, and gets 5 s to go before anything is forced, as in `stopSdkTask`. A forced stop
+      // deletes `<id>.json`, and with no `.json` a host whose log was written in the last 30 s reads as starting, so its files
+      // could not be deleted with the task (CI: K13 "Cursor × delete", "the host's files to be removed" timed out).
+      const exited = res?.kind === "still-running" && !res.answered && (await hostGoneWithin(id, 5000));
+      if (res && !exited && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
       await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0 }).catch(() => undefined); // S70: a delete waits for no agent
       const open = taskRuns.some((r) => r.id === st.state.runId && r.status === "running");
       await cleanupHostFilesWhenDead(id, { withTask: opts.withTask === true, allRunsSettled: opts.withTask === true || !open, waitMs: 5000 });

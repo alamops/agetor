@@ -19,7 +19,6 @@ import {
 } from "./antigravity-caller.ts";
 import { antigravitySignInClass } from "../shared/antigravity-gate.ts";
 import { callerProjectTree, gateCallerPath, probePaths } from "./caller-fs.ts";
-import { readTextNoFollow } from "./no-follow.ts";
 import { openFileBytes, settleFileBytes } from "./core-file-read.ts";
 import { PROJECT_CAPABILITY_PATHSPECS } from "./ref-tree.ts";
 import { taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
@@ -121,7 +120,9 @@ import {
 } from "./agents.ts";
 import type { UpdaterSnapshot } from "./updater.ts";
 import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
-import { rebuildEventsFromJsonl } from "./claude-session-tailer.ts";
+import { rebuildEventsFromJsonlFile, rebuildWindowFromJsonlFile, type JsonlRebuildResult } from "./jsonl-rebuild.ts";
+import { getDbRpc } from "./db-rpc.ts";
+import { CORE_HEARTBEAT_MS, CORE_HEARTBEAT_PARAM, type CoreHeartbeatFrame } from "../shared/core-heartbeat.ts";
 import { questionAnswer } from "./claude-cards.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
@@ -9578,18 +9579,24 @@ export function startApiServer(
               ts: baseTs + i++,
             });
           };
-          // No-follow: an agent can replace its own transcript with a symlink
-          // into a protected folder; the core must not read through it.
-          let jsonlText: string;
+          // Read in chunks and mapped in ~20 ms slices, never in one pass: a
+          // session transcript can be hundreds of MB (jsonl-rebuild.ts). The
+          // windowed (`?limit=`) rebuild reads only as much of the end of the
+          // file as fills the window. The open is no-follow: an agent can
+          // replace its own transcript with a symlink into a protected folder;
+          // the core must not read through it.
+          let tail: JsonlRebuildResult;
           try {
-            jsonlText = readTextNoFollow(jsonlPath);
-          } catch {
+            tail = hasLimit
+              ? await rebuildWindowFromJsonlFile(jsonlPath, onChunk, () => { events.length = 0; i = 0; }, { limit })
+              : await rebuildEventsFromJsonlFile(jsonlPath, onChunk);
+          } catch (e) {
+            if (typeof (e as NodeJS.ErrnoException).code !== "string") throw e;
             return json(
               { events: [], reason: `JSONL at ${jsonlPath} is not a readable regular file`, ...(hasLimit ? { hasMore: false } : {}) },
               { headers: corsHeaders(req) },
             );
           }
-          rebuildEventsFromJsonl(jsonlText, onChunk);
           if (hasLimit) {
             // Two cuts, both from the END (newest events), same as the SSE
             // replay / page routes above: first the event-count cap
@@ -9652,7 +9659,9 @@ export function startApiServer(
               });
             }
             const windowed = events.slice(start);
-            const hasMore = start > 0;
+            // Older lines exist when the window cut events, or when only the
+            // end of the transcript was read.
+            const hasMore = start > 0 || tail.startOffset > 0;
             return json({ events: windowed, hasMore, source: jsonlPath }, { headers: corsHeaders(req) });
           }
           // No `?limit=`: the panel's manual "Rebuild from session JSONL"
@@ -9774,6 +9783,9 @@ export function startApiServer(
       // RunPanel — different mechanism, different shape.
       "/events": authed((req) => {
         let teardown: (() => void) | null = null;
+        // `?beat=1` (the webview): a heartbeat every second with the database
+        // backlog, which the busy banner reads (src/shared/core-heartbeat.ts).
+        const beat = new URL(req.url).searchParams.get(CORE_HEARTBEAT_PARAM) === "1";
         const stream = new ReadableStream({
           start(controller) {
             attachedClients++;
@@ -9783,7 +9795,7 @@ export function startApiServer(
             } catch {
               // Client already gone before the first byte — cleanup runs below.
             }
-            const send = (e: GlobalEvent | { type: "ping" }) => {
+            const send = (e: GlobalEvent | { type: "ping" } | CoreHeartbeatFrame) => {
               try {
                 controller.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`));
               } catch {
@@ -9791,7 +9803,9 @@ export function startApiServer(
               }
             };
             const unsubscribe = subscribeGlobal((e) => send(e));
-            const ping = setInterval(() => send({ type: "ping" }), 15_000);
+            const ping = beat
+              ? setInterval(() => send({ type: "ping", beat: true, db: getDbRpc().backlog() }), CORE_HEARTBEAT_MS)
+              : setInterval(() => send({ type: "ping" }), 15_000);
             let closed = false;
             const cleanup = () => {
               if (closed) return;

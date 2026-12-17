@@ -69,6 +69,7 @@ import {
   cursorToolLineUuid,
 } from "./cursor-events.ts";
 import { listOpenCursorAsks, queuedInputs, runs } from "./db-async.ts";
+import { forgetTodoRows } from "./todo-rows-cache.ts";
 import type { AcpAutoReply } from "./host/protocol.ts";
 import { readHostState } from "./host/registry.ts";
 import {
@@ -548,7 +549,12 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     // including the one of the row it rewrites. Posted, not awaited (this path is synchronous).
     void appendAndEmit(
       opts.runId,
-      () => runs.replaceMainEventDataByLineUuid(opts.runId, uuid, data),
+      async () => {
+        const hit = await runs.replaceMainEventDataByLineUuid(opts.runId, uuid, data);
+        // The row may be (or now be) a todo row: re-read the task's (todo-rows-cache.ts).
+        if (hit) forgetTodoRows(opts.taskId);
+        return hit;
+      },
       () => {},
     ).catch((err: unknown) => {
       console.error("[agetor] cursor tool row rewrite failed:", err);

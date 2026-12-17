@@ -89,7 +89,8 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
-  for (const c of clients) await c.closeDb({ timeoutMs: 1000 }).catch(() => {});
+  // Together: one after another they can outlast the hook's 5 s on a busy machine.
+  await Promise.all(clients.map((c) => c.closeDb({ timeoutMs: 1000 }).catch(() => {})));
   for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
@@ -185,6 +186,45 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
     });
     const { rpc } = newClient({ workerFactory: silent, readyTimeoutMs: 50 });
     await expect(rpc.call("tasks", "list", [])).rejects.toThrow("not ready within 50 ms");
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("backlog", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("counts the requests waiting for or running on the worker, aged from when the caller asked", async () => {
+    let onMessage: ((ev: unknown) => void) | null = null;
+    const posted: Array<{ id?: number }> = [];
+    const held = (): CoreWorkerLike => ({
+      postMessage(m: unknown) { posted.push(m as { id?: number }); },
+      terminate() {},
+      addEventListener(type: string, l: (ev: unknown) => void) { if (type === "message") onMessage = l; },
+    });
+    const { rpc } = newClient({ workerFactory: held, readyTimeoutMs: 10_000 });
+    expect(rpc.backlog()).toEqual({ requests: 0, oldestMs: 0 });
+    const first = rpc.call("tasks", "list", []);
+    await sleep(40);
+    const second = rpc.call("tasks", "get", ["nope"]);
+    // Both wait for the worker to report ready; the age is the first caller's.
+    let b = rpc.backlog();
+    expect(b.requests).toBe(2);
+    expect(b.oldestMs).toBeGreaterThanOrEqual(30);
+    onMessage!({ data: { ready: true, buildId: BUILD_ID } });
+    const calls = posted.filter((m) => typeof m.id === "number");
+    expect(calls.length).toBe(2);
+    // Now posted and unanswered: still counted, still aged from the caller's ask.
+    b = rpc.backlog();
+    expect(b.requests).toBe(2);
+    expect(b.oldestMs).toBeGreaterThanOrEqual(30);
+    onMessage!({ data: { id: calls[0]!.id, ok: true, result: [], rev: 0 } });
+    await first;
+    expect(rpc.backlog().requests).toBe(1);
+    onMessage!({ data: { id: calls[1]!.id, ok: true, result: null, rev: 0 } });
+    await second;
+    expect(rpc.backlog()).toEqual({ requests: 0, oldestMs: 0 });
+  });
+
+  test("an in-process client reports no backlog", async () => {
+    const rpc = rpcm.createDbRpc({ mode: "inprocess" });
+    expect(rpc.backlog()).toEqual({ requests: 0, oldestMs: 0 });
   });
 });
 
@@ -420,6 +460,58 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker console output", () => {
     } finally {
       console.warn = originalWarn;
     }
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("slow round trips", () => {
+  /** What the client logs about the database while `fn` runs. */
+  async function slowLines(fn: () => Promise<void>): Promise<string[]> {
+    const lines: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    try {
+      await fn();
+    } finally {
+      console.warn = original;
+    }
+    return lines.filter((l) => l.includes("slow database round trip"));
+  }
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request the worker answers late is logged by name, never with its arguments", async () => {
+    const listeners = new Map<string, (ev: unknown) => void>();
+    const emit = (data: unknown) => listeners.get("message")?.({ data });
+    const fake: CoreWorkerLike = {
+      postMessage(m) {
+        const req = m as { id?: number; kind?: string };
+        if (req.kind === "close") emit({ closed: true });
+        if (req.kind !== "call") return;
+        setTimeout(() => emit({ id: req.id, ok: true, result: null, rev: 0, ms: 5, doneAt: Date.now() }), rpcm.SLOW_DB_ROUNDTRIP_MS + 50);
+      },
+      terminate() {},
+      addEventListener(type, listener) { listeners.set(type, listener); },
+    };
+    const lines = await slowLines(async () => {
+      const { rpc } = newClient({ workerFactory: () => fake });
+      const first = rpc.call("preferences", "get", ["secret-key"]);
+      emit({ ready: true, buildId: BUILD_ID });
+      const second = rpc.call("tasks", "list", []);
+      await Promise.all([first, second]);
+    });
+    expect(lines).toHaveLength(1); // the second waits for the window's summary
+    expect(lines[0]).toMatch(/^\[agetor:db-rpc\] slow database round trip: preferences\.get answered after 1\d{3} ms \(0 ahead of it, ran 5 ms/);
+    expect(lines[0]).not.toContain("secret");
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a reply a busy main thread reads late is not the database's", async () => {
+    const { rpc } = newClient();
+    await rpc.call("preferences", "get", ["warm"]);
+    const lines = await slowLines(async () => {
+      const answer = rpc.call("preferences", "get", ["k"]);
+      const until = performance.now() + rpcm.SLOW_DB_ROUNDTRIP_MS + 500;
+      while (performance.now() < until) { /* the main thread is busy; the worker answers meanwhile */ }
+      await answer;
+    });
+    expect(lines).toEqual([]);
   });
 });
 

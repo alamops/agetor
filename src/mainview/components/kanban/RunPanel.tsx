@@ -195,7 +195,7 @@ import {
   classifyReplayMeta,
   createIdHighWater,
 } from "../../../shared/task-stream-resume.ts";
-import { invalidatesRebuiltSnapshot } from "@/lib/rebuilt-mask";
+import { arrivedPastRebuildBoundary, invalidatesRebuiltSnapshot } from "@/lib/rebuilt-mask";
 import { cleanPromptPane } from "@/lib/prompt-noise";
 import { parseUserMessage, splitReferences, parseMessageSegments, normalizeDeliveredUserText, type MessageSegment } from "../../../shared/user-message.ts";
 import { isHandoffReminderMarker, mapTextOutsideHandoffSpans } from "../../../shared/pipeline.ts";
@@ -1068,6 +1068,16 @@ function RunPanelBody({
   const [rebuilt, setRebuilt] = useState<
     { sessionId: string; events: RunEvent[]; maxLiveEventIdAtSnapshot: number } | null
   >(null);
+  /** The snapshot's mask as the SSE batch flush reads it (see the effect
+   *  next to `rebuiltRunIds`). `owner` is the `rebuilt` value it was made for. */
+  const rebuiltMaskRef = useRef<
+    { maxLiveEventIdAtSnapshot: number; runIds: Set<string>; owner: object } | null
+  >(null);
+  /** Drop the snapshot, and its mask with it, at once. */
+  const clearRebuilt = () => {
+    rebuiltMaskRef.current = null;
+    setRebuilt(null);
+  };
   const [rebuildBusy, setRebuildBusy] = useState(false);
   const [rebuildNote, setRebuildNote] = useState<string | null>(null);
   /** Bumped when a snapshot reset replaces the whole stream window (see the
@@ -1291,7 +1301,7 @@ function RunPanelBody({
     setHasMoreEarlier(false);
     historyGenRef.current++;
     setLoadingEarlier(false);
-    setRebuilt(null);
+    clearRebuilt();
     setRebuildNote(null);
     setStreamGapNotice(false);
     setInteractions([]);
@@ -1383,6 +1393,24 @@ function RunPanelBody({
   // Latest run for this task — drives the send button, indicator, and
   // JSONL rebuild target. Newest first in `runs`.
   const latestRun = runs[0] ?? null;
+  // Read when a rebuild answers, after the effect or handler that asked closed over `runs`.
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+
+  /** Install a rebuild's events as the snapshot, unless output it may not
+   *  cover was already received (`arrivedPastRebuildBoundary`). `boundary` is
+   *  the last event id received when the rebuild was asked for. */
+  const installRebuild = (sessionId: string, rebuiltEvents: RunEvent[], boundary: number): boolean => {
+    const snapshot = { maxLiveEventIdAtSnapshot: boundary };
+    const masked = new Set(runsRef.current.filter((r) => r.claudeSessionId === sessionId).map((r) => r.id));
+    if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
+    const next = { sessionId, events: rebuiltEvents, ...snapshot };
+    setRebuilt(next);
+    // Published now, not by an effect: a batch flushed before an effect runs
+    // must already clear this snapshot for a newer event.
+    rebuiltMaskRef.current = { ...snapshot, runIds: masked, owner: next };
+    return true;
+  };
 
   const rebuildFromJsonl = async () => {
     if (!latestRun || !latestRun.claudeSessionId || rebuildBusy) return;
@@ -1390,6 +1418,9 @@ function RunPanelBody({
     const sentTaskId = task.id;
     setRebuildBusy(true);
     setRebuildNote(null);
+    const sessionId = latestRun.claudeSessionId;
+    // The coverage boundary: everything received before the request is in the transcript the core reads.
+    const boundary = nextEventIdRef.current - 1;
     try {
       const res = await api.rebuildRunEvents(latestRun.id);
       if (currentTaskIdRef.current !== sentTaskId) return;
@@ -1397,12 +1428,10 @@ function RunPanelBody({
         setRebuildNote(res.reason ?? "no events found in JSONL");
         return;
       }
-      setRebuilt({
-        sessionId: latestRun.claudeSessionId,
-        events: res.events,
-        // "Everything observed so far" — see `nextEventIdRef`.
-        maxLiveEventIdAtSnapshot: nextEventIdRef.current - 1,
-      });
+      if (!installRebuild(sessionId, res.events, boundary)) {
+        setRebuildNote("New output arrived during the rebuild, so the live stream is shown. Rebuild again once it is quiet.");
+        return;
+      }
       // The route byte-budgets the snapshot (newest events first); when it
       // had to cut older ones it says so, and "Load earlier" pages the rest
       // — same handling as the auto-rebuild effect below.
@@ -1585,7 +1614,7 @@ function RunPanelBody({
             ),
           );
           if (invalidated) {
-            setRebuilt(null);
+            clearRebuilt();
             setRebuildNote(null);
           }
         }
@@ -1746,7 +1775,7 @@ function RunPanelBody({
           setHasMoreEarlier(meta.hasMore);
           // The JSONL splice masked the old window; drop it and let the
           // auto-rebuild effect recompute it for the current latest run.
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
           setRebuildEpoch((n) => n + 1);
           setActiveMatchId(null);
@@ -2247,13 +2276,15 @@ function RunPanelBody({
       // clearing them doesn't change `latestRun`, the only thing gating
       // re-runs, and is a no-op (bails to the same reference) once already
       // clear.
-      setRebuilt((prev) => (prev ? null : prev));
+      clearRebuilt();
       setRebuildNote((prev) => (prev ? null : prev));
       return;
     }
     if (!latestRun.claudeSessionId) return;
     const sessionId = latestRun.claudeSessionId;
     let cancelled = false;
+    // The coverage boundary: everything received before the request is in the transcript the core reads.
+    const boundary = nextEventIdRef.current - 1;
     // Bounded to EVENTS_WINDOW_MAX — the same cap the live stream itself is
     // held to (see the SSE batch-flush trim above). Without a limit here, the
     // auto-rebuild silently replaced the panel's bounded window with an
@@ -2262,12 +2293,8 @@ function RunPanelBody({
     void api.rebuildRunEvents(latestRun.id, EVENTS_WINDOW_MAX).then((res) => {
       if (cancelled) return;
       if (res.events.length > 0) {
-        setRebuilt({
-          sessionId,
-          events: res.events,
-          // "Everything observed so far" — see `nextEventIdRef`.
-          maxLiveEventIdAtSnapshot: nextEventIdRef.current - 1,
-        });
+        // Output received during the rebuild may be missing from it: stay on the live stream.
+        if (!installRebuild(sessionId, res.events, boundary)) return;
         setRebuildNote(`Loaded ${res.events.length} events from session JSONL.`);
         // The rebuild itself has no DB row ids to page from (JSONL events are
         // synthesized, not persisted `run_events` rows), so this only ever
@@ -2301,11 +2328,15 @@ function RunPanelBody({
    *  effect-setup time — without this ref it would keep checking against a
    *  stale (or even already-cleared) snapshot instead of the current one.
    *  `null` (no active snapshot) short-circuits the check entirely. */
-  const rebuiltMaskRef = useRef<{ maxLiveEventIdAtSnapshot: number; runIds: Set<string> } | null>(null);
+  //  The ref is set and cleared where `rebuilt` is (`installRebuild`,
+  //  `clearRebuilt`), never by this effect: an effect still pending from an
+  //  earlier render would put back a mask a later install replaced. The effect
+  //  only follows the run ids of the snapshot the ref already holds.
   useEffect(() => {
-    rebuiltMaskRef.current = rebuilt && rebuiltRunIds
-      ? { maxLiveEventIdAtSnapshot: rebuilt.maxLiveEventIdAtSnapshot, runIds: rebuiltRunIds }
-      : null;
+    const mask = rebuiltMaskRef.current;
+    if (mask && rebuilt && rebuiltRunIds && mask.owner === rebuilt) {
+      rebuiltMaskRef.current = { ...mask, runIds: rebuiltRunIds };
+    }
   }, [rebuilt, rebuiltRunIds]);
 
   /** The task's own (main) agent events — everything not tagged to a subagent.
@@ -3836,7 +3867,7 @@ function RunPanelBody({
         // stays pinned on the pre-send transcript and the user's own
         // message never appears.
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         // Refresh the runs list right away so the new run row appears
@@ -3949,7 +3980,7 @@ function RunPanelBody({
           }
         }
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         // No optimistic git-status touch here (main's #94 dropped that): the
@@ -4067,7 +4098,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, message);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         void api.listRuns(sentTaskId).then((list) => {
@@ -4359,7 +4390,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, prompt);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         void api.listRuns(sentTaskId).then((list) => {

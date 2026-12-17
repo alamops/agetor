@@ -143,7 +143,8 @@ describe("scripts/test-ci sharding & planning", () => {
       ];
     });
     expect(problems).toEqual([]);
-  }, 30_000); // it reads every test file and its helpers: 1.5 to 2.6 s on a macOS runner, past the 5 s default on a slow one
+    // The walk reads every test file and its utils: 6.5 s once on a loaded macOS runner even with the read cache.
+  }, 30_000);
 
   // Nothing has been timed on a runner: each unit has to fit its watchdog on one three times slower than the machine the
   // weights were measured on.

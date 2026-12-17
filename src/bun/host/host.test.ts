@@ -49,10 +49,6 @@ afterAll(() => {
   restoreEnv();
 });
 
-// Each test starts and stops a real agent, and on Windows every process check is a PowerShell: about 3 s a test on a
-// hosted runner, so the 5 s default left tests failing on a slow one. The waits inside each test still have their own bounds.
-setDefaultTimeout(30_000);
-
 const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 300, pipeDrainMs: 300, exitFlushMs: 300 };
 
 async function connectAndHello(host: { endpoint: string | null }, key: string, afterSeq = 0) {
