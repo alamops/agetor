@@ -38,3 +38,24 @@ test("update keeps the flag the row holds when asked, never sets one it lacks, a
   tasks.update("typed-update", { prompt: "four" }, { keepPromptTyped: true });
   expect(tasks.promptTyped("typed-update", "four")).toBe(false);
 });
+
+test("the mark is bound to the prompt and references it was written for: a write that does not know the column voids it", async () => {
+  const { tasks, db } = await import("./db.ts");
+  const { makeTask } = await import("./db-rpc-test-util.ts");
+  tasks.insert(makeTask({ id: "typed-old-writer", prompt: "mine" }), { typedPrompt: "mine" });
+  expect(tasks.promptTyped("typed-old-writer", "mine")).toBe(true);
+  // An older build on the same database rewrites the prompt and leaves `prompt_typed` as it was.
+  db.run(`UPDATE tasks SET prompt = 'not mine' WHERE id = 'typed-old-writer'`);
+  expect(tasks.promptTyped("typed-old-writer", "not mine")).toBe(false);
+  // ...or only the references.
+  tasks.insert(makeTask({ id: "typed-old-refs", prompt: "mine" }), { typedPrompt: "mine" });
+  db.run(`UPDATE tasks SET refs = '[{"path":"/w/x.ts","isDirectory":false}]' WHERE id = 'typed-old-refs'`);
+  expect(tasks.promptTyped("typed-old-refs", "mine")).toBe(false);
+  // A row marked with the earlier bare 1 reads as not typed.
+  tasks.insert(makeTask({ id: "typed-bare-one", prompt: "mine" }));
+  db.run(`UPDATE tasks SET prompt_typed = 1 WHERE id = 'typed-bare-one'`);
+  expect(tasks.promptTyped("typed-bare-one", "mine")).toBe(false);
+  // markPromptTyped writes the bound mark.
+  tasks.markPromptTyped("typed-bare-one", "mine");
+  expect(tasks.promptTyped("typed-bare-one", "mine")).toBe(true);
+});

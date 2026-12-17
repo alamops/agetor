@@ -3201,8 +3201,8 @@ export type TaskDraft = {
   text: string;
   /** File/folder references currently attached in the composer. */
   references: TaskReference[];
-  /** Part of the text was put there with a button (a quote, a past message, a saved prompt), so the message is not sent as
-   *  one the person typed (docs/architecture/agent-host.md, "Who typed a message"). Absent: all of it was typed. */
+  /** Part of the text was put there with a button (a quote, a past message, a saved prompt), or the draft (references
+   *  included) was saved before this flag existed (migration 104), so the message is not sent as one the person typed (docs/architecture/agent-host.md, "Who typed a message"). Absent: all of it was typed. */
   inserted?: true;
 };
 

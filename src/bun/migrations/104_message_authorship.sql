@@ -19,12 +19,13 @@ ALTER TABLE tasks ADD COLUMN prompt_typed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN created_by_cli INTEGER NOT NULL DEFAULT 0;
 
 -- A composer draft saved before the `inserted` flag existed (`TaskDraft.inserted`) may hold text a program or one of
--- the app's buttons wrote, and the composer reads a missing flag as "all typed". Mark every non-empty one inserted, so
--- sending it after the upgrade is unattributed (fail closed). Text and references are left as they are.
+-- the app's buttons wrote, and the composer reads a missing flag as "all typed". Mark every one that holds text or
+-- references inserted (a draft of references alone is sent too, with the references in the message), so sending it
+-- after the upgrade is unattributed (fail closed). Text and references are left as they are.
 UPDATE tasks
    SET draft = json_set(draft, '$.inserted', json('true'))
  WHERE draft IS NOT NULL
    AND json_valid(draft)
-   AND json_type(draft, '$.text') = 'text'
-   AND json_extract(draft, '$.text') <> ''
+   AND ((json_type(draft, '$.text') = 'text' AND json_extract(draft, '$.text') <> '')
+        OR (json_type(draft, '$.references') = 'array' AND json_array_length(draft, '$.references') > 0))
    AND json_extract(draft, '$.inserted') IS NULL;

@@ -2755,7 +2755,8 @@ function RunPanelBody({
   // message, a saved prompt): such a message is not sent as one the person
   // typed (docs/architecture/agent-host.md, "Who typed a message"). Saved with
   // the draft (`TaskDraft.inserted`), so reopening the task keeps it; over
-  // once the box is empty. A ref: nothing renders from it. Every place that
+  // once the box is empty and holds no references (a draft saved before the
+  // flag may carry references alone, migration 104). A ref: nothing renders from it. Every place that
   // sets `input` from a draft or clears it writes this too.
   const insertedTextRef = useRef(false);
   // Bumped when the marker turns on, so the debounced autosave below runs even
@@ -2768,7 +2769,7 @@ function RunPanelBody({
     setInsertedRev((n) => n + 1);
   }, []);
   const onComposerChange = useCallback((next: string) => {
-    if (!next.trim()) insertedTextRef.current = false;
+    if (!next.trim() && sendRefsRef.current.length === 0) insertedTextRef.current = false;
     setInput(next);
   }, []);
 
@@ -3834,6 +3835,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
+          sendRefsRef.current = [];
           onComposerChange("");
           setSendRefs([]);
         }
@@ -3927,6 +3929,7 @@ function RunPanelBody({
       const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
+        sendRefsRef.current = [];
         onComposerChange("");
         setSendRefs([]);
         // Stashed into the backlog — clear the draft slot so it doesn't also

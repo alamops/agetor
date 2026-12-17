@@ -230,8 +230,8 @@ test("`inserted` is kept with the draft, through a dictated append too, and only
     const appended = (await (await call(`/tasks/${id}/draft/append`, { method: "POST", body: JSON.stringify({ text: "spoken" }) })).json()) as Task;
     expect(appended.draft).toEqual({ text: "quoted\n\nspoken", references: [], inserted: true });
     expect(await put({ text: "typed", inserted: "yes" })).toEqual({ text: "typed", references: [] });
-    // no text: nothing was inserted
-    expect(await put({ text: " ", references: [{ path: "/tmp/a", isDirectory: false }], inserted: true })).toEqual({ text: " ", references: [{ path: "/tmp/a", isDirectory: false }] });
+    // no text: the flag still covers the references (a draft saved before the flag may hold references alone, migration 104)
+    expect(await put({ text: " ", references: [{ path: "/tmp/a", isDirectory: false }], inserted: true })).toEqual({ text: " ", references: [{ path: "/tmp/a", isDirectory: false }], inserted: true });
   } finally {
     db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
   }
