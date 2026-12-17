@@ -1,6 +1,6 @@
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,7 +18,9 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  *      and parse in the real transcript WORKER. The longest main-thread gap
  *      stays within `max(100 ms, 3 x the baseline gap measured in the same run)`.
  *      No more than one pass runs at a time, and the events leave in id order.
- *   2. COALESCING. A burst of dir-watcher events becomes ONE scheduled pass.
+ *   2. THE FOLDER. A burst of appends is one pass; a subagent that appears while
+ *      nothing runs is found by a once-a-second `lstat`, not by the slow poll;
+ *      and nothing in the core ever watches a folder with `fs.watch`.
  *   3. LABEL. The `attach subagent watcher` lag label covers work slices only,
  *      never a yield or idle time.
  *   4. PARITY. The events persisted and emitted for a fixture transcript set are
@@ -217,7 +219,7 @@ test(
         `[tick] ${emits.count} events in ${(performance.now() - startedAt).toFixed(0)} ms; ` +
           `baseline gap ${baseline.toFixed(1)} ms, max loop gap ${maxGap.toFixed(1)} ms on-CPU / ` +
           `${sampler.wallMax.toFixed(1)} ms wall (budget ${budget.toFixed(1)} ms); ` +
-          `passes steady=${stats.steady} dir=${stats.dir}, max concurrent ${stats.maxActive}`,
+          `steady passes ${stats.steady}, max concurrent ${stats.maxActive}`,
       );
 
       expect(maxGap).toBeLessThanOrEqual(budget);
@@ -233,9 +235,9 @@ test(
   300_000,
 );
 
-// ── 2. A dir-watcher burst is one scheduled pass ────────────────────────────
+// ── 2. How the subagents folder is followed ────────────────────────────────
 
-test("a burst of dir-watcher events coalesces into one scheduled pass, never one per event", async () => {
+test("a burst of appends is picked up by one pass, never one per append", async () => {
   const mod = await import("./claude-subagents.ts");
   const { taskId, jsonlPath, subagentsDir } = await seed();
   const ids = ["bur0aaaaaaaa", "bur1aaaaaaaa", "bur2aaaaaaaa"];
@@ -247,20 +249,15 @@ test("a burst of dir-watcher events coalesces into one scheduled pass, never one
   const handle = mod.attachSubagentWatcher({ taskId, jsonlPath });
   try {
     await handle.settled;
-    // The tick is 600 ms while a row runs: park well past it so the passes
-    // counted below are the dir watcher's, not the poll's.
     mod.__forTest.resetPassStats();
     const BURST = 60;
     for (let n = 1; n <= BURST; n++) {
-      // Synchronous appends in one tick: 60 fs events arrive back to back.
       appendFileSync(files[n % ids.length]!, sidechainLine(ids[n % ids.length]!, n, false));
     }
     await waitFor(() => emits.count >= ids.length + BURST, 30_000, "the burst to be persisted");
-    await Bun.sleep(150); // let any extra scheduled pass show up
     const stats = mod.__forTest.passStats();
-    console.log(`[tick] burst of ${BURST} appends -> ${stats.dir} dir pass(es), ${stats.steady} steady, max concurrent ${stats.maxActive}`);
-    expect(stats.dir).toBeGreaterThanOrEqual(1);
-    expect(stats.dir).toBeLessThanOrEqual(3);
+    console.log(`[tick] burst of ${BURST} appends -> ${stats.steady} pass(es), max concurrent ${stats.maxActive}`);
+    expect(stats.steady).toBeLessThanOrEqual(2);
     expect(stats.maxActive).toBeLessThanOrEqual(1);
     expect(emits.count).toBe(ids.length + BURST);
     expect(emits.inOrder()).toBe(true);
@@ -269,6 +266,77 @@ test("a burst of dir-watcher events coalesces into one scheduled pass, never one
     mod.setSubagentEmitter(null);
   }
 }, 60_000);
+
+test("a subagent that appears while nothing runs is found within the probe, also when its folder is new", async () => {
+  const mod = await import("./claude-subagents.ts");
+  const { subagents } = await import("./db.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  rmSync(subagentsDir, { recursive: true, force: true }); // the first subagent of a session creates it
+  const handle = mod.attachSubagentWatcher({ taskId, jsonlPath });
+  try {
+    await handle.settled;
+    const id = "new0aaaaaaaa";
+    const t0 = performance.now();
+    mkdirSync(subagentsDir, { recursive: true });
+    writeFileSync(path.join(subagentsDir, `agent-${id}.jsonl`), sidechainLine(id, 0, false));
+    await waitFor(() => subagents.get(id) !== null, 10_000, "the new subagent");
+    expect(performance.now() - t0).toBeLessThan(3000); // the poll alone comes after 4 s
+  } finally {
+    handle.detach();
+  }
+}, 30_000);
+
+test("a growing main transcript ends the deep-idle pace, however close to a pass it grew", async () => {
+  const mod = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath } = await seed();
+  const passes = () => mod.__forTest.passStats().steady;
+  const grow = () => appendFileSync(jsonlPath, `${JSON.stringify({ type: "user", uuid: randomUUID(), message: { role: "user", content: "go on" } })}\n`);
+  /** How long until the next pass. */
+  const nextPass = async () => {
+    const n = passes(), t0 = performance.now();
+    await waitFor(() => passes() > n, 20_000, "the next pass");
+    return performance.now() - t0;
+  };
+  const realNow = Date.now;
+  const handle = mod.attachSubagentWatcher({ taskId, jsonlPath });
+  try {
+    await handle.settled;
+    mod.__forTest.resetPassStats();
+    Date.now = () => realNow() + 61_000; // nothing has changed for a minute
+    await nextPass(); // after it the next one is 10 s away
+    grow();
+    const took = await nextPass();
+    expect(took).toBeGreaterThan(3000); // a sign of life, not a pass per line of the main transcript
+    expect(took).toBeLessThan(8000);
+    Date.now = () => realNow() + 122_000;
+    await handle.pump(); // reads the transcript as it is now
+    grow();
+    await handle.pump(); // and this pass is the first to see it grown
+    mod.__forTest.resetPassStats();
+    await nextPass(); // the one armed before the pumps
+    expect(await nextPass()).toBeLessThan(8000);
+  } finally {
+    Date.now = realNow;
+    handle.detach();
+  }
+}, 60_000);
+
+test("nothing in the core watches a folder: only the session tailer uses fs.watch, on one file", () => {
+  // On macOS Bun opens and closes a folder watch through FSEvents and waits for
+  // the system's fseventsd on the calling thread: up to 26 s measured.
+  const users: string[] = [];
+  for (const entry of readdirSync(import.meta.dir, { recursive: true, encoding: "utf8" })) {
+    if (!entry.endsWith(".ts") || entry.endsWith(".test.ts") || entry.startsWith("fixtures")) continue;
+    const text = readFileSync(path.join(import.meta.dir, entry), "utf8");
+    for (const m of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*"(?:node:)?fs(?:\/promises)?"/g)) {
+      if (/(^|[\s,])watch(?=[\s,]|$)/.test(m[1]!)) users.push(entry);
+    }
+    if (/\b(?:fs|fsp|nodeFs)\.watch\(/.test(text.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, ""))) users.push(entry);
+  }
+  expect(users).toEqual(["claude-session-tailer.ts"]);
+  const tailer = readFileSync(path.join(import.meta.dir, "claude-session-tailer.ts"), "utf8");
+  expect([...tailer.matchAll(/fsWatch\(([^,]+),/g)].map((m) => m[1])).toEqual(["state.jsonlPath", "state.jsonlPath"]);
+});
 
 // ── 3. The lag label covers work slices only ────────────────────────────────
 

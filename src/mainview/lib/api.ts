@@ -131,7 +131,8 @@ import type {
 } from "../../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
 import { ApiTransitError, fetchWithRecovery } from "./net-retry.ts";
-import { configureCoreBusy, suspendCoreBusy, trackRequest } from "./core-busy.ts";
+import { configureCoreBusy, noteCoreFrame, noteCoreHeartbeat, setCoreHeartbeatConnected, suspendCoreBusy, trackRequest } from "./core-busy.ts";
+import { CORE_HEARTBEAT_PARAM, isCoreHeartbeatFrame } from "../../shared/core-heartbeat.ts";
 import { opencodeSkipBody } from "./opencode-interactions.ts";
 import { openEventStream } from "./sse-fetch.ts";
 import { setProviderInfoFetcher } from "./provider-info-cache.ts";
@@ -2515,15 +2516,28 @@ export const api = {
     /** Connection state of this one stream (the board's poll cadence follows it). */
     onConnection?: (connected: boolean) => void,
   ): () => void {
-    return openEventStream(
-      `${BASE}/events`,
+    // `beat=1`: a heartbeat every second, which the busy banner reads instead
+    // of probing `/health` over a connection it may not get (lib/core-busy.ts).
+    const close = openEventStream(
+      `${BASE}/events?${CORE_HEARTBEAT_PARAM}=1`,
       {
-        onOpen: () => onConnection?.(true),
-        onClose: () => onConnection?.(false),
+        onOpen: () => {
+          setCoreHeartbeatConnected(true);
+          onConnection?.(true);
+        },
+        onClose: () => {
+          setCoreHeartbeatConnected(false);
+          onConnection?.(false);
+        },
         onMessage: (data) => {
           try {
-            const parsed = JSON.parse(data);
-            if (parsed.type === "ping") return;
+            const parsed: unknown = JSON.parse(data);
+            if (isCoreHeartbeatFrame(parsed)) {
+              noteCoreHeartbeat({ dbOldestMs: parsed.db.oldestMs });
+              return;
+            }
+            noteCoreFrame();
+            if ((parsed as { type?: unknown }).type === "ping") return;
             onEvent(parsed as GlobalEvent);
           } catch { /* ignore */ }
         },
@@ -2535,6 +2549,13 @@ export const api = {
       },
       { headers: authHeaders() },
     );
+    // Closing the stream ourselves never calls `onClose`, and beats stop
+    // either way: without this the banner would call a stream nobody reads a
+    // stalled core.
+    return () => {
+      close();
+      setCoreHeartbeatConnected(false);
+    };
   },
 
   /** App-level event stream — carries `quit_request` (the main process

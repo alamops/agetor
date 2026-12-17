@@ -11,15 +11,16 @@ import { gotoApp } from "./helpers";
  * `src/mainview/lib/core-busy.ts`, `components/CoreBusyBanner.tsx`).
  *
  * What this pins: when the core stops answering altogether (its single Bun
- * thread held — a session restore, a VACUUM), a webview request that has been
- * pending past 3 s triggers a `/health` probe, two consecutive probes get no
- * answer within their 1.5 s abort, and the strip shows; once the core answers again the strip
+ * thread held — a session restore, a VACUUM), a webview request pends past 3 s,
+ * the heartbeat on the global event stream has been silent for 3 s at two
+ * checks in a row, and the strip shows; once the core answers again the strip
  * clears by itself; and NOTHING was aborted or re-issued on the way — the
  * request that was pending across the stall completes and the panel renders
- * its transcript from it. The probe/threshold arithmetic itself is covered by
- * `core-busy.test.ts` with injected timers; this spec proves the real wiring
- * (api.ts `j()` → `trackRequest`, the unauthenticated `/health` probe, the
- * banner mount in App.tsx) against a genuinely blocked backend.
+ * its transcript from it. The threshold arithmetic itself, and the `/health`
+ * probe used when the stream is down, are covered by `core-busy.test.ts` with
+ * injected timers; this spec proves the real wiring (api.ts `j()` →
+ * `trackRequest`, the `/events?beat=1` heartbeat, the banner mount in App.tsx)
+ * against a genuinely blocked backend.
  *
  * The block comes from `POST /test/block-event-loop {ms}`, a route that only
  * exists when the backend started with `AGETOR_TEST_BLOCK_ROUTE=1` (set via
@@ -29,10 +30,10 @@ import { gotoApp } from "./helpers";
 test.use({ backendEnv: { AGETOR_TEST_BLOCK_ROUTE: "1" } });
 
 /** How long the core is held. Banner timeline (from the block being fired):
- *  +0.5 s before the panel's requests go pending, +3 s threshold, +1.5 s
- *  first probe abort, +2 s re-probe interval, +1.5 s second probe abort
- *  (`FAILED_PROBES_TO_SHOW` = 2) => visible at ~8.5 s, so a 12 s block leaves
- *  ~3.5 s of margin for a loaded machine. */
+ *  +0.5 s before the panel's requests go pending, +3 s threshold, then the
+ *  first two heartbeat checks that find it 3 s stale, so visible at about 5 s
+ *  (7.2 s measured on a loaded machine). With the stream down the probe path
+ *  takes ~8.5 s; a 12 s block leaves margin for both. */
 const BLOCK_MS = 12_000;
 /** The banner must appear within this long of the block being fired. */
 const BANNER_APPEAR_MS = 11_000;

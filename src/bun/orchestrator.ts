@@ -48,6 +48,7 @@ import { preflightCatalogFor } from "./model-discovery.ts";
 import { OPENCODE_DEFAULT_MODEL, formatOpencodeTurnBreadcrumb, opencodeMajor, type OpencodeTransport } from "../shared/opencode.ts";
 import { importedSessionOf } from "../shared/imported-session.ts";
 import { deriveTodoProgress, summarizeTodoProgress } from "../shared/todo-progress.ts";
+import { forgetTodoRows, refreshTodoRows } from "./todo-rows-cache.ts";
 import { ISSUE_SNAPSHOT_FILENAME, normalizeIssueUrl, parseIssueUrl } from "../shared/issue-task.ts";
 import { providerRepoForDir } from "./git-provider.ts";
 import {
@@ -3702,8 +3703,9 @@ function isTodoFamilyChunk(stream: RunEvent["stream"], data: string): boolean {
  * this in try/catch too, belt-and-braces.
  */
 async function maybeUpdateTodoProgress(taskId: string): Promise<void> {
-  const events = await runs.todoRelevantEventsForTask(taskId);
-  const summary = summarizeTodoProgress(deriveTodoProgress(events));
+  // Only the rows after the last one read (todo-rows-cache.ts).
+  const rows = await refreshTodoRows(taskId, (afterId) => runs.todoRelevantEventsForTask(taskId, afterId));
+  const summary = summarizeTodoProgress(deriveTodoProgress(rows));
   // Compared with the stored summary and written in one transaction.
   await op("orchestrator.setTodoProgress", [taskId, summary]);
 }
@@ -14553,6 +14555,7 @@ export async function archiveTask(
   registeredRunTasks.delete(taskId);
   dropPendingAssistantNote(taskId);
   pendingClaudePlanCache.delete(taskId);
+  forgetTodoRows(taskId);
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
@@ -15189,6 +15192,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   registeredRunTasks.delete(taskId);
   dropPendingAssistantNote(taskId);
   pendingClaudePlanCache.delete(taskId);
+  forgetTodoRows(taskId);
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { levelAtLeast, levelRank, type RemoteLevel } from "@agetor/remote-protocol/levels";
 import { API_TOKEN, CLI_TOKEN } from "./api-config.ts";
+import { isDbWorkerError } from "./db-core/errors.ts";
 import { withGitHelperAuthority } from "./core-spawn.ts";
 import type { DevicePrincipal } from "./remote/types.ts";
 
@@ -828,17 +829,9 @@ async function gatePaths(
   return jsonResponse(body, status, opts.cors(req));
 }
 
-/**
- * A database call that failed because the database worker crashed and is
- * restarting (`DbRestartingError`) or cannot be reached (`DbUnavailableError`;
- * both in `db-rpc.ts`). Matched by name so this module stays free of the
- * database layer: `db-rpc.ts` creates both on the main thread and sets `name`.
- * A handler that catches every error to answer its own 500 rethrows these, so
- * the routes layer answers them (see {@link applyRoutePolicy}).
- */
-export function isDbWorkerError(err: unknown): err is Error {
-  return err instanceof Error && (err.name === "DbRestartingError" || err.name === "DbUnavailableError");
-}
+/** A handler that catches every error to answer its own 500 rethrows these, so
+ *  the routes layer answers them (see {@link applyRoutePolicy}). */
+export { isDbWorkerError };
 
 /** The 503 a route answers when its database call hit a worker crash, or the
  *  database is unavailable. `Retry-After: 1` goes only on a safe method (GET,

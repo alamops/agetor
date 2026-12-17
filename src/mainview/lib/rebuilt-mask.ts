@@ -63,3 +63,25 @@ export function invalidatesRebuiltSnapshot(
   if (event.id <= snapshot.maxLiveEventIdAtSnapshot) return false;
   return maskedRunIds.has(event.runId);
 }
+
+/**
+ * Did output the snapshot may not cover arrive while the rebuild was being
+ * made? The coverage boundary is the moment the panel asked for the rebuild:
+ * an event the panel had received by then was already in the transcript when
+ * the core measured it, so the snapshot holds it. An event received after it
+ * may have been appended after the core measured the file, and the snapshot
+ * would then hide it. So the snapshot is taken with `maxLiveEventIdAtSnapshot`
+ * at that boundary, and is not installed when an event already received past
+ * it would invalidate it: the live stream stays. (One still buffered is
+ * checked when it is flushed, against the same boundary.)
+ */
+export function arrivedPastRebuildBoundary(
+  snapshot: RebuiltSnapshotMeta,
+  received: Iterable<RebuiltMaskEvent>,
+  maskedRunIds: ReadonlySet<string>,
+): boolean {
+  for (const event of received) {
+    if (invalidatesRebuiltSnapshot(snapshot, event, maskedRunIds)) return true;
+  }
+  return false;
+}
