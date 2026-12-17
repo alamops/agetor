@@ -588,8 +588,7 @@ describe("isBusy is false only with nothing running, open, listed, scheduled or 
     // The task ends: its notification, then the empty list, and the session still reads idle before the follow-up turn starts.
     s.q.feed({ type: "system", subtype: "task_notification", task_id: "bg1", status: "completed" });
     s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [] });
-    await waitUntil(() => !s.h.isBusy());
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => !s.h.isBusy()); // bg1 left the list: the empty list is handled
     expect(s.h.idleForRelease?.()).toBe(false); // old code: true, and the release closed claude before its turn
     s.q.feed(state("running"));
     s.q.feed({ type: "result", subtype: "success", is_error: false, session_id: "s-1", origin: { kind: "task-notification" } });
@@ -599,7 +598,8 @@ describe("isBusy is false only with nothing running, open, listed, scheduled or 
     s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "bg2", task_type: "local_bash", description: "d" }] });
     s.q.feed({ type: "system", subtype: "task_notification", task_id: "bg2", status: "stopped" });
     s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [] });
-    await waitUntil(() => s.h.idleForRelease?.() === true);
+    await waitUntil(() => s.sdk("tasks").length === 4); // bg1, empty, bg2, empty: every record above is handled
+    expect(s.h.idleForRelease?.()).toBe(true);
     await s.h.stop();
   });
 
