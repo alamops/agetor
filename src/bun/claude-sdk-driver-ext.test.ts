@@ -1,0 +1,262 @@
+// What the Claude extensions manager asks of the driver (docs/plans/claude-mcp-plugins-parity.md §3.5, §4 T10): the view of the
+// live sessions, requests to a host, the hold that keeps an idle session for a sign-in, the requests of MCP servers that no run
+// owns, `sessionIdle`, and the launch hold in the launch options. On a real agent host with the Claude stub
+// (`claude-sdk-driver-test-util.ts`).
+
+const WINDOWS_SKIP = process.platform === "win32";
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { LaunchHostOptions } from "./host/launcher.ts";
+import { HostRequestLostError } from "./host/client.ts";
+import { ExtError } from "./claude-ext/types.ts";
+import { readStubExtEvents } from "./fixtures/claude/index.ts";
+import { rejectionOf } from "./rejection-test-util.ts";
+import { snapshotTestEnv } from "./test-data-dir.ts";
+import { setupClaudeSdkSuite } from "./claude-sdk-driver-test-util.ts";
+
+const {
+  ROOT, CONFIG, DATA, pidAlive, readRecords, tasks, runs, orchestrator, driver, promptCardsOf, interactions, newTask, until, waitColumn,
+  hostIdOf, start, restartCore, hostPidOf, untilHanging, forceDisconnect, cardOfReq, permissionAsk, idleTask, appendNotification,
+  runningRunOf, nextSeq,
+} = await setupClaudeSdkSuite(() => import("./db.ts"));
+
+const restoreEnv = snapshotTestEnv(["CLAUDE_STUB_EXT_ELICIT_FILE"]);
+afterAll(restoreEnv);
+
+/** Every `sessionIdle`, beside what the orchestrator does with the other hooks. */
+const idles: string[] = [];
+const ended: string[] = [];
+beforeAll(() => {
+  const before = driver.setSdkDriverHooks({ openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} });
+  driver.setSdkDriverHooks({
+    ...before,
+    sessionEnded: (taskId) => void ended.push(taskId),
+    sessionIdle: (taskId) => {
+      idles.push(taskId);
+      before.sessionIdle?.(taskId);
+    },
+  });
+  return () => void driver.setSdkDriverHooks(before);
+});
+const endedOf = (taskId: string): number => ended.filter((t) => t === taskId).length;
+const idlesOf = (taskId: string): number => idles.filter((t) => t === taskId).length;
+const viewOf = (taskId: string) => driver.liveSdkSessionsView().find((s) => s.taskId === taskId);
+
+async function refusal(asked: Promise<unknown>): Promise<string> {
+  const e = await rejectionOf(asked);
+  expect(e).toBeInstanceOf(ExtError);
+  return (e as ExtError).code;
+}
+
+describe.skipIf(WINDOWS_SKIP)("the live sessions", () => {
+  test("the view and sessionIdle through a turn, a lost connection and a restart of the core", async () => {
+    const id = await newTask("view", "hang __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const hostId = await hostIdOf(runId);
+    expect(viewOf(id)).toMatchObject({ harnessId: "claude-code", hostId, connected: true, turnOpen: true, finishedTurns: 0 });
+    expect(idlesOf(id)).toBe(0);
+    await orchestrator.deleteTask(id);
+    expect(viewOf(id)).toBeUndefined();
+
+    const t = await idleTask("view2");
+    await until(async () => idlesOf(t.id) > 0, 10_000, "sessionIdle after the turn");
+    const task = (await tasks.get(t.id))!;
+    const launched = readRecords(DATA, t.hostId).find((r) => r.k === "launched")!;
+    const row = viewOf(t.id)!;
+    expect(row).toEqual({ taskId: t.id, harnessId: "claude-code", hostId: t.hostId, cwd: task.workdir, connected: true, turnOpen: false, finishedTurns: 1, startedAt: launched.at });
+    expect(idlesOf(t.id)).toBe(1); // once per end of a turn, not once per record
+
+    await forceDisconnect(t.id);
+    expect(viewOf(t.id)).toMatchObject({ connected: false, turnOpen: false });
+    await until(async () => idlesOf(t.id) === 2, 20_000, "sessionIdle after the reconnect");
+
+    // a new core knows the same from the log, and the account from the run, whatever the task says now
+    const { harnesses } = await import("./db.ts");
+    const { snapshotHarnessState } = await import("./test-harness-state.ts");
+    const restoreHarnesses = snapshotHarnessState();
+    harnesses.insert({ id: "claude-second", kind: "claude-code", label: "Second", home: CONFIG });
+    await tasks.update(t.id, { agent: "claude-second" });
+    try {
+      await restartCore();
+      await until(async () => idlesOf(t.id) === 3, 20_000, "sessionIdle after the replay");
+      expect(viewOf(t.id)).toEqual(row);
+      await orchestrator.deleteTask(t.id);
+    } finally {
+      restoreHarnesses();
+    }
+  }, 120_000);
+
+  test("a message opens the turn again, and its end is told once more", async () => {
+    const t = await idleTask("again");
+    await until(async () => idlesOf(t.id) === 1, 10_000, "sessionIdle after the first turn");
+    const next = await orchestrator.sendInput(t.runId, "once more");
+    expect(next.delivered).toBe(true);
+    await until(async () => viewOf(t.id)?.finishedTurns === 2, 20_000, "the second turn");
+    await until(async () => idlesOf(t.id) === 2, 10_000, "sessionIdle after the second turn");
+    // a replay of both turns says it once, at its end
+    await restartCore();
+    await until(async () => idlesOf(t.id) > 2 && driver.__sdkSessionForTest(t.id)?.idleSince != null, 20_000, "sessionIdle after the replay");
+    expect([idlesOf(t.id), viewOf(t.id)?.finishedTurns]).toEqual([3, 2]);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  test("sdkExtRequest asks the host; with no session, or one that is gone, the request is lost", async () => {
+    const t = await idleTask("ask");
+    expect(Array.isArray(await driver.sdkExtRequest(t.id, "status", undefined, { timeoutMs: 15_000 }))).toBe(true);
+    expect(await rejectionOf(driver.sdkExtRequest("nobody", "status", undefined, { timeoutMs: 100 }))).toBeInstanceOf(HostRequestLostError);
+    await forceDisconnect(t.id);
+    expect(await rejectionOf(driver.sdkExtRequest(t.id, "status", undefined, { timeoutMs: 100 }))).toBeInstanceOf(HostRequestLostError);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle session", () => {
+  const FAR = (): number => Date.now() + 600_000;
+
+  test("a release that became due while it was held comes when the hold is cleared, and one that went idle while held is a candidate then", async () => {
+    const held = await idleTask("held");
+    const free = await idleTask("free");
+    const lapsed = await idleTask("lapsed");
+    const working = await newTask("working", "say hello");
+    driver.setSdkExtBusy(held.id, FAR());
+    const lapse = Date.now() + 500;
+    driver.setSdkExtBusy(lapsed.id, lapse);
+    expect([held.session.isIdle(), held.session.idleSince]).toEqual([false, null]);
+    const workingRun = await start(working);
+    const workingPid = await hostPidOf(await hostIdOf(workingRun));
+    driver.setSdkExtBusy(working, FAR());
+    await waitColumn(working, "review"); // its turn ends under the hold
+    const pids = await Promise.all([held, free, lapsed].map((t) => hostPidOf(t.hostId)));
+    try {
+      driver.setIdleSessionsFollow("tasks");
+      await until(async () => !pidAlive(pids[1]!), 30_000, "the session nobody holds to end");
+      expect([pidAlive(pids[0]!), pidAlive(workingPid)]).toEqual([true, true]);
+      // a hold that ran out by the clock: the next review sees it
+      await until(async () => Date.now() > lapse, 5_000, "the hold to run out");
+      await driver.reviewIdleSessions();
+      await until(async () => !pidAlive(pids[2]!), 30_000, "the session whose hold ran out to end");
+      driver.setSdkExtBusy(working, 0);
+      await until(async () => !pidAlive(workingPid), 30_000, "the session that went idle under the hold to end");
+      expect(pidAlive(pids[0]!)).toBe(true);
+      driver.setSdkExtBusy(held.id, 0);
+      await until(async () => !pidAlive(pids[0]!), 30_000, "the held session to end");
+    } finally {
+      driver.setIdleSessionsFollow("app");
+    }
+    for (const id of [held.id, free.id, lapsed.id, working]) await orchestrator.deleteTask(id);
+  }, 150_000);
+
+  test("a quit that keeps the tasks ends a held idle session too", async () => {
+    const t = await idleTask("quit");
+    const pid = await hostPidOf(t.hostId);
+    driver.setSdkExtBusy(t.id, FAR());
+    expect(endedOf(t.id)).toBe(0);
+    await driver.releaseIdleSessionsOnQuit();
+    await until(async () => !pidAlive(pid), 30_000, "the host to end");
+    await until(async () => endedOf(t.id) === 1, 10_000, "sessionEnded");
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  test("a hold never ends a turn, when it is set and when it is cleared", async () => {
+    const id = await newTask("busyturn", "hang __stub_hang__");
+    const pid = await hostPidOf(await hostIdOf(await start(id)));
+    await untilHanging(id);
+    const free = await idleTask("control");
+    const freePid = await hostPidOf(free.hostId);
+    try {
+      driver.setIdleSessionsFollow("tasks");
+      driver.setSdkExtBusy(id, FAR());
+      driver.setSdkExtBusy(id, 0);
+      await until(async () => !pidAlive(freePid), 30_000, "the idle session to end");
+      expect(pidAlive(pid)).toBe(true);
+      expect(readRecords(DATA, await hostIdOf((await runningRunOf(id))!)).some((r) => r.k === "cmd" && r.type === "stop")).toBe(false);
+    } finally {
+      driver.setIdleSessionsFollow("app");
+    }
+    await orchestrator.deleteTask(id);
+    await orchestrator.deleteTask(free.id);
+  }, 90_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("requests of MCP servers with no run to own a card", () => {
+  async function elicit(file: string, ask: Record<string, unknown>): Promise<void> {
+    writeFileSync(`${file}.tmp`, JSON.stringify(ask));
+    renameSync(`${file}.tmp`, file);
+  }
+
+  test("a form that comes between two turns is parked, told, kept through a restart, and answered to Claude", async () => {
+    const file = path.join(ROOT, "elicit.json");
+    process.env.CLAUDE_STUB_EXT_ELICIT_FILE = file;
+    const t = await idleTask("elicit").finally(() => delete process.env.CLAUDE_STUB_EXT_ELICIT_FILE);
+    await until(async () => idlesOf(t.id) === 1, 10_000, "sessionIdle after the turn");
+    expect(driver.parkedAsksOf(t.id)).toEqual([]);
+    const schema = { type: "object", properties: { project: { type: "string" } } };
+    await elicit(file, { mcp_server_name: "api", message: "Which project?", mode: "form", requested_schema: schema });
+    await until(async () => driver.parkedAsksOf(t.id).length === 1, 20_000, "the parked request");
+    const [ask] = driver.parkedAsksOf(t.id);
+    expect(ask).toEqual({ id: expect.any(String), server: "api", message: "Which project?", requestedSchema: schema });
+    expect(promptCardsOf(t.id)).toEqual([]);
+    expect(interactions.activeAskQuestionsForTask(t.id)).toEqual([]);
+    expect(idlesOf(t.id)).toBe(2); // the overview that shows it is read again
+    expect(t.session.isIdle()).toBe(false); // the user is asked something: the session is not released
+    await restartCore();
+    await until(async () => driver.parkedAsksOf(t.id).length === 1, 20_000, "the request again after the restart");
+    expect(driver.parkedAsksOf(t.id)).toEqual([ask!]);
+
+    for (const bad of [null, "accept", { action: "maybe" }, { action: "accept", content: "x" }]) expect(await refusal(driver.answerParkedAsk(t.id, ask!.id, bad))).toBe("invalid");
+    expect(await refusal(driver.answerParkedAsk(t.id, "other", { action: "accept" }))).toBe("not-found");
+    expect(await refusal(driver.answerParkedAsk("nobody", ask!.id, { action: "accept" }))).toBe("not-found");
+    const told = idlesOf(t.id);
+    await driver.answerParkedAsk(t.id, ask!.id, { action: "accept", content: { project: "one" } });
+    await until(async () => driver.parkedAsksOf(t.id).length === 0, 10_000, "the request to go");
+    await until(async () => idlesOf(t.id) > told, 10_000, "sessionIdle when it went");
+    await until(async () => readStubExtEvents(CONFIG).some((e) => e.event === "elicitation-answer"), 10_000, "Claude to get the answer");
+    expect(readStubExtEvents(CONFIG).find((e) => e.event === "elicitation-answer")).toMatchObject({ server: "api", answer: { action: "accept", content: { project: "one" } } });
+    expect(driver.__sdkSessionForTest(t.id)!.isIdle()).toBe(true);
+    expect(await refusal(driver.answerParkedAsk(t.id, ask!.id, { action: "accept" }))).toBe("not-found");
+    await orchestrator.deleteTask(t.id);
+  }, 120_000);
+
+  test("a sign-in page carries its address; a permission is not listed; one that got a card meanwhile can still be answered", async () => {
+    const t = await idleTask("parked");
+    await t.session.__injectRecordForTest(permissionAsk("perm"));
+    const link = { seq: nextSeq(), at: Date.now(), k: "ask", req: "link", kind: "elicitation", payload: { serverName: "acme", mode: "url", message: "Sign in", url: "https://acme.example.invalid/auth" } };
+    await t.session.__injectRecordForTest(link as never);
+    expect(driver.parkedAsksOf(t.id)).toEqual([{ id: "link", server: "acme", message: "Sign in", url: "https://acme.example.invalid/auth" }]);
+    expect(await refusal(driver.answerParkedAsk(t.id, "perm", { action: "accept" }))).toBe("not-found");
+    appendNotification(t.session, "parked-task");
+    await until(async () => interactions.findTmuxPromptById(cardOfReq(t.hostId, "link")) !== null, 20_000, "the card");
+    expect(driver.parkedAsksOf(t.id)).toEqual([]);
+    await driver.answerParkedAsk(t.id, "link", { action: "decline", content: { not: "sent" } });
+    await until(async () => readRecords(DATA, t.hostId).some((r) => r.k === "cmd" && r.type === "answer"), 10_000, "the answer at the host");
+    await forceDisconnect(t.id);
+    expect(await refusal(driver.answerParkedAsk(t.id, "link", { action: "decline" }))).toBe("ext-no-session");
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("the launch hold", () => {
+  const launchWith = async (extHold: unknown): Promise<NonNullable<LaunchHostOptions["claude"]>> => {
+    let options: LaunchHostOptions | null = null;
+    const args = { taskId: "t-hold", runId: "r-hold", messageId: "m", prompt: "p", cwd: ROOT, claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session: { id: crypto.randomUUID(), resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {}, ...(extHold ? { extHold } : {}) };
+    await driver.launchHostParked(args as never, (async (o: LaunchHostOptions) => {
+      options = o;
+      return { id: "h", outcome: "launched" };
+    }) as never);
+    return options!.claude!;
+  };
+
+  test("the spawn arguments carry it into the launch options: what is held, and strict", async () => {
+    const held = await launchWith({ settings: { disabledMcpjsonServers: ["acme"], deniedMcpServers: [{ serverName: "claude.ai Acme" }] }, strict: false, pending: [] });
+    expect(held.settings).toMatchObject({ disabledMcpjsonServers: ["acme"], deniedMcpServers: [{ serverName: "claude.ai Acme" }] });
+    expect(held.extraArgs ?? {}).not.toHaveProperty("strict-mcp-config");
+    const strict = await launchWith({ settings: {}, strict: true, pending: [], reason: "error" });
+    expect(strict.extraArgs).toHaveProperty("strict-mcp-config", null);
+    const none = await launchWith(undefined);
+    expect(none.settings).not.toHaveProperty("disabledMcpjsonServers");
+    expect(none.extraArgs ?? {}).not.toHaveProperty("strict-mcp-config");
+  });
+});

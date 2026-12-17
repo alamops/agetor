@@ -1,0 +1,186 @@
+/**
+ * What the Claude extensions manager says about the state it is given: words, tones and counts, with no state and no request of
+ * its own (docs/plans/claude-mcp-plugins-parity.md §3.15, §7.5). What may be done with a row is not decided here: the core sends
+ * it (`actions`, `ExtContext.scopes`).
+ */
+import type { ApprovedConnects, ExtConfigScope, ExtContext, ExtProjectAccess, Overview, ServerRow, ServerRowStatus } from "../../shared/claude-ext.ts";
+import { escapeControlChars } from "../../shared/terminal-text.ts";
+import type { ClaudeExtIntent } from "./claude-ext-store.ts";
+
+export type ExtTone = "success" | "warning" | "danger" | "muted";
+
+/** A small status badge in each tone. */
+export const EXT_TONE_CLASS: Record<ExtTone, string> = {
+  success: "bg-success/15 text-success",
+  warning: "bg-warning/15 text-warning",
+  danger: "bg-danger/15 text-danger",
+  muted: "bg-muted text-muted-foreground",
+};
+
+/* ── Sentences used in more than one place ──────────────────────────────── */
+
+/** Under "Restart session", everywhere it is offered. */
+export const RESTART_SESSION_NOTE =
+  "This ends the running Claude process and its background commands. The conversation continues with your next message.";
+
+/** Before a change of the tool list, in a session with a conversation (`ExtContext.hasConversation`). */
+export const CONVERSATION_COST_NOTE =
+  "This changes the tools of a conversation that has already started, so its next message reads the whole conversation again at full price.";
+
+/** On the on/off switch of a server. */
+export const SERVER_SWITCH_NOTE = "This applies to this repository on this account, in every task and in the terminal.";
+
+/** Why nothing of the repository is listed, and only "All my projects" is offered. Null: it is listed. */
+export const PROJECT_ACCESS_NOTE: Record<ExtProjectAccess, string | null> = {
+  listed: null,
+  account: "Open this from a task to see what its repository adds.",
+  "not-started": "Start the task once to see what this repository adds.",
+  untrusted: "Trust this folder first to see what it adds.",
+  "multi-repository": "This task has several repositories, so only “All my projects” can be changed from here.",
+};
+
+/* ── Servers ────────────────────────────────────────────────────────────── */
+
+export interface ExtStatusView {
+  tone: ExtTone;
+  label: string;
+}
+
+const STATUS_VIEW: Record<Exclude<ServerRowStatus, "approved-waiting">, ExtStatusView> = {
+  connected: { tone: "success", label: "Connected" },
+  "needs-auth": { tone: "warning", label: "Needs sign-in" },
+  failed: { tone: "danger", label: "Failed" },
+  pending: { tone: "muted", label: "Connecting" },
+  disabled: { tone: "muted", label: "Off" },
+  "held-new": { tone: "warning", label: "Needs approval" },
+  "held-changed": { tone: "warning", label: "Changed, needs approval" },
+  rejected: { tone: "muted", label: "Rejected" },
+  hidden: { tone: "muted", label: "Hidden" },
+  unidentified: { tone: "warning", label: "Choose a connector to hide" },
+  "removed-from-file": { tone: "warning", label: "Removed from the file, still running" },
+};
+
+/** Waiting for nobody is muted; waiting for the user is a warning. */
+const APPROVED_VIEW: Record<ApprovedConnects, ExtStatusView> = {
+  now: { tone: "muted", label: "Approved, connecting" },
+  "turn-end": { tone: "muted", label: "Connects when this turn ends" },
+  apply: { tone: "warning", label: "Approved, waits for “Apply now”" },
+  restart: { tone: "warning", label: "Approved, loads after “Restart session”" },
+};
+
+export function serverStatusView(row: Pick<ServerRow, "status" | "project" | "violation">): ExtStatusView {
+  if (row.violation) return { tone: "danger", label: "Running without approval" };
+  if (row.status === "approved-waiting") return APPROVED_VIEW[row.project?.connects ?? "restart"];
+  return STATUS_VIEW[row.status];
+}
+
+/* ── The manager's button ───────────────────────────────────────────────── */
+
+export interface ManagerBadge {
+  count: number;
+  tone: "warning" | "muted";
+}
+
+/**
+ * The count on the run panel's button: what waits for the user, as a warning; else the servers that are just not connected,
+ * muted; else none. The two are never added up.
+ */
+export function managerBadge(overview: Overview | null): ManagerBadge | null {
+  if (!overview || !overview.supported) return null;
+  const waiting = overview.attention.length + overview.pending.length + overview.asks.length + overview.waitingChanges;
+  if (waiting > 0) return { count: waiting, tone: "warning" };
+  return overview.quiet > 0 ? { count: overview.quiet, tone: "muted" } : null;
+}
+
+/** The button's tooltip. Its accessible name is fixed text, not this. */
+export function managerButtonTitle(overview: Overview | null): string {
+  if (overview && !overview.supported) return "Restart session to manage";
+  const title = "MCP servers, plugins and skills";
+  const badge = managerBadge(overview);
+  if (!badge) return title;
+  if (badge.tone === "warning") return `${title}: ${badge.count} ${badge.count === 1 ? "thing needs" : "things need"} you`;
+  return `${title}: ${badge.count} ${badge.count === 1 ? "server is" : "servers are"} not connected`;
+}
+
+/* ── Where a change can be kept ─────────────────────────────────────────── */
+
+/**
+ * The scopes to offer, for `ScopePicker`'s `allowed`. The core decides them; until it answered only the account's own is safe to
+ * offer. `kinds` leaves out those a form cannot use (a skill is never `local`).
+ */
+export function allowedScopes(
+  context: Pick<ExtContext, "scopes"> | null,
+  kinds: readonly ExtConfigScope[] = ["user", "local", "project"],
+): ExtConfigScope[] {
+  const offered = context?.scopes ?? ["user"];
+  return kinds.filter((k) => offered.includes(k));
+}
+
+/* ── Confirming what a slash command asked for ──────────────────────────── */
+
+export interface IntentConfirm {
+  title: string;
+  description: string;
+  confirmLabel: string;
+}
+
+/** Typed text, shown whole: a character that hides or reorders text is written out. */
+const typed = (text: string | undefined): string => `“${escapeControlChars(text ?? "")}”`;
+
+/**
+ * The confirmation an intent pre-fills. Null for `focus`, which only scrolls, and for one that names nothing to act on.
+ * `context` is the open list's, null until it was read.
+ */
+export function intentConfirm(
+  intent: ClaudeExtIntent,
+  context: Pick<ExtContext, "turnOpen" | "hasConversation" | "harnessLabel" | "email"> | null,
+): IntentConfirm | null {
+  const name = intent.focus?.trim();
+  const argument = intent.argument?.trim();
+  switch (intent.kind) {
+    case "focus":
+      return null;
+    case "reconnect":
+      return name
+        ? { title: `Reconnect ${typed(name)}?`, description: "Its connection is closed and opened again.", confirmLabel: "Reconnect" }
+        : null;
+    case "enable":
+      return name ? { title: `Switch on ${typed(name)}?`, description: SERVER_SWITCH_NOTE, confirmLabel: "Switch on" } : null;
+    case "disable":
+      return name ? { title: `Switch off ${typed(name)}?`, description: SERVER_SWITCH_NOTE, confirmLabel: "Switch off" } : null;
+    case "install":
+      return argument
+        ? {
+            title: `Install ${typed(argument)}?`,
+            description: "A plugin can add MCP servers, hooks and skills, which run on this computer with your permissions.",
+            confirmLabel: "Install",
+          }
+        : null;
+    case "marketplace-add":
+      return argument
+        ? {
+            title: "Add this marketplace?",
+            description: `Plugins from ${typed(argument)} can then be installed. Adding it installs nothing.`,
+            confirmLabel: "Add marketplace",
+          }
+        : null;
+    case "login": {
+      const account = context ? `${escapeControlChars(context.harnessLabel)}${context.email ? ` (now ${escapeControlChars(context.email)})` : ""}` : "this account";
+      return {
+        title: "Sign in to Claude?",
+        description: `This opens Claude’s sign-in page in your browser for ${account}. Sessions that are running keep the old sign-in until they are restarted.`,
+        confirmLabel: "Open in browser",
+      };
+    }
+    case "reload":
+      return {
+        title: "Reload plugins, skills and MCP servers?",
+        description: context?.turnOpen
+          ? "Claude is working, and a reload is only possible between turns. Wait until this turn ends."
+          : context?.hasConversation
+            ? "If that changes this conversation’s tools, you are asked first: its next message would read the whole conversation again at full price."
+            : "Changes made outside this session are picked up.",
+        confirmLabel: "Reload",
+      };
+  }
+}

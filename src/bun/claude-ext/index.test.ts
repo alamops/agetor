@@ -1,0 +1,297 @@
+/**
+ * index.ts (docs/plans/claude-mcp-plugins-parity.md §3.18): the modules of the manager with their real dependencies, against the
+ * database, real `ext-session` children, one real agent host and the Claude stub. What each module decides is tested beside it.
+ */
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { AppEvent } from "../../shared/types.ts";
+import { setupClaudeSdkSuite } from "../claude-sdk-driver-test-util.ts";
+import { readStubCommands, seedStubExt } from "../fixtures/claude/index.ts";
+
+const WINDOWS_SKIP = process.platform === "win32";
+
+const { ROOT, DATA, readStubLog, pidAlive, orchestrator, registry, until, workdir, idleTask } = await setupClaudeSdkSuite(() => import("../db.ts"));
+const { db, harnesses, claudeExt: store, preferences } = await import("../db.ts");
+const { snapshotHarnessState } = await import("../test-harness-state.ts");
+const { snapshotTestTasks } = await import("../test-data-dir.ts");
+const { subscribeAppEvents } = await import("../quit-guard.ts");
+const { claudeExtCensusKey } = await import("../db-core/ops/claude-ext.ts");
+const {
+  claudeExtCloseForTask, claudeExtForgetHarness, claudeExtLaunchHold, claudeExtSessionIdle, claudeExtSessionLaunched, claudeExtTaskChanged, getClaudeExt,
+} = await import("./index.ts");
+const ext = getClaudeExt();
+
+const restoreHarnesses = snapshotHarnessState();
+const restoreTasks = snapshotTestTasks(db);
+const accounts: string[] = [];
+afterAll(async () => {
+  for (const id of accounts) await ext.sessions.closeForHarness(id);
+  restoreTasks();
+  restoreHarnesses();
+});
+
+/** An account with a folder and a stub log of its own. */
+function account(id: string): { home: string; claudePids: () => number[] } {
+  const home = path.join(ROOT, id);
+  const log = path.join(ROOT, `${id}.log`);
+  mkdirSync(home);
+  writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: `${id}@example.invalid` } }));
+  seedStubExt(home, {});
+  harnesses.insert({ id, kind: "claude-code", label: `Account ${id}`, home, env: { CLAUDE_STUB_LOG: log } });
+  accounts.push(id);
+  // The sessions only: `claude mcp …` and `claude --version` are no helper sessions.
+  return { home, claudePids: () => readStubLog(log).flatMap((e) => (e.dir === "argv" && e.argv.includes("--input-format") ? [e.pid] : [])) };
+}
+
+async function taskOn(agent: string, folder: string): Promise<string> {
+  const made = await orchestrator.createTask({ title: "t", prompt: "p", agent, workdir: folder, isolation: "none" });
+  if ("error" in made) throw new Error(made.error);
+  return made.task.id;
+}
+
+/** The manager's app events from `work` on, until `enough`. */
+async function eventsDuring(work: () => void, enough: (seen: AppEvent[]) => boolean): Promise<AppEvent[]> {
+  const seen: AppEvent[] = [];
+  const stop = subscribeAppEvents((e) => void (e.type === "claude_ext_changed" && seen.push(e)));
+  try {
+    work();
+    await until(async () => enough(seen), 15_000, "the app to be told");
+    return seen;
+  } finally {
+    stop();
+  }
+}
+
+/** A process of its own with a fresh module registry: nothing of this file is loaded there. */
+function startFresh(name: string, code: string, env: Record<string, string> = {}) {
+  const dir = path.join(ROOT, `fresh-${name}`);
+  mkdirSync(path.join(dir, "home"), { recursive: true });
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|AGETOR_)/.test(k)));
+  return Bun.spawn([process.execPath, "-e", code], {
+    cwd: path.join(import.meta.dir, "../../.."),
+    env: {
+      ...inherited, NODE_ENV: "test", HOME: path.join(dir, "home"), CODEX_HOME: path.join(dir, "codex"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"),
+      AGETOR_DATA_DIR: path.join(dir, "data"), AGETOR_HARNESS_AUTO_ENABLE: "0", AGETOR_CLAUDE_BIN: process.env.AGETOR_CLAUDE_BIN!, ...env,
+    },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  });
+}
+const INDEX = JSON.stringify(path.join(import.meta.dir, "index.ts"));
+const AGENTS = JSON.stringify(path.join(import.meta.dir, "../agents.ts"));
+
+async function outcome(proc: ReturnType<typeof startFresh>): Promise<{ code: number; out: string; err: string }> {
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return { code, out, err };
+}
+
+describe("loading", () => {
+  const FOLDER = JSON.stringify(ROOT);
+  const use = `
+    const h = { id: "claude-code", kind: "claude-code", label: "C", home: null, bin: null, env: {} };
+    const hold = await index.claudeExtLaunchHold({ harness: h, cwd: ${FOLDER}, claudeVersion: "2.1.350", census: "none" });
+    console.log(JSON.stringify({ hold, same: index.getClaudeExt() === index.getClaudeExt(), bin: agents.resolveBin(h) }));
+    process.exit(0);`;
+
+  test.each([
+    ["agents.ts", `const agents = await import(${AGENTS}); const index = await import(${INDEX});`],
+    ["index.ts", `const index = await import(${INDEX}); const agents = await import(${AGENTS});`],
+  ])("%s first: both load, and the services are built once", async (name, load) => {
+    const { code, out, err } = await outcome(startFresh(name, load + use));
+    expect({ code, err: code === 0 ? "" : err }).toEqual({ code: 0, err: "" });
+    expect(JSON.parse(out)).toEqual({ hold: { settings: {}, strict: false, pending: [] }, same: true, bin: process.env.AGETOR_CLAUDE_BIN });
+  }, 30_000);
+
+  test("the kill switch holds nothing and is logged once", async () => {
+    const { code, out, err } = await outcome(startFresh("off", `
+      const index = await import(${INDEX});
+      const a = { harness: { id: "claude-code", kind: "claude-code", label: "C", home: null, bin: null, env: {} }, cwd: ${FOLDER}, claudeVersion: null, census: "run" };
+      console.log(JSON.stringify([await index.claudeExtLaunchHold(a), await index.claudeExtLaunchHold(a)]));
+      process.exit(0);`, { AGETOR_CLAUDE_EXT_HOLD: "0" }));
+    expect(code).toBe(0);
+    const off = { settings: {}, strict: false, pending: [], reason: "switched-off" };
+    expect(JSON.parse(out)).toEqual([off, off]);
+    expect(err.split("AGETOR_CLAUDE_EXT_HOLD is off")).toHaveLength(2);
+  }, 30_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
+  test("context, list, add and list again: the new server is there, its secret only in Claude's file", async () => {
+    const { home, claudePids } = account("ext-a");
+    const scope = { harness: "ext-a" };
+    expect(await ext.context(scope)).toMatchObject({ harnessId: "ext-a", email: "ext-a@example.invalid", project: "account", scopes: ["user"], stack: null });
+    expect(claudePids()).toEqual([]);
+
+    const first = await ext.servers.list(scope);
+    expect(first).toMatchObject({ context: { answeredBy: "child", claudeVersion: "2.1.350" }, servers: [], strict: null, holdOff: false });
+    expect(claudePids()).toHaveLength(1);
+
+    const secret = "Bearer not-a-real-secret";
+    const added = await ext.servers.add(scope, {
+      scope: "user",
+      name: "notes",
+      definition: { type: "http", url: "https://notes.example.invalid/mcp", headers: { Authorization: secret } },
+    });
+    expect(added).toMatchObject({ ok: true, added: ["notes"], failed: [] });
+    expect(JSON.parse(readFileSync(path.join(home, ".claude.json"), "utf8")).mcpServers.notes.headers.Authorization).toBe(secret);
+    expect(readStubCommands(home).map((c) => c.argv)).toEqual([["mcp", "add-json", "notes", "-", "--scope", "user"]]);
+
+    let listed = await ext.servers.list(scope);
+    await until(async () => (listed = await ext.servers.list(scope)).servers[0]?.status === "connected", 15_000, "the server to connect");
+    expect(listed.servers.map((s) => [s.name, s.scope])).toEqual([["notes", "user"]]);
+    expect(JSON.stringify(listed)).not.toContain(secret);
+    // The same read recorded it, so a later failure is worth a notice.
+    expect(store.seen("ext-a").map((s) => s.serverName)).toEqual(["notes"]);
+    // The other tabs, on the same account.
+    expect((await ext.skills.list(scope)).context.harnessId).toBe("ext-a");
+    expect((await ext.rules.list(scope)).context.harnessId).toBe("ext-a");
+    expect((await ext.hooks.list(scope)).context.harnessId).toBe("ext-a");
+    expect((await ext.plugins.list(scope)).context.harnessId).toBe("ext-a");
+    expect(await ext.account.get(scope)).toMatchObject({ harnessId: "ext-a", claudeVersion: "2.1.350", signIn: "none" });
+  }, 60_000);
+
+  test("a removed account leaves no process, no record of its servers and no census", async () => {
+    const { claudePids } = account("ext-gone");
+    await (await ext.sessions.accountChild("ext-gone")).call("capabilities");
+    expect(claudePids().filter(pidAlive)).toHaveLength(1);
+    store.markSeen("ext-gone", "", ["notes"], 1);
+    preferences.set(claudeExtCensusKey("ext-gone"), "{}");
+    db.run("DELETE FROM harnesses WHERE id = 'ext-gone'");
+    await claudeExtForgetHarness("ext-gone");
+    expect(claudePids().filter(pidAlive)).toEqual([]);
+    expect(store.seen("ext-gone")).toEqual([]);
+    expect(preferences.get(claudeExtCensusKey("ext-gone"))).toBeNull();
+    // The row is gone by then: what is left behind is no reason to report the removal as failed.
+    const close = spyOn(ext.sessions, "closeForHarness").mockRejectedValueOnce(new Error("boom"));
+    try {
+      await claudeExtForgetHarness("ext-gone");
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      close.mockRestore();
+    }
+  }, 60_000);
+
+  test("a core that is killed takes its helper sessions along: nothing has to be closed on quit", async () => {
+    const log = path.join(ROOT, "killed.log");
+    const core = startFresh("killed", `
+      const index = await import(${INDEX});
+      const { harnesses } = await import(${JSON.stringify(path.join(import.meta.dir, "../db.ts"))});
+      harnesses.insert({ id: "ext-k", kind: "claude-code", label: "K", home: process.env.CLAUDE_CONFIG_DIR, env: { CLAUDE_STUB_LOG: ${JSON.stringify(log)} } });
+      const child = await index.getClaudeExt().sessions.accountChild("ext-k");
+      await child.call("capabilities");
+      setInterval(() => {}, 1000);`);
+    const claude = (): number => readStubLog(log).flatMap((e) => (e.dir === "argv" ? [e.pid] : []))[0] ?? 0;
+    await until(async () => readStubLog(log).some((e) => e.dir === "out"), 30_000, "the helper session's claude to answer");
+    const helper = Number(Bun.spawnSync(["/bin/ps", "-o", "ppid=", "-p", String(claude())]).stdout.toString());
+    expect([pidAlive(claude()), pidAlive(helper)]).toEqual([true, true]);
+    expect(helper).not.toBe(core.pid);
+    // This test's own child.
+    core.kill("SIGKILL");
+    await core.exited;
+    await until(async () => !pidAlive(claude()) && !pidAlive(helper), 15_000, "the helper session and its claude to leave");
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("a task", () => {
+  test("its overview starts nothing; its repository's server is held at a launch, shown, approved and then allowed", async () => {
+    const { claudePids } = account("ext-t");
+    const folder = workdir("repo"); // trusted
+    writeFileSync(path.join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { "repo-tool": { command: "npx", args: ["tool"] } } }));
+    const task = await taskOn("ext-t", folder);
+    const scope = { task };
+    expect(await ext.notices.overview(task)).toMatchObject({ session: "none", supported: true, waitingChanges: 0, asks: [], stack: null });
+    expect(claudePids()).toEqual([]);
+
+    // No version is given, so the account's own `claude` is asked for it.
+    const launch = { harness: harnesses.get("ext-t")!, cwd: folder, claudeVersion: null, taskId: task, census: "run" as const };
+    expect(await claudeExtLaunchHold(launch)).toMatchObject({ settings: { disabledMcpjsonServers: ["repo-tool"] }, strict: false, pending: [{ name: "repo-tool" }] });
+
+    const { context, servers } = await ext.servers.list(scope);
+    expect(context).toMatchObject({ project: "listed", scopes: ["user", "local", "project"], taskId: task });
+    expect(servers.map((s) => [s.name, s.status])).toEqual([["repo-tool", "held-new"]]);
+    const { folder: shownFolder, fingerprint } = servers[0]!.project!;
+    expect(await ext.servers.approve(scope, "repo-tool", { folder: shownFolder, fingerprint })).toMatchObject({ ok: true });
+    expect(await claudeExtLaunchHold(launch)).toEqual({ settings: {}, strict: false, pending: [] });
+
+    // The folder of a task may be removed right after this.
+    const pids = claudePids();
+    expect(pids.some(pidAlive)).toBe(true);
+    await claudeExtCloseForTask(task, Promise.resolve());
+    expect(pids.filter(pidAlive)).toEqual([]);
+  }, 60_000);
+
+  test("a launch that cannot be judged starts no server at all", async () => {
+    expect(await claudeExtLaunchHold(null as never)).toEqual({ settings: {}, strict: true, pending: [], reason: "error" });
+  });
+
+  test("with a live session its host answers, and the app is told of what changed, the session's end included", async () => {
+    const t = await idleTask("ext-live");
+    const mine = (e: AppEvent): boolean => e.type === "claude_ext_changed" && e.taskId === t.id;
+    expect(await ext.context({ task: t.id })).toMatchObject({ harnessId: "claude-code", answeredBy: "live", hasConversation: true, turnOpen: false, project: "listed" });
+    expect((await ext.servers.list({ task: t.id })).context.answeredBy).toBe("live");
+    expect(await ext.notices.overview(t.id)).toMatchObject({ session: "live", supported: true, waitingChanges: 0 });
+    await ext.propagate.sessionIdle(t.id);
+
+    // The session ends, which sends no `sessionIdle`.
+    await registry.stopHost(DATA, t.hostId, { force: true });
+    await until(async () => ext.sessions.live().every((s) => s.taskId !== t.id), 20_000, "the session to end");
+    const told = await eventsDuring(() => claudeExtTaskChanged(t.id), (seen) => seen.some(mine));
+    expect(told.filter(mine)).toEqual([{ type: "claude_ext_changed", harnessId: "claude-code", taskId: t.id }]);
+    expect((await ext.notices.overview(t.id)).session).toBe("none");
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+});
+
+describe("the hooks of the driver", () => {
+  test("claudeExtTaskChanged says nothing for another agent's task or one that is gone", async () => {
+    const codex = await taskOn("codex", workdir("codex"));
+    const claude = await taskOn("claude-code", workdir("claude"));
+    const changed = spyOn(ext.notices, "changed").mockImplementation(() => {});
+    try {
+      claudeExtTaskChanged(codex);
+      claudeExtTaskChanged("gone");
+      claudeExtTaskChanged(claude);
+      // Each takes the same two reads, in order, so the first two have had theirs by the time the last one tells.
+      await until(async () => changed.mock.calls.length > 0, 5_000, "the Claude task to be told");
+      expect(changed.mock.calls).toEqual([["claude-code", claude]]);
+    } finally {
+      changed.mockRestore();
+    }
+  });
+
+  test("an idle session is caught up and its notices compared; a launch reaches both before the call returns; one failing breaks nothing", async () => {
+    const claude = await taskOn("claude-code", workdir("hooks"));
+    const { promise: teardown, reject: failTeardown } = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const spies = [
+      spyOn(ext.notices, "changed").mockImplementation((harnessId, taskId) => void calls.push(`changed ${harnessId} ${taskId === claude}`)),
+      spyOn(ext.notices, "sessionLaunched").mockImplementation(() => void calls.push("notices launched")),
+      spyOn(ext.notices, "forgetTask").mockImplementation(() => void calls.push("notices forget")),
+      spyOn(ext.propagate, "sessionIdle").mockImplementation(async () => {
+        calls.push("idle");
+        throw new Error("boom");
+      }),
+      spyOn(ext.propagate, "sessionLaunched").mockImplementation(() => void calls.push("propagate launched")),
+      spyOn(ext.propagate, "forgetTask").mockImplementation(() => void calls.push("propagate forget")),
+      spyOn(ext.sessions, "closeForTask").mockImplementation(async (...args: unknown[]) => {
+        calls.push(`close ${args[0] === claude} ${args[1] === teardown}`);
+        throw new Error("boom");
+      }),
+    ];
+    try {
+      claudeExtSessionLaunched(claude);
+      expect(calls.splice(0)).toEqual(["propagate launched", "notices launched"]);
+      claudeExtSessionIdle(claude);
+      await until(async () => calls.length === 2, 5_000, "both to be told");
+      expect(calls.splice(0).sort()).toEqual(["changed claude-code true", "idle"]);
+      await claudeExtCloseForTask(claude, teardown);
+      expect(calls.splice(0)).toEqual(["close true true", "propagate forget", "notices forget"]);
+      // What the task said while its processes were ending is forgotten too, also when the teardown failed.
+      failTeardown(new Error("boom"));
+      await teardown.catch(() => {});
+      expect(calls).toEqual(["propagate forget", "notices forget"]);
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+  });
+});

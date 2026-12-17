@@ -94,7 +94,7 @@ function bare(replay: boolean, taskId?: string): Bare {
   const file = jsonlPathFor(cwd, sessionId, CONFIG);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, "");
-  const session = new driver.SdkSession({ taskId: taskId ?? `bare-${sessionId}`, hostId: "0123456789ab", cwd, sessionId, readConfigDir: CONFIG, replay, parkAt: 0, seen: new Set() });
+  const session = new driver.SdkSession({ taskId: taskId ?? `bare-${sessionId}`, hostId: "0123456789ab", harnessId: "claude-code", cwd, sessionId, readConfigDir: CONFIG, replay, parkAt: 0, seen: new Set() });
   opened.push(session);
   return {
     session,
@@ -385,7 +385,7 @@ describe.skipIf(WINDOWS_SKIP)("S22: what Stop cancelled is not delivered", () =>
     const row = await enqueueMessage({ taskId, harnessId: null, source: "turn", raw: "cancelled mid-fold", expanded: "cancelled mid-fold" });
     if (!row) throw new Error("no row");
     expect((await claimForRun(taskId, "run-s22", { sources: ["turn"] }))?.id).toBe(row.id);
-    const s = new driver.SdkSession({ taskId, hostId: "0123456789ab", cwd: b.cwd, sessionId: b.sessionId, readConfigDir: CONFIG, replay: false, parkAt: 0, seen: new Set() });
+    const s = new driver.SdkSession({ taskId, hostId: "0123456789ab", harnessId: "claude-code", cwd: b.cwd, sessionId: b.sessionId, readConfigDir: CONFIG, replay: false, parkAt: 0, seen: new Set() });
     opened.push(s);
     const { entry, agent } = s.addRun({ runId: "run-s22", msgId: row.id, onChunk: () => {} });
     let code: number | undefined;
@@ -1015,7 +1015,7 @@ describe.skipIf(WINDOWS_SKIP)("a failed run's messages, every state in msgIds", 
       ids.push(row.id);
     }
     await markDelivered(ids[0]!, "run-states");
-    const s = new driver.SdkSession({ taskId, hostId: "0123456789ab", cwd: b.cwd, sessionId: b.sessionId, readConfigDir: CONFIG, replay: true, parkAt: 0, seen: new Set() });
+    const s = new driver.SdkSession({ taskId, hostId: "0123456789ab", harnessId: "claude-code", cwd: b.cwd, sessionId: b.sessionId, readConfigDir: CONFIG, replay: true, parkAt: 0, seen: new Set() });
     opened.push(s);
     const { agent } = s.addRun({ runId: "run-states", msgId: null, msgIds: ids, onChunk: () => {} });
     let code: number | undefined;

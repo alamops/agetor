@@ -501,6 +501,17 @@ describe("noteStatus", () => {
     expect(w.marks).toHaveLength(2);
   });
 
+  test("an account that was removed and made again is recorded again; another one is not", async () => {
+    const w = world();
+    const kept = new FakeSession(undefined, "child", "other", null);
+    await w.note([row("a", "connected")]);
+    await w.n.noteStatus(kept, [row("b", "connected")]);
+    w.n.forgetHarness("acc");
+    await w.note([row("a", "connected")]);
+    await w.n.noteStatus(kept, [row("b", "connected")]);
+    expect(w.marks).toEqual([["acc", "/repo", ["a"]], ["other", "", ["b"]], ["acc", "/repo", ["a"]]]);
+  });
+
   test("an account's helper session, with no task and no repository, records too and reports nothing", async () => {
     const w = world();
     await w.n.noteStatus(new FakeSession(undefined, "child", "acc", null), [row("a", "connected")]);

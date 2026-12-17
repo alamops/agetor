@@ -145,10 +145,11 @@ describe("§7.1: launchHost is the only function that starts a host", () => {
         return names.test(c) && spawns.test(c);
       })
       .map((f) => path.relative(SRC, f));
-    expect(both).toEqual([path.join("bun", "host", "launcher.ts")]); // the launcher is found, so the scan sees real code, and it is alone
+    // The launcher is found, so the scan sees real code. The other one starts the short `ext-session` child, checked below.
+    expect(both.sort()).toEqual([path.join("bun", "claude-ext", "session.ts"), path.join("bun", "host", "launcher.ts")]);
   });
 
-  test("only the launcher calls prepareHostRuntime, and resolveHostCommand has one other caller: the short `usage` child (P12), which starts no host", () => {
+  test("only the launcher calls prepareHostRuntime, and resolveHostCommand has two others: the `usage` child (P12) and the extensions manager's `ext-session` child, which start no host", () => {
     const callers = (name: string): string[] =>
       sources(SRC)
         .filter((f) => new RegExp(`\\b${name}\\s*\\(`).test(code(f)))
@@ -157,13 +158,17 @@ describe("§7.1: launchHost is the only function that starts a host", () => {
     // entry.ts and runtime-copy.ts define them
     expect(callers("prepareHostRuntime")).toEqual([path.join("bun", "host", "launcher.ts"), path.join("bun", "host", "runtime-copy.ts")]);
     expect(callers("resolveHostCommand")).toEqual([
+      path.join("bun", "claude-ext", "session.ts"),
       path.join("bun", "host", "entry.ts"),
       path.join("bun", "host", "launcher.ts"),
       path.join("bun", "usage", "claude-usage.ts"),
     ]);
-    // the usage child writes no launch file and no state, and has no key: it is not a host
-    const usage = code(path.join(SRC, "bun", "usage", "claude-usage.ts"));
-    expect(/\.launch|hostPaths|HostLaunch|randomBytes/.test(usage)).toBe(false);
+    // these children get no launch file and no state, and have no key: they are not hosts, and end with the core's pipe
+    for (const [file, mode] of [["usage/claude-usage.ts", "usage"], ["claude-ext/session.ts", "ext-session"]] as const) {
+      const child = code(path.join(SRC, "bun", file));
+      expect(/\.launch\b|hostPaths|HostLaunch\b|randomBytes|detached/.test(child)).toBe(false);
+      expect(child).toMatch(new RegExp(`args: \\["${mode}"`));
+    }
   });
 });
 

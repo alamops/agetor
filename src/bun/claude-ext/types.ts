@@ -42,6 +42,13 @@ export class ExtError extends Error {
   }
 }
 
+/** The host cannot be reached now. The session goes on, and so does a sign-in that is open in it. */
+export class ConnectionDownError extends ExtError {
+  constructor() {
+    super("ext-no-session", "The connection to this session is down. Try again in a moment.");
+  }
+}
+
 /* ── Sessions (session.ts) ──────────────────────────────────────────────── */
 
 /** Whoever answers for a scope: a task's live host, or a short-lived child of the host binary. */
@@ -64,6 +71,9 @@ export interface ExtSessions {
   accountChild(harnessId: string): Promise<ExtSession>;
   /** A child in the neutral folder with no deny-list. The caller closes it. */
   census(harnessId: string): Promise<ExtSession>;
+  /** A manager child of another account in the folder of `acting`, with that folder's launch hold; a switch made on a stack's
+   *  backup is made on the first account through it (§3.11). */
+  childOnAccount(harnessId: string, acting: ExtSession): Promise<ExtSession>;
   /** Live task sessions only. */
   live(filter?: { harnessIds?: string[] }): ExtSession[];
   turnOpen(session: ExtSession): boolean;
@@ -73,7 +83,9 @@ export interface ExtSessions {
    *  clearing one leaves the other. Harmless on a session that is closed. */
   holdOpen(session: ExtSession, untilMs: number, owner: "account" | `server:${string}`): void;
   close(session: ExtSession): Promise<void>;
-  closeForTask(taskId: string): Promise<void>;
+  /** The task's folder may be going: closes the children in it and resolves when their processes have gone. Until `until` settles,
+   *  either way, the task gets no session and nothing starts in its folder for it (`ext-no-session`). `until` is not waited for. */
+  closeForTask(taskId: string, until: Promise<unknown>): Promise<void>;
   closeForHarness(harnessId: string): Promise<void>;
   /** The configuration these children read has changed: each manager child of the accounts (null: of every account) is not handed
    *  out again, and is closed once nothing is being asked of it and no sign-in is open on it. `except`: the one the change was made in. */

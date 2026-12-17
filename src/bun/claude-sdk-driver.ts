@@ -24,8 +24,10 @@ import { dataDir } from "./db-path.ts";
 import { readAccountFileText } from "./no-follow.ts";
 import { isImagePath } from "../shared/attachments.ts";
 import { REFS_HEADING } from "../shared/refs.ts";
+import type { ClaudeExtOp } from "../shared/claude-ext.ts";
 import { neutralizeHarnessStackContinuationTags, wrapHarnessStackContinuation } from "../shared/harness-stack.ts";
-import { queuedInputs, runs, tasks as taskRows } from "./db-async.ts";
+import { harnesses, queuedInputs, runs, tasks as taskRows } from "./db-async.ts";
+import { ExtError, type LaunchHold, type ParkedAsk } from "./claude-ext/types.ts";
 import { buildClaudeLaunch, CLAUDE_REJECT_MESSAGE, claudeLimits, type BuildClaudeLaunchInput } from "./claude-sdk-options.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import {
@@ -51,7 +53,7 @@ import {
 import { CLAUDE_API_ERROR_STATUS_PREFIX, userLineHasHumanContent, type ParsedJsonlEvent } from "./claude-transcript.ts";
 import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { repairClaudeSettings } from "./hook-installer.ts";
-import { HostClient, HostGoneError } from "./host/client.ts";
+import { HostClient, HostGoneError, HostRequestLostError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
 import { launchWhenFree } from "./launch-wait.ts";
 import { isHostId, type ClaudeAnswer, type ClaudeControlEvent, type ClaudeTaskSummary, type HostRecord } from "./host/protocol.ts";
@@ -113,11 +115,22 @@ export interface SdkDriverHooks {
    * save it on: the task's latest run keeps it, so the next host resumes the new conversation. Fire and forget.
    */
   sessionIdChanged(taskId: string, sessionId: string): void;
+  /**
+   * The task's session can be asked for something now: no turn is open on a host that is followed live. Sent when the last
+   * turn or run ends, when a replay or a reconnect finds none open, and when a request of a server starts or stops waiting
+   * with no run to own a card (`parkedAsksOf`). Fire and forget; the receiver looks again before it acts.
+   */
+  sessionIdle?(taskId: string): void;
+  /** The host of the task's session has ended, however it did. Fire and forget. */
+  sessionEnded?(taskId: string): void;
 }
 
 let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} };
-export function setSdkDriverHooks(h: SdkDriverHooks): void {
+/** Answers the hooks there were. */
+export function setSdkDriverHooks(h: SdkDriverHooks): SdkDriverHooks {
+  const before = hooks;
   hooks = h;
+  return before;
 }
 
 let testHostEnv: Record<string, string | undefined> | undefined;
@@ -175,6 +188,8 @@ export interface SdkSpawnArgs {
   pipelineMcp?: BuildClaudeLaunchInput["pipelineMcp"];
   fast?: boolean;
   claudeVersion?: string | null;
+  /** What this session must not start before the user approved it (`claude-ext/launch-hold.ts`). */
+  extHold?: LaunchHold;
   onChunk: ChunkHandler;
   onSessionId?: (sessionId: string) => void;
   /** Asked between two tries of a launch the registry refuses: true ends the wait (Stop, delete, archive). */
@@ -351,6 +366,8 @@ export function pickIdleSessionsToRelease(idle: readonly IdleSessionView[], poli
 }
 
 async function reviewIdleSessionsOnce(): Promise<void> {
+  // A hold that ran out by the clock told nobody (`setSdkExtBusy`): look at every session again.
+  for (const s of sessions.values()) s.refreshIdle();
   const idle = [...sessions.values()].filter((s) => s.isIdle() && s.idleSince !== null);
   if (idle.length === 0) return;
   const views: IdleSessionView[] = [];
@@ -377,6 +394,8 @@ export function noteSdkTaskColumnChanged(taskId: string): void {
  * working go on. Resolves once the hosts acknowledged the commands, bounded by the caller.
  */
 export async function releaseIdleSessionsOnQuit(): Promise<number> {
+  // A sign-in the manager keeps a session for ends with the app that shows it.
+  for (const s of sessions.values()) s.setExtBusy(0);
   const idle = [...sessions.values()].filter((s) => s.isIdle());
   await Promise.all(idle.map((s) => s.releaseIfIdle()));
   return idle.length;
@@ -391,6 +410,8 @@ export { CLAUDE_CARD_LABELS, hostCardId };
 interface SessionInit {
   taskId: string;
   hostId: string;
+  /** The harness the host was started for (`harnessOfRun`). */
+  harnessId: string;
   cwd: string;
   sessionId: string;
   readConfigDir: string;
@@ -412,6 +433,7 @@ interface SessionInit {
 export class SdkSession {
   readonly taskId: string;
   readonly hostId: string;
+  readonly harnessId: string;
   readonly cwd: string;
   readonly client: HostClient;
   readonly tailer: TailerState;
@@ -427,6 +449,10 @@ export class SdkSession {
   authError: string | null = null;
   /** The host's last `state` event was not `idle`: Claude is in a turn (including one that answers a finished task). */
   hostTurnRunning = false;
+  /** When the agent was started (the `launched` record), or when this core first saw the host. */
+  startedAt = Date.now();
+  /** The turns this host has finished, the replayed ones included. */
+  finishedTurns = 0;
   /** Stop was asked: the transcript opens no continuation run any more. */
   stopping = false;
   /** The host's last `auth` result that was not ok: what the sign-in action is shown for. */
@@ -446,6 +472,8 @@ export class SdkSession {
   /** The host's last record when the client connected: records up to it are a replay. Null until known. */
   private replayUntil: number | null = null;
   private replayFinished: boolean;
+  /** The work the end of a replay queues (cards, unsent messages) is done too: `sessionIdle` waits for it. */
+  private replaySettled: boolean;
   /** Resolves when the replay reached its end or the session was dropped (boot waits for it for a host that is dead: `awaitDeadHostReplays`). */
   readonly replayDone: Promise<void>;
   private resolveReplayDone: () => void = () => {};
@@ -485,9 +513,11 @@ export class SdkSession {
   constructor(init: SessionInit) {
     this.taskId = init.taskId;
     this.hostId = init.hostId;
+    this.harnessId = init.harnessId;
     this.cwd = init.cwd;
     this.replayMode = init.replay;
     this.replayFinished = !init.replay;
+    this.replaySettled = !init.replay;
     this.replayDone = new Promise<void>((r) => {
       this.resolveReplayDone = r;
     });
@@ -629,7 +659,10 @@ export class SdkSession {
         this.replayUntil = e.lastSeq;
         this.chain = this.chain.then(() => {
           if (e.lastSeq === 0) this.finishReplay();
-          else if (this.replayFinished) this.kick();
+          else if (this.replayFinished) {
+            this.kick();
+            this.noteTurn(true);
+          }
         });
       }),
       this.client.on("disconnected", () => {
@@ -637,7 +670,7 @@ export class SdkSession {
         for (const run of this.runs) if (!run.settled) run.onChunk("status", "reconnecting to the agent host");
       }),
       this.client.on("record", (r) => {
-        this.chain = this.chain.then(() => this.handle(r)).then(() => this.noteIdle()).catch((e: unknown) => {
+        this.chain = this.chain.then(() => this.take(r)).catch((e: unknown) => {
           console.warn(`[claude-sdk-driver] handling a record of host ${this.hostId} failed:`, e);
         });
       }),
@@ -669,7 +702,10 @@ export class SdkSession {
       await this.sweepNeverSent();
       this.kick();
       this.noteIdle();
-    }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
+    }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e)).then(() => {
+      this.replaySettled = true;
+      this.noteTurn(true);
+    });
     if (!this.ended) this.watchForFile();
     this.noteHold(true);
   }
@@ -679,23 +715,83 @@ export class SdkSession {
 
   /**
    * Idle as the idle-session review counts it (docs/architecture/agent-host.md, "Idle Claude sessions"): the host is up and
-   * followed live, no turn runs, no run of ours is open, no question or permission card waits, and the host holds no work
-   * (`holdsWork`). The host decides again when it gets the `stop` with `ifIdle`, from its own state, which also counts an
-   * ambient background task.
+   * followed live, no turn runs, no run of ours is open, no question or permission waits (with a card or parked), the host
+   * holds no work (`holdsWork`), and the extensions manager does not need it (`setSdkExtBusy`). The host decides again when
+   * it gets the `stop` with `ifIdle`, from its own state, which also counts an ambient background task.
    */
   isIdle(): boolean {
     if (this.ended || this.disposed || this.stopping || !this.replayFinished || !this.sawSession) return false;
-    if (this.hostTurnRunning || this.runs.length > 0 || this.holdsWork()) return false;
+    if (this.hostTurnRunning || this.runs.length > 0 || this.parkedAsks.size > 0 || this.holdsWork()) return false;
+    if (this.extBusyUntil > Date.now()) return false;
     for (const info of hostCards.values()) if (info.session === this) return false;
     return true;
   }
 
   /** Re-read `isIdle` after a record was handled; a session that just went idle has the idle sessions reviewed. */
   noteIdle(): void {
+    if (this.refreshIdle()) void reviewIdleSessions();
+  }
+
+  /** Bring `idleSince` up to date. True when the session just went idle. */
+  refreshIdle(): boolean {
     const idle = this.isIdle();
-    if (idle === (this.idleSince !== null)) return;
+    if (idle === (this.idleSince !== null)) return false;
     this.idleSince = idle ? Date.now() : null;
-    if (idle) void reviewIdleSessions();
+    return idle;
+  }
+
+  /** The extensions manager needs the session until then (`setSdkExtBusy`). */
+  private extBusyUntil = 0;
+  setExtBusy(untilMs: number): void {
+    this.extBusyUntil = untilMs;
+    this.noteIdle();
+  }
+
+  /** A turn is open, or may be: the replay is not over yet, Claude works, or a run of ours has not settled. */
+  get turnOpen(): boolean {
+    return !this.replayFinished || this.hostTurnRunning || this.runs.some((r) => !r.settled);
+  }
+
+  /** The last answer `noteTurn` acted on. A session starts with a run, or with a replay. */
+  private turnWasOpen = true;
+  private parkedWas = "";
+  /** Say `sessionIdle` when the last open turn ended, or a request with no card came or went. `again`: say it whenever no turn is open. */
+  private noteTurn(again = false): void {
+    if (!this.replaySettled || this.disposed || this.ended || this.stopping) return;
+    const open = this.turnOpen;
+    const parked = [...this.parkedAsks.keys()].join(" ");
+    const tell = !open && (again || this.turnWasOpen || parked !== this.parkedWas);
+    this.turnWasOpen = open;
+    this.parkedWas = parked;
+    if (!tell) return;
+    try {
+      hooks.sessionIdle?.(this.taskId);
+    } catch {
+      /* the receiver's own failures are its own */
+    }
+  }
+
+  /** The requests of MCP servers that wait with no run to own a card. The replay may hold ones that were answered since. */
+  parkedServerAsks(): ParkedAsk[] {
+    if (!this.replayFinished || this.ended || this.disposed) return [];
+    return [...this.parkedAsks.values()].filter((a) => a.kind === "elicitation").map((a) => {
+      const p = rec(a.payload) ?? {};
+      const text = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+      const url = text(p.url);
+      const message = text(p.message);
+      return {
+        id: a.req,
+        server: text(p.serverName) ?? "",
+        ...(url ? { url } : {}),
+        ...(message ? { message } : {}),
+        ...(p.requestedSchema !== undefined ? { requestedSchema: p.requestedSchema } : {}),
+      };
+    });
+  }
+
+  /** Whether a server's request with this id still waits, parked or on a card it got meanwhile. */
+  serverAskWaits(req: string): boolean {
+    return this.parkedAsks.get(req)?.kind === "elicitation" || hostCards.get(hostCardId(this.hostId, req))?.kind === "elicitation";
   }
 
   /** Ask the host to end if it is still idle when it reads the command (the host decides; a busy host ignores it). */
@@ -838,6 +934,7 @@ export class SdkSession {
       onOrphan: a.onOrphan ?? null,
     };
     this.runs.push(entry);
+    this.turnWasOpen = true;
     for (const m of entry.msgIds) this.ownMessageIds.add(m);
     // An ask that waited for a run gets its card now (a continuation the transcript just opened, a run started meanwhile).
     if (this.parkedAsks.size > 0) {
@@ -1069,6 +1166,12 @@ export class SdkSession {
     return !this.replayFinished;
   }
 
+  private async take(r: HostRecord): Promise<void> {
+    await this.handle(r);
+    this.noteIdle();
+    this.noteTurn();
+  }
+
   private async handle(r: HostRecord): Promise<void> {
     if (this.disposed) return;
     this.progressAt = Date.now();
@@ -1087,6 +1190,7 @@ export class SdkSession {
       case "launched":
         this.sawLaunch = true;
         this.agentPid = r.agent.pid;
+        this.startedAt = r.at;
         // A replay reads the first conversation file from where this host's launch found its end, as the live run did (S15).
         if (this.replayMode && typeof r.transcriptStart === "number" && r.transcriptStart > 0) {
           this.transcriptStart = r.transcriptStart;
@@ -1120,6 +1224,7 @@ export class SdkSession {
         if (r.ev.ev === "dropped") await this.onDropped(r.ev.msg);
         return;
       case "turn":
+        this.finishedTurns += 1;
         await this.onTurn(r);
         return;
       case "exit":
@@ -1714,6 +1819,11 @@ export class SdkSession {
     }
     // Nothing is held by a host that is gone.
     this.noteHold();
+    try {
+      hooks.sessionEnded?.(this.taskId);
+    } catch {
+      /* the receiver's own failures are its own */
+    }
   }
 
   /** A run Stop ended: cancelled; what Claude had not read goes to the tray (P19). */
@@ -1793,7 +1903,7 @@ export class SdkSession {
 
   /** Test seam: handle a record as if the host had written it. */
   __injectRecordForTest(r: HostRecord): Promise<void> {
-    this.chain = this.chain.then(() => this.handle(r)).catch((e: unknown) => console.warn(`[claude-sdk-driver] handling an injected record failed:`, e));
+    this.chain = this.chain.then(() => this.take(r)).catch((e: unknown) => console.warn(`[claude-sdk-driver] handling an injected record failed:`, e));
     return this.chain;
   }
 }
@@ -1806,6 +1916,17 @@ async function seenFor(taskId: string): Promise<Set<string>> {
   } catch {
     return new Set();
   }
+}
+
+/**
+ * The harness a host was started for: the one on its run's row. The task's own may have been changed since, and the account of
+ * a running process never changes. With no such row (an old one was compacted), the task's latest run, then the task.
+ */
+async function harnessOfRun(runId: string | null, taskId: string): Promise<string> {
+  const run = runId ? await runs.get(runId).catch(() => null) : null;
+  const latest = run ?? (await runs.listForTask(taskId).catch(() => []))[0] ?? null;
+  const agent = latest?.agent ?? (await taskRows.get(taskId).catch(() => null))?.agent ?? "claude-code";
+  return (await harnesses.getByIdOrKind(agent).catch(() => null))?.id ?? agent;
 }
 
 /**
@@ -1907,6 +2028,7 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     backgroundTasksDisabled: user.backgroundTasksDisabled,
     firstImages,
     chrome: a.chrome === true,
+    ...(a.extHold ? { extHold: a.extHold } : {}),
   });
   return {
     dataDir,
@@ -2021,6 +2143,7 @@ async function spawnClaudeSdkLaunched(a: SdkSpawnArgs): Promise<SdkAgent> {
   const session = new SdkSession({
     taskId: a.taskId,
     hostId: launched.id,
+    harnessId: await harnessOfRun(a.runId, a.taskId),
     cwd: a.cwd,
     sessionId: a.session.id,
     readConfigDir: a.readConfigDir,
@@ -2061,6 +2184,74 @@ export function sdkSessionOpen(taskId: string): boolean {
 /** The task's open run, if a live host serves one: where a message folds. */
 export function openSdkRunOf(taskId: string): string | null {
   return liveSdkSession(taskId)?.currentRun()?.runId ?? null;
+}
+
+// -- the extensions manager (docs/plans/claude-mcp-plugins-parity.md §3.5) ----------------------------------------------
+
+/** One live session, as the extensions manager sees it. */
+export interface SdkSessionView {
+  taskId: string;
+  harnessId: string;
+  hostId: string;
+  cwd: string;
+  /** The host can be asked now. A session whose connection is down is still listed. */
+  connected: boolean;
+  turnOpen: boolean;
+  finishedTurns: number;
+  startedAt: number;
+}
+
+/** Every session whose host has not ended and is not being stopped. */
+export function liveSdkSessionsView(): SdkSessionView[] {
+  return [...sessions.values()].filter((s) => !s.ended && !s.disposed && !s.stopping).map((s) => ({
+    taskId: s.taskId,
+    harnessId: s.harnessId,
+    hostId: s.hostId,
+    cwd: s.cwd,
+    connected: s.client.connected,
+    turnOpen: s.turnOpen,
+    finishedTurns: s.finishedTurns,
+    startedAt: s.startedAt,
+  }));
+}
+
+/** Ask the host of the task's session (`HostClient.request`, with its errors). Sent once, never again. */
+export async function sdkExtRequest(taskId: string, op: ClaudeExtOp, args: unknown, opts: { timeoutMs: number }): Promise<unknown> {
+  const s = liveSdkSession(taskId);
+  if (!s || s.stopping) throw new HostRequestLostError();
+  return await s.client.request(op, args, opts);
+}
+
+/**
+ * Keep the task's session from being released as idle until `untilMs` (0: not any more): a sign-in the user has open in the
+ * browser ends in this process. Never ends anything: when the time is over the session is idle like any other.
+ */
+export function setSdkExtBusy(taskId: string, untilMs: number): void {
+  sessions.get(taskId)?.setExtBusy(untilMs);
+  void reviewIdleSessions();
+}
+
+/** The requests of MCP servers that came with no open run (a sign-in page, a form), so no card shows them. */
+export function parkedAsksOf(taskId: string): ParkedAsk[] {
+  return sessions.get(taskId)?.parkedServerAsks() ?? [];
+}
+
+/** Answer one of them, also when a run opened meanwhile and gave it a card. Throws `ExtError`. */
+export async function answerParkedAsk(taskId: string, id: string, answer: unknown): Promise<void> {
+  const a = rec(answer);
+  const action = a?.action;
+  if (!a || (action !== "accept" && action !== "decline" && action !== "cancel")) throw new ExtError("invalid", "An answer is accept, decline or cancel.");
+  const content = rec(a.content);
+  if (a.content !== undefined && !content) throw new ExtError("invalid", "The answer's fields are not an object.");
+  const s = sessions.get(taskId);
+  if (!s || !s.serverAskWaits(id)) throw new ExtError("not-found", "This request is not waiting any more.");
+  if (!s.usable) throw new ExtError("ext-no-session", "The connection to the session is down. Try again in a moment.");
+  const value: ClaudeAnswer = { action, ...(content && action === "accept" ? { content } : {}) };
+  try {
+    await s.send("answer", { req: id, value });
+  } catch {
+    throw new ExtError("ext-no-session", "The session ended before it got the answer.");
+  }
 }
 
 /** Fold a message into the run that is working: the host passes it to Claude, which reads it at its next step (F5). */
@@ -2328,6 +2519,7 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
     session = new SdkSession({
       taskId: a.taskId,
       hostId: a.hostId,
+      harnessId: await harnessOfRun(a.runId, a.taskId),
       cwd: a.cwd,
       sessionId: a.sessionId,
       readConfigDir: a.readConfigDir,
@@ -2378,9 +2570,11 @@ export async function attachIdleSdkHost(a: SdkIdleAttachArgs): Promise<{ begin: 
   if (!session || session.hostId !== a.hostId) {
     session?.disposeWithoutStopping();
     await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
+    const state = readHostState(dataDir, a.hostId);
     session = new SdkSession({
       taskId: a.taskId,
       hostId: a.hostId,
+      harnessId: await harnessOfRun(state.kind === "ok" ? state.state.runId : null, a.taskId),
       cwd: a.cwd,
       sessionId: a.sessionId,
       readConfigDir: a.readConfigDir,

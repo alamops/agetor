@@ -53,6 +53,7 @@ import { taskDirRealpath } from "../task-dir-fs.ts";
 import { connectsLive } from "./approvals.ts";
 import { cliFolderFor } from "./claude-cli.ts";
 import {
+  ConnectionDownError,
   ExtError,
   type AccountWrite,
   type AfterChange,
@@ -910,8 +911,8 @@ export function makeServers(deps: ServersDeps): Servers {
         try {
           await statusOf(flow.session);
         } catch (err) {
-          // The session is over and the sign-in with it. Any other failure is looked at again.
-          if (hasCode(err, "ext-no-session")) endFlow(key, flow);
+          // The session is over, or its task has gone, and the sign-in with it. Any other failure is looked at again.
+          if (hasCode(err, "ext-no-session", "not-found") && !(err instanceof ConnectionDownError)) endFlow(key, flow);
         }
         if (open.get(key) === flow) watch(key, flow);
       })();

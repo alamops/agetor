@@ -54,6 +54,8 @@ export interface NoticesService extends Notices {
   refresh(taskId: string): Promise<void>;
   /** The task is gone. */
   forgetTask(taskId: string): void;
+  /** The account is gone, and what was recorded for it. */
+  forgetHarness(harnessId: string): void;
 }
 
 type StatusRow = Pick<McpStatusRow, "name" | "status" | "scope">;
@@ -106,8 +108,8 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
   const facts = new Map<string, SessionFacts>();
   /** Per task, the overview last told about, and the comparison that is under way. */
   const told = new Map<string, { json: string | null; running: boolean; again: boolean }>();
-  /** Connected servers already recorded, by account and repository: a list that is polled writes nothing new. */
-  const recorded = new Map<string, string>();
+  /** Connected servers already recorded, by account, then repository: a list that is polled writes nothing new. */
+  const recorded = new Map<string, Map<string, string>>();
 
   const factsOf = (taskId: string): SessionFacts => {
     let f = facts.get(taskId);
@@ -303,11 +305,12 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     const names = rows.filter((r) => r.status === "connected").map((r) => r.name).sort();
     if (names.length === 0) return;
     const scopeKey = s.repoKey ?? "";
-    const key = JSON.stringify([s.harnessId, scopeKey]);
     const list = JSON.stringify(names);
-    if (recorded.get(key) === list) return;
+    const before = recorded.get(s.harnessId) ?? new Map<string, string>();
+    if (before.get(scopeKey) === list) return;
+    recorded.set(s.harnessId, before);
     await deps.seen.markSeen(s.harnessId, scopeKey, names, now());
-    recorded.set(key, list);
+    before.set(scopeKey, list);
   }
 
   /** Servers Claude started although they were in its launch list (E6): the one sign that a hold did not work. */
@@ -398,5 +401,7 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
       facts.delete(taskId);
       told.delete(taskId);
     },
+
+    forgetHarness: (harnessId) => void recorded.delete(harnessId),
   };
 }

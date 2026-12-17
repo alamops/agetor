@@ -30,11 +30,11 @@ import { ApiTransitError } from "./net-retry.ts";
  * What each mirror mode copies, in the exact words the docs and CLI use
  * (review S6). Safe mode skips the executable/permission-bearing settings;
  * plugins and MCP servers are the tools the feature promises, so both modes
- * mirror them.
+ * mirror them, along with the switches that say which skills and servers are on.
  */
 export const MIRROR_MODE_COPY: Record<HarnessMirrorMode, string> = {
-  full: "Full also mirrors settings hooks, permissions, status line and helper commands (Codex: notify), plus plugins and MCP servers.",
-  safe: "Safe skips settings hooks, permissions, status line and helper commands (Codex: notify); plugins and MCP servers are still mirrored.",
+  full: "Full also mirrors settings hooks, permissions, status line and helper commands (Codex: notify), plus plugins, MCP servers and the on/off switches of skills and servers.",
+  safe: "Safe skips settings hooks, permissions, status line and helper commands (Codex: notify); plugins, MCP servers and the on/off switches of skills and servers are still mirrored.",
 };
 
 export interface StackDraft {

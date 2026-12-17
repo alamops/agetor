@@ -3,6 +3,8 @@ import type {
   AgentProfile,
   AgentStatus,
   AppEvent,
+  AvailableCommand,
+  AvailableExtension,
   BackgroundStatus,
   BranchInfo,
   BranchNamingConfig,
@@ -10,6 +12,7 @@ import type {
   DbCompactResult,
   DbStats,
   DiscoveredAccount,
+  EntrySource,
   GlobalEvent,
   HarnessLimitState,
   HarnessStack,
@@ -130,6 +133,39 @@ import type {
   BundleSelection,
 } from "../../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
+import {
+  EXT_ERROR_CODES,
+  type AskAnswerRequest,
+  type ClaudeExtRoute,
+  type ClaudeExtRoutes,
+  type ConnectorAddRequest,
+  type CensusPickRequest,
+  type ExtConfigScope,
+  type ExtErrorBody,
+  type ExtErrorCode,
+  type ExtErrorExtras,
+  type ExtScope,
+  type FolderAddRequest,
+  type FolderRemoveRequest,
+  type HookAddRequest,
+  type HookRemoveRequest,
+  type HookUpdateRequest,
+  type MarketplaceAddRequest,
+  type PluginInstallRequest,
+  type PluginOptionsRequest,
+  type PluginScopeRequest,
+  type ProjectServerDecisionRequest,
+  type RuleAddRequest,
+  type RuleRemoveRequest,
+  type ServerAddRequest,
+  type ServerEditRequest,
+  type SessionApplyRequest,
+  type SkillCreateRequest,
+  type SkillImportPreviewRequest,
+  type SkillImportRequest,
+  type SkillStateRequest,
+  type AccountSignInCodeRequest,
+} from "../../shared/claude-ext.ts";
 import { ApiTransitError, fetchWithRecovery } from "./net-retry.ts";
 import { configureCoreBusy, suspendCoreBusy, trackRequest } from "./core-busy.ts";
 import { opencodeSkipBody } from "./opencode-interactions.ts";
@@ -210,28 +246,8 @@ export type {
 };
 export { commitPushPrompt } from "../../shared/types.ts";
 
-/** Where a command/extension comes from. `plugin` entries are contributed by an
- *  enabled Claude Code plugin and are namespaced `<plugin>:<name>`; `builtin`
- *  entries are baked into the harness binary (e.g. /init, /review). */
-export type EntrySource = "user" | "project" | "plugin" | "builtin";
-
-export interface AvailableCommand {
-  name: string;
-  description: string;
-  source: EntrySource;
-  kind: "command" | "skill";
-}
-
-/** An MCP server / skill / plugin surfaced by the prompt-top picker.
- *  `insert` is the token dropped into the textarea (`/name` for skills,
- *  `@name` for MCP servers and plugins). */
-export interface AvailableExtension {
-  name: string;
-  insert: string;
-  description: string;
-  source: EntrySource;
-  kind: "mcp" | "skill" | "plugin" | "agent";
-}
+// Re-exported so the pickers keep importing them from here; the one definition is in src/shared/types.ts.
+export type { AvailableCommand, AvailableExtension, EntrySource };
 
 /** Per-kind model id list from the CLI's own catalog discovery — kept fresh
  *  by the boot sweep, the periodic 15-minute re-probe, harness-status
@@ -525,6 +541,65 @@ async function dictationCall<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * A refused `/claude-ext/*` request, or a job of one that ended in a refusal. `code` is null when the answer carried none of the
+ * extension codes (a 401, a 503 while the database restarts). `extra(code)` gives the fields that code carries.
+ */
+export class ClaudeExtApiError extends ApiError {
+  readonly code: ExtErrorCode | null;
+  constructor(message: string, status: number, body: unknown) {
+    super(message, status, body);
+    this.name = "ClaudeExtApiError";
+    const raw = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
+    this.code = EXT_ERROR_CODES.find((c) => c === raw) ?? null;
+  }
+  /** The error's extra fields when its code is `code`, else null. */
+  extra<C extends keyof ExtErrorExtras>(code: C): Extract<ExtErrorBody, { code: C }> | null {
+    return this.code === code ? (this.body as Extract<ExtErrorBody, { code: C }>) : null;
+  }
+}
+
+/** What a `/claude-ext` request needs beside its route: the scope, the one path parameter, the query and the body, as the route has them. */
+type ClaudeExtCall<R extends ClaudeExtRoute> = { scope: ExtScope; signal?: AbortSignal }
+  & (R extends `${string}/:${string}` ? { param: string } : { param?: undefined })
+  & (ClaudeExtRoutes[R] extends { query: infer Q } ? { query: Q } : { query?: undefined })
+  & (ClaudeExtRoutes[R]["body"] extends undefined ? { body?: undefined } : { body: ClaudeExtRoutes[R]["body"] });
+
+/**
+ * One `/claude-ext` request; `route` is its key in `ClaudeExtRoutes`, which types all the rest. Only a GET is sent again after a
+ * dropped connection: a change whose answer was lost may have been made, so it rejects with `ApiTransitError` and the next read
+ * shows what is true.
+ */
+async function claudeExtCall<R extends ClaudeExtRoute>(route: R, call: ClaudeExtCall<R>): Promise<ClaudeExtRoutes[R]["response"]> {
+  const space = route.indexOf(" ");
+  const method = route.slice(0, space);
+  const path = route.slice(space + 1).replace(/:(?:name|id)(?=\/|$)/, () => encodeURIComponent(call.param ?? ""));
+  // Encoding leaves these as they are and the URL parser then resolves them away, so another route would be called.
+  if (call.param !== undefined && ["", ".", ".."].includes(call.param)) {
+    const error = `“${call.param}” cannot be used as a name here. Rename it where it is defined.`;
+    throw new ClaudeExtApiError(error, 400, { error, code: "invalid" });
+  }
+  const query = new URLSearchParams({ ...call.scope, ...(call.query as Record<string, string> | undefined) });
+  try {
+    return await jObject<ClaudeExtRoutes[R]["response"]>(
+      `${path}?${query.toString()}`,
+      {
+        ...(method === "GET" ? {} : { method }),
+        ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
+        ...(call.signal ? { signal: call.signal } : {}),
+      },
+      { retry: method === "GET" },
+    );
+  } catch (e) {
+    throw e instanceof ApiError ? new ClaudeExtApiError(e.message, e.status, e.body) : e;
+  }
+}
+
+/** Reads take a signal, so a list nobody looks at any more gives its connection back. */
+export interface ClaudeExtReadOpts {
+  signal?: AbortSignal;
+}
+
 function j<T>(
   path: string,
   init?: RequestInit,
@@ -567,13 +642,13 @@ async function jRequest<T>(
   return body as T;
 }
 
-/** `j` for the bundle routes, whose callers read fields off the answer:
- *  a 2xx whose body didn't parse as a JSON object (`j` resolves `null` for
- *  an unparsable one) is an answer the request lost on the way back, so it
- *  throws `ApiTransitError` — which the dialogs already word as "the
- *  connection dropped" and treat as "it may have run" — instead of letting
- *  a caller dereference `null` after an import that did commit. */
-async function bundleJ<T extends object>(
+/** `j` for the routes whose callers read fields off the answer (bundle,
+ *  `/claude-ext`): a 2xx whose body didn't parse as a JSON object (`j`
+ *  resolves `null` for an unparsable one) is an answer the request lost on the
+ *  way back, so it throws `ApiTransitError` — which the callers already word as
+ *  "the connection dropped" and treat as "it may have run" — instead of
+ *  letting one dereference `null` after a change that did commit. */
+async function jObject<T extends object>(
   path: string,
   init?: RequestInit,
   opts?: { retry?: boolean },
@@ -918,14 +993,14 @@ export const api = {
   /** The canonical bundle text for a selection, plus its counts and
    *  export-time warnings. Read-only, so a replay is harmless. */
   exportBundle: (selection: BundleSelection) =>
-    bundleJ<BundleExportResponse>("/bundle/export", { method: "POST", body: JSON.stringify(selection) }),
+    jObject<BundleExportResponse>("/bundle/export", { method: "POST", body: JSON.stringify(selection) }),
   /** Save the export to ~/Downloads (revealed in Finder) or a folder picked
    *  in the native panel. `retry: false` — a replay would write a second,
    *  numbered copy (or open a second panel). Only the folder target opens a
    *  panel, so only it suspends the busy banner. */
   saveBundle: (selection: BundleSelection, target: "downloads" | "folder") => {
     const request = () =>
-      bundleJ<BundleSaveResponse>(
+      jObject<BundleSaveResponse>(
         "/bundle/export/save",
         { method: "POST", body: JSON.stringify({ ...selection, target }) },
         { retry: false },
@@ -936,18 +1011,18 @@ export const api = {
    *  a replay would open the panel twice. */
   pickBundleFile: () =>
     withCoreBusySuspended(() =>
-      bundleJ<BundlePickResponse>("/bundle/pick-file", { method: "POST", body: "{}" }, { retry: false }),
+      jObject<BundlePickResponse>("/bundle/pick-file", { method: "POST", body: "{}" }, { retry: false }),
     ),
   /** Dry run: what importing `text` would create, rename and bind. `signal`
    *  lets the import dialog drop a preview it no longer wants (the dialog
    *  closed or got new text) instead of waiting for it to land. */
   previewBundleImport: (text: string, options: BundleImportOptions, signal?: AbortSignal) =>
-    bundleJ<BundleImportPlan>("/bundle/import/preview", { method: "POST", body: JSON.stringify({ text, options }), signal }),
+    jObject<BundleImportPlan>("/bundle/import/preview", { method: "POST", body: JSON.stringify({ text, options }), signal }),
   /** Commit an import — all or nothing. 409 `{ error, plan }` when blocked,
    *  or when the re-plan no longer matches the previewed `planFingerprint`.
    *  `retry: false` — a replay after a lost response would import twice. */
   importBundle: (text: string, options: BundleImportOptions, planFingerprint: string) =>
-    bundleJ<BundleImportResponse>(
+    jObject<BundleImportResponse>(
       "/bundle/import",
       { method: "POST", body: JSON.stringify({ text, options, planFingerprint }) },
       { retry: false },
@@ -1855,6 +1930,132 @@ export const api = {
       `/agent-discovery?${q.toString()}`,
     );
   },
+  // -- Claude extensions (docs/plans/claude-mcp-plugins-parity.md §3.13) -------------------------------------------------------
+  // One method per route. Every refusal is a `ClaudeExtApiError`. A method typed `ExtReply<…>` may answer `{ pending, jobId }`:
+  // call it through `runClaudeExtAction` (claude-ext-store.ts), which follows the job to its result.
+
+  /** Reads only: starts no session. */
+  getClaudeExtOverview: (taskId: string, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/overview", { scope: { task: taskId }, signal: opts?.signal }),
+
+  listClaudeExtServers: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/servers", { scope, signal: opts?.signal }),
+  addClaudeExtServer: (scope: ExtScope, body: ServerAddRequest) =>
+    claudeExtCall("POST /claude-ext/servers", { scope, body }),
+  editClaudeExtServer: (scope: ExtScope, name: string, body: ServerEditRequest) =>
+    claudeExtCall("PUT /claude-ext/servers/:name", { scope, param: name, body }),
+  /** `storedIn` is the row's own `scope`. */
+  removeClaudeExtServer: (scope: ExtScope, name: string, storedIn: ExtConfigScope) =>
+    claudeExtCall("DELETE /claude-ext/servers/:name", { scope, param: name, query: { scope: storedIn } }),
+  toggleClaudeExtServer: (taskId: string, name: string, enabled: boolean) =>
+    claudeExtCall("POST /claude-ext/servers/:name/toggle", { scope: { task: taskId }, param: name, body: { enabled } }),
+  reconnectClaudeExtServer: (scope: ExtScope, name: string) =>
+    claudeExtCall("POST /claude-ext/servers/:name/reconnect", { scope, param: name }),
+  startClaudeExtServerSignIn: (scope: ExtScope, name: string) =>
+    claudeExtCall("POST /claude-ext/servers/:name/sign-in", { scope, param: name }),
+  /** `url` is the address the browser ended on, pasted by the user. */
+  submitClaudeExtServerCallback: (scope: ExtScope, name: string, url: string) =>
+    claudeExtCall("POST /claude-ext/servers/:name/sign-in/callback", { scope, param: name, body: { url } }),
+  cancelClaudeExtServerSignIn: (scope: ExtScope, name: string) =>
+    claudeExtCall("POST /claude-ext/servers/:name/sign-in/cancel", { scope, param: name }),
+  signOutClaudeExtServer: (scope: ExtScope, name: string) =>
+    claudeExtCall("POST /claude-ext/servers/:name/sign-out", { scope, param: name }),
+  /** When `claude` refuses it, the error's `extra("ext-claude-failed")` may carry the page to add the connector on by hand. */
+  addClaudeExtConnector: (scope: ExtScope, body: ConnectorAddRequest) =>
+    claudeExtCall("POST /claude-ext/connectors", { scope, body }),
+  getClaudeExtCensus: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/census", { scope, signal: opts?.signal }),
+  checkClaudeExtCensus: (scope: ExtScope) =>
+    claudeExtCall("POST /claude-ext/census", { scope }),
+  pickClaudeExtConnector: (scope: ExtScope, body: CensusPickRequest) =>
+    claudeExtCall("PUT /claude-ext/census", { scope, body }),
+  approveClaudeExtProjectServer: (scope: ExtScope, name: string, body: ProjectServerDecisionRequest) =>
+    claudeExtCall("POST /claude-ext/project-servers/:name/approve", { scope, param: name, body }),
+  rejectClaudeExtProjectServer: (scope: ExtScope, name: string, body: ProjectServerDecisionRequest) =>
+    claudeExtCall("POST /claude-ext/project-servers/:name/reject", { scope, param: name, body }),
+  answerClaudeExtAsk: (taskId: string, askId: string, body: AskAnswerRequest) =>
+    claudeExtCall("POST /claude-ext/asks/:id/answer", { scope: { task: taskId }, param: askId, body }),
+
+  listClaudeExtPlugins: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/plugins", { scope, signal: opts?.signal }),
+  /** `ext-confirm-command`: send it again with the error's `hash` as `acceptCommand` once the user confirmed the command. */
+  installClaudeExtPlugin: (scope: ExtScope, body: PluginInstallRequest) =>
+    claudeExtCall("POST /claude-ext/plugins/install", { scope, body }),
+  getClaudeExtPluginDetails: (scope: ExtScope, id: string, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/plugins/:id", { scope, param: id, signal: opts?.signal }),
+  updateClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
+    claudeExtCall("POST /claude-ext/plugins/:id/update", { scope, param: id, body }),
+  enableClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
+    claudeExtCall("POST /claude-ext/plugins/:id/enable", { scope, param: id, body }),
+  disableClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
+    claudeExtCall("POST /claude-ext/plugins/:id/disable", { scope, param: id, body }),
+  uninstallClaudeExtPlugin: (scope: ExtScope, id: string, body: PluginScopeRequest) =>
+    claudeExtCall("POST /claude-ext/plugins/:id/uninstall", { scope, param: id, body }),
+  getClaudeExtPluginOptions: (scope: ExtScope, id: string, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/plugins/:id/options", { scope, param: id, signal: opts?.signal }),
+  saveClaudeExtPluginOptions: (scope: ExtScope, id: string, body: PluginOptionsRequest) =>
+    claudeExtCall("PUT /claude-ext/plugins/:id/options", { scope, param: id, body }),
+  addClaudeExtMarketplace: (scope: ExtScope, body: MarketplaceAddRequest) =>
+    claudeExtCall("POST /claude-ext/marketplaces", { scope, body }),
+  removeClaudeExtMarketplace: (scope: ExtScope, name: string) =>
+    claudeExtCall("DELETE /claude-ext/marketplaces/:name", { scope, param: name }),
+  updateClaudeExtMarketplace: (scope: ExtScope, name: string) =>
+    claudeExtCall("POST /claude-ext/marketplaces/:name/update", { scope, param: name }),
+
+  listClaudeExtSkills: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/skills", { scope, signal: opts?.signal }),
+  createClaudeExtSkill: (scope: ExtScope, body: SkillCreateRequest) =>
+    claudeExtCall("POST /claude-ext/skills", { scope, body }),
+  reloadClaudeExtSkills: (scope: ExtScope) =>
+    claudeExtCall("POST /claude-ext/skills/reload", { scope }),
+  setClaudeExtSkillState: (scope: ExtScope, name: string, body: SkillStateRequest) =>
+    claudeExtCall("PUT /claude-ext/skills/:name/state", { scope, param: name, body }),
+  previewClaudeExtSkillImport: (scope: ExtScope, body: SkillImportPreviewRequest) =>
+    claudeExtCall("POST /claude-ext/skills/import/preview", { scope, body }),
+  importClaudeExtSkills: (scope: ExtScope, body: SkillImportRequest) =>
+    claudeExtCall("POST /claude-ext/skills/import", { scope, body }),
+
+  listClaudeExtRules: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/rules", { scope, signal: opts?.signal }),
+  addClaudeExtRule: (scope: ExtScope, body: RuleAddRequest) =>
+    claudeExtCall("POST /claude-ext/rules", { scope, body }),
+  removeClaudeExtRule: (scope: ExtScope, body: RuleRemoveRequest) =>
+    claudeExtCall("POST /claude-ext/rules/remove", { scope, body }),
+  addClaudeExtFolder: (scope: ExtScope, body: FolderAddRequest) =>
+    claudeExtCall("POST /claude-ext/folders", { scope, body }),
+  removeClaudeExtFolder: (scope: ExtScope, body: FolderRemoveRequest) =>
+    claudeExtCall("POST /claude-ext/folders/remove", { scope, body }),
+  listClaudeExtHooks: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/hooks", { scope, signal: opts?.signal }),
+  addClaudeExtHook: (scope: ExtScope, body: HookAddRequest) =>
+    claudeExtCall("POST /claude-ext/hooks", { scope, body }),
+  updateClaudeExtHook: (scope: ExtScope, body: HookUpdateRequest) =>
+    claudeExtCall("POST /claude-ext/hooks/update", { scope, body }),
+  removeClaudeExtHook: (scope: ExtScope, body: HookRemoveRequest) =>
+    claudeExtCall("POST /claude-ext/hooks/remove", { scope, body }),
+  /** `backupId` comes from the answer of the edit to take back. */
+  undoClaudeExtSettings: (scope: ExtScope, backupId: string) =>
+    claudeExtCall("POST /claude-ext/settings/undo", { scope, body: { backupId } }),
+
+  getClaudeExtAccount: (scope: ExtScope, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/account", { scope, signal: opts?.signal }),
+  /** The core waits for the end itself; `signIn` of the account read says how it went. */
+  startClaudeExtAccountSignIn: (scope: ExtScope) =>
+    claudeExtCall("POST /claude-ext/account/sign-in", { scope }),
+  submitClaudeExtAccountCode: (scope: ExtScope, body: AccountSignInCodeRequest) =>
+    claudeExtCall("POST /claude-ext/account/sign-in/code", { scope, body }),
+
+  /** The guarded reload of plugins, skills and servers; `ext-held` when it would cost the conversation. */
+  reloadClaudeExt: (scope: ExtScope) =>
+    claudeExtCall("POST /claude-ext/reload", { scope }),
+  applyClaudeExtChanges: (taskId: string, mode: SessionApplyRequest["mode"]) =>
+    claudeExtCall("POST /claude-ext/session/apply", { scope: { task: taskId }, body: { mode } }),
+  restartClaudeExtSession: (taskId: string) =>
+    claudeExtCall("POST /claude-ext/session/restart", { scope: { task: taskId } }),
+  /** For `runClaudeExtAction`, which is the one place that follows a job. */
+  getClaudeExtJob: (scope: ExtScope, jobId: string, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("GET /claude-ext/jobs/:id", { scope, param: jobId, signal: opts?.signal }),
+
   /** File/directory listing for the `@` file-reference popover and
    *  highlighter — `GET /files/index`. Two modes, chosen by whether `ref` is
    *  given: with a `ref`, the server resolves tracked files at that ref via
@@ -2546,11 +2747,24 @@ export const api = {
    *  least one catalog changed — refetch `listAgentModels`/
    *  `listHarnessModels`). No type whitelist here: every `AppEvent` variant
    *  is forwarded to `onEvent` as-is, so a new variant needs no change in
-   *  this function. Live-only (no replay). */
-  subscribeAppEvents(onEvent: (e: AppEvent) => void): () => void {
-    return openEventStream(
+   *  this function. Live-only (no replay), so a consumer that keeps state fed
+   *  by these events reads it again when `onConnection(true)` fires. */
+  subscribeAppEvents(
+    onEvent: (e: AppEvent) => void,
+    /** Connection state of this one stream, each change once, `false` on unsubscribing too (`setClaudeExtStreamReady` follows it). */
+    onConnection?: (connected: boolean) => void,
+  ): () => void {
+    let connected = false;
+    const tell = (now: boolean): void => {
+      if (now === connected) return;
+      connected = now;
+      onConnection?.(now);
+    };
+    const stop = openEventStream(
       `${BASE}/app/events`,
       {
+        onOpen: () => tell(true),
+        onClose: () => tell(false),
         onMessage: (data) => {
           try {
             const parsed = JSON.parse(data);
@@ -2562,6 +2776,11 @@ export const api = {
       },
       { headers: authHeaders() },
     );
+    return () => {
+      stop();
+      // A stream that is stopped tells nobody itself, and the next one's `true` has to count as a change.
+      tell(false);
+    };
   },
 
   /** Tell the main process to quit, with the choice the user made in the

@@ -38,7 +38,7 @@ mkdirSync(process.env.HOME, { recursive: true });
 
 const { makeServers, MCP_SIGN_IN_MS } = await import("./servers.ts");
 type ServersDeps = import("./servers.ts").ServersDeps;
-const { ExtError } = await import("./types.ts");
+const { ConnectionDownError, ExtError } = await import("./types.ts");
 const { makeClaudeCli } = await import("./claude-cli.ts");
 const { makeConfigRead } = await import("./config-read.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
@@ -143,7 +143,7 @@ class Session implements ExtSession {
         if (this.authAnswer) return this.authAnswer;
         this.flows.add(a.name);
         return row.scope === "claudeai"
-          ? { authUrl: "https://connectors.example.invalid/start", callbackExpected: false, requiresUserAction: true }
+          ? { authUrl: "https://connectors.example.invalid/begin", callbackExpected: false, requiresUserAction: true }
           : { authUrl: "https://auth.example.invalid/authorize?state=state-1", callbackExpected: true, requiresUserAction: true };
       }
       case "auth-callback":
@@ -1018,15 +1018,20 @@ describe("sign-in", () => {
     expect([w.holds.size, w.timers.size, w.changes]).toEqual([0, 0, []]);
   });
 
-  test("when the session ends the sign-in is over and not looked at again; another failure is", async () => {
+  test.each(["ext-no-session", "not-found"] as const)("when the session ends (%s) the sign-in is over and not looked at again; another failure is", async (code) => {
     await servers.startSignIn(TASK, "auth");
-    w.session.fail.status = () => new ExtError("ext-busy", "later");
-    w.advance(3_000);
-    await until(() => w.session.ops("status").length === 1 && w.timers.size === 2);
-    w.session.fail.status = () => new ExtError("ext-no-session", "gone");
+    for (const [i, failure] of [new ExtError("ext-busy", "later"), new ConnectionDownError()].entries()) {
+      w.session.fail.status = () => failure;
+      w.advance(3_000);
+      await until(() => w.session.ops("status").length === i + 1 && w.timers.size === 2);
+    }
+    w.session.fail.status = () => new ExtError(code, "gone");
     w.advance(3_000);
     await until(() => w.timers.size === 0);
     expect(w.holds.size).toBe(0);
+    // A callback pasted after that is asked of whoever answers for the scope now, which knows of no sign-in.
+    w.session.flows.clear();
+    await refused(servers.submitCallback(TASK, "auth", CALLBACK), "ext-claude-failed");
   });
 
   test("an off server, a stdio server, and a claude without the request", async () => {
