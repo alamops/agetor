@@ -418,13 +418,21 @@ describe("May not have been delivered: send again and dismiss", () => {
     return (await qm.markUncertain(m.id, "codex"))!;
   }
 
+  test("send again keeps who typed the message", async () => {
+    const taskId = mkTask().id;
+    const m = await put(taskId, "mine", { typed: true });
+    await qm.claimForRun(taskId, "r");
+    await qm.markUncertain(m.id, "codex");
+    expect(await qm.sendAgain(m.id)).toMatchObject({ state: "queued", typed: true });
+  });
+
   test("send again returns an uncertain message to the queue in its place; dismiss removes it; neither touches another state", async () => {
     const taskId = mkTask().id;
     const u1 = await uncertainMessage(taskId, "u1");
     const u2 = await uncertainMessage(taskId, "u2");
     const waiting = await put(taskId, "waiting");
 
-    expect((await qm.sendAgain(u1.id))!.state).toBe("queued");
+    expect(await qm.sendAgain(u1.id)).toMatchObject({ state: "queued", typed: false });
     expect(await texts(taskId)).toEqual(["u1", "u2", "waiting"]);
     expect(await qm.dismiss(u2.id)).toBe(true);
     expect(await texts(taskId)).toEqual(["u1", "waiting"]);

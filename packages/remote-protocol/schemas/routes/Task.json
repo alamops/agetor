@@ -1661,6 +1661,10 @@
           "items": {
             "$ref": "#/definitions/TaskReference"
           }
+        },
+        "inserted": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [

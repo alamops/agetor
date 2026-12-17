@@ -50,6 +50,9 @@ export interface QueuedInput {
   raw: string;
   expanded: string;
   hidden: boolean;
+  /** Typed by the person in the desktop app or on the phone (migration 104). Only such a message is sent to Claude as
+   *  the person's own (`origin: {kind: "human"}`); everything else is unattributed. */
+  typed: boolean;
   /** Launches tried, stored before each launch. */
   attempts: number;
   /** The run whose transcript echoes the message. */
@@ -71,6 +74,8 @@ export interface EnqueueInput {
   /** Defaults to `raw`. */
   expanded?: string;
   hidden?: boolean;
+  /** The person typed it in the app or on the phone (see `QueuedInput.typed`). Never set with `hidden`. */
+  typed?: boolean;
   /** `end` (default): behind everything of the task. `front`: ahead of every
    *  message still waiting, for one handed back unread. */
   at?: "end" | "front";
@@ -86,6 +91,7 @@ type QueuedInputRow = {
   raw: string;
   expanded: string;
   hidden: number;
+  typed: number;
   attempts: number;
   echoed_run_id: string | null;
   delivered_run_id: string | null;
@@ -102,6 +108,7 @@ const toQueuedInput = (r: QueuedInputRow): QueuedInput => ({
   raw: r.raw,
   expanded: r.expanded,
   hidden: r.hidden === 1,
+  typed: r.typed === 1,
   attempts: r.attempts,
   echoedRunId: r.echoed_run_id,
   deliveredRunId: r.delivered_run_id,
@@ -257,9 +264,9 @@ export const queuedInputOps = {
             `SELECT MAX(pos) + 1 AS p FROM queued_inputs WHERE task_id = ?`,
           ).get(input.taskId)?.p ?? 0);
       ctx.conn.run(
-        `INSERT INTO queued_inputs (id, task_id, harness_id, pos, state, source, raw, expanded, hidden, attempts, created_at)
-         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, 0, ?)`,
-        [id, input.taskId, input.harnessId, pos, input.source, input.raw, input.expanded ?? input.raw, input.hidden ? 1 : 0, Date.now()],
+        `INSERT INTO queued_inputs (id, task_id, harness_id, pos, state, source, raw, expanded, hidden, typed, attempts, created_at)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, 0, ?)`,
+        [id, input.taskId, input.harnessId, pos, input.source, input.raw, input.expanded ?? input.raw, input.hidden ? 1 : 0, input.typed && !input.hidden ? 1 : 0, Date.now()],
       );
       return readRow(ctx, id);
     },

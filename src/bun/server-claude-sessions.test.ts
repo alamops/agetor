@@ -17,6 +17,7 @@ const stub = path.join(home, "agents.json");
 writeFileSync(stub, "[]");
 
 let token = "";
+let cliToken = "";
 let stop: (() => void) | null = null;
 let tasks: typeof import("./db.ts").tasks;
 
@@ -24,6 +25,7 @@ beforeAll(async () => {
   ({ tasks } = await import("./db.ts"));
   const server = await import("./server.ts");
   token = server.API_TOKEN;
+  cliToken = (await import("./api-config.ts")).CLI_TOKEN;
   process.env.AGETOR_API_PORT = "4648";
   const started = server.startApiServer() as unknown as { stop: () => void };
   stop = () => started.stop();
@@ -71,10 +73,10 @@ async function withHome<T>(fn: () => Promise<T>): Promise<T> {
 function get(p: string) {
   return fetch(`${BASE}${p}`, { headers: { authorization: `Bearer ${token}` } });
 }
-function post(p: string, body: unknown) {
+function post(p: string, body: unknown, as = token) {
   return fetch(`${BASE}${p}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${as}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
 }
@@ -136,6 +138,21 @@ test("list, recheck, import, and the imported-session start refusal", async () =
     const listedAgain = (await again.json() as { sessions: { sessionId: string }[] }).sessions;
     expect(listedAgain.some((s) => s.sessionId === "http-idle")).toBe(false);
     expect(listedAgain.some((s) => s.sessionId === "http-live")).toBe(true);
+  });
+});
+
+test("an import the CLI token asked for is not an attended task; the app's is", async () => {
+  plant("http-by-cli", path.join(home, "cli-repo"));
+  plant("http-by-app", path.join(home, "app-repo"));
+  await withHome(async () => {
+    writeFileSync(stub, "[]");
+    const attended = async (id: string, as: string): Promise<boolean> => {
+      const { results } = await (await post("/claude-sessions/import", { ids: [id] }, as)).json() as { results: { taskId?: string; error?: string }[] };
+      expect(results[0]?.error).toBeUndefined();
+      return tasks.attended(results[0]!.taskId!);
+    };
+    expect(await attended("http-by-cli", cliToken)).toBe(false);
+    expect(await attended("http-by-app", token)).toBe(true);
   });
 });
 

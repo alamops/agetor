@@ -193,6 +193,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   // S40: an in-process orchestrator or driver that starts real host processes (and, for the ACP and one-shot kinds, real stubs) of its own:
   // they pin HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and the data folder, and none may share the machine with a worker that is starting hosts too.
   "src/bun/claude-sdk-driver.test.ts",
+  "src/bun/message-authorship.test.ts",
   "src/bun/claude-sdk-driver-hosts.test.ts",
   "src/bun/claude-sdk-driver-holds.test.ts",
   "src/bun/claude-sdk-driver-boot.test.ts",

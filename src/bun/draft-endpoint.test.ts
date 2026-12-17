@@ -205,3 +205,34 @@ test("draft routes require a token", async () => {
     db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
   }
 });
+
+test("the CLI token can't write or clear a draft: the message box sends it as the person's own text", async () => {
+  const { CLI_TOKEN } = await import("./api-config.ts");
+  const id = await newTask();
+  try {
+    await call(`/tasks/${id}/draft`, { method: "PUT", body: JSON.stringify({ text: "mine" }) });
+    for (const init of [{ method: "PUT", body: JSON.stringify({ text: "a program's" }) }, { method: "DELETE" }]) {
+      const res = await call(`/tasks/${id}/draft`, { ...init, headers: { authorization: `Bearer ${CLI_TOKEN}` } });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe("desktop-only");
+    }
+    expect(tasks.get(id)!.draft).toEqual({ text: "mine", references: [] });
+  } finally {
+    db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+  }
+});
+
+test("`inserted` is kept with the draft, through a dictated append too, and only a literal true counts", async () => {
+  const id = await newTask();
+  const put = async (body: unknown) => ((await (await call(`/tasks/${id}/draft`, { method: "PUT", body: JSON.stringify(body) })).json()) as Task).draft;
+  try {
+    expect(await put({ text: "quoted", inserted: true })).toEqual({ text: "quoted", references: [], inserted: true });
+    const appended = (await (await call(`/tasks/${id}/draft/append`, { method: "POST", body: JSON.stringify({ text: "spoken" }) })).json()) as Task;
+    expect(appended.draft).toEqual({ text: "quoted\n\nspoken", references: [], inserted: true });
+    expect(await put({ text: "typed", inserted: "yes" })).toEqual({ text: "typed", references: [] });
+    // no text: the flag still covers the references (a draft saved before the flag may hold references alone, migration 104)
+    expect(await put({ text: " ", references: [{ path: "/tmp/a", isDirectory: false }], inserted: true })).toEqual({ text: " ", references: [{ path: "/tmp/a", isDirectory: false }], inserted: true });
+  } finally {
+    db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+  }
+});

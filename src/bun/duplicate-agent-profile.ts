@@ -18,6 +18,7 @@ export async function duplicateAgentProfile(
   sourceId: string,
   payload: AgentProfileInsertInput,
   copyTasks: boolean,
+  opts: { createdByCli?: boolean } = {},
 ): Promise<DuplicateAgentProfileResult | { notFound: true }> {
   const source = await agentProfiles.get(sourceId);
   if (!source) return { notFound: true };
@@ -64,7 +65,7 @@ export async function duplicateAgentProfile(
         references: t.references,
         taskType: t.taskType,
         agentProfileId: profile.id,
-      });
+      }, { createdByCli: opts.createdByCli === true });
       if ("error" in res) taskCopyErrors.push({ sourceTaskId: t.id, error: res.error });
       else copiedTasks.push(res.task);
     } catch (e) {

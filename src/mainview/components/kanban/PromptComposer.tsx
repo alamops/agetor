@@ -428,6 +428,9 @@ export function usePromptCapture(opts: {
 export interface PromptComposerProps {
   value: string;
   onChange: (next: string) => void;
+  /** A saved prompt's content is about to go into the text (called before `onChange`). A surface that tells the server the
+   *  person typed the text (`typed` / `promptTyped`) must stop saying so. */
+  onTextInserted?: () => void;
   agent: string;
   references: TaskReference[];
   onReferencesChange: (refs: TaskReference[]) => void;
@@ -643,6 +646,7 @@ export interface PromptComposerProps {
 export function PromptComposer({
   value,
   onChange,
+  onTextInserted,
   agent,
   references,
   onReferencesChange,
@@ -1151,6 +1155,7 @@ export function PromptComposer({
         savedPrompts={savedPrompts}
         value={value}
         onChange={onChange}
+        onTextInserted={onTextInserted}
         textareaRef={ref}
         placement={placement}
       />
@@ -1195,6 +1200,7 @@ export function PromptComposer({
               onPromptsOpen={reload}
               value={value}
               onChange={onChange}
+              onTextInserted={onTextInserted}
               textareaRef={ref}
               placement={placement}
               disabled={disabled || !fileScope?.dir?.trim()}
@@ -1212,6 +1218,7 @@ export function PromptComposer({
               onPromptsOpen={reload}
               value={value}
               onChange={onChange}
+              onTextInserted={onTextInserted}
               textareaRef={ref}
               placement={placement}
               align={actions ? "left" : "right"}

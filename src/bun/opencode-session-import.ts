@@ -79,6 +79,8 @@ export interface ImportOpencodeSessionsOptions {
    * and a refusal is reported in that session's result. Omitted = no gate.
    */
   gateCwd?: (cwd: string) => Promise<string | null>;
+  /** The CLI token asked for the import (`CreateTaskInternal.createdByCli`). */
+  createdByCli?: boolean;
   /** Test seam: the backfill waits here before writing events. */
   backfillGate?: Promise<void>;
   /** Slice length for the cooperative writes. Tests use `0` to yield per event. */
@@ -561,7 +563,7 @@ async function bindImportedSession(
     model: launch.model,
     effort: launch.effort,
     opencodeServer: "shared",
-  });
+  }, { createdByCli: opts?.createdByCli === true });
   if ("error" in created) return { id, error: created.error };
 
   const taskId = created.task.id;

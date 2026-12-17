@@ -110,12 +110,12 @@ export interface ParsedJsonlEvent {
    *  `dispatchLine`'s SessionState mirror, both of which read this field. */
   permissionMode?: string;
   summary?: string;
-  /** Origin tag claude stamps on *synthetic* `user` entries — messages it
-   *  injects on the user's behalf rather than the human typing them. Genuine
-   *  human prompts carry no `origin` at all, so this is effectively a marker
-   *  for "not a real turn." The only kind observed so far is
-   *  `task-notification` (background `run_in_background` Bash completions);
-   *  if claude adds more synthetic kinds, extend the filter below. */
+  /** Where a `user` entry came from. Claude stamps `task-notification` on
+   *  entries it injects itself (a background command that finished), which are
+   *  not a real turn; if it adds more synthetic kinds, extend the filter below.
+   *  `human` is the opposite: agetor stamps it on a message the person typed
+   *  (docs/architecture/agent-host.md, "Who typed a message") and Claude keeps
+   *  it on the line. Any other user message carries no `origin`. */
   origin?: { kind?: string };
   /** Claude sets this on `user` entries it injects itself (slash-command
    *  caveats, skill base-dir injections, "tool call was malformed" retries,

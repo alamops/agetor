@@ -736,8 +736,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review M22 (= M17): a Stop reaches a sessi
     const runId = started.runId;
     await waitFor(async () => (await statusOf(runId)) === "succeeded", 10_000, "the first turn to end");
     const procs = await keptSessionFor(taskId);
-    const sent = await orch.sendInput(runId, "after the old session");
+    const sent = await orch.sendInput(runId, "after the old session", { typed: true });
     expect(sent.delivered).toBe(true);
+    expect((await queued.listAllForTask(taskId)).find((m) => m.raw === "after the old session")?.typed).toBe(true);
     const stateOf = async (): Promise<string | undefined> => (await queued.listAllForTask(taskId)).find((m) => m.raw === "after the old session")?.state;
     expect(await stateOf()).toBe("queued");
     return { taskId, runId, procs, stateOf };

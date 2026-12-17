@@ -209,6 +209,8 @@ const DESKTOP_ONLY = [
   "POST /dictation/transcribe",
   "POST /dictation/warm",
   "POST /tasks/:id/draft/append",
+  "DELETE /tasks/:id/draft",
+  "PUT /tasks/:id/draft",
   "PUT /dictation/settings",
   "DELETE /terminals/:id",
   "GET /files/preview",

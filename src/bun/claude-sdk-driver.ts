@@ -18,6 +18,7 @@
  */
 
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
 import { readAccountFileText } from "./no-follow.ts";
@@ -152,6 +153,8 @@ export interface SdkSpawnArgs {
   /** The `queued_inputs` id of the prompt: also the SDK message `uuid` (P10). */
   messageId: string;
   prompt: string;
+  /** Whether the person typed the prompt (`queued_inputs.typed`); `launchHostParked` reads it from the message row. */
+  messageTyped?: boolean;
   cwd: string;
   claudeBin: string;
   /** The agent's whole environment (`pinClaudeConfigDir(buildClaudeSessionEnv(harnessEnv))`, with the core's own tokens removed). */
@@ -160,6 +163,10 @@ export interface SdkSpawnArgs {
   envConfigDir: string | null;
   /** Where claude writes its session file (`claudeReadRootsForLaunch(...).configDir`). */
   readConfigDir: string;
+  /** The folder of the account's `.claude.json` (`claudeReadRootsForLaunch(...).claudeJsonDir`). Absent: the user's Chrome default is not read. */
+  claudeJsonDir?: string;
+  /** Whether to connect Claude in Chrome (`connectsChrome`); `launchHostParked` decides it once, for every try of the launch. */
+  chrome?: boolean;
   session: { id: string; resume: boolean };
   mode: string | null;
   model: string;
@@ -957,12 +964,12 @@ export class SdkSession {
    * stays waiting, and `settled` is the command itself, which the client sends again after every reconnect and the host
    * dedupes on its id. The caller stops waiting for it; no clock ends the host (§7.8, P21).
    */
-  async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[] }): Promise<{ acked: boolean; settled: Promise<void> }> {
+  async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[]; typed?: boolean }): Promise<{ acked: boolean; settled: Promise<void> }> {
     this.ownMessageIds.add(a.msg);
     // The images of a message are the image files its references block names; the host reads each without following links and the
     // path stays in the text, so a file it cannot attach changes nothing (§3.6).
     const images = a.images ?? imagePathsOf(a.text);
-    const sending = this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(images.length > 0 ? { images } : {}) }, `prompt-${a.msg}`);
+    const sending = this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(images.length > 0 ? { images } : {}), ...(a.typed ? { typed: true } : {}) }, `prompt-${a.msg}`);
     sending.catch(() => {}); // the caller may stop waiting: a later rejection is its `settled` to handle, not an unhandled one
     let timer: ReturnType<typeof setTimeout> | undefined;
     const waited = new Promise<"waiting">((resolve) => {
@@ -1554,10 +1561,10 @@ export class SdkSession {
   }
 
   /** The message that started the run never reached this host: the same command goes to it, and it takes one id once. */
-  private sendAgain(run: RunEntry, row: { id: string; raw: string; expanded: string; hidden: boolean }): void {
+  private sendAgain(run: RunEntry, row: { id: string; raw: string; expanded: string; hidden: boolean; typed?: boolean }): void {
     // What the orchestrator sends for this row (`turnLineOf`).
     const text = row.hidden ? wrapHarnessStackContinuation(neutralizeHarnessStackContinuationTags(row.raw)) : row.expanded;
-    void this.sendPrompt({ msg: row.id, text })
+    void this.sendPrompt({ msg: row.id, text, typed: row.typed === true && !row.hidden })
       .then((sent) => sent.settled)
       .catch(async (e: unknown) => {
         // A host that is over is `exit`'s or `onGone`'s to settle, where rule 7 starts the message again.
@@ -1998,6 +2005,34 @@ export function userCommandSettings(env: Record<string, string | undefined>, con
   };
 }
 
+/**
+ * The user's Claude in Chrome "Enabled by default" (`claudeInChromeDefaultEnabled`, set by `/chrome` in the terminal). It lives in
+ * the account's global config, `.claude.json`. False when the file is missing, unreadable or says nothing: the terminal leaves
+ * Chrome off then too.
+ */
+export function userChromeDefaultEnabled(claudeJsonDir: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(readAccountFileText(path.join(claudeJsonDir, ".claude.json"), 64_000_000));
+    return !!parsed && typeof parsed === "object" && (parsed as { claudeInChromeDefaultEnabled?: unknown }).claudeInChromeDefaultEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+const EXPLICIT_OFF = /^(0|false|no|off)$/i;
+
+/**
+ * Whether a launch connects Claude in Chrome: the user's own default, for a task a person may be following (`tasks.attended`).
+ * A pipeline's step or helper and a task a program asked for with the CLI token get no browser: it is the user's own, signed
+ * in to their accounts, and nobody sees what the agent does with it. An environment that turns Chrome off
+ * (`CLAUDE_CODE_ENABLE_CFC=0`) is kept. A task that cannot be read counts as not followed.
+ */
+async function connectsChrome(a: SdkSpawnArgs): Promise<boolean> {
+  if (!a.claudeJsonDir || EXPLICIT_OFF.test((a.env.CLAUDE_CODE_ENABLE_CFC ?? "").trim())) return false;
+  if (!(await taskRows.attended(a.taskId).catch(() => false))) return false;
+  return userChromeDefaultEnabled(a.claudeJsonDir);
+}
+
 /** The launch of a host for one run: the options the SDK mode takes, from what the spawn path built. */
 function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
   const user = userCommandSettings(a.env, a.readConfigDir);
@@ -2017,6 +2052,7 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     userBashDefaultTimeoutMs: user.userBashDefaultTimeoutMs,
     backgroundTasksDisabled: user.backgroundTasksDisabled,
     firstImages,
+    chrome: a.chrome === true,
   });
   return {
     dataDir,
@@ -2026,7 +2062,7 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     argv: [a.claudeBin],
     cwd: a.cwd,
     env: a.env,
-    first: { msg: a.messageId, text: a.prompt },
+    first: { msg: a.messageId, text: a.prompt, ...(a.messageTyped ? { typed: true } : {}) },
     driver: { v: 1, kind: "claude-sdk" },
     claude,
     // No idle clock: an idle session stays until the user ends it or the idle-session review does (`reviewIdleSessions`).
@@ -2083,6 +2119,13 @@ export async function launchHostParked(
 ): Promise<{ launched: Awaited<ReturnType<typeof launchHost>>; parkAt: number }> {
   // The transcript folder is named after the directory's real path: resolve it once, disclaimed (CLAUDE.md, disclaim rule).
   await rememberClaudeCwd(a.cwd);
+  // Whether the person typed the first message: from its row, so every start path (first prompt, boot, a relaunch) agrees.
+  // A row that cannot be read counts as not typed.
+  if (a.messageTyped === undefined) {
+    const row = await queuedInputs.get(a.messageId).catch(() => null);
+    a = { ...a, messageTyped: row?.typed === true && !row.hidden };
+  }
+  if (a.chrome === undefined) a = { ...a, chrome: await connectsChrome(a) };
   let parkAt = 0;
   const launched = await launchHostWhenFree(a, (options) => {
     parkAt = a.session.resume ? resumeJsonlOffset(jsonlPathFor(a.cwd, a.session.id, a.readConfigDir)) : 0;
@@ -2168,7 +2211,7 @@ export function openSdkRunOf(taskId: string): string | null {
 }
 
 /** Fold a message into the run that is working: the host passes it to Claude, which reads it at its next step (F5). */
-export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: string; images?: string[] }): Promise<{ runId: string } | null> {
+export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: string; images?: string[]; typed?: boolean }): Promise<{ runId: string } | null> {
   const s = liveSdkSession(taskId);
   const run = s?.currentRun();
   // Stop came between the gate and here: the caller puts the message back, and the gate holds it.
@@ -2177,7 +2220,7 @@ export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: str
   try {
     // Not answered within the wait: the message goes back to waiting (the caller holds the queue), and the same command, which the
     // client keeps and the host dedupes on its id, is what the next try sends. The host is not touched.
-    const sent = await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images });
+    const sent = await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images, typed: a.typed });
     if (!sent.acked) throw new Error("the agent host did not answer in time");
   } catch (e) {
     run.msgIds.delete(a.msg);
@@ -2199,7 +2242,7 @@ export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: str
  */
 export function startRunOnLiveHost(
   taskId: string,
-  a: { runId: string; msg: string; text: string; onChunk: ChunkHandler; images?: string[]; onSessionId?: (id: string) => void },
+  a: { runId: string; msg: string; text: string; onChunk: ChunkHandler; images?: string[]; typed?: boolean; onSessionId?: (id: string) => void },
 ): { agent: SdkAgent; hostId: string; deliver: () => Promise<{ acked: boolean; settled: Promise<void> }>; abandon: () => Promise<void>; isOpen: () => boolean } | null {
   const s = liveSdkSession(taskId);
   // A continuation run the transcript opened is no reason to start another host: this run waits behind it on the same host
@@ -2209,7 +2252,7 @@ export function startRunOnLiveHost(
   return {
     agent,
     hostId: s.hostId,
-    deliver: () => s.sendPrompt({ msg: a.msg, text: a.text, images: a.images }),
+    deliver: () => s.sendPrompt({ msg: a.msg, text: a.text, images: a.images, typed: a.typed }),
     abandon: async () => {
       await s.abandonRun(entry);
     },

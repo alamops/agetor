@@ -79,8 +79,8 @@ export interface LaunchHostOptions {
   cwd: string;
   /** The agent's whole environment: exactly this, and nothing else (§3.1 rule 8). Agetor's own tokens are removed. */
   env: Record<string, string | undefined>;
-  /** The first prompt and its `queued_inputs` id. */
-  first?: { msg: string; text: string };
+  /** The first prompt, its `queued_inputs` id, and whether the person typed it. */
+  first?: { msg: string; text: string; typed?: boolean };
   /** Frozen launch options with a version; no secrets. */
   driver: unknown;
   acp?: { autoReply: AcpAutoReply; redact: string[] };

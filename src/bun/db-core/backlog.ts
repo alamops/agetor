@@ -93,7 +93,7 @@ export function makeDrafts(tasks: Tasks) {
     set(taskId: string, draft: TaskDraft | null): Task | null {
       if (draft) {
         const references = sanitizeRefs(draft.references);
-        draft = draft.text.trim() || references.length > 0 ? { text: draft.text, references } : null;
+        draft = draft.text.trim() || references.length > 0 ? { text: draft.text, references, ...(draft.inserted ? { inserted: true as const } : {}) } : null;
       }
       return tasks.update(taskId, { draft });
     },

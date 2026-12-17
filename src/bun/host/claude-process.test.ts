@@ -84,7 +84,23 @@ describe("claudeAgentEnv", () => {
       claude: { v: 1 } as never,
     });
     launch.claude = { unsetEnv: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EFFORT_LEVEL"] } as never;
-    expect(claudeAgentEnv(launch)).toEqual({ PATH: "/bin", KEEP: "1", CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" });
+    expect(claudeAgentEnv(launch)).toEqual({ PATH: "/bin", KEEP: "1", CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", CLAUDE_CODE_ARTIFACT: "1" });
+  });
+});
+
+describe("claudeAgentEnv and the Artifacts tools", () => {
+  test("CLAUDE_CODE_ARTIFACT=1 is set, so the SDK session has the Artifacts tools the terminal has", () => {
+    const launch = makeLaunch("0123456789ab", { env: { PATH: "/bin" } });
+    launch.claude = { unsetEnv: [] } as never;
+    expect(claudeAgentEnv(launch).CLAUDE_CODE_ARTIFACT).toBe("1");
+  });
+
+  test("a value the user's environment gives is kept, an explicit 0 included; a blank one is replaced", () => {
+    for (const [given, want] of [["0", "0"], ["1", "1"], ["", "1"], ["  ", "1"]] as const) {
+      const launch = makeLaunch("0123456789ab", { env: { PATH: "/bin", CLAUDE_CODE_ARTIFACT: given } });
+      launch.claude = { unsetEnv: [] } as never;
+      expect(claudeAgentEnv(launch).CLAUDE_CODE_ARTIFACT).toBe(want);
+    }
   });
 });
 

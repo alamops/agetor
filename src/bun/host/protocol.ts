@@ -27,7 +27,7 @@ export interface HostLaunch {
   cwd: string;
   env: Record<string, string>;
   disclaim: { on: boolean; bin: string | null }; // absolute, resolved by the core
-  first?: { msg: string; text: string }; // first prompt and its queued_inputs id
+  first?: { msg: string; text: string; typed?: boolean }; // first prompt, its queued_inputs id, and whether the person typed it
   driver: unknown; // frozen launch options, with a version; no secrets
   acp?: { autoReply: AcpAutoReply; redact: string[] };
   claude?: ClaudeLaunch; // SDK options; no environment
@@ -308,6 +308,8 @@ export interface ClaudePromptCommand extends HostCommand {
   text: string;
   priority?: "now" | "next" | "later";
   images?: string[];
+  /** The person typed it in the app or on the phone (`queued_inputs.typed`): Claude gets it as `origin: {kind: "human"}`. */
+  typed?: boolean;
 }
 
 /** `cmd answer`: `req` is the `ask` record's `req`; `value` depends on the ask's kind. An answer for a request

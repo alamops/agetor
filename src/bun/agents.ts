@@ -4543,6 +4543,7 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
   const fast = opts.speed === "fast"
     && DISCOVERED_SPEED_KINDS.has("claude-code")
     && getDiscoveredModels("claude-code").some((m) => m.id === opts.model && m.fast === true);
+  const readRoots = claudeReadRootsForLaunch(launch);
   return await spawnClaudeSdk({
     taskId,
     runId,
@@ -4553,7 +4554,8 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
     claudeBin,
     env: agentEnv,
     envConfigDir: unsetConfigDir ? null : (launch.env.CLAUDE_CONFIG_DIR ?? null),
-    readConfigDir: claudeReadRootsForLaunch(launch).configDir,
+    readConfigDir: readRoots.configDir,
+    claudeJsonDir: readRoots.claudeJsonDir,
     session: { id: sessionId, resume },
     mode: opts.mode ?? defaultModeFor(harness.kind),
     model: toClaudeModelArg(model),

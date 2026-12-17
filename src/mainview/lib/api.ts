@@ -102,6 +102,7 @@ import type {
   TaskEventsReplayMeta,
   TaskGitStatus,
   TaskTeardownPreview,
+  TaskDraft,
   TaskReference,
   TaskType,
   TerminalTab,
@@ -1902,6 +1903,8 @@ export const api = {
   createTask: (input: {
     title: string;
     prompt: string;
+    /** The person typed the prompt (New Task only). Never set for a prompt the app composed from an issue or a PR. */
+    promptTyped?: boolean;
     /** Harness id — see `listHarnesses()`. Built-in ids are `claude-code` / `codex`. */
     agent: string;
     workdir: string;
@@ -1949,7 +1952,8 @@ export const api = {
   /** `opts.retry: false` for an account-switch PATCH: the core copies the
    *  transcript before answering, and a replay after a lost response would
    *  copy it twice (same reason as `switchTaskAccount`). */
-  updateTask: (id: string, patch: Partial<Task>, opts?: { retry?: boolean }) =>
+  /** `promptTyped`: the person typed this edit of the prompt (it keeps a typed prompt theirs, never makes another one so). */
+  updateTask: (id: string, patch: Partial<Task> & { promptTyped?: boolean }, opts?: { retry?: boolean }) =>
     j<Task>(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify(patch) }, opts),
   moveTask: (id: string, column: ColumnId) =>
     j<Task>(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify({ column }) }),
@@ -2095,7 +2099,11 @@ export const api = {
     j<{ cancelled: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
   // Mirrors the orchestrator's `SendInputResult` (src/bun/orchestrator.ts) —
   // keep the two in sync.
-  sendRunInput: (runId: string, line: string) =>
+  //
+  // `typed: true` only for text the person typed in the message box: Claude then gets it as their own words. Never for
+  // text the app wrote or quoted (Commit & push, Resolve conflicts, diff lines, saved drafts)
+  // (docs/architecture/agent-host.md, "Who typed a message").
+  sendRunInput: (runId: string, line: string, opts: { typed?: boolean } = {}) =>
     // retry: false — a replay would paste a duplicate message into a live
     // agent session.
     j<
@@ -2108,7 +2116,7 @@ export const api = {
       | { delivered: false; reason: string }
     >(
       `/runs/${runId}/input`,
-      { method: "POST", body: JSON.stringify({ line }) },
+      { method: "POST", body: JSON.stringify(opts.typed ? { line, typed: true } : { line }) },
       { retry: false },
     ),
   /** Bumps the task's read watermark to its latest assistant event, clearing
@@ -2214,7 +2222,7 @@ export const api = {
 
   // Composer draft — the single unsent text+refs autosaved from the task
   // details modal. Every mutation returns the full updated Task.
-  setTaskDraft: (taskId: string, draft: { text: string; references: TaskReference[] }) =>
+  setTaskDraft: (taskId: string, draft: TaskDraft) =>
     j<Task>(`/tasks/${taskId}/draft`, {
       method: "PUT",
       body: JSON.stringify(draft),
