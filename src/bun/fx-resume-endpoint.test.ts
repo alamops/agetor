@@ -304,32 +304,38 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/fx-auto-resume — a paused 
   expect(second.status).toBe(400);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — two truly concurrent requests on the same paused task → exactly one 200 {ok:true}, the other 409 'already in flight'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — two truly concurrent resumes of the same paused task → exactly one ok, the other 409 'already in flight'", async () => {
   const taskId = await newFxTask(` ${FAKE_FX_RECOVERY_PROMPT_MARKER}`);
   const started = await startTask(taskId);
   if ("error" in started) throw new Error(started.error);
   const firstRunId = "runId" in started ? started.runId : "";
   const firstRun = await waitForRunSettled(firstRunId, 5000);
   expect(firstRun.status).toBe("failed");
+  // The pause arms a 300 ms auto-resume; clear it so it cannot take the claim
+  // ahead of the two resumes below.
+  const { resumeFxRecovery, stopFxAutoResumeTimers } = await import("./orchestrator.ts");
+  stopFxAutoResumeTimers();
 
-  // Fired together via Promise.all (not sequentially) — resumeFxRecovery's
-  // `resumingTaskIds` claim is taken synchronously, before any `await`, so
-  // whichever request's handler starts executing first wins the claim before
-  // the second one can observe the pause as still resumable; the loser sees
-  // the claim already held and is refused with 409, never the "no paused
-  // response" 400 the sequential happy-path test above has to tolerate as a
-  // theoretical alternative.
-  const [a, b] = await Promise.all([fxResume(taskId), fxResume(taskId)]);
-  const statuses = [a.status, b.status].sort();
-  expect(statuses).toEqual([200, 409]);
-
-  const winner = a.status === 200 ? a : b;
-  const loser = a.status === 200 ? b : a;
-  const winnerBody = await winner.json();
-  expect(winnerBody.ok).toBe(true);
-  expect(typeof winnerBody.runId).toBe("string");
-  const loserBody = await loser.json();
-  expect(loserBody.error).toMatch(/already in flight/);
+  // Both resumes are started in the same tick, which is what makes them truly
+  // concurrent: `resumingTaskIds` is claimed synchronously, before any
+  // `await`, so the second sees the claim held and is refused with 409. Two
+  // HTTP requests fired together do not overlap like this: under the
+  // in-process database the first handler can run to its end before the
+  // second request is read off its socket, and the second then sees the
+  // finished resume instead (409 "a turn is already in flight", or 400 "no
+  // paused response" once that turn has ended), never the claim. The route
+  // returns `resumeFxRecovery`'s status and error as they are (`server.ts`).
+  const [a, b] = await Promise.all([resumeFxRecovery(taskId), resumeFxRecovery(taskId)]);
+  const winner = a.ok ? a : b;
+  const loser = a.ok ? b : a;
+  expect(winner.ok).toBe(true);
+  if (!winner.ok) throw new Error(winner.error);
+  expect(typeof winner.runId).toBe("string");
+  expect(loser.ok).toBe(false);
+  if (loser.ok) throw new Error("both resumes went through");
+  expect(loser.status).toBe(409);
+  expect(loser.error).toMatch(/already in flight/);
+  const winnerBody = { runId: winner.runId };
 
   // Drain the winning continue turn so its timers don't leak into a later test.
   await waitForRunSettled(winnerBody.runId, 3000);

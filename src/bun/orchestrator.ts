@@ -3518,6 +3518,24 @@ async function startTaskInner(
   // D-19: an OpenCode turn opens with a persisted breadcrumb naming the CLI
   // line, server mode, model, effort and mode it actually launches with.
   if (harness.kind === "opencode") writeOpencodeTurnOpening(onChunk, harness, task, status.version);
+  // The run's opening lines take their place in its queue now, before the agent is launched: a fast agent's first output
+  // reaches the run's queue while the spawn below is still settling, and a line queued after that would land behind it in
+  // one run and ahead of it in another (a run reattached after a restart). A stored `null` mode doesn't spawn as a literal
+  // "auto" for every kind (Phase 8 review #3) — `buildCommand` resolves it to the default: `yolo` for fx, since
+  // `AGENT_OPTIONS.fx.modes[0]` is "Full access", and for antigravity the default of the harness's sign-in class. Mirror
+  // that same resolution here (`defaultModeForHarness`) so the opening breadcrumb reports what actually launched.
+  // Persisted (and sent with its row id) so a stream resumed after a reconnect sees it exactly once, like the drift lines.
+  // A Stop already recorded for this run (one taken during the start's claim, adopted above) means nothing will launch:
+  // the run says only why it was cancelled, with no opening lines.
+  const opening = pendingCancelRunIds.has(runId) ? [] : [
+    saveStatusLineQuietly(
+      runId,
+      taskId,
+      `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
+    ),
+    ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
+    ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
+  ];
 
   // Everything from here on — the actual spawn and everything that depends
   // on its result — runs as a detached continuation raced against
@@ -3534,6 +3552,9 @@ async function startTaskInner(
   claimTransferred = true;
   const continuation: Promise<{ ok: true } | { ok: false; message: string }> = (async () => {
     try {
+      // The opening lines are committed before the host is launched, so a core that dies once the agent is running
+      // still finds them; a Stop that lands meanwhile is recorded and refuses or ends the launch below.
+      await Promise.all(opening);
       const { agent, message } = await spawnAgentOrFail(spawnArgs);
       if (!agent) {
         // Consume a Stop that landed while the spawn was in flight (see
@@ -3593,28 +3614,9 @@ async function startTaskInner(
       }
 
       registerActiveRun(runId, taskId, fresh, agent);
-      // A stored `null` mode doesn't spawn as a literal "auto" for every
-      // kind (Phase 8 review #3) — `buildCommand` resolves it to the default:
-      // `yolo` for fx, since `AGENT_OPTIONS.fx.modes[0]` is "Full access", and
-      // for antigravity the default of the harness's sign-in class. Mirror
-      // that same resolution here (`defaultModeForHarness`) so the opening
-      // breadcrumb reports what actually launched. Persisted (and sent with
-      // its row id) so a stream resumed after a reconnect sees it exactly
-      // once, like the drift lines below. Each line takes its place in the
-      // run's queue right here, so they land in this order ahead of anything
-      // the run writes later, and the done handler is attached with nothing
-      // awaited since the run registered.
-      const opening = [
-        saveStatusLineQuietly(
-          runId,
-          taskId,
-          `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
-        ),
-        ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
-        ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
-      ];
+      // The opening lines were committed before the spawn (above); the done handler is attached with nothing awaited
+      // since the run registered.
       attachDoneHandler(runId, taskId, agent);
-      await Promise.all(opening);
       return { ok: true as const };
     } catch (err) {
       // `spawnAgentOrFail` never throws (it catches internally and already

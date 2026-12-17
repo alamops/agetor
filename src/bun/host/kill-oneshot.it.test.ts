@@ -274,12 +274,12 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: one-shot kinds on a r
 
         H.openGate(gate);
         await H.untilReview(id);
-        // The one difference from an uninterrupted run: the informational `started — isolation: ...` row is written by the core that
-        // started the run, after the launch, and that core died before it. Every other row, id and state is the same.
+        // The same as an uninterrupted run, the informational `started — isolation: ...` row included: the core that started the
+        // run queues it before the launch, so it is saved before that core dies and ahead of the agent's first line.
         const base = (await uninterrupted())[kind] as { events: Array<[string, string, string | null]> };
         const startedRow = (e: [string, string, string | null]): boolean => e[0] === "status" && e[1].startsWith("started \u2014 isolation");
         expect(base.events.filter(startedRow)).toHaveLength(1);
-        expect(await H.outcomeOf(id)).toEqual({ ...base, events: base.events.filter((e) => !startedRow(e)) });
+        expect(await H.outcomeOf(id)).toEqual(base);
         expect(H.exitRows(id)).toHaveLength(1);
         expect(H.oneshotLaunchesOf(`work-${kind} __kill1_gate_${gate}__`)).toBe(1);
         expect((await H.settledPosts(id)).map((p) => p.kind)).toEqual(["succeeded"]);
