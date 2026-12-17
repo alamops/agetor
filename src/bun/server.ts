@@ -1,4 +1,4 @@
-import { answerHostPrompt, answerHostQuestions, hostCardOf, noteSdkTaskColumnChanged, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
+import { answerHostPrompt, answerHostQuestions, hostCardOf, noteSdkTaskColumnChanged } from "./claude-sdk-driver.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -4805,8 +4805,6 @@ export function startApiServer(
             const next = parseKeepAwakePreference(body.value);
             await preferences.set(KEEP_AWAKE_PREF, next);
             applyKeepAwakePreferenceWrite(next, (m) => console.log(m));
-            // Idle Claude sessions follow it too: "tasks" and "off" end the idle ones now (docs/architecture/agent-host.md).
-            setIdleSessionsFollow(next);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
           await preferences.set(req.params.key, body.value);

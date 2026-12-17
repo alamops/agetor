@@ -101,6 +101,9 @@
  *                          host was SIGKILLed lives 20 to 60 s, then exits by itself). The running command still ends
  *                          at once (F13). A test that needs speed sets it small; a test of section 3.5 (a resume waits
  *                          for the old claude) leaves the default or sets it to the window it needs.
+ *   CLAUDE_STUB_NOTIFY_DELAY_MS  how long after a background command's end (its `task_notification` and the empty
+ *                          `background_tasks_changed`) the follow-up turn starts (default 0: at once). In between the
+ *                          session reads idle with no background task, as a real `claude` can before it takes the notification.
  *   CLAUDE_STUB_TERM_DELAY_MS  how long the stub takes to wind down after SIGTERM (default 0: at once, 143). A real
  *                          `claude` flushes its transcript first; a test of section 3.5 rule 5 (a resume waits for the
  *                          old claude to be gone) gives the leftover a window in which the next message could race it.
@@ -207,6 +210,7 @@ const readHoldFile = process.env.CLAUDE_STUB_READ_HOLD_FILE ?? "";
 const startGateFile = process.env.CLAUDE_STUB_START_GATE_FILE ?? "";
 /** F10: after its stdin closes (the host died, or closed it) a real `claude` lives 20 to 60 s before it exits by itself. */
 const eofLingerMs = Number(process.env.CLAUDE_STUB_EOF_LINGER_MS ?? 25_000);
+const notifyDelayMs = Number(process.env.CLAUDE_STUB_NOTIFY_DELAY_MS ?? 0);
 const stepMs = Number(process.env.CLAUDE_STUB_STEP_MS ?? 40);
 const stdioPermissions = argv.includes("--permission-prompt-tool=stdio") || opt("--permission-prompt-tool") === "stdio";
 
@@ -708,7 +712,10 @@ function scheduleBackgroundEnd(task: P.BgTask, toolUseId: string, ms: number): v
     const outputFile = outputFileOf(task);
     send(P.taskNotification(sctx(), { uuid: randomUUID(), task, toolUseId, summary, outputFile }));
     emitBgChanged();
-    enqueue({ uuid: randomUUID(), text: P.taskNotificationXml(task, toolUseId, summary, outputFile), priority: "later", origin: { kind: "task-notification" }, ours: false });
+    const follow = (): void => enqueue({ uuid: randomUUID(), text: P.taskNotificationXml(task, toolUseId, summary, outputFile), priority: "later", origin: { kind: "task-notification" }, ours: false });
+    // The gap between the empty task list and the follow-up turn: the session reads idle with nothing in the background.
+    if (notifyDelayMs > 0) bgTimers.push(setTimeout(follow, notifyDelayMs));
+    else follow();
   }, ms);
   bgTimers.push(live.timer);
   bgTasks.set(task.task_id, live);

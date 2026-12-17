@@ -44,7 +44,7 @@ import {
 } from "./orchestrator.ts";
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
-import { disposeSdkSessions, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
+import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import { createQuitAgents, decideWhileQuitting, drainQuitCore } from "./quit-tasks.ts";
 import { QUIT_DICTATION_MS, QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
 import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
@@ -501,8 +501,6 @@ try {
   } catch (err) {
     console.warn("[agetor] could not read the keep-awake preference:", err);
   }
-  // Idle Claude sessions follow the same setting (docs/architecture/agent-host.md, "Idle Claude sessions").
-  setIdleSessionsFollow(parseKeepAwakePreference(keepAwakePref));
   // `isActive` matters in "while tasks are running" mode (and is ignored in
   // the default "while Agetor is open" mode, which holds unconditionally).
   initKeepAwake({

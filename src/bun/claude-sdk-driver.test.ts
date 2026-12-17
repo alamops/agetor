@@ -871,7 +871,7 @@ describe.skipIf(WINDOWS_SKIP)("review M4: a continuation run that was open when 
 });
 
 describe.skipIf(WINDOWS_SKIP)("idle sessions (docs/architecture/agent-host.md, \"Idle Claude sessions\")", () => {
-  test("no idle clock: the host stays after its turn; following keep awake \"While tasks are running\" ends it, and the next message resumes", async () => {
+  test("no idle clock: the host of a task in Review stays after its turn; moving it to Done ends it, and the next message resumes", async () => {
     const id = await newTask("idle1", "stay idle");
     const runId = await start(id);
     await waitColumn(id, "review");
@@ -880,22 +880,42 @@ describe.skipIf(WINDOWS_SKIP)("idle sessions (docs/architecture/agent-host.md, \
     const session = driver.__sdkSessionForTest(id)!;
     await until(async () => session.idleSince !== null, 20_000, "the session to count as idle");
     await new Promise((r) => setTimeout(r, 1_000)); // the host's own idle check runs every second or less (FAST_HOST)
-    expect(pidAlive(pid)).toBe(true);
-    try {
-      driver.setIdleSessionsFollow("tasks");
-      await until(async () => !pidAlive(pid), 30_000, "the idle host to end");
-      expect(readRecords(DATA, hostId).some((r) => r.k === "cmd" && (r as { type?: string }).type === "stop")).toBe(true);
-      expect(readRecords(DATA, hostId).at(-1)).toMatchObject({ k: "exit" });
-    } finally {
-      driver.setIdleSessionsFollow("app");
-    }
-    expect(await columnOf(id)).toBe("review"); // the card is not touched: the session ends, the task does not
+    expect(pidAlive(pid)).toBe(true); // old code, keep awake "While tasks are running": ended here
+    await tasks.update(id, { column: "done" });
+    driver.noteSdkTaskColumnChanged(id);
+    await until(async () => !pidAlive(pid), 30_000, "the idle host to end");
+    expect(readRecords(DATA, hostId).some((r) => r.k === "cmd" && (r as { type?: string }).type === "stop")).toBe(true);
+    expect(await columnOf(id)).toBe("done"); // the card is not touched: the session ends, the task does not
     const launches = stubLaunches().length;
     expect((await orchestrator.sendInput(runId, "back again")).delivered).toBe(true);
     await until(async () => stubLaunches().length > launches, 30_000, "the next agent to start");
     expect((readStubLog(STUB_LOG).filter((e) => e.dir === "argv").at(-1)!.argv as string[]).some((a) => a.startsWith("--resume="))).toBe(true);
     await waitColumn(id, "review");
     await orchestrator.deleteTask(id);
+  }, 120_000);
+
+  test("a background command that ends gets Claude's turn about it, in Review and in Done (the release that ended claude with exit 143)", async () => {
+    // The stub starts the follow-up turn 1.5 s after the task left the list, as a real claude can: in that gap the session reads idle.
+    process.env.CLAUDE_STUB_NOTIFY_DELAY_MS = "1500";
+    try {
+      for (const column of ["review", "done"] as const) {
+        const id = await newTask(`bg-${column}`, "__stub_bg_1500__ start a background command");
+        const runId = await start(id);
+        await waitColumn(id, "review");
+        if (column === "done") {
+          await tasks.update(id, { column: "done" });
+          driver.noteSdkTaskColumnChanged(id);
+        }
+        const hostId = await hostIdOf(runId);
+        await until(async () => (await runs.listForTask(id)).length >= 2, 30_000, "the follow-up turn's run"); // old code: the host was ended first
+        await until(async () => (await runs.listForTask(id)).every((r) => r.status !== "running"), 30_000, "the follow-up to settle");
+        expect((await runs.listForTask(id)).map((r) => r.status)).toEqual(["succeeded", "succeeded"]);
+        if (column === "review") expect(pidAlive(await hostPidOf(hostId))).toBe(true);
+        await orchestrator.deleteTask(id);
+      }
+    } finally {
+      delete process.env.CLAUDE_STUB_NOTIFY_DELAY_MS;
+    }
   }, 120_000);
 
   test("a card moved to Done ends its idle session; one in Review keeps it", async () => {

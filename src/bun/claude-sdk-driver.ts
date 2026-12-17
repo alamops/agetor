@@ -283,34 +283,20 @@ export function disposeSdkSessions(): void {
 
 // -- idle sessions (docs/architecture/agent-host.md, "Idle Claude sessions") ------------------------------------------------
 
-/** How many idle sessions stay running while they follow the keep-awake setting "While Agetor is open"; past it the one idle
- *  the longest ends, and its next message resumes it. */
-export const IDLE_SESSION_CAP = 8;
-
-/**
- * What happens to a session that is idle, set from the keep-awake preference (`setIdleSessionsFollow`): "keep" (While
- * Agetor is open, the default) keeps up to `IDLE_SESSION_CAP` of them; "end" (While tasks are running, Off) ends a session
- * as soon as it is idle. In both, a task in Done keeps no idle session, and a quit ends the idle ones
- * (`releaseIdleSessionsOnQuit`).
+/*
+ * Only a task in Done gives up its idle session. A task in Running, Review or Blocked keeps its host whatever the keep-awake
+ * setting and however many are idle: an idle session there is often one between a background command (or subagent, or
+ * wake-up) ending and Claude's turn about it, and ending it then threw that turn away (SIGTERM, exit 143). Archive, delete,
+ * Stop and Stop all end the session as before.
  */
-let idleSessionPolicy: "keep" | "end" = "keep";
-
-/** Follow the keep-awake preference ("app" keeps idle sessions, "tasks" and "off" end them); a change reviews them at once. */
-export function setIdleSessionsFollow(keepAwake: "app" | "tasks" | "off"): void {
-  const next = keepAwake === "app" ? "keep" : "end";
-  if (next === idleSessionPolicy) return;
-  idleSessionPolicy = next;
-  void reviewIdleSessions();
-}
 
 let idleReview: Promise<void> = Promise.resolve();
 let idleReviewAgain = false;
 let idleReviewRunning = false;
 
 /**
- * End the idle sessions that should not stay: all of them under "end", the ones of a task in Done, and past the cap the
- * ones idle the longest. Runs one at a time (a call during a review runs it once more after). Never ends work: the host
- * is sent `stop` with `ifIdle`, and a host that is busy by then ignores it.
+ * End the idle sessions of the tasks in Done. Runs one at a time (a call during a review runs it once more after). Never ends
+ * work: the host is sent `stop` with `ifIdle`, and a host that is busy by then ignores it.
  */
 export function reviewIdleSessions(): Promise<void> {
   if (idleReviewRunning) {
@@ -336,38 +322,33 @@ export function reviewIdleSessions(): Promise<void> {
 /** One idle session, as `pickIdleSessionsToRelease` sees it. */
 export interface IdleSessionView {
   taskId: string;
-  idleSince: number;
   /** The task's card is in Done. */
   done: boolean;
 }
 
-/**
- * The idle sessions to end: every one under "end", the ones of a task in Done, and of the rest the ones idle the longest
- * past `cap` (0 keeps none). The order of the answer is the order of `idle`.
- */
-export function pickIdleSessionsToRelease(idle: readonly IdleSessionView[], policy: "keep" | "end", cap: number = IDLE_SESSION_CAP): string[] {
-  const release = new Set<string>();
-  for (const s of idle) if (policy === "end" || s.done) release.add(s.taskId);
-  const kept = idle.filter((s) => !release.has(s.taskId)).sort((a, b) => a.idleSince - b.idleSince);
-  for (const s of kept.slice(0, Math.max(0, kept.length - Math.max(0, cap)))) release.add(s.taskId);
-  return idle.filter((s) => release.has(s.taskId)).map((s) => s.taskId);
+/** The idle sessions to end: those of a task in Done, and no other. The order of the answer is the order of `idle`. */
+export function pickIdleSessionsToRelease(idle: readonly IdleSessionView[]): string[] {
+  return idle.filter((s) => s.done).map((s) => s.taskId);
+}
+
+/** The idle sessions whose task is in Done and has no message waiting to go to it. A row that cannot be read keeps the session. */
+async function idleSessionsToRelease(): Promise<SdkSession[]> {
+  const idle = [...sessions.values()].filter((s) => s.isIdle());
+  if (idle.length === 0) return [];
+  const views: IdleSessionView[] = [];
+  for (const s of idle) {
+    // A message waiting to go to this session (`queued`, `sending`) is about to make it busy: it is not idle.
+    const waiting = await queuedInputs.list(s.taskId).then((rows) => rows.some((r) => r.state === "queued" || r.state === "sending"), () => true);
+    if (waiting) continue;
+    const done = (await taskRows.get(s.taskId).catch(() => null))?.column === "done";
+    views.push({ taskId: s.taskId, done });
+  }
+  const release = new Set(pickIdleSessionsToRelease(views));
+  return idle.filter((s) => release.has(s.taskId));
 }
 
 async function reviewIdleSessionsOnce(): Promise<void> {
-  const idle = [...sessions.values()].filter((s) => s.isIdle() && s.idleSince !== null);
-  if (idle.length === 0) return;
-  const views: IdleSessionView[] = [];
-  for (const s of idle) {
-    // A message waiting to go to this session (`queued`, `sending`) is about to make it busy: it is not idle. A read that
-    // fails keeps the session too.
-    const waiting = await queuedInputs.list(s.taskId).then((rows) => rows.some((r) => r.state === "queued" || r.state === "sending"), () => true);
-    if (waiting) continue;
-    // A task row that cannot be read counts as not Done: the cap still bounds it.
-    const done = idleSessionPolicy === "keep" && (await taskRows.get(s.taskId).catch(() => null))?.column === "done";
-    views.push({ taskId: s.taskId, idleSince: s.idleSince ?? 0, done });
-  }
-  const release = new Set(pickIdleSessionsToRelease(views, idleSessionPolicy));
-  await Promise.all(idle.filter((s) => release.has(s.taskId)).map((s) => s.releaseIfIdle()));
+  await Promise.all((await idleSessionsToRelease()).map((s) => s.releaseIfIdle()));
 }
 
 /** The task's card moved (to Done, say): a session of it that is idle may have to end now. */
@@ -376,13 +357,13 @@ export function noteSdkTaskColumnChanged(taskId: string): void {
 }
 
 /**
- * A quit that keeps the tasks: every idle session is asked to end (`stop` with `ifIdle`, the host decides), and the ones
- * working go on. Resolves once the hosts acknowledged the commands, bounded by the caller.
+ * A quit that keeps the tasks: the idle sessions of tasks in Done are asked to end (`stop` with `ifIdle`, the host decides);
+ * every other session goes on. Resolves once the hosts acknowledged the commands, bounded by the caller.
  */
 export async function releaseIdleSessionsOnQuit(): Promise<number> {
-  const idle = [...sessions.values()].filter((s) => s.isIdle());
-  await Promise.all(idle.map((s) => s.releaseIfIdle()));
-  return idle.length;
+  const release = await idleSessionsToRelease();
+  await Promise.all(release.map((s) => s.releaseIfIdle()));
+  return release.length;
 }
 
 // -- card ids and labels: claude-cards.ts ------------------------------------------------------------------------------
@@ -704,7 +685,7 @@ export class SdkSession {
     this.noteHold(true);
   }
 
-  /** Since when the session has been idle (`isIdle`), or null while it is not: the idle-session review ends the longest idle first. */
+  /** Since when the session has been idle (`isIdle`), or null while it is not; it names the idle release's `stop` command. */
   idleSince: number | null = null;
 
   /**

@@ -579,6 +579,30 @@ describe("isBusy is false only with nothing running, open, listed, scheduled or 
     await s.h.stop();
   });
 
+  test("idleForRelease: a background task that ended waits for Claude's turn about it (the gap that ended sessions with exit 143)", async () => {
+    const s = setup();
+    s.q.feed(init());
+    s.q.feed(state("idle"));
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "bg1", task_type: "local_bash", description: "d" }] });
+    await waitUntil(() => s.h.idleForRelease?.() === false);
+    // The task ends: its notification, then the empty list, and the session still reads idle before the follow-up turn starts.
+    s.q.feed({ type: "system", subtype: "task_notification", task_id: "bg1", status: "completed" });
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    await waitUntil(() => !s.h.isBusy());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.h.idleForRelease?.()).toBe(false); // old code: true, and the release closed claude before its turn
+    s.q.feed(state("running"));
+    s.q.feed({ type: "result", subtype: "success", is_error: false, session_id: "s-1", origin: { kind: "task-notification" } });
+    s.q.feed(state("idle"));
+    await waitUntil(() => s.h.idleForRelease?.() === true);
+    // A stopped task gets no turn: it keeps nothing.
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "bg2", task_type: "local_bash", description: "d" }] });
+    s.q.feed({ type: "system", subtype: "task_notification", task_id: "bg2", status: "stopped" });
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    await waitUntil(() => s.h.idleForRelease?.() === true);
+    await s.h.stop();
+  });
+
   test("end_turn is not a guess of idleness: an assistant end_turn does not clear busy, only the `idle` state does", async () => {
     const s = setup();
     s.q.feed(init());
