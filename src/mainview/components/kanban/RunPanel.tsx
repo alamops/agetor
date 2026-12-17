@@ -9433,8 +9433,8 @@ function TaskDetails({
           task's open state would carry over. */}
       {/* The scroll container is what keeps the send box on screen: a flex item
           that scrolls has no content-sized minimum, so when the panel runs out
-          of height this block shrinks (and scrolls) first, before anything pins
-          the composer below the fold. Capped at 45vh even when there is room. */}
+          of height this block shrinks (and scrolls) after the conversation and
+          the extensions notice, and before the composer is pushed below the fold. Capped at 45vh even when there is room. */}
       <div data-testid="task-details-scroll" className="max-h-[45vh] min-h-0 shrink overflow-y-auto border-b border-border/60">
       <details key={task.id} className="px-3 py-2 text-xs">
         <summary className="cursor-pointer text-muted-foreground">
