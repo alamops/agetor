@@ -1,0 +1,471 @@
+/**
+ * The only writer of Claude's settings files for the extensions manager (docs/plans/claude-mcp-plugins-parity.md §3.10): typed
+ * edits of permission rules, extra folders, skill switches and hooks, each of them strict about what it reads, safe against a
+ * change made meanwhile, and undoable. `hook-installer.ts` cleans the local file at every launch under the same path lock.
+ *
+ * A file is parsed and written again with its own indent, line ends and final whitespace, so a file laid out the usual way
+ * (Claude's own, an editor's) is byte-identical outside the edited entry. One laid out by hand, such as a short list on one line,
+ * comes back in the usual layout with the same keys, order and values. A file whose values or order JavaScript cannot write
+ * back (`rewriteProblem`) is refused and left as it is.
+ */
+
+import { isDeepStrictEqual } from "node:util";
+import path from "node:path";
+import type { HookEntry, RuleBehavior, SkillState } from "../../shared/claude-ext.ts";
+import { isValidPermissionEntry } from "../../shared/claude-permissions.ts";
+import type { Harness } from "../../shared/types.ts";
+import { claudeConfigDirFor } from "../harness-config-root.ts";
+import { taskDirExists } from "../task-dir-fs.ts";
+import {
+  dropBackup,
+  excludeLocalSettings,
+  loadBackup,
+  projectSettingsFile,
+  saveBackup,
+  settingsFileIo,
+  textHash,
+  userSettingsFile,
+  withSettingsPathLock,
+  type SettingsFile,
+  type SettingsFileIo,
+} from "./settings-files.ts";
+import { ExtError, type AccountWrite, type SettingsEdit, type SettingsEditOp, type SettingsTarget } from "./types.ts";
+
+export interface SettingsEditDeps {
+  /** An edit or undo of an account's own file runs inside it, so it lands on the stack's first account and is mirrored. */
+  accountWrite: AccountWrite;
+  /** `harnesses.getByIdOrKind`. */
+  getHarness(id: string): Promise<Harness | null | undefined>;
+  /** Where the originals are kept. */
+  dataDir: string;
+  /** Tests only. */
+  io?: SettingsFileIo;
+}
+
+type Json = Record<string, unknown>;
+
+export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
+  const io = deps.io ?? settingsFileIo;
+
+  async function resolve(target: SettingsTarget): Promise<SettingsFile> {
+    if (target.kind === "user") {
+      const harness = await deps.getHarness(target.harnessId);
+      if (!harness) throw new ExtError("not-found", "That account no longer exists");
+      if (harness.kind !== "claude-code") throw new ExtError("invalid", "That account is not a Claude Code account");
+      return userSettingsFile(claudeConfigDirFor(harness));
+    }
+    if (target.kind !== "local" && target.kind !== "local-worktree" && target.kind !== "project") {
+      throw new ExtError("invalid", "Unknown settings file");
+    }
+    if (!path.isAbsolute(target.folder)) throw new ExtError("invalid", "The project folder must be an absolute path");
+    return projectSettingsFile(target);
+  }
+
+  async function editFile(target: SettingsTarget, op: SettingsEditOp): Promise<{ backupId: string | null; changed: boolean }> {
+    const file = await resolve(target);
+    // The write creates `.claude` when it is missing; it must not bring back a project folder that is gone.
+    if (file.kind !== "user" && !(await taskDirExists(file.root))) {
+      throw new ExtError("not-found", `The folder ${file.root} does not exist or cannot be read`);
+    }
+    let created = false;
+    const result = await withSettingsPathLock(file.path, async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const before = await io.readForEdit(file);
+        const doc = parseForRewrite(before, file.path);
+        if (!applyEdit(doc, op, file.path)) return { backupId: null, changed: false };
+        const after = serializeLike(doc, before);
+        // Claude, an editor or an agent may have saved the file since: start again from what it holds now.
+        if ((await io.readForEdit(file)) !== before) continue;
+        const backupId = await saveBackup(deps.dataDir, { target, path: file.path, before, wrote: textHash(after) });
+        try {
+          await io.write(file, after);
+        } catch (e) {
+          dropBackup(deps.dataDir, backupId);
+          throw e;
+        }
+        created = before === null;
+        return { backupId, changed: true };
+      }
+      throw new ExtError("ext-settings-conflict", `${file.path} keeps changing. Nothing was changed; try again.`, { path: file.path });
+    });
+    // After the lock: a slow git must not hold up a launch that waits for this file.
+    if (created && (file.kind === "local" || file.kind === "local-worktree")) await excludeLocalSettings(file.root);
+    return result;
+  }
+
+  async function restore(target: SettingsTarget, backupId: string): Promise<void> {
+    const backup = loadBackup(deps.dataDir, backupId);
+    const file = await resolve(target);
+    if (file.path !== backup.path) {
+      throw new ExtError("ext-changed", "This account's settings are in another folder now, so the change cannot be undone");
+    }
+    await withSettingsPathLock(file.path, async () => {
+      const now = await io.readForEdit(file);
+      if (now === null || textHash(now) !== backup.wrote) {
+        throw new ExtError("ext-settings-conflict", `${file.path} was changed after that edit, so it was left as it is.`, { path: file.path });
+      }
+      if (backup.before === null) await io.remove(file);
+      else await io.write(file, backup.before);
+    });
+  }
+
+  return {
+    async edit(target, op) {
+      const checked = checkEdit(op);
+      if (target.kind !== "user") return editFile(target, checked);
+      return deps.accountWrite(target.harnessId, ({ writeAccount }) => editFile({ kind: "user", harnessId: writeAccount }, checked));
+    },
+
+    async undo(backupId) {
+      const { target } = loadBackup(deps.dataDir, backupId);
+      if (target.kind !== "user") return restore(target, backupId);
+      return deps.accountWrite(target.harnessId, async ({ writeAccount }) => {
+        // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
+        if (writeAccount !== target.harnessId) {
+          throw new ExtError("ext-changed", "This account now takes its settings from another one, so the change cannot be undone");
+        }
+        await restore(target, backupId);
+      });
+    },
+
+    /** Reads the file of the account it is given, also for a backup account. An account's file that is a link throws `ext-settings-symlink`. */
+    async read(target) {
+      const file = await resolve(target);
+      const text = await io.read(file);
+      return { exists: text !== null, json: text === null ? {} : parseObject(text), path: file.path };
+    },
+  };
+}
+
+/* ── Text ───────────────────────────────────────────────────────────────── */
+
+const BOM = "\uFEFF";
+
+function withoutBom(text: string): string {
+  return text.startsWith(BOM) ? text.slice(1) : text;
+}
+
+/** The document, `{}` for a file that holds nothing but whitespace (Claude reads it as no settings), null when it is not a JSON object. */
+function parseObject(text: string): Json | null {
+  const body = withoutBom(text).trim();
+  if (body === "") return {};
+  try {
+    const value: unknown = JSON.parse(body);
+    return isObject(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseForRewrite(text: string | null, file: string): Json {
+  if (text === null) return {};
+  const doc = parseObject(text);
+  if (!doc) throw unparsable(file, "it is not valid JSON");
+  const problem = rewriteProblem(withoutBom(text));
+  if (problem) throw unparsable(file, problem);
+  return doc;
+}
+
+function unparsable(file: string, why: string): ExtError {
+  return new ExtError("ext-settings-unparsable", `Agetor did not change ${file}: ${why}. Fix it by hand, then try again.`, { path: file });
+}
+
+/** Two spaces and a final newline for a new file; else what the file has. */
+function serializeLike(doc: Json, text: string | null): string {
+  const bom = text?.startsWith(BOM) ? BOM : "";
+  const given = withoutBom(text ?? "");
+  const body = given.trim();
+  if (body === "" || body === "{}") return `${bom}${JSON.stringify(doc, null, 2)}${body === "" ? "\n" : trailingSpace(given)}`;
+  // A raw line break cannot sit inside a JSON string, so the first one before a key or a value is the layout's.
+  const indent = /\n([ \t]+)\S/.exec(body)?.[1] ?? "";
+  const out = JSON.stringify(doc, null, indent);
+  return bom + (body.includes("\r\n") ? out.replace(/\n/g, "\r\n") : out) + trailingSpace(given);
+}
+
+function trailingSpace(text: string): string {
+  return text.slice(text.trimEnd().length);
+}
+
+const TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*|[{}[\],]/g;
+
+/**
+ * Why writing this (valid) document back would change something nobody edited, or null. JSON.parse keeps the last of two equal
+ * keys, rounds a number it cannot hold and moves number-like keys to the front; a byte that is not UTF-8 is already lost.
+ */
+function rewriteProblem(text: string): string | null {
+  if (text.includes("\uFFFD")) return "it holds characters that are not valid UTF-8 text";
+  /** One frame per open bracket: an object's keys in file order, or null for a list. */
+  const open: (string[] | null)[] = [];
+  let keyNext = false;
+  for (const [token] of text.matchAll(TOKEN)) {
+    if (token === "{" || token === "[") {
+      open.push(token === "{" ? [] : null);
+      keyNext = token === "{";
+    } else if (token === "}" || token === "]") {
+      const problem = keysProblem(open.pop() ?? []);
+      if (problem) return problem;
+      keyNext = false;
+    } else if (token === ",") {
+      keyNext = open.at(-1) !== null;
+    } else if (token.startsWith('"')) {
+      if (keyNext) open.at(-1)?.push(JSON.parse(token) as string);
+      keyNext = false;
+    } else if (!sameNumber(token)) {
+      return "it holds a number that would be rounded";
+    }
+  }
+  return null;
+}
+
+function keysProblem(keys: string[]): string | null {
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (seen.has(key)) return `it has the key ${JSON.stringify(key.slice(0, 60))} twice in one place`;
+    seen.add(key);
+  }
+  if (!keys.some((k) => /^\d+$/.test(k))) return null;
+  const written = Object.keys(Object.fromEntries(keys.map((k) => [k, 0])));
+  return written.every((k, i) => k === keys[i]) ? null : "it has keys that are plain numbers, whose order would change";
+}
+
+function sameNumber(literal: string): boolean {
+  const n = Number(literal);
+  return Number.isFinite(n) && decimal(literal) === decimal(String(n));
+}
+
+/** A number literal as sign, significant digits and exponent, so `1.0`, `1` and `10e-1` read alike. */
+function decimal(literal: string): string {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(literal)!;
+  const digits = (m[2]! + (m[3] ?? "")).replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (significant === "") return "0";
+  return `${m[1]}${significant}e${Number(m[4] ?? 0) - (m[3] ?? "").length + (digits.length - significant.length)}`;
+}
+
+/* ── The typed edits ────────────────────────────────────────────────────── */
+
+const BEHAVIORS: readonly RuleBehavior[] = ["allow", "ask", "deny"];
+const SKILL_STATES: readonly SkillState[] = ["on", "off", "user-invocable-only", "name-only"];
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+function invalid(message: string): never {
+  throw new ExtError("invalid", message);
+}
+
+function checkText(value: unknown, what: string): string {
+  if (typeof value !== "string" || value.trim() === "") invalid(`${what} is missing`);
+  if (CONTROL.test(value)) invalid(`${what} must be one line of text`);
+  return value;
+}
+
+/** A copy: an edit waits for locks, and the caller's object must not change under it. */
+function checkHook(entry: HookEntry, what: string): HookEntry {
+  if (!isObject(entry) || !isObject(entry.config)) invalid(`${what} is missing`);
+  if (typeof entry.matcher !== "string") invalid("The hook's matcher must be text");
+  return {
+    event: checkText(entry.event, "The hook's event"),
+    matcher: entry.matcher,
+    config: JSON.parse(JSON.stringify(entry.config)) as Json,
+  };
+}
+
+function checkNewHook(entry: HookEntry): HookEntry {
+  const hook = checkHook(entry, "The hook");
+  checkText(hook.config.type, "The hook's type");
+  return hook;
+}
+
+/** The edit, checked and normalized. What names an entry to remove is never held to the rules for a new one: a bad rule must be removable. */
+function checkEdit(op: SettingsEditOp): SettingsEditOp {
+  switch (op.kind) {
+    case "rule-add":
+    case "rule-remove": {
+      if (!BEHAVIORS.includes(op.behavior)) invalid("A rule must be allow, ask or deny");
+      if (op.kind === "rule-remove") {
+        if (typeof op.rule !== "string") invalid("The rule is missing");
+        return { ...op };
+      }
+      const rule = checkText(op.rule, "The rule").trim();
+      if (!isValidPermissionEntry(rule)) invalid("Claude would not accept that rule. Write a tool name, or a tool name with a pattern, like Bash(npm test *) or mcp__my-server.");
+      return { ...op, rule };
+    }
+    case "folder-add":
+      return { ...op, folder: checkText(op.folder, "The folder").trim() };
+    case "folder-remove":
+      if (typeof op.folder !== "string") invalid("The folder is missing");
+      return { ...op };
+    case "skill-state":
+      if (!SKILL_STATES.includes(op.state)) invalid("Unknown skill state");
+      return { ...op, name: checkText(op.name, "The skill's name") };
+    case "hook-add":
+      return { kind: op.kind, entry: checkNewHook(op.entry) };
+    case "hook-update":
+      return { kind: op.kind, expect: checkHook(op.expect, "The hook to change"), next: checkNewHook(op.next) };
+    case "hook-remove":
+      return { kind: op.kind, expect: checkHook(op.expect, "The hook to remove") };
+    default:
+      return invalid("Unknown settings change");
+  }
+}
+
+/** Makes the edit in `doc`; false when the file already says so. Throws `not-found` or `ext-changed` with nothing written. */
+function applyEdit(doc: Json, op: SettingsEditOp, file: string): boolean {
+  switch (op.kind) {
+    case "rule-add":
+      return addTo(doc, op.behavior, op.rule, file);
+    case "rule-remove":
+      return removeFrom(doc, op.behavior, op.rule, file, "That rule is");
+    case "folder-add":
+      return addTo(doc, "additionalDirectories", op.folder, file);
+    case "folder-remove":
+      return removeFrom(doc, "additionalDirectories", op.folder, file, "That folder is");
+    case "skill-state":
+      return setSkill(doc, op.name, op.state, file);
+    case "hook-add":
+      return addHook(doc, op.entry, file);
+    case "hook-update":
+      return updateHook(doc, op.expect, op.next, file);
+    case "hook-remove":
+      removeHook(doc, op.expect, file);
+      return true;
+  }
+}
+
+function isObject(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** An own key only: a skill or event named like something on `Object.prototype` is an ordinary name. */
+function own(obj: Json, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function put(obj: Json, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
+/** The object at `key`, made when missing. Anything else there is not ours to replace. */
+function objectAt(obj: Json, key: string, file: string): Json {
+  const value = own(obj, key);
+  if (isObject(value)) return value;
+  if (value !== undefined) throw unparsable(file, `"${key}" is not an object`);
+  const made: Json = {};
+  put(obj, key, made);
+  return made;
+}
+
+function listAt(obj: Json, key: string, file: string): unknown[] {
+  const value = own(obj, key);
+  if (Array.isArray(value)) return value;
+  if (value !== undefined) throw unparsable(file, `"${key}" is not a list`);
+  const made: unknown[] = [];
+  put(obj, key, made);
+  return made;
+}
+
+/** `permissions.allow`, `ask`, `deny` and `additionalDirectories` are lists of text. */
+function addTo(doc: Json, list: string, text: string, file: string): boolean {
+  const entries = listAt(objectAt(doc, "permissions", file), list, file);
+  if (entries.includes(text)) return false;
+  entries.push(text);
+  return true;
+}
+
+/** Every copy of it: one left behind would stay in force. The emptied list stays; only what was asked for is taken out. */
+function removeFrom(doc: Json, list: string, text: string, file: string, what: string): boolean {
+  const permissions = objectAt(doc, "permissions", file);
+  const entries = listAt(permissions, list, file);
+  const left = entries.filter((e) => e !== text);
+  if (left.length === entries.length) throw new ExtError("not-found", `${what} not in ${file}`);
+  put(permissions, list, left);
+  return true;
+}
+
+function setSkill(doc: Json, name: string, state: SkillState, file: string): boolean {
+  const overrides = objectAt(doc, "skillOverrides", file);
+  const now = own(overrides, name);
+  if (state === "on") {
+    if (now === undefined) return false;
+    delete overrides[name];
+    return true;
+  }
+  if (now === state) return false;
+  put(overrides, name, state);
+  return true;
+}
+
+/* Hooks. `hooks.<Event>` is a list of groups, each `{matcher?, hooks: [config, …]}`; no matcher and "" mean the same. */
+
+interface HookPlace {
+  groups: unknown[];
+  group: Json;
+  configs: unknown[];
+  index: number;
+}
+
+function groupMatcher(group: Json): unknown {
+  return group.matcher ?? "";
+}
+
+function addHook(doc: Json, entry: HookEntry, file: string): boolean {
+  const groups = listAt(objectAt(doc, "hooks", file), entry.event, file);
+  // Claude runs two equal hooks of one event and matcher once, so a second copy would change nothing.
+  if (findHook(groups, entry)) return false;
+  // Only a group with nothing but a matcher and hooks: another key on it would apply to the new hook too.
+  const group = groups.find(
+    (g): g is Json => isObject(g) && groupMatcher(g) === entry.matcher && Array.isArray(g.hooks)
+      && Object.keys(g).every((k) => k === "matcher" || k === "hooks"),
+  );
+  if (group) (group.hooks as unknown[]).push(entry.config);
+  else groups.push(entry.matcher === "" ? { hooks: [entry.config] } : { matcher: entry.matcher, hooks: [entry.config] });
+  return true;
+}
+
+function findHook(groups: unknown[], entry: HookEntry): HookPlace | null {
+  for (const group of groups) {
+    if (!isObject(group) || groupMatcher(group) !== entry.matcher || !Array.isArray(group.hooks)) continue;
+    const index = group.hooks.findIndex((config) => isDeepStrictEqual(config, entry.config));
+    if (index >= 0) return { groups, group, configs: group.hooks, index };
+  }
+  return null;
+}
+
+/** Where the entry is. `ext-changed` when its event and matcher have hooks but not this one, `not-found` when they have none. */
+function expectHook(doc: Json, expect: HookEntry, file: string): HookPlace {
+  const groups = listAt(objectAt(doc, "hooks", file), expect.event, file);
+  const place = findHook(groups, expect);
+  if (place) return place;
+  if (groups.some((g) => isObject(g) && groupMatcher(g) === expect.matcher && Array.isArray(g.hooks) && g.hooks.length > 0)) {
+    throw new ExtError("ext-changed", `That hook is not what ${file} holds now. Look at it again before you change it.`);
+  }
+  throw new ExtError("not-found", `That hook is not in ${file}`);
+}
+
+function updateHook(doc: Json, expect: HookEntry, next: HookEntry, file: string): boolean {
+  const { group, configs, index } = expectHook(doc, expect, file);
+  if (isDeepStrictEqual(expect, next)) return false;
+  if (next.event === expect.event && (next.matcher === expect.matcher || configs.length === 1)) {
+    configs[index] = next.config;
+    if (next.matcher !== expect.matcher) {
+      if (next.matcher === "") delete group.matcher;
+      else put(group, "matcher", next.matcher);
+    }
+    return true;
+  }
+  // Another event, or a matcher the group's other hooks do not share: it moves to the end of where it belongs now.
+  removeHook(doc, expect, file);
+  addHook(doc, next, file);
+  return true;
+}
+
+/**
+ * A group exists to hold hooks, so unlike an emptied rule list it goes with its last one (its matcher would be left over, and the
+ * next hook added would silently join it), and the event's key with its last group. `hooks` itself stays.
+ */
+function removeHook(doc: Json, expect: HookEntry, file: string): void {
+  const { groups, group, configs, index } = expectHook(doc, expect, file);
+  configs.splice(index, 1);
+  if (configs.length > 0) return;
+  groups.splice(groups.indexOf(group), 1);
+  if (groups.length === 0) delete (doc.hooks as Json)[expect.event];
+}

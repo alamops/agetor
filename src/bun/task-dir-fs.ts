@@ -17,7 +17,7 @@
 // own. So whenever the disclaim switch is on (`disclaimEnabled()`), every
 // touch runs in a short-lived DISCLAIMED child of Apple system tools
 // (`/bin/sh`, `/usr/bin/stat`, `/bin/realpath`, `/bin/cat`, `/bin/mkdir`,
-// `/bin/mv`, `/bin/rm`, `/bin/rmdir`). That child is responsible for itself, so it has
+// `/bin/mv`, `/bin/chmod`, `/bin/rm`, `/bin/rmdir`). That child is responsible for itself, so it has
 // exactly the access any self-responsible process has, which is what the
 // agent can already get by running the disclaim helper itself. When disclaim is
 // off or unavailable (non-darwin, no helper, the user turned it off) the same
@@ -42,6 +42,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -479,7 +480,11 @@ export async function readTaskDirFile(p: string, maxBytes: number): Promise<Task
 // atomic write
 // ---------------------------------------------------------------------------
 
-/** `$1` target, `$2` temp file next to it, `$3` parent to create (empty = none). Content on stdin. */
+/**
+ * `$1` target, `$2` temp file next to it, `$3` parent to create (empty = none). Content on stdin. The replaced file's
+ * permission bits go to the temp file before it takes its place, and until then only the user can read it. Only a regular
+ * file has bits to keep: for a dangling link macOS `stat -L` answers with the link's own.
+ */
 const WRITE_SCRIPT = `
 if [ -d "$1" ]; then
   echo "is a directory" >&2
@@ -488,10 +493,14 @@ fi
 if [ -n "$3" ]; then
   /bin/mkdir -p -- "$3" || exit 11
 fi
-if ! /bin/cat > "$2"; then
+mode=
+info=$(/usr/bin/stat -L -f '%Lp %HT' -- "$1" 2>/dev/null) || info=
+case "$info" in *" Regular File") mode=\${info%% *} ;; esac
+if ! ( [ -z "$mode" ] || umask 077; /bin/cat > "$2" ); then
   /bin/rm -f -- "$2"
   exit 12
 fi
+[ -z "$mode" ] || /bin/chmod "$mode" "$2" 2>/dev/null
 if ! /bin/mv -f -- "$2" "$1"; then
   /bin/rm -f -- "$2"
   exit 13
@@ -506,6 +515,16 @@ function isDirectory(p: string): boolean {
   }
 }
 
+/** The permission bits of the regular file at `p` (symlinks followed), or undefined when there is none or they cannot be read. */
+function modeOf(p: string): number | undefined {
+  try {
+    const st = statSync(p);
+    return st.isFile() ? st.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function tempNameFor(file: string): string {
   return `${file}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
 }
@@ -514,7 +533,8 @@ function tempNameFor(file: string): string {
  * Write `content` to `p` atomically: the bytes go to a temp file in the same
  * directory, then replace the target with one rename, so a reader never sees a
  * half-written file and a failure leaves no temp file behind. With
- * `mkdirParent` the parent directory is created first (recursively).
+ * `mkdirParent` the parent directory is created first (recursively). The file
+ * keeps the permission bits of the one it replaces; a new one gets the default.
  * Throws an Error with a useful message on any failure.
  */
 export async function writeTaskDirFileAtomic(
@@ -533,7 +553,15 @@ export async function writeTaskDirFileAtomic(
       // temp file INTO it instead of failing), so both paths answer alike.
       if (isDirectory(file)) throw new Error("is a directory");
       if (opts.mkdirParent) mkdirSync(parent, { recursive: true });
-      writeFileSync(tmp, content);
+      const mode = modeOf(file);
+      writeFileSync(tmp, content, mode === undefined ? {} : { mode: mode & 0o600 });
+      if (mode !== undefined) {
+        try {
+          chmodSync(tmp, mode);
+        } catch {
+          // A filesystem without modes: there is nothing to keep.
+        }
+      }
       renameSync(tmp, file);
     } catch (err) {
       try {
@@ -581,6 +609,30 @@ export async function taskDirLexists(p: string): Promise<boolean | null> {
     }
   }
   const r = await runScript(LEXISTS_SCRIPT, [path.resolve(p)], { maxStdout: 16 });
+  if (!r.completed || r.code !== 0) return null;
+  const tok = new TextDecoder().decode(r.stdout).trim();
+  return tok === "Y" ? true : tok === "N" ? false : null;
+}
+
+const IS_SYMLINK_SCRIPT = `
+if [ -L "$1" ]; then echo Y; else echo N; fi
+`;
+
+/**
+ * Whether `p` itself is a symbolic link (a dangling one counts; a link in a
+ * parent folder does not). `null` when the check failed, so a caller about to
+ * replace the file can treat "can't tell" as "leave it alone".
+ */
+export async function taskDirIsSymlink(p: string): Promise<boolean | null> {
+  if (!p || p.includes("\0")) return null;
+  if (!disclaimEnabled()) {
+    try {
+      return lstatSync(p).isSymbolicLink();
+    } catch (err) {
+      return isMissingCode((err as NodeJS.ErrnoException)?.code) ? false : null;
+    }
+  }
+  const r = await runScript(IS_SYMLINK_SCRIPT, [path.resolve(p)], { maxStdout: 16 });
   if (!r.completed || r.code !== 0) return null;
   const tok = new TextDecoder().decode(r.stdout).trim();
   return tok === "Y" ? true : tok === "N" ? false : null;

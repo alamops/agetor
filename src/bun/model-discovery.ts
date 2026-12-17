@@ -1,6 +1,4 @@
-import { mkdirSync } from "node:fs";
-import path from "node:path";
-import { dataDir, harnesses, preferences } from "./db-async.ts";
+import { harnesses, preferences } from "./db-async.ts";
 import { harnessEnv, resolveBin } from "./agents.ts";
 import { cachedCliVersion, checkHarness, peekCachedCliVersion } from "./agent-status.ts";
 import { copilotHome } from "./copilot-home.ts";
@@ -20,6 +18,7 @@ import {
   type HarnessTarget,
   type KindProbeTarget,
 } from "./agent-discovery.ts";
+import { extProbeCwd } from "./discovery/probe-cwd.ts";
 import { broadcastAppEvent } from "./quit-guard.ts";
 import { normalizeAntigravityDiscovered } from "../shared/antigravity-catalog.ts";
 import { sanitizeCliDescription, sanitizeCliLabel } from "../shared/model-display.ts";
@@ -442,19 +441,6 @@ async function hydrateNow(): Promise<void> {
 
 // ───────────────────────── kind-level probe targets ──────────────────────────
 
-/** An empty directory for probes that open a session-like context (claude's
- *  `initialize`, copilot's ACP `session/new`): nothing of the user's project
- *  can be read, and no session lands in a real project's history. */
-function probeCwd(): string | undefined {
-  try {
-    const dir = path.join(dataDir, "discovery", "probe-cwd");
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The kind-level probe targets. claude-code and copilot: the built-in
  * harness's own env and binary. A disabled harness gets no target (nothing
@@ -466,7 +452,7 @@ function probeCwd(): string | undefined {
  */
 async function kindTargets(opts: { sweep?: boolean; background?: boolean } = {}): Promise<Partial<Record<AgentKind, KindProbeTarget>>> {
   const out: Partial<Record<AgentKind, KindProbeTarget>> = {};
-  const cwd = probeCwd();
+  const cwd = extProbeCwd();
   const allHarnesses = await harnesses.list();
   const enabledKinds = new Set(allHarnesses.filter((h) => h.enabled !== false).map((h) => h.kind));
   const claude = allHarnesses.find((h) => h.id === "claude-code") ?? (await harnesses.get("claude-code"));
@@ -478,7 +464,7 @@ async function kindTargets(opts: { sweep?: boolean; background?: boolean } = {})
     } catch {
       skip = true;
     }
-    out["claude-code"] = { env: harnessEnv(claude), bin: resolveBin(claude), ...(cwd ? { cwd } : {}), skip };
+    out["claude-code"] = { env: harnessEnv(claude), bin: resolveBin(claude), cwd, skip };
   }
   const copilot = allHarnesses.find((h) => h.id === "copilot") ?? (await harnesses.get("copilot"));
   if (copilot && copilot.enabled !== false) {
@@ -506,7 +492,7 @@ async function kindTargets(opts: { sweep?: boolean; background?: boolean } = {})
     out.copilot = {
       env: { ...harnessEnv(copilot), COPILOT_HOME: copilotHome({ harnessHome: copilot.home, harnessEnv: copilot.env }) },
       bin: resolveBin(copilot),
-      ...(cwd ? { cwd } : {}),
+      cwd,
       ...(skip ? { skip: true } : {}),
     };
   }

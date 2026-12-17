@@ -6,7 +6,7 @@
 //   bun scripts/claude-ext-facts.ts --bin <path> [--only LF3,LF8] [--json] [--verbose]
 //
 //   --bin      the executable to measure: an installed `claude`, or the repository's stub
-//   --only     run these cases only (comma separated; LF1 to LF14, X1 to X4)
+//   --only     run these cases only (comma separated; LF1 to LF14, X1 to X5)
 //   --json     print one JSON document on stdout and nothing else there
 //   --verbose  print the observed value of passing checks in full too
 //
@@ -1279,6 +1279,55 @@ const CASES: Case[] = [
       const status = asRecord(await s.q.getStatus());
       c.check("F17", "getStatus", "{sections: [{title, rows: [{label, value}]}]}", { shape: shape(status), titles: asList(status.sections).map((x) => ({ title: x.title, labels: asList(x.rows).map((r) => r.label) })) }, asList(status.sections).length > 0 && asList(status.sections).every((x) => Array.isArray(x.rows)));
       c.info("X4", "accountInfo, with an API key and no sign-in", shape(await s.q.accountInfo()));
+    },
+  },
+  {
+    id: "X5",
+    title: "which files Claude takes servers from, beyond a plain .mcp.json",
+    run: async (c) => {
+      const p = c.profile();
+      const add = await p.cli(["mcp", "add-json", "control", "-", "--scope", "user"], { stdin: JSON.stringify(p.stdio("control")) });
+      if (add.code !== 0) throw new Error(`could not add the user's server: ${add.stderr || add.stdout}`);
+      const one = (name: string, def = "v1"): string => JSON.stringify(p.stdio(name, def));
+      const wrap = (name: string): string => `{"mcpServers": {"${name}": ${one(name)}}}`;
+      const utf16 = (text: string): Buffer => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+      const files: Record<string, string | Buffer> = {
+        plain: wrap("plain"),
+        bom: `\uFEFF${wrap("bom")}`,
+        comment: `// a comment\n${wrap("comment")}`,
+        trailing: `{"mcpServers": {"trailing": ${one("trailing")},}}`,
+        utf16: utf16(wrap("utf16")),
+        unwrapped: `{"unwrapped": ${one("unwrapped")}}`,
+        othercase: wrap("othercase").replace("mcpServers", "mcpservers"),
+        twice: `{"mcpServers": {"twice": ${one("twice", "first")}, "twice": ${one("twice", "second")}}}`,
+        twowraps: `{"mcpServers": {"twowraps": ${one("twowraps")}}, "mcpServers": {}}`,
+        large: JSON.stringify({ padding: "x".repeat(1_200_000), mcpServers: { large: p.stdio("large") } }),
+        badutf8: Buffer.concat([Buffer.from('{"note": "'), Buffer.from([0xff]), Buffer.from(`", "mcpServers": {"badutf8": ${one("badutf8")}}}`)]),
+        onebad: `{"mcpServers": {"broken": {"command": 5}, "onebad": ${one("onebad")}}}`,
+      };
+      const loaded: string[] = [];
+      for (const [name, content] of Object.entries(files)) {
+        const repo = p.repo(name);
+        writeFileSync(path.join(repo, ".mcp.json"), content);
+        const s = await p.open({ cwd: repo });
+        await s.connected("control");
+        await until("every server to settle", async () => (await s.status()).every((r) => r.status !== "pending"));
+        if (p.starts(name).length > 0) loaded.push(`${name}${name === "twice" ? `:${p.starts(name).map((r) => r.def).join("+")}` : ""}`);
+        await s.close();
+      }
+      const expected = "plain, bom, twice:second, large, badutf8, onebad";
+      c.check("F7, X5", "the .mcp.json files whose server starts", expected, loaded.join(", "), loaded.join(", ") === expected);
+
+      const plugin = p.dir("plugins", "shapes");
+      p.writeJson(path.join(plugin, ".claude-plugin", "plugin.json"), { name: "shapes", version: "1.0.0", mcpServers: { manifest: p.stdio("manifest"), both: p.stdio("both", "manifest") } });
+      p.write(path.join(plugin, ".mcp.json"), `{"bare": ${one("bare")}, "both": ${one("both", "file")}}`);
+      const s = await p.open({ cwd: p.repo("plugin-repo"), extraArgs: { "plugin-dir": plugin } });
+      await s.connected("control");
+      await until("every server to settle", async () => (await s.status()).every((r) => r.status !== "pending"));
+      const names = (await s.status()).map((r) => r.name).filter((n) => n.startsWith("plugin:")).sort().join(", ");
+      c.check("F1, X5", "a plugin with a bare .mcp.json and servers in its manifest", "plugin:shapes:bare, plugin:shapes:both, plugin:shapes:manifest", names, names === "plugin:shapes:bare, plugin:shapes:both, plugin:shapes:manifest");
+      const both = p.starts("both").map((r) => r.def).join();
+      c.check("F1, X5", "a name in both of them: which definition runs", "manifest", both, both === "manifest");
     },
   },
 ];

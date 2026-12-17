@@ -9,7 +9,7 @@
  * Read from the real places: `.claude.json` (`mcpServers`, `projects.<main checkout>.mcpServers` and
  * `.disabledMcpServers`), `.mcp.json` in the working folder and every parent (F7), `settings.json`,
  * `.claude/settings.json`, `.claude/settings.local.json` of the folder and of the main checkout (F20), `skills/`,
- * `plugins/installed_plugins.json` and `plugins/known_marketplaces.json`.
+ * `plugins/installed_plugins.json` and `plugins/known_marketplaces.json`, and the folders given with `--plugin-dir`.
  *
  * SEED: `$CLAUDE_CONFIG_DIR/.stub-ext.json`, all fields optional. A test writes it (before or while the stub runs: it
  * is read again at every connect and every call) and the stub adds to it.
@@ -133,10 +133,13 @@ export function configDir(): string {
   return process.env.CLAUDE_CONFIG_DIR ?? "";
 }
 
-/** A JSON object from a file; null when the file is missing or is not one. */
+/**
+ * A JSON object from a file; null when the file is missing or is not one. A byte order mark is passed over: measured for
+ * `.mcp.json` (X5), NOT MEASURED for the other files.
+ */
 export function readJson(file: string): Obj | null {
   try {
-    const v = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    const v = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as unknown;
     return isObj(v) ? v : null;
   } catch {
     return null;
@@ -340,6 +343,8 @@ export interface InstalledPlugin {
   projectPath?: string;
   enabled: boolean;
   manifest: Obj;
+  /** Its MCP servers are left out (`--plugin-dir-no-mcp`). */
+  noMcp?: boolean;
 }
 
 const installedPath = (): string => path.join(configDir(), "plugins", "installed_plugins.json");
@@ -370,27 +375,55 @@ export function installedPlugins(cwd: string, sources: readonly Scope[] = SCOPES
         installPath,
         ...(typeof r.projectPath === "string" ? { projectPath: r.projectPath } : {}),
         enabled: enabled[id] !== false,
-        manifest: readJson(path.join(installPath, ".claude-plugin", "plugin.json")) ?? {},
+        manifest: pluginManifest(installPath),
       };
     }),
   );
 }
 
-/** The plugins a session in `cwd` loads: on, and installed for the user or for this repository. One row per id. */
-function activePlugins(cwd: string, sources: readonly Scope[]): InstalledPlugin[] {
+const pluginManifest = (folder: string): Obj => readJson(path.join(folder, ".claude-plugin", "plugin.json")) ?? {};
+
+/** The plugins given as folders on the command line. The `@inline` id is NOT MEASURED; `noMcp` follows sdk.d.ts. */
+function commandLinePlugins(argv: readonly string[], cwd: string): InstalledPlugin[] {
+  const from = (flag: string, noMcp: boolean): InstalledPlugin[] =>
+    argValues(argv, flag).map((value) => {
+      const installPath = path.resolve(cwd, value);
+      const manifest = pluginManifest(installPath);
+      const name = String(manifest.name ?? path.basename(installPath));
+      return { id: `${name}@inline`, name, marketplace: "inline", scope: "user", version: String(manifest.version ?? "unknown"), installPath, enabled: true, manifest, noMcp };
+    });
+  return [...from("--plugin-dir", false), ...from("--plugin-dir-no-mcp", true)];
+}
+
+/**
+ * The plugins a session in `cwd` loads: on, and installed for the user or for this repository, then those of its command
+ * line, whatever its setting sources. One row per id.
+ */
+function activePlugins(cwd: string, sources: readonly Scope[], argv: readonly string[]): InstalledPlugin[] {
   const repo = repoOf(cwd);
   const out = new Map<string, InstalledPlugin>();
   for (const p of installedPlugins(cwd, sources)) {
     const here = p.scope === "user" || p.projectPath === repo.top || p.projectPath === repo.main;
     if (p.enabled && here && sources.includes(p.scope)) out.set(p.id, p);
   }
+  for (const p of commandLinePlugins(argv, cwd)) out.set(p.id, p);
   return [...out.values()];
 }
 
+/**
+ * X5: a plugin's servers come from its `.mcp.json` (wrapped in `mcpServers`, or the bare map) and from its manifest's
+ * `mcpServers`: the map itself, the path of such a file, or a list of both. For a name in two of them the later one is
+ * used; that order is NOT MEASURED.
+ */
 function pluginServers(p: InstalledPlugin): Array<[string, Obj]> {
-  const inline = p.manifest.mcpServers;
-  const file = readJson(path.join(p.installPath, typeof inline === "string" ? inline : ".mcp.json"));
-  return [...Object.entries(obj(file?.mcpServers ?? file)), ...Object.entries(obj(inline))].filter((e): e is [string, Obj] => isObj(e[1]));
+  if (p.noMcp) return [];
+  const fromFile = (name: string): Obj => {
+    const file = readJson(path.join(p.installPath, name));
+    return obj(file?.mcpServers ?? file);
+  };
+  const listed = p.manifest.mcpServers;
+  const parts = [".mcp.json", ...(Array.isArray(listed) ? (listed as unknown[]) : [listed])].map((part) => (typeof part === "string" ? fromFile(part) : obj(part)));
+  return parts.flatMap((servers) => Object.entries(servers)).filter((e): e is [string, Obj] => isObj(e[1]));
 }
 
 function readSkillFolder(dir: string, prefix: string, source: string): Obj[] {
@@ -415,14 +448,14 @@ function readSkillFolder(dir: string, prefix: string, source: string): Obj[] {
 }
 
 /** The skills of a session in `cwd`, with the state `skillOverrides` gives each (F17, F19). */
-export function skillRows(cwd: string, sources: readonly Scope[]): Obj[] {
+export function skillRows(cwd: string, sources: readonly Scope[], argv: readonly string[]): Obj[] {
   const overrides = Object.assign({}, ...settingsFiles(cwd, sources).map((f) => obj(f.json.skillOverrides))) as Obj;
   const repo = repoOf(cwd);
   const folders = chain(cwd).filter((d) => repo.git ? d === repo.top || d.startsWith(`${repo.top}${path.sep}`) : d === repo.top);
   const found = [
     ...(sources.includes("user") ? readSkillFolder(path.join(configDir(), "skills"), "", "userSettings") : []),
     ...(sources.includes("project") ? folders.flatMap((d) => readSkillFolder(path.join(d, ".claude", "skills"), "", "projectSettings")) : []),
-    ...activePlugins(cwd, sources).flatMap((p) => readSkillFolder(path.join(p.installPath, "skills"), `${p.name}:`, "plugin")),
+    ...activePlugins(cwd, sources, argv).flatMap((p) => readSkillFolder(path.join(p.installPath, "skills"), `${p.name}:`, "plugin")),
     ...(readSeed().skills ?? []).map((s) => ({ display_name: s.name, description: "", source: "bundled", tokens: 10, ...s })),
   ];
   return found.map((s: Obj) => {
@@ -498,6 +531,8 @@ export interface LoadOptions {
   /** `deniedMcpServers` entries in force. */
   denied: readonly Obj[];
   connectors: boolean;
+  /** The session's command line, for its `--plugin-dir` folders. */
+  argv: readonly string[];
 }
 
 function isDenied(e: ServerEntry, denied: readonly Obj[]): boolean {
@@ -524,7 +559,7 @@ export function configuredServers(o: LoadOptions): Map<string, ServerEntry> {
   );
   const taken = new Set(connectors.map((c) => comparableUrl(c.definition.url)));
   const plugins = keep(
-    activePlugins(o.cwd, o.sources).flatMap((p) => {
+    activePlugins(o.cwd, o.sources, o.argv).flatMap((p) => {
       const options = obj(obj(obj(readJson(settingsPath("user", o.cwd))?.pluginConfigs)[p.id]).options);
       const own = { ...vars, CLAUDE_PLUGIN_ROOT: p.installPath, ...Object.fromEntries(Object.entries(options).map(([k, v]) => [`user_config.${k}`, String(v)])) };
       return entriesOf(Object.fromEntries(pluginServers(p).map(([n, d]) => [`plugin:${p.name}:${n}`, d])), "dynamic", "plugin", own);
@@ -855,7 +890,7 @@ export class ExtSession {
     // F3, F28: `enabledMcpjsonServers` and `enableAllProjectMcpServers` are never looked at; only a deny list holds.
     const held = new Set([...this.heldAtLaunch, ...layers.flatMap((s) => strings(s.disabledMcpjsonServers)), ...extraHeld]);
     const connectors = process.env.ENABLE_CLAUDEAI_MCP_SERVERS !== "false" && !layers.some((s) => s.disableClaudeAiConnectors === true);
-    return configuredServers({ cwd: this.o.cwd, sources: this.sources, held, denied: this.denied, connectors });
+    return configuredServers({ cwd: this.o.cwd, sources: this.sources, held, denied: this.denied, connectors, argv: this.o.argv });
   }
 
   // -- connections ----------------------------------------------------------
@@ -1123,7 +1158,7 @@ export class ExtSession {
     const answer = (extra: Obj = {}): Obj => ({
       commands: this.commandRows(),
       agents: [],
-      plugins: activePlugins(this.o.cwd, this.sources).map((p) => ({ name: p.name, path: p.installPath, source: p.id, version: p.version })),
+      plugins: activePlugins(this.o.cwd, this.sources, this.o.argv).map((p) => ({ name: p.name, path: p.installPath, source: p.id, version: p.version })),
       mcpServers: this.statusRows(),
       error_count: 0,
       ...extra,
@@ -1147,7 +1182,7 @@ export class ExtSession {
   }
 
   private commandRows(): Obj[] {
-    return skillRows(this.o.cwd, this.sources)
+    return skillRows(this.o.cwd, this.sources, this.o.argv)
       .filter((s) => s.state !== "off")
       .map((s) => ({ name: s.name, description: s.description, argumentHint: "" }));
   }
@@ -1157,7 +1192,7 @@ export class ExtSession {
   }
 
   private skillsDialog(): Obj {
-    return { skills: skillRows(this.o.cwd, this.sources) };
+    return { skills: skillRows(this.o.cwd, this.sources, this.o.argv) };
   }
 
   // -- listings, read from the files on every call (F19) ----------------------
@@ -1204,7 +1239,7 @@ export class ExtSession {
     };
     const files: Array<{ source: string; json: Obj; plugin?: string }> = [
       ...settingsFiles(this.o.cwd, this.sources),
-      ...activePlugins(this.o.cwd, this.sources).map((p) => ({ source: "pluginHook", json: readJson(path.join(p.installPath, "hooks", "hooks.json")) ?? {}, plugin: p.name })),
+      ...activePlugins(this.o.cwd, this.sources, this.o.argv).map((p) => ({ source: "pluginHook", json: readJson(path.join(p.installPath, "hooks", "hooks.json")) ?? {}, plugin: p.name })),
     ];
     const out = files.flatMap(({ source, json, plugin }) =>
       Object.entries(obj(json.hooks)).flatMap(([event, groups]) =>

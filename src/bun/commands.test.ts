@@ -1,7 +1,9 @@
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
+import { getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
+import { __clearDisclaimedJsonCacheForTest } from "./discovery-fs.ts";
 
 // commands.ts imports repoRoot from worktree.ts, which imports dataDir from
 // db.ts — db.ts opens its sqlite connection at module-load time. A plain
@@ -10,7 +12,7 @@ import path from "node:path";
 // pattern as harnesses.test.ts). Without this, this file (or whichever file
 // `bun test` loads first) can silently open the real ~/.agetor-dev database.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-commands-db-"));
-const { listAvailableCommands, listAgentCapabilities, OPENCODE_USER_SKILL_DIRS, stripJsonc, parseJsonc } = await import("./commands.ts");
+const { createRepoKeyCache, listAvailableCommands, listAgentCapabilities, OPENCODE_USER_SKILL_DIRS, stripJsonc, parseJsonc } = await import("./commands.ts");
 
 /** Discover just the extension list via the production path (the picker uses
  *  `listAgentCapabilities`; this keeps the extension assertions pointed at it). */
@@ -523,6 +525,94 @@ test("plugin .mcp.json servers surface as extensions (server==plugin collapses t
   const logs = exts.find((e) => e.name === "vercel:logs" && e.kind === "mcp");
   expect(logs).toBeDefined();
   expect(logs!.insert).toBe("@vercel:logs");
+});
+
+/** Run `fn` with the disclaim switch on and a passthrough helper in `dir`; `children` lists the program each child ran. */
+async function throughDisclaimedChild(dir: string, fn: (children: () => string[]) => Promise<void>) {
+  const stub = path.join(dir, "disclaim-stub");
+  const log = path.join(dir, "children.log");
+  writeFileSync(log, "");
+  writeFileSync(stub, `#!/bin/sh\necho "$1" >> '${log}'\nexec "$@"\n`, { mode: 0o755 });
+  const savedBin = process.env.AGETOR_DISCLAIM_BIN;
+  const savedSwitch = getDisclaimSwitch();
+  process.env.AGETOR_DISCLAIM_BIN = stub;
+  setDisclaimSwitch(true);
+  try {
+    await fn(() => readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => path.basename(l)));
+  } finally {
+    if (savedBin === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
+    else process.env.AGETOR_DISCLAIM_BIN = savedBin;
+    setDisclaimSwitch(savedSwitch);
+    __clearDisclaimedJsonCacheForTest();
+  }
+}
+
+describe("where a plugin's MCP servers come from", () => {
+  const stdio = (command: string) => ({ command });
+  /** Install a plugin with these files, JSON unless given as text. */
+  function plugin(harness: string, key: string, files: Record<string, unknown>): string {
+    const dir = installPlugin(harness, key);
+    for (const [rel, body] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), typeof body === "string" ? body : JSON.stringify(body));
+    }
+    return dir;
+  }
+  const MANIFEST = ".claude-plugin/plugin.json";
+  const servers = async (harness: string) =>
+    (await listExtensions({ agent: "claude-code", workdir: null, harnessHome: harness }))
+      .filter((e) => e.kind === "mcp")
+      .map((e) => `${e.name} ${e.description}`);
+
+  function setup(): string {
+    const harness = mkdtempSync(path.join(tmpRoot, "plug-src-"));
+    plugin(harness, "bare@mp", { ".mcp.json": "\uFEFF" + JSON.stringify({ search: stdio("s"), version: 2 }) });
+    plugin(harness, "inline@mp", {
+      ".mcp.json": { mcpServers: { both: stdio("file"), own: stdio("o") } },
+      [MANIFEST]: { mcpServers: { both: stdio("manifest") } },
+    });
+    plugin(harness, "pathed@mp", { [MANIFEST]: { mcpServers: "./config/servers.json" }, "config/servers.json": { mcpServers: { deep: stdio("d") } } });
+    plugin(harness, "listed@mp", { [MANIFEST]: { mcpServers: ["a.json", { b: stdio("b") }, 7] }, "a.json": { a: stdio("a") } });
+    return harness;
+  }
+  const EXPECTED = [
+    "bare:search stdio · s", "inline:both stdio · manifest", "inline:own stdio · o",
+    "listed:a stdio · a", "listed:b stdio · b", "pathed:deep stdio · d",
+  ];
+
+  test("a bare .mcp.json, and a manifest's object, path or list, the manifest winning on a clash", async () => {
+    expect(await servers(setup())).toEqual(EXPECTED);
+  });
+
+  test("a path that leads out of the plugin's folder is not read", async () => {
+    const harness = mkdtempSync(path.join(tmpRoot, "plug-escape-"));
+    const secret = path.join(harness, "plugins", "cache", "up_mp-sibling", "servers.json");
+    mkdirSync(path.dirname(secret), { recursive: true });
+    writeFileSync(secret, JSON.stringify({ leaked: stdio("x") }));
+    const up = plugin(harness, "up@mp", {});
+    const inside = plugin(harness, "inside@mp", { "s.json": { ok: stdio("k") } });
+    // A relative way out that really reaches the file, an absolute one, and an absolute path that stays inside.
+    for (const [dir, named] of [[up, [path.relative(up, secret), secret]], [inside, path.join(inside, "s.json")]] as const) {
+      mkdirSync(path.join(dir, ".claude-plugin"), { recursive: true });
+      writeFileSync(path.join(dir, MANIFEST), JSON.stringify({ mcpServers: named }));
+    }
+    expect(readFileSync(path.resolve(up, path.relative(up, secret)), "utf8")).toContain("leaked");
+    expect(await servers(harness)).toEqual(["inside:ok stdio · k"]);
+  });
+
+  test.skipIf(process.platform !== "darwin")("the same through the disclaimed child, with a third read only when a manifest names a file", async () => {
+    const harness = setup();
+    const plain = mkdtempSync(path.join(tmpRoot, "plug-src-plain-"));
+    plugin(plain, "inline@mp", { [MANIFEST]: { mcpServers: { s: stdio("s") } } });
+    await throughDisclaimedChild(harness, async (children) => {
+      const tars = () => children().filter((c) => c === "tar").length;
+      expect(await servers(harness)).toEqual(EXPECTED);
+      const withNamedFiles = tars();
+      expect(withNamedFiles).toBe(3);
+      expect(await servers(plain)).toEqual(["inline:s stdio · s"]);
+      expect(tars() - withNamedFiles).toBe(2);
+    });
+  });
 });
 
 test("plugin skill appears in the extensions Skills group with a /<plugin>:<name> insert", async () => {
@@ -1468,5 +1558,204 @@ describe("config roots match harnessEnv (S17)", () => {
       harnessEnv: { CLAUDE_CONFIG_DIR: "" },
     });
     expect(all.some((e) => e.kind === "mcp" && e.name === "blankpin")).toBe(true);
+  });
+});
+
+describe("claude: what is stored under the source repository shows in its worktree", () => {
+  function git(cwd: string, ...args: string[]) {
+    const res = Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${res.stderr.toString()}`);
+  }
+
+  /** A repository with a linked worktree, and an account folder of its own. */
+  function setup() {
+    const base = realpathSync.native(mkdtempSync(path.join(tmpRoot, "src-repo-")));
+    const repo = path.join(base, "main");
+    const worktree = path.join(base, "wt");
+    const home = path.join(base, "account");
+    mkdirSync(repo);
+    mkdirSync(path.join(home, "plugins"), { recursive: true });
+    git(repo, "init", "-q");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    git(repo, "worktree", "add", "-q", "-b", "side", worktree);
+    return { base, repo, worktree, home };
+  }
+
+  const writeJson = (file: string, value: unknown) => {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(value));
+  };
+  const list = (home: string, workdir: string, branch?: string) =>
+    listExtensions({ agent: "claude-code", workdir, harnessHome: home, branch });
+  /** Names of the rows of one kind, without the binary's own skills. */
+  const names = (rows: Awaited<ReturnType<typeof listExtensions>>, kind: string) =>
+    rows.filter((e) => e.kind === kind).map((e) => e.name);
+
+  test("servers: the source repository's key, plus the worktree's own, deduplicated; another repository's stays out", async () => {
+    const { base, repo, worktree, home } = setup();
+    writeJson(path.join(home, ".claude.json"), {
+      projects: {
+        [worktree]: { mcpServers: { shared: { command: "old" }, "from-worktree": { command: "b" } } },
+        [repo]: { mcpServers: { shared: { command: "current" }, "from-source": { command: "a" } } },
+        [path.join(base, "unrelated")]: { mcpServers: { foreign: { command: "c" } } },
+      },
+    });
+    const rows = (await list(home, worktree)).filter((e) => e.kind === "mcp");
+    expect(rows.map((e) => [e.name, e.description, e.source])).toEqual([
+      ["from-source", "stdio · a", "project"],
+      ["from-worktree", "stdio · b", "project"],
+      ["shared", "stdio · current", "project"],
+    ]);
+  });
+
+  test("a server switched off for the repository is still offered", async () => {
+    const { repo, worktree, home } = setup();
+    writeJson(path.join(home, ".claude.json"), {
+      projects: { [repo]: { mcpServers: { on: { command: "a" }, off: { command: "b" } }, disabledMcpServers: ["off"] } },
+    });
+    expect(names(await list(home, worktree), "mcp")).toEqual(["off", "on"]);
+  });
+
+  test("a failed lookup falls back to the folder's own key", async () => {
+    const { base, home } = setup();
+    // A folder that is gone: neither git nor the shell can name it.
+    const gone = path.join(base, "gone");
+    writeJson(path.join(home, ".claude.json"), { projects: { [gone]: { mcpServers: { kept: { command: "a" } } } } });
+    expect(names(await list(home, gone), "mcp")).toEqual(["kept"]);
+  });
+
+  test("plugins: local and project installs of the source repository, and the local record wins", async () => {
+    const { base, repo, worktree, home } = setup();
+    const install = (name: string, description: string) => {
+      const dir = path.join(base, "plugins", name);
+      writeJson(path.join(dir, ".claude-plugin", "plugin.json"), { description });
+      writeCmd(path.join(dir, "commands"), "go.md", "run it");
+      return dir;
+    };
+    writeJson(path.join(home, "plugins", "installed_plugins.json"), {
+      plugins: {
+        "local-one@mp": [{ scope: "local", projectPath: repo, installPath: install("local-one", "local") }],
+        "project-one@mp": [{ scope: "project", projectPath: repo, installPath: install("project-one", "project") }],
+        "here@mp": [{ scope: "local", projectPath: worktree, installPath: install("here", "worktree") }],
+        "several@mp": [
+          { scope: "user", installPath: install("several-u", "user copy") },
+          { scope: "project", projectPath: repo, installPath: install("several-p", "project copy") },
+          { scope: "local", projectPath: repo, installPath: install("several-l", "local copy") },
+        ],
+        "foreign@mp": [{ scope: "local", projectPath: path.join(base, "unrelated"), installPath: install("foreign", "x") }],
+      },
+    });
+    const { commands, extensions } = await listAgentCapabilities({ agent: "claude-code", workdir: worktree, harnessHome: home });
+    expect(extensions.filter((e) => e.kind === "plugin").map((e) => [e.name, e.description, e.source])).toEqual([
+      ["here", "worktree", "project"],
+      ["local-one", "local", "project"],
+      ["project-one", "project", "project"],
+      ["several", "local copy", "project"],
+    ]);
+    expect(commands.filter((c) => c.source === "plugin").map((c) => c.name)).toEqual([
+      "/here:go", "/local-one:go", "/project-one:go", "/several:go",
+    ]);
+  });
+
+  test("enabledPlugins: .claude.json < user settings < the main checkout's local file < the worktree's local file", async () => {
+    const { repo, worktree, home } = setup();
+    const id = "demo@mp";
+    writeJson(path.join(home, "plugins", "installed_plugins.json"), {
+      plugins: { [id]: [{ scope: "user", installPath: "/nope" }], "other@mp": [{ scope: "user", installPath: "/nope" }] },
+    });
+    const layer = async (file: string, value: boolean) => {
+      writeJson(file, { enabledPlugins: { [id]: value } });
+      const rows = names(await list(home, worktree), "plugin");
+      expect(rows).toContain("other");
+      return rows.includes("demo");
+    };
+    expect(names(await list(home, worktree), "plugin")).toEqual(["demo", "other"]);
+    expect(await layer(path.join(home, ".claude.json"), false)).toBe(false);
+    expect(await layer(path.join(home, "settings.json"), true)).toBe(true);
+    expect(await layer(path.join(repo, ".claude", "settings.local.json"), false)).toBe(false);
+    // Untracked, yet Claude reads it in a worktree cut from any ref.
+    expect(names(await list(home, repo, "side"), "plugin")).toEqual(["other"]);
+    expect(await layer(path.join(worktree, ".claude", "settings.local.json"), true)).toBe(true);
+  });
+
+  test("the source repository is not looked up again on the next request", async () => {
+    const { repo, worktree, home } = setup();
+    writeJson(path.join(home, ".claude.json"), { projects: { [repo]: { mcpServers: { srv: { command: "a" } } } } });
+    expect(names(await list(home, worktree), "mcp")).toEqual(["srv"]);
+    // Without its `.git` link, a fresh lookup could no longer find the source repository.
+    rmSync(path.join(worktree, ".git"));
+    expect(names(await list(home, worktree), "mcp")).toEqual(["srv"]);
+  });
+
+  test.skipIf(process.platform !== "darwin")("same answer through the disclaimed child, with git asked on the first request only", async () => {
+    const { base, repo, worktree, home } = setup();
+    writeJson(path.join(home, ".claude.json"), {
+      enabledPlugins: { "off-account@mp": false },
+      projects: { [repo]: { mcpServers: { srv: { command: "a" } } } },
+    });
+    const record = [{ scope: "local", projectPath: repo, installPath: "/nope" }];
+    writeJson(path.join(home, "plugins", "installed_plugins.json"), {
+      plugins: { "on@mp": record, "off-account@mp": record, "off-checkout@mp": record },
+    });
+    writeJson(path.join(repo, ".claude", "settings.local.json"), { enabledPlugins: { "off-checkout@mp": false } });
+
+    await throughDisclaimedChild(base, async (children) => {
+      const gitCalls = () => children().filter((c) => c === "git").length;
+      const first = await list(home, worktree);
+      expect(names(first, "mcp")).toEqual(["srv"]);
+      expect(names(first, "plugin")).toEqual(["on"]);
+      const asked = gitCalls();
+      expect(asked).toBeGreaterThan(0);
+      expect(await list(home, worktree)).toEqual(first);
+      expect(gitCalls()).toBe(asked);
+    });
+  });
+});
+
+describe("createRepoKeyCache", () => {
+  function harness(answer: (dir: string) => Promise<string | null>) {
+    const calls: string[] = [];
+    const clock = { now: 1_000 };
+    const get = createRepoKeyCache((dir) => {
+      calls.push(dir);
+      return answer(dir);
+    }, () => clock.now);
+    return { calls, clock, get };
+  }
+
+  test("one lookup per folder until the entry expires, shared by concurrent requests", async () => {
+    const { calls, clock, get } = harness(async (dir) => `key:${dir}`);
+    expect(await Promise.all([get("/a"), get("/a"), get("/b")])).toEqual(["key:/a", "key:/a", "key:/b"]);
+    clock.now += 59_999;
+    expect(await get("/a")).toBe("key:/a");
+    expect(calls).toEqual(["/a", "/b"]);
+    clock.now += 1;
+    expect(await get("/a")).toBe("key:/a");
+    expect(calls).toEqual(["/a", "/b", "/a"]);
+  });
+
+  test("a failed lookup is not kept", async () => {
+    const answers: Array<() => Promise<string | null>> = [
+      async () => null,
+      async () => { throw new Error("spawn failed"); },
+      async () => "/repo",
+    ];
+    const { calls, get } = harness(() => answers.shift()!());
+    expect(await get("/a")).toBeNull();
+    expect(await get("/a")).toBeNull();
+    expect(await get("/a")).toBe("/repo");
+    expect(await get("/a")).toBe("/repo");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("holds at most 256 folders, dropping the oldest", async () => {
+    const { calls, get } = harness(async (dir) => dir);
+    for (let i = 0; i <= 256; i++) await get(`/r${i}`);
+    expect(calls).toHaveLength(257);
+    await get("/r1");
+    await get("/r256");
+    expect(calls).toHaveLength(257);
+    await get("/r0");
+    expect(calls).toHaveLength(258);
   });
 });

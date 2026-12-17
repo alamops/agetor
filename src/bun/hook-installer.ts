@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readTaskDirFile, taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
 import { isValidPermissionEntry } from "../shared/claude-permissions.ts";
+import { withSettingsPathLock } from "./claude-ext/settings-files.ts";
 import { dataDir } from "./db-path.ts";
 
 /**
@@ -164,9 +165,12 @@ async function applyAgetorSettings(
   // otherwise. The core never stats, reads or writes inside `cwd` itself.
   if (!(await taskDirExists(cwd))) return null;
 
-  const settingsDir = path.join(cwd, ".claude");
-  const settingsFile = path.join(settingsDir, "settings.local.json");
+  // The extensions manager edits the same file (claude-ext/settings-edit.ts): from the read to the write, one of them at a time.
+  const settingsFile = path.join(cwd, ".claude", "settings.local.json");
+  return withSettingsPathLock(settingsFile, () => cleanSettingsFile(settingsFile, opts));
+}
 
+async function cleanSettingsFile(settingsFile: string, opts: ApplyOpts): Promise<InstalledPaths | null> {
   // Read & parse existing settings. The `.claude` directory is created by the
   // final write (`mkdirParent`); the only early returns below are for a file
   // that already exists, so the directory exists after every non-null result.

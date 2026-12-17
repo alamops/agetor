@@ -201,7 +201,7 @@ function mcpRemove(argv: readonly string[]): void {
   print(`Removed MCP server ${name} from ${found[0]} config`);
 }
 
-const everyServer = (): ReturnType<typeof configuredServers> => configuredServers({ cwd, sources: SCOPES, held: new Set(), denied: [], connectors: true });
+const everyServer = (): ReturnType<typeof configuredServers> => configuredServers({ cwd, sources: SCOPES, held: new Set(), denied: [], connectors: true, argv: [] });
 const summaryOf = (def: Obj): string => String(def.url ?? [def.command, ...(Array.isArray(def.args) ? def.args : [])].join(" "));
 
 /** F24: every one is said to be connected, whatever it is. */

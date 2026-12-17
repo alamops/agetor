@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { findAtTokens } from "../shared/at-refs.ts";
-import type { AgentKind } from "../shared/types.ts";
+import type { AgentKind, AvailableCommand, AvailableExtension, EntrySource } from "../shared/types.ts";
+import { resolveTrustKey } from "./claude-trust.ts";
 import {
   discoveryFs,
   markdownTree,
@@ -20,49 +21,7 @@ import { repoRoot } from "./worktree.ts";
 // discovery filesystem seam); re-exported for `harness-discovery.ts`.
 export { safeReadJsonCached } from "./discovery-fs.ts";
 
-/**
- * Where an entry comes from, for UI badging and dedupe precedence:
- *  - `user`    — the user's global config (`~/.claude`, harnessHome, …)
- *  - `project` — the workdir's repo (`.claude/…`); wins over `user` on a name clash
- *  - `plugin`  — contributed by an enabled plugin (namespaced `<plugin>:<name>`)
- *  - `builtin` — baked into the harness binary; only ever fills a gap (a same-named
- *    user/project/plugin entry always shadows it, matching the CLI)
- */
-export type EntrySource = "user" | "project" | "plugin" | "builtin";
-
-/**
- * A single slash-invokable entry surfaced to the new-task prompt autocomplete.
- *
- * `name` includes the leading `/` so the UI can drop it into the textarea
- * verbatim. `source` lets the UI badge user-level vs project-level entries
- * (project wins on duplicate names — same precedence the CLIs use at runtime).
- */
-export interface AvailableCommand {
-  name: string;
-  description: string;
-  source: EntrySource;
-  kind: "command" | "skill";
-}
-
-/**
- * A non-command extension the user can reference from the prompt: an MCP
- * server, a skill, an installed plugin, or a custom agent (GitHub Copilot). Surfaced by the "Extensions" picker
- * that sits above the prompt / message field (distinct from the `/` slash
- * autocomplete, which only covers slash-invokable commands + skills).
- *
- * `insert` is the literal token dropped into the textarea at the caret:
- *  - skills    → `/name`  (slash-invokable, same as the autocomplete)
- *  - mcp / plugin / agent → `@name` (a mention nudging the agent to use it;
- *    MCP servers, plugins and custom agents aren't slash-invokable, so the
- *    mention is the lightest-weight way to point the agent at them).
- */
-export interface AvailableExtension {
-  name: string;
-  insert: string;
-  description: string;
-  source: EntrySource;
-  kind: "mcp" | "skill" | "plugin" | "agent";
-}
+export type { AvailableCommand, AvailableExtension, EntrySource } from "../shared/types.ts";
 
 /**
  * Pull a short description for an entry. Prefers a YAML `description:` field in
@@ -408,10 +367,56 @@ interface DiscoveryData {
   reader: DiscoveryReader;
   /** Active plugins' install dirs (same as `reader` when there are none). */
   pluginReader: DiscoveryReader;
+  /** The files plugin manifests name for their MCP servers (same as
+   *  `pluginReader` when there are none). */
+  pluginServerReader: DiscoveryReader;
   /** Plugins a spawned claude would load (claude-code only). */
   active: ActivePlugin[];
-  /** Parsed `~/.claude.json` (claude-code with `claudeJson: true`), else null. */
+  /** Parsed `~/.claude.json` (claude-code only), else null. */
   claudeJson: any;
+  /** Folders Claude may have stored this workdir's per-repository state under
+   *  (claude-code only), most authoritative first. */
+  claudeKeys: string[];
+}
+
+const REPO_KEY_TTL_MS = 60_000;
+const REPO_KEY_MAX_ENTRIES = 256;
+
+/**
+ * `lookup` (a child process per call) behind a small TTL cache, so a burst of
+ * discovery requests for one workdir asks git once. Concurrent requests share
+ * the running lookup. A lookup that answers null or throws is not kept: the
+ * caller gets null and the next request asks again.
+ */
+export function createRepoKeyCache(
+  lookup: (dir: string) => Promise<string | null>,
+  now: () => number = Date.now,
+): (dir: string) => Promise<string | null> {
+  const entries = new Map<string, { expiresAt: number; key: Promise<string | null> }>();
+  return (dir) => {
+    const hit = entries.get(dir);
+    if (hit && now() < hit.expiresAt) return hit.key;
+    const entry = { expiresAt: now() + REPO_KEY_TTL_MS, key: lookup(dir).catch(() => null) };
+    // Re-inserted at the end, so the first entry is always the oldest lookup.
+    entries.delete(dir);
+    entries.set(dir, entry);
+    if (entries.size > REPO_KEY_MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+    void entry.key.then((key) => {
+      if (key === null && entries.get(dir) === entry) entries.delete(dir);
+    });
+    return entry.key;
+  };
+}
+
+/**
+ * The folder Claude files a workdir's per-repository state under: the main
+ * checkout's real path, for a linked worktree too. Null when git could not say.
+ */
+const claudeRepoKey = createRepoKeyCache(resolveTrustKey);
+
+/** A main checkout's own local settings, which Claude reads for its worktrees as well. */
+function localSettingsPath(repo: string): string {
+  return path.join(repo, ".claude", "settings.local.json");
 }
 
 /** CLAUDE_CONFIG_DIR as a spawned claude sees it — the shared resolver that
@@ -531,11 +536,14 @@ function projectSelectors(agent: AgentKind, root: string): DiscoverySelector[] {
   }
 }
 
+const pluginManifestPath = (p: ActivePlugin): string => path.join(p.installPath, ".claude-plugin", "plugin.json");
+const pluginMcpPath = (p: ActivePlugin): string => path.join(p.installPath, ".mcp.json");
+
 /** What an active plugin contributes: manifest, bundled `.mcp.json`, commands, skills. */
 function pluginSelectors(active: ActivePlugin[]): DiscoverySelector[] {
   return active.flatMap((p) => [
-    singleFile(path.join(p.installPath, ".claude-plugin", "plugin.json")),
-    singleFile(path.join(p.installPath, ".mcp.json")),
+    singleFile(pluginManifestPath(p)),
+    singleFile(pluginMcpPath(p)),
     markdownTree(path.join(p.installPath, "commands")),
     skillsDir(path.join(p.installPath, "skills")),
   ]);
@@ -543,29 +551,43 @@ function pluginSelectors(active: ActivePlugin[]): DiscoverySelector[] {
 
 /**
  * Resolve everything one discovery request reads. Stage 1 runs concurrently:
- * the user-level (and, for live disk, project-level) files, `~/.claude.json`
- * when asked for, and the ref / loader project tree when one is in play. Stage 2
- * fetches the active plugins' files, which are only known after stage 1.
+ * the user-level (and, for live disk, project-level) files, claude's
+ * `~/.claude.json`, and the ref / loader project tree when one is in play. Stage 2
+ * fetches the active plugins' files, which are only known after stage 1. Stage
+ * 3 runs only when a plugin's manifest names further files for its MCP servers.
  *
  * `projectTreeLoader` (the route's CLI-token loader) only matters when reads
  * run in-process: with the disclaim switch on, the live project tree rides in
  * stage 1's disclaimed child for every caller, which is the same read the loader
  * would do in a second child.
  */
-async function prepareDiscovery(opts: DiscoveryOpts, want: { claudeJson: boolean }): Promise<DiscoveryData> {
+async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   const dfs = discoveryFs();
-  const root = opts.workdir ? (await repoRoot(opts.workdir)) ?? opts.workdir : null;
+  const isClaude = opts.agent === "claude-code";
+  const [topLevel, repoKey] = opts.workdir
+    ? await Promise.all([repoRoot(opts.workdir), isClaude ? claudeRepoKey(opts.workdir) : null])
+    : [null, null];
+  const root = topLevel ?? (opts.workdir || null);
+  // Claude files a worktree's state under its source repository; the folder's
+  // own paths stay as keys, and are all there is when the lookup failed.
+  const claudeKeys = isClaude ? [...new Set([repoKey, root, opts.workdir].filter((k): k is string => !!k))] : [];
   const liveViaFs = dfs.disclaimed && root != null && !opts.branch?.trim();
-  const selectors = [...userSelectors(opts), ...(liveViaFs ? projectSelectors(opts.agent, root!) : [])];
+  const selectors = [
+    ...userSelectors(opts),
+    ...(repoKey ? [singleFile(localSettingsPath(repoKey))] : []),
+    ...(liveViaFs ? projectSelectors(opts.agent, root!) : []),
+  ];
   const [reader, claudeJson, otherProject] = await Promise.all([
     dfs.load(selectors),
-    want.claudeJson && opts.agent === "claude-code" ? dfs.readJsonCached(claudeJsonPath(opts)) : Promise.resolve(null),
+    isClaude ? dfs.readJsonCached(claudeJsonPath(opts)) : Promise.resolve(null),
     liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader),
   ]);
   const projectTree = liveViaFs ? reader.tree(root!) : otherProject;
-  const active = resolveActivePlugins(opts, root, projectTree, reader);
+  const active = isClaude ? resolveActivePlugins(opts, { projectTree, reader, claudeJson, claudeKeys, repoKey }) : [];
   const pluginReader = active.length > 0 ? await dfs.load(pluginSelectors(active)) : reader;
-  return { root, projectTree, reader, pluginReader, active, claudeJson };
+  const named = active.flatMap((p) => manifestServerFiles(p, pluginReader));
+  const pluginServerReader = named.length > 0 ? await dfs.load(named.map(singleFile)) : pluginReader;
+  return { root, projectTree, reader, pluginReader, pluginServerReader, active, claudeJson, claudeKeys };
 }
 
 /**
@@ -626,7 +648,7 @@ export async function listAvailableCommands(
   // self-contained prepare.
   ctx?: { data?: DiscoveryData },
 ): Promise<AvailableCommand[]> {
-  const data = ctx?.data ?? (await prepareDiscovery(opts, { claudeJson: false }));
+  const data = ctx?.data ?? (await prepareDiscovery(opts));
   const { reader, projectTree } = data;
   const all: AvailableCommand[] = [];
 
@@ -720,6 +742,10 @@ export async function listAvailableCommands(
 // ---------------------------------------------------------------------------
 // Extensions (MCP servers / skills / plugins) — for the prompt-top picker.
 // ---------------------------------------------------------------------------
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
 
 /** Best-effort one-line summary of an MCP server entry, never leaking auth. */
 function describeMcpServer(value: unknown): string {
@@ -837,8 +863,6 @@ function opencodeMcpEntries(config: unknown): Map<string, { description: string;
   const out = new Map<string, { description: string; disabled: boolean }>();
   const mcp = (config as { mcp?: unknown } | null)?.mcp;
   if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) return out;
-  const asRecord = (v: unknown): Record<string, unknown> | null =>
-    v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   let servers = mcp as Record<string, unknown>;
   const nested = asRecord(servers.servers);
   if (nested && !OPENCODE_SERVER_KEYS.some((k) => k in nested)) servers = nested;
@@ -908,11 +932,19 @@ interface ActivePlugin {
   source: "user" | "project";
 }
 
+/** What `prepareDiscovery` has in hand when it resolves the active plugins. */
+interface PluginSources extends Pick<DiscoveryData, "projectTree" | "reader" | "claudeJson" | "claudeKeys"> {
+  /** The main checkout, or null when the lookup failed. */
+  repoKey: string | null;
+}
+
 /**
  * Merge the `enabledPlugins` maps claude-code consults, lowest-precedence
- * first: user settings, then project `settings.json`, then project
- * `settings.local.json` (later writes win). Keys are `name@marketplace`; values
- * are booleans. A plugin absent from every map is treated as enabled (claude
+ * first: `.claude.json`, then user settings, then project `settings.json`, then
+ * the main checkout's `settings.local.json` (Claude reads it in a worktree too;
+ * it is untracked, so it comes from disk in ref mode as well), then the
+ * project's own `settings.local.json` (later writes win). Keys are
+ * `name@marketplace`; values are booleans. A plugin absent from every map is treated as enabled (claude
  * adds an explicit `true` on install, so "absent" means "no opinion recorded"),
  * but an explicit `false` at any scope hides it.
  *
@@ -929,8 +961,7 @@ interface ActivePlugin {
  */
 function readEnabledPlugins(
   opts: { harnessHome?: string | null; harnessEnv?: Record<string, string> | null },
-  projectTree: ProjectTree | null,
-  reader: DiscoveryReader,
+  { projectTree, reader, claudeJson, repoKey }: PluginSources,
 ): Map<string, boolean> {
   const merged = new Map<string, boolean>();
   const apply = (ep: unknown) => {
@@ -940,58 +971,49 @@ function readEnabledPlugins(
       }
     }
   };
+  apply(claudeJson?.enabledPlugins);
   // Resolve the config dir EXACTLY as the spawned claude does: the harness env
   // map (a pinned CLAUDE_CONFIG_DIR) wins over the home field. Reading
   // `settings.json` from `harnessHome` alone made an env-pinned account take
   // its enabled/disabled plugin map from the wrong file.
   const userSettingsPath = path.join(claudeConfigDir(opts), "settings.json");
   apply(reader.json(userSettingsPath, { cached: true })?.enabledPlugins);
-  if (projectTree) {
-    apply(safeParseJson(projectTree.read(".claude/settings.json"))?.enabledPlugins);
-    apply(safeParseJson(projectTree.read(".claude/settings.local.json"))?.enabledPlugins);
-  }
+  apply(safeParseJson(projectTree?.read(".claude/settings.json") ?? null)?.enabledPlugins);
+  if (repoKey) apply(reader.json(localSettingsPath(repoKey))?.enabledPlugins);
+  apply(safeParseJson(projectTree?.read(".claude/settings.local.json") ?? null)?.enabledPlugins);
   return merged;
 }
 
 /**
  * The plugins a spawned `claude` would load for this (workdir, harness): an
- * applicable install record (user-scoped always; project-scoped only when its
- * `projectPath` matches the repo) AND not explicitly disabled via
+ * applicable install record (user-scoped always; project- and local-scoped only
+ * when its `projectPath` is one of `claudeKeys`, so a worktree gets what was
+ * installed for its source repository) AND not explicitly disabled via
  * `enabledPlugins`. claude-code only — codex has no plugin system.
  *
  * Plugin install RECORDS and their `installPath` contents stay disk-only —
  * they're machine-local, not tracked files — but which plugins are enabled
  * can be overridden by a project `settings.json` at a ref, hence `projectTree`.
  */
-function resolveActivePlugins(
-  opts: DiscoveryOpts,
-  root: string | null,
-  projectTree: ProjectTree | null,
-  reader: DiscoveryReader,
-): ActivePlugin[] {
-  if (opts.agent !== "claude-code") return [];
+function resolveActivePlugins(opts: DiscoveryOpts, sources: PluginSources): ActivePlugin[] {
   const configDir = claudeConfigDir(opts);
-  const installed = reader.json(path.join(configDir, "plugins", "installed_plugins.json"), { cached: true });
+  const installed = sources.reader.json(path.join(configDir, "plugins", "installed_plugins.json"), { cached: true });
   const plugins = installed?.plugins;
   if (!plugins || typeof plugins !== "object") return [];
-  const enabled = readEnabledPlugins(opts, projectTree, reader);
-  const roots = new Set([root, opts.workdir].filter(Boolean) as string[]);
+  const enabled = readEnabledPlugins(opts, sources);
   const out: ActivePlugin[] = [];
   for (const [key, recordsRaw] of Object.entries(plugins as Record<string, unknown>)) {
     // Explicit disable at any settings scope ⇒ claude won't load it. Absent ⇒
     // load (default-enabled-on-install), so only `=== false` excludes.
     if (enabled.get(key) === false) continue;
     const records = Array.isArray(recordsRaw) ? recordsRaw : [];
-    // Pick the most relevant install record: prefer a project match, else any
-    // user-scoped one. A plugin can be installed at both scopes.
-    let chosen: any = null;
-    let source: "user" | "project" = "user";
-    for (const rec of records) {
-      if (rec && rec.scope === "project" && typeof rec.projectPath === "string" && roots.has(rec.projectPath)) {
-        chosen = rec; source = "project"; break;
-      }
-      if (rec && rec.scope === "user" && !chosen) { chosen = rec; source = "user"; }
-    }
+    // A plugin can be installed at several scopes. Take the narrowest record
+    // that applies here: local, then project, then user.
+    const here = (scope: string) =>
+      records.find((rec) => rec?.scope === scope && sources.claudeKeys.includes(rec.projectPath));
+    const repoRecord = here("local") ?? here("project");
+    const chosen = repoRecord ?? records.find((rec) => rec?.scope === "user");
+    const source = repoRecord ? "project" : "user";
     if (!chosen || typeof chosen.installPath !== "string") continue;
     // Plugin keys are `name@marketplace`; split into the bare name + marketplace.
     const at = key.indexOf("@");
@@ -1016,7 +1038,7 @@ function resolveActivePlugins(
 function pluginSelfExtensions(active: ActivePlugin[], reader: DiscoveryReader): AvailableExtension[] {
   const rows = active.map((p) => {
     let description = p.marketplace ? `plugin · ${p.marketplace}` : "plugin";
-    const manifest = reader.json(path.join(p.installPath, ".claude-plugin", "plugin.json"));
+    const manifest = pluginJson(reader, pluginManifestPath(p));
     if (manifest && typeof manifest.description === "string" && manifest.description.trim()) {
       description = manifest.description.trim().slice(0, 200);
     }
@@ -1064,19 +1086,60 @@ function pluginCommands(active: ActivePlugin[], reader: DiscoveryReader): Availa
   return out;
 }
 
+/** A JSON object out of a plugin's folder, or null. Claude accepts a byte order mark, which `JSON.parse` does not. */
+function pluginJson(reader: DiscoveryReader, file: string): Record<string, unknown> | null {
+  return asRecord(safeParseJson(reader.text(file)?.replace(/^\uFEFF/, "") ?? null));
+}
+
+/** The manifest's `mcpServers` as a list: each an object of servers, or a path to a file of them. */
+function manifestServerParts(p: ActivePlugin, reader: DiscoveryReader): unknown[] {
+  const declared = pluginJson(reader, pluginManifestPath(p))?.mcpServers;
+  return Array.isArray(declared) ? declared : [declared];
+}
+
+/** `rel`, a path a manifest names, as an absolute one; null when it leads out of the plugin's folder. */
+function pathInPlugin(p: ActivePlugin, rel: string): string | null {
+  const root = path.resolve(p.installPath);
+  const file = path.resolve(root, rel);
+  return file.startsWith(root.endsWith(path.sep) ? root : root + path.sep) ? file : null;
+}
+
+/** The files a manifest names for its servers. */
+function manifestServerFiles(p: ActivePlugin, reader: DiscoveryReader): string[] {
+  return manifestServerParts(p, reader)
+    .map((part) => (typeof part === "string" ? pathInPlugin(p, part) : null))
+    .filter((f) => f !== null);
+}
+
 /**
- * MCP servers an active plugin ships via its bundled `.mcp.json`. These start
- * automatically when the plugin is enabled, so they belong in the picker.
- * Namespaced `<plugin>:<server>` to avoid colliding across plugins; collapsed
- * to just `<plugin>` when the server name already equals the plugin name (the
- * common single-server case, e.g. the `vercel` plugin's `vercel` server).
+ * MCP servers an active plugin ships, in its bundled `.mcp.json` or through its
+ * manifest's `mcpServers`, which wins on a clash (`claude-ext/config-read.ts`
+ * resolves them the same way). These start automatically when the plugin is
+ * enabled, so they belong in the picker. Namespaced `<plugin>:<server>` to
+ * avoid colliding across plugins; collapsed to just `<plugin>` when the server
+ * name already equals the plugin name (the common single-server case, e.g. the
+ * `vercel` plugin's `vercel` server).
  */
-function pluginMcpExtensions(active: ActivePlugin[], reader: DiscoveryReader): AvailableExtension[] {
+function pluginMcpExtensions(
+  active: ActivePlugin[],
+  { pluginReader, pluginServerReader }: Pick<DiscoveryData, "pluginReader" | "pluginServerReader">,
+): AvailableExtension[] {
+  // Servers sit under `mcpServers`, or the file is the bare map.
+  const serversOf = (reader: DiscoveryReader, file: string | null) => {
+    const json = file === null ? null : pluginJson(reader, file);
+    return asRecord(json?.mcpServers) ?? json ?? {};
+  };
   const out: AvailableExtension[] = [];
   for (const p of active) {
-    const servers = reader.json(path.join(p.installPath, ".mcp.json"))?.mcpServers;
-    if (!servers || typeof servers !== "object") continue;
-    for (const [server, cfg] of Object.entries(servers as Record<string, unknown>)) {
+    const servers: Record<string, unknown> = Object.assign(
+      {},
+      serversOf(pluginReader, pluginMcpPath(p)),
+      ...manifestServerParts(p, pluginReader).map((part) =>
+        typeof part === "string" ? serversOf(pluginServerReader, pathInPlugin(p, part)) : asRecord(part),
+      ),
+    );
+    for (const [server, cfg] of Object.entries(servers)) {
+      if (!asRecord(cfg)) continue;
       const name = server === p.name ? p.name : `${p.name}:${server}`;
       out.push({ name, insert: "@" + name, description: describeMcpServer(cfg), source: "plugin", kind: "mcp" });
     }
@@ -1108,30 +1171,30 @@ interface DiscoveryOpts {
  * `projectTree` is `resolveProjectTree`'s result — live disk or a git ref's
  * committed tree — and backs only the tracked project files (`.mcp.json`,
  * `.cursor/mcp.json`, `.codex/config.toml`); `~/.claude.json`'s per-project
- * MCP block stays disk-only regardless (it's machine-local, keyed by the cwd
- * claude ran in, not a file the ref would carry).
+ * MCP block stays disk-only regardless (it's machine-local, keyed by the
+ * source repository, not a file the ref would carry).
  */
 function discoverMcpAndPluginExtensions(opts: DiscoveryOpts, data: DiscoveryData): AvailableExtension[] {
-  const { root, projectTree, reader, pluginReader, active, claudeJson } = data;
+  const { root, projectTree, reader, pluginReader, active, claudeJson, claudeKeys } = data;
   const all: AvailableExtension[] = [];
   if (opts.agent === "claude-code") {
     // MCP servers: user-scoped from the top-level mcpServers, project-scoped
     // from both the per-project block in .claude.json (already read and
-    // stat-cached by `prepareDiscovery`) and a committed .mcp.json.
+    // stat-cached by `prepareDiscovery`) and a committed .mcp.json. A server
+    // switched off for the repository (`disabledMcpServers`) is still listed.
     all.push(...mcpServersToExtensions(claudeJson?.mcpServers, "user"));
     if (root) {
-      const projects = claudeJson?.projects;
-      for (const key of new Set([root, opts.workdir].filter(Boolean) as string[])) {
-        all.push(...mcpServersToExtensions(projects?.[key]?.mcpServers, "project"));
+      for (const key of claudeKeys) {
+        all.push(...mcpServersToExtensions(claudeJson?.projects?.[key]?.mcpServers, "project"));
       }
       all.push(...mcpServersToExtensions(safeParseJson(projectTree?.read(".mcp.json") ?? null)?.mcpServers, "project"));
     }
 
     // Plugins (claude-code only): the `@plugin` rows plus the MCP servers each
-    // enabled plugin ships via its bundled `.mcp.json`. `active` is resolved once
+    // enabled plugin ships. `active` is resolved once
     // by the caller and shared with the command pass.
     all.push(...pluginSelfExtensions(active, pluginReader));
-    all.push(...pluginMcpExtensions(active, pluginReader));
+    all.push(...pluginMcpExtensions(active, data));
   } else if (opts.agent === "codex") {
     const userCodexHome = codexHome(opts);
     all.push(...codexTomlMcpServersFromText(reader.text(path.join(userCodexHome, "config.toml")), "user"));
@@ -1236,7 +1299,7 @@ export async function listAgentCapabilities(opts: DiscoveryOpts): Promise<{
   // (`prepareDiscovery`), then thread that into the command and extension
   // passes so neither re-reads settings/installed_plugins or re-resolves the
   // ref/disk tree. repoRoot is memoized.
-  const data = await prepareDiscovery(opts, { claudeJson: true });
+  const data = await prepareDiscovery(opts);
   const commands = await listAvailableCommands(opts, { data });
   const skillExts: AvailableExtension[] = commands
     .filter((c) => c.kind === "skill")

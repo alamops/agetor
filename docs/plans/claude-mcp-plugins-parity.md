@@ -890,7 +890,7 @@ The specs use `backendEnv: {AGETOR_E2E_AGENT_HOST: "1", AGETOR_E2E_HARNESS_SEAMS
 | LF12 **Not measured yet:** `getHooksListing` with hooks disabled, and its event catalog | TL1 | measured on both: hooks are still listed, each `disabled: true`, and the catalog has all 35 events |
 | LF13 **Not measured yet:** a `.mcp.json` probe in a parent of a task under Documents, Desktop or a cloud folder: denied, a prompt, or readable | TL1 | not measured: needs a person (it can raise a system permission prompt) |
 | LF14 **Not measured yet:** an entry removed from `.mcp.json` while its server runs, then a guarded reload | TL1 | measured on both: the server stays connected through the reload; reconnect answers "Server not found" |
-| LF15 The same script against the stub passes every measured case | TL1 | not done |
+| LF15 The same script against the stub passes every measured case | TL1 | pass: every measured case as recorded, X1 to X5 included |
 | E1.1 The manager button is in the header of a Claude task only, with the badge | TE1 | not done |
 | E1.2 A pending project server shows the notice; Approve in the manager makes the row connected and the notice go | TE1 | not done |
 | E1.3 A row that needs a sign-in: Sign in shows the link, Copy link and the account's email, then the row becomes connected | TE1 | not done |
@@ -1316,6 +1316,8 @@ Walked cold before any code was written. Line anchors in §2.1 are from `10a894b
 | E7 | Built-in plugins (`…@builtin`, listed by `claude plugin list` although nobody installed them) are shown with on/off and options only | measured: enable and disable work, uninstall answers `not_installed` |
 | E8 | `ClaudeLaunch` gains optional `extHoldReason`, set by `buildClaudeLaunch` from `extHold.reason` and reported in `capabilities.launch.reason` | the host had no way to report why a launch was strict, so `overview.strict` would be wrong after a core restart |
 | E9 | `ExtChange` `config` carries optional `reconnect: string[]`: after the guarded reload, `guardedReconnect` runs for each name. An edit of a server sends its name | a reload keeps a connected server on its old definition (F9), so an edited server would keep running the old one |
+| E10 | `parsePermissionEntryRaw` (`src/shared/claude-permissions.ts`) accepts bare MCP rules (`mcp__my-server__get`, `mcp__github__*`) | it refused every MCP rule whose server name has a hyphen or that ends in `*`, so the Permissions tab could not add them and the launch cleanup removed them from worktree settings |
+| E11 | §3.10 step 2 also covers `local`, `local-worktree` and `project`: an edit or undo of a settings file that is itself a link is refused with `ext-settings-symlink`. Task-folder writes keep the replaced file's permission bits | the atomic write would have replaced the user's link with a plain file, and widened a 0600 file |
 
 ### 11.3 Facts corrected by TL1 (2.1.350 and 2.1.348)
 
@@ -1332,6 +1334,7 @@ Walked cold before any code was written. Line anchors in §2.1 are from `10a894b
 | new | A held project server does not stop the user's own server of the same name: that one loads, scope `user` |
 | new | Status rows return HTTP header values as stored, so redaction in `claude-ext-ops.ts` is required; stdio rows omit `env` |
 | new | Unknown and held names: `Server not found: <name>`. Unknown request: `Unsupported control request subtype: <subtype>`, `errorCode: "unsupported_request"` |
+| new | X5: Claude loads a `.mcp.json` exactly when `JSON.parse` accepts it (after a byte order mark): comments, trailing commas, UTF-16, another case of `mcpServers` and a file with no `mcpServers` start nothing; of two equal names the last one starts; a 1.2 MB file and one with invalid UTF-8 start. So "ok but not JSON → skip" (§3.6 step 1) holds nothing back wrongly. A plugin's bare `.mcp.json` and its manifest's `mcpServers` both load |
 
 No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact gate is passed.
 
@@ -1341,3 +1344,4 @@ No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact g
 | Wave | Barrier | Review |
 | --- | --- | --- |
 | 1 | typecheck and `lint:async` clean; `bun test` on `src/shared`, the stub, the mirror, the database, migration, route-policy and guard tests: 3504 pass, 0 fail; `scripts/claude-ext-facts.ts` on 2.1.350, 2.1.348 and the stub: 18 cases as recorded. One test failed once in five runs and could not be reproduced (the failing name was not captured) | one reviewer: 1 must-fix (secrets in escaped JSON arguments and in URL passwords with a raw `/`, `#`, `?`), 8 should-fix, all fixed and re-checked by the coordinator with its own probes. The fixes added `mergeMaskedDefinition`, `claimServerSwitch` and two stub knobs |
+| 2 | typecheck and `lint:async` clean; `bun test` on `src/bun/claude-ext`, `src/bun/host`, the stub, `src/shared`, `src/bun/usage` and the trust, commands, hook-installer, model-discovery, task-dir-fs, SDK and route-policy tests: 4315 pass, 2 fail. Both failures are on the untouched base too: `lifecycle.it` "A command moved to the background mid-turn" (alone, same error) and `task-dir-fs` "path is only reached through the stub when disclaimed" (only when run in one process with other files; alone it passes) | one reviewer, two rounds: 1 must-fix (a clone could approve its own servers through a `.claude` submodule) and 4 should-fix, all fixed and confirmed by the same reviewer, who then found one Windows-only path comparison, fixed by the coordinator. Executor changes E10 and E11; new measured fact X5 |

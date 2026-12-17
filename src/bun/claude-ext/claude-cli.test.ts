@@ -1,0 +1,247 @@
+/**
+ * claude-cli.ts (docs/plans/claude-mcp-plugins-parity.md §3.9) against the Claude stub's subcommands, and against small
+ * shell scripts for what the stub never does (a flood, a hang, a colored message). And `extProbeCwd`, its neutral folder.
+ */
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Harness, Task } from "../../shared/types.ts";
+import { claudeStubPath, readStubCommands, seedStubExt, STUB_MARKETPLACE } from "../fixtures/claude/index.ts";
+import { rejectionOf } from "../rejection-test-util.ts";
+import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
+
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
+/** What a Claude session puts into the environment of what it starts (F30), and one knob of the stub that must not get through. */
+const INHERITED = { CLAUDE_CODE_CHILD_SESSION: "1", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_STUB_EXT_CLI_FAIL: "mcp" };
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN", ...Object.keys(INHERITED)]);
+const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-claude-cli-")));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.HOME = path.join(ROOT, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude-default");
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
+Object.assign(process.env, INHERITED);
+mkdirSync(process.env.HOME, { recursive: true });
+
+const { makeClaudeCli, cliFolderFor } = await import("./claude-cli.ts");
+const { ExtError } = await import("./types.ts");
+const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
+const { dataDir } = await import("../db-path.ts");
+const { endOwnChild } = await import("../host/process-tree.ts");
+
+afterAll(() => {
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
+});
+
+let n = 0;
+function account(over: Partial<Harness> = {}): { harness: Harness; dir: string } {
+  const dir = path.join(ROOT, `account-${(n += 1)}`);
+  mkdirSync(dir);
+  return { dir, harness: { id: `claude-${n}`, kind: "claude-code", label: "Test", home: dir, ...over } as Harness };
+}
+/** An account whose `claude` is a shell script. */
+function scripted(body: string): Harness {
+  const { harness, dir } = account();
+  const bin = path.join(dir, "fake-claude");
+  writeFileSync(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return { ...harness, bin };
+}
+
+const cli = makeClaudeCli();
+const SECRET = 'tok "quoted" sécret/1';
+const definition = JSON.stringify({ type: "http", url: "https://acme.example.invalid/mcp", headers: { Authorization: `Bearer ${SECRET}` } });
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run against the stub", () => {
+  test("a definition goes in on stdin and is in no argument; the command runs in the neutral folder with the account's config", async () => {
+    const { harness, dir } = account();
+    const res = await cli.run(harness, { args: ["mcp", "add-json", "acme", "-", "--scope", "user"], stdin: definition, secrets: [SECRET] });
+    expect(res).toMatchObject({ ok: true, exitCode: 0 });
+    expect(res.message).toContain("acme");
+    const [command] = readStubCommands(dir);
+    expect(command!.argv).toEqual(["mcp", "add-json", "acme", "-", "--scope", "user"]);
+    expect(command!.stdin).toBe(true);
+    expect(command!.cwd).toBe(realpathSync(extProbeCwd()));
+    expect(JSON.parse(readFileSync(path.join(dir, ".claude.json"), "utf8")).mcpServers.acme.headers.Authorization).toBe(`Bearer ${SECRET}`);
+  });
+
+  test("no inherited CLAUDE* variable reaches the child; CLAUDE_CONFIG_DIR, what the account sets and the call's own variables do (F30)", async () => {
+    const { harness, dir } = account({ env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "9", ACME: "1" } });
+    const res = await cli.run(harness, { args: ["mcp", "add-json", "acme", "-", "--scope", "user", "--client-secret"], stdin: definition, env: { MCP_CLIENT_SECRET: "client-1" } });
+    expect(res.ok).toBe(true);
+    const names = readStubCommands(dir)[0]!.envNames;
+    expect(names.filter((k) => k.startsWith("CLAUDE"))).toEqual(["CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CONFIG_DIR"]);
+    expect(names).toEqual(expect.arrayContaining(["ACME", "MCP_CLIENT_SECRET", "PATH", "HOME"]));
+  });
+
+  test("an account with no folder of its own keeps the config folder Agetor itself was started with, and none when there is none", async () => {
+    const harness = { id: "claude-code", kind: "claude-code", label: "Claude" } as Harness;
+    const own = process.env.CLAUDE_CONFIG_DIR!;
+    mkdirSync(own, { recursive: true });
+    expect((await cli.run(harness, { args: ["mcp", "add-json", "acme", "-", "--scope", "user"], stdin: definition })).ok).toBe(true);
+    expect(readStubCommands(own)).toHaveLength(1);
+    delete process.env.CLAUDE_CONFIG_DIR;
+    try {
+      const res = await cli.run({ ...harness, bin: scripted('echo "{\\"dir\\": \\"${CLAUDE_CONFIG_DIR-unset}\\"}"').bin } as Harness, { args: ["plugin", "list"] });
+      expect(res.json).toEqual({ dir: "unset" });
+    } finally {
+      process.env.CLAUDE_CONFIG_DIR = own;
+    }
+  });
+
+  test("exit code 1 is a failure with Claude's words, and every secret is out of them", async () => {
+    const { harness, dir } = account();
+    seedStubExt(dir, { knobs: { cliFail: { "mcp add-json": "could not add {stdin} with {env:MCP_CLIENT_SECRET}" } } });
+    const logged = (["log", "warn", "error", "info", "debug"] as const).map((m) => spyOn(console, m).mockImplementation(() => {}));
+    let res: Awaited<ReturnType<typeof cli.run>>;
+    let lines: string;
+    try {
+      res = await cli.run(harness, { args: ["mcp", "add-json", "acme", "-", "--scope", "user"], stdin: definition, env: { MCP_CLIENT_SECRET: "client-secret-1" }, secrets: [SECRET, "client-secret-1"] });
+      lines = JSON.stringify(logged.map((s) => s.mock.calls));
+    } finally {
+      for (const s of logged) s.mockRestore();
+    }
+    expect(res).toMatchObject({ ok: false, exitCode: 1 });
+    expect(res.message).toContain("could not add");
+    expect(res.message).not.toContain("sécret");
+    expect(res.message).not.toContain("client-secret-1");
+    expect(lines).toBe("[[],[],[],[],[]]");
+  });
+
+  test("a plugin command: JSON on many lines, and a refused one with its fields and message", async () => {
+    const { harness } = account();
+    expect((await cli.run(harness, { args: ["plugin", "marketplace", "add", STUB_MARKETPLACE, "--json"] })).ok).toBe(true);
+    const list = await cli.run(harness, { args: ["plugin", "list", "--json", "--available"] });
+    expect(list.ok).toBe(true);
+    expect(Array.isArray(list.json.available)).toBe(true);
+    const failed = await cli.run(harness, { args: ["plugin", "install", "nothing@fixture-market", "--json"] });
+    expect(failed.ok).toBe(false);
+    expect(failed.json.outcome).toBe("failed");
+    expect(failed.message).toBe(failed.json.message);
+  });
+
+  test("a change of scope local or project is refused in the neutral folder, before anything starts", async () => {
+    const { harness, dir } = account();
+    for (const args of [["mcp", "add-json", "a", "-", "--scope", "project"], ["mcp", "add-json", "a", "-", "--scope=local"], ["mcp", "add-json", "a", "-", "-s", "local"], ["mcp", "add-json", "a", "-"], ["plugin", "install", "a@b", "--scope", "project"]]) {
+      const err = await rejectionOf(cli.run(harness, { args, stdin: definition }));
+      expect(err).toBeInstanceOf(ExtError);
+      expect(err).toMatchObject({ code: "ext-not-trusted" });
+    }
+    expect(readStubCommands(dir)).toEqual([]);
+    const folder = mkdtempSync(path.join(ROOT, "task-"));
+    expect((await cli.run(harness, { args: ["mcp", "add-json", "a", "-", "--scope", "project"], stdin: definition, cwd: folder })).ok).toBe(true);
+    expect(readStubCommands(dir)[0]!.cwd).toBe(folder);
+    expect(existsSync(path.join(folder, ".mcp.json"))).toBe(true);
+    expect(existsSync(path.join(extProbeCwd(), ".mcp.json"))).toBe(false);
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", () => {
+  const run = (body: string, deps: Parameters<typeof makeClaudeCli>[0] = {}, secrets?: string[]) => makeClaudeCli(deps).run(scripted(body), { args: ["plugin", "x"], secrets });
+
+  test("JSON: the whole output, pretty-printed or on one line, else the last line that is JSON", async () => {
+    expect((await run(`printf '{\\n  "a": [\\n    1\\n  ]\\n}\\n'`)).json).toEqual({ a: [1] });
+    expect((await run(`echo '{"a": 1}'`)).json).toEqual({ a: 1 });
+    expect((await run(`echo 'Updating 3 things'; echo '{"a": 1}'; echo '{"a": 2}'; echo 'done'; echo 7`)).json).toEqual({ a: 2 });
+    const plain = await run("echo 'all good'");
+    expect(plain).toEqual({ ok: true, exitCode: 0, message: "all good" });
+  });
+
+  test("outcome 'failed' is a failure with exit code 0, and exit code 3 is one with any JSON", async () => {
+    expect(await run(`echo '{"outcome": "failed", "message": "no such plugin"}'`)).toMatchObject({ ok: false, exitCode: 0, message: "no such plugin" });
+    expect(await run(`echo '{"outcome": "ok"}'; echo 'disk full' >&2; exit 3`)).toMatchObject({ ok: false, exitCode: 3, message: "disk full" });
+    expect(await run("exit 4")).toEqual({ ok: false, exitCode: 4, message: "Claude Code ended with exit code 4." });
+  });
+
+  test("the message has no escape sequences, and a secret split by one is still removed", async () => {
+    const res = await run(`printf '\\033[31mbad key abcd\\033[0m1234efgh and abcd1234efgh\\033[0m\\n' >&2; exit 1`, {}, ["abcd1234efgh"]);
+    expect(res.message).toBe("bad key ••• and •••");
+  });
+
+  test("a flood is read to its end and not kept: no JSON, not a success, and the child is not left blocked", async () => {
+    const res = await run(`i=0; while [ $i -lt 40 ]; do head -c 100000 /dev/zero | tr '\\0' x; i=$((i+1)); done; echo '{"a":1}'`, { stdoutCapBytes: 1000 });
+    expect(res).toMatchObject({ ok: false, exitCode: 0 });
+    expect(res.json).toBeUndefined();
+    expect(res.message).toContain("more than Agetor reads");
+    const loud = await run(`head -c 300000 /dev/zero | tr '\\0' e >&2; exit 2`);
+    expect(loud.exitCode).toBe(2);
+    expect(loud.message.length).toBeLessThanOrEqual(2000);
+  });
+
+  test("a claude that cannot be started, and one that leaves without reading its stdin, are answers and not crashes", async () => {
+    const missing = await cli.run({ ...account().harness, bin: path.join(ROOT, "no-such-claude") } as Harness, { args: ["plugin", "list"] });
+    expect(missing).toMatchObject({ ok: false, exitCode: -1 });
+    expect(missing.message).toContain("could not be started");
+    const early = await cli.run(scripted("exit 5"), { args: ["plugin", "configure", "a", "--values-stdin"], stdin: "x".repeat(2_000_000) });
+    expect(early.exitCode).toBe(5);
+  });
+
+  test("something claude left running that holds its output open does not hold the answer", async () => {
+    const harness = scripted(`sleep 300 & echo $! > "$0.child"; echo '{"a": 1}'`);
+    try {
+      const res = await makeClaudeCli({ drainMs: 100 }).run(harness, { args: ["plugin", "x"] });
+      expect(res).toMatchObject({ ok: true, json: { a: 1 } });
+    } finally {
+      process.kill(Number(readFileSync(`${harness.bin}.child`, "utf8")), "SIGKILL"); // started by this test a moment ago
+    }
+  });
+
+  test("past the limit the child and what it started are ended through the verified path, and the answer says so", async () => {
+    const harness = scripted(`sleep 300 & echo $! > "$0.child.tmp"; mv "$0.child.tmp" "$0.child"; wait`);
+    const ended: { pid: number; cmd: string; result: string }[] = [];
+    const res = await makeClaudeCli({
+      timeoutMs: 1_500,
+      endChild: async (child, id, opts) => {
+        const result = await endOwnChild(child, id, opts);
+        ended.push({ pid: id.pid, cmd: id.cmd, result: result.kind });
+        return result;
+      },
+    }).run(harness, { args: ["plugin", "x"] });
+    expect(res).toMatchObject({ ok: false, exitCode: -1 });
+    expect(res.message).toContain("did not finish within 2 seconds");
+    expect(ended).toHaveLength(1);
+    expect(ended[0]!.cmd).toContain(harness.bin!);
+    expect(ended[0]!.result).toBe("ended");
+    const child = Number(readFileSync(`${harness.bin}.child`, "utf8"));
+    for (const pid of [ended[0]!.pid, child]) expect(() => process.kill(pid, 0)).toThrow();
+  }, 20_000);
+});
+
+describe("cliFolderFor", () => {
+  const task = { id: "t1", workdir: "/r/a" } as Task;
+  const cwd = "/worktrees/t1";
+
+  test("the task's folder only for local and project, and only when it is trusted; everything else is the neutral folder", async () => {
+    const asked: string[] = [];
+    const trusted = async (t: Task) => (asked.push(t.id), true);
+    for (const scope of ["local", "project"]) expect(await cliFolderFor({ scope, task, cwd, isTrusted: trusted })).toBe(cwd);
+    expect(asked).toEqual(["t1", "t1"]);
+    for (const scope of ["local", "project"]) {
+      expect(await cliFolderFor({ scope, task, cwd, isTrusted: async () => false })).toBe(extProbeCwd());
+      expect(await cliFolderFor({ scope, task, cwd, isTrusted: () => Promise.reject(new Error("lookup failed")) })).toBe(extProbeCwd());
+      expect(await cliFolderFor({ scope, task, cwd: null, isTrusted: trusted })).toBe(extProbeCwd());
+      expect(await cliFolderFor({ scope, task: null, cwd, isTrusted: trusted })).toBe(extProbeCwd());
+    }
+    for (const scope of ["user", undefined]) expect(await cliFolderFor({ scope, task, cwd, isTrusted: trusted })).toBe(extProbeCwd());
+    expect(asked).toEqual(["t1", "t1"]);
+  });
+});
+
+describe("extProbeCwd", () => {
+  test("is <dataDir>/discovery/probe-cwd and is made when it is missing", () => {
+    expect(extProbeCwd()).toBe(path.join(dataDir, "discovery", "probe-cwd"));
+    expect(statSync(extProbeCwd()).isDirectory()).toBe(true);
+  });
+
+  test("is the one copy: no other production file names the folder, and both older callers use it", () => {
+    const root = path.join(import.meta.dir, "..");
+    const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+    expect(files.length).toBeGreaterThan(100);
+    const read = (f: string) => readFileSync(path.join(root, f), "utf8");
+    expect(files.filter((f) => /["'`]probe-cwd["'`]/.test(read(f)))).toEqual([path.join("discovery", "probe-cwd.ts")]);
+    for (const f of ["model-discovery.ts", path.join("usage", "claude-usage.ts")]) expect(read(f)).toContain("extProbeCwd()");
+  });
+});

@@ -3,13 +3,16 @@
 //
 //   core -> host   hello {v, key, afterSeq, probe?}    then   cmd {id, type, ...}
 //                  (a `probe` hello is answered `ready` and closed; it never replaces the connection a core holds)
-//   host -> core   ready {v, lastSeq}, ack {id}, record {rec}, error {id?, message}
+//   host -> core   ready {v, lastSeq}, ack {id}, record {rec}, reply {id, ok, ...}, error {id?, message}
 //
 // Rules this file keeps:
 //  - A wrong key or an unsupported protocol closes the connection. The newest valid
 //    connection replaces the older one.
 //  - A `cmd` is logged, then acked, then run; a repeated id is acked again and not run. Seen
 //    ids live as long as the host.
+//  - A `cmd` of type `request` is the exception: never logged, acked, remembered or queued behind the
+//    commands. It is answered with a `reply` on whichever connection is active when the answer is ready,
+//    and with none the answer is dropped (its core gave up when its connection ended).
 //  - A record is written to the log before it is sent (the log does that; this file only sends
 //    what `HostLog.onAppend` hands it). The log never waits for a reader: a reader that is
 //    behind is fed from the file in batches, and nothing but one batch is ever held for it.
@@ -18,12 +21,15 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
+import type { ClaudeExtOp } from "../../shared/claude-ext.ts";
 import type { HostLog, LogReader } from "./log.ts";
+import { ExtOpError } from "./mode.ts";
 import {
   MAX_FRAME_BYTES,
   MAX_PRE_AUTH_LINE_BYTES,
   SUPPORTED_HOST_PROTOCOLS,
   encodeHostMessage,
+  isClaudeExtOp,
   isHostCommandType,
   parseMessage,
   recordFrame,
@@ -50,6 +56,8 @@ export interface HostServerOptions {
   /** Run a command, after it was logged and acked. Commands run one at a time, in order. */
   onCommand(cmd: HostCommand): void | Promise<void>;
   onCommandError(cmd: HostCommand, err: unknown): void;
+  /** Answer a `request`. Called at once, beside the command queue; throws `ExtOpError` for a refusal with a code. */
+  onRequest(op: ClaudeExtOp, args: unknown): Promise<unknown>;
   /** A valid connection became the active one (true) or the active one ended (false). */
   onConnectionChange(connected: boolean): void;
 }
@@ -90,6 +98,23 @@ function keyMatches(given: unknown, key: string): boolean {
   const a = Buffer.from(given);
   const b = Buffer.from(key);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The longest error text a reply carries: an agent's error can quote a whole output. */
+const MAX_REPLY_ERROR_CHARS = 4_000;
+
+/** The wire line of a request that was not done. Only the message goes out, never a stack. */
+function failedReply(id: string, e: unknown): Buffer {
+  const message = (e instanceof Error ? e.message : String(e)).slice(0, MAX_REPLY_ERROR_CHARS);
+  return Buffer.from(encodeHostMessage({ t: "reply", id, ok: false, code: e instanceof ExtOpError ? e.code : "failed", message }));
+}
+
+/** The wire line of an answer. One that cannot be sent becomes a failure: a line over the limit would make the core drop the
+ *  connection, and with it every request in flight. */
+function answeredReply(id: string, data: unknown): Buffer {
+  const frame = Buffer.from(encodeHostMessage({ t: "reply", id, ok: true, data: data ?? null }));
+  if (frame.length - 1 > MAX_FRAME_BYTES) throw new ExtOpError("failed", "the answer is too large to send");
+  return frame;
 }
 
 export function startHostServer(opts: HostServerOptions): HostServer {
@@ -257,6 +282,21 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     pump(c);
   };
 
+  /** Never rejects: an unhandled rejection would end the host, and with it the agent. */
+  const answerRequest = async (id: string, op: unknown, args: unknown): Promise<void> => {
+    let frame: Buffer;
+    try {
+      if (!isClaudeExtOp(op)) throw new ExtOpError("unsupported", "this host does not know that request");
+      frame = answeredReply(id, await opts.onRequest(op, args));
+    } catch (e) {
+      frame = failedReply(id, e);
+    }
+    const c = active;
+    if (!c || c.closed) return;
+    c.queue.push(frame);
+    flush(c);
+  };
+
   const onCmd = (c: Conn, msg: Record<string, unknown>): void => {
     const id = msg.id;
     if (typeof id !== "string" || id.length === 0 || id.length > 256) {
@@ -264,6 +304,10 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     }
     if (!isHostCommandType(msg.type)) {
       return sendControl(c, { t: "error", id, message: `unknown command type ${JSON.stringify(msg.type)}` });
+    }
+    if (msg.type === "request") {
+      void answerRequest(id, msg.op, msg.args);
+      return;
     }
     if (seen.has(id)) {
       // Already logged and run (or running): acknowledge again, do nothing else.

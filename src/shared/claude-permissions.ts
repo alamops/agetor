@@ -25,6 +25,9 @@
  *   Edit(/repo/src/**)              file_path under /repo/src/ recursively
  *   WebFetch                        allow every WebFetch call
  *   WebFetch(domain:api.github.com) URL hostname (case-insensitive)
+ *   mcp__my-server                  every tool of one MCP server
+ *   mcp__my-server__*               the same
+ *   mcp__my-server__get             one tool of one MCP server
  *
  * The legacy `Bash(git:*)` colon-prefix form appears in the binary as
  * `"Bash(npm run:*) - prefix matching (legacy)"` — current syntax is
@@ -302,7 +305,9 @@ export function matchesPermissionEntry(
   if (!parsed) return false;
   if (parsed.toolName !== toolName) return false;
 
-  // Bare tool name: matches any call to this tool.
+  // Bare tool name: matches any call to this tool. An MCP rule matches only
+  // the tool of exactly that name: `mcp__x` and `mcp__x__*` never answer for
+  // the server's tools here, so the caller asks.
   if (parsed.pattern === null) return true;
 
   // Bash patterns.
@@ -360,13 +365,21 @@ interface ParsedEntry {
   pattern: string | null;
 }
 
+/**
+ * A rule that names an MCP server or its tools. Server names are the user's
+ * own, so unlike a built-in tool's they hold hyphens and dots, and `*` stands
+ * for several. Nothing that could end the name, hide part of it or start a
+ * pattern: no whitespace, parentheses, control or invisible characters.
+ */
+const MCP_RULE = /^mcp__[^\s()\p{C}]+$/u;
+
 function parsePermissionEntryRaw(entry: string): ParsedEntry | null {
   const trimmed = entry.trim();
   if (!trimmed) return null;
   const open = trimmed.indexOf("(");
   if (open === -1) {
     // Bare tool name (e.g. "Bash") — must be a single token.
-    if (/^[A-Za-z_][\w]*$/.test(trimmed)) return { toolName: trimmed, pattern: null };
+    if (/^[A-Za-z_][\w]*$/.test(trimmed) || MCP_RULE.test(trimmed)) return { toolName: trimmed, pattern: null };
     return null;
   }
   if (!trimmed.endsWith(")")) return null;
@@ -382,7 +395,7 @@ function parsePermissionEntryRaw(entry: string): ParsedEntry | null {
  * rejects an empty `()` ("Empty parentheses") — both surface as a startup
  * recovery dialog that blocks the session. So a valid pattern argument must
  * be non-empty and contain no parenthesis or newline. Bare tool names
- * (`Bash`) are always fine.
+ * (`Bash`) and MCP rules (`mcp__my-server__*`) are always fine.
  *
  * We use this both to refuse emitting bad entries (derivePermissionEntry /
  * proposeAllowRules) and to strip any that earlier versions wrote into a
@@ -408,7 +421,7 @@ export function parsePermissionEntry(entry: string): {
   const raw = parsePermissionEntryRaw(entry);
   if (!raw) return null;
   if (raw.pattern === null) {
-    return { toolName: raw.toolName, scope: "tool", displayPattern: `All ${raw.toolName} calls` };
+    return { toolName: raw.toolName, scope: "tool", displayPattern: mcpDisplay(raw.toolName) ?? `All ${raw.toolName} calls` };
   }
   if (raw.toolName === "Bash") {
     if (raw.pattern.endsWith(" *")) {
@@ -428,6 +441,16 @@ export function parsePermissionEntry(entry: string): {
   }
   // Unknown shape — surface the raw pattern in the manager UI anyway.
   return { toolName: raw.toolName, scope: "tool", displayPattern: raw.pattern };
+}
+
+/** What an MCP rule covers when it is more than one tool; null for one tool
+ *  and for every other rule. */
+function mcpDisplay(rule: string): string | null {
+  const m = /^mcp__(.+?)(?:__(.+))?$/.exec(rule);
+  if (!m) return null;
+  const [, server, tool] = m;
+  if (!server!.includes("*") && (tool === undefined || tool === "*")) return `All tools of the MCP server "${server}"`;
+  return rule.includes("*") ? `All MCP tools named like ${rule}` : null;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *

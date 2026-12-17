@@ -210,6 +210,43 @@ describe("which servers a session starts", () => {
     expect(startsOf(d, "same")).toEqual(["nearest"]);
   });
 
+  t("F7, X5: a .mcp.json with a byte order mark loads, and `claude mcp add-json` keeps what it holds", async () => {
+    const d = dirs();
+    const file = path.join(d.cwd, ".mcp.json");
+    write(file, `\uFEFF${JSON.stringify({ mcpServers: { marked: fake() } })}`);
+    const s = session(d);
+    expect((await reaches(s, "marked", "connected")).scope).toBe("project");
+    expect((await addJson(d, "second", fake(), "--scope", "project")).code).toBe(0);
+    expect(Object.keys(readJson(file).mcpServers as Msg)).toEqual(["marked", "second"]);
+  });
+
+  t("F1, X5: a plugin's servers come from its .mcp.json, wrapped or bare, and from its manifest's map, path or list", async () => {
+    const d = dirs();
+    const plugin = (name: string, mcp: unknown, listed: unknown): string => {
+      const dir = path.join(d.root, "plugins", name);
+      write(path.join(dir, ".claude-plugin", "plugin.json"), { name, version: "1.0.0", mcpServers: listed });
+      write(path.join(dir, ".mcp.json"), mcp);
+      write(path.join(dir, "more.json"), { mcpServers: { more: fake() } });
+      return dir;
+    };
+    const wrapped = { mcpServers: { file: fake() } };
+    const map = plugin("map", { file: fake() }, { manifest: fake() });
+    const args = ["--plugin-dir", map, `--plugin-dir=${plugin("path", wrapped, "./more.json")}`, "--plugin-dir", plugin("list", wrapped, ["./more.json", { manifest: fake() }])];
+    const expected = ["list:file", "list:manifest", "list:more", "map:file", "map:manifest", "path:file", "path:more"].map((n) => `plugin:${n}:connected`);
+    const s = session(d, { args: [...args, "--setting-sources", "project"] });
+    for (const n of expected) await reaches(s, n.replace(/:connected$/, ""), "connected");
+    expect(await names(s)).toEqual(expected);
+    const reloaded = (await s.request("reload_plugins")).response;
+    expect((reloaded?.plugins as Msg[]).map((p) => p.name)).toEqual(["map", "path", "list"]);
+    expect(await names(s)).toEqual(expected);
+
+    // An installed plugin is read the same way.
+    write(path.join(d.configDir, "plugins", "installed_plugins.json"), { version: 2, plugins: { "map@fixture-market": [{ scope: "user", installPath: map, version: "1.0.0" }] } });
+    const installed = session(d);
+    for (const n of ["plugin:map:file", "plugin:map:manifest"]) expect(await reaches(installed, n, "connected")).toMatchObject({ scope: "dynamic", source: "plugin" });
+    expect(await names(installed)).toEqual(["plugin:map:file:connected", "plugin:map:manifest:connected"]);
+  });
+
   t("F27: strict starts the --mcp-config servers only, and a reload adds none", async () => {
     const d = dirs();
     await addJson(d, "mine", fake(), "--scope", "user");

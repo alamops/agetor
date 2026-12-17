@@ -18,7 +18,7 @@ import { openReadNoFollow } from "../no-follow.ts";
 import { acpMode } from "./acp-mode.ts";
 import { resolveHostConfig, type HostConfig } from "./host-config.ts";
 import { RecordTooLargeError, openHostLog, type HostLog } from "./log.ts";
-import type { HostModeFactory, HostModeHandle } from "./mode.ts";
+import { ExtOpError, type HostModeFactory, type HostModeHandle } from "./mode.ts";
 import { defaultTransport, ensureHostsDir, ensureSocketDir, hostPaths, plannedEndpoint } from "./paths.ts";
 import { errText, oneshotMode, serverMode } from "./pipe-mode.ts";
 import { readProcIdRetry } from "./process-tree.ts";
@@ -343,6 +343,12 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
         } catch {
           /* fatal() has run */
         }
+      },
+      onRequest: async (op, args) => {
+        const h = await modeReady;
+        if (h && !h.request) throw new ExtOpError("unsupported", `a host in ${launch.mode} mode answers no requests`);
+        if (!h?.request || finished || stopPromise !== null) throw new ExtOpError("no-session", "the session is ending");
+        return await h.request(op, args);
       },
       onConnectionChange: (connected) => {
         for (const cb of connectionListeners) cb(connected);

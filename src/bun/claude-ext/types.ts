@@ -124,8 +124,12 @@ export interface Census {
 export interface ConfigRead {
   /** Every `.mcp.json` from `cwd` up to `/`. `unknown` when one of them could not be read. */
   readProjectMcpChain(cwd: string): Promise<{ folder: string; servers: Record<string, unknown> }[] | "unknown">;
-  /** The worktree's root and the main checkout; null outside a repository or on a git error. */
-  resolveRepoRoots(cwd: string): Promise<{ top: string; main: string } | null>;
+  /**
+   * The worktree's root and the main checkout; null outside a repository or on a git error. `bare`: `main` is a bare
+   * repository. It stays the key of trust and approvals, but it has no checkout, so the folder of the `local` settings
+   * target is `top` then, never `main`.
+   */
+  resolveRepoRoots(cwd: string): Promise<{ top: string; main: string; bare: boolean } | null>;
   readClaudeOwnApprovals(harness: Harness, roots: { main: string | null; cwd: string }): Promise<{ approved: Set<string>; rejected: Set<string> }>;
   readPluginServersOnDisk(harness: Harness, cwd?: string): Promise<{ plugin: string; server: string; url?: string }[]>;
   /** The stored entry with its secrets, for the merge of an edit only. Never sent or logged. */
@@ -140,7 +144,7 @@ export interface ClaudeCli {
 
 /**
  * A settings file to read or edit. An edit of `user` goes through `AccountWrite`, so a backup account's id lands on its stack's
- * first account. `folder` is the main checkout for `local`, and the worktree's root for the other two.
+ * first account. `folder` is the main checkout for `local` (the checkout itself when the repository is bare), and the worktree's root for the other two.
  */
 export type SettingsTarget =
   | { kind: Extract<SettingsTargetKind, "user">; harnessId: string }

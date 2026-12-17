@@ -379,6 +379,38 @@ test("valid-entry: bare tool name and simple patterns pass", () => {
   expect(isValidPermissionEntry("WebFetch(domain:api.github.com)")).toBe(true);
 });
 
+test("valid-entry: MCP rules pass with any server name, and nothing that could hide or end a name does", () => {
+  for (const rule of [
+    "mcp__github", "mcp__github__get_issue", "mcp__github__*", "mcp__my-server", "mcp__my-server__get",
+    "mcp__my-server__get-*", "mcp__docs.example.com__search", "mcp__plugin_a-b_c__*",
+  ]) expect([rule, isValidPermissionEntry(rule)]).toEqual([rule, true]);
+  for (const rule of [
+    "mcp__my server", "mcp__my-server__get\tx", "mcp__my-server\nBash", "mcp__my-server()", "mcp__my-server__get(x)",
+    "mcp__my-server)", "mcp__a-\u0000b", "mcp__a-\u001b[2Kb", "mcp__a-\u202eb", "mcp__a-\u200bb", "mcp__a-\u00a0b",
+    // The hyphen and the star are an MCP name's only.
+    "my-server__get", "Bash*", "*", "mcp_my-server", "xmcp__my-server",
+  ]) expect([rule, isValidPermissionEntry(rule)]).toEqual([rule, false]);
+});
+
+test("parse: an MCP rule says whether it covers a server, several tools or one", () => {
+  const shown = (rule: string) => parsePermissionEntry(rule)?.displayPattern;
+  expect(parsePermissionEntry("mcp__my-server")).toEqual({
+    toolName: "mcp__my-server", scope: "tool", displayPattern: 'All tools of the MCP server "my-server"',
+  });
+  expect(shown("mcp__my-server__*")).toBe('All tools of the MCP server "my-server"');
+  expect(shown("mcp__my-server__get-*")).toBe("All MCP tools named like mcp__my-server__get-*");
+  expect(shown("mcp__*")).toBe("All MCP tools named like mcp__*");
+  expect(shown("mcp__my-server__get")).toBe("All mcp__my-server__get calls");
+});
+
+test("matches: an MCP rule answers for the one tool it names, never for a server's tools", () => {
+  expect(matchesPermissionEntry("mcp__my-server__get", "mcp__my-server__get", {})).toBe(true);
+  for (const rule of ["mcp__my-server", "mcp__my-server__*", "mcp__*", "mcp__my-server__ge", "mcp__my-server__get-*"]) {
+    expect([rule, matchesPermissionEntry(rule, "mcp__my-server__get", {})]).toEqual([rule, false]);
+  }
+  expect(matchesPermissionEntry("mcp__my-server__*", "Bash", { command: "ls" })).toBe(false);
+});
+
 test("valid-entry: empty parens, parens, or newlines in the pattern fail", () => {
   expect(isValidPermissionEntry("Bash()")).toBe(false);
   expect(isValidPermissionEntry("Bash(   )")).toBe(false);

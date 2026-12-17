@@ -17,6 +17,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,6 +28,7 @@ import {
   readTaskDirFile,
   resolveAtPathsInTaskDir,
   taskDirExists,
+  taskDirIsSymlink,
   taskDirRealpath,
   writeTaskDirFileAtomic,
 } from "./task-dir-fs.ts";
@@ -267,6 +269,22 @@ for (const mode of ["in-process", "disclaimed"] as const) {
       });
     });
 
+    test.skipIf(AGETOR_WINDOWS_SKIP)("taskDirIsSymlink: the entry itself, a dangling link too, never a linked parent", async () => {
+      useMode(mode);
+      const d = freshDir("ln");
+      mkdirSync(path.join(d, "dir"));
+      writeFileSync(path.join(d, "dir", "f"), "x");
+      symlinkSync(path.join(d, "dir", "f"), path.join(d, "link"));
+      symlinkSync(path.join(d, "gone"), path.join(d, "dangling"));
+      symlinkSync(path.join(d, "dir"), path.join(d, "linked-dir"));
+      expect(await taskDirIsSymlink(path.join(d, "link"))).toBe(true);
+      expect(await taskDirIsSymlink(path.join(d, "dangling"))).toBe(true);
+      expect(await taskDirIsSymlink(path.join(d, "linked-dir", "f"))).toBe(false);
+      expect(await taskDirIsSymlink(path.join(d, "dir", "f"))).toBe(false);
+      expect(await taskDirIsSymlink(path.join(d, "missing"))).toBe(false);
+      expect(await taskDirIsSymlink("")).toBeNull();
+    });
+
     describe.skipIf(AGETOR_WINDOWS_SKIP)("readTaskDirFile", () => {
       test.skipIf(AGETOR_WINDOWS_SKIP)("ok with unicode and newlines, empty file", async () => {
         useMode(mode);
@@ -383,6 +401,29 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(err).toBeInstanceOf(Error);
         expect((err as Error).message).toContain(target);
         expect(readdirSync(d)).toEqual(["is-a-dir"]);
+      });
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("the permission bits of the replaced file are kept; a new file gets the default", async () => {
+        useMode(mode);
+        const d = freshDir("wr");
+        const bits = (f: string) => (statSync(f).mode & 0o777).toString(8);
+        writeFileSync(path.join(d, "plain"), "x");
+        for (const m of [0o600, 0o640, 0o400, 0o755, 0o666]) {
+          const f = path.join(d, `m-${m.toString(8)}`);
+          writeFileSync(f, "old");
+          chmodSync(f, m);
+          await writeTaskDirFileAtomic(f, "new");
+          expect([readFileSync(f, "utf8"), bits(f)]).toEqual(["new", m.toString(8)]);
+        }
+        const fresh = path.join(d, "fresh");
+        await writeTaskDirFileAtomic(fresh, "new");
+        expect(bits(fresh)).toBe(bits(path.join(d, "plain")));
+        // A link's own bits are never a file's: a dangling one leaves the default.
+        const dangling = path.join(d, "dangling");
+        symlinkSync(path.join(d, "nowhere"), dangling);
+        await writeTaskDirFileAtomic(dangling, "new");
+        expect([readFileSync(dangling, "utf8"), bits(dangling)]).toEqual(["new", bits(fresh)]);
+        expect(existsSync(path.join(d, "nowhere"))).toBe(false);
       });
 
       test.skipIf(AGETOR_WINDOWS_SKIP)("write then read agree", async () => {

@@ -1,5 +1,5 @@
 import { test, expect, beforeEach } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -419,4 +419,53 @@ test("repairClaudeSettings: a malformed file in the user's repository is left as
   expect(await repairClaudeSettings(cwd)).toBeNull();
   expect(readFileSync(path.join(dir, "settings.local.json"), "utf8")).toBe("{ not json");
   expect(await repairClaudeSettings(path.join(cwd, "missing"))).toBeNull();
+});
+
+// The extensions manager edits the same file (claude-ext/settings-edit.ts): a launch never reads it, or writes it, in the middle of an edit.
+test.skipIf(process.platform === "win32")("repairClaudeSettings: waits for an edit of the same file, however the folder is spelled", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const { withSettingsPathLock } = await import("./claude-ext/settings-files.ts");
+  const stale = { mcpServers: { agetor: { command: "/old" } } };
+  const seeded = () => {
+    const cwd = makeCwd();
+    require("node:fs").mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+    writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify(stale));
+    return cwd;
+  };
+  const cwd = seeded();
+  const other = seeded();
+  const alias = `${cwd}-alias`;
+  symlinkSync(cwd, alias);
+  const file = path.join(cwd, ".claude", "settings.local.json");
+
+  let release!: () => void;
+  let entered!: () => void;
+  const inside = new Promise<void>((r) => { entered = r; });
+  const gate = new Promise<void>((r) => { release = r; });
+  const edit = withSettingsPathLock(file, async () => {
+    entered();
+    await gate;
+    writeFileSync(file, JSON.stringify({ ...stale, permissions: { allow: ["Read"] } }));
+  });
+  await inside;
+  const launch = repairClaudeSettings(alias);
+  // A launch in another folder is not held up, and is done: this one would have been too.
+  await repairClaudeSettings(other);
+  expect(readSettings(other)).toEqual({});
+  expect(readSettings(cwd)).toEqual(stale);
+  release();
+  await Promise.all([edit, launch]);
+  // What the edit wrote is still there, and was cleaned.
+  expect(readSettings(cwd)).toEqual({ permissions: { allow: ["Read"] } });
+});
+
+test("repairClaudeSettings: the clean-up in Agetor's own worktrees keeps rules that name an MCP server", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const { dataDir } = await import("./db-path.ts");
+  const owned = path.join(dataDir, "worktrees", `t-mcp-${Date.now()}`);
+  require("node:fs").mkdirSync(path.join(owned, ".claude"), { recursive: true });
+  const kept = ["mcp__my-server", "mcp__my-server__get", "mcp__github__*", "Bash(git status)"];
+  writeFileSync(path.join(owned, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash()", ...kept, "mcp__my server"] } }));
+  await repairClaudeSettings(owned);
+  expect(readSettings(owned)).toEqual({ permissions: { allow: kept } });
 });

@@ -25,16 +25,22 @@ const {
   HostClientClosedError,
   HostCommandError,
   HostGoneError,
+  HostRequestLostError,
+  HostRequestTimeoutError,
+  HostUnsupportedError,
   backoffDelay,
   HostLogTooLargeError,
   forEachLogFrom,
   forEachLogFromAsync,
   readLogFrom,
 } = await import("./client.ts");
+const { ExtOpError } = await import("./mode.ts");
+const { startHost } = await import("./main.ts");
 const { hostPaths } = await import("./paths.ts");
 const { hostLiveness } = await import("./registry.ts");
 const { fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
+type HostModeHandle = import("./mode.ts").HostModeHandle;
 type HostRecord = import("./protocol.ts").HostRecord;
 type HostState = import("./protocol.ts").HostState;
 type ProcInfo = import("./process-tree.ts").ProcInfo;
@@ -480,8 +486,8 @@ describe("a lost connection", () => {
 });
 
 describe("§7.1: no way to settle a run from here", () => {
-  test("the client's surface is connect, send, close, on and two getters; the events are connection events and records", () => {
-    const publicNames = ["connect", "send", "close", "on", "connected", "lastSeq", "constructor"];
+  test("the client's surface is connect, send, request, close, on and two getters; the events are connection events and records", () => {
+    const publicNames = ["connect", "send", "request", "close", "on", "connected", "lastSeq", "constructor"];
     const names = Object.getOwnPropertyNames(HostClient.prototype);
     for (const n of names) {
       expect(/settle|cancel|orphan|complete|abort|finishRun|markDone/i.test(n), `HostClient.${n}`).toBe(false);
@@ -549,6 +555,230 @@ describe("with a real host", () => {
     },
     60_000,
   );
+});
+
+describe("request()", () => {
+  test("sends the op once under a fresh id and resolves with the reply's data; a reply for an id nobody waits for is ignored", async () => {
+    const h = scripted();
+    h.onHello = (c) => h.ready(c, 0);
+    h.onCmd = (c, m) => {
+      h.send(c, { t: "reply", id: "someone-else", ok: true, data: "not yours" });
+      h.send(c, { t: "reply", id: m.id, ok: true, data: { op: m.op, args: m.args ?? null } });
+      h.send(c, { t: "reply", id: m.id, ok: true, data: "twice" });
+    };
+    const client = new HostClient({ dataDir: h.dd, id: h.id });
+    try {
+      await client.connect(0);
+      const args = { name: "docs", enabled: true };
+      expect(await client.request("toggle", args, { timeoutMs: 5000 })).toEqual({ op: "toggle", args });
+      expect(await client.request("status", undefined, { timeoutMs: 5000 })).toEqual({ op: "status", args: null });
+      expect(h.cmds).toHaveLength(2);
+      expect(h.cmds[0]).toEqual({ t: "cmd", id: h.cmds[0]!.id as string, type: "request", op: "toggle", args });
+      expect(h.cmds[0]!.id).not.toBe(h.cmds[1]!.id);
+      expect(client.connected).toBe(true);
+    } finally {
+      client.close();
+      h.stop();
+    }
+  });
+
+  test("a refusal rejects with ExtOpError and its code; a code this build does not know is `failed`", async () => {
+    const h = scripted();
+    h.onHello = (c) => h.ready(c, 0);
+    h.onCmd = (c, m) => h.send(c, { t: "reply", id: m.id, ok: false, code: m.op === "status" ? "no-session" : "constructor", message: "why" });
+    const client = new HostClient({ dataDir: h.dd, id: h.id });
+    try {
+      await client.connect(0);
+      const known = await rejectionOf(client.request("status", undefined, { timeoutMs: 5000 }));
+      expect(known).toBeInstanceOf(ExtOpError);
+      expect(known).toMatchObject({ code: "no-session", message: "why" });
+      expect(await rejectionOf(client.request("rules", undefined, { timeoutMs: 5000 }))).toMatchObject({ name: "ExtOpError", code: "failed" });
+    } finally {
+      client.close();
+      h.stop();
+    }
+  });
+
+  test("a host from an older build answers `error` with the id: HostUnsupportedError, and commands still work", async () => {
+    const h = scripted();
+    h.onHello = (c) => h.ready(c, 0);
+    h.onCmd = (c, m) => {
+      if (m.type === "request") h.send(c, { t: "error", id: m.id, message: 'unknown command type "request"' });
+      else h.send(c, { t: "ack", id: m.id });
+    };
+    const client = new HostClient({ dataDir: h.dd, id: h.id });
+    try {
+      await client.connect(0);
+      const e = await rejectionOf(client.request("status", undefined, { timeoutMs: 5000 }));
+      expect(e).toBeInstanceOf(HostUnsupportedError);
+      await client.send({ id: "after", type: "interrupt" });
+    } finally {
+      client.close();
+      h.stop();
+    }
+  });
+
+  test("when the connection ends first every open request is lost, and none is sent again after the reconnect", async () => {
+    const h = scripted();
+    h.onHello = (c) => h.ready(c, 0);
+    h.onCmd = (c, m) => {
+      if (m.type !== "request") h.send(c, { t: "ack", id: m.id });
+      else if (h.cmds.length === 2) h.drop(c);
+    };
+    const client = new HostClient({ dataDir: h.dd, id: h.id });
+    try {
+      await client.connect(0);
+      const open = [client.request("toggle", { name: "a", enabled: true }, { timeoutMs: 60_000 }), client.request("status", undefined, { timeoutMs: 60_000 })];
+      for (const e of await Promise.all(open.map((p) => rejectionOf(p)))) expect(e).toBeInstanceOf(HostRequestLostError);
+      await client.send({ id: "after", type: "interrupt" }); // acknowledged on the new connection
+      expect(h.hellos).toHaveLength(2);
+      expect(h.cmds.map((m) => m.type)).toEqual(["request", "request", "interrupt"]);
+    } finally {
+      client.close();
+      h.stop();
+    }
+  });
+
+  test("with no connection it is refused at once and never written: before connect, between two connections, after gone and after close", async () => {
+    const h = scripted();
+    h.onHello = (c) => h.ready(c, 0);
+    h.onCmd = (c, m) => h.send(c, { t: "ack", id: m.id });
+    const reconnect = Promise.withResolvers<void>();
+    const client = new HostClient({ dataDir: h.dd, id: h.id, sleep: () => reconnect.promise });
+    const ask = (c: InstanceType<typeof HostClient>) => rejectionOf(c.request("status", undefined, { timeoutMs: 60_000 }));
+    try {
+      expect(await ask(client)).toBeInstanceOf(HostRequestLostError);
+      await client.connect(0);
+      const down = new Promise<void>((r) => client.on("disconnected", () => r()));
+      for (const c of [...(h as unknown as { conns: Set<Bun.Socket<{ buf: string }>> }).conns]) h.drop(c);
+      await down;
+      expect(await ask(client)).toBeInstanceOf(HostRequestLostError);
+      reconnect.resolve();
+      await client.send({ id: "after", type: "interrupt" });
+      expect(h.cmds.map((m) => m.type)).toEqual(["interrupt"]);
+      const open = client.request("login-wait", undefined, { timeoutMs: 60_000 });
+      client.close();
+      expect(await rejectionOf(open)).toBeInstanceOf(HostRequestLostError);
+      expect(await ask(client)).toBeInstanceOf(HostRequestLostError);
+    } finally {
+      client.close();
+      h.stop();
+    }
+    const dead = new HostClient({ dataDir: h.dd, id: h.id, liveness: (o) => hostLiveness(h.dd, h.id, { table: fakeTable([]), ...o }) });
+    expect(await rejectionOf(dead.connect(0))).toBeInstanceOf(HostGoneError);
+    expect(await ask(dead)).toBeInstanceOf(HostRequestLostError);
+    dead.close();
+  });
+
+  test("no answer in time: HostRequestTimeoutError, the connection stays, the late answer is ignored and the next request is answered", async () => {
+    const h = scripted();
+    h.onHello = (c) => h.ready(c, 0);
+    let late: (() => void) | null = null;
+    h.onCmd = (c, m) => {
+      if (m.op === "status") late = () => h.send(c, { t: "reply", id: m.id, ok: true, data: "late" });
+      else {
+        late?.();
+        h.send(c, { t: "reply", id: m.id, ok: true, data: "in time" });
+      }
+    };
+    const client = new HostClient({ dataDir: h.dd, id: h.id });
+    const w = watch(client);
+    try {
+      await client.connect(0);
+      const e = await rejectionOf(client.request("status", undefined, { timeoutMs: 50 }));
+      expect(e).toBeInstanceOf(HostRequestTimeoutError);
+      expect(e).toMatchObject({ timeoutMs: 50 });
+      await waitUntil(() => late, 5000, "the host to have the request");
+      expect(await client.request("rules", undefined, { timeoutMs: 5000 })).toBe("in time");
+      expect(w.events).toEqual(["connected"]);
+      expect(h.cmds).toHaveLength(2);
+    } finally {
+      client.close();
+      h.stop();
+    }
+  });
+});
+
+describe("request() against the host itself (main.ts), with a mode of the test's own", () => {
+  const FAST_CONFIG = { stateCheckMs: 60_000, exitFlushMs: 300 };
+
+  async function hostWith(mode: "claude-sdk" | "acp" | "oneshot" | "server", handle: Partial<HostModeHandle>) {
+    const dd = makeDataDir("crq-");
+    dirs.push(dd);
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode }));
+    const over = Promise.withResolvers<void>();
+    const full: HostModeHandle = { command: () => {}, isBusy: () => false, stop: async () => over.resolve(), done: over.promise, ...handle };
+    const host = await startHost({ dataDir: dd, id, config: FAST_CONFIG, modes: { [mode]: () => full } });
+    const client = new HostClient({ dataDir: dd, id });
+    await client.connect(0);
+    return { dd, id, host, client, over };
+  }
+
+  test("a request reaches the mode with its op and arguments, twenty of them leave the log as it was, and an answer comes while a command runs", async () => {
+    const release = Promise.withResolvers<void>();
+    const asked: unknown[] = [];
+    const { dd, id, host, client } = await hostWith("claude-sdk", {
+      command: () => release.promise,
+      request: async (op, args) => {
+        asked.push([op, args]);
+        return { url: "https://mcp.example.test" };
+      },
+    });
+    try {
+      await client.send({ id: "m1", type: "prompt", text: "x", msg: "m1" }); // acked, and now it holds the command queue
+      const before = readLogFrom(dd, id, 0).records;
+      for (let i = 0; i < 20; i += 1) {
+        expect(await client.request("toggle", { name: `s${i}`, enabled: true }, { timeoutMs: 5000 })).toEqual({ url: "https://mcp.example.test" });
+      }
+      expect(asked).toHaveLength(20);
+      expect(asked[19]).toEqual(["toggle", { name: "s19", enabled: true }]);
+      expect(readLogFrom(dd, id, 0).records).toEqual(before);
+      expect(before.at(-1)).toMatchObject({ k: "cmd", id: "m1" });
+    } finally {
+      release.resolve();
+      client.close();
+      await host.requestStop();
+      await host.done;
+    }
+  });
+
+  test("a mode with no `request` (acp, oneshot, server) answers `unsupported`", async () => {
+    for (const mode of ["acp", "oneshot", "server"] as const) {
+      const { host, client } = await hostWith(mode, {});
+      try {
+        const e = await rejectionOf(client.request("status", undefined, { timeoutMs: 5000 }));
+        expect(e, mode).toBeInstanceOf(ExtOpError);
+        expect(e, mode).toMatchObject({ code: "unsupported" });
+      } finally {
+        client.close();
+        await host.requestStop();
+        await host.done;
+      }
+    }
+  });
+
+  test("once a stop has begun a new request is `no-session`, and one still open is lost when the host leaves", async () => {
+    const asked: string[] = [];
+    const stopping = Promise.withResolvers<void>();
+    const { host, client, over } = await hostWith("claude-sdk", {
+      stop: async () => stopping.resolve(), // the agent takes its time to go
+      request: (op) => {
+        asked.push(op);
+        return new Promise(() => {});
+      },
+    });
+    const open = rejectionOf(client.request("login-wait", undefined, { timeoutMs: 60_000 }));
+    await waitUntil(() => asked.length === 1, 5000, "the open request to reach the mode");
+    await client.send({ id: "bye", type: "stop" });
+    await stopping.promise;
+    expect(await rejectionOf(client.request("status", undefined, { timeoutMs: 5000 }))).toMatchObject({ name: "ExtOpError", code: "no-session" });
+    expect(asked).toEqual(["login-wait"]);
+    over.resolve();
+    expect(await open).toBeInstanceOf(HostRequestLostError);
+    await host.done;
+    client.close();
+  });
 });
 
 describe("replay with no socket, and the size limit of the synchronous readers", () => {

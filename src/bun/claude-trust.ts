@@ -40,7 +40,8 @@ import { runs, trust } from "./db-async.ts";
 import type { RunHostFields } from "./db-core/runs.ts";
 import { IS_WINDOWS } from "./platform.ts";
 import { CLAUDE_AGENT_KIND } from "./queued-inputs.ts";
-import type { Run } from "../shared/types.ts";
+import { isMultiRepoTask } from "../shared/multi-repo.ts";
+import type { Run, Task } from "../shared/types.ts";
 import {
   CLAUDE_TRUST_LABEL_DONT_TRUST,
   CLAUDE_TRUST_LABEL_TRUST,
@@ -143,7 +144,8 @@ export function decideTrust(input: {
 // ---------------------------------------------------------------------------
 
 const LOOKUP_TIMEOUT_MS = 10_000;
-const LOOKUP_STDOUT_CAP = 64 * 1024;
+/** `git worktree list` prints about 250 bytes per worktree, and a repository can have a thousand (one per task). */
+const LOOKUP_STDOUT_CAP = 4 * 1024 * 1024;
 
 /**
  * Every `GIT_*` variable of the core, set to undefined for `childEnv`. A core
@@ -158,8 +160,11 @@ function stripGitEnv(): Record<string, undefined> {
   return out;
 }
 
-/** Run `argv` in `cwd` through `coreSpawn`; its stdout, or null when it could not run, timed out or exited non-zero. Never throws. */
-async function lookupChild(argv: string[], cwd: string): Promise<string | null> {
+/**
+ * Run `argv` in `cwd` through `coreSpawn`, with no `GIT_*` variable of the core; its stdout, or null when it could not run, timed
+ * out, printed more than 4 MB or exited non-zero. Never throws. For short questions about a task's folder, such as git's.
+ */
+export async function lookupChild(argv: string[], cwd: string): Promise<string | null> {
   let proc: ReturnType<typeof coreSpawn>;
   try {
     proc = coreSpawn(argv, {
@@ -254,6 +259,32 @@ async function folderRealPath(dir: string): Promise<string | null> {
 }
 
 /**
+ * The repository `dir` is in: `top`, the root of the checkout `dir` belongs to, and `main`, its main checkout (the same path
+ * for a plain checkout). Null outside a repository, for a folder whose `.git` points at a repository it is not a worktree of,
+ * and when git could not say. Never throws, never reads the folder in-process.
+ *
+ * `bare`: `main` is a bare repository, which has no checkout. It is still the key of trust and of approvals, but no file of
+ * the project is in it: what Claude keeps in the main checkout is looked up in `top` then.
+ */
+export async function lookupRepoRoots(dir: string): Promise<{ top: string; main: string; bare: boolean } | null> {
+  const given = path.resolve(dir);
+  const [listed, shown] = await Promise.all([
+    lookupChild(["git", "worktree", "list", "--porcelain", "-z"], given),
+    lookupChild(["git", "rev-parse", "--show-toplevel"], given),
+  ]);
+  const worktrees = listed === null ? null : parseWorktreeList(listed);
+  if (!worktrees || shown === null) return null;
+  // `git worktree list` is the answer of the repository the folder's own `.git` points to, and a `.git` file can point at
+  // any repository (`gitdir: ../trusted/.git`). The folder takes that repository's key only when it really is part of it:
+  // its own top level is the main checkout or one of the listed worktrees. A subfolder shares its top level's answer.
+  const top = path.resolve(shown.endsWith("\n") ? shown.slice(0, -1) : shown);
+  if (!worktrees.includes(top)) return null;
+  // The first block is the main checkout's; `bare` is a field of its own there, never part of the path.
+  const bare = listed!.split("\0\0", 1)[0]!.split("\0").slice(1).includes("bare");
+  return { top, main: worktrees[0]!, bare };
+}
+
+/**
  * The trust key of `dir`: the main checkout of its repository (a linked
  * worktree, a subfolder: the repository's own main folder), else the folder's
  * real path outside git, or when its `.git` points at a repository it is not a worktree of. Null when neither could be told (a missing folder, git
@@ -262,18 +293,8 @@ async function folderRealPath(dir: string): Promise<string | null> {
  */
 export async function resolveTrustKey(dir: string): Promise<string | null> {
   const given = path.resolve(dir);
-  const [listed, top] = await Promise.all([
-    lookupChild(["git", "worktree", "list", "--porcelain", "-z"], given),
-    lookupChild(["git", "rev-parse", "--show-toplevel"], given),
-  ]);
-  const worktrees = listed === null ? null : parseWorktreeList(listed);
-  if (worktrees && top !== null) {
-    // `git worktree list` is the answer of the repository the folder's own `.git` points to, and a `.git` file can point at
-    // any repository (`gitdir: ../trusted/.git`). The folder takes that repository's key only when it really is part of it:
-    // its own top level is the main checkout or one of the listed worktrees. A subfolder shares its top level's answer.
-    const toplevel = path.resolve(top.endsWith("\n") ? top.slice(0, -1) : top);
-    if (worktrees.includes(toplevel)) return worktrees[0]!;
-  }
+  const roots = await lookupRepoRoots(given);
+  if (roots) return roots.main;
   // Not a repository, a bare one, a folder that only points at another repository, or git could not say: the folder itself, if it can be reached.
   return folderRealPath(given);
 }
@@ -399,6 +420,48 @@ export interface EnsureTrustInput {
   workdir: string;
 }
 
+/** The folders a run's trust is asked about, absolute, each once. */
+function trustFolders(input: Pick<EnsureTrustInput, "repositories" | "workdir">): string[] {
+  return [...new Set((input.repositories.length > 0 ? input.repositories : [input.workdir]).filter((p) => p.length > 0).map((p) => path.resolve(p)))];
+}
+
+/** The real paths of `folders` and the stored answers, as one decision. It reads only: recording and asking are the caller's. */
+async function decideFolders(folders: readonly string[]): Promise<{ targets: TrustTarget[]; decision: TrustDecision }> {
+  const targets = await resolveTargets(folders);
+  const forms = [...new Set(targets.flatMap((t) => (t.real === null ? [] : t.given === t.real ? [t.real] : [t.real, t.given])))];
+  let trusted = new Set<string>();
+  let storedForms = new Set<string>();
+  if (forms.length > 0) {
+    try {
+      const missing = new Set(await trust.missing(forms));
+      trusted = new Set(forms.filter((p) => !missing.has(p)));
+      const given = forms.filter((p) => trusted.has(p) && targets.some((t) => t.given === p && t.real !== p));
+      if (given.length > 0) storedForms = new Set(await trust.migrated(given));
+    } catch (err) {
+      // The list could not be read: nothing is known to be trusted.
+      console.warn("[agetor] could not read the trusted repositories; taking them as not trusted:", err);
+    }
+  }
+  return { targets, decision: decideTrust({ agentKind: CLAUDE_AGENT_KIND, targets, isTrusted: (p) => trusted.has(p), isStoredForm: (p) => storedForms.has(p) }) };
+}
+
+/**
+ * Whether every repository of a Claude task (or its folder) is trusted already: the decision of `ensureClaudeTrust` and nothing
+ * else of it. It records no path, asks no one and makes no grant, so it lets nothing launch. False when any folder is not
+ * trusted and on any failure. The one trust check of the Claude extensions manager (`claude-ext/`).
+ */
+export async function isClaudeTrusted(task: Pick<Task, "workdir" | "repositories" | "multiRepo">): Promise<boolean> {
+  try {
+    // The same folders as the orchestrator's `claudeTrustGrantFor`.
+    const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
+    const folders = trustFolders({ repositories, workdir: task.workdir });
+    if (folders.length === 0) return false;
+    return (await decideFolders(folders)).decision.kind === "trusted";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Before any Claude launch. Looks up the real path of each repository's main
  * checkout, then the stored answers:
@@ -414,25 +477,10 @@ export async function ensureClaudeTrust(input: EnsureTrustInput): Promise<Ensure
   const existing = waiters.get(input.runId);
   if (existing && existing.state !== "done") return needsCard(existing);
 
-  const folders = [...new Set((input.repositories.length > 0 ? input.repositories : [input.workdir]).filter((p) => p.length > 0).map((p) => path.resolve(p)))];
+  const folders = trustFolders(input);
   if (folders.length === 0) throw new Error("ensureClaudeTrust: there is no folder to check");
 
-  const targets = await resolveTargets(folders);
-  const forms = [...new Set(targets.flatMap((t) => (t.real === null ? [] : t.given === t.real ? [t.real] : [t.real, t.given])))];
-  let trusted = new Set<string>();
-  let storedForms = new Set<string>();
-  if (forms.length > 0) {
-    try {
-      const missing = new Set(await trust.missing(forms));
-      trusted = new Set(forms.filter((p) => !missing.has(p)));
-      const given = forms.filter((p) => trusted.has(p) && targets.some((t) => t.given === p && t.real !== p));
-      if (given.length > 0) storedForms = new Set(await trust.migrated(given));
-    } catch (err) {
-      // The list could not be read: nothing is known to be trusted.
-      console.warn("[agetor] could not read the trusted repositories; asking instead:", err);
-    }
-  }
-  const decision = decideTrust({ agentKind: CLAUDE_AGENT_KIND, targets, isTrusted: (p) => trusted.has(p), isStoredForm: (p) => storedForms.has(p) });
+  const { targets, decision } = await decideFolders(folders);
   if (decision.kind === "not-needed") throw new Error("ensureClaudeTrust is for Claude launches only");
 
   if (decision.kind === "trusted") {
