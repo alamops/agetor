@@ -3552,6 +3552,9 @@ async function startTaskInner(
   claimTransferred = true;
   const continuation: Promise<{ ok: true } | { ok: false; message: string }> = (async () => {
     try {
+      // The opening lines are committed before the host is launched, so a core that dies once the agent is running
+      // still finds them; a Stop that lands meanwhile is recorded and refuses or ends the launch below.
+      await Promise.all(opening);
       const { agent, message } = await spawnAgentOrFail(spawnArgs);
       if (!agent) {
         // Consume a Stop that landed while the spawn was in flight (see
@@ -3611,10 +3614,9 @@ async function startTaskInner(
       }
 
       registerActiveRun(runId, taskId, fresh, agent);
-      // The opening lines were queued before the spawn (above); the done handler is attached with nothing awaited since
-      // the run registered.
+      // The opening lines were committed before the spawn (above); the done handler is attached with nothing awaited
+      // since the run registered.
       attachDoneHandler(runId, taskId, agent);
-      await Promise.all(opening);
       return { ok: true as const };
     } catch (err) {
       // `spawnAgentOrFail` never throws (it catches internally and already
