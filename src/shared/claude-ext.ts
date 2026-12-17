@@ -609,7 +609,10 @@ export interface ProjectServerInfo {
   fingerprint: string;
   /** `changed` on a connected row: the approved copy keeps running and the file now says something else. */
   state: "new" | "changed" | "approved" | "rejected";
-  /** The file's own text, unredacted as in `PendingServer`; only on `new` and `changed`. */
+  /**
+   * The file's own text, unredacted as in `PendingServer`, on every state that can be approved: the row's `config` may be what
+   * still runs, which is not what an approval starts.
+   */
   entry?: unknown;
   liveConnect: boolean;
   /** Only on `approved-waiting`. */
@@ -1410,6 +1413,15 @@ export function redactMcpConfig(config: unknown): RedactedMcpConfig {
 export function redactHookConfig(config: Record<string, unknown>): Record<string, unknown> {
   return mapObject(config, (v, k) =>
     SECRET_MAP_KEY_RE.test(k) ? maskAll(v, ignore) : k === "url" && typeof v === "string" ? maskUrl(v, ignore) : v);
+}
+
+/** What a server does when it starts, in the words every confirmation uses. `headersHelper` makes an address run a program too. */
+export function mcpDefinitionNote(definition: unknown): string {
+  const d = asRecord(definition) ?? {};
+  if (typeof d.command === "string") return "It is a program that runs on this computer with your permissions.";
+  return d.headersHelper === undefined
+    ? "Claude connects to this address."
+    : "Claude connects to this address, and runs the program in “headersHelper” on this computer with your permissions.";
 }
 
 /** An address with its user name and password removed and its query values and fragment masked. */

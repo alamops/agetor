@@ -19,6 +19,7 @@ import { claudeRootFor } from "../harness-config-root.ts";
 import { readClaudeAccount } from "../harness-discovery.ts";
 import { claimServerSwitch, withAccountConfigLock } from "../harness-mirror.ts";
 import type { Harness, Task } from "../../shared/types.ts";
+import type { ExtScope } from "../../shared/claude-ext.ts";
 import { makeAccount, type Account } from "./account.ts";
 import { makeAccountWrite, makeStackView } from "./account-write.ts";
 import { makeApprovals } from "./approvals.ts";
@@ -35,8 +36,16 @@ import { makeRules, type Rules } from "./rules.ts";
 import { makeServers, type Servers } from "./servers.ts";
 import { makeSessions } from "./session.ts";
 import { makeSettingsEdit } from "./settings-edit.ts";
+import { loadBackup } from "./settings-files.ts";
 import { makeSkills, type Skills } from "./skills.ts";
-import type { Approvals, Census, DriverView, ExtSessions, LaunchHold, SettingsEdit } from "./types.ts";
+import { ExtError, type Approvals, type Census, type CliFolders, type DriverView, type ExtSessions, type LaunchHold, type SettingsEdit } from "./types.ts";
+
+/** The account that answers for a scope, and every account a change made for it can write to. Harness ids. */
+export interface ScopeAccounts {
+  harnessId: string;
+  /** The whole stack, `harnessId` included: a change is made on its first account and copied to the others. */
+  accounts: string[];
+}
 
 export interface ClaudeExt {
   context: ContextOf;
@@ -52,10 +61,16 @@ export interface ClaudeExt {
   census: Census;
   notices: NoticesService;
   propagate: Propagate;
+  /** Ends the `claude` commands that run in a folder which is about to be removed (`CliFolders.closeFolder`). */
+  closeFolder: CliFolders["closeFolder"];
   /** The requests of MCP servers that wait with no run to show a card. */
   asks: DriverView;
   /** Never throws. */
   launchHold(a: LaunchHoldInput): Promise<LaunchHold>;
+  /** From the database alone: a route asks it before it knows whether the caller may reach those accounts' folders. Throws `ExtError`. */
+  accountsOf(scope: ExtScope): Promise<ScopeAccounts>;
+  /** The account whose settings file `settings.undo` would put back; null for a repository's file. Throws as `undo` does. */
+  accountOfBackup(backupId: string): string | null;
 }
 
 function build(): ClaudeExt {
@@ -88,6 +103,10 @@ function build(): ClaudeExt {
   const propagate = makePropagate({ sessions, approvals, notices, getHarness, stackView });
   const { afterChange } = propagate;
 
+  const emailOnDisk = (harness: Harness): string | null => {
+    const root = claudeRootFor(harness);
+    return readClaudeAccount(root.configDir, { homeDir: root.spawnHome })?.email ?? null;
+  };
   const context = makeContext({
     sessions,
     getTask,
@@ -95,16 +114,30 @@ function build(): ClaudeExt {
     isTrusted: isClaudeTrusted,
     stackView,
     claudeVersion: peekCachedCliVersion,
-    email: (harness) => {
-      const root = claudeRootFor(harness);
-      return readClaudeAccount(root.configDir, { homeDir: root.spawnHome })?.email ?? null;
-    },
+    email: emailOnDisk,
   });
-  const settings = makeSettingsEdit({ accountWrite, getHarness, dataDir });
+  const settings = makeSettingsEdit({ accountWrite, getHarness, dataDir, during: cli.during });
   const settingsTab = { settings, sessions, resolveRepoRoots: config.resolveRepoRoots, getTask, getHarness, afterChange, context };
 
+  async function accountsOf(scope: ExtScope): Promise<ScopeAccounts> {
+    const task = "task" in scope ? await getTask(scope.task) : null;
+    if ("task" in scope && !task) throw new ExtError("not-found", "That task no longer exists");
+    // As in `context.ts`: a live session keeps the account it was started on when the task is moved to another one.
+    const id = "task" in scope ? (sessions.live().find((s) => s.taskId === scope.task)?.harnessId ?? task!.agent) : scope.harness;
+    const harness = await getHarness(id);
+    if (!harness) throw new ExtError("not-found", "That account no longer exists");
+    if (harness.kind !== "claude-code") {
+      throw new ExtError("invalid", task ? "That task does not run on Claude Code" : "That account is not a Claude Code account");
+    }
+    return { harnessId: harness.id, accounts: (await stackView(harness.id))?.members ?? [harness.id] };
+  }
+
   return {
-    context, settings, sessions, approvals, census, notices, propagate, asks, launchHold,
+    context, settings, sessions, approvals, census, notices, propagate, asks, launchHold, accountsOf, closeFolder: cli.closeFolder,
+    accountOfBackup: (backupId) => {
+      const { target } = loadBackup(dataDir, backupId);
+      return target.kind === "user" ? target.harnessId : null;
+    },
     servers: makeServers({
       sessions, approvals, census, notices, config, cli, accountWrite, afterChange, claimServerSwitch, getTask, getHarness, context,
       childOnAccount: sessions.childOnAccount,
@@ -119,7 +152,7 @@ function build(): ClaudeExt {
     skills: makeSkills({ ...settingsTab, accountWrite, listCapabilities: listAgentCapabilities, dataDir }),
     rules: makeRules(settingsTab),
     hooks: makeHooks(settingsTab),
-    account: makeAccount({ sessions, notices, census, getTask, getHarness, stackView, seenServers: (id) => store.seen(id) }),
+    account: makeAccount({ sessions, notices, census, getTask, getHarness, stackView, seenServers: (id) => store.seen(id), emailOnDisk }),
   };
 }
 
@@ -186,17 +219,28 @@ export function claudeExtSessionLaunched(taskId: string): void {
 export async function claudeExtCloseForTask(taskId: string, until: Promise<unknown>): Promise<void> {
   try {
     // Also when nothing was asked so far: the first request could come while the folder is being removed.
-    const { sessions, propagate, notices } = getClaudeExt();
+    const { sessions, propagate, notices, closeFolder } = getClaudeExt();
     const forget = (): void => {
       propagate.forgetTask(taskId);
       notices.forgetTask(taskId);
     };
     // Once more at the end: until its process is gone the task can still say something.
     void until.then(forget, forget);
-    await sessions.closeForTask(taskId, until).finally(forget);
+    const closed = sessions.closeForTask(taskId, until);
+    // Only a worktree is removed. The folder of a task without one is the user's own, and a command in it may be another task's.
+    // Nor is it with a step or helper of a pipeline: the worktree is the parent's, which closes it itself.
+    const task = await tasks.get(taskId).catch(() => null);
+    const worktree = task?.pipelineParentId ? null : task?.worktreePath;
+    await Promise.all([closed, worktree ? closeFolder(worktree, until) : null]).finally(forget);
   } catch (e) {
     console.warn(`[agetor:claude-ext] closing a task's helper sessions failed: ${e instanceof Error ? e.name : "unknown error"}`);
   }
+}
+
+/** An account was switched off: ends its helper sessions. The manager may still be opened for it, which starts a new one. */
+export function claudeExtAccountSwitchedOff(harnessId: string): void {
+  const ext = built;
+  if (ext) behind("closing an account's helper sessions", () => ext.sessions.closeForHarness(harnessId));
 }
 
 /**

@@ -34,11 +34,20 @@ const buttonVariants = cva(
 
 export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+    VariantProps<typeof buttonVariants> {
+  /** Refuses the press and looks disabled, but keeps the keyboard focus, which a `disabled` button loses: for one whose own
+   *  press makes it wait. */
+  blocked?: boolean;
+}
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => (
-    <button ref={ref} className={cn(buttonVariants({ variant, size }), className)} {...props} />
+  ({ className, variant, size, blocked, ...props }, ref) => (
+    <button
+      ref={ref}
+      className={cn(buttonVariants({ variant, size }), blocked && "cursor-not-allowed opacity-50", className)}
+      {...props}
+      {...(blocked ? { "aria-disabled": true, onClick: (e: React.MouseEvent) => e.preventDefault() } : {})}
+    />
   ),
 );
 Button.displayName = "Button";

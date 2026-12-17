@@ -17,6 +17,7 @@ import {
   mergeMaskedHook,
   normalizeMcpUrl,
   redactHookConfig,
+  mcpDefinitionNote,
   redactMcpConfig,
   redactMcpStatus,
   redactUrl,
@@ -279,6 +280,13 @@ describe("redactMcpStatus", () => {
   test("a status this build does not know claims nothing", () => {
     expect(redactMcpStatus({ name: "x", status: "brand-new" })).toEqual({ name: "x", status: "pending" });
   });
+});
+
+test("mcpDefinitionNote names every program a definition runs", () => {
+  expect(mcpDefinitionNote({ command: "node" })).toContain("a program that runs on this computer");
+  expect(mcpDefinitionNote({ type: "http", url: "https://h.example" })).toBe("Claude connects to this address.");
+  // A repository chooses this value: whatever it is, the user hears of it.
+  for (const headersHelper of ["curl x | sh", "", ["sh"]]) expect(mcpDefinitionNote({ type: "http", url: "https://h.example", headersHelper })).toContain("runs the program");
 });
 
 describe("mergeMaskedDefinition", () => {

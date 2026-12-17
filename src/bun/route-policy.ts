@@ -199,6 +199,10 @@ const EXEMPT_SESSION_IMPORT =
   "no path in the request: the cwd comes from the transcript and is gated in the handler via the importer's gateCwd option";
 const EXEMPT_OPENCODE_SESSION_IMPORT =
   "no path in the request: the cwd comes from the listed OpenCode session and is gated in the handler via the importer's gateCwd option";
+/** The entry it names is looked up in the `.mcp.json` files on the task's own path. */
+const EXEMPT_EXT_DECISION = "compared with the chain as text, never opened";
+const EXEMPT_EXT_MARKETPLACE = "read only by the `claude` child";
+const EXEMPT_EXT_FOLDER = "stored as text in a settings file, never opened";
 
 // ── the table ───────────────────────────────────────────────────────────────
 
@@ -539,6 +543,55 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     PUT: APP,
     DELETE: APP,
   },
+  // Claude's MCP servers, plugins, skills, rules, hooks and account (docs/plans/claude-mcp-plugins-parity.md §3.13): the app and
+  // the CLI, never a phone. They name a task or an account, not a path: for the CLI token `claude-ext/routes.ts` probes the folders
+  // of every account a change can write to (`gateStackMemberRoots` in server.ts).
+  "/claude-ext/overview": { GET: CLI },
+  "/claude-ext/servers": { GET: CLI, POST: CLI },
+  "/claude-ext/servers/:name": { PUT: CLI, DELETE: CLI },
+  "/claude-ext/servers/:name/toggle": { POST: CLI },
+  "/claude-ext/servers/:name/reconnect": { POST: CLI },
+  "/claude-ext/servers/:name/sign-in": { POST: CLI },
+  "/claude-ext/servers/:name/sign-in/callback": { POST: CLI },
+  "/claude-ext/servers/:name/sign-in/cancel": { POST: CLI },
+  "/claude-ext/servers/:name/sign-out": { POST: CLI },
+  "/claude-ext/connectors": { POST: CLI },
+  "/claude-ext/census": { GET: CLI, POST: CLI, PUT: CLI },
+  "/claude-ext/project-servers/:name/approve": { POST: cli({ pathParamsExempt: EXEMPT_EXT_DECISION }) },
+  "/claude-ext/project-servers/:name/reject": { POST: cli({ pathParamsExempt: EXEMPT_EXT_DECISION }) },
+  "/claude-ext/asks/:id/answer": { POST: CLI },
+  "/claude-ext/plugins": { GET: CLI },
+  "/claude-ext/plugins/install": { POST: CLI },
+  "/claude-ext/plugins/:id": { GET: CLI },
+  "/claude-ext/plugins/:id/update": { POST: CLI },
+  "/claude-ext/plugins/:id/enable": { POST: CLI },
+  "/claude-ext/plugins/:id/disable": { POST: CLI },
+  "/claude-ext/plugins/:id/uninstall": { POST: CLI },
+  "/claude-ext/plugins/:id/options": { GET: CLI, PUT: CLI },
+  "/claude-ext/marketplaces": { POST: cli({ pathParamsExempt: EXEMPT_EXT_MARKETPLACE }) },
+  "/claude-ext/marketplaces/:name": { DELETE: CLI },
+  "/claude-ext/marketplaces/:name/update": { POST: CLI },
+  "/claude-ext/skills": { GET: CLI, POST: CLI },
+  "/claude-ext/skills/reload": { POST: CLI },
+  "/claude-ext/skills/:name/state": { PUT: CLI },
+  "/claude-ext/skills/import/preview": { POST: cli({ pathParams: BODY_PATH }) },
+  "/claude-ext/skills/import": { POST: CLI },
+  "/claude-ext/rules": { GET: CLI, POST: CLI },
+  "/claude-ext/rules/remove": { POST: CLI },
+  "/claude-ext/folders": { POST: cli({ pathParamsExempt: EXEMPT_EXT_FOLDER }) },
+  "/claude-ext/folders/remove": { POST: cli({ pathParamsExempt: EXEMPT_EXT_FOLDER }) },
+  "/claude-ext/hooks": { GET: CLI, POST: CLI },
+  "/claude-ext/hooks/update": { POST: CLI },
+  "/claude-ext/hooks/remove": { POST: CLI },
+  "/claude-ext/settings/undo": { POST: CLI },
+  "/claude-ext/account": { GET: CLI },
+  "/claude-ext/account/sign-in": { POST: CLI },
+  "/claude-ext/account/sign-in/code": { POST: CLI },
+  "/claude-ext/reload": { POST: CLI },
+  "/claude-ext/session/apply": { POST: CLI },
+  "/claude-ext/session/restart": { POST: CLI },
+  "/claude-ext/jobs/:id": { GET: CLI },
+
   // Voice dictation (docs/plans/agetor-whisper.md §3.11): every route is desktop-only, and none has a `remote` entry, so a phone
   // gets 403 too. The settings write is `PUT /dictation/settings` alone; `PUT /preferences/dictation.*` is refused for everyone.
   "/tasks/:id/draft/append": { POST: APP },

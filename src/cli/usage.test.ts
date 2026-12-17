@@ -2,12 +2,14 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { MIRROR_MODE_COPY } from "../mainview/lib/stack-editor.ts";
+import { CLAUDE_EXT_VERBS } from "./commands/claude-ext.ts";
 import { USAGE, canonical, usageError, helpFor, parseSpeedFlag } from "./usage.ts";
 
 const COMMANDS = [
   "add", "ls", "ps", "show", "start", "send", "commit", "answer", "commands", "logs",
   "files", "cancel", "shell", "edit", "move", "archive", "unarchive", "diff", "rm",
-  "projects", "harness", "profile", "pipeline", "export", "import", "daemon", "info", "config",
+  "projects", "harness", "profile", "pipeline", "export", "import", "claude", "daemon", "info", "config",
 ];
 
 test("every dispatched command has a USAGE block whose first line is its usage line", () => {
@@ -219,8 +221,9 @@ test("helpFor resolves a third-level block (harness stack create) and falls back
 });
 
 test("safe mirror wording says exactly what is skipped and what is still mirrored (review S6)", () => {
-  const sentence = "Safe skips settings hooks, permissions, status line and helper commands (Codex: notify); plugins and MCP servers are still mirrored.";
+  const sentence = "Safe skips settings hooks, permissions, status line and helper commands (Codex: notify); plugins, MCP servers and the on/off switches of skills and servers are still mirrored.";
   const flat = (key: string) => USAGE[key]!.replace(/\s+/g, " ");
+  expect(MIRROR_MODE_COPY.safe).toContain(sentence);
   expect(flat("harness stack create")).toContain(sentence);
   expect(flat("harness stack edit")).toContain(sentence);
   expect(flat("harness stack create")).not.toContain("other executable sections");
@@ -266,4 +269,23 @@ test("fix-round help: switch-account, stack history/preview, cooldown and restor
   const harness = USAGE.harness!;
   for (const word of ["cooldown clear", "restore", "stack"]) expect(harness).toContain(word);
   expect(usageError("switch-account").message).toStartWith("usage: agetor switch-account");
+});
+
+test("claude: every area and every verb has its own block, which --help and a misuse both find", () => {
+  expect(CLAUDE_EXT_VERBS.length).toBeGreaterThan(40);
+  const areas = new Set(CLAUDE_EXT_VERBS.flatMap((verb) => (verb.includes(" ") ? [verb.split(" ")[0]!] : [])));
+  for (const name of [...areas, ...CLAUDE_EXT_VERBS]) {
+    const block = USAGE[`claude ${name}`];
+    expect(block, name).toBeDefined();
+    expect(block!.split("\n", 1)[0]!, name).toStartWith(`usage: agetor claude ${name} `);
+    const [first, second] = name.split(" ");
+    expect(helpFor("claude", first, second), name).toBe(block);
+    expect(usageError(`claude ${name}`).message, name).toBe(block!.split("\n", 1)[0]!);
+  }
+  // No block for a verb that does not exist.
+  const known = new Set(["claude", ...[...areas, ...CLAUDE_EXT_VERBS].map((name) => `claude ${name}`)]);
+  expect(Object.keys(USAGE).filter((key) => key.startsWith("claude") && !known.has(key))).toEqual([]);
+  // A block names its area's verbs, and an argument after a verb still finds the verb's block.
+  for (const verb of CLAUDE_EXT_VERBS) expect(USAGE[verb.includes(" ") ? `claude ${verb.split(" ")[0]}` : "claude"], verb).toContain(verb.split(" ").at(-1)!);
+  expect(helpFor("claude", "answer", "some-id")).toBe(USAGE["claude answer"]);
 });

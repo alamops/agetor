@@ -55,8 +55,8 @@ import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGra
 import { repairClaudeSettings } from "./hook-installer.ts";
 import { HostClient, HostGoneError, HostRequestLostError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
-import { launchWhenFree } from "./launch-wait.ts";
-import { isHostId, type ClaudeAnswer, type ClaudeControlEvent, type ClaudeTaskSummary, type HostRecord } from "./host/protocol.ts";
+import { LaunchCancelledError, launchWhenFree } from "./launch-wait.ts";
+import { isHostId, type ClaudeAnswer, type ClaudeControlEvent, type ClaudeLaunch, type ClaudeTaskSummary, type HostRecord } from "./host/protocol.ts";
 import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostAgentGone, hostLiveness, readAgentProcIdOrUnreadable, readHostState, STARTING_GRACE_MS, stopHost, type HostLiveness } from "./host/registry.ts";
 import {
   activeAskQuestionsForTask,
@@ -188,11 +188,14 @@ export interface SdkSpawnArgs {
   pipelineMcp?: BuildClaudeLaunchInput["pipelineMcp"];
   fast?: boolean;
   claudeVersion?: string | null;
-  /** What this session must not start before the user approved it (`claude-ext/launch-hold.ts`). */
-  extHold?: LaunchHold;
+  /**
+   * What this session must not start before the user approved it (`claude-ext/launch-hold.ts`). Asked once, right before the
+   * host starts: the wait for an earlier one can be long, and the project's files can change during it.
+   */
+  extHold?: () => Promise<LaunchHold>;
   onChunk: ChunkHandler;
   onSessionId?: (sessionId: string) => void;
-  /** Asked between two tries of a launch the registry refuses: true ends the wait (Stop, delete, archive). */
+  /** Asked between two tries of a launch the registry refuses, and after `extHold`: true ends the launch (Stop, delete, archive). */
   launchCancelled?: () => boolean | Promise<boolean>;
 }
 
@@ -2008,11 +2011,10 @@ async function connectsChrome(a: SdkSpawnArgs): Promise<boolean> {
   return userChromeDefaultEnabled(a.claudeJsonDir);
 }
 
-/** The launch of a host for one run: the options the SDK mode takes, from what the spawn path built. */
-function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
+/** The options the SDK mode takes, from what the spawn path built. */
+function claudeLaunchOf(a: SdkSpawnArgs, extHold?: LaunchHold): ClaudeLaunch {
   const user = userCommandSettings(a.env, a.readConfigDir);
-  const firstImages = imagePathsOf(a.prompt);
-  const claude = buildClaudeLaunch({
+  return buildClaudeLaunch({
     mode: a.mode,
     model: a.model,
     effort: a.effort,
@@ -2026,10 +2028,23 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     claudeVersion: a.claudeVersion ?? null,
     userBashDefaultTimeoutMs: user.userBashDefaultTimeoutMs,
     backgroundTasksDisabled: user.backgroundTasksDisabled,
-    firstImages,
+    firstImages: imagePathsOf(a.prompt),
     chrome: a.chrome === true,
-    ...(a.extHold ? { extHold: a.extHold } : {}),
+    ...(extHold ? { extHold } : {}),
   });
+}
+
+/** The launch of a host for one run. With `extHold` the Claude options are made by the launcher's last step, when no wait is left. */
+function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
+  const { extHold } = a;
+  const claude = extHold
+    ? async (): Promise<ClaudeLaunch> => {
+        const hold = await extHold();
+        // That can take seconds, and a Stop during them found no host to end.
+        if (await a.launchCancelled?.()) throw new LaunchCancelledError();
+        return claudeLaunchOf(a, hold);
+      }
+    : claudeLaunchOf(a);
   return {
     dataDir,
     mode: "claude-sdk",
@@ -2103,10 +2118,15 @@ export async function launchHostParked(
   }
   if (a.chrome === undefined) a = { ...a, chrome: await connectsChrome(a) };
   let parkAt = 0;
-  const launched = await launchHostWhenFree(a, (options) => {
+  const parked = (claude: ClaudeLaunch): ClaudeLaunch => {
     parkAt = a.session.resume ? resumeJsonlOffset(jsonlPathFor(a.cwd, a.session.id, a.readConfigDir)) : 0;
     // The host logs it in `launched`: a replay starts its transcript cursor where the live run's started (S15).
-    return launch(options.claude && parkAt > 0 ? { ...options, claude: { ...options.claude, transcriptStart: parkAt } } : options);
+    return parkAt > 0 ? { ...claude, transcriptStart: parkAt } : claude;
+  };
+  const launched = await launchHostWhenFree(a, (options) => {
+    const { claude } = options;
+    if (!claude) return launch(options);
+    return launch({ ...options, claude: typeof claude === "function" ? async () => parked(await claude()) : parked(claude) });
   }, wait);
   return { launched, parkAt };
 }
@@ -2116,7 +2136,7 @@ export async function launchHostParked(
  * message must already be saved (`queued_inputs`, P20): its id is the SDK message `uuid`. Nothing is read from the
  * host until `begin()`.
  */
-export async function spawnClaudeSdk(a: SdkSpawnArgs): Promise<SdkAgent> {
+export async function spawnClaudeSdk(a: SdkSpawnArgs & Required<Pick<SdkSpawnArgs, "extHold">>): Promise<SdkAgent> {
   assertClaudeTrustGrant(a.trustGrant, { taskId: a.taskId, runId: a.runId });
   launching.set(a.taskId, (launching.get(a.taskId) ?? 0) + 1);
   try {

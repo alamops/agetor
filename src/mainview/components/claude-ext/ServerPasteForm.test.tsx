@@ -1,0 +1,148 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { api } from "../../lib/api.ts";
+import { __forTest } from "../../lib/claude-ext-store.ts";
+import type { ExtConfigScope } from "../../../shared/claude-ext.ts";
+import { ServerPasteForm, readPasted } from "./ServerPasteForm.tsx";
+import { context, fakeToasts, mount, textOf, toasts, type Screen } from "./servers-test-host.ts";
+
+const PROGRAM = "It is a program that runs on this computer with your permissions.";
+
+describe("readPasted", () => {
+  test("tells JSON, a command line and a connector apart", () => {
+    expect(readPasted("  \n ")).toEqual({ kind: "empty" });
+    expect(readPasted('{"mcpServers": {"a": {"command": "npx"}, "b": {"url": "https://b.example/mcp"}}}')).toEqual({
+      kind: "servers", source: "json", servers: [{ name: "a", target: "npx", note: PROGRAM }, { name: "b", target: "https://b.example/mcp", note: "Claude connects to this address." }], clientSecret: null,
+    });
+    expect(readPasted('{"command": "npx"}')).toMatchObject({ servers: [{ name: null, target: "npx" }] });
+    expect(readPasted("claude mcp add docs -s project -- npx -y docs")).toMatchObject({ kind: "servers", source: "line", scope: "project", servers: [{ name: "docs", target: "npx" }] });
+    expect(readPasted("claude mcp add --web docs https://a.example")).toEqual({ kind: "connector", name: "docs", url: "https://a.example" });
+    expect(readPasted("npm install")).toMatchObject({ kind: "error" });
+    expect(readPasted("[1]")).toMatchObject({ kind: "error" });
+  });
+  test("a secret in the pasted text is not in what is shown", () => {
+    const shown = JSON.stringify([
+      readPasted('{"a": {"url": "https://user:pw1@a.example/mcp?api_key=pw2", "headers": {"Authorization": "pw3"}}}'),
+      readPasted("claude mcp add a -e KEY=pw4 -- npx --token pw5"),
+    ]);
+    for (const secret of ["pw1", "pw2", "pw3", "pw4", "pw5"]) expect(shown).not.toContain(secret);
+  });
+  test("asks for a client secret when the line has the flag, and offers it when there is a client ID", () => {
+    const line = "claude mcp add docs https://a.example --transport http --client-id abc";
+    expect(readPasted(`${line} --client-secret`)).toMatchObject({ clientSecret: "required" });
+    expect(readPasted(line)).toMatchObject({ clientSecret: "optional" });
+    expect(readPasted('{"url": "https://a.example", "oauth": {"clientId": "abc"}}')).toMatchObject({ clientSecret: "optional" });
+  });
+});
+
+describe("the form", () => {
+  const TASK = { task: "t1" };
+  const id = "claude-ext-servers-paste";
+  let screen: Screen | null = null;
+  let undo: (() => void)[];
+  let sent: unknown[][];
+  let answer: object;
+  let closed: number;
+  beforeEach(() => {
+    __forTest.reset();
+    const was = api.addClaudeExtServer;
+    undo = [fakeToasts(), () => void (api.addClaudeExtServer = was)];
+    sent = [];
+    closed = 0;
+    answer = { ok: true, waiting: 0, held: false, added: ["docs"], failed: [] };
+    api.addClaudeExtServer = (async (...args: unknown[]) => (sent.push(args), answer)) as never;
+  });
+  afterEach(async () => {
+    await screen?.unmount();
+    for (const u of undo) u();
+    __forTest.reset();
+  });
+  const open = async (scopes: ExtConfigScope[] = ["user", "local", "project"]) =>
+    (screen = await mount(<ServerPasteForm scope={TASK} context={context({ scopes })} onClose={() => closed++} />));
+
+  test("the preview writes out what would hide or reorder the address, and shows a connector's", async () => {
+    const s = await open();
+    await s.type(`${id}-text`, '{"docs": {"url": "https://a.example/\u202egro.live"}}');
+    expect(textOf(s.get(`${id}-preview`))).toContain("https://a.example/\\u202egro.live");
+    await s.type(`${id}-text`, "claude mcp add --web docs https://b.example/mcp?key=pw1");
+    expect(textOf(s.get(`${id}-preview`))).toContain("https://b.example/mcp");
+    expect(textOf(s.get(`${id}-preview`))).not.toContain("pw1");
+  });
+  test("the preview says what each one runs", async () => {
+    const s = await open();
+    await s.type(`${id}-text`, '{"a": {"command": "npx"}, "b": {"type": "http", "url": "https://b.example", "headersHelper": "./x.sh"}}');
+    expect(textOf(s.get(`${id}-preview`))).toContain(PROGRAM);
+    expect(textOf(s.get(`${id}-preview`))).toContain("runs the program in “headersHelper” on this computer");
+  });
+  test("a line is sent as it was pasted, in the scope it names until another is picked", async () => {
+    const line = "claude mcp add docs -s project -- npx docs";
+    const s = await open();
+    await s.type(`${id}-text`, line);
+    expect(textOf(s.get(`${id}-preview`))).toContain("docs npx");
+    expect(s.get(`${id}-scope-project`).props["aria-checked"]).toBe(true);
+    await s.submit(`${id}-form`);
+    await s.press(`${id}-scope-user`);
+    await s.submit(`${id}-form`);
+    expect(sent).toEqual([[TASK, { line, scope: "project" }], [TASK, { line, scope: "user" }]]);
+    expect(closed).toBe(2);
+  });
+  test("a scope that is not possible here is said, and not used", async () => {
+    const s = await open(["user"]);
+    await s.type(`${id}-text`, "claude mcp add docs -s project -- npx docs");
+    expect(s.text()).toContain("The line asks for the scope “project”, which is not possible from here.");
+    await s.submit(`${id}-form`);
+    expect(sent[0]![1]).toMatchObject({ scope: "user" });
+  });
+  test("JSON without a name asks for one, and nothing is sent before it has it", async () => {
+    const s = await open();
+    await s.type(`${id}-text`, '{"command": "npx"}');
+    await s.submit(`${id}-form`);
+    expect([sent.length, s.get(`${id}-name`).props["aria-invalid"]]).toEqual([0, true]);
+    await s.type(`${id}-name`, "docs");
+    await s.submit(`${id}-form`);
+    expect(sent).toEqual([[TASK, { json: '{"command": "npx"}', name: "docs", scope: "user" }]]);
+  });
+  test("--client-secret must be typed, and a connector has no scope", async () => {
+    const line = "claude mcp add docs https://a.example --transport http --client-secret";
+    const s = await open();
+    await s.type(`${id}-text`, line);
+    await s.submit(`${id}-form`);
+    expect(sent).toEqual([]);
+    await s.type(`${id}-client-secret`, "hush");
+    await s.submit(`${id}-form`);
+    const web = "claude mcp add --web docs https://a.example";
+    await s.type(`${id}-text`, web);
+    expect(s.has(`${id}-scope`)).toBe(false);
+    await s.submit(`${id}-form`);
+    expect(sent).toEqual([[TASK, { line, scope: "user", clientSecret: "hush" }], [TASK, { line: web }]]);
+  });
+  test("a typed secret does not go to another server that is pasted after it", async () => {
+    const line = (url: string) => `claude mcp add docs ${url} --transport http --client-id abc`;
+    const s = await open();
+    await s.type(`${id}-text`, line("https://a.example"));
+    await s.type(`${id}-client-secret`, "hush");
+    await s.type(`${id}-text`, `${line("https://a.example")} `);
+    expect(s.get(`${id}-client-secret`).props.value).toBe("hush");
+    await s.type(`${id}-text`, line("https://b.example"));
+    expect(s.get(`${id}-client-secret`).props.value).toBe("");
+    await s.submit(`${id}-form`);
+    expect(sent).toEqual([[TASK, { line: line("https://b.example"), scope: "user" }]]);
+  });
+  test("text that is not understood shows why and sends nothing; so does an empty box", async () => {
+    const s = await open();
+    await s.submit(`${id}-form`);
+    expect(s.text()).toContain("Paste something first.");
+    await s.type(`${id}-text`, "{oops");
+    await s.submit(`${id}-form`);
+    expect(s.text()).toContain("This is not valid JSON");
+    expect(sent).toEqual([]);
+  });
+  test("when only some were added, the form stays and names the others", async () => {
+    const s = await open();
+    await s.type(`${id}-text`, '{"a": {"command": "x"}, "b": {"command": "y"}}');
+    expect(textOf(s.get(`${id}-preview`))).toContain("This adds 2 servers:");
+    answer = { ok: true, waiting: 0, held: false, added: ["a"], failed: [{ name: "b", error: "already exists" }] };
+    await s.submit(`${id}-form`);
+    expect(textOf(s.get(`${id}-partly`))).toBe("Added: a. These were not:b: already exists");
+    expect([closed, toasts[0]!.title]).toEqual([0, "“a” is added"]);
+  });
+});

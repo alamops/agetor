@@ -3,7 +3,7 @@
  * shell scripts for what the stub never does (a flood, a hang, a colored message). And `extProbeCwd`, its neutral folder.
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Harness, Task } from "../../shared/types.ts";
@@ -229,6 +229,125 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", 
     expect(ended[0]!.result).toBe("ended");
     const child = Number(readFileSync(`${harness.bin}.child`, "utf8"));
     for (const pid of [ended[0]!.pid, child]) expect(() => process.kill(pid, 0)).toThrow();
+  }, 20_000);
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () => {
+  const folder = (): string => {
+    const dir = path.join(ROOT, `tree-${(n += 1)}`);
+    mkdirSync(dir);
+    return dir;
+  };
+  /** Says that it runs, then waits for `go` beside it, and writes into the folder it runs in. */
+  const slow = (): Harness => scripted(`: > "$0.up"; while [ ! -e "$0.go" ]; do sleep 0.02; done; mkdir -p "$PWD/.claude"`);
+  const until = async (file: string): Promise<void> => {
+    for (let i = 0; !existsSync(file); i += 1) {
+      if (i > 500) throw new Error(`${file} did not come`);
+      await Bun.sleep(10);
+    }
+  };
+  const open = () => new Promise<never>(() => {});
+
+  test("closing waits for a command in it, refuses a new one until the end, and lets one in again after it", async () => {
+    const cwd = folder();
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const run = cli.run(harness, { args: ["plugin", "install", "x"], cwd });
+    await until(`${harness.bin}.up`);
+    let end!: () => void;
+    let closed = false;
+    const closing = cli.closeFolder(cwd, new Promise<void>((resolve) => (end = resolve))).then(() => void (closed = true));
+    await Bun.sleep(50);
+    expect(closed).toBe(false);
+    writeFileSync(`${harness.bin}.go`, "");
+    expect((await run).ok).toBe(true);
+    await closing;
+    const refusal = await rejectionOf(cli.run(harness, { args: ["plugin", "list"], cwd }));
+    expect(refusal).toMatchObject({ code: "ext-no-session" });
+    expect(await rejectionOf(cli.during(cwd, async () => 1))).toMatchObject({ code: "ext-no-session" });
+    // Another folder is not closed, and work without one never is.
+    expect((await cli.run(harness, { args: ["plugin", "list"], cwd: folder() })).ok).toBe(true);
+    expect(await cli.during(undefined, async () => 1)).toBe(1);
+    end();
+    await Bun.sleep(0);
+    expect((await cli.run(harness, { args: ["plugin", "list"], cwd })).ok).toBe(true);
+  });
+
+  test("the commands of one piece of work all run, also the ones that come after the closing began", async () => {
+    const cwd = folder();
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const work = cli.during(cwd, async () => {
+      const first = await cli.run(harness, { args: ["mcp", "remove", "x"], cwd });
+      await Bun.sleep(20);
+      return [first.ok, (await cli.run(harness, { args: ["mcp", "add-json", "x"], cwd })).ok];
+    });
+    await until(`${harness.bin}.up`);
+    const closing = cli.closeFolder(cwd, open());
+    writeFileSync(`${harness.bin}.go`, "");
+    expect(await work).toEqual([true, true]);
+    await closing;
+  });
+
+  test("after one of its steps was ended no other runs, except the one that puts back what was taken away", async () => {
+    const cwd = folder();
+    const cli = makeClaudeCli({ folderWaitMs: 400 });
+    const harness = scripted(`case "$2" in hang) : > "$0.up"; exec sleep 300;; esac; echo done`);
+    const work = cli.during(cwd, async () => {
+      const hung = await cli.run(harness, { args: ["mcp", "hang"], cwd });
+      const next = await rejectionOf(cli.run(harness, { args: ["mcp", "add-json"], cwd }));
+      return [hung.ok, next, (await cli.run(harness, { args: ["mcp", "add-json"], cwd, restores: true })).ok];
+    });
+    await until(`${harness.bin}.up`);
+    await cli.closeFolder(cwd, open());
+    expect(await work).toEqual([false, expect.objectContaining({ code: "ext-no-session" }), true]);
+    // It belongs to work that is under way: alone it is refused like any other.
+    expect(await rejectionOf(cli.run(harness, { args: ["mcp", "add-json"], cwd, restores: true }))).toMatchObject({ code: "ext-no-session" });
+  }, 20_000);
+
+  test("what puts an entry back has the time of any other command, until the folder is closed", async () => {
+    const harness = scripted(`case "$2" in slow) sleep 0.6;; hang) : > "$0.up"; exec sleep 300;; esac; echo done`);
+    const cli = makeClaudeCli({ folderWaitMs: 200 });
+    expect((await cli.run(harness, { args: ["mcp", "slow"], cwd: folder(), restores: true })).ok).toBe(true);
+    const cwd = folder();
+    const hung = cli.run(harness, { args: ["mcp", "hang"], cwd, restores: true });
+    await until(`${harness.bin}.up`);
+    await cli.closeFolder(cwd, open());
+    expect(await hung).toMatchObject({ ok: false, message: "The task was closed before Claude Code had finished, so it was stopped." });
+  }, 20_000);
+
+  test("a worktree is one folder by the path the task has and by its real one", async () => {
+    const real = folder();
+    const worktreesDir = `${real}-link`;
+    symlinkSync(real, worktreesDir);
+    mkdirSync(path.join(real, "t1"));
+    const cli = makeClaudeCli({ worktreesDir });
+    let finish!: () => void;
+    let closed = false;
+    const work = cli.during(path.join(real, "t1"), () => new Promise<void>((resolve) => (finish = resolve)));
+    const closing = cli.closeFolder(path.join(worktreesDir, "t1"), open()).then(() => void (closed = true));
+    await Bun.sleep(20);
+    expect(closed).toBe(false);
+    finish();
+    await Promise.all([work, closing]);
+    for (const at of [real, worktreesDir]) expect(await rejectionOf(cli.during(path.join(at, "t1"), async () => 1))).toMatchObject({ code: "ext-no-session" });
+  });
+
+  test("one that takes too long is ended, with nothing written afterwards", async () => {
+    const cwd = folder();
+    const cli = makeClaudeCli({ folderWaitMs: 100 });
+    const harness = slow();
+    const run = cli.run(harness, { args: ["plugin", "install", "x"], cwd });
+    await until(`${harness.bin}.up`);
+    let end!: () => void;
+    await cli.closeFolder(cwd, new Promise<void>((resolve) => (end = resolve)));
+    expect(await run).toMatchObject({ ok: false, message: "The task was closed before Claude Code had finished, so it was stopped." });
+    writeFileSync(`${harness.bin}.go`, "");
+    await Bun.sleep(100);
+    expect(readdirSync(cwd)).toEqual([]);
+    end();
+    await Bun.sleep(0);
+    expect((await cli.run(harness, { args: ["plugin", "list"], cwd })).ok).toBe(true);
   }, 20_000);
 });
 

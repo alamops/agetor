@@ -8,10 +8,12 @@ export interface SwitchProps
   extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "onChange" | "type"> {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
+  /** As on `Button`: refuses the press but keeps the keyboard focus. */
+  blocked?: boolean;
 }
 
 export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
-  ({ checked, onCheckedChange, className, disabled, onClick, ...props }, ref) => (
+  ({ checked, onCheckedChange, className, disabled, blocked, onClick, ...props }, ref) => (
     <button
       ref={ref}
       type="button"
@@ -19,17 +21,19 @@ export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
       aria-checked={checked}
       data-state={checked ? "checked" : "unchecked"}
       disabled={disabled}
+      aria-disabled={blocked || undefined}
       onClick={(e) => {
         onClick?.(e);
         // Defensive: native `disabled` blocks user clicks, but a future caller
         // could still drive the switch via `ref.current.click()`. Bail before
         // we fire onCheckedChange in that case.
-        if (disabled || e.defaultPrevented) return;
+        if (disabled || blocked || e.defaultPrevented) return;
         onCheckedChange(!checked);
       }}
       className={cn(
         "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
         checked ? "bg-primary" : "bg-input",
+        blocked && "cursor-not-allowed opacity-50",
         className,
       )}
       {...props}

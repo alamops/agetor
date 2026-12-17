@@ -8,6 +8,7 @@
 //     never run beside the old agent (§7.1 "at most one agent per conversation");
 //  3. finds the host command (`resolveHostCommand`), which throws `HostCommandNotFoundError` before
 //     anything is written or spawned, and on Windows copies the runtime (`prepareHostRuntime`, P5);
+//     then works out the Claude options when they are given as a function, as the last step before 4;
 //  4. writes `<dataDir>/hosts/<id>.launch` (0600, created exclusively and without following a link);
 //     the random key lives only there and in the host's `.json`: never in argv, an environment
 //     variable, a log or an error;
@@ -84,7 +85,12 @@ export interface LaunchHostOptions {
   /** Frozen launch options with a version; no secrets. */
   driver: unknown;
   acp?: { autoReply: AcpAutoReply; redact: string[] };
-  claude?: ClaudeLaunch;
+  /**
+   * As a function: asked once per launch, after every wait (an earlier host, the agent it left, the runtime copy) and right
+   * before the host is started, so what it reads is not from before them. A refused launch does not ask. It runs under the
+   * launch lock, which is this task's alone. What it throws ends the launch with nothing written or spawned.
+   */
+  claude?: ClaudeLaunch | (() => Promise<ClaudeLaunch>);
   /** `null`: the host never idles out. `claude-sdk` passes 30 s. */
   idleMs: number | null;
 
@@ -229,6 +235,8 @@ export async function launchHost(opts: LaunchHostOptions): Promise<LaunchHostRes
       }
     }
 
+    const claude = typeof opts.claude === "function" ? await opts.claude() : opts.claude;
+
     const disclaimOn = disclaimEnabled();
     const launch: HostLaunch = {
       v: 1,
@@ -244,7 +252,7 @@ export async function launchHost(opts: LaunchHostOptions): Promise<LaunchHostRes
       ...(opts.first ? { first: opts.first } : {}),
       driver: opts.driver,
       ...(opts.acp ? { acp: opts.acp } : {}),
-      ...(opts.claude ? { claude: opts.claude } : {}),
+      ...(claude ? { claude } : {}),
       idleMs: opts.idleMs,
     };
     const paths = hostPaths(opts.dataDir, id);

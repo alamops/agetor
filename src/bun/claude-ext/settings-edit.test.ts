@@ -172,6 +172,28 @@ describe.skipIf(WIN)("the four targets", () => {
     });
   }
 
+  test("a write into a project folder is one that a closing of the folder waits for; an account's is not", async () => {
+    const folders: (string | undefined)[] = [];
+    let open = 0;
+    const e = makeSettingsEdit({
+      accountWrite, getHarness: async (id) => harness(id), dataDir,
+      io: { ...settingsFileIo, write: async (file, text) => (file.kind !== "user" && expect(open).toBe(1), settingsFileIo.write(file, text)) },
+      during: async (folder, work) => {
+        folders.push(folder);
+        open += 1;
+        try {
+          return await work();
+        } finally {
+          open -= 1;
+        }
+      },
+    });
+    await e.edit(USER, ALLOW("Read"));
+    const { backupId } = await e.edit(target("project"), ALLOW("Edit"));
+    await e.undo(backupId!);
+    expect(folders).toEqual([project, project]);
+  });
+
   test("user: the edit runs in the account lock, on the account that lock names, and the built-in account uses the process's config dir", async () => {
     writeAccountOf.second = "first";
     await editor().edit({ kind: "user", harnessId: "second" }, ALLOW("Read"));

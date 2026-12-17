@@ -77,16 +77,17 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         <Dialog
           open={!!pending}
           onClose={() => settle(false)}
-          className="max-w-sm"
+          // A long description scrolls here: the buttons stay in reach on a small window.
+          className="max-h-[85vh] max-w-sm overflow-y-auto"
           labelledBy={TITLE_ID}
           describedBy={pending?.description !== undefined ? DESC_ID : undefined}
           initialFocusRef={initialFocusRef}
         >
           {pending && (
             <>
-              <h2 id={TITLE_ID} className="text-sm font-semibold">{pending.title}</h2>
+              <h2 id={TITLE_ID} className="break-words text-sm font-semibold">{pending.title}</h2>
               {pending.description !== undefined && (
-                <div id={DESC_ID} className="mt-2 text-xs text-muted-foreground">
+                <div id={DESC_ID} className="mt-2 break-words text-xs text-muted-foreground">
                   {pending.description}
                 </div>
               )}

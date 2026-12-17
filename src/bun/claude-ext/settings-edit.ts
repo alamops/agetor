@@ -29,7 +29,7 @@ import {
   type SettingsFile,
   type SettingsFileIo,
 } from "./settings-files.ts";
-import { ExtError, type AccountWrite, type SettingsEdit, type SettingsEditOp, type SettingsTarget } from "./types.ts";
+import { ExtError, type AccountWrite, type CliFolders, type SettingsEdit, type SettingsEditOp, type SettingsTarget } from "./types.ts";
 
 export interface SettingsEditDeps {
   /** An edit or undo of an account's own file runs inside it, so it lands on the stack's first account and is mirrored. */
@@ -38,6 +38,8 @@ export interface SettingsEditDeps {
   getHarness(id: string): Promise<Harness | null | undefined>;
   /** Where the originals are kept. */
   dataDir: string;
+  /** Keeps a project folder from being removed during a write, which would bring it back. */
+  during?: CliFolders["during"];
   /** Tests only. */
   io?: SettingsFileIo;
 }
@@ -46,6 +48,8 @@ type Json = Record<string, unknown>;
 
 export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
   const io = deps.io ?? settingsFileIo;
+  const during = deps.during ?? ((_folder, work) => work());
+  const folderOf = (target: SettingsTarget): string | undefined => (target.kind === "user" ? undefined : target.folder);
 
   async function resolve(target: SettingsTarget): Promise<SettingsFile> {
     if (target.kind === "user") {
@@ -112,13 +116,13 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
   return {
     async edit(target, op) {
       const checked = checkEdit(op);
-      if (target.kind !== "user") return editFile(target, checked);
+      if (target.kind !== "user") return during(folderOf(target), () => editFile(target, checked));
       return deps.accountWrite(target.harnessId, ({ writeAccount }) => editFile({ kind: "user", harnessId: writeAccount }, checked));
     },
 
     async undo(backupId) {
       const { target } = loadBackup(deps.dataDir, backupId);
-      if (target.kind !== "user") return restore(target, backupId);
+      if (target.kind !== "user") return during(folderOf(target), () => restore(target, backupId));
       return deps.accountWrite(target.harnessId, async ({ writeAccount }) => {
         // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
         if (writeAccount !== target.harnessId) {

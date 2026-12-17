@@ -351,7 +351,8 @@ export const USAGE: Record<string, string> = {
   train's backups. --kind defaults to claude-code. --mirror (default full)
   copies the primary's config tree to the backups: full mirrors everything
   eligible. Safe skips settings hooks, permissions, status line and helper
-  commands (Codex: notify); plugins and MCP servers are still mirrored.
+  commands (Codex: notify); plugins, MCP servers and the on/off switches of
+  skills and servers are still mirrored.
   Before saving, the mirror is previewed. --dry-run prints the preview and
   saves nothing. If the save would overwrite or remove files on a backup
   account (originals are backed up first), it refuses until you pass --yes.`,
@@ -368,8 +369,8 @@ export const USAGE: Record<string, string> = {
   those three repeat and apply in order, and cannot be mixed with --member.
   Rename the stack with --label, change the harness kind with --kind, and/or
   change the mirror mode with --mirror. Safe skips settings hooks, permissions,
-  status line and helper commands (Codex: notify); plugins and MCP servers are
-  still mirrored.
+  status line and helper commands (Codex: notify); plugins, MCP servers and the
+  on/off switches of skills and servers are still mirrored.
   A change to the members, kind or mirror mode is previewed first: --dry-run
   prints the preview and saves nothing; a save that would overwrite or remove
   files on a backup account refuses until you pass --yes (originals are backed
@@ -491,6 +492,318 @@ export const USAGE: Record<string, string> = {
   Print the pipeline task's run status, blocked entries, pending human
   reviews (gates), active step executions, and full step history. Decide a
   pending gate with 'agetor pipeline review <task-id>'.`,
+
+  claude: `usage: agetor claude <mcp | plugin | marketplace | skills | permissions | hooks | status | login | reload | apply | restart | undo | asks | answer> … (--task <id> | --harness <id>)
+
+  Claude's MCP servers, plugins, skills, permission rules, hooks and account:
+  the CLI view of the app's extensions window.
+    --task <id>      the account and the repository of a task; its running
+                     session takes the change
+    --harness <id>   one Claude account, with no repository
+    --scope <s>      where a change is kept: user (all my projects, the default),
+                     local (only me, this repository) or project (shared with the
+                     project, in its files). local and project need --task.
+    --yes, -y        do not ask. Without it, whatever can make a program run is
+                     shown and asked about, and refused when there is no
+                     terminal to ask in.
+    --json           print the answer of the core
+  Definitions, pasted commands, option values and codes are read from stdin,
+  written as '-', because every program on this computer can read arguments.
+  A name that starts with '-' goes last, after '--'; as the value of a flag it is
+  attached: --for=<name>.
+    agetor claude mcp --help          the verbs of one area
+    agetor claude mcp add --help      one verb`,
+
+  "claude mcp": `usage: agetor claude mcp <ls | add | add-json | edit | rm | on | off | reconnect | login | logout | approve | reject | connector-add | census> … (--task <id> | --harness <id>)
+
+  ls                          list the servers, with status and source
+  add --line -                add from a pasted "claude mcp add …" command
+  add-json <name> -           add from a JSON definition
+  edit <name> -               replace a definition
+  rm <name>                   remove a server
+  on | off <name>             switch a server for one repository
+  reconnect <name>            connect a server again
+  login | logout <name>       sign in to a server, or out of it
+  approve | reject <name>     decide about a server of the repository's .mcp.json
+  connector-add <name> <url>  add a claude.ai connector
+  census                      connectors that stand in for a plugin's server`,
+
+  "claude mcp ls": `usage: agetor claude mcp ls (--task <id> | --harness <id>)
+
+  List the MCP servers with their status, where they come from and their number
+  of tools, and what is to be done about the ones that do not run.`,
+
+  "claude mcp add": `usage: agetor claude mcp add --line - (--task <id> | --harness <id>) [--scope user|local|project] [--client-secret] [--yes]
+
+  Add a server from the "claude mcp add …" command its documentation gives,
+  read from stdin. Nothing in it is run. Shows what is added and asks.
+  --scope wins over the one in the command. With --client-secret, the last line
+  of stdin is the OAuth client secret. -H, --header, -e and --env are refused as
+  arguments: they belong in the command on stdin.
+    pbpaste | agetor claude mcp add --line - --harness <id>`,
+
+  "claude mcp add-json": `usage: agetor claude mcp add-json <name> - (--task <id> | --harness <id>) [--scope user|local|project] [--client-secret] [--yes]
+
+  Add a server from its JSON definition, read from stdin: the definition alone
+  or inside {"mcpServers": {…}}. Shows what is added and asks. With
+  --client-secret, the last line of stdin is the OAuth client secret.`,
+
+  "claude mcp edit": `usage: agetor claude mcp edit <name> - (--task <id> | --harness <id>) [--scope user|local|project] [--client-secret] [--yes]
+
+  Replace a server's definition with the JSON on stdin. Shows the old and the
+  new one and asks. A value left as 'ls --json' shows it masked keeps what is
+  stored. --scope is needed only when the name is stored in several places.`,
+
+  "claude mcp rm": `usage: agetor claude mcp rm <name> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Remove a server. --scope is needed only when the name is stored in several
+  places.`,
+
+  "claude mcp on": `usage: agetor claude mcp on <name> --task <id>
+
+  Switch a server on for the task's repository on this account, in every task
+  and in the terminal.`,
+
+  "claude mcp off": `usage: agetor claude mcp off <name> --task <id>
+
+  Switch a server off for the task's repository on this account, in every task
+  and in the terminal.`,
+
+  "claude mcp reconnect": `usage: agetor claude mcp reconnect <name> (--task <id> | --harness <id>)
+
+  Connect a server again. Exits 1 when it fails.`,
+
+  "claude mcp login": `usage: agetor claude mcp login <name> (--task <id> | --harness <id>) [--callback <url|-> | --cancel | --no-wait]
+
+  Print the address to sign in to a server and wait until it is connected.
+  Ctrl+C or --no-wait leaves the sign-in open. --callback takes the address the
+  browser ended on when that page did not load; it holds a code that works once,
+  so '-' (stdin) is the safer form. --cancel gives the sign-in up.`,
+
+  "claude mcp logout": `usage: agetor claude mcp logout <name> (--task <id> | --harness <id>)
+
+  Sign out of a server.`,
+
+  "claude mcp approve": `usage: agetor claude mcp approve <name> --task <id> [--folder <path>] [--yes]
+
+  Let a server of the repository's .mcp.json start. Shows its whole definition
+  and asks. The approval is for this definition: another one needs a new one.
+  --folder says which file when several define the name.`,
+
+  "claude mcp reject": `usage: agetor claude mcp reject <name> --task <id> [--folder <path>]
+
+  Keep a server of the repository's .mcp.json from starting.`,
+
+  "claude mcp connector-add": `usage: agetor claude mcp connector-add <name> <url> (--task <id> | --harness <id>) [--yes]
+
+  Add a connector to the claude.ai account, for every device that uses it. Shows
+  it and asks. An address that holds a credential is refused.`,
+
+  "claude mcp census": `usage: agetor claude mcp census (--task <id> | --harness <id>) [--check | --hide <connector> --for <server>]
+
+  Show which claude.ai connectors have the same address as a plugin's server and
+  are hidden so that the plugin's one runs. --check looks again. --hide with
+  --for says which connector stands in for a server Agetor could not match.`,
+
+  "claude plugin": `usage: agetor claude plugin <ls | install | update | enable | disable | uninstall | options | details> … (--task <id> | --harness <id>)
+
+  ls                          list installed and available plugins
+  install <id>                install one (<plugin>@<marketplace>)
+  update <id>                 update one
+  enable | disable <id>       switch one on or off
+  uninstall <id>              remove one
+  options <id> [-]            show its options, or set some from stdin
+  details <id>                what it contains`,
+
+  "claude plugin ls": `usage: agetor claude plugin ls (--task <id> | --harness <id>)
+
+  List the installed plugins, then the ones the marketplaces offer.`,
+
+  "claude plugin install": `usage: agetor claude plugin install <id> (--task <id> | --harness <id>) [--scope user|local|project] [--yes]
+
+  Show what the plugin contains and where it comes from, ask, and install it.
+  When it wants to run a command to install itself, the command is shown whole
+  and asked about too; --yes accepts that as well.`,
+
+  "claude plugin update": `usage: agetor claude plugin update <id> (--task <id> | --harness <id>) [--scope user|local|project] [--yes]
+
+  Update a plugin. When the update wants to run a command, the command is shown
+  whole and asked about; --yes accepts it.`,
+
+  "claude plugin enable": `usage: agetor claude plugin enable <id> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Switch an installed plugin on.`,
+
+  "claude plugin disable": `usage: agetor claude plugin disable <id> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Switch an installed plugin off. It stays installed.`,
+
+  "claude plugin uninstall": `usage: agetor claude plugin uninstall <id> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Remove a plugin.`,
+
+  "claude plugin options": `usage: agetor claude plugin options <id> [-] (--task <id> | --harness <id>)
+
+  Show a plugin's options and the values each takes. With '-', set some from a
+  JSON object on stdin; an option it does not name keeps its value:
+    {"region": "eu", "verbose": true}`,
+
+  "claude plugin details": `usage: agetor claude plugin details <id> (--task <id> | --harness <id>)
+
+  Show where a plugin comes from and what it contains.`,
+
+  "claude marketplace": `usage: agetor claude marketplace <ls | add | rm | update> … (--task <id> | --harness <id>)
+
+  ls              list the marketplaces plugins are installed from
+  add <source>    add one: owner/repository, a git address or a folder
+  rm <name>       remove one
+  update <name>   read its list of plugins again`,
+
+  "claude marketplace ls": `usage: agetor claude marketplace ls (--task <id> | --harness <id>)
+
+  List the marketplaces. --json prints the plugins with them.`,
+
+  "claude marketplace add": `usage: agetor claude marketplace add <source> (--task <id> | --harness <id>) [--scope user|local|project] [--yes]
+
+  Add a marketplace: owner/repository, a git address or a folder (a relative one
+  starts with ./). Shows it and asks. An address that holds a credential is
+  refused.`,
+
+  "claude marketplace rm": `usage: agetor claude marketplace rm <name> (--task <id> | --harness <id>)
+
+  Remove a marketplace.`,
+
+  "claude marketplace update": `usage: agetor claude marketplace update <name> (--task <id> | --harness <id>)
+
+  Read a marketplace's list of plugins again.`,
+
+  "claude skills": `usage: agetor claude skills <ls | reload | set | create | import> … (--task <id> | --harness <id>)
+
+  ls                      list the skills, with state and folder
+  reload                  read the skill folders again
+  set <name> <state>      on, off, user-invocable-only or name-only
+  create <name> -         write a new one, its text from stdin
+  import <source>         copy some from a folder or a git address`,
+
+  "claude skills ls": `usage: agetor claude skills ls (--task <id> | --harness <id>)
+
+  List the skills with their state, source and the tokens each adds to a
+  conversation.`,
+
+  "claude skills reload": `usage: agetor claude skills reload (--task <id> | --harness <id>)
+
+  Have the running sessions read the skill folders again.`,
+
+  "claude skills set": `usage: agetor claude skills set <name> <on|off|user-invocable-only|name-only> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Say when Claude may use a skill. user-invocable-only: only when you type its
+  command. name-only: Claude sees the name without the description. Without
+  --scope the change goes where the state is set now.`,
+
+  "claude skills create": `usage: agetor claude skills create <name> --description <text> - (--task <id> | --harness <id>) [--scope user|project]
+
+  Create a skill with the text on stdin.`,
+
+  "claude skills import": `usage: agetor claude skills import <folder|git address> (--task <id> | --harness <id>) [--scope user|project] [--yes]
+
+  Show the skills and every file found there, marking the ones that can run, and
+  ask. What is imported is exactly what was shown.`,
+
+  "claude permissions": `usage: agetor claude permissions <ls | add | rm | add-dir | rm-dir> … (--task <id> | --harness <id>)
+
+  ls                            list the rules and the extra folders
+  add <allow|ask|deny> <rule>   add a rule
+  rm <allow|ask|deny> <rule>    remove one
+  add-dir <folder>              let Claude work in another folder too
+  rm-dir <folder>               take that back`,
+
+  "claude permissions ls": `usage: agetor claude permissions ls (--task <id> | --harness <id>)
+
+  List the permission rules and extra folders with the file each is in.`,
+
+  "claude permissions add": `usage: agetor claude permissions add <allow|ask|deny> <rule> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Add a permission rule, as Claude Code writes it: 'Bash(git status)', 'WebFetch'.`,
+
+  "claude permissions rm": `usage: agetor claude permissions rm <allow|ask|deny> <rule> (--task <id> | --harness <id>) [--scope user|local|project|local-worktree]
+
+  Remove a permission rule. --scope is needed only when several files have it;
+  local-worktree is the settings.local.json of the task's own worktree.`,
+
+  "claude permissions add-dir": `usage: agetor claude permissions add-dir <folder> (--task <id> | --harness <id>) [--scope user|local|project]
+
+  Let Claude work in a folder outside the repository too.`,
+
+  "claude permissions rm-dir": `usage: agetor claude permissions rm-dir <folder> (--task <id> | --harness <id>) [--scope user|local|project|local-worktree]
+
+  Remove an extra folder. --scope is needed only when several files have it.`,
+
+  "claude hooks": `usage: agetor claude hooks <ls | add | edit | rm> … (--task <id> | --harness <id>)
+
+  ls            list the hooks, with the id the other verbs take
+  add -         add one from JSON on stdin
+  edit <id> -   replace one
+  rm <id>       remove one`,
+
+  "claude hooks ls": `usage: agetor claude hooks ls (--task <id> | --harness <id>)
+
+  List the hooks with their ids. A plugin's hooks can only be read.`,
+
+  "claude hooks add": `usage: agetor claude hooks add - (--task <id> | --harness <id>) [--scope user|local|project] [--yes]
+
+  Add a hook, read from stdin. Shows the whole hook and asks:
+    {"event": "PostToolUse", "matcher": "Edit",
+     "config": {"type": "command", "command": "…"}}`,
+
+  "claude hooks edit": `usage: agetor claude hooks edit <id> - (--task <id> | --harness <id>) [--yes]
+
+  Replace a hook with the one on stdin, in the same form 'hooks add' takes. Shows
+  both and asks. A hook's id changes with the hook.`,
+
+  "claude hooks rm": `usage: agetor claude hooks rm <id> (--task <id> | --harness <id>)
+
+  Remove a hook. 'agetor claude undo' brings it back.`,
+
+  "claude status": `usage: agetor claude status (--task <id> | --harness <id>)
+
+  Show the account, the Claude Code version and the stack it is in and, with
+  --task, what needs attention in the task.`,
+
+  "claude login": `usage: agetor claude login (--task <id> | --harness <id>) [--code - | --no-wait]
+
+  Sign a Claude account in: prints the address to open and waits for the
+  sign-in. Ctrl+C or --no-wait leaves it open. --code - passes the code the page
+  shows on another device, from stdin.`,
+
+  "claude reload": `usage: agetor claude reload (--task <id> | --harness <id>)
+
+  Have the running session load plugins, skills and MCP servers again.`,
+
+  "claude apply": `usage: agetor claude apply --task <id> [--next-session]
+
+  Take the changes that wait in the task's session. This can change the tools of
+  a conversation, whose next message then reads all of it again at full price;
+  --next-session leaves this session as it is.`,
+
+  "claude restart": `usage: agetor claude restart --task <id>
+
+  End the task's Claude process and its background commands, so that the next
+  message starts with every change. The conversation goes on. Refused while
+  Claude is working.`,
+
+  "claude undo": `usage: agetor claude undo <backup-id> (--task <id> | --harness <id>)
+
+  Put a settings file back as it was before a change. The id is printed with the
+  change. Refused when the file changed again since.`,
+
+  "claude asks": `usage: agetor claude asks --task <id>
+
+  List what MCP servers ask in the task's session, with the fields of a form.`,
+
+  "claude answer": `usage: agetor claude answer <id> (--accept [-] | --decline | --cancel) --task <id>
+
+  Answer a request of an MCP server. The fields of a form are a JSON object on
+  stdin: --accept -`,
 
   daemon: `usage: agetor daemon <status | start | stop [--stop-tasks] | background [status | off]>
 

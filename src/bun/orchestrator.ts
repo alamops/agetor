@@ -363,6 +363,7 @@ import type {
   ArchiveUncommittedChanges,
 } from "../shared/types.ts";
 import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, WORKTREE_STALE_AFTER_MS } from "../shared/types.ts";
+import { claudeExtCloseForTask, claudeExtSessionIdle, claudeExtTaskChanged } from "./claude-ext/index.ts";
 import {
   attachIdleSdkHost,
   attachSdkRun,
@@ -2689,7 +2690,7 @@ function adoptPendingTaskCancel(taskId: string, runId: string): boolean {
  *  against the claim that no minted run adopted. */
 async function releaseStartingClaim(taskId: string): Promise<void> {
   startingTaskIds.delete(taskId);
-  if (heldBehindTrust.delete(taskId)) pumpTaskQueueSoon(taskId);
+  if (heldBehindClaim.delete(taskId)) pumpTaskQueueSoon(taskId);
   const stopped = pendingCancelTaskIds.delete(taskId);
   // An OpenCode wake that arrived while the claim was held waits for this edge.
   if (hasDeferredOpencodeWake(taskId)) queueMicrotask(() => retryDeferredOpencodeWake(taskId));
@@ -14310,7 +14311,7 @@ function enqueueArchiveTeardown(
     // docs/plans/fix-archive-teardown-queue.md, still load-bearing now that
     // "complete" means "the awaited promise settled" rather than "the
     // synchronous call returned".
-    await endHostsOfTask(cur.id, kind, "the task was archived");
+    await endHostsOfTask(cur.id, kind, "the task was archived", { teardown: promise });
     // After the session is gone: nothing is left to read the step's token files.
     if (cur.pipelineStepId) await releasePipelineMcp(cur.id);
     // S64: ending a host is not proof its agent stopped. While one is not verified gone the worktree stays: archiving
@@ -15169,8 +15170,12 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   // the tombstone on any such throw and re-raise, so the parent stays
   // launchable and the user can simply retry the delete.
   const isPipelineParent = task.pipelineId != null;
+  /** The whole of this delete, the row included; settled also when it fails. */
+  const teardown = Promise.withResolvers<void>();
   try {
   if (isPipelineParent) {
+    // Here too, because the cascade deletes the rows `endHostsOfTask` would find the steps and helpers by.
+    await closeExtSessionsOfTask(taskId, teardown.promise);
     // M7: run under this parent's `withPipelineLock` so the cascade can't
     // interleave its per-step delete calls with a live settle/advance event
     // (pipeline-runner.ts's own `runExclusive`) racing to read-modify-write
@@ -15221,7 +15226,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
-    await endHostsOfTask(taskId, deleteKind, "the task was deleted", { withTask: true });
+    await endHostsOfTask(taskId, deleteKind, "the task was deleted", { teardown: teardown.promise, withTask: true });
     if (task.pipelineStepId) await releasePipelineMcp(taskId);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step
@@ -15273,6 +15278,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   } finally {
     deletingTaskIds.delete(taskId);
     deletesPastTeardown.delete(taskId);
+    teardown.resolve();
   }
 }
 
@@ -15300,10 +15306,12 @@ export function discardRefusedWorktree(
   task: Task,
   prepared: { worktreePath: string; branch: string | null; repositories?: TaskRepository[] },
 ): Promise<void> {
-  return enqueueTeardownMany(task.id, teardownKeysForTask(task), async () => {
+  const done = enqueueTeardownMany(task.id, teardownKeysForTask(task), async () => {
     // Asked before the read: a delete that ends during it clears the mark.
     const cur = deletesPastTeardown.has(task.id) ? null : await tasks.get(task.id);
     if (cur && cur.archivedAt == null) return;
+    // The folder came back after the teardown that closed these.
+    await closeExtSessionsOfTask(task.id, done);
     // The workspace root counts as materialized whenever any nested checkout
     // was created; both detach/remove are idempotent when a child is gone.
     // Do NOT return just because the directory is already absent: a delete
@@ -15326,6 +15334,7 @@ export function discardRefusedWorktree(
     // can't be recovered from the top-level union alone.
     await removeWorktree(target, { branches: plan.branches, repositories: plan.repositories });
   });
+  return done;
 }
 
 /**
@@ -15860,14 +15869,30 @@ async function dropHostOfSwap(kind: AgentKind | null | undefined, taskId: string
 }
 
 /**
- * Delete and archive: end what a task's agent host still runs, by the kind of its harness, and take down the trust card
+ * Delete and archive: end the helper sessions the Claude extensions manager has in the task's folder, and let none start there
+ * until `teardown` has settled: the whole of it, with the worktree and the row. Asked for every task, since one that is on
+ * another agent now may have been on Claude a minute ago. A pipeline's steps and helpers, archived ones included, work in their
+ * parent's folder, which goes with the parent and not with them: each is closed for as long as the parent is. Never throws.
+ */
+async function closeExtSessionsOfTask(taskId: string, teardown: Promise<unknown>): Promise<void> {
+  const hidden = await tasks.stepsForParent(taskId).catch((err: unknown) => {
+    console.warn(`[agetor] reading the steps of task ${taskId} to close their helper sessions failed:`, err);
+    return [] as Task[];
+  });
+  await Promise.all([taskId, ...hidden.map((t) => t.id)].map((id) => claudeExtCloseForTask(id, teardown)));
+}
+
+/**
+ * Delete and archive: close the extensions manager's helper sessions (`closeExtSessionsOfTask`; `teardown` is the promise of the
+ * whole delete or archive), then end what a task's agent host still runs, by the kind of its harness, and take down the trust card
  * of a run still waiting for the user's answer about a folder (§7.3), whatever the kind. A task whose harness row is gone
  * (the account was removed, or its kind cannot be read) has no kind to pick by, and a host left running would hold the
  * folder and outlive the worktree removed next: the hosts named by its files and its run rows are all ended, as the
  * Claude and the per-turn paths do (an OpenCode server's host is never one of them, `dropOneshotHost`; a task's own
  * OpenCode `run` host is a one-shot host). Never throws.
  */
-async function endHostsOfTask(taskId: string, kind: AgentKind | undefined, reason: string, opts: { withTask?: boolean } = {}): Promise<void> {
+async function endHostsOfTask(taskId: string, kind: AgentKind | undefined, reason: string, opts: { teardown: Promise<unknown>; withTask?: boolean }): Promise<void> {
+  await closeExtSessionsOfTask(taskId, opts.teardown);
   await withdrawClaudeTrustForTask(taskId).catch(() => [] as string[]);
   const withTask = opts.withTask === true ? { withTask: true } : undefined;
   if (kind === "claude-code") await dropSession(taskId, withTask);
@@ -15890,6 +15915,41 @@ async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; wi
   await stopSdkTask(taskId, { withTask: opts?.withTask === true });
   await dropLegacyTask(taskId);
   return true;
+}
+
+/**
+ * "Restart session": ends a Claude task's process while nothing is open on it, so the next message resumes the conversation on a
+ * new one, which reads every setting and server again. Refused (`ext-busy`) while a run is open, starting or stopping, a card
+ * waits, Claude's background work goes on, or the host does not answer and so cannot tell. With no session there is nothing to
+ * end, which is fine. A message sent meanwhile waits and starts the new session.
+ */
+export async function restartClaudeSession(taskId: string): Promise<{ ok: true } | { ok: false; code: "ext-busy" | "ext-not-confirmed" | "not-found" }> {
+  if (!(await isClaudeTask(taskId))) return { ok: false, code: "not-found" };
+  if (await backgroundAgentsHoldTask(taskId)) return { ok: false, code: "ext-busy" };
+  // Nothing may be awaited between this read and the claim.
+  const snap = await readTaskSnapshot(taskId);
+  if (!snap.task) return { ok: false, code: "not-found" };
+  const hold = sdkHoldOf(taskId);
+  if (
+    anyRunOfTaskLiveFrom(taskId, snap)
+    || taskHostStartingOrUnknown(taskId)
+    || sdkSendGate(taskId) !== "ok"
+    || (hold !== null && (hold.holding || hold.turnRunning || !hold.known))
+    || swapWindowTaskIds.has(taskId)
+    || isTaskTearingDown(taskId)
+    || legacy.busy(taskId)
+    || launchesFrozenFlag
+  ) return { ok: false, code: "ext-busy" };
+  startingTaskIds.add(taskId);
+  restartingSessionTaskIds.add(taskId);
+  try {
+    await dropSession(taskId);
+  } finally {
+    restartingSessionTaskIds.delete(taskId);
+    await releaseStartingClaim(taskId);
+  }
+  // It is followed on only when it could not be verified gone: the next message would not get a new one yet.
+  return hasSdkSession(taskId) ? { ok: false, code: "ext-not-confirmed" } : { ok: true };
 }
 
 /**
@@ -16236,6 +16296,9 @@ setSdkDriverHooks({
       if (latest) queueRunPatch(latest.id, { claudeSessionId: sessionId });
     })().catch((err: unknown) => console.warn(`[agetor] recording the session id of task ${taskId} failed:`, err));
   },
+  // The extensions manager: what changed meanwhile reaches the session now, or its notices go with it.
+  sessionIdle: (taskId) => claudeExtSessionIdle(taskId),
+  sessionEnded: (taskId) => claudeExtTaskChanged(taskId),
 });
 
 // -- folder trust before a Claude launch (§7.3) ---------------------------------------------------------------------------
@@ -16252,7 +16315,10 @@ class ClaudeTrustWithdrawnError extends Error {
 const trustCards = new Map<string, string>();
 /** Tasks whose launch waits on such a card, and those of them with a message waiting for it (S48). */
 const trustWaitTaskIds = new Set<string>();
-const heldBehindTrust = new Set<string>();
+/** Tasks whose Claude session is being ended by "Restart session" (`restartClaudeSession`). */
+const restartingSessionTaskIds = new Set<string>();
+/** Tasks with a message that waits for the start claim to be given back, behind either of the two above. */
+const heldBehindClaim = new Set<string>();
 
 /**
  * The proof that every folder of a run is trusted, or the card that asks the user. The wait has no timer: the run (and a
@@ -16582,9 +16648,10 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   if (task.runId && !active.has(task.runId) && runIsLive(task.runId)) return "held";
   if (startingTaskIds.has(taskId)) {
     // S48: the start holding the claim waits for the user's answer about the folder, which has no timer: the message
-    // waits in the queue with it, and goes once the claim is given back (`releaseStartingClaim`).
-    if (trustWaitTaskIds.has(taskId)) {
-      heldBehindTrust.add(taskId);
+    // waits in the queue with it, and goes once the claim is given back (`releaseStartingClaim`). One sent while the session
+    // is being restarted waits the same way, and starts the new one.
+    if (trustWaitTaskIds.has(taskId) || restartingSessionTaskIds.has(taskId)) {
+      heldBehindClaim.add(taskId);
       return "held";
     }
     return { runId: task.runId ?? "", delivered: false, reason: "another message is already starting a new turn for this task — try again in a moment" };

@@ -404,6 +404,90 @@ describe("harness-stack fix-round routes", () => {
   });
 });
 
+// docs/plans/claude-mcp-plugins-parity.md §3.13. Literal on purpose: what an agent that reads the CLI token can reach.
+const CLAUDE_EXT: Record<string, string[]> = {
+  "/claude-ext/overview": ["GET"],
+  "/claude-ext/servers": ["GET", "POST"],
+  "/claude-ext/servers/:name": ["PUT", "DELETE"],
+  "/claude-ext/servers/:name/toggle": ["POST"],
+  "/claude-ext/servers/:name/reconnect": ["POST"],
+  "/claude-ext/servers/:name/sign-in": ["POST"],
+  "/claude-ext/servers/:name/sign-in/callback": ["POST"],
+  "/claude-ext/servers/:name/sign-in/cancel": ["POST"],
+  "/claude-ext/servers/:name/sign-out": ["POST"],
+  "/claude-ext/connectors": ["POST"],
+  "/claude-ext/census": ["GET", "POST", "PUT"],
+  "/claude-ext/project-servers/:name/approve": ["POST"],
+  "/claude-ext/project-servers/:name/reject": ["POST"],
+  "/claude-ext/asks/:id/answer": ["POST"],
+  "/claude-ext/plugins": ["GET"],
+  "/claude-ext/plugins/install": ["POST"],
+  "/claude-ext/plugins/:id": ["GET"],
+  "/claude-ext/plugins/:id/update": ["POST"],
+  "/claude-ext/plugins/:id/enable": ["POST"],
+  "/claude-ext/plugins/:id/disable": ["POST"],
+  "/claude-ext/plugins/:id/uninstall": ["POST"],
+  "/claude-ext/plugins/:id/options": ["GET", "PUT"],
+  "/claude-ext/marketplaces": ["POST"],
+  "/claude-ext/marketplaces/:name": ["DELETE"],
+  "/claude-ext/marketplaces/:name/update": ["POST"],
+  "/claude-ext/skills": ["GET", "POST"],
+  "/claude-ext/skills/reload": ["POST"],
+  "/claude-ext/skills/:name/state": ["PUT"],
+  "/claude-ext/skills/import/preview": ["POST"],
+  "/claude-ext/skills/import": ["POST"],
+  "/claude-ext/rules": ["GET", "POST"],
+  "/claude-ext/rules/remove": ["POST"],
+  "/claude-ext/folders": ["POST"],
+  "/claude-ext/folders/remove": ["POST"],
+  "/claude-ext/hooks": ["GET", "POST"],
+  "/claude-ext/hooks/update": ["POST"],
+  "/claude-ext/hooks/remove": ["POST"],
+  "/claude-ext/settings/undo": ["POST"],
+  "/claude-ext/account": ["GET"],
+  "/claude-ext/account/sign-in": ["POST"],
+  "/claude-ext/account/sign-in/code": ["POST"],
+  "/claude-ext/reload": ["POST"],
+  "/claude-ext/session/apply": ["POST"],
+  "/claude-ext/session/restart": ["POST"],
+  "/claude-ext/jobs/:id": ["GET"],
+};
+
+describe("Claude extensions routes", () => {
+  const routes = Object.entries(CLAUDE_EXT).flatMap(([key, methods]) => methods.map((method) => `${method} ${key}`)).sort();
+
+  it("server.ts and the table hold exactly the pinned keys and methods, each for the app and the CLI and never for a phone", () => {
+    const served = SERVER_ROUTES.filter((r) => r.key.startsWith("/claude-ext"));
+    expect(served.flatMap((r) => r.methods.map((m) => `${m} ${r.key}`)).sort()).toEqual(routes);
+    const entries = policyEntries().filter((e) => e.key.startsWith("/claude-ext"));
+    expect(entries.map((e) => `${e.method} ${e.key}`).sort()).toEqual(routes);
+    for (const { method, key, policy } of entries) {
+      const { pathParams: _gated, pathParamsExempt: _why, ...access } = policy;
+      expect(access, `${method} ${key}`).toEqual({ callers: "app+cli", remote: "none" });
+    }
+  });
+
+  it("the shared contract names the same routes", () => {
+    const shared = readFileSync(path.join(import.meta.dir, "../shared/claude-ext.ts"), "utf8");
+    const contract = shared.slice(shared.indexOf("export interface ClaudeExtRoutes {"), shared.indexOf("export type ClaudeExtRoute ="));
+    expect([...contract.matchAll(/^ {2}"([A-Z]+ \/claude-ext\/[^"]+)":/gm)].map((m) => m[1]!).sort()).toEqual(routes);
+  });
+
+  it("each key delegates to its own route name", () => {
+    for (const r of SERVER_ROUTES.filter((s) => s.key.startsWith("/claude-ext"))) {
+      for (const [method, text] of Object.entries(r.handlers)) expect(text.match(/"[A-Z]+ \/claude-ext[^"]*"/g), `${method} ${r.key}`).toEqual([`"${method} ${r.key}"`]);
+    }
+  });
+
+  it("an exemption says why, and no path segment ends in permission(s)", () => {
+    expect(policyFor("/claude-ext/project-servers/:name/approve", "POST")?.pathParamsExempt).toBe("compared with the chain as text, never opened");
+    expect(policyFor("/claude-ext/project-servers/:name/reject", "POST")?.pathParamsExempt).toBe("compared with the chain as text, never opened");
+    expect(policyFor("/claude-ext/marketplaces", "POST")?.pathParamsExempt).toContain("read only by the `claude` child");
+    for (const key of ["/claude-ext/folders", "/claude-ext/folders/remove"]) expect(policyFor(key, "POST")?.pathParamsExempt, key).toContain("stored as text");
+    for (const key of Object.keys(CLAUDE_EXT)) expect(key.split("/").filter((s) => /permissions?$/.test(s)), key).toEqual([]);
+  });
+});
+
 describe("desktop-only set", () => {
   it("callers: app is exactly plan §3's set", () => {
     const actual = policyEntries()
@@ -621,6 +705,8 @@ function matchRouteKey(route: string): string | undefined {
       const h = have[i]!;
       const w = want[i]!;
       if (h === w) score += 2;
+      // `GET /claude-ext/plugins/:p` is `/plugins/:id`, not the literal sibling `/plugins/install`.
+      else if (h.startsWith(":") && w.startsWith(":")) score += 1;
       else if (h.startsWith(":") || w.startsWith(":")) score += 0;
       else {
         ok = false;
@@ -808,6 +894,7 @@ describe("path-valued fields (D24)", () => {
       "GET /tasks/:id/files/preview: query.path(exists)",
       "PATCH /harnesses/:id: body.home(nearest-ancestor), body.bin(exists)",
       "PATCH /tasks/:id: body.workdir(exists)",
+      "POST /claude-ext/skills/import/preview: body.path(exists)",
       "POST /harnesses: body.home(nearest-ancestor), body.bin(exists)",
       "POST /projects: body.path(exists)",
       "POST /projects/clone: body.dest(nearest-ancestor)",
@@ -835,6 +922,11 @@ describe("path-valued fields (D24)", () => {
     expect(exempt).toEqual([
       "DELETE /projects",
       "GET /projects/settings",
+      "POST /claude-ext/folders",
+      "POST /claude-ext/folders/remove",
+      "POST /claude-ext/marketplaces",
+      "POST /claude-ext/project-servers/:name/approve",
+      "POST /claude-ext/project-servers/:name/reject",
       "POST /claude-sessions/import",
       "POST /opencode-sessions/import",
       "POST /refs/resolve",

@@ -168,8 +168,22 @@ export interface ClaudeCli {
    * Runs one `claude` subcommand for an account. `secrets` are removed from `message` and `text`, which are safe to show.
    * `text`: what a command that worked printed, when `args` asks for no `--json`; `message` is a short version of it.
    */
-  run(harness: Harness, a: { args: string[]; stdin?: string; env?: Record<string, string>; cwd?: string; secrets?: string[] })
+  run(harness: Harness, a: {
+    args: string[]; stdin?: string; env?: Record<string, string>; cwd?: string; secrets?: string[];
+    /** Puts back what an earlier step of the same `during` took away: it runs also when a closing folder has ended that step. */
+    restores?: boolean;
+  })
     : Promise<{ ok: boolean; exitCode: number; json?: any; message: string; text?: string }>;
+}
+
+/** What keeps a `claude` command from writing into a worktree that is being removed, which would bring the folder back. */
+export interface CliFolders {
+  /** Several commands that belong together (an edit removes an entry and adds it again): `closeFolder` waits for all of them.
+   *  `undefined`: they belong to no task's folder. Throws `ext-no-session` when the folder is being closed. */
+  during<T>(folder: string | undefined, work: () => Promise<T>): Promise<T>;
+  /** The folder is about to be removed: no new work starts in it until `until` settles, either way. Resolves when what is under
+   *  way has ended; what takes too long is stopped. `until` is not waited for. */
+  closeFolder(folder: string, until: Promise<unknown>): Promise<void>;
 }
 
 /**

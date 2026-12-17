@@ -172,6 +172,7 @@ interface CliRun {
   env?: Record<string, string>;
   cwd?: string;
   secrets?: string[];
+  restores?: boolean;
 }
 
 class World {
@@ -191,6 +192,8 @@ class World {
   notApproved = new Set<string>();
   runs: CliRun[] = [];
   /** A command this returns something for fails with it; `done`: after Claude did it. */
+  /** The folder and the number of commands of every group a closing waits for as a whole. */
+  together: [string | undefined, number][] = [];
   cliFail: (run: CliRun) => { exitCode: number; message: string; done?: boolean } | undefined = () => undefined;
   changes: { harnessId: string; change: ExtChange; acting: ExtSession | undefined }[] = [];
   log: string[] = [];
@@ -266,6 +269,14 @@ class World {
         },
       },
       cli: {
+        during: async (folder, work) => {
+          const first = this.runs.length;
+          try {
+            return await work();
+          } finally {
+            this.together.push([folder, this.runs.length - first]);
+          }
+        },
         run: async (harness, a) => {
           const run: CliRun = { harness: harness.id, ...a };
           this.runs.push(run);
@@ -415,7 +426,9 @@ describe("list", () => {
     expect(JSON.stringify(one(rows, "new").config)).not.toContain("shown-as-written");
     expect(one(rows, "changed")).toMatchObject({ status: "held-changed", actions: ["approve", "reject"], project: { state: "changed" } });
     expect(one(rows, "no")).toMatchObject({ status: "rejected", actions: ["approve"] });
-    expect(one(rows, "no").project!.entry).toBeUndefined();
+    // Approving a rejected one starts the file's entry, so that is what is sent with it.
+    expect(one(rows, "no").project!.entry).toBeDefined();
+    expect(one(rows, "yes").project!.entry).toBeUndefined();
     expect(one(rows, "yes")).toMatchObject({ status: "approved-waiting", scope: "project", actions: ["edit", "remove", "reject"], project: { connects: "apply" } });
     expect(one(rows, "vars").project).toMatchObject({ liveConnect: false, connects: "restart" });
     // `claude mcp` writes no file of a parent folder.
@@ -664,6 +677,30 @@ describe("edit", () => {
     expect(w.runs).toHaveLength(3);
     // Each of the three may repeat what it was given.
     expect(w.runs.every((r) => r.secrets!.some((s) => s.includes(SECRET)))).toBe(true);
+  });
+
+  test("remove, add and put back are one piece of work in the folder, so a task that is closed between them loses no entry", async () => {
+    w.accounts.get("a")!.local = { mine: structuredClone(ACME) };
+    w.cliFail = (run) => (run.args[1] === "add-json" && run.stdin?.includes("moved") ? { exitCode: 1, message: "Invalid configuration" } : undefined);
+    await refused(servers.edit(TASK, "mine", { definition: MOVED, scope: "local" }), "ext-claude-failed");
+    expect(w.together).toEqual([[TREE, 3]]);
+    expect(w.runs.map((r) => r.restores ?? false)).toEqual([false, false, true]);
+  });
+
+  test("a refused add, as when the task is being closed, puts the old entry back too", async () => {
+    w.accounts.get("a")!.local = { mine: structuredClone(ACME) };
+    const deps = w.deps();
+    const run = deps.cli.run;
+    servers = makeServers({
+      ...deps,
+      cli: { ...deps.cli, run: async (harness, a) => {
+        if (a.args[1] === "add-json" && !a.restores) throw new ExtError("ext-no-session", "This task is being closed.");
+        return run(harness, a);
+      } },
+    });
+    const err = await refused(servers.edit(TASK, "mine", { definition: MOVED, scope: "local" }), "ext-claude-failed");
+    expect(err.message).toMatch(/being closed[\s\S]*put back/);
+    expect(w.accounts.get("a")!.local).toEqual({ mine: ACME });
   });
 
   test("a server that may have had a sign-in or a client secret: the answer says what an edit took along", async () => {
@@ -1138,7 +1175,7 @@ describe("connectors", () => {
     const err = await refused(servers.addConnector(TASK, NOTES), "ext-claude-failed");
     expect([err.message, err.extra]).toEqual(["no browser", { link: CLAUDE_CONNECTORS_URL }]);
     expect([w.changes, w.log]).toEqual([[], []]);
-    servers = makeServers({ ...w.deps(), cli: { run: () => Promise.reject(new ExtError("ext-not-trusted", "no folder")) } });
+    servers = makeServers({ ...w.deps(), cli: { during: (_folder, work) => work(), run: () => Promise.reject(new ExtError("ext-not-trusted", "no folder")) } });
     expect((await refused(servers.addConnector(TASK, NOTES), "ext-claude-failed")).extra).toEqual({ link: CLAUDE_CONNECTORS_URL });
 
     w.runs = [];

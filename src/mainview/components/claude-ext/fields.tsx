@@ -22,14 +22,15 @@ export interface ExtFieldProps {
   id?: string;
   /** `data-testid` on the control. */
   testId?: string;
-  /** Help under the control. Say here why a field is disabled. */
+  /** Help under the control. */
   description?: React.ReactNode;
   /** What is wrong with the value: shown in the danger tone, announced, and marks the control invalid. */
   error?: string | null;
   placeholder?: string;
   /** Adds "(required)" after the label. The caller still checks the value before it submits. */
   required?: boolean;
-  disabled?: boolean;
+  /** Its text is being sent: it cannot be changed, and keeps the focus, which a disabled field would lose. */
+  locked?: boolean;
   autoFocus?: boolean;
   /** Keeps the label for screen readers only: rows of a list whose heading already names the column, and search boxes. */
   hideLabel?: boolean;
@@ -39,8 +40,8 @@ export interface ExtFieldProps {
 }
 
 export interface ExtTextFieldProps extends ExtFieldProps {
-  /** `number` still reports text: empty, or not a number, is "". `search` gets the system's clear button. */
-  type?: "text" | "search" | "number";
+  /** No number input: what is no number reads as empty there, and would be dropped without a word. `search` gets the system's clear button. */
+  type?: "text" | "search";
   /** A fixed-width font: commands, addresses, rules. */
   mono?: boolean;
 }
@@ -73,7 +74,7 @@ function useExtField({ id, label, description, error, required, hideLabel, class
       <Field controlId={controlId} className={cn("min-w-0", className)}>
         {/* A hidden label still counts as a sibling for `space-y`, so the gap under it goes with it. */}
         <div className={cn("relative", !hideLabel && "space-y-1.5")}>
-          <FieldLabel htmlFor={controlId} className={cn("block", hideLabel && "sr-only")}>
+          <FieldLabel htmlFor={controlId} className={cn("block break-words", hideLabel && "sr-only")}>
             {label}
             {required ? <span className="font-normal"> (required)</span> : null}
           </FieldLabel>
@@ -92,7 +93,7 @@ function useExtField({ id, label, description, error, required, hideLabel, class
 
 /** One line of text: a name, an address, a command, a number, or a search. The ref is the `<input>`. */
 export const ExtTextField = React.forwardRef<HTMLInputElement, ExtTextFieldProps>((props, ref) => {
-  const { value, onChange, testId, placeholder, disabled, autoFocus, onKeyDown, type = "text", mono } = props;
+  const { value, onChange, testId, placeholder, locked, autoFocus, onKeyDown, type = "text", mono } = props;
   const { control, wrap } = useExtField(props);
   return wrap(
     <Input
@@ -104,7 +105,7 @@ export const ExtTextField = React.forwardRef<HTMLInputElement, ExtTextFieldProps
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={onKeyDown}
       placeholder={placeholder}
-      disabled={disabled}
+      readOnly={locked}
       autoFocus={autoFocus}
       data-testid={testId}
       className={cn(mono && "font-mono", props.error && "border-danger")}
@@ -115,7 +116,7 @@ ExtTextField.displayName = "ExtTextField";
 
 /** Several lines in a fixed-width font: JSON, a hook's command, `NAME=value` lines. The ref is the `<textarea>`. */
 export const ExtCodeField = React.forwardRef<HTMLTextAreaElement, ExtCodeFieldProps>((props, ref) => {
-  const { value, onChange, testId, placeholder, disabled, autoFocus, onKeyDown, rows = 5 } = props;
+  const { value, onChange, testId, placeholder, locked, autoFocus, onKeyDown, rows = 5 } = props;
   const { control, wrap } = useExtField(props);
   return wrap(
     <Textarea
@@ -127,7 +128,7 @@ export const ExtCodeField = React.forwardRef<HTMLTextAreaElement, ExtCodeFieldPr
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={onKeyDown}
       placeholder={placeholder}
-      disabled={disabled}
+      readOnly={locked}
       autoFocus={autoFocus}
       data-testid={testId}
       className={cn("min-h-0 resize-y font-mono text-xs", props.error && "border-danger")}
@@ -138,7 +139,7 @@ ExtCodeField.displayName = "ExtCodeField";
 
 /** One line that is never shown: a token, a client secret, a sensitive plugin option. The ref is the `<input>`. */
 export const ExtSecretField = React.forwardRef<HTMLInputElement, ExtSecretFieldProps>((props, ref) => {
-  const { value, onChange, testId, placeholder, disabled, autoFocus, onKeyDown, saved } = props;
+  const { value, onChange, testId, placeholder, locked, autoFocus, onKeyDown, saved } = props;
   // A saved value already satisfies `required`: the field may stay empty, so it must not say otherwise.
   const { control, wrap } = useExtField({ ...props, required: props.required && !saved });
   return wrap(
@@ -151,7 +152,7 @@ export const ExtSecretField = React.forwardRef<HTMLInputElement, ExtSecretFieldP
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={onKeyDown}
       placeholder={saved ? "Saved. Leave empty to keep it." : placeholder}
-      disabled={disabled}
+      readOnly={locked}
       autoFocus={autoFocus}
       data-testid={testId}
       className={cn(props.error && "border-danger")}

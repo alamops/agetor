@@ -41,6 +41,8 @@ export interface AccountDeps {
   stackView(harnessId: string): Promise<ExtStackView | null>;
   /** `claudeExt.seen`, every repository. */
   seenServers(harnessId: string): Promise<{ serverName: string }[]>;
+  /** The address of the account Claude's own files name; null when nobody is signed in. Never a credential. */
+  emailOnDisk(harness: Harness): string | null;
   /** Tests only. */
   now?: () => number;
 }
@@ -106,6 +108,8 @@ export function makeAccount(deps: AccountDeps): Account {
   const starting = new Map<string, Promise<AccountSignInResponse>>();
   /** How often the children of an account were retired: an answer that was under way then is the old account's. */
   const retired = new Map<string, number>();
+  /** The last difference between the files and a child that was acted on. It can be there for good: an API key has no address. */
+  const settledDifference = new Map<string, string>();
 
   /** A child goes on reporting the account it was started with. It may hold a server's sign-in, so it is not closed from here. */
   function retireChildren(harnessId: string): void {
@@ -145,6 +149,27 @@ export function makeAccount(deps: AccountDeps): Account {
         retried = true;
       }
     }
+  }
+
+  /** As `readStatus`, also after a `/login` or `/logout` outside Agetor: the children of before still report the old account. */
+  async function readCurrentStatus(harness: Harness): ReturnType<typeof readStatus> {
+    const before = retired.get(harness.id) ?? 0;
+    const status = await readStatus(harness.id);
+    const onDisk = deps.emailOnDisk(harness)?.toLowerCase() ?? null;
+    const reported = status.info.account.email?.toLowerCase() ?? null;
+    if (onDisk === reported) {
+      settledDifference.delete(harness.id);
+      return status;
+    }
+    // Another read found the difference first and retired the child this answer is from.
+    if ((retired.get(harness.id) ?? 0) !== before) return readStatus(harness.id);
+    const difference = JSON.stringify([onDisk, reported]);
+    // The end of a sign-in retires the children itself, and only the child it runs in can take its code.
+    if (settledDifference.get(harness.id) === difference || signIns.get(harness.id)?.state === "open" || starting.has(harness.id)) return status;
+    settledDifference.set(harness.id, difference);
+    retireChildren(harness.id);
+    census.scheduleRefresh(harness.id);
+    return readStatus(harness.id);
   }
 
   async function stackOf(harnessId: string): Promise<AccountResponse["stack"]> {
@@ -231,7 +256,7 @@ export function makeAccount(deps: AccountDeps): Account {
   return {
     async get(scope) {
       const harness = await harnessFor(scope);
-      const [{ info, capabilities }, stack] = await Promise.all([readStatus(harness.id), stackOf(harness.id)]);
+      const [{ info, capabilities }, stack] = await Promise.all([readCurrentStatus(harness), stackOf(harness.id)]);
       const signIn = lastSignIn(harness.id);
       return {
         harnessId: harness.id,

@@ -3,6 +3,7 @@
  * database, real `ext-session` children, one real agent host and the Claude stub. What each module decides is tested beside it.
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AppEvent } from "../../shared/types.ts";
@@ -12,13 +13,14 @@ import { readStubCommands, seedStubExt } from "../fixtures/claude/index.ts";
 const WINDOWS_SKIP = process.platform === "win32";
 
 const { ROOT, DATA, readStubLog, pidAlive, orchestrator, registry, until, workdir, idleTask } = await setupClaudeSdkSuite(() => import("../db.ts"));
-const { db, harnesses, claudeExt: store, preferences } = await import("../db.ts");
+const { db, harnesses, claudeExt: store, preferences, tasks } = await import("../db.ts");
 const { snapshotHarnessState } = await import("../test-harness-state.ts");
 const { snapshotTestTasks } = await import("../test-data-dir.ts");
 const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { claudeExtCensusKey } = await import("../db-core/ops/claude-ext.ts");
+const { harnessStacks } = await import("../harness-stacks.ts");
 const {
-  claudeExtCloseForTask, claudeExtForgetHarness, claudeExtLaunchHold, claudeExtSessionIdle, claudeExtSessionLaunched, claudeExtTaskChanged, getClaudeExt,
+  claudeExtAccountSwitchedOff, claudeExtCloseForTask, claudeExtForgetHarness, claudeExtLaunchHold, claudeExtSessionIdle, claudeExtSessionLaunched, claudeExtTaskChanged, getClaudeExt,
 } = await import("./index.ts");
 const ext = getClaudeExt();
 
@@ -56,7 +58,8 @@ async function eventsDuring(work: () => void, enough: (seen: AppEvent[]) => bool
   const stop = subscribeAppEvents((e) => void (e.type === "claude_ext_changed" && seen.push(e)));
   try {
     work();
-    await until(async () => enough(seen), 15_000, "the app to be told");
+    // Longer than a host that left no state counts as starting (`STARTING_GRACE_MS`).
+    await until(async () => enough(seen), 45_000, "the app to be told");
     return seen;
   } finally {
     stop();
@@ -171,6 +174,40 @@ describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
     }
   }, 60_000);
 
+  test("accountsOf names the whole stack and reads no file; accountOfBackup names the account of an edit; switching one off ends its helper session", async () => {
+    const { home, claudePids } = account("ext-s1");
+    account("ext-s2");
+    const stack = await harnessStacks.create({ label: "s", kind: "claude-code", members: ["ext-s1", "ext-s2"] });
+    try {
+      const task = await taskOn("ext-s2", workdir("stack"));
+      for (const scope of [{ harness: "ext-s2" }, { task }]) expect(await ext.accountsOf(scope)).toEqual({ harnessId: "ext-s2", accounts: ["ext-s1", "ext-s2"] });
+      expect(await ext.accountsOf({ harness: "ext-a" })).toEqual({ harnessId: "ext-a", accounts: ["ext-a"] });
+      // The task was moved while its session on the other account still runs.
+      const live = spyOn(ext.sessions, "live").mockReturnValue([{ kind: "live", taskId: task, harnessId: "ext-a" } as never]);
+      expect(await ext.accountsOf({ task })).toEqual({ harnessId: "ext-a", accounts: ["ext-a"] });
+      live.mockRestore();
+      const codex = await taskOn("codex", workdir("codex-scope"));
+      for (const [scope, code] of [[{ task: "gone" }, "not-found"], [{ harness: "gone" }, "not-found"], [{ harness: "codex" }, "invalid"], [{ task: codex }, "invalid"]] as const) {
+        expect(await ext.accountsOf(scope).then(() => null, (e: { code?: string }) => e.code), JSON.stringify(scope)).toBe(code);
+      }
+
+      const { backupId } = await ext.rules.add({ harness: "ext-s2" }, { behavior: "allow", rule: "Bash(ls)", scope: "user" });
+      expect(ext.accountOfBackup(backupId!)).toBe("ext-s1");
+      const inRepository = await ext.rules.add({ task }, { behavior: "allow", rule: "Bash(ls)", scope: "project" });
+      expect(ext.accountOfBackup(inRepository.backupId!)).toBeNull();
+      expect(() => ext.accountOfBackup("../x")).toThrow("not the id");
+      expect(readFileSync(path.join(home, "settings.json"), "utf8")).toContain("Bash(ls)");
+
+      await (await ext.sessions.accountChild("ext-s1")).call("capabilities");
+      const pids = claudePids().filter(pidAlive);
+      expect(pids).not.toEqual([]);
+      claudeExtAccountSwitchedOff("ext-s1");
+      await until(async () => !pids.some(pidAlive), 15_000, "the helper session to leave");
+    } finally {
+      await harnessStacks.delete(stack.id);
+    }
+  }, 60_000);
+
   test("a core that is killed takes its helper sessions along: nothing has to be closed on quit", async () => {
     const log = path.join(ROOT, "killed.log");
     const core = startFresh("killed", `
@@ -232,10 +269,9 @@ describe.skipIf(WINDOWS_SKIP)("a task", () => {
     expect(await ext.notices.overview(t.id)).toMatchObject({ session: "live", supported: true, waitingChanges: 0 });
     await ext.propagate.sessionIdle(t.id);
 
-    // The session ends, which sends no `sessionIdle`.
-    await registry.stopHost(DATA, t.hostId, { force: true });
-    await until(async () => ext.sessions.live().every((s) => s.taskId !== t.id), 20_000, "the session to end");
-    const told = await eventsDuring(() => claudeExtTaskChanged(t.id), (seen) => seen.some(mine));
+    // The session ends, which sends no `sessionIdle`: the driver's `sessionEnded` tells the app.
+    const told = await eventsDuring(() => void registry.stopHost(DATA, t.hostId, { force: true }), (seen) => seen.some(mine));
+    expect(ext.sessions.live().every((s) => s.taskId !== t.id)).toBe(true);
     expect(told.filter(mine)).toEqual([{ type: "claude_ext_changed", harnessId: "claude-code", taskId: t.id }]);
     expect((await ext.notices.overview(t.id)).session).toBe("none");
     await orchestrator.deleteTask(t.id);
@@ -256,6 +292,28 @@ describe("the hooks of the driver", () => {
       expect(changed.mock.calls).toEqual([["claude-code", claude]]);
     } finally {
       changed.mockRestore();
+    }
+  });
+
+  test("closing a task ends the commands in its worktree; a folder that is the user's own is left alone", async () => {
+    const calls: unknown[][] = [];
+    const spy = spyOn(getClaudeExt(), "closeFolder").mockImplementation(async (...args) => void calls.push(args));
+    try {
+      const task = await taskOn("claude-code", workdir("closing"));
+      const done = Promise.resolve();
+      await claudeExtCloseForTask(task, done);
+      expect(calls).toEqual([]);
+      const tree = workdir("closing-tree");
+      tasks.update(task, { worktreePath: tree });
+      await claudeExtCloseForTask(task, done);
+      expect(calls).toEqual([[tree, done]]);
+      // A pipeline's step stands in its parent's worktree, which goes on without it.
+      const step = randomUUID();
+      tasks.insert({ ...tasks.get(task)!, id: step, pipelineParentId: task, pipelineStepId: "s1" });
+      await claudeExtCloseForTask(step, done);
+      expect(calls).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
     }
   });
 

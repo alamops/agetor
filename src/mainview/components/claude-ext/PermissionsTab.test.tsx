@@ -1,0 +1,456 @@
+/** The Permissions tab: what each state draws, and what its buttons do. The tab's own hooks run on ink's renderer (no DOM). */
+import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
+import { Text } from "ink";
+import { render } from "ink-testing-library";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { toast } from "sonner";
+import { extErrorStatus, type ExtContext, type ExtErrorBody, type ExtSettingsResult, type FolderRow, type Overview, type RuleRow, type RulesResponse } from "../../../shared/claude-ext.ts";
+import { api, ClaudeExtApiError } from "../../lib/api.ts";
+import { ApiTransitError } from "../../lib/net-retry.ts";
+import { __forTest, type ClaudeExtIntent, type ClaudeExtReadState } from "../../lib/claude-ext-store.ts";
+import { PROJECT_ACCESS_NOTE } from "../../lib/claude-ext-view.ts";
+import {
+  changeNotice,
+  makeSettingsChange,
+  PermissionsTab,
+  PermissionsView,
+  placeFailure,
+  SettingsFailureNotice,
+  type PermissionsTabProps,
+  type PermissionsViewProps,
+  type SettingsPorts,
+} from "./PermissionsTab.tsx";
+import { FolderForm, RuleForm } from "./RuleForm.tsx";
+
+const SCOPE = { task: "t1" };
+const context = (over: Partial<ExtContext> = {}): ExtContext => ({
+  harnessId: "h1", harnessLabel: "Work", email: null, taskId: "t1", answeredBy: "live", project: "listed", scopes: ["user", "local", "project"],
+  turnOpen: false, hasConversation: false, claudeVersion: "2.1.350", stack: null, ...over,
+});
+const rule = (over: Partial<RuleRow> = {}): RuleRow => ({
+  behavior: "allow", rule: "Bash(npm test *)", source: "user", sourceLabel: "All my projects", path: "/acct/settings.json", actions: ["remove"], ...over,
+});
+const folder = (over: Partial<FolderRow> = {}): FolderRow => ({
+  folder: "/srv/data", source: "project", sourceLabel: "Shared with the project", path: "/repo/.claude/settings.json", actions: ["remove"], ...over,
+});
+const data = (over: Partial<RulesResponse> = {}): RulesResponse => ({ context: context(), rules: [rule()], folders: [folder()], managedOnly: false, problems: [], ...over });
+const stored = (over: Partial<ExtSettingsResult> = {}): ExtSettingsResult => ({
+  ok: true, waiting: 0, held: false, changed: true, backupId: "b1", path: "/acct/settings.json", mirrored: true, writeAccount: "h1", ...over,
+});
+const refusal = (body: ExtErrorBody) => new ClaudeExtApiError(body.error, extErrorStatus(body.code), body);
+const UNPARSABLE = refusal({ error: "Agetor did not change /acct/settings.json: it is not valid JSON.", code: "ext-settings-unparsable", path: "/acct/settings.json" });
+/** Nobody knows whether these were done. */
+const LOST = [new ApiTransitError("lost"), refusal({ error: "The answer did not come.", code: "ext-not-confirmed" })];
+const words = (opts: { description?: ReactNode }) => renderToStaticMarkup(<>{opts.description}</>);
+const overview = (over: Partial<Overview> = {}): Overview => ({
+  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null, ...over,
+});
+
+const has = (markup: string, testId: string) => markup.includes(`data-testid="${testId}"`);
+const count = (markup: string, testId: string) => markup.split(`data-testid="${testId}"`).length - 1;
+
+/** The first element of a type, anywhere in a tree of elements, props included. */
+function find<P>(node: unknown, type: unknown): ReactElement<P> | null {
+  if (Array.isArray(node)) {
+    for (const n of node) {
+      const hit = find<P>(n, type);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  if (node.type === type) return node as ReactElement<P>;
+  for (const value of Object.values(node.props as Record<string, unknown>)) {
+    const hit = find<P>(value, type);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function until(what: () => unknown): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!what()) {
+    if (Date.now() > deadline) throw new Error(`never happened: ${what}`);
+    await new Promise((r) => setTimeout(r, 1));
+  }
+}
+
+beforeEach(() => __forTest.reset());
+afterEach(() => __forTest.reset());
+
+describe("what the tab draws", () => {
+  function tab(read: Partial<ClaudeExtReadState<RulesResponse>>, over: Partial<PermissionsTabProps> = {}): string {
+    __forTest.seedRead(SCOPE, "permissions", read);
+    return renderToStaticMarkup(<PermissionsTab scope={SCOPE} overview={null} intent={null} onIntentDone={() => {}} {...over} />);
+  }
+
+  test("loading, then a failure with the core's words and a way to try again", () => {
+    const loading = tab({ loading: true });
+    expect(has(loading, "claude-ext-permissions-loading")).toBe(true);
+    expect(has(loading, "claude-ext-permissions-add-rule")).toBe(false);
+    const failed = tab({ error: refusal({ error: "That task no longer exists", code: "not-found" }) });
+    expect(failed).toContain("That task no longer exists");
+    expect(has(failed, "claude-ext-permissions-retry")).toBe(true);
+    expect(failed).not.toContain("This list may be old");
+  });
+
+  test("a list that could not be read again stays, and says it may be old", () => {
+    const markup = tab({ data: data(), error: new Error("no answer") });
+    expect(markup).toContain("This list may be old: no answer");
+    expect(has(markup, "claude-ext-permissions-rule")).toBe(true);
+  });
+
+  test("rules by what they do, in the order allow, ask, deny, each with its file", () => {
+    const markup = tab({ data: data({ rules: [
+      rule({ behavior: "deny", rule: "Bash(rm *)", path: "/repo/.claude/settings.local.json", sourceLabel: "Only me, this repository", source: "local" }),
+      rule({ behavior: "allow", rule: "Edit" }),
+      rule({ behavior: "ask", rule: "WebFetch", description: "Any address" }),
+    ] }) });
+    const groups = markup.split('data-testid="claude-ext-permissions-group-').slice(1);
+    expect(groups.map((g) => g.slice(0, g.indexOf('"')))).toEqual(["allow", "ask", "deny"]);
+    expect(groups.map((g) => /data-rule="([^"]+)"/.exec(g)![1])).toEqual(["Edit", "WebFetch", "Bash(rm *)"]);
+    expect(groups[1]).toContain("Any address");
+    expect(groups[0]).toContain("All my projects · /acct/settings.json");
+    expect(groups[2]).toContain("Only me, this repository · /repo/.claude/settings.local.json");
+  });
+
+  test("a row without the remove action has no Remove button and says it is read-only", () => {
+    const markup = tab({ data: data({ rules: [rule({ source: "managed", sourceLabel: "Managed by your organization", path: null, actions: [] })], folders: [folder({ actions: [] })] }) });
+    expect(count(markup, "claude-ext-permissions-rule-read-only")).toBe(1);
+    expect(count(markup, "claude-ext-permissions-folder-read-only")).toBe(1);
+    expect(markup).not.toContain("-remove\"");
+    const own = tab({ data: data() });
+    expect(count(own, "claude-ext-permissions-rule-remove")).toBe(1);
+    expect(count(own, "claude-ext-permissions-folder-remove")).toBe(1);
+    expect(own).toContain('aria-label="Remove Bash(npm test *)"');
+  });
+
+  test("no rules and no folders", () => {
+    const markup = tab({ data: data({ rules: [], folders: [] }) });
+    expect(has(markup, "claude-ext-permissions-rules-empty")).toBe(true);
+    expect(has(markup, "claude-ext-permissions-folders-empty")).toBe(true);
+    expect(has(markup, "claude-ext-permissions-add-rule")).toBe(true);
+  });
+
+  test("a session from an older build: the list stays, and nothing can be changed", () => {
+    const markup = tab({ data: data() }, { overview: overview({ supported: false }) });
+    expect(markup).toContain("Restart session to manage rules and folders");
+    expect(has(markup, "claude-ext-permissions-rule")).toBe(true);
+    for (const id of ["add-rule", "add-folder", "rule-remove", "folder-remove"]) expect(has(markup, `claude-ext-permissions-${id}`)).toBe(false);
+    expect(has(tab({ data: data() }, { overview: overview() }), "claude-ext-permissions-unsupported")).toBe(false);
+  });
+
+  test("the notes: no repository here, only the files answered, managed rules only", () => {
+    const plain = tab({ data: data() });
+    for (const id of ["access", "files-only", "managed-only"]) expect(has(plain, `claude-ext-permissions-${id}`)).toBe(false);
+    const markup = tab({ data: data({ context: context({ project: "untrusted", answeredBy: "files" }), managedOnly: true }) });
+    expect(markup).toContain(PROJECT_ACCESS_NOTE.untrusted!);
+    for (const id of ["access", "files-only", "managed-only"]) expect(has(markup, `claude-ext-permissions-${id}`)).toBe(true);
+  });
+
+  test("each file that could not be read is named and can be shown", () => {
+    const markup = tab({ data: data({ problems: [{ path: "/a/settings.json", code: "ext-settings-unparsable" }, { path: "/b/settings.json", code: "ext-settings-symlink" }] }) });
+    expect(count(markup, "claude-ext-permissions-problem-reveal")).toBe(2);
+    expect(markup).toContain("/a/settings.json could not be read");
+    expect(markup).toContain("/b/settings.json is a symbolic link");
+  });
+
+  test("a 200-character rule is cut with its whole text in the title, and hidden characters are written out", () => {
+    const long = `Bash(${"x".repeat(200)})`;
+    const markup = tab({ data: data({ rules: [rule({ rule: long }), rule({ rule: "Bash(a\u202Eb)" })] }) });
+    expect(markup).toMatch(new RegExp(`<p class="truncate[^"]*" title="${long.replace(/[()]/g, "\\$&")}">`));
+    expect(markup).toContain(">Bash(a\\u202eb)<");
+  });
+
+  test("a row that is being removed says so and is off", () => {
+    const view = (busy: boolean) => renderToStaticMarkup(
+      <PermissionsView data={data()} editable form={null} ruleForm={null} folderForm={null} busy={() => busy} onToggleForm={() => {}} onRemoveRule={() => {}} onRemoveFolder={() => {}} />,
+    );
+    expect(view(true)).toMatch(/claude-ext-permissions-rule-remove"[^>]*aria-disabled="true"[^>]*>Removing…/);
+    expect(view(false)).toMatch(/claude-ext-permissions-rule-remove"[^>]*>Remove</);
+  });
+});
+
+describe("a failure", () => {
+  const notice = (e: unknown) => renderToStaticMarkup(<SettingsFailureNotice failure={{ error: e }} onReveal={() => {}} testId="f" />);
+
+  test("about a settings file names it and offers to show it", () => {
+    for (const code of ["ext-settings-unparsable", "ext-settings-symlink", "ext-settings-conflict"] as const) {
+      const markup = notice(refusal({ error: "Fix it by hand.", code, path: "/acct/settings.json" }));
+      expect(markup).toContain("Fix it by hand.");
+      expect(markup).toContain(">/acct/settings.json</p>");
+      expect(has(markup, "f-reveal")).toBe(true);
+    }
+    // Named by the message already: not twice.
+    expect(notice(UNPARSABLE)).not.toContain(">/acct/settings.json</p>");
+  });
+  test("about anything else has only its message", () => {
+    const markup = notice(refusal({ error: "Claude would not accept that rule.", code: "invalid" }));
+    expect(markup).toContain("Claude would not accept that rule.");
+    expect(markup).toContain("Claude’s settings were not changed");
+    expect(has(markup, "f-reveal")).toBe(false);
+  });
+  test("with a lost answer is not called a change that was not made", () => {
+    for (const e of LOST) {
+      const markup = notice(e);
+      expect(markup).toContain("Agetor does not know whether this was done");
+      expect(markup).not.toContain("were not changed");
+    }
+  });
+  test("is drawn in the form it came from, and above the list when that form is gone", () => {
+    const [a, b] = [{}, {}];
+    const failure = { from: a };
+    expect(placeFailure(failure, a)).toEqual({ inForm: failure, aboveList: null });
+    expect(placeFailure(failure, b)).toEqual({ inForm: null, aboveList: failure });
+    expect(placeFailure(failure, null)).toEqual({ inForm: null, aboveList: failure });
+    expect(placeFailure({ from: null }, null).aboveList).toEqual({ from: null });
+  });
+});
+
+interface ToastOptions { description?: ReactNode; duration?: number; action?: { label: string; onClick(): void } }
+
+describe("a stored change", () => {
+  function ports(over: Partial<SettingsPorts> = {}) {
+    const said: { kind: "success" | "error"; title: string; opts: ToastOptions }[] = [];
+    const say = (kind: "success" | "error") => ((title: string, opts: ToastOptions = {}) => said.push({ kind, title, opts })) as unknown as SettingsPorts["toast"]["success"];
+    const undone: [unknown, string][] = [];
+    const revealed: string[] = [];
+    const p: SettingsPorts = {
+      toast: { success: say("success"), error: say("error") },
+      undo: async (scope, id) => (undone.push([scope, id]), { ok: true }),
+      reveal: async (path) => (revealed.push(path), { revealed: true }),
+      ...over,
+    };
+    return { p, said, undone, revealed };
+  }
+  const change = (run: () => Promise<ExtSettingsResult>) => ({ scope: SCOPE, key: "k", run, done: "Rule added", accountLabel: (id: string) => (id === "first" ? "First account" : id) });
+
+  test("is said with an Undo that puts back exactly that edit", async () => {
+    const { p, said, undone } = ports();
+    expect(await makeSettingsChange(change(async () => stored({ backupId: "b7" })), p)).toBeNull();
+    expect(said.map((s) => [s.kind, s.title, s.opts.action?.label])).toEqual([["success", "Rule added", "Undo"]]);
+    said[0]!.opts.action!.onClick();
+    await until(() => said.length === 2);
+    expect(undone).toEqual([[SCOPE, "b7"]]);
+    expect(said[1]).toMatchObject({ kind: "success", title: "Undone" });
+  });
+
+  test("an Undo that is refused says why, and shows the file", async () => {
+    const { p, said, revealed } = ports({ undo: async () => { throw refusal({ error: "It was changed after that edit.", code: "ext-settings-conflict", path: "/acct/settings.json" }); } });
+    await makeSettingsChange(change(async () => stored()), p);
+    said[0]!.opts.action!.onClick();
+    await until(() => said.length === 2);
+    expect(said[1]).toMatchObject({ kind: "error", title: "Could not undo", opts: { action: { label: "Show file" } } });
+    expect(words(said[1]!.opts)).toContain("It was changed after that edit.");
+    said[1]!.opts.action!.onClick();
+    await until(() => revealed.length > 0);
+    expect(revealed).toEqual(["/acct/settings.json"]);
+  });
+
+  test("a failure is returned, and nothing is said to be done", async () => {
+    const { p, said } = ports();
+    expect(await makeSettingsChange(change(async () => { throw UNPARSABLE; }), p)).toEqual({ error: UNPARSABLE });
+    expect(said).toEqual([]);
+  });
+
+  test("an Undo whose answer was lost is not called undone, nor not undone", async () => {
+    for (const e of LOST) {
+      const { p, said } = ports({ undo: async () => { throw e; } });
+      await makeSettingsChange(change(async () => stored()), p);
+      said[0]!.opts.action!.onClick();
+      await until(() => said.length === 2);
+      expect(said[1]).toMatchObject({ kind: "error", title: "Agetor does not know whether this was done" });
+    }
+  });
+
+  test("one that stayed on the first account of a stack says which, and a note is passed on", () => {
+    const label = (id: string) => (id === "first" ? "First account" : id);
+    expect(changeNotice(stored({ mirrored: false, writeAccount: "first", note: "One more thing." }), "Rule added", label)).toEqual({
+      title: "Rule added", description: "Kept on First account; this stack does not copy rules and hooks. One more thing.", backupId: "b1",
+    });
+    expect(changeNotice(stored(), "Rule added", label).description).toBeUndefined();
+  });
+
+  test("nothing written: no Undo, and it does not claim a change", async () => {
+    const { p, said } = ports();
+    await makeSettingsChange(change(async () => stored({ changed: false, backupId: null })), p);
+    expect(said[0]!.title).toContain("Nothing was changed");
+    expect(said[0]!.opts.action).toBeUndefined();
+  });
+});
+
+describe("the tab at work", () => {
+  const spies: Mock<(...a: never[]) => unknown>[] = [];
+  let said: { title: string; opts: ToastOptions }[] = [];
+  const realDocument = (globalThis as { document?: unknown }).document;
+  beforeEach(() => {
+    said = [];
+    // The form slot asks which element has the focus; nothing here does.
+    (globalThis as { document?: unknown }).document = { activeElement: null, body: {} };
+    spies.push(
+      spyOn(toast, "success").mockImplementation(((title: string, opts: ToastOptions) => said.push({ title, opts })) as never) as never,
+      spyOn(toast, "error").mockImplementation(((title: string, opts: ToastOptions) => said.push({ title, opts })) as never) as never,
+    );
+  });
+  afterEach(() => {
+    for (const s of spies.splice(0)) s.mockRestore();
+    if (realDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = realDocument;
+  });
+
+  /** Runs the tab's hooks and keeps what it returned last. */
+  function mount(list: RulesResponse, over: Partial<PermissionsTabProps> = {}) {
+    spies.push(spyOn(api, "listClaudeExtRules").mockImplementation((async () => list) as never) as never);
+    let tree: ReactElement | null = null;
+    function Probe() {
+      tree = PermissionsTab({ scope: SCOPE, overview: null, intent: null, onIntentDone: () => {}, ...over });
+      return createElement(Text, null, "tab");
+    }
+    const screen = render(createElement(Probe));
+    const view = () => find<PermissionsViewProps>(tree, PermissionsView)?.props ?? null;
+    return { unmount: screen.unmount, view, frame: () => (tree as ReactElement<{ failure: unknown }>).props };
+  }
+  let focused = 0;
+  const opener = { focus: () => focused++ } as unknown as HTMLElement;
+
+  test("a rule is added, the form closes and gives the focus back, and the toast has an Undo", async () => {
+    const sent: unknown[] = [];
+    spies.push(spyOn(api, "addClaudeExtRule").mockImplementation((async (...a: unknown[]) => (sent.push(a), stored())) as never) as never);
+    const t = mount(data());
+    await until(t.view);
+    t.view()!.onToggleForm("rule", opener);
+    await until(() => t.view()!.form === "rule");
+    const form = find<Parameters<typeof RuleForm>[0]>(t.view()!.ruleForm, RuleForm)!.props;
+    expect(form.allowed).toEqual(["user", "local", "project"]);
+    focused = 0;
+    form.onSubmit({ behavior: "ask", rule: "Edit", scope: "local" });
+    await until(() => t.view()!.form === null);
+    expect(sent).toEqual([[SCOPE, { behavior: "ask", rule: "Edit", scope: "local" }]]);
+    expect(focused).toBe(1);
+    expect(said[0]).toMatchObject({ title: "Rule added", opts: { action: { label: "Undo" } } });
+    t.unmount();
+  });
+
+  test("a refused rule keeps the form open with the reason in it", async () => {
+    spies.push(spyOn(api, "addClaudeExtRule").mockImplementation((async () => { throw UNPARSABLE; }) as never) as never);
+    const t = mount(data());
+    await until(t.view);
+    t.view()!.onToggleForm("rule", opener);
+    await until(() => t.view()!.form === "rule");
+    const form = () => find<Parameters<typeof RuleForm>[0]>(t.view()!.ruleForm, RuleForm)!.props;
+    form().onSubmit({ behavior: "allow", rule: "Edit", scope: "user" });
+    await until(() => form().error);
+    expect(find<{ failure: unknown }>(form().error, SettingsFailureNotice)!.props.failure).toMatchObject({ error: UNPARSABLE });
+    expect(t.view()!.form).toBe("rule");
+    expect(t.frame().failure).toBeNull();
+    expect(said).toEqual([]);
+    t.unmount();
+  });
+
+  test("a rule stored after its form was closed does not close the folder form opened since", async () => {
+    let finish!: (r: ExtSettingsResult) => void;
+    spies.push(spyOn(api, "addClaudeExtRule").mockImplementation((() => new Promise((r) => { finish = r; })) as never) as never);
+    const t = mount(data());
+    await until(t.view);
+    t.view()!.onToggleForm("rule", opener);
+    await until(() => t.view()!.form === "rule");
+    const form = find<Parameters<typeof RuleForm>[0]>(t.view()!.ruleForm, RuleForm)!.props;
+    form.onSubmit({ behavior: "allow", rule: "Edit", scope: "user" });
+    await until(() => finish);
+    form.onCancel();
+    await until(() => t.view()!.form === null);
+    t.view()!.onToggleForm("folder", opener);
+    await until(() => t.view()!.form === "folder");
+    finish(stored());
+    await until(() => said.length === 1 && !find<{ busy: boolean }>(t.view()!.ruleForm, RuleForm)!.props.busy);
+    expect(t.view()!.form).toBe("folder");
+    t.unmount();
+  });
+
+  test("removing names the row's own file, once for two clicks; a refusal is shown above the list", async () => {
+    const sent: unknown[] = [];
+    spies.push(spyOn(api, "removeClaudeExtRule").mockImplementation((async (...a: unknown[]) => { sent.push(a); throw UNPARSABLE; }) as never) as never);
+    const row = rule({ source: "local-worktree", behavior: "deny" });
+    const t = mount(data({ rules: [row] }));
+    await until(t.view);
+    t.view()!.onRemoveRule(row);
+    t.view()!.onRemoveRule(row);
+    await until(() => t.frame().failure);
+    expect(sent).toEqual([[SCOPE, { behavior: "deny", rule: row.rule, source: "local-worktree" }]]);
+    t.unmount();
+  });
+
+  test("a folder is added and removed with its own file", async () => {
+    const sent: unknown[] = [];
+    spies.push(spyOn(api, "addClaudeExtFolder").mockImplementation((async (_s: unknown, b: unknown) => (sent.push(["add", b]), stored())) as never) as never);
+    spies.push(spyOn(api, "removeClaudeExtFolder").mockImplementation((async (_s: unknown, b: unknown) => (sent.push(["remove", b]), stored())) as never) as never);
+    const t = mount(data());
+    await until(t.view);
+    t.view()!.onToggleForm("folder", opener);
+    await until(() => t.view()!.form === "folder");
+    find<Parameters<typeof FolderForm>[0]>(t.view()!.folderForm, FolderForm)!.props.onSubmit({ folder: "/x", scope: "user" });
+    await until(() => said.length === 1);
+    t.view()!.onRemoveFolder(folder());
+    await until(() => said.length === 2);
+    expect(sent).toEqual([["add", { folder: "/x", scope: "user" }], ["remove", { folder: "/srv/data", scope: "project" }]]);
+    t.unmount();
+  });
+
+  test("a change that stayed on another account names it by its label", async () => {
+    spies.push(spyOn(api, "listHarnesses").mockImplementation((async () => ({ harnesses: [{ id: "first", label: "First account" }], statuses: [] })) as never) as never);
+    spies.push(spyOn(api, "removeClaudeExtRule").mockImplementation((async () => stored({ mirrored: false, writeAccount: "first" })) as never) as never);
+    const t = mount(data({ context: context({ stack: { writeAccount: "first", members: ["first", "h1"], mirrorsSettings: false } }) }));
+    await until(() => t.view() && (api.listHarnesses as unknown as Mock<() => unknown>).mock.calls.length > 0);
+    t.view()!.onRemoveRule(rule());
+    await until(() => said.length === 1);
+    expect(said[0]!.opts.description).toBe("Kept on First account; this stack does not copy rules and hooks.");
+    t.unmount();
+  });
+
+  test("a failure that comes after the tab is gone is said in a toast, a lost answer as one", async () => {
+    let fail!: (e: Error) => void;
+    spies.push(spyOn(api, "removeClaudeExtRule").mockImplementation((() => new Promise((_, r) => { fail = r; })) as never) as never);
+    const t = mount(data());
+    await until(t.view);
+    t.view()!.onRemoveRule(rule());
+    await until(() => fail);
+    t.unmount();
+    fail(UNPARSABLE);
+    await until(() => said.length === 1);
+    expect(said[0]).toMatchObject({ title: "Claude’s settings were not changed", opts: { action: { label: "Show file" } } });
+    expect(words(said[0]!.opts)).toContain("it is not valid JSON");
+
+    const again = mount(data());
+    await until(again.view);
+    const before = fail;
+    again.view()!.onRemoveRule(rule());
+    await until(() => fail !== before);
+    again.unmount();
+    fail(LOST[0]!);
+    await until(() => said.length === 2);
+    expect(said[1]!.title).toBe("Agetor does not know whether this was done");
+  });
+
+  test("an intent is taken, or the window would hand it over for ever", async () => {
+    const intent: ClaudeExtIntent = { kind: "focus", focus: "x" };
+    let taken = 0;
+    const t = mount(data(), { intent, onIntentDone: () => taken++ });
+    await until(() => taken > 0);
+    t.unmount();
+  });
+});
+
+describe("an open form", () => {
+  test("blocks the other form's button, with the reason", () => {
+    const view = (form: "rule" | null) => renderToStaticMarkup(
+      <PermissionsView data={data()} editable form={form} ruleForm={<i>rule form</i>} folderForm={<i>folder form</i>} busy={() => false} onToggleForm={() => {}} onRemoveRule={() => {}} onRemoveFolder={() => {}} />,
+    );
+    const button = (markup: string, id: string) => new RegExp(`<button[^>]*data-testid="claude-ext-permissions-${id}"`).exec(markup)![0];
+    expect(view("rule")).toContain("rule form");
+    expect(view("rule")).not.toContain("folder form");
+    expect(button(view("rule"), "add-folder")).toContain('aria-disabled="true" title="Save or cancel the open form first"');
+    expect(button(view("rule"), "add-rule")).toContain('aria-expanded="true"');
+    expect(button(view(null), "add-folder")).not.toContain("aria-disabled=");
+  });
+});

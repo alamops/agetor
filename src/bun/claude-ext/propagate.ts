@@ -287,7 +287,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
         await reconcile(s, st, false);
       } catch (e) {
         // Marked again, and due at every idle moment anyway.
-        if (!cannot(e)) console.warn(`[agetor:claude-ext] comparing a session's project servers with their approvals failed: ${reason(e)}`);
+        if (!cannot(e) && !notATry(e)) console.warn(`[agetor:claude-ext] comparing a session's project servers with their approvals failed: ${reason(e)}`);
       }
     }
     if (applied) notices.changed(s.harnessId);

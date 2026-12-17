@@ -62,6 +62,7 @@ import {
   type ClaimServerSwitch,
   type ClassifiedEntry,
   type ClaudeCli,
+  type CliFolders,
   type ConfigRead,
   type ExtChange,
   type ExtScope,
@@ -98,7 +99,7 @@ export interface ServersDeps {
   census: Pick<Census, "stored" | "scheduleRefresh">;
   notices: Pick<Notices, "noteStatus">;
   config: Pick<ConfigRead, "readStoredServer">;
-  cli: ClaudeCli;
+  cli: ClaudeCli & Pick<CliFolders, "during">;
   accountWrite: AccountWrite;
   afterChange: AfterChange;
   claimServerSwitch: ClaimServerSwitch;
@@ -343,7 +344,7 @@ function buildRows(input: ListInput): ServerRow[] {
       fingerprint: e.fingerprint,
       state,
       // As written in the file: the user approves what they can see.
-      ...(state === "new" || state === "changed" ? { entry: e.entry } : {}),
+      ...(state === "approved" ? {} : { entry: e.entry }),
       liveConnect: canLive(byName.get(e.name)!),
     };
   };
@@ -624,7 +625,7 @@ export function makeServers(deps: ServersDeps): Servers {
   }
 
   /** A command that could not be run at all is an answer like a failed one: an edit has an entry to put back. */
-  async function claude(at: Place, a: { args: string[]; stdin?: string; env?: Record<string, string>; secrets: string[] }): Promise<CliResult> {
+  async function claude(at: Place, a: { args: string[]; stdin?: string; env?: Record<string, string>; secrets: string[]; restores?: boolean }): Promise<CliResult> {
     try {
       return await cli.run(at.harness, { ...a, ...(at.cwd === undefined ? {} : { cwd: at.cwd }) });
     } catch (err) {
@@ -636,8 +637,9 @@ export function makeServers(deps: ServersDeps): Servers {
   const readStored = (at: Place, name: string): Promise<unknown> => deps.config.readStoredServer(at.harness, at.scope, name, at.cwd);
 
   /** The one way a definition is stored: on stdin, and a client secret in the environment. */
-  async function store(at: Place, { name, definition }: NewServer, clientSecret: string | undefined, secrets: string[]): Promise<CliResult> {
+  async function store(at: Place, { name, definition }: NewServer, clientSecret: string | undefined, secrets: string[], restores = false): Promise<CliResult> {
     const res = await claude(at, {
+      ...(restores ? { restores } : {}),
       args: ["mcp", "add-json", name, "-", "--scope", at.scope, ...(clientSecret === undefined ? [] : ["--client-secret"])],
       stdin: JSON.stringify(definition),
       ...(clientSecret === undefined ? {} : { env: { MCP_CLIENT_SECRET: clientSecret } }),
@@ -703,17 +705,20 @@ export function makeServers(deps: ServersDeps): Servers {
         return;
       }
       const secrets = secretsOf(old, next, clientSecret);
-      // F31: a name that exists is refused, so the old entry goes first.
-      await removeEntry(at, name, secrets);
-      const res = await store(at, { name, definition: next }, clientSecret, secrets);
-      if (res.ok) {
-        note = lostByEdit(name, old, next, clientSecret);
-        return;
-      }
-      const back = await store(at, { name, definition: old as McpServerDefinition }, undefined, secrets);
-      throw claudeFailed(back.ok
-        ? `${res.message}\nThe server was put back as it was. If it used a sign-in, sign in again.${clientIdOf(old) ? `\n${lostClientSecret(name)}` : ""}`
-        : `${res.message}\nThe server could not be put back either, so it is removed: ${back.message}`);
+      // A delete of the task waits for all three commands, and lets the last one run when it has ended the second: else the entry is lost.
+      await cli.during(cwd, async () => {
+        // F31: a name that exists is refused, so the old entry goes first.
+        await removeEntry(at, name, secrets);
+        const res = await store(at, { name, definition: next }, clientSecret, secrets);
+        if (res.ok) {
+          note = lostByEdit(name, old, next, clientSecret);
+          return;
+        }
+        const back = await store(at, { name, definition: old as McpServerDefinition }, undefined, secrets, true);
+        throw claudeFailed(back.ok
+          ? `${res.message}\nThe server was put back as it was. If it used a sign-in, sign in again.${clientIdOf(old) ? `\n${lostClientSecret(name)}` : ""}`
+          : `${res.message}\nThe server could not be put back either, so it is removed: ${back.message}`);
+      });
     });
     if (!changed) return { ok: true, waiting: 0, held: false };
     // A changed project server needs its approval before it can start; the others run their old definition until reconnected (F9).

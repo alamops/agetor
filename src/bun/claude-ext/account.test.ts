@@ -138,6 +138,8 @@ const liveSession = (taskId: string, harnessId: string): ExtSession => ({
 
 function setup(opts: { stack?: ExtStackView; seen?: Record<string, string[]>; live?: ExtSession[]; login?: ClaudeAccountInfo } = {}) {
   const login: Login = { account: opts.login ?? { email: "old@example.invalid" } };
+  /** What Claude's files say when it is not what a new child reports. */
+  const disk: { email?: string | null } = {};
   const children: FakeChild[] = [];
   const holds: { session: ExtSession; until: number }[] = [];
   const stale: (string[] | null)[] = [];
@@ -181,10 +183,11 @@ function setup(opts: { stack?: ExtStackView; seen?: Record<string, string[]>; li
     getHarness: async (id) => (id === "missing" ? null : harness(id, id === "codex" ? "codex" : "claude-code")),
     stackView: async (id) => (opts.stack?.members.includes(id) ? opts.stack : null),
     seenServers: async (id) => (opts.seen?.[id] ?? []).map((serverName) => ({ serverName })),
+    emailOnDisk: () => (disk.email === undefined ? (login.account.email ?? null) : disk.email),
     now: () => clock.now,
   };
   const account = makeAccount(deps);
-  return { account, deps, children, holds, stale, refreshed, restarts, changed, live, clock, login };
+  return { account, deps, children, holds, stale, refreshed, restarts, changed, live, clock, login, disk };
 }
 
 /** Lets every answer that is already decided be taken: the fakes wait on nothing but promises. */
@@ -249,6 +252,58 @@ describe("get", () => {
     for (const c of t.children) c.fail.set("info", new ExtError("ext-no-session", "the session ended"));
     await refusal(t.account.get({ harness: A }), "ext-no-session");
     expect(asked).toBe(-98);
+  });
+
+  test("a sign-in made in a terminal is seen: the child of before is replaced", async () => {
+    const t = setup();
+    await t.account.get({ harness: A });
+    t.login.account = { email: "terminal@example.invalid" };
+    const answer = await t.account.get({ harness: A });
+    expect(answer.account).toEqual({ email: "terminal@example.invalid" });
+    expect(answer.signIn).toBe("none");
+    expect(t.stale).toEqual([[A]]);
+    expect(t.refreshed).toEqual([A]);
+    await t.account.get({ harness: A });
+    expect(t.children).toHaveLength(2);
+
+    // Signed out there.
+    t.login.account = {};
+    expect((await t.account.get({ harness: A })).account).toBeNull();
+    expect(t.children).toHaveLength(3);
+  });
+
+  test("two reads at once after it both answer with the new account", async () => {
+    const t = setup();
+    await t.account.get({ harness: A });
+    t.login.account = { email: "terminal@example.invalid" };
+    const answers = await Promise.all([t.account.get({ harness: A }), t.account.get({ harness: A })]);
+    expect(answers.map((a) => a.account?.email)).toEqual(["terminal@example.invalid", "terminal@example.invalid"]);
+    expect(t.stale).toEqual([[A]]);
+  });
+
+  test("a difference that stays, as with an API key, costs one new child and no more", async () => {
+    const t = setup({ login: { apiKeySource: "ANTHROPIC_API_KEY" } });
+    t.disk.email = "left-over@example.invalid";
+    for (let i = 0; i < 3; i++) expect((await t.account.get({ harness: A })).account).toEqual({ apiKeySource: "ANTHROPIC_API_KEY" });
+    expect(t.children).toHaveLength(2);
+    expect(t.stale).toEqual([[A]]);
+  });
+
+  test("the same address in other capitals is the same account", async () => {
+    const t = setup();
+    t.disk.email = "Old@Example.invalid";
+    await t.account.get({ harness: A });
+    expect(t.stale).toEqual([]);
+  });
+
+  test("while a sign-in is open its child stays, whatever the files say", async () => {
+    const t = setup();
+    const urls = await t.account.startSignIn({ harness: A });
+    t.disk.email = "terminal@example.invalid";
+    expect((await t.account.get({ harness: A })).signIn).toBe("open");
+    expect(t.stale).toEqual([]);
+    await t.account.submitCode({ harness: A }, { code: "good-code-0001", state: stateOf(urls) });
+    expect(t.children[0]!.ops()).toContain("login-code");
   });
 
   test("a claude without the status request says so", async () => {

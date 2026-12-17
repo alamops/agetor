@@ -30,7 +30,7 @@ describe("every manager field", () => {
       }
     });
     test(`${name}: help and error are named by the control, and the error is announced`, () => {
-      const html = renderToStaticMarkup(<Control id="a" label="L" value="" onChange={noop} description="Help" error="Wrong" required disabled />);
+      const html = renderToStaticMarkup(<Control id="a" label="L" value="" onChange={noop} description="Help" error="Wrong" required locked />);
       const control = controlOf(html);
       expect(attr(control, "aria-describedby")).toBe("a-description a-error");
       expect(html).toMatch(/<p id="a-description"[^>]*>Help<\/p>/);
@@ -38,7 +38,8 @@ describe("every manager field", () => {
       expect(attr(control, "aria-invalid")).toBe("true");
       expect(attr(control, "aria-required")).toBe("true");
       expect(html).toContain("(required)");
-      expect(control).toContain('disabled=""');
+      expect(control).toContain('readOnly=""');
+      expect(control).not.toContain('disabled=""');
     });
     test(`${name}: a hidden label is still the control's label`, () => {
       const html = renderToStaticMarkup(<Control id="a" label="Value 1" value="" onChange={noop} hideLabel />);
@@ -70,9 +71,9 @@ describe("every manager field", () => {
 });
 
 describe("each kind", () => {
-  test("text: a plain input by default, a search box or a number on request", () => {
-    const type = (t?: "text" | "search" | "number") => attr(controlOf(renderToStaticMarkup(<ExtTextField label="L" value="" onChange={noop} type={t} />)), "type");
-    expect([type(), type("search"), type("number")]).toEqual(["text", "search", "number"]);
+  test("text: a plain input by default, a search box on request", () => {
+    const type = (t?: "text" | "search") => attr(controlOf(renderToStaticMarkup(<ExtTextField label="L" value="" onChange={noop} type={t} />)), "type");
+    expect([type(), type("search")]).toEqual(["text", "search"]);
   });
   test("code: a fixed-width textarea with the rows it was given", () => {
     const control = controlOf(renderToStaticMarkup(<ExtCodeField label="L" value="" onChange={noop} rows={9} />));

@@ -6,11 +6,13 @@
 const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { LaunchHostOptions } from "./host/launcher.ts";
+import { HostLaunchRefusedError, type LaunchHostOptions } from "./host/launcher.ts";
+import type { ClaudeLaunch } from "./host/protocol.ts";
+import { LaunchCancelledError } from "./launch-wait.ts";
 import { HostRequestLostError } from "./host/client.ts";
-import { ExtError } from "./claude-ext/types.ts";
+import { ExtError, type LaunchHold } from "./claude-ext/types.ts";
 import { readStubExtEvents } from "./fixtures/claude/index.ts";
 import { rejectionOf } from "./rejection-test-util.ts";
 import { snapshotTestEnv } from "./test-data-dir.ts";
@@ -28,8 +30,9 @@ afterAll(restoreEnv);
 /** Every `sessionIdle`, beside what the orchestrator does with the other hooks. */
 const idles: string[] = [];
 const ended: string[] = [];
+let before: ReturnType<typeof driver.setSdkDriverHooks>;
 beforeAll(() => {
-  const before = driver.setSdkDriverHooks({ openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} });
+  before = driver.setSdkDriverHooks({ openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} });
   driver.setSdkDriverHooks({
     ...before,
     sessionEnded: (taskId) => void ended.push(taskId),
@@ -38,8 +41,9 @@ beforeAll(() => {
       before.sessionIdle?.(taskId);
     },
   });
-  return () => void driver.setSdkDriverHooks(before);
 });
+// The next file of this process has the orchestrator's own again.
+afterAll(() => void driver.setSdkDriverHooks(before));
 const endedOf = (taskId: string): number => ended.filter((t) => t === taskId).length;
 const idlesOf = (taskId: string): number => idles.filter((t) => t === taskId).length;
 const viewOf = (taskId: string) => driver.liveSdkSessionsView().find((s) => s.taskId === taskId);
@@ -239,14 +243,16 @@ describe.skipIf(WINDOWS_SKIP)("requests of MCP servers with no run to own a card
 });
 
 describe.skipIf(WINDOWS_SKIP)("the launch hold", () => {
-  const launchWith = async (extHold: unknown): Promise<NonNullable<LaunchHostOptions["claude"]>> => {
-    let options: LaunchHostOptions | null = null;
-    const args = { taskId: "t-hold", runId: "r-hold", messageId: "m", prompt: "p", cwd: ROOT, claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session: { id: crypto.randomUUID(), resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {}, ...(extHold ? { extHold } : {}) };
+  /** What the launcher does with the Claude options, as its last step. */
+  const claudeOf = async ({ claude }: LaunchHostOptions): Promise<ClaudeLaunch> => (typeof claude === "function" ? await claude() : claude!);
+  const launchWith = async (hold: LaunchHold | undefined): Promise<ClaudeLaunch> => {
+    let claude: ClaudeLaunch | null = null;
+    const args = { taskId: "t-hold", runId: "r-hold", messageId: "m", prompt: "p", cwd: ROOT, claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session: { id: crypto.randomUUID(), resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {}, ...(hold ? { extHold: async () => hold } : {}) };
     await driver.launchHostParked(args as never, (async (o: LaunchHostOptions) => {
-      options = o;
+      claude = await claudeOf(o);
       return { id: "h", outcome: "launched" };
     }) as never);
-    return options!.claude!;
+    return claude!;
   };
 
   test("the spawn arguments carry it into the launch options: what is held, and strict", async () => {
@@ -258,5 +264,43 @@ describe.skipIf(WINDOWS_SKIP)("the launch hold", () => {
     const none = await launchWith(undefined);
     expect(none.settings).not.toHaveProperty("disabledMcpjsonServers");
     expect(none.extraArgs ?? {}).not.toHaveProperty("strict-mcp-config");
+  });
+
+  test("it is asked by the launcher's last step and not by a refused try, the transcript's end is taken after it, and a Stop during it starts nothing", async () => {
+    const { jsonlPathFor } = await import("./claude-session-path.ts");
+    const session = { id: crypto.randomUUID(), resume: true };
+    const transcript = jsonlPathFor(ROOT, session.id, CONFIG);
+    mkdirSync(path.dirname(transcript), { recursive: true });
+    writeFileSync(transcript, `${JSON.stringify({ type: "user", uuid: "old" })}\n`);
+    const base = { taskId: "t-tries", runId: "r-tries", messageId: "m", prompt: "p", cwd: ROOT, claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {} };
+    let tries = 0;
+    let asked = 0;
+    const started: ClaudeLaunch[] = [];
+    const launch = (async (o: LaunchHostOptions) => {
+      tries += 1;
+      expect(asked).toBe(0);
+      if (tries < 3) throw new HostLaunchRefusedError("host-alive", "h-old");
+      started.push(await claudeOf(o));
+      return { id: "h", outcome: "launched" };
+    }) as never;
+    const extHold = async (): Promise<LaunchHold> => {
+      asked += 1;
+      // The last line of the agent that was in the way.
+      appendFileSync(transcript, `${JSON.stringify({ type: "assistant", uuid: "late" })}\n`);
+      return { settings: { disabledMcpjsonServers: ["acme"] }, strict: false, pending: [] };
+    };
+    const { parkAt } = await driver.launchHostParked({ ...base, extHold } as never, launch, { sleep: async () => {} });
+    expect([tries, asked]).toEqual([3, 1]);
+    expect(parkAt).toBe(statSync(transcript).size);
+    expect(started).toMatchObject([{ settings: { disabledMcpjsonServers: ["acme"] }, transcriptStart: parkAt }]);
+
+    let stopped = false;
+    const stopping = async (): Promise<LaunchHold> => {
+      stopped = true;
+      return { settings: {}, strict: false, pending: [] };
+    };
+    asked = 0;
+    expect(await rejectionOf(driver.launchHostParked({ ...base, extHold: stopping, launchCancelled: () => stopped } as never, launch))).toBeInstanceOf(LaunchCancelledError);
+    expect(started).toHaveLength(1);
   });
 });
