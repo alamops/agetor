@@ -451,6 +451,8 @@ export interface ExtChangeResult extends ExtOk {
   waiting: number;
   /** The stored change waits for the user's choice, because taking it costs the cached conversation ("Apply now" / "From the next session"). */
   held: boolean;
+  /** The change was made, and something about it is left for the user to know. */
+  note?: string;
 }
 
 /** An edit of a settings file: a rule, folder, hook or skill switch. */
@@ -722,6 +724,8 @@ export interface CensusHidden {
   server: string;
   /** Chosen by the user, not matched by address. */
   picked: boolean;
+  /** The address the plugin's server shared with the connector (`normalizeMcpUrl`). None for a picked entry, and for one stored before addresses were. */
+  address?: string;
 }
 /** What the last check for duplicate connectors found on an account. */
 export interface CensusRecord {
@@ -820,6 +824,8 @@ export interface PluginOption {
   /** Never sent back: `value` is absent and the form starts empty. */
   sensitive: boolean;
   configured: boolean;
+  /** The only values it takes; absent when it takes any. */
+  choices?: string[];
   value?: PluginOptionValue;
   default?: PluginOptionValue;
 }
@@ -830,6 +836,13 @@ export interface PluginOptionsResponse {
 export interface PluginOptionsRequest {
   /** Only the options to change: one that is left out keeps its stored value. */
   values: Record<string, PluginOptionValue>;
+}
+export interface PluginOptionsSaveResponse extends ExtChangeResult {
+  /**
+   * Accounts of the stack that did not take the sensitive values. Claude keeps those in each account's own secure storage, so
+   * they are saved on every account and not copied. Absent when all of them did, or none was needed.
+   */
+  notSaved?: { harnessId: string; label: string; message: string }[];
 }
 
 export interface MarketplaceAddRequest {
@@ -864,6 +877,8 @@ export interface SkillRow {
 export interface SkillsResponse {
   context: ExtContext;
   skills: SkillRow[];
+  /** Settings files that could not be read: the switches they hold are not in the list. */
+  problems: ExtFileProblem[];
 }
 export interface SkillCreateRequest {
   /** `[a-z0-9-]`. */
@@ -987,6 +1002,8 @@ export interface HooksResponse {
   events: HookEventInfo[];
   /** `disableAllHooks` is set somewhere: the list is right and nothing runs. */
   allDisabled: boolean;
+  /** A company policy lets only managed hooks, or those and plugins' hooks, run: the user's own are listed and do not. Null: no such policy, or no session said. */
+  policyOnly: "managed" | "plugins" | null;
   problems: ExtFileProblem[];
 }
 export interface HookAddRequest extends HookEntry {
@@ -1087,7 +1104,7 @@ export interface ClaudeExtRoutes {
   "POST /claude-ext/plugins/:id/disable": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
   "POST /claude-ext/plugins/:id/uninstall": { body: PluginScopeRequest; response: ExtReply<ExtChangeResult> };
   "GET /claude-ext/plugins/:id/options": { body: undefined; response: PluginOptionsResponse };
-  "PUT /claude-ext/plugins/:id/options": { body: PluginOptionsRequest; response: ExtReply<ExtChangeResult> };
+  "PUT /claude-ext/plugins/:id/options": { body: PluginOptionsRequest; response: ExtReply<PluginOptionsSaveResponse> };
   "POST /claude-ext/marketplaces": { body: MarketplaceAddRequest; response: ExtReply<MarketplaceAddResponse> };
   "DELETE /claude-ext/marketplaces/:name": { body: undefined; response: ExtReply<ExtChangeResult> };
   "POST /claude-ext/marketplaces/:name/update": { body: undefined; response: ExtReply<ExtChangeResult> };

@@ -22,6 +22,7 @@ const STDERR_CAP_BYTES = 64 * 1024;
 /** How long the output of a `claude` that has exited is waited for: something it left running can hold the pipe open. */
 const DRAIN_MS = 2_000;
 const MESSAGE_MAX_CHARS = 2_000;
+const TEXT_MAX_CHARS = 64 * 1024;
 
 export interface ClaudeCliDeps {
   /** `agents.ts`, which imports this folder: handed in, or loaded when a command runs. */
@@ -101,13 +102,14 @@ function parseAnswer(stdout: string): unknown {
   return undefined;
 }
 
-/** The scope a command works on: `--scope x`, `--scope=x` or `-s x`. `mcp add…` without one means `local`. */
+/** The scope a command works on: `--scope x`, `--scope=x` or `-s x`. `mcp add…` without one means `local`, and with `--web` the claude.ai account. */
 function scopeOf(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
     if (arg === "--") break;
     if (arg === "--scope" || arg === "-s") return args[i + 1];
     if (arg.startsWith("--scope=")) return arg.slice("--scope=".length);
+    if (arg === "--web") return undefined;
   }
   return args[0] === "mcp" && args[1]?.startsWith("add") ? "local" : undefined;
 }
@@ -155,7 +157,8 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli {
       }
       const scrub = (text: string): string => scrubSecrets(text, a.secrets ?? []);
       // Before and after: a secret can hold a character that is stripped, and an escape sequence can stand inside one.
-      const show = (text: string): string => cutTo(scrub(stripControls(scrub(text), true)).trim(), MESSAGE_MAX_CHARS);
+      // Cut first, to far more than is kept: scrubbing megabytes would hold up the core, and a secret cut in half is beyond `max`.
+      const show = (text: string, max = MESSAGE_MAX_CHARS): string => cutTo(scrub(stripControls(scrub(cutTo(text, 2 * TEXT_MAX_CHARS)), true)).trim(), max);
 
       const agents = deps.harnessEnv && deps.resolveBin ? null : await import("../agents.ts");
       const harnessEnv = deps.harnessEnv ?? agents!.harnessEnv;
@@ -200,7 +203,8 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli {
         const text = ok
           ? answer || (json === undefined ? stdout : "")
           : answer || errors.text().trim() || (json === undefined ? stdout.trim() : "") || `Claude Code ended with exit code ${exitCode}.`;
-        return { ok, exitCode, ...(json === undefined ? {} : { json }), message: show(text) };
+        const printed = ok && !a.args.includes("--json") ? { text: show(stdout, TEXT_MAX_CHARS) } : {};
+        return { ok, exitCode, ...(json === undefined ? {} : { json }), message: show(text), ...printed };
       } finally {
         out.cancel();
         errors.cancel();

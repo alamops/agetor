@@ -498,6 +498,11 @@ export async function hostMain(argv: string[]): Promise<number> {
     setDisclaimSwitch(false);
     return await (await import("./claude-usage.ts")).runClaudeUsage(argv.slice(1));
   }
+  // `ext-session`: a child that answers the extensions manager for an account with no live task session, over stdin and stdout.
+  if (argv[0] === "ext-session") {
+    setDisclaimSwitch(false); // as for `usage`
+    return await (await import("./claude-ext-session.ts")).runClaudeExtSession();
+  }
   const args = parseHostArgv(argv);
   if (typeof args === "string") {
     process.stderr.write(`agent host: ${args}\n`);

@@ -98,7 +98,7 @@ function outputFromResponse(response: unknown): ClaudeUsageOutput {
  * The SDK starts `claude` through this, so it is started like every other child: `coreSpawn`, with its scrubbed
  * environment and the refusal of a real agent CLI under test (S75). The SDK's own spawn has neither.
  */
-function spawnThroughCore(o: SpawnOptions): SpawnedProcess {
+export function spawnThroughCore(o: SpawnOptions): SpawnedProcess {
   const proc = coreSpawn([o.command, ...o.args], {
     ...(o.cwd ? { cwd: o.cwd } : {}),
     env: o.env as Record<string, string>,

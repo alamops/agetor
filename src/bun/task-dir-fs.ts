@@ -2,6 +2,7 @@
 // runs in), done on behalf of the core: `@`-mention resolution, the
 // `.claude/settings.local.json` cleanup (hook-installer.ts, and the
 // multi-repository workspace-root teardown), the cursor plan-file write, the
+// skill folders the Claude extensions manager installs, the
 // "does the worktree still exist" check and the "is there a `.git` entry"
 // check before a workspace child is cleared (D25).
 //
@@ -16,7 +17,7 @@
 // to probe, or provoke permission prompts for, places it cannot reach on its
 // own. So whenever the disclaim switch is on (`disclaimEnabled()`), every
 // touch runs in a short-lived DISCLAIMED child of Apple system tools
-// (`/bin/sh`, `/usr/bin/stat`, `/bin/realpath`, `/bin/cat`, `/bin/mkdir`,
+// (`/bin/sh`, `/usr/bin/stat`, `/bin/realpath`, `/bin/cat`, `/bin/cp`, `/bin/mkdir`,
 // `/bin/mv`, `/bin/chmod`, `/bin/rm`, `/bin/rmdir`). That child is responsible for itself, so it has
 // exactly the access any self-responsible process has, which is what the
 // agent can already get by running the disclaim helper itself. When disclaim is
@@ -56,6 +57,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { disclaimEnabled } from "./disclaim.ts";
@@ -580,6 +582,158 @@ export async function writeTaskDirFileAtomic(
   });
   if (r.completed && r.code === 0) return;
   throw new Error(describeFailure(r, `write ${file}`));
+}
+
+// ---------------------------------------------------------------------------
+// copy folders in
+// ---------------------------------------------------------------------------
+
+/**
+ * `$1` the folder to copy from, `$2` the temp folder's name, `$3` how many of the names after `$4` (the project folder) are the
+ * path below it, then the folders to copy. Answers `L <n>` when the n-th part of the path is a link, `X <n>` when the n-th
+ * folder is there already, `O` when all are in place.
+ *
+ * Each step into the path is a `cd -P` from the folder before it, which must end below that folder: a link swapped in between
+ * the check and the step leads nowhere. Everything after that is relative to the folder the shell stands in. The copies are
+ * made one level down in the temp folder, where nothing looks for them, and `mv` (a rename) puts each in place whole: it
+ * refuses a folder that is there by now. `chmod +rX` with no "who" gives what the umask allows, as for any new file.
+ */
+const COPY_TREE_SCRIPT = `
+from=$1
+tmp=$2
+depth=$3
+cd -P -- "$4" || exit 10
+shift 4
+at=\${PWD%/}
+i=0
+while [ "$i" -lt "$depth" ]; do
+  if [ -L "./$1" ]; then echo "L $i"; exit 0; fi
+  [ -d "./$1" ] || /bin/mkdir "./$1" || exit 11
+  cd -P "./$1" || exit 10
+  case "$PWD" in "$at"/*) ;; *) echo "L $i"; exit 0 ;; esac
+  at=$PWD
+  shift
+  i=$((i + 1))
+done
+i=0
+for n in "$@"; do
+  if [ -e "./$n" ] || [ -L "./$n" ]; then echo "X $i"; exit 0; fi
+  i=$((i + 1))
+done
+/bin/mkdir -m 700 "./$tmp" || exit 12
+for n in "$@"; do
+  if ! /bin/cp -R "$from/$n" "./$tmp/$n"; then /bin/rm -rf "./$tmp"; exit 13; fi
+done
+/bin/chmod -R +rX "./$tmp"
+i=0
+for n in "$@"; do
+  if ! /bin/mv -f "./$tmp/$n" ./; then
+    j=0
+    for m in "$@"; do
+      [ "$j" -lt "$i" ] || break
+      /bin/rm -rf "./$m"
+      j=$((j + 1))
+    done
+    /bin/rm -rf "./$tmp"
+    if [ -e "./$n" ] || [ -L "./$n" ]; then echo "X $i"; exit 0; fi
+    exit 14
+  fi
+  i=$((i + 1))
+done
+/bin/rm -rf "./$tmp"
+echo O
+`;
+
+export type TaskDirCopyResult =
+  | { kind: "ok" }
+  /** Nothing was copied: an entry with this name is there already. */
+  | { kind: "exists"; name: string }
+  /** Nothing was copied: this part of the path is a symbolic link. */
+  | { kind: "link"; path: string };
+
+function isPlainName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+}
+
+/** Copies regular files and folders only; `copyFile` keeps "executable" and the umask decides the rest. */
+async function copyFolder(from: string, to: string): Promise<void> {
+  await mkdir(to);
+  for (const e of await readdir(from, { withFileTypes: true })) {
+    const [src, dest] = [path.join(from, e.name), path.join(to, e.name)];
+    if (e.isDirectory()) await copyFolder(src, dest);
+    else if (e.isFile()) {
+      await copyFile(src, dest);
+      chmodSync(dest, ((await stat(src)).mode & 0o111 ? 0o777 : 0o666) & ~process.umask());
+    } else throw new Error(`not a file or a folder: ${src}`);
+  }
+}
+
+async function copyTreeInProcess(from: string, root: string, into: readonly string[], names: readonly string[]): Promise<TaskDirCopyResult> {
+  let at = root;
+  for (const part of into) {
+    at = path.join(at, part);
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) return { kind: "link", path: at };
+    if (!st) mkdirSync(at);
+  }
+  const there = (name: string) => lstatSync(path.join(at, name), { throwIfNoEntry: false }) !== undefined;
+  const taken = names.find(there);
+  if (taken !== undefined) return { kind: "exists", name: taken };
+  const tmp = path.join(at, `.agetor-tmp-${randomUUID()}`);
+  const placed: string[] = [];
+  try {
+    mkdirSync(tmp, { mode: 0o700 });
+    for (const name of names) await copyFolder(path.join(from, name), path.join(tmp, name));
+    for (const name of names) {
+      try {
+        await rename(path.join(tmp, name), path.join(at, name));
+      } catch (err) {
+        for (const done of placed) await rm(path.join(at, done), { recursive: true, force: true });
+        if (there(name)) return { kind: "exists", name };
+        throw err;
+      }
+      placed.push(name);
+    }
+    return { kind: "ok" };
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Copy the folders `names` of `from` into `<root>/<into…>`, whole or not at all. `from` is a folder of Agetor's own that holds
+ * only regular files and folders. The path below `root` is made when it is missing and never followed through a link, so the
+ * copies land in the project itself; an entry that has one of the names already is never touched. The copies get the permissions
+ * a new file gets, executables stay executable. Throws an Error with a useful message when it could not be done.
+ */
+export async function copyTreeIntoTaskDir(a: {
+  from: string;
+  root: string;
+  into: readonly string[];
+  names: readonly string[];
+}): Promise<TaskDirCopyResult> {
+  const from = path.resolve(a.from);
+  if (!a.root || a.root.includes("\0")) throw new Error("copy: invalid path");
+  const root = path.resolve(a.root);
+  const what = `copy into ${path.join(root, ...a.into)}`;
+  if (a.names.length === 0 || ![...a.into, ...a.names].every(isPlainName)) throw new Error("copy: invalid folder name");
+
+  if (!disclaimEnabled()) {
+    try {
+      return await copyTreeInProcess(from, root, a.into, a.names);
+    } catch (err) {
+      throw new Error(`${what}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const args = [from, `.agetor-tmp-${randomUUID()}`, String(a.into.length), root, ...a.into, ...a.names];
+  const r = await runScript(COPY_TREE_SCRIPT, args, { maxStdout: 64 });
+  if (!r.completed || r.code !== 0) throw new Error(describeFailure(r, what));
+  const [token, index] = new TextDecoder().decode(r.stdout).trim().split(" ");
+  if (token === "O") return { kind: "ok" };
+  if (token === "X" && a.names[Number(index)] !== undefined) return { kind: "exists", name: a.names[Number(index)]! };
+  if (token === "L") return { kind: "link", path: path.join(root, ...a.into.slice(0, Number(index) + 1)) };
+  throw new Error(`${what}: unexpected helper output`);
 }
 
 // ---------------------------------------------------------------------------

@@ -69,11 +69,15 @@ export interface ExtSessions {
   turnOpen(session: ExtSession): boolean;
   /** At least one finished turn. */
   hasConversation(session: ExtSession): boolean;
-  /** A sign-in is open until then; 0 clears it. */
-  holdOpen(session: ExtSession, untilMs: number): void;
+  /** A sign-in is open until then; 0 clears it. `owner` tells two sign-ins on one session apart (a server's and the account's):
+   *  clearing one leaves the other. Harmless on a session that is closed. */
+  holdOpen(session: ExtSession, untilMs: number, owner: "account" | `server:${string}`): void;
   close(session: ExtSession): Promise<void>;
   closeForTask(taskId: string): Promise<void>;
   closeForHarness(harnessId: string): Promise<void>;
+  /** The configuration these children read has changed: each manager child of the accounts (null: of every account) is not handed
+   *  out again, and is closed once nothing is being asked of it and no sign-in is open on it. `except`: the one the change was made in. */
+  staleChildren(harnessIds: string[] | null, except?: ExtSession): void;
 }
 
 /* ── What may start (launch-hold.ts, approvals.ts, census.ts) ───────────── */
@@ -98,7 +102,11 @@ export interface ClassifiedEntry {
 }
 
 export interface Approvals {
-  chainFor(cwd: string, harness: Harness): Promise<ClassifiedEntry[] | "unknown">;
+  /**
+   * Always read anew, except with `recentMs`: then a read that ended less than that ago, or one under way, may answer. Only for
+   * showing something, never for deciding what may start.
+   */
+  chainFor(cwd: string, harness: Harness, o?: { recentMs?: number }): Promise<ClassifiedEntry[] | "unknown">;
   approve(scope: ExtScope, a: { name: string; folder: string; fingerprint: string }): Promise<void>;
   reject(scope: ExtScope, a: { name: string; folder: string; fingerprint: string }): Promise<void>;
   reconcileSession(s: ExtSession, o: { userAsked: boolean }): Promise<{ waiting: number }>;
@@ -107,14 +115,21 @@ export interface Approvals {
   /** The only way Agetor reconnects a server. Throws `ext-changed` for a definition that is not approved. */
   guardedReconnect(s: ExtSession, name: string): Promise<void>;
   mayEnable(s: ExtSession, name: string): Promise<boolean>;
+  /** The files may have changed: no read from before this answers a `recentMs` any more. */
+  forgetRecent(): void;
 }
 
 export interface Census {
   stored(harnessId: string): Promise<CensusRecord | null>;
   /** One at a time per account. */
   run(harnessId: string): Promise<CensusRecord>;
-  /** True: a duplicate was added. */
+  /**
+   * True: this session runs without a plugin's server because a connector has its address, so "Restart session" helps. Whether
+   * the record knew of it already does not matter. One that is new is added to the record.
+   */
   noteLiveStatus(s: ExtSession, rows: McpStatusRow[]): Promise<boolean>;
+  /** The task has a new process, or is gone: what was worked out for its session before says nothing about it. */
+  forgetSession(taskId: string): void;
   pick(harnessId: string, server: string, connector: string): Promise<void>;
   scheduleRefresh(harnessId: string): void;
 }
@@ -137,9 +152,12 @@ export interface ConfigRead {
 }
 
 export interface ClaudeCli {
-  /** Runs one `claude` subcommand for an account. `secrets` are removed from `message`, which is safe to show. */
+  /**
+   * Runs one `claude` subcommand for an account. `secrets` are removed from `message` and `text`, which are safe to show.
+   * `text`: what a command that worked printed, when `args` asks for no `--json`; `message` is a short version of it.
+   */
   run(harness: Harness, a: { args: string[]; stdin?: string; env?: Record<string, string>; cwd?: string; secrets?: string[] })
-    : Promise<{ ok: boolean; exitCode: number; json?: any; message: string }>;
+    : Promise<{ ok: boolean; exitCode: number; json?: any; message: string; text?: string }>;
 }
 
 /**

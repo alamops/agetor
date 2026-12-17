@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { disclaimEnabled, getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
 import {
+  copyTreeIntoTaskDir,
   readTaskDirFile,
   resolveAtPathsInTaskDir,
   taskDirExists,
@@ -432,6 +433,101 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         const f = path.join(d, "rt.json");
         await writeTaskDirFileAtomic(f, '{"x":"é"}');
         expect(await readTaskDirFile(f, 100)).toEqual({ kind: "ok", text: '{"x":"é"}' });
+      });
+    });
+
+    describe.skipIf(AGETOR_WINDOWS_SKIP)("copyTreeIntoTaskDir", () => {
+      const INTO = [".claude", "skills"];
+
+      /** Two folders as the core keeps them: readable by nobody else. */
+      function source(): string {
+        const from = freshDir("from $x");
+        mkdirSync(path.join(from, "one", "sub dir"), { recursive: true });
+        mkdirSync(path.join(from, "two"));
+        writeFileSync(path.join(from, "one", "SKILL.md"), "first\n", { mode: 0o600 });
+        writeFileSync(path.join(from, "one", "sub dir", "-run\n.sh"), "#!/bin/sh\n", { mode: 0o700 });
+        writeFileSync(path.join(from, "two", "SKILL.md"), "second\n", { mode: 0o600 });
+        return from;
+      }
+      const bits = (f: string) => (statSync(f).mode & 0o777).toString(8);
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("copies whole folders, makes the path, gives the permissions a new file gets", async () => {
+        useMode(mode);
+        const d = freshDir("cp");
+        expect(await copyTreeIntoTaskDir({ from: source(), root: d, into: INTO, names: ["one", "two"] })).toEqual({ kind: "ok" });
+        if (mode === "disclaimed") expect(stubLines()).toEqual(["/bin/sh"]);
+        else expect(stubLines()).toEqual([]);
+        const skills = path.join(d, ...INTO);
+        expect(readdirSync(skills).sort()).toEqual(["one", "two"]);
+        expect(readFileSync(path.join(skills, "two", "SKILL.md"), "utf8")).toBe("second\n");
+        expect(readFileSync(path.join(skills, "one", "sub dir", "-run\n.sh"), "utf8")).toBe("#!/bin/sh\n");
+        writeFileSync(path.join(d, "plain"), "x");
+        mkdirSync(path.join(d, "plain-dir"));
+        expect(bits(path.join(skills, "one", "SKILL.md"))).toBe(bits(path.join(d, "plain")));
+        expect(bits(path.join(skills, "one"))).toBe(bits(path.join(d, "plain-dir")));
+        expect(bits(path.join(skills, "one", "sub dir", "-run\n.sh"))).toBe(bits(path.join(d, "plain-dir")));
+      });
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a name that is taken by anything stops the whole copy", async () => {
+        useMode(mode);
+        const from = source();
+        for (const make of [
+          (p: string) => mkdirSync(p),
+          (p: string) => writeFileSync(p, "mine"),
+          (p: string) => symlinkSync(path.join(root, "nowhere"), p),
+        ]) {
+          const d = freshDir("cp");
+          const skills = path.join(d, ...INTO);
+          mkdirSync(skills, { recursive: true });
+          make(path.join(skills, "two"));
+          expect(await copyTreeIntoTaskDir({ from, root: d, into: INTO, names: ["one", "two"] })).toEqual({ kind: "exists", name: "two" });
+          expect(readdirSync(skills)).toEqual(["two"]);
+        }
+      });
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a link on the way is refused and nothing is written behind it", async () => {
+        useMode(mode);
+        const from = source();
+        for (const linked of [[".claude"], INTO]) {
+          const d = freshDir("cp");
+          const outside = freshDir("outside");
+          const link = path.join(d, ...linked);
+          mkdirSync(path.dirname(link), { recursive: true });
+          symlinkSync(outside, link);
+          expect(await copyTreeIntoTaskDir({ from, root: d, into: INTO, names: ["one"] })).toEqual({ kind: "link", path: link });
+          expect(readdirSync(outside)).toEqual([]);
+        }
+        // One that stays in the project is a link too.
+        const d = freshDir("cp");
+        const beside = path.join(d, INTO[0]!, "beside");
+        mkdirSync(beside, { recursive: true });
+        symlinkSync("beside", path.join(d, ...INTO));
+        expect(await copyTreeIntoTaskDir({ from, root: d, into: INTO, names: ["one"] })).toEqual({ kind: "link", path: path.join(d, ...INTO) });
+        expect(readdirSync(beside)).toEqual([]);
+      });
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a copy that fails leaves nothing behind", async () => {
+        useMode(mode);
+        const d = freshDir("cp");
+        await expect(copyTreeIntoTaskDir({ from: source(), root: d, into: INTO, names: ["one", "gone"] })).rejects.toThrow(/copy into/);
+        expect(readdirSync(path.join(d, ...INTO))).toEqual([]);
+      });
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a project folder that is gone is an error, and it is not made again", async () => {
+        useMode(mode);
+        const gone = path.join(freshDir("cp"), "gone");
+        await expect(copyTreeIntoTaskDir({ from: source(), root: gone, into: INTO, names: ["one"] })).rejects.toThrow();
+        expect(existsSync(gone)).toBe(false);
+      });
+
+      test.skipIf(AGETOR_WINDOWS_SKIP)("names that are not one plain name are refused", async () => {
+        useMode(mode);
+        const [from, d] = [source(), freshDir("cp")];
+        for (const names of [[], [".."], ["a/b"], [""], ["one", "."], ["x\0"]]) {
+          await expect(copyTreeIntoTaskDir({ from, root: d, into: INTO, names })).rejects.toThrow("invalid folder name");
+        }
+        await expect(copyTreeIntoTaskDir({ from, root: d, into: [".."], names: ["one"] })).rejects.toThrow("invalid folder name");
+        expect(readdirSync(d)).toEqual([]);
       });
     });
   });

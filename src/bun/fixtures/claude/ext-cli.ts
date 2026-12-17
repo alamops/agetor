@@ -491,25 +491,38 @@ function resolveMarketplace(address: string): { source: Obj; folder: string; cop
   return { source: /^[\w.-]+\/[\w.-]+$/.test(address) ? { source: "github", repo: address } : { source: "git", url: address }, folder, copy: true };
 }
 
+/** The scopes whose settings file, as seen from the working folder, declares this marketplace. */
+const declaredIn = (name: string): Scope[] => SCOPES.filter((s) => Object.hasOwn(obj(readJson(settingsPath(s, cwd))?.extraKnownMarketplaces), name));
+
+/** Declared in the settings file of `--scope` (default user): for the other two, one of the working folder. */
 function marketplaceAdd(p: Parsed): PluginResult {
+  const scope = scopeOf(p) ?? "user";
   const { source, folder, copy } = resolveMarketplace(need(p, 0, "source"));
   const name = readJson(catalogPath(folder))?.name;
   if (typeof name !== "string") throw new Failure(`Failed to add marketplace: no .claude-plugin/marketplace.json in ${folder}`, { failureCode: "invalid_marketplace" });
   const installLocation = copy ? path.join(configDir(), "plugins", "marketplaces", name) : folder;
   if (copy) cpSync(folder, installLocation, { recursive: true });
   editJson(knownPath(), (known) => (known[name] = { source, installLocation, lastUpdated: new Date().toISOString() }));
-  editJson(userSettings(), (s) => (s.extraKnownMarketplaces = { ...obj(s.extraKnownMarketplaces), [name]: { source } }));
-  return { marketplace: name, message: `Successfully added marketplace: ${name} (declared in user settings)` };
+  editJson(settingsPath(scope, cwd), (s) => (s.extraKnownMarketplaces = { ...obj(s.extraKnownMarketplaces), [name]: { source } }));
+  return { marketplace: name, message: `Successfully added marketplace: ${name} (declared in ${scope} settings)` };
 }
 
-/** Takes the plugins that came from it along, as the real one does. */
+/**
+ * Takes the plugins that came from it along, and its declaration out of every scope the working folder sees (an emptied
+ * `extraKnownMarketplaces` stays). One in a folder that is not this one is left behind, and the answer is "ok" all the same.
+ * With `--scope` only that scope's goes; that the marketplace stays known while another scope declares it is NOT MEASURED.
+ */
 function marketplaceRemove(p: Parsed): PluginResult {
   const name = need(p, 0, "name");
   const folder = marketplaceFolder(name);
+  const only = scopeOf(p);
+  for (const scope of declaredIn(name)) {
+    if (only === undefined || scope === only) editJson(settingsPath(scope, cwd), (s) => delete obj(s.extraKnownMarketplaces)[name]);
+  }
+  if (declaredIn(name).length > 0) return { marketplace: name, message: `Successfully removed marketplace: ${name} (from ${only} settings)` };
   const gone = installedPlugins(cwd).filter((i) => i.marketplace === name);
   for (const it of gone) removePlugin(it, false);
   editJson(knownPath(), (known) => delete known[name]);
-  editJson(userSettings(), (s) => delete obj(s.extraKnownMarketplaces)[name]);
   if (folder.startsWith(configDir())) rmSync(folder, { recursive: true, force: true });
   const also = gone.length === 0 ? "" : `\nAlso uninstalled ${gone.length} plugin from this marketplace:\n${gone.map((i) => `  ${i.id}\n`).join("")}To use a plugin again, add the marketplace back and reinstall the plugin.`;
   return { marketplace: name, message: `Successfully removed marketplace: ${name}${also}` };

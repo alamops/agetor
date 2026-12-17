@@ -123,6 +123,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run against the stub", () => {
     expect(failed.message).toBe(failed.json.message);
   });
 
+  test("a connector belongs to the account, so adding one needs no folder", async () => {
+    const { harness, dir } = account();
+    await cli.run(harness, { args: ["mcp", "add", "--web", "notes", "https://notes.example.invalid/mcp"] });
+    expect(readStubCommands(dir)).toHaveLength(1);
+  });
+
   test("a change of scope local or project is refused in the neutral folder, before anything starts", async () => {
     const { harness, dir } = account();
     for (const args of [["mcp", "add-json", "a", "-", "--scope", "project"], ["mcp", "add-json", "a", "-", "--scope=local"], ["mcp", "add-json", "a", "-", "-s", "local"], ["mcp", "add-json", "a", "-"], ["plugin", "install", "a@b", "--scope", "project"]]) {
@@ -147,7 +153,23 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", 
     expect((await run(`echo '{"a": 1}'`)).json).toEqual({ a: 1 });
     expect((await run(`echo 'Updating 3 things'; echo '{"a": 1}'; echo '{"a": 2}'; echo 'done'; echo 7`)).json).toEqual({ a: 2 });
     const plain = await run("echo 'all good'");
-    expect(plain).toEqual({ ok: true, exitCode: 0, message: "all good" });
+    expect(plain).toEqual({ ok: true, exitCode: 0, message: "all good", text: "all good" });
+  });
+
+  test("without --json the whole text comes back: lines kept, no escape sequence, no secret, up to 64 KB", async () => {
+    const lines = `i=0; while [ $i -lt 100 ]; do echo "line $i of a long text about nothing"; i=$((i+1)); done`;
+    const res = await run(`printf '\\033[1mTitle\\033[0m with abcd1234efgh\\n\\n'; ${lines}; echo '{"a": 1}'; echo end`, {}, ["abcd1234efgh"]);
+    const text = res.text!.split("\n");
+    expect(text.slice(0, 3)).toEqual(["Title with •••", "", "line 0 of a long text about nothing"]);
+    // A line that happens to be JSON takes nothing away from it.
+    expect(text.slice(-3)).toEqual(["line 99 of a long text about nothing", '{"a": 1}', "end"]);
+    expect(res.text!.length).toBeGreaterThan(2000);
+    const long = await run(`head -c 300000 /dev/zero | tr '\\0' x`);
+    expect(long.text).toHaveLength(64 * 1024);
+    expect(long.message).toHaveLength(2000);
+    expect((await run("echo no; exit 1")).text).toBeUndefined();
+    const json = await makeClaudeCli().run(scripted(`echo '{"a": 1}'`), { args: ["plugin", "x", "--json"] });
+    expect(json).toEqual({ ok: true, exitCode: 0, json: { a: 1 }, message: "" });
   });
 
   test("outcome 'failed' is a failure with exit code 0, and exit code 3 is one with any JSON", async () => {

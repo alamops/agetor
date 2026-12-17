@@ -94,6 +94,8 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/launcher.test.ts": 11,
   "src/bun/host/host-runtimes.test.ts": 8,
   "src/bun/host/client.test.ts": 2,
+  "src/bun/host/claude-ext-session.test.ts": 6,
+  "src/bun/claude-ext/skills.test.ts": 14,
   // T31: a real second core killed with SIGKILL (five cases, each boots two cores), and real leaked hosts.
   "src/bun/host/kill.it.test.ts": 60,
   // T80a: real cores killed with SIGKILL, one-shot kinds (four tasks per case) and Claude (one task per case).
@@ -163,6 +165,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/host/registry.test.ts",
   "src/bun/host/launcher.test.ts",
   "src/bun/host/client.test.ts",
+  "src/bun/host/claude-ext-session.test.ts",
   "src/bun/host/host.test.ts",
   "src/bun/host/host-runtimes.test.ts",
   "src/bun/host/process-tree.test.ts",

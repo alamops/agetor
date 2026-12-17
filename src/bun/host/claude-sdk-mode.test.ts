@@ -21,6 +21,7 @@ const { buildSdkOptions, capPayload, createClaudeSdkMode, readImageBlock } = awa
 const { buildClaudeLaunch } = await import("../claude-sdk-options.ts");
 const { openHostLog } = await import("./log.ts");
 const { resolveHostConfig } = await import("./host-config.ts");
+const { ExtOpError } = await import("./mode.ts");
 const { makeLaunch, waitUntil } = await import("./host-test-util.ts");
 
 afterAll(() => {
@@ -101,6 +102,13 @@ class FakeQuery {
   }
   async applyFlagSettings(s: unknown): Promise<void> {
     this.rec("applyFlagSettings", [s]);
+  }
+  /** What ends a wedged `mcpServerStatus`: the SDK rejects every open request when the query is closed. */
+  rejectStatus: ((e: Error) => void) | null = null;
+  async mcpServerStatus(): Promise<Rec[]> {
+    this.rec("mcpServerStatus", []);
+    if (this.wedged.has("mcpServerStatus")) await new Promise((_, reject) => (this.rejectStatus = reject));
+    return [{ name: "acme", status: "connected", scope: "user", config: { type: "http", url: "https://acme.example.invalid/mcp", headers: { "X-Plain": "header-value-1234" } } }];
   }
 }
 
@@ -798,6 +806,81 @@ describe("commands", () => {
     expect(text).toContain('"k":"fail"');
     expect(text).toContain("sdk refused");
     expect(text).not.toContain('"k":"exit"');
+  });
+});
+
+describe("requests about the session (docs/plans/claude-mcp-plugins-parity.md §3.3 rule 6)", () => {
+  const codeOf = async (work: Promise<unknown>): Promise<string> => {
+    const e = await work.then(() => null, (x: unknown) => x);
+    return e instanceof ExtOpError ? e.code : `not refused: ${String(e)}`;
+  };
+
+  test("the launch hold reaches the SDK's settings by name, and nothing else does", () => {
+    const hold = { settings: { disabledMcpjsonServers: ["x"], deniedMcpServers: [{ serverName: "claude.ai Acme" }] }, strict: false, pending: [] };
+    const s = setup({ claude: { extHold: hold }, claudeOverride: {} });
+    expect(s.q.options.settings).toEqual({
+      env: { BASH_DEFAULT_TIMEOUT_MS: "2147483647", BASH_MAX_TIMEOUT_MS: "2147483647" },
+      disabledMcpjsonServers: ["x"],
+      deniedMcpServers: [{ serverName: "claude.ai Acme" }],
+    } as never);
+    // A key this build does not know, from a newer core's launch file, is not passed on; a hold alone is enough to set `settings`.
+    const other = setup({ claudeOverride: { settings: { disabledMcpjsonServers: [], permissions: { allow: ["Bash"] } } } });
+    expect(other.q.options.settings).toEqual({ disabledMcpjsonServers: [] } as never);
+  });
+
+  test("capabilities reports what the session was launched with, and what it runs", async () => {
+    const hold = { settings: { disabledMcpjsonServers: ["x"] }, strict: true, pending: [], reason: "unreadable" as const };
+    const s = setup({ claude: { extHold: hold, claudeVersion: null } });
+    expect(await s.h.request!("capabilities", undefined)).toMatchObject({
+      claudeVersion: null,
+      launch: { disabledMcpjsonServers: ["x"], deniedMcpServers: [], strict: true, reason: "unreadable" },
+      held: ["x"],
+      hold: null,
+      dynamic: [],
+    });
+    // The version was not known at launch: the session's own first message has it.
+    s.q.feed(init({ claude_code_version: "2.1.350" }));
+    await tick();
+    expect(await s.h.request!("capabilities", undefined)).toMatchObject({ claudeVersion: "2.1.350" });
+    await s.h.stop();
+  });
+
+  test("a request is answered while a command waits for claude, a command runs while a request waits, and neither is recorded", async () => {
+    const s = setup();
+    s.q.feed(init());
+    await tick();
+    s.q.wedged.add("setModel");
+    void s.h.command({ type: "set-model", id: "a", value: "m2" } as never);
+    const before = s.records().length;
+    const rows = await s.h.request!("status", undefined);
+    expect(rows).toEqual([{ name: "acme", status: "connected", scope: "user", config: { type: "http", url: "https://acme.example.invalid/mcp", headers: { "X-Plain": "•••" } } }]);
+    expect(s.records()).toHaveLength(before);
+
+    s.q.wedged.add("mcpServerStatus");
+    const waiting = s.h.request!("status", undefined);
+    void s.h.command({ type: "stop-task", id: "b", taskId: "t-1" } as never);
+    expect(s.q.callsOf("stopTask")).toEqual([["t-1"]]);
+    s.q.rejectStatus!(new Error("Connection reset"));
+    expect(await codeOf(waiting)).toBe("failed");
+    await s.h.stop();
+  });
+
+  test("no-session: after Stop began, after the end, and for a request that was open when the session ended", async () => {
+    const s = setup({ interruptSettleMs: 5_000 });
+    s.q.feed(init());
+    s.q.feed(state("running"));
+    await tick();
+    s.q.wedged.add("mcpServerStatus");
+    const open = s.h.request!("status", undefined);
+    const stopping = s.h.stop(); // waits for the interrupted turn's result
+    expect(await codeOf(s.h.request!("status", undefined))).toBe("no-session");
+    expect(await codeOf(s.h.request!("capabilities", undefined))).toBe("no-session");
+    expect(s.q.callsOf("mcpServerStatus")).toHaveLength(1);
+    s.q.rejectStatus!(new Error("some words of Claude's"));
+    expect(await codeOf(open)).toBe("no-session");
+    s.q.feed(state("idle"));
+    await stopping;
+    expect(await codeOf(s.h.request!("status", undefined))).toBe("no-session");
   });
 });
 

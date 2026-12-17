@@ -738,6 +738,39 @@ describe("claude plugin", () => {
     expect((await plugin("list", "--available")).json).toMatchObject({ installed: [{ id: "cc-plugin-agents-md@builtin" }, { id: "cc-plugin-verbs@builtin" }], available: [] });
   });
 
+  t("marketplace add declares it in the file of its scope; remove clears every scope the folder sees, and only those", async () => {
+    const d = dirs();
+    const elsewhere = path.join(d.root, "elsewhere");
+    write(path.join(elsewhere, "x"), "");
+    const files = {
+      user: path.join(d.configDir, "settings.json"),
+      project: path.join(d.cwd, ".claude", "settings.json"),
+      local: path.join(d.cwd, ".claude", "settings.local.json"),
+    };
+    const declared = (): string[] =>
+      Object.entries(files).flatMap(([scope, f]) => (existsSync(f) && "fixture-market" in (JSON.parse(readFileSync(f, "utf8")).extraKnownMarketplaces ?? {}) ? [scope] : []));
+    const market = (args: string[], cwd = d.cwd) => cli(d, ["plugin", "marketplace", ...args, "--json"], { cwd });
+    const add = (scope: string) => market(["add", STUB_MARKETPLACE, "--scope", scope]);
+    const known = async () => ((await market(["list"])).json as unknown as Msg[]).length;
+
+    await add("project");
+    expect(declared()).toEqual(["project"]);
+    await add("local");
+    await add("user");
+    expect(declared()).toEqual(["user", "project", "local"]);
+    await market(["remove", "fixture-market", "--scope", "local"]);
+    expect(declared()).toEqual(["user", "project"]);
+    expect(await market(["remove", "fixture-market"])).toMatchObject({ code: 0, json: { outcome: "ok" } });
+    expect(declared()).toEqual([]);
+    expect(JSON.parse(readFileSync(files.project, "utf8"))).toEqual({ extraKnownMarketplaces: {} });
+    expect(await known()).toBe(0);
+
+    await add("project");
+    expect(await market(["remove", "fixture-market"], elsewhere)).toMatchObject({ code: 0, json: { outcome: "ok" } });
+    expect(await known()).toBe(0);
+    expect(declared()).toEqual(["project"]);
+  });
+
   t("update: the same version, then a newer one", async () => {
     const d = dirs();
     const market = path.join(d.root, "market");
