@@ -3518,6 +3518,22 @@ async function startTaskInner(
   // D-19: an OpenCode turn opens with a persisted breadcrumb naming the CLI
   // line, server mode, model, effort and mode it actually launches with.
   if (harness.kind === "opencode") writeOpencodeTurnOpening(onChunk, harness, task, status.version);
+  // The run's opening lines take their place in its queue now, before the agent is launched: a fast agent's first output
+  // reaches the run's queue while the spawn below is still settling, and a line queued after that would land behind it in
+  // one run and ahead of it in another (a run reattached after a restart). A stored `null` mode doesn't spawn as a literal
+  // "auto" for every kind (Phase 8 review #3) — `buildCommand` resolves it to the default: `yolo` for fx, since
+  // `AGENT_OPTIONS.fx.modes[0]` is "Full access", and for antigravity the default of the harness's sign-in class. Mirror
+  // that same resolution here (`defaultModeForHarness`) so the opening breadcrumb reports what actually launched.
+  // Persisted (and sent with its row id) so a stream resumed after a reconnect sees it exactly once, like the drift lines.
+  const opening = [
+    saveStatusLineQuietly(
+      runId,
+      taskId,
+      `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
+    ),
+    ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
+    ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
+  ];
 
   // Everything from here on — the actual spawn and everything that depends
   // on its result — runs as a detached continuation raced against
@@ -3593,26 +3609,8 @@ async function startTaskInner(
       }
 
       registerActiveRun(runId, taskId, fresh, agent);
-      // A stored `null` mode doesn't spawn as a literal "auto" for every
-      // kind (Phase 8 review #3) — `buildCommand` resolves it to the default:
-      // `yolo` for fx, since `AGENT_OPTIONS.fx.modes[0]` is "Full access", and
-      // for antigravity the default of the harness's sign-in class. Mirror
-      // that same resolution here (`defaultModeForHarness`) so the opening
-      // breadcrumb reports what actually launched. Persisted (and sent with
-      // its row id) so a stream resumed after a reconnect sees it exactly
-      // once, like the drift lines below. Each line takes its place in the
-      // run's queue right here, so they land in this order ahead of anything
-      // the run writes later, and the done handler is attached with nothing
-      // awaited since the run registered.
-      const opening = [
-        saveStatusLineQuietly(
-          runId,
-          taskId,
-          `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
-        ),
-        ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
-        ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
-      ];
+      // The opening lines were queued before the spawn (above); the done handler is attached with nothing awaited since
+      // the run registered.
       attachDoneHandler(runId, taskId, agent);
       await Promise.all(opening);
       return { ok: true as const };
