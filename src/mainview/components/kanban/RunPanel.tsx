@@ -5068,10 +5068,13 @@ function RunPanelBody({
             harnesses={harnesses}
             onTaskFieldsChanged={onTaskFieldsChanged}
           />
-          {/* The latest run's usage, provider and session title (the harnesses
-              that report them), at a glance; every run's are on the Runs tab. */}
-          {latestRun && (usageByRunId.get(latestRun.id) || providerByRunId.get(latestRun.id) || titleByRunId.get(latestRun.id)) && (
+          {/* The latest run's origin (imported, started by the agent, automatic)
+              and its usage, provider and session title (the harnesses that
+              report them), at a glance; every run's are on the Runs tab, so
+              the origin badge steps aside while that tab shows (one test id). */}
+          {latestRun && (latestRun.origin === "imported" || latestRun.origin === "agent" || latestRun.origin === "continuation" || usageByRunId.get(latestRun.id) || providerByRunId.get(latestRun.id) || titleByRunId.get(latestRun.id)) && (
             <span className="flex min-w-0 items-center gap-1.5 font-mono text-[10px]" data-testid="task-panel-run-chips">
+              {panelTab !== "runs" && <RunOriginBadges run={latestRun} />}
               {usageByRunId.get(latestRun.id) && <UsageChip usage={usageByRunId.get(latestRun.id)!} />}
               {providerByRunId.get(latestRun.id) && <ProviderChip provider={providerByRunId.get(latestRun.id)!} />}
               {titleByRunId.get(latestRun.id) && <SessionTitleChip title={titleByRunId.get(latestRun.id)!} />}

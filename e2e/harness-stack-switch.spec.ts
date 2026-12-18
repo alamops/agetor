@@ -158,6 +158,7 @@ test.describe("stack account switching (shared backend)", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, stackedTitle);
+    await panel.getByRole("tab", { name: "Details" }).click();
     const options = accountPicker(panel).locator("option");
     await expect(options).toHaveCount(2);
     await expect(options.nth(0)).toHaveAttribute("value", a);
@@ -170,6 +171,7 @@ test.describe("stack account switching (shared backend)", () => {
     // A task outside any stack keeps the full account list.
     await page.getByRole("button", { name: "Close task details" }).click();
     const lonePanel = await openTask(page, loneTitle);
+    await lonePanel.getByRole("tab", { name: "Details" }).click();
     const all = accountPicker(lonePanel).locator("option");
     expect(await all.count()).toBeGreaterThan(2);
     await expect(accountPicker(lonePanel).locator(`option[value="${a}"]`)).toHaveCount(1);
@@ -241,6 +243,7 @@ test.describe("stack account switching (shared backend)", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
+    await panel.getByRole("tab", { name: "Details" }).click();
     await panel.getByTestId("switch-account-button").click();
     await expect(page.getByText(`Switched to ${b}`)).toBeVisible();
     await expect(accountPicker(panel)).toHaveValue(b);
