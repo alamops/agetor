@@ -129,12 +129,12 @@ describe("pullCheckoutCommand", () => {
   });
   test("elsewhere it fetches from the repository URL and checks out detached", () => {
     expect(pullCheckoutCommand({ ...base, provider: "gitlab" })).toBe(
-      "git fetch https://gitlab.example.com/acme/rocket.git feat/offline-sync && git switch --detach FETCH_HEAD",
+      "git fetch https://gitlab.example.com/acme/rocket.git refs/heads/feat/offline-sync && git switch --detach FETCH_HEAD",
     );
   });
   test("a fork's head comes from the fork, and an odd branch name is quoted", () => {
     expect(pullCheckoutCommand({ ...base, provider: "bitbucket", htmlUrl: "https://bitbucket.org/acme/rocket/pull-requests/1", crossRepo: true, headRepo: "kai/rocket", headRef: "fix it's;rm" })).toBe(
-      "git fetch https://bitbucket.org/kai/rocket.git 'fix it'\\''s;rm' && git switch --detach FETCH_HEAD",
+      "git fetch https://bitbucket.org/kai/rocket.git 'refs/heads/fix it'\\''s;rm' && git switch --detach FETCH_HEAD",
     );
   });
   test("no fork repository known, no command", () => {

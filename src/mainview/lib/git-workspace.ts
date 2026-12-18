@@ -257,5 +257,6 @@ export function pullCheckoutCommand(pull: {
   }
   const source = pull.crossRepo ? pull.headRepo : pull.repo;
   if (!source) return null;
-  return `git fetch ${origin}/${source}.git ${shellQuote(pull.headRef)} && git switch --detach FETCH_HEAD`;
+  // A full ref, so a branch name starting with `-` is never read as an option.
+  return `git fetch ${origin}/${source}.git ${shellQuote(`refs/heads/${pull.headRef}`)} && git switch --detach FETCH_HEAD`;
 }
