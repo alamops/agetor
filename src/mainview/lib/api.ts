@@ -2494,7 +2494,7 @@ export const api = {
    *  (the manual "Rebuild from session JSONL" button's case), the server
    *  returns the legacy full array with no `hasMore` field. */
   rebuildRunEvents: (runId: string, limit?: number) =>
-    j<{ events: RunEvent[]; hasMore?: boolean; source?: string; reason?: string }>(
+    j<{ events: RunEvent[]; hasMore?: boolean; source?: string; reason?: string; throughEventId?: number }>(
       `/runs/${runId}/rebuild-events${limit ? `?limit=${limit}` : ""}`,
     ),
 

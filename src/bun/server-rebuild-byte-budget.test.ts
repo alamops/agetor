@@ -392,3 +392,21 @@ test("/runs/:id/rebuild-events without `limit` keeps the bare `{events, source}`
   expect("hasMore" in body).toBe(false);
   expect(typeof body.source).toBe("string");
 });
+
+test("/runs/:id/rebuild-events carries throughEventId: the run_events id high-water read before the transcript was opened", async () => {
+  // The panel judges the replay rows it is still receiving by it
+  // (src/mainview/lib/rebuilt-mask.ts): every row stored before the request
+  // is at or below it, and a row stored afterwards is above it.
+  const { runId } = seedRebuildFixture(10, 1000);
+  runs.appendEvent(runId, "status", "stored before the rebuild");
+  const before = runs.eventIdHighWater();
+
+  for (const query of ["?limit=50", ""]) {
+    const res = await authedFetch(`/runs/${runId}/rebuild-events${query}`);
+    expect(res.status).toBe(200);
+    const body = await res.json() as { throughEventId?: number };
+    expect(body.throughEventId).toBe(before);
+  }
+  const after = runs.appendEvent(runId, "status", "stored after the rebuild");
+  expect(after!.id).toBeGreaterThan(before);
+});
