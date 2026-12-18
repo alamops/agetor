@@ -50,7 +50,9 @@ export interface PlistValues {
 }
 
 function plutil(args: string[]): { code: number; out: string; err: string } {
-  const p = Bun.spawnSync(["plutil", ...args], { stdout: "pipe", stderr: "pipe" });
+  // Bounded: plutil answers in milliseconds, and one that never returns would hang the build (or a test run) for good.
+  const p = Bun.spawnSync(["plutil", ...args], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+  if (p.exitedDueToTimeout) return { code: -1, out: "", err: `plutil ${args[0] ?? ""} did not finish within 60 s` };
   return { code: p.exitCode ?? -1, out: p.stdout.toString(), err: p.stderr.toString().trim() };
 }
 
