@@ -258,6 +258,10 @@ function sandboxEnv(): Record<string, string> {
     AGETOR_COPILOT_ACP_PROBE: "0",
   };
   writeStub("security", STUB_SECURITY);
+  // An account that has been used: the start pre-flight reads `.claude.json`
+  // (as the e2e agent-host fixture does); with none it refuses the replay task.
+  mkdirSync(path.join(SANDBOX_HOME, ".claude"), { recursive: true });
+  writeFileSync(path.join(SANDBOX_HOME, ".claude", ".claude.json"), "{}");
   const agentStub = writeStub("agent-stub", STUB_AGENT);
   for (const k of AGENT_KINDS) {
     env[`AGETOR_${k}_DRIVER`] = "fake";
