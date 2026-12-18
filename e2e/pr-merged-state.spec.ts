@@ -316,7 +316,7 @@ test.describe("PR detail: merge status refresh + merged banner", () => {
 
     // First entry: open + mergeable -> the ordinary action grid renders.
     await expect(dialog.getByRole("button", { name: "Merge", exact: true })).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-    await expect(dialog.getByText("Ready to merge")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(dialog.getByTestId("pull-merge-box").getByText("Ready to merge")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
     const hitsBeforeReentry = stub.callsMatching(/\/pulls\/42$/, "GET");
 

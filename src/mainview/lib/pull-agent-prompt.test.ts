@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildPullAgentPrompt,
+  canAgentAct,
   canAgentPost,
   pullAgentBaseRef,
   pullAgentTaskTitle,
   pullRef,
+  purposeChangesCode,
   type PullAgentComment,
   type PullAgentPull,
 } from "./pull-agent-prompt.ts";
@@ -145,4 +147,64 @@ test("refs and posting support per provider", () => {
   expect(canAgentPost("github")).toBe(true);
   expect(canAgentPost("gitlab")).toBe(false);
   expect(canAgentPost("bitbucket")).toBe(false);
+});
+
+describe("fix-checks prompt", () => {
+  const checks = [{ name: "unit tests (windows)", url: "https://github.com/acme/widgets/runs/1" }];
+
+  test("lists the failed checks, how to read their logs, and never loosens a test", () => {
+    const p = buildPullAgentPrompt({ purpose: "fix-checks", pull: pull(), failedChecks: checks, post: true });
+    expect(p).toContain("unit tests (windows) (https://github.com/acme/widgets/runs/1)");
+    expect(p).toContain("gh run view <run-id>");
+    expect(p).toContain("never skip, disable or loosen a test");
+    expect(p).toContain("git push origin HEAD:'feature/resize'");
+    expect(p).toContain("Never force-push");
+  });
+
+  test("without push it commits and leaves the push to the user", () => {
+    const p = buildPullAgentPrompt({ purpose: "fix-checks", pull: pull(), failedChecks: checks, post: false });
+    expect(p).toContain("don't push: the user decides");
+  });
+
+  test("a fork's branch is never pushed to, even when asked", () => {
+    const fork = pull({ crossRepo: true, headRepo: "fork/widgets" });
+    expect(canAgentAct("fix-checks", fork)).toBe(false);
+    const p = buildPullAgentPrompt({ purpose: "fix-checks", pull: fork, failedChecks: checks, post: true });
+    expect(p).not.toContain("Never force-push");
+    expect(p).toContain("the fork's branch");
+  });
+
+  test("an empty list asks the agent to find the failures itself", () => {
+    expect(buildPullAgentPrompt({ purpose: "fix-checks", pull: pull(), failedChecks: [], post: false })).toContain("find the failing checks yourself");
+  });
+});
+
+describe("address-reviews prompt", () => {
+  test("numbers each thread and replies to its root on GitHub after a push", () => {
+    const p = buildPullAgentPrompt({ purpose: "address-reviews", pull: pull(), threads: [inline], post: true });
+    expect(p).toContain("1. octocat on `src/resize.ts:10–12`");
+    expect(p).toContain("comments/<thread's comment id>/replies");
+    expect(p).toContain("1 → 880");
+    expect(p).toContain("don't resolve threads");
+  });
+
+  test("no thread replies on another provider or without a push", () => {
+    expect(buildPullAgentPrompt({ purpose: "address-reviews", pull: pull({ provider: "gitlab" }), threads: [inline], post: true })).not.toContain("/replies");
+    expect(buildPullAgentPrompt({ purpose: "address-reviews", pull: pull(), threads: [inline], post: false })).not.toContain("/replies");
+  });
+
+  test("the code purposes have their own titles and change code", () => {
+    expect(pullAgentTaskTitle({ purpose: "fix-checks", pull: pull() })).toBe("Fix failing checks on PR #42: Add widget resizing");
+    expect(pullAgentTaskTitle({ purpose: "address-reviews", pull: pull() })).toBe("Address review comments on PR #42: Add widget resizing");
+    expect(purposeChangesCode("fix-checks")).toBe(true);
+    expect(purposeChangesCode("address-reviews")).toBe(true);
+    expect(purposeChangesCode("review")).toBe(false);
+    expect(purposeChangesCode("reply")).toBe(false);
+  });
+
+  test("no prompt names the product", () => {
+    for (const purpose of ["fix-checks", "address-reviews"] as const) {
+      expect(buildPullAgentPrompt({ purpose, pull: pull(), threads: [inline], failedChecks: [], post: true }).toLowerCase()).not.toContain("agetor");
+    }
+  });
 });
