@@ -258,6 +258,11 @@ function sandboxEnv(): Record<string, string> {
     AGETOR_COPILOT_ACP_PROBE: "0",
   };
   writeStub("security", STUB_SECURITY);
+  // The start pre-flight refuses a Claude account with no login evidence, and the
+  // keychain stub finds none: an empty credentials file in the sandbox config dir
+  // counts as evidence (the fake driver never reads it).
+  mkdirSync(path.join(SANDBOX_HOME, ".claude"), { recursive: true });
+  writeFileSync(path.join(SANDBOX_HOME, ".claude", ".credentials.json"), "{}");
   const agentStub = writeStub("agent-stub", STUB_AGENT);
   for (const k of AGENT_KINDS) {
     env[`AGETOR_${k}_DRIVER`] = "fake";
