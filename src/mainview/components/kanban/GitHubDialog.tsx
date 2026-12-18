@@ -33,6 +33,7 @@ import {
   Loader2,
   Lock,
   MessageSquare,
+  MessageSquareReply,
   MessagesSquare,
   Milestone,
   Pin,
@@ -42,6 +43,7 @@ import {
   RefreshCw,
   Rocket,
   RotateCcw,
+  ScanSearch,
   Search,
   Settings,
   Sparkles,
@@ -82,6 +84,8 @@ import { GH_MD_REHYPE_PLUGINS } from "@/lib/gh-markdown";
 import { binaryPreviewKind } from "../../../shared/attachments.ts";
 import { sameIssueUrl } from "../../../shared/issue-task.ts";
 import { ResolveConflictsDialog, type ResolveConflictsContext } from "./ResolveConflictsDialog";
+import { PullAgentTaskDialog, type PullAgentTaskContext } from "./PullAgentTaskDialog";
+import type { PullAgentComment, PullAgentPull } from "@/lib/pull-agent-prompt";
 import { CreateTaskFromIssueDialog } from "./CreateTaskFromIssueDialog";
 import {
   backToList,
@@ -7211,6 +7215,17 @@ function GitHubItemDetail({
     () => (provider !== "mixed" && provider !== null && item.kind === "pulls" ? { repoDir: itemPath, number: item.number } : null),
     [provider, item.kind, item.number, itemPath],
   );
+  // "Review with Agetor" / "Reply with Agetor": the pull's launch facts, once
+  // the mergeability fetch has given its branches. Null hides both entry points.
+  const agentPull = pullAgentPullOf(item, provider, mergeability);
+  const [agentLaunch, setAgentLaunch] = useState<{ purpose: "review" } | { purpose: "reply"; comment: PullAgentComment } | null>(null);
+  const [agentLaunchConfirmed, setAgentLaunchConfirmed] = useState(false);
+  const agentContext: PullAgentTaskContext | null =
+    agentLaunch && agentPull
+      ? { purpose: agentLaunch.purpose, path: itemPath, pull: agentPull, comment: agentLaunch.purpose === "reply" ? agentLaunch.comment : null }
+      : null;
+  const onReviewWithAgent = agentPull ? () => setAgentLaunch({ purpose: "review" }) : undefined;
+  const onReplyWithAgent = agentPull ? (comment: PullAgentComment) => setAgentLaunch({ purpose: "reply", comment }) : undefined;
   return (
     <div>
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -7298,6 +7313,8 @@ function GitHubItemDetail({
             canModifyOwn={canModifyOwn}
             onOpenPipelines={onOpenPipelines}
             onOpenSettingsAgents={onOpenSettingsAgents}
+            onReviewWithAgent={onReviewWithAgent}
+            agentTaskStarted={agentLaunchConfirmed}
           />
           <PullTriage
             caps={caps}
@@ -7364,6 +7381,7 @@ function GitHubItemDetail({
             onRetry={onRetryReviewComments}
             canPush={canPush}
             canResolveThreads={canModifyOwn}
+            onReplyWithAgent={onReplyWithAgent}
           />
         </>
       )}
@@ -7415,7 +7433,21 @@ function GitHubItemDetail({
         onDraftChange={onCommentDraftChange}
         onSubmit={onSubmitComment}
         onRetry={onRetryComments}
+        onReplyWithAgent={item.kind === "pulls" ? onReplyWithAgent : undefined}
       />
+      {item.kind === "pulls" && (
+        <PullAgentTaskDialog
+          open={agentLaunch !== null}
+          onClose={() => setAgentLaunch(null)}
+          context={agentContext}
+          onCreated={() => {
+            setAgentLaunchConfirmed(true);
+            setTimeout(() => setAgentLaunchConfirmed(false), 5_000);
+          }}
+          onManagePipelines={onOpenPipelines}
+          onManageAgents={onOpenSettingsAgents}
+        />
+      )}
       {/* The diff renders LAST, after the conversation. It's by far the tallest
        *  section, and sitting it mid-detail buried the review/conversation
        *  comment threads behind a long scroll. `PendingReview` stays glued to
@@ -7431,6 +7463,56 @@ function GitHubItemDetail({
       )}
     </div>
   );
+}
+
+/** The launch facts "Review with Agetor" / "Reply with Agetor" need, or null
+ *  while they are unknown: an issue, a closed PR, a mixed or unresolved
+ *  provider, or a mergeability fetch that hasn't answered for this PR. */
+export function pullAgentPullOf(
+  item: Pick<GitHubListItem, "kind" | "state" | "number" | "title" | "htmlUrl">,
+  provider: GitProvider | "mixed" | null,
+  mergeability: GitHubPullMergeability | undefined,
+): PullAgentPull | null {
+  if (item.kind !== "pulls" || item.state !== "open") return null;
+  if (provider === null || provider === "mixed") return null;
+  if (!mergeability || mergeability.pullNumber !== item.number || !mergeability.headRef || !mergeability.baseRef) return null;
+  return {
+    provider,
+    repo: mergeability.repo,
+    number: item.number,
+    title: item.title,
+    url: item.htmlUrl || null,
+    headRef: mergeability.headRef,
+    baseRef: mergeability.baseRef,
+    headSha: mergeability.headSha || null,
+    crossRepo: mergeability.crossRepo,
+    headRepo: mergeability.headRepo,
+  };
+}
+
+function reviewCommentForAgent(comment: GitHubPullLineComment): PullAgentComment {
+  return {
+    id: comment.id,
+    kind: "review",
+    author: comment.author?.login ?? null,
+    body: comment.body,
+    url: comment.htmlUrl || null,
+    createdAt: comment.createdAt,
+    path: comment.path,
+    lineLabel: pullLineCommentRangeLabel(comment),
+    replyToId: comment.inReplyToId ?? null,
+  };
+}
+
+function conversationCommentForAgent(comment: GitHubComment): PullAgentComment {
+  return {
+    id: comment.id,
+    kind: "conversation",
+    author: comment.author?.login ?? null,
+    body: comment.body,
+    url: comment.htmlUrl || null,
+    createdAt: comment.createdAt,
+  };
 }
 
 function checkClass(run: GitHubCheckRun): string {
@@ -8134,6 +8216,8 @@ function PullActions({
   canModifyOwn,
   onOpenPipelines,
   onOpenSettingsAgents,
+  onReviewWithAgent,
+  agentTaskStarted,
 }: {
   item: GitHubListItem;
   caps: ProviderCaps;
@@ -8173,6 +8257,10 @@ function PullActions({
   onOpenPipelines?: () => void;
   /** Settings → Agents: the launch dialogs' "Manage agents…" row (the inner dialog has already closed itself). */
   onOpenSettingsAgents?: () => void;
+  /** Opens "Review with Agetor". Undefined until the PR's branches are known. */
+  onReviewWithAgent?: () => void;
+  /** A review or reply task was just started from this PR. */
+  agentTaskStarted?: boolean;
 }) {
   // A merged PR replaces the mergeability banner + Review/Merge/Close grid
   // below with a single positive card — there's nothing actionable left to
@@ -8251,6 +8339,26 @@ function PullActions({
             across all of them instead of keeping "label" and "controls" as
             two groups. */}
         <div className="flex items-center gap-2">
+          {agentTaskStarted && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-success" data-testid="pull-agent-started">
+              <CheckCircle2 className="size-3.5" />
+              Task started — check the board
+            </span>
+          )}
+          {item.state === "open" && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              data-testid="pull-review-with-agent"
+              disabled={!onReviewWithAgent}
+              title={onReviewWithAgent ? `Start an agent task that reviews this ${caps.pullNoun.toLowerCase()}` : "Waiting for the branch details…"}
+              onClick={onReviewWithAgent}
+            >
+              <ScanSearch className="mr-2 size-3.5" />
+              Review with Agetor
+            </Button>
+          )}
           {item.state === "open" && provider === "github" && (
             <Button size="sm" variant="ghost" className="h-7" disabled={!!busy || !canPush} title={pushTitle} onClick={onToggleDraft}>
               {busy === "draft" ? <Loader2 className="mr-2 size-3.5 animate-spin" /> : <FilePen className="mr-2 size-3.5" />}
@@ -9236,6 +9344,7 @@ function ReviewComments({
   canPush,
   canResolveThreads,
   resolveSupported,
+  onReplyWithAgent,
 }: {
   path: string;
   caps: ProviderCaps;
@@ -9270,6 +9379,8 @@ function ReviewComments({
   // `canResolveThreads` (which only expresses *who* may resolve, not whether
   // the provider supports resolving at all).
   resolveSupported: boolean;
+  /** Opens "Reply with Agetor" on a comment. Undefined hides the button. */
+  onReplyWithAgent?: (comment: PullAgentComment) => void;
 }) {
   const [busyThread, setBusyThread] = useState<string | null>(null);
   const [threadError, setThreadError] = useState<{ id: string; msg: string } | null>(null);
@@ -9417,7 +9528,19 @@ function ReviewComments({
                     className="min-h-16 resize-y text-sm"
                     disabled={submitting}
                   />
-                  <div className="mt-2 flex justify-end">
+                  <div className="mt-2 flex justify-end gap-2">
+                    {onReplyWithAgent && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid="review-comment-reply-with-agent"
+                        title="Start an agent task that writes a reply to this comment"
+                        onClick={() => onReplyWithAgent(reviewCommentForAgent(comment))}
+                      >
+                        <MessageSquareReply className="mr-2 size-3.5" />
+                        Reply with Agetor
+                      </Button>
+                    )}
                     <Button size="sm" disabled={submitting || !draft.trim()} onClick={() => onSubmitReply(comment.id)}>
                       {submitting ? <Loader2 className="mr-2 size-3.5 animate-spin" /> : <MessageSquare className="mr-2 size-3.5" />}
                       Reply
@@ -9448,6 +9571,7 @@ function Conversation({
   onDraftChange,
   onSubmit,
   onRetry,
+  onReplyWithAgent,
 }: {
   path: string;
   caps: ProviderCaps;
@@ -9463,6 +9587,8 @@ function Conversation({
   onDraftChange: (body: string) => void;
   onSubmit: () => void;
   onRetry: () => void;
+  /** Opens "Reply with Agetor" on a comment (pull requests only). Undefined hides the button. */
+  onReplyWithAgent?: (comment: PullAgentComment) => void;
 }) {
   return (
     <div className="mt-3 border-t border-border/60 pt-3">
@@ -9519,6 +9645,7 @@ function Conversation({
                 canModify={!!viewerLogin && comment.author?.login === viewerLogin}
                 onEdit={(body) => onEdit(comment.id, body)}
                 onDelete={() => onDelete(comment.id)}
+                onReplyWithAgent={onReplyWithAgent ? () => onReplyWithAgent(conversationCommentForAgent(comment)) : undefined}
               />
             ))
           )}
@@ -9557,6 +9684,7 @@ function CommentBlock({
   canModify,
   onEdit,
   onDelete,
+  onReplyWithAgent,
 }: {
   path: string;
   caps: ProviderCaps;
@@ -9565,6 +9693,7 @@ function CommentBlock({
   canModify: boolean;
   onEdit: (body: string) => Promise<void>;
   onDelete: () => Promise<void>;
+  onReplyWithAgent?: () => void;
 }) {
   return (
     <div className="rounded-md border border-border/60 bg-card">
@@ -9572,6 +9701,19 @@ function CommentBlock({
         <span className="font-medium text-foreground">{comment.author?.login ?? "unknown"}</span>
         <span>commented {fmtDate(comment.createdAt)}</span>
         {comment.updatedAt && comment.updatedAt !== comment.createdAt && <span>edited {fmtDate(comment.updatedAt)}</span>}
+        {onReplyWithAgent && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto h-6 px-2 text-[11px]"
+            data-testid="comment-reply-with-agent"
+            title="Start an agent task that writes a reply to this comment"
+            onClick={onReplyWithAgent}
+          >
+            <MessageSquareReply className="mr-1 size-3" />
+            Reply with Agetor
+          </Button>
+        )}
       </div>
       <EditableCommentBody body={comment.body} canModify={canModify} onEdit={onEdit} onDelete={onDelete} />
       {caps.reactions && (
