@@ -9,11 +9,12 @@ import "./channel-defaults.ts";
 // stdout/stderr go to /dev/null), so module-load logging is captured too.
 import "./core-log-boot.ts";
 import { writeFileSync, existsSync } from "node:fs";
-import path, { isAbsolute } from "node:path";
+import path from "node:path";
 import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Tray, Updater, Utils } from "electrobun/bun";
 import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
+import { revealPath } from "./reveal-path.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
@@ -312,25 +313,10 @@ const native: ApiNative = {
   openFileDialog: ({ allowedFileTypes, ...opts }) =>
     Utils.openFileDialog(allowedFileTypes ? { ...opts, allowedFileTypes } : opts),
   openPath: (p) => Utils.openPath(p),
-  // No Electrobun `Utils.revealPath` equivalent — spawn the platform's own
-  // reveal command directly. `open -R` selects the item in Finder; Explorer's
-  // `/select,` does the same on Windows. Fire-and-forget, same "best-effort
-  // boolean" contract as `openPath`.
-  revealPath: (p) => {
-    // Defense in depth: a leading `-` must never reach the launcher as a flag,
-    // even if a future caller skips the route's own absolute-path check.
-    if (!isAbsolute(p)) return false;
-    try {
-      if (IS_WINDOWS) {
-        coreSpawn(["explorer.exe", `/select,${p}`], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
-      } else {
-        coreSpawn(["open", "-R", p], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  },
+  // No Electrobun `Utils.revealPath` equivalent: reveal-path.ts runs the
+  // platform's own command (Finder, Explorer, or the Linux file manager over
+  // D-Bus). Fire-and-forget, same "best-effort boolean" contract as `openPath`.
+  revealPath: (p) => revealPath(p),
   openExternal: (url) => Utils.openExternal(url),
   showNotification: (n) => taskNotifier.post(n),
   removeTaskNotification: (r) => taskNotifier.remove(r),

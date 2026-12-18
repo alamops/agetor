@@ -8,7 +8,7 @@
 A local-first kanban for running Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot and OpenCode in parallel, with each task in its own git worktree.
 
 [![Latest release](https://img.shields.io/github/v/release/alamops/agetor?style=flat-square&label=release&color=4c1)](https://github.com/alamops/agetor/releases/latest)
-[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-111?style=flat-square&logo=apple&logoColor=white)](#install)
+[![Platform](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-111?style=flat-square&label=platform)](#install)
 [![License: MIT](https://img.shields.io/github/license/alamops/agetor?style=flat-square&color=blue)](./LICENSE)
 [![Built with Bun](https://img.shields.io/badge/built%20with-Bun-fbf0df?style=flat-square&logo=bun&logoColor=000)](https://bun.sh)
 [![Sponsor](https://img.shields.io/badge/sponsor-%E2%9D%A4-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/alamops)
@@ -31,7 +31,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 
 - **Local-first.** Everything runs on your machine. There's no Agetor account, no cloud relay and no telemetry.
 - **Non-invasive.** Agetor installs no hooks and no MCP server, and it doesn't edit your `CLAUDE.md`. It drives the real CLI the way you would.
-- **Restart-safe.** Every agent runs in its own small background process (an *agent host*) with a log of everything it does, on macOS and Windows. Quitting, crashing or updating Agetor doesn't stop a turn in progress: the next launch reconnects, replays the log without duplicates, and brings back questions and permission requests that were waiting for you. A turn that finished while Agetor was closed is loaded and moves the card as usual. No `tmux` is needed. See [Agent hosts](docs/architecture/agent-host.md).
+- **Restart-safe.** Every agent runs in its own small background process (an *agent host*) with a log of everything it does, on macOS, Windows and Linux. Quitting, crashing or updating Agetor doesn't stop a turn in progress: the next launch reconnects, replays the log without duplicates, and brings back questions and permission requests that were waiting for you. A turn that finished while Agetor was closed is loaded and moves the card as usual. No `tmux` is needed. See [Agent hosts](docs/architecture/agent-host.md).
 
 ---
 
@@ -182,6 +182,15 @@ The app is signed and notarized by Apple and updates itself. It needs **macOS 14
 
 Agent hosts, terminals, prompt cards and reconnect-on-restart work the same as on macOS, with no multiplexer to install. On Windows a host runs from a copy of the runtime in your data folder, so an in-app update isn't held up by a running agent. The tray icon reopens the window (or quits) when it is closed while tasks run. If you are updating from v1.2.4, run the new installer instead of updating in the app.
 
+### Desktop app (Linux, x64 and arm64)
+
+1. Install WebKitGTK 4.1 if your desktop doesn't already have it. On Ubuntu or Debian: `sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libnotify-bin` (Fedora: `webkit2gtk4.1 libayatana-appindicator-gtk3 libnotify`; Arch: `webkit2gtk-4.1 libayatana-appindicator libnotify`). The tray icon and notifications need the last two.
+2. Download **[Agetor-linux-x64.tar.gz](https://github.com/alamops/agetor/releases/latest/download/Agetor-linux-x64.tar.gz)** (or **[Agetor-linux-arm64.tar.gz](https://github.com/alamops/agetor/releases/latest/download/Agetor-linux-arm64.tar.gz)**) from the latest release.
+3. Unpack it and run `./installer`. It installs Agetor under `~/.local/share/` and adds it to your applications menu.
+4. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
+
+Agent hosts, terminals, prompt cards and reconnect-on-restart work the same as on macOS, and the app updates itself. The window keeps your desktop's own title bar, and the tray icon reopens the window (or quits) when it is closed while tasks run. Notifications use your desktop's notification service. "Keep Agetor running in the background" and dictation are not available on Linux yet. See [Linux support](docs/architecture/linux.md).
+
 ### CLI
 
 macOS/Linux:
@@ -196,10 +205,10 @@ Windows (PowerShell):
 irm https://github.com/alamops/agetor/releases/latest/download/install.ps1 | iex
 ```
 
-Both installers verify a SHA-256 checksum and install a single `agetor` binary (`/usr/local/bin` or `~/.local/bin` on macOS/Linux, `%LOCALAPPDATA%\Agetor\bin` on Windows). The CLI works with or without the desktop app. See [Command-line interface](#command-line-interface) below.
+Both installers verify a SHA-256 checksum and install a single `agetor` binary (`/usr/local/bin` or `~/.local/bin` on macOS/Linux, `%LOCALAPPDATA%\Agetor\bin` on Windows). The CLI ships for Apple Silicon Macs, x64 and arm64 Linux, and x64 Windows. The CLI works with or without the desktop app. See [Command-line interface](#command-line-interface) below.
 
 > [!NOTE]
-> Agetor ships for **macOS on Apple Silicon** and **Windows 11 x64**. Linux targets are configured but not yet built or tested.
+> Agetor ships for **macOS on Apple Silicon**, **Windows 11 x64** and **Linux** (x64 and arm64, with WebKitGTK 4.1).
 
 ---
 

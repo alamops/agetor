@@ -119,7 +119,15 @@ import {
   toTerminalAppleScript,
 } from "./agents.ts";
 import type { UpdaterSnapshot } from "./updater.ts";
-import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
+import {
+  awaitTerminalLaunch,
+  NoLinuxTerminalError,
+  spawnLinuxTerminal,
+  spawnWindowsTerminal,
+  terminalLaunchErrorMessage,
+  usesLinuxTerminalLauncher,
+  usesWindowsTerminalLauncher,
+} from "./terminal-launch.ts";
 import { rebuildEventsFromJsonlFile, rebuildWindowFromJsonlFile, type JsonlRebuildResult } from "./jsonl-rebuild.ts";
 import { getDbRpc } from "./db-rpc.ts";
 import { CORE_HEARTBEAT_MS, CORE_HEARTBEAT_PARAM, type CoreHeartbeatFrame } from "../shared/core-heartbeat.ts";
@@ -6449,7 +6457,8 @@ export function startApiServer(
       // interactive prompt. This is the supported way to authenticate or
       // inspect a multi-account alias: `claude /login` run in this shell
       // writes credentials against the alias's own config dir, exactly as a
-      // real run would. macOS-only (osascript + Terminal.app).
+      // real run would. macOS uses osascript + Terminal.app, Windows Windows
+      // Terminal or cmd.exe, Linux the desktop's terminal emulator.
       "/harnesses/:id/open-terminal": {
         POST: authed(async (req) => {
           const harness = await harnesses.getByIdOrKind(req.params.id);
@@ -6472,6 +6481,15 @@ export function startApiServer(
               [process.env.COMSPEC || "cmd.exe", "/d", "/k", resolveBin(harness)],
               { env },
             );
+          } else if (usesLinuxTerminalLauncher()) {
+            // Linux: the desktop's terminal emulator runs the same POSIX command
+            // line Terminal.app gets on macOS, then the user's shell.
+            try {
+              proc = spawnLinuxTerminal(buildHarnessTerminalCommand(harness));
+            } catch (e) {
+              if (!(e instanceof NoLinuxTerminalError)) throw e;
+              return json({ error: e.message }, { status: 502, headers: corsHeaders(req) });
+            }
           } else {
             const script = toTerminalAppleScript(buildHarnessTerminalCommand(harness));
             // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.

@@ -4,7 +4,6 @@
 set -eu
 
 REPO="alamops/agetor"
-ASSET="agetor-arm64"
 BASE="https://github.com/${REPO}/releases/latest/download"
 
 red() { printf '\033[31m%s\033[0m\n' "$1"; }
@@ -14,16 +13,27 @@ dim() { printf '\033[2m%s\033[0m\n' "$1"; }
 # ── platform gate ──────────────────────────────────────────────────────────
 OS="$(uname -s)"
 ARCH="$(uname -m)"
-if [ "$OS" != "Darwin" ] || [ "$ARCH" != "arm64" ]; then
-  red "Agetor's CLI ships for arm64 macOS only."
-  echo "  (Cross-compiling is fragile and the Intel/Linux audience is small.)"
-  echo "  Use the desktop app, or build from source: https://github.com/${REPO}"
+case "$OS/$ARCH" in
+  Darwin/arm64) ASSET="agetor-arm64" ;;
+  Linux/x86_64 | Linux/amd64) ASSET="agetor-linux-x64" ;;
+  Linux/aarch64 | Linux/arm64) ASSET="agetor-linux-arm64" ;;
+  *)
+    red "Agetor's CLI ships for arm64 macOS and x64/arm64 Linux (this is $OS $ARCH)."
+    echo "  Use the desktop app, or build from source: https://github.com/${REPO}"
+    exit 1
+    ;;
+esac
+
+command -v curl >/dev/null 2>&1 || { red "missing required tool: curl"; exit 1; }
+# macOS ships shasum; most Linux systems ship sha256sum (coreutils) instead.
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+  red "missing required tool: sha256sum or shasum"
   exit 1
 fi
-
-for tool in curl shasum; do
-  command -v "$tool" >/dev/null 2>&1 || { red "missing required tool: $tool"; exit 1; }
-done
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -37,7 +47,7 @@ if ! curl -fsL "${BASE}/${ASSET}.sha256" -o "$TMP/agetor.sha256"; then
   exit 1
 fi
 expected="$(awk '{print $1}' "$TMP/agetor.sha256")"
-actual="$(shasum -a 256 "$TMP/agetor" | awk '{print $1}')"
+actual="$(sha256 "$TMP/agetor")"
 if [ "$expected" != "$actual" ]; then
   red "checksum mismatch — refusing to install"
   echo "  expected $expected"
@@ -55,7 +65,7 @@ if ! curl -fsL "${BASE}/core-worker.js.sha256" -o "$TMP/core-worker.js.sha256"; 
 fi
 curl -fL --proto '=https' --tlsv1.2 "${BASE}/core-worker.js" -o "$TMP/core-worker.js"
 worker_expected="$(awk '{print $1}' "$TMP/core-worker.js.sha256")"
-worker_actual="$(shasum -a 256 "$TMP/core-worker.js" | awk '{print $1}')"
+worker_actual="$(sha256 "$TMP/core-worker.js")"
 if [ "$worker_expected" != "$worker_actual" ]; then
   red "core-worker.js checksum mismatch — refusing to install"
   exit 1

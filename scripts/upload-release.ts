@@ -12,6 +12,9 @@
 //        - artifacts/<channel>-macos-arm64-update.json   (updater manifest)
 //      The DMG is intentionally unversioned so agetor.dev can link at
 //      releases/latest/download/Agetor-arm64.dmg without per-release edits.
+//      A Windows or Linux build uploads its own assets the same way (the
+//      Linux names are in scripts/linux-artifacts.ts), and only the names it
+//      built are replaced, so one platform never removes another's.
 //   3. Each filename is preserved verbatim — Electrobun's updater fetches
 //      <baseUrl>/<channel>-macos-arm64-update.json and expects an exact match.
 //
@@ -23,6 +26,7 @@ import { existsSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
+import { LINUX_ARCHES, linuxArtifactNames, linuxCliAssetName } from "./linux-artifacts.ts";
 
 const REPO = "alamops/agetor";
 const API = "https://api.github.com";
@@ -174,9 +178,22 @@ async function main() {
     tar: files.find((f) => f === "stable-win-x64-Agetor.tar.zst"),
     update: files.find((f) => f === "stable-win-x64-update.json"),
   };
+  // A Linux build produces one set per arch (x64 on ubuntu-latest, arm64 on an
+  // arm runner); each set present must be whole (scripts/linux-artifacts.ts).
+  const linux = LINUX_ARCHES.map((arch) => {
+    const n = linuxArtifactNames("stable", arch);
+    return {
+      arch,
+      download: files.find((f) => f === n.download),
+      installer: files.find((f) => f === n.installer),
+      tar: files.find((f) => f === n.updateBundle),
+      update: files.find((f) => f === n.updateJson),
+    };
+  }).filter((l) => l.download || l.installer || l.tar || l.update);
   const hasMac = !!(mac.dmg || mac.tar || mac.update);
   const hasWin = !!(win.exe || win.zip || win.tar || win.update);
-  if (!hasMac && !hasWin) fail(`no macOS or Windows bundle in ${artifactsDir}/ — run a build first.`);
+  const hasLinux = linux.length > 0;
+  if (!hasMac && !hasWin && !hasLinux) fail(`no macOS, Windows or Linux bundle in ${artifactsDir}/ — run a build first.`);
   const missing: string[] = [];
   if (hasMac) {
     if (!mac.dmg) missing.push("DMG");
@@ -188,6 +205,12 @@ async function main() {
     if (!win.zip) missing.push("Windows installer (.zip)");
     if (!win.tar) missing.push("Windows update bundle (Agetor.tar.zst)");
     if (!win.update) missing.push("Windows update.json");
+  }
+  for (const l of linux) {
+    if (!l.download) missing.push(`Linux ${l.arch} download (${linuxArtifactNames("stable", l.arch).download})`);
+    if (!l.installer) missing.push(`Linux ${l.arch} installer (.tar.gz)`);
+    if (!l.tar) missing.push(`Linux ${l.arch} update bundle (Agetor.tar.zst)`);
+    if (!l.update) missing.push(`Linux ${l.arch} update.json`);
   }
   if (missing.length) fail(`missing ${missing.join(", ")} in ${artifactsDir}/.`);
 
@@ -204,6 +227,7 @@ async function main() {
     "core-worker.js",
     "core-worker.js.sha256",
     "install.ps1",
+    ...LINUX_ARCHES.flatMap((arch) => [linuxCliAssetName(arch), `${linuxCliAssetName(arch)}.sha256`]),
   ].filter((n) => files.includes(n));
   if (!cliAssets.length) {
     console.warn(
@@ -211,9 +235,11 @@ async function main() {
     );
   }
 
-  const platformAssets = [mac.dmg, mac.tar, mac.update, win.exe, win.zip, win.tar, win.update].filter(
-    (n): n is string => !!n,
-  );
+  const platformAssets = [
+    mac.dmg, mac.tar, mac.update,
+    win.exe, win.zip, win.tar, win.update,
+    ...linux.flatMap((l) => [l.download, l.installer, l.tar, l.update]),
+  ].filter((n): n is string => !!n);
   const toUpload = [...platformAssets, ...cliAssets].map((n) => join(artifactsDir, n));
 
   const notes = process.env.AGETOR_RELEASE_NOTES;
