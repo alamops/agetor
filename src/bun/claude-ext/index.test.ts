@@ -19,6 +19,7 @@ const { snapshotTestTasks } = await import("../test-data-dir.ts");
 const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { claudeExtCensusKey } = await import("../db-core/ops/claude-ext.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
+const { amendBackup } = await import("./settings-files.ts");
 const { openServerEdit, SERVER_EDITS_DIR } = await import("./server-edit-journal.ts");
 const {
   claudeExtAccountSwitchedOff, claudeExtCloseForTask, claudeExtForgetHarness, claudeExtLaunchHold, claudeExtSessionIdle, claudeExtSessionLaunched, claudeExtTaskChanged, getClaudeExt,
@@ -186,7 +187,7 @@ describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
     }
   }, 60_000);
 
-  test("accountsOf names the whole stack and reads no file; accountOfBackup names the account of an edit; switching one off ends its helper session", async () => {
+  test("accountsOf names the whole stack and reads no file; accountsOfBackup names the accounts an undo writes to; switching one off ends its helper session", async () => {
     const { home, claudePids } = account("ext-s1");
     account("ext-s2");
     const stack = await harnessStacks.create({ label: "s", kind: "claude-code", members: ["ext-s1", "ext-s2"] });
@@ -204,10 +205,13 @@ describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
       }
 
       const { backupId } = await ext.rules.add({ harness: "ext-s2" }, { behavior: "allow", rule: "Bash(ls)", scope: "user" });
-      expect(ext.accountOfBackup(backupId!)).toBe("ext-s1");
+      expect(ext.accountsOfBackup(backupId!)).toEqual(["ext-s1"]);
+      // A switch of its own that the same change took out of a backup account is given back there.
+      await amendBackup(DATA, backupId!, { own: { harnessId: "ext-s2", name: "notes", value: "off" }, replaced: [{ harnessId: "ext-s3", file: "settings.json", key: "permissions", original: "x" }] });
+      expect(ext.accountsOfBackup(backupId!)).toEqual(["ext-s1", "ext-s2", "ext-s3"]);
       const inRepository = await ext.rules.add({ task }, { behavior: "allow", rule: "Bash(ls)", scope: "project" });
-      expect(ext.accountOfBackup(inRepository.backupId!)).toBeNull();
-      expect(() => ext.accountOfBackup("../x")).toThrow("not the id");
+      expect(ext.accountsOfBackup(inRepository.backupId!)).toEqual([]);
+      expect(() => ext.accountsOfBackup("../x")).toThrow("not the id");
       expect(readFileSync(path.join(home, "settings.json"), "utf8")).toContain("Bash(ls)");
 
       await (await ext.sessions.accountChild("ext-s1")).call("capabilities");

@@ -201,6 +201,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/claude-ext/it-account.test.ts",
   "src/bun/claude-ext/it-propagate.test.ts",
   "src/bun/claude-ext/it-secrets.test.ts",
+  "src/bun/claude-ext/server-edit-orphans.test.ts",
   "src/cli/commands/claude-ext.it.test.ts",
   "src/bun/host/host.test.ts",
   "src/bun/host/host-runtimes.test.ts",

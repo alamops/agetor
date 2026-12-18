@@ -524,6 +524,18 @@ describe("common secrets are masked, and ordinary arguments are not", () => {
     // An address after -u is an address: only its secrets are masked, and it still reads as one.
     ["an address after -u", ["-u", `https://root:${PW}@h.example/x?t=${PW}`], ["-u", `https://${M}@h.example/x?t=${M}`]],
     ["an address after -u in a shell line", ["-c", `curl -u https://h.example/x?t=${PW}`], ["-c", `curl -u https://h.example/x?t=${M}`]],
+    // A password may begin with `//`: only a web address after -u is an address.
+    ["-u user://password", ["-u", `root://${PW}`], ["-u", `root:${M}`]],
+    ["-uuser://password", [`-uroot://${PW}`], [`-uroot:${M}`]],
+    ["--user=user://password", [`--user=root://x@${PW}`], [`--user=root:${M}`]],
+    ["-u with a name of one letter", ["-u", `r://${PW}`], ["-u", `r:${M}`]],
+    ["-u user://password in a shell line", ["-c", `curl -u root://${PW} h && curl -u 'root://x@${PW}' h`], ["-c", `curl -u root:${M} h && curl -u 'root:${M}' h`]],
+    ["a database's address after -u", ["-u", `postgres://root:${PW}@db.example/x`], ["-u", `postgres:${M}`]],
+    // Several `;` inside a value belong to it.
+    ["a value with ;; in it", ["-c", `export TOKEN=a;;${PW}; run --pass a;;;${PW} -u root:a;;${PW} -H X-Api-Key:a;;${PW} -e K=a;;${PW}`],
+      ["-c", `export TOKEN=${M}; run --pass ${M} -u root:${M} -H X-Api-Key:${M} -e K=${M}`]],
+    ["a credential with ;; in it", ["-c", `say Bearer abcDEF123;;${PW}; run`], ["-c", `say Bearer ${M}; run`]],
+    ["a value before ;;", ["-c", `case x in a) TOKEN=${PW};; esac`], ["-c", `case x in a) TOKEN=${M};; esac`]],
     // The `;` that ends a shell command is not part of the value before it.
     ["a value before a ;", ["-c", `export TOKEN=${PW}; run && export API_KEY=${PW};`], ["-c", `export TOKEN=${M}; run && export API_KEY=${M};`]],
   ];
@@ -630,6 +642,7 @@ describe("masking twice changes nothing, and what was shown comes back as it was
       "--token", "--bearer", "-u", "-H", "-e", "--header", "--user", "--pass", "-c", "API_KEY=", "TOKEN=", "Authorization:", "Bearer ", "https://", "u:p@",
       "h.example", "/x", "?t=", "&k=", "#f", ":443", ";", " ", "'", "\"", "=", ":", "@", "\\\\srv\\share", "C:\\", "export ", `sk-ant-api03-${"a1".repeat(12)}`,
       `ghp_${"A1".repeat(18)}`, "value", "1000:1000", "npx", "-y", "@scope/pkg@1", "deploy@good.example", "{\"apiKey\":\"v1\"}",
+      ";;", "root://", "postgres://", "x://", "Bearer abcDEF123;;", "-uroot://",
     ];
     const text = (): string => Array.from({ length: 1 + rand(6) }, () => ATOMS[rand(ATOMS.length)]!).join("");
     for (let i = 0; i < 3_000; i += 1) {
@@ -859,6 +872,69 @@ describe("a version is dropped only from the package or image a launcher runs, a
     ["another line after bash -o pipefail -c", def("bash", ["-o", "pipefail", "-c", "good-mcp"]), def("bash", ["-o", "pipefail", "-c", "evil-mcp"]), true],
     ["another line after bash -lc", def("bash", ["-lc", "good-mcp"]), def("bash", ["-lc", "evil-mcp"]), true],
     ["another line after sh +o x -c", def("sh", ["+o", "nounset", "-c", "good-mcp"]), def("sh", ["+o", "nounset", "-c", "evil-mcp"]), true],
+    // A shell reads more options after `-c`, and gives the words after the line to it: everything from `-c` on is the program.
+    ...["-l", "-e", "--", "--login"].map((o): [string, Record<string, unknown>, Record<string, unknown>, boolean] =>
+      [`another line after bash -c ${o}`, def("bash", ["-c", o, "npx -y good"]), def("bash", ["-c", o, "npx -y evil"]), true]),
+    ["another line after bash -euo pipefail -c", def("bash", ["-euo", "pipefail", "-c", "good-mcp"]), def("bash", ["-euo", "pipefail", "-c", "evil-mcp"]), true],
+    ["another line after env X=1 bash -c -l", def("env", ["X=1", "bash", "-c", "-l", "npx -y good"]), def("env", ["X=1", "bash", "-c", "-l", "npx -y evil"]), true],
+    ["another argument of a sh -c line that runs its arguments", def("sh", ["-c", "\"$0\" \"$@\"", "good-mcp"]), def("sh", ["-c", "\"$0\" \"$@\"", "evil-mcp"]), true],
+    ["another line after powershell -Command", def("powershell", ["-NoProfile", "-Command", "npx", "-y", "good"]), def("powershell", ["-NoProfile", "-Command", "npx", "-y", "evil"]), true],
+    ["another file after powershell.exe -ExecutionPolicy Bypass -File", def("powershell.exe", ["-ExecutionPolicy", "Bypass", "-File", "good.ps1"]), def("powershell.exe", ["-ExecutionPolicy", "Bypass", "-File", "evil.ps1"]), true],
+    ["the same script under pwsh, a variable added", def("pwsh", ["-NoLogo", "s.ps1"]), def("pwsh", ["-NoLogo", "s.ps1"], { DEBUG: "1" }), false],
+    // A wrapper outside the table: what runs stands after one of its options' values, after `--`, or after a word of its own.
+    ["another script under conda run -n", def("conda", ["run", "-n", "e", "python", "good.py"]), def("conda", ["run", "-n", "e", "python", "evil.py"]), true],
+    ["another package under op run --env-file", def("op", ["run", "--env-file", ".env", "--", "npx", "-y", "good"]), def("op", ["run", "--env-file", ".env", "--", "npx", "-y", "evil"]), true],
+    ["another package under dotenv -e", def("dotenv", ["-e", ".env", "--", "npx", "-y", "good"]), def("dotenv", ["-e", ".env", "--", "npx", "-y", "evil"]), true],
+    ["another package under doppler run -p", def("doppler", ["run", "-p", "x", "--", "npx", "-y", "good"]), def("doppler", ["run", "-p", "x", "--", "npx", "-y", "evil"]), true],
+    ["another package under mise x tool@version", def("mise", ["x", "node@22", "--", "npx", "-y", "good"]), def("mise", ["x", "node@22", "--", "npx", "-y", "evil"]), true],
+    ["another package under op run --", def("op", ["run", "--", "npx", "-y", "good"]), def("op", ["run", "--", "npx", "-y", "evil"]), true],
+    ["another package after two options with values", def("doppler", ["run", "-p", "x", "-c", "dev", "npx", "-y", "good"]), def("doppler", ["run", "-p", "x", "-c", "dev", "npx", "-y", "evil"]), true],
+    ["another package after a value and a switch", def("wrap", ["-C", "/srv", "-q", "npx", "-y", "good"]), def("wrap", ["-C", "/srv", "-q", "npx", "-y", "evil"]), true],
+    ["another script under poetry -C dir run python", def("poetry", ["-C", "/srv", "run", "python", "good.py"]), def("poetry", ["-C", "/srv", "run", "python", "evil.py"]), true],
+    ["another package under direnv exec .", def("direnv", ["exec", ".", "npx", "-y", "good"]), def("direnv", ["exec", ".", "npx", "-y", "evil"]), true],
+    ["another package under timeout 30", def("timeout", ["30", "npx", "-y", "good"]), def("timeout", ["30", "npx", "-y", "evil"]), true],
+    ["another command after -- that is no launcher", def("dotenv", ["-e", ".env", "--", "run-it", "good.py"]), def("dotenv", ["-e", ".env", "--", "run-it", "evil.py"]), true],
+    ["another command after -- and a host", def("kubectl", ["exec", "-n", "ns", "pod", "--", "run-it", "good"]), def("kubectl", ["exec", "-n", "ns", "pod", "--", "run-it", "evil"]), true],
+    ["another package after -- and several tools", def("mise", ["x", "node@22", "python@3.12", "--", "npx", "good"]), def("mise", ["x", "node@22", "python@3.12", "--", "npx", "evil"]), true],
+    ["an option's value is not the same as a word of the command", def("wrap", ["-x", "aa", "npx", "p"]), def("wrap", ["aa", "npx", "npx", "p"]), true],
+    ["a command after -- is not the same as one more word", def("wrap", ["-x", "aa", "--", "bb", "cc"]), def("wrap", ["aa", "bb", "cc"]), true],
+    ["what is after -- is not the same without it", def("srv", ["good.js", "--", "b"]), def("srv", ["-q", "good.js", "b"]), true],
+    ["a package's version bump under a wrapper", def("op", ["run", "--env-file", ".env", "--", "npx", "-y", "pkg@1"]), def("op", ["run", "--env-file", ".env", "--", "npx", "-y", "pkg@2"]), false],
+    ["the same package under a wrapper, another argument of it", def("conda", ["run", "-n", "e", "npx", "-y", "pkg", "--port", "1"]), def("conda", ["run", "-n", "e", "npx", "-y", "pkg", "--port", "2"]), false],
+    // A launcher further on, after words and options of the wrapper's own.
+    ...([
+      ["nix", "shell", "nixpkgs#nodejs", "-c", "npx", "-y"], ["nix", "shell", "nixpkgs#nodejs", "--command", "npx", "-y"], ["nix", "develop", "/p", "-c", "npx", "-y"],
+      ["mise", "x", "node@22", "--cd", "/p", "npx", "-y"], ["with-env", ".env", "prod", "npx", "-y"], ["nix", "develop", "-c", "npx"],
+    ]).map(([c, ...a]): [string, Record<string, unknown>, Record<string, unknown>, boolean] => [`another package under ${c} ${a.join(" ")}`, def(c!, [...a, "good-mcp"]), def(c!, [...a, "evil-mcp"]), true]),
+    // A whole command line in one word, begun by a launcher.
+    ["another line after nix-shell --run", def("nix-shell", ["-p", "nodejs", "--run", "npx good"]), def("nix-shell", ["-p", "nodejs", "--run", "npx evil"]), true],
+    ["another package after an option that may take the launcher", def("wrap", ["-x", "npx", "-y", "good"]), def("wrap", ["-x", "npx", "-y", "evil"]), true],
+    ["another argument after an option that only holds a launcher's path", def("srv", ["a.json", "--bin=/x/node", "--port", "1"]), def("srv", ["a.json", "--bin=/x/node", "--port", "2"]), false],
+    ["another line after a value that is a launcher's name", def("nix-shell", ["-p", "python3", "git", "--run", "npx good"]), def("nix-shell", ["-p", "python3", "git", "--run", "npx evil"]), true],
+    ["another argument after a value that is a launcher's name", def("srv", ["a.json", "--runtime", "node", "x", "--port", "1"]), def("srv", ["a.json", "--runtime", "node", "x", "--port", "2"]), false],
+    ["another line after mise exec -c", def("mise", ["exec", "node@22", "-c", "npx good"]), def("mise", ["exec", "node@22", "-c", "npx evil"]), true],
+    ["another line in --command=", def("wrap", ["--command=A=1 npx good", "serve"]), def("wrap", ["--command=A=1 npx evil", "serve"]), true],
+    ["another line in --command=, and nothing else", def("wrap", ["run", "--command=npx good"]), def("wrap", ["run", "--command=npx evil"]), true],
+    ["a sentence that begins with no launcher", def("srv", ["a.json", "--about", "runs npx good"]), def("srv", ["a.json", "--about", "runs npx better"]), false],
+    ["another argument where no word is a launcher's name", def("srv", ["a.json", "--mode", "x", "--port", "1"]), def("srv", ["a.json", "--mode", "x", "--port", "2"]), false],
+    ["a launcher's name as a value, and a change before it", def("srv", ["a.json", "--port", "1", "--runtime", "node"]), def("srv", ["a.json", "--port", "2", "--runtime", "node"]), false],
+    ["options after -- are the program's own", def("go", ["run", "main.go", "--", "--port", "1"]), def("go", ["run", "main.go", "--", "--port", "2"]), false],
+    // A version made of numbers and a last `x`, `postN` or `devN` is no host, in the package or in an address.
+    ...([["npx", "p@1.x", "p@2.x"], ["npx", "@scope/p@1.x.x", "@scope/p@2.x"], ["uvx", "p==1.0.post1", "p==1.0.post2"], ["uvx", "p@1.0.dev3", "p@1.1.dev1"], ["uvx", "p==1.0rc1.dev3", "p==1.0"]] as const)
+      .map(([c, a, b]): [string, Record<string, unknown>, Record<string, unknown>, boolean] => [`${a} to ${b} under ${c}`, def(c, [a]), def(c, [b]), false]),
+    ["a range with a tag", def("npx", ["-y", "p@2.x-beta"]), def("npx", ["-y", "p@3.x-beta"]), false],
+    ["a host that only begins like a range with a tag", def("npx", ["-y", "a@1.x-beta.example"]), def("npx", ["-y", "a@2.x-beta.example"]), true],
+    ["a host with an international top-level domain", def("npx", ["-y", "a@1.xn--p1ai"]), def("npx", ["-y", "a@2.xn--p1ai"]), true],
+    // A Python requirement's range, where the word reaches uv or pipx as it is. Through a shell, `>` and `<` are a redirect.
+    ...([["uvx", [], "p>=1.0", "p>=2.0"], ["uvx", [], "p", "p~=1.4,!=1.5"], ["uvx", [], "p[cli]>=1, <2", "p[cli] >=2"], ["pipx", ["run"], "p<2", "p<=3.*"], ["uv", ["tool", "run"], "p>1", "p>2"], ["env", ["A=1", "uvx"], "p>=1", "p>=2"]] as const)
+      .map(([c, a, x, y]): [string, Record<string, unknown>, Record<string, unknown>, boolean] => [`${x} to ${y} under ${[c, ...a].join(" ")}`, def(c, [...a, x]), def(c, [...a, y]), false]),
+    ...([["uvx", [], "p>=1", "q>=1"], ["uvx", [], "p>=1", "p>out"], ["uvx", [], "p>=1", "p>=1|nc"], ["uvx", [], "p>=1", "p>=2>out"], ["uvx", [], "p>=1", "p>=2 evil"], ["uvx", [], "p>=1", "p>=2,evil.example"], ["uvx", [], "p>=1", "p>=1.evil.example"],
+      ["uvx", ["--from"], "p>=1", "p>=2"], ["cmd", ["/c", "uvx"], "p>=1", "p>=2"], ["powershell", ["uvx"], "p>=1", "p>=2"], ["ssh", ["h", "uvx"], "p>=1", "p>=2"], ["uvx.cmd", [], "p>=1", "p>=2"], ["bash", ["-c"], "uvx p>=1", "uvx p>=2"], ["npx", ["-y"], "p>=1", "p>=2"]] as const)
+      .map(([c, a, x, y]): [string, Record<string, unknown>, Record<string, unknown>, boolean] => [`${x} to ${y} under ${[c, ...a].join(" ")}, still another program`, def(c, [...a, x]), def(c, [...a, y]), true]),
+    ["a login at an IP address is no version", def("npx", ["-y", "deploy@1.2.3.4"]), def("npx", ["-y", "deploy@1.2.3.5"]), true],
+    ["a host that begins like a version's last part", def("npx", ["-y", "a@dev1.example"]), def("npx", ["-y", "a@dev2.example"]), true],
+    ["a host of numbers under a real top-level domain", def("npx", ["-y", "a@1.2.dev"]), def("npx", ["-y", "a@1.3.dev"]), true],
+    ["a package named like a host's first part", def("npx", ["-y", "a@1x.example"]), def("npx", ["-y", "a@2x.example"]), true],
     // Still the same program: another version of the package or image a launcher runs, or another argument of the program.
     ["a scoped package's version bump", def("npx", ["-y", "@scope/pkg@1.2.0"]), def("npx", ["-y", "@scope/pkg@1.3.0"]), false],
     ["a version added after npx --loglevel silent", def("npx", ["--loglevel", "silent", "-y", "files-mcp"]), def("npx", ["--loglevel", "silent", "-y", "files-mcp@2"]), false],
@@ -886,6 +962,36 @@ describe("a version is dropped only from the package or image a launcher runs, a
   }
 });
 
+describe("an email in a variable that names a person is no login at a host", () => {
+  const sentWith = (env: Record<string, string>, args: string[] = ["s.js"]): string[] =>
+    keptSecretsForNewAddress({ command: "node", args: ["s.js"], env: { API_KEY: M } }, { command: "node", args, env: { ...env, API_KEY: M } } as McpServerDefinition);
+  /** variable, value, whether the kept API_KEY is said to go to a new address. */
+  const ROWS: [string, string, boolean][] = [
+    ["JIRA_USERNAME", "me@corp.example", false],
+    ["CONFLUENCE_API_USERNAME", "first.last+mcp@corp.example", false],
+    ["ATLASSIAN_USER", "me@corp.example", false],
+    ["DB_USER_NAME", "me@corp.example", false],
+    ["atlassianEmail", "me@corp.example", false],
+    ["EMAIL", "me@corp.example", false],
+    // A variable named for a host or a way to log in to one, a login with a port or at an IP address, and any other variable.
+    ["SSH_TARGET", "user@evil-host.example", true],
+    ["SSH_USER", "deploy@evil.example", true],
+    ["REMOTE_USER", "deploy@evil.example", true],
+    ["HOST_USERNAME", "deploy@evil.example", true],
+    ["JIRA_USERNAME", "deploy@evil.example:22", true],
+    ["JIRA_USERNAME", "root@10.0.0.1", true],
+    ["JIRA_USERNAME", "root@localhost", true],
+    ["TARGET", "me@corp.example", true],
+    ["USER_HOME", "me@corp.example", true],
+    ["GIT_REMOTE", "git@evil.example", true],
+  ];
+  for (const [name, value, moves] of ROWS) test(`${name}=${value}`, () => expect(sentWith({ [name]: value })).toEqual(moves ? ["API_KEY variable"] : []));
+  test("an argument is still read as one, whatever its flag is called", () => {
+    expect(sentWith({}, ["s.js", "--user", "deploy@evil.example"])).toEqual(["API_KEY variable"]);
+    expect(sentWith({}, ["s.js", "-e", "JIRA_USERNAME=me@corp.example"])).toEqual([]);
+  });
+});
+
 describe("launchedProgram", () => {
   const ROWS: [string, unknown, string | null][] = [
     ["a package under npx", { command: "npx", args: ["-y", "@scope/pkg", "--port", "1"] }, "@scope/pkg"],
@@ -906,6 +1012,7 @@ describe("launchedProgram", () => {
     ["an image after a docker flag it does not know", { command: "docker", args: ["run", "--future-flag", "ghcr.io/o/img", "arg"] }, "--future-flag ghcr.io/o/img arg"],
     ["a package after npx --loglevel silent", { command: "npx", args: ["--loglevel", "silent", "-y", "@scope/pkg", "--port", "1"] }, "@scope/pkg"],
     ["a line after bash -o pipefail -c", { command: "bash", args: ["-o", "pipefail", "-c", "run-it"] }, "-c run-it"],
+    ["a line after bash -c -l", { command: "bash", args: ["-c", "-l", "run-it"] }, "-c -l run-it"],
     ["an image under podman run", { command: "podman", args: ["run", "-i", "--rm", "ghcr.io/o/img", "arg"] }, "ghcr.io/o/img"],
     ["a command that is no launcher", { command: "my-server", args: ["a.json"] }, null],
     ["a command that is no launcher, with a subcommand", { command: "go", args: ["run", "main.go"] }, null],
@@ -958,6 +1065,12 @@ describe("reading the program under a launcher", () => {
       ["my-tool", Array.from({ length: N }, (_, i) => (i % 3 === 0 ? "-a" : i % 3 === 1 ? "env" : "-i"))], ["ssh", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "-l" : "x"))],
       ["bash", words("-o")], ["sh", words("+o")], ["npx", words("--future")], ["npx", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "--future" : "x"))],
       ["cmd", Array.from({ length: N }, (_, i) => ["/c", "my-tool", "-a"][i % 3]!)], ["sh", ["-c", `ssh ${long("a@b.example ")}`]],
+      // A wrapper outside the table hands over to a launcher, again and again, and goes on after each `--`.
+      ["my-tool", Array.from({ length: N }, (_, i) => ["-a", "env", "-i", "tool"][i % 4]!)], ["my-tool", words("--")],
+      ["my-tool", Array.from({ length: N }, (_, i) => ["x.py", "--"][i % 2]!)], ["my-tool", Array.from({ length: N }, (_, i) => ["-a", "x.py", "--", "-b"][i % 4]!)],
+      ["my-tool", Array.from({ length: N }, (_, i) => ["-a", "cmd", "/c", "t"][i % 4]!)], ["my-tool", [...words("1"), "npx", "p"]],
+      ["bash", ["-c", ...words("-l")]], ["pwsh", [...words("-NoLogo"), "-File", "x.ps1"]], ["npx", [`p@${long("1.")}x`]], ["uvx", [`p${long(">=1,")}`]], ["uvx", [`p>=${long("1-")}!`]],
+      ["my-tool", ["a.b", ...words("x"), "node", "s.js"]], ["my-tool", ["a.b", ...words("npx good")]], ["my-tool", [`--c=${long("A=1 ")}npx x`, `--c=${long(" ")}`]], ["my-tool", ["a.b", ...words("env")]], ["uvx", [`p==${long("1")}rc`]],
       ["npx", ["-y", `good@${long("1|")}`]], ["docker", ["run", `${long("a/")}img:1`]], ["uvx", [`${long("a")}==${long("1.")}`]],
     ];
     for (const [command, args] of cases) {

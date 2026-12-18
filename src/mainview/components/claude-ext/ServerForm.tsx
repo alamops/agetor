@@ -11,6 +11,7 @@ import { allowedScopes } from "@/lib/claude-ext-view";
 import {
   canonicalMcpDefinition,
   keptSecretsForNewAddress,
+  launchedProgram,
   sameEndpoint,
   mcpDefinitionNote,
   redactUrl,
@@ -283,9 +284,14 @@ export function movedSecretsNote(kept: readonly string[], definition: McpServerD
   const what = `The stored ${escapeControlChars(enumerate(kept))}`;
   if (stored !== undefined && sameEndpoint(stored, definition)) return `${what} will be kept while this server’s settings name a new address.`;
   const { url, command } = definition as { url?: unknown; command?: unknown };
-  // The same launcher (`npx`, `uvx`, `docker`, …) starting another program: its name alone is the one that did not change.
+  // The same command: its name alone is the one that did not change. A launcher (`npx`, `uvx`, `docker`, …) may start another
+  // program; of any other command, and of a launcher that runs the same one, only the arguments are known to have changed.
   const sameCommand = typeof stored === "object" && stored !== null && (stored as { command?: unknown }).command === command;
-  if (typeof url !== "string" && sameCommand) return `${what} will be passed to “${escapeControlChars(String(command))}”, which now starts another program.`;
+  if (typeof url !== "string" && sameCommand) {
+    const runs = launchedProgram(definition);
+    const now = runs !== null && runs !== launchedProgram(stored) ? "now starts another program" : "is now started with other arguments";
+    return `${what} will be passed to “${escapeControlChars(String(command))}”, which ${now}.`;
+  }
   if (typeof url !== "string") return `${what} will be passed to the program “${escapeControlChars(String(command))}”.`;
   const host = URL.canParse(url) ? new URL(url).host : "";
   return `${what} will be sent to ${escapeControlChars(host !== "" ? host : redactUrl(url))}.`;

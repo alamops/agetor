@@ -24,7 +24,7 @@ import {
   type HooksResponse,
   type HookUpdateRequest,
 } from "../../shared/claude-ext.ts";
-import { isObject, makeSettingsTab, member, otherSource, unreadSource, type SettingsPlace, type SettingsTabDeps } from "./rules.ts";
+import { byPrecedence, isObject, makeSettingsTab, member, otherSource, unreadSource, type SettingsPlace, type SettingsTabDeps } from "./rules.ts";
 import { ExtError, type ExtScope, type SettingsTarget } from "./types.ts";
 
 type Json = Record<string, unknown>;
@@ -191,10 +191,10 @@ export function makeHooks(deps: SettingsTabDeps): Hooks {
         });
       }
 
-      // A later file wins over an earlier one. A helper session is started with its hooks switched off, so only the task's own
-      // session can say whether they are.
-      const switches = files.filter((f) => f.sessionSource !== null).map((f) => member(f.json, "disableAllHooks"));
-      const inFiles = switches.findLast((v) => typeof v === "boolean") === true;
+      // The file that wins says it, of those the asked account's session reads. A helper session is started with its hooks
+      // switched off, so only the task's own session can say whether they are.
+      const switches = byPrecedence(files.filter((f) => f.sessionSource !== null)).map((f) => member(f.json, "disableAllHooks"));
+      const inFiles = switches.find((v) => typeof v === "boolean") === true;
       const policy = asked?.answer.policy;
       const allDisabled = policy?.disabledByPolicy === true || ((asked?.kind === "live" ? policy?.allDisabled : undefined) ?? inFiles);
 

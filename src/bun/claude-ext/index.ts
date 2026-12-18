@@ -70,8 +70,11 @@ export interface ClaudeExt {
   launchHold(a: LaunchHoldInput): Promise<LaunchHold>;
   /** From the database alone: a route asks it before it knows whether the caller may reach those accounts' folders. Throws `ExtError`. */
   accountsOf(scope: ExtScope): Promise<ScopeAccounts>;
-  /** The account whose settings file `settings.undo` would put back; null for a repository's file. Throws as `undo` does. */
-  accountOfBackup(backupId: string): string | null;
+  /**
+   * The accounts whose own settings files `settings.undo` would write, besides the stack's copy: the one whose file comes back
+   * first. None for a repository's file. Throws as `undo` does.
+   */
+  accountsOfBackup(backupId: string): string[];
 }
 
 const getHarness = (id: string): Promise<Harness | null | undefined> => harnesses.getByIdOrKind(id);
@@ -171,10 +174,10 @@ function build(): ClaudeExt {
 
   return {
     context, settings, sessions, approvals, census, notices, propagate, asks, launchHold, accountsOf, closeFolder: cli.closeFolder,
-    accountOfBackup: (backupId) => {
-      const { target } = loadBackup(dataDir, backupId);
+    accountsOfBackup: (backupId) => {
+      const { target, own, replaced = [] } = loadBackup(dataDir, backupId);
       // A backup of an account's own file belongs to that account as much as one of its stack's.
-      return "harnessId" in target ? target.harnessId : null;
+      return "harnessId" in target ? [...new Set([target.harnessId, ...(own ? [own.harnessId] : []), ...replaced.map((r) => r.harnessId)])] : [];
     },
     servers,
     plugins: makePlugins({

@@ -16,6 +16,7 @@ import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { harnesses } from "../db-async.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
 import { atomicWriteFile } from "../harness-file-transfer.ts";
+import type { ReplacedOriginal } from "../harness-mirror.ts";
 import { isPlainDirBelow, readAccountFileText, readTextNoFollow } from "../no-follow.ts";
 import { IS_MAC, IS_WINDOWS } from "../platform.ts";
 import {
@@ -184,6 +185,20 @@ export async function settingsFoldersOf(cwd: string, worktree: boolean, deps: Se
   return mine ? { project: cwd, local: roots.main, ownLocal: cwd, localInWorktree: false } : inCwd;
 }
 
+/**
+ * The same for a worktree still to be cut from the repository of `workdir`: where a session at its top level will read its
+ * settings. The worktree has no path yet, so `project` and `ownLocal` hold a name that stands for it; only `local` is a folder
+ * there is, when it is not that name too.
+ */
+export function settingsFoldersOfNewWorktree(workdir: string, deps: SettingsFoldersDeps): Promise<SettingsFolders> {
+  const worktree = path.join(path.resolve(workdir), "a worktree not cut yet");
+  return settingsFoldersOf(worktree, true, {
+    ...deps,
+    resolveRepoRoots: () => deps.resolveRepoRoots(workdir),
+    realpath: (p) => (p === worktree ? Promise.resolve(worktree) : deps.realpath(p)),
+  });
+}
+
 /* ── The path lock ──────────────────────────────────────────────────────── */
 
 const pathTails = new Map<string, Promise<void>>();
@@ -202,9 +217,20 @@ async function lockKey(file: string): Promise<string> {
  * Run `fn` alone among everything Agetor does to one settings file: an edit, an undo, and the cleanup every Claude launch makes
  * (`repairClaudeSettings`). Not re-entrant: `fn` must not lock the same file again. It is always the innermost lock: an edit of
  * an account's file takes the account's lock first, and nothing inside `fn` waits for another lock, so no launch can deadlock.
+ * What needs two files at once asks for both here (`withSettingsPathLocks`). A change of a repository's servers holds the lock of
+ * the folder's `.mcp.json` while its `claude mcp` commands run, up to three for an edit, so a waiter there can wait for minutes.
  */
 export async function withSettingsPathLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
-  const key = await lockKey(file);
+  return inPathQueue(await lockKey(file), fn);
+}
+
+/** The same for several files at once. They are always taken in one order, so two callers never wait for each other. */
+export async function withSettingsPathLocks<T>(files: readonly string[], fn: () => Promise<T>): Promise<T> {
+  const keys = [...new Set(await Promise.all(files.map(lockKey)))].sort();
+  return keys.reduceRight<() => Promise<T>>((inner, key) => () => inPathQueue(key, inner), fn)();
+}
+
+function inPathQueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const run = (pathTails.get(key) ?? Promise.resolve()).then(fn);
   const tail = run.then(
     () => undefined,
@@ -414,7 +440,25 @@ export interface SettingsBackup {
   before: string | null;
   /** `textHash` of what the edit wrote. */
   wrote: string;
+  /**
+   * The id of the original of the other project file the same change wrote (a skill switch is in the main checkout's local file
+   * and in the worktree's own): undoing this one puts both back, or neither. One step only: what that one names is not followed.
+   */
+  also?: string;
+  /**
+   * A skill switch of its own that the same change took out of a stack's backup account, on the original of the stack's first
+   * account: `value` as it was stored. Undoing gives it back once the stack's copy has run.
+   */
+  own?: { harnessId: string; name: string; value: unknown };
+  /**
+   * The entries of the stack's backup accounts that the copy of the change replaced, on the original of the stack's first account:
+   * names and hashes, no values. Undoing gives each account its own back (`AccountWriteOptions.giveBack`).
+   */
+  replaced?: ReplacedOriginal[];
 }
+
+/** What can be added to a saved original once the change is whole: the facts an undo needs that were not known when the file was written. */
+export type SettingsBackupLink = Pick<SettingsBackup, "also" | "own" | "replaced">;
 
 const BACKUP_DIR = "claude-ext-backups";
 const BACKUPS_KEPT = 20;
@@ -486,8 +530,20 @@ export function loadBackup(dataDir: string, id: string): SettingsBackup {
 function isBackup(b: SettingsBackup): boolean {
   const t = b.target as { kind?: unknown; harnessId?: unknown; folder?: unknown } | null | undefined;
   if (typeof b.path !== "string" || typeof b.wrote !== "string" || !(b.before === null || typeof b.before === "string")) return false;
+  if (b.also !== undefined && !(typeof b.also === "string" && isProjectKind(t?.kind))) return false;
+  if (b.own !== undefined && !(t?.kind === "user" && typeof b.own?.harnessId === "string" && typeof b.own.name === "string")) return false;
+  if (b.replaced !== undefined && !(t?.kind === "user" && Array.isArray(b.replaced) && b.replaced.every(isReplaced))) return false;
   if (t?.kind === "user" || t?.kind === "own") return typeof t.harnessId === "string";
   return isProjectKind(t?.kind) && typeof t.folder === "string";
+}
+
+const isReplaced = (r: ReplacedOriginal | null): boolean =>
+  typeof r?.harnessId === "string" && typeof r.file === "string" && typeof r.key === "string" && typeof r.original === "string";
+
+/** Adds to a saved original what the same change did elsewhere, so that its undo takes that back too. Throws as `loadBackup` does. */
+export async function amendBackup(dataDir: string, id: string, link: SettingsBackupLink): Promise<void> {
+  const backup = { ...loadBackup(dataDir, id), ...link };
+  await atomicWriteFile(backupPath(dataDir, id)!.file, JSON.stringify(backup), { root: dataDir });
 }
 
 /** Forget the original of an edit whose write failed. Best effort. */

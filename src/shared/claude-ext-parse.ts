@@ -105,15 +105,24 @@ const fail = (error: string): Failure => ({ ok: false, error });
 const SHELL_SPECIAL = " \t\\'\"`$;|&<>()#*?[]{}~!\r\n";
 
 /**
- * Splits a line the way a POSIX shell would, and refuses what only a running shell can do. Two differences, both for a line
+ * A word with no quote in it that begins as a Windows network path does: two backslashes, a host's name (`wsl$` too), one
+ * backslash and a share. Sticky, so it is asked for at a word's start only.
+ */
+const UNC_WORD_RE = /\\\\[A-Za-z0-9][\w.@-]*\$?\\[^\s\\'"`][^\s'"`]*(?![^\s])/y;
+
+/**
+ * Splits a line the way a POSIX shell would, and refuses what only a running shell can do. Three differences, all for a line
  * pasted from Windows or a document: outside quotes a backslash escapes only a character a shell treats as special, so
- * `C:\\bin\\server.exe` keeps its backslashes while `a\\ b` and `\\"` work as in a shell; and `#` at the start of a word starts
- * a comment, which ends at the end of the line.
+ * `C:\\bin\\server.exe` keeps its backslashes while `a\\ b` and `\\"` work as in a shell; an unquoted Windows network path
+ * (`UNC_WORD_RE`) keeps every backslash, so a space after one ends it; and `#` at the start of a word starts a comment, which
+ * ends at the end of the line.
  */
 function shellWords(line: string): { ok: true; words: string[] } | Failure {
   const words: string[] = [];
   let word: string | null = null;
   let quote: "'" | '"' | null = null;
+  /** Where a Windows network path that was begun ends. */
+  let uncEnd = 0;
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i]!;
     if (quote === "'") {
@@ -123,6 +132,16 @@ function shellWords(line: string): { ok: true; words: string[] } | Failure {
     }
     if (c === "\\") {
       const next = line[i + 1];
+      if (quote === null && word === null) {
+        UNC_WORD_RE.lastIndex = i;
+        if (UNC_WORD_RE.test(line)) uncEnd = UNC_WORD_RE.lastIndex;
+      }
+      // A backslash before the end of the line still joins it to the next one.
+      if (i < uncEnd && next !== "\n" && next !== "\r") {
+        word = `${word ?? ""}\\${i + 1 < uncEnd ? next : ""}`;
+        if (i + 1 < uncEnd) i += 1;
+        continue;
+      }
       if (next === undefined) return fail("The line ends with a backslash.");
       if (quote === null && !SHELL_SPECIAL.includes(next)) {
         word = `${word ?? ""}\\`;

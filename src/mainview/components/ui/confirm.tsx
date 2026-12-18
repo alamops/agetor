@@ -42,7 +42,10 @@ const DESC_ID = "agetor-confirm-desc";
  * The dialog portals to `document.body`: `Dialog` renders nothing while
  * closed, so an opening confirm is appended after every other body-level
  * dialog (the bundle import/export dialogs portal there too) and stacks above
- * the dialog that asked, instead of under it.
+ * the dialog that asked, instead of under it. It stays there (`question`)
+ * while another dialog is opened or raised, and a question that replaces the
+ * one shown comes to the front again (`frontKey`). Only the quit question is
+ * above it.
  */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const [pending, setPending] = React.useState<Question | null>(null);
@@ -53,7 +56,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 
   // A pair of refs per question: a new question is a new initial focus, which the dialog applies again, so a question that
   // replaces another one of the same kind starts on its own button, not on the one the user had moved to in the last one. Beneath
-  // a top layer (the quit question) the dialog leaves the focus where it is.
+  // the quit question the dialog leaves the focus where it is.
   const questionId = pending?.id;
   const { cancelBtnRef, confirmBtnRef } = React.useMemo(
     () => ({ cancelBtnRef: React.createRef<HTMLButtonElement>(), confirmBtnRef: React.createRef<HTMLButtonElement>(), questionId }),
@@ -94,6 +97,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
           labelledBy={TITLE_ID}
           describedBy={pending?.description !== undefined ? DESC_ID : undefined}
           initialFocusRef={initialFocusRef}
+          question
+          frontKey={pending?.id}
         >
           {pending && (
             // Its own elements: nothing of the question it replaced stays, the focus included.

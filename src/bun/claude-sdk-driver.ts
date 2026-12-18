@@ -804,12 +804,19 @@ export class SdkSession {
     return this.parkedAsks.get(req)?.kind === "elicitation" || hostCards.get(hostCardId(this.hostId, req))?.kind === "elicitation";
   }
 
-  /** Ask the host to end if it is still idle when it reads the command (the host decides; a busy host ignores it). */
+  /** The `stop` with `ifIdle` the host has not acknowledged yet. */
+  private idleStop: Promise<void> | null = null;
+
+  /**
+   * Ask the host to end if it is still idle when it reads the command (the host decides; a busy host ignores it). Every ask has an
+   * id of its own, for the host runs none twice and one it ignored must not be the last; the client sends an ask that was not
+   * acknowledged again after a reconnect, with its id, and until then it is the one.
+   */
   releaseIfIdle(): Promise<void> {
     if (!this.isIdle() || !this.client.connected) return Promise.resolve();
-    return this.send("stop", { ifIdle: true }, `stop-idle-${this.hostId}-${this.idleSince ?? 0}`).catch((e: unknown) => {
+    return (this.idleStop ??= this.send("stop", { ifIdle: true }, `stop-idle-${crypto.randomUUID()}`).catch((e: unknown) => {
       console.warn(`[claude-sdk-driver] asking idle host ${this.hostId} to end failed:`, e);
-    });
+    }).finally(() => (this.idleStop = null)));
   }
 
   /**

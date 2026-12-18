@@ -1,137 +1,30 @@
-// The shared dialog's keyboard, through a real `Dialog`: Tab from an element the dialog focused that is not in the Tab order, the
-// focus when a dialog and the one it opened close together, and the top layer. `bun test` has no DOM: the dialogs are mounted on
-// the bare host of `servers-test-host.ts`, portaled into a stand-in `document.body`, and the few things `Dialog` asks of the page
-// are answered here from that tree.
+// The shared dialog's keyboard, through a real `Dialog` on the stand-in page of `dialog-test-page.tsx`: which elements Tab stops at,
+// Tab from an element the dialog focused that is not in the Tab order, the focus when a dialog and the one it opened close
+// together, the dialogs that stay above the others, and a dialog raised with what is open in it.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { focus, mount, type HostNode, type Screen } from "../claude-ext/servers-test-host.ts";
+import { focus, type HostNode } from "../claude-ext/servers-test-host.ts";
 import { Dialog } from "./dialog.tsx";
+import { openDialogPage, type DialogPage } from "./dialog-test-page.tsx";
+import { Tabs } from "./tabs.tsx";
 
-type Key = { key: string; shiftKey: boolean; defaultPrevented: boolean; preventDefault(): void };
-type Node = HostNode & Record<string, unknown>;
-
-let body: Node;
-let onKeys: Set<(e: Key) => void>;
-let screen: Screen | null = null;
-const realDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
-const realNode = Object.getOwnPropertyDescriptor(globalThis, "Node");
-
-function walk(n: HostNode, see: (n: Node) => void): void {
-  see(n as Node);
-  for (const c of n.children) if ("type" in c) walk(c, see);
-}
-/** Every element of the page, in document order. */
-function page(): Node[] {
-  const all: Node[] = [];
-  walk(body, (n) => void (n !== body && all.push(n)));
-  return all;
-}
-const tabbable = (n: Node): boolean =>
-  !n.props.disabled && (n.type === "button" || (typeof n.props.tabIndex === "number" && n.props.tabIndex >= 0));
-
-/** Gives every element of the page what `Dialog` calls on one: where it is, what is in it, the focus. */
-function dress(): void {
-  for (const n of page()) {
-    const methods: Record<string, unknown> = {
-      focus: () => void (focus.on = n),
-      matches: (selector: string) => selector === ":disabled" && !!n.props.disabled,
-      contains: (other: unknown) => {
-        let found = false;
-        walk(n, (d) => void (d === other && (found = true)));
-        return found;
-      },
-      // Only `DOCUMENT_POSITION_FOLLOWING`, the one bit `Dialog` reads: `other` comes after this element in the page.
-      compareDocumentPosition: (other: Node) => (page().indexOf(other) > page().indexOf(n) ? 4 : 2),
-      querySelectorAll: () => {
-        const found: Node[] = [];
-        walk(n, (d) => void (d !== n && tabbable(d) && found.push(d)));
-        return found;
-      },
-      querySelector: () => null,
-    };
-    // `servers-test-host` defines some of these on the elements it hands to a ref, not writable: defined again, not assigned.
-    for (const [name, value] of Object.entries(methods)) Object.defineProperty(n, name, { configurable: true, writable: true, value });
-  }
-}
-
-/** The element a host node is in, as `parentElement` answers: also for a node made after the last `dress`, in an effect. */
-function parentOf(n: HostNode): HostNode | null {
-  let found: HostNode | null = null;
-  walk(body, (p) => void (p.children.includes(n) && (found = p)));
-  return found;
-}
-
-const key = (name: string, shiftKey = false): Key => {
-  dress();
-  const e: Key = { key: name, shiftKey, defaultPrevented: false, preventDefault: () => void (e.defaultPrevented = true) };
-  for (const fn of [...onKeys]) fn(e);
-  return e;
-};
-const byId = (testId: string): Node => {
-  const found = page().find((n) => n.props["data-testid"] === testId);
-  if (!found) throw new Error(`no ${testId}`);
-  return found;
-};
+let page: DialogPage;
+const key = (name: string, shiftKey = false) => page.key(name, shiftKey);
+const byId = (testId: string): HostNode => page.byId(testId);
 /** Puts the focus on an element, as a click or `focus()` would. */
-const focusOn = (testId: string): void => {
-  dress();
-  focus.on = byId(testId);
-};
+const focusOn = (testId: string): void => page.focusOn(byId(testId));
+/** Shows `content` in the page, and again with what changed. */
+const show = (content: ReactNode): Promise<void> => page.show(content);
+const idOf = (n: HostNode | null): unknown => n && (n.props["data-testid"] ?? `<${n.type}>`);
+const noop = (): void => {};
 
 beforeEach(() => {
-  onKeys = new Set();
-  focus.on = null;
-  body = { type: "body", props: {}, children: [], nodeType: 1, style: { overflow: "" } } as unknown as Node;
-  Object.assign(body, {
-    appendChild: (c: HostNode) => {
-      body.children.splice(body.children.indexOf(c), 1);
-      body.children.push(c);
-    },
-    insertBefore: (c: HostNode, at: HostNode) => {
-      body.children.splice(body.children.indexOf(c), 1);
-      body.children.splice(body.children.indexOf(at), 0, c);
-    },
-  });
-  // A host node is a plain object: `parentElement` is answered for every one of them, for as long as the test runs.
-  Object.defineProperty(Object.prototype, "parentElement", {
-    configurable: true,
-    get(this: object) {
-      return "props" in this && "children" in this ? parentOf(this as HostNode) : undefined;
-    },
-  });
-  Object.defineProperty(globalThis, "Node", { configurable: true, writable: true, value: { DOCUMENT_POSITION_FOLLOWING: 4 } });
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    writable: true,
-    value: {
-      body,
-      get activeElement() { return focus.on; },
-      contains: (n: unknown) => page().includes(n as Node),
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      addEventListener: (type: string, fn: (e: Key) => void) => void (type === "keydown" && onKeys.add(fn)),
-      removeEventListener: (type: string, fn: (e: Key) => void) => void (type === "keydown" && onKeys.delete(fn)),
-    },
-  });
+  page = openDialogPage();
 });
 afterEach(async () => {
-  await screen?.unmount();
-  screen = null;
-  if (realDocument) Object.defineProperty(globalThis, "document", realDocument);
-  else delete (globalThis as { document?: unknown }).document;
-  delete (Object.prototype as { parentElement?: unknown }).parentElement;
-  if (realNode) Object.defineProperty(globalThis, "Node", realNode);
-  else delete (globalThis as { Node?: unknown }).Node;
+  await page.close();
 });
-
-/** Shows `content` in the page, and again with what changed. */
-async function show(content: ReactNode): Promise<void> {
-  const element = <>{createPortal(content, document.body as never)}</>;
-  if (screen) await screen.render(element);
-  else screen = await mount(element);
-  dress();
-}
 
 describe("Tab from an element the dialog focused that is not in the Tab order", () => {
   /** A manager-like panel: Close, a row that takes the focus after an action, and the row's buttons. */
@@ -166,6 +59,189 @@ describe("Tab from an element the dialog focused that is not in the Tab order", 
     focusOn("close");
     key("Tab", true);
     expect(focus.on).toBe(byId("remove"));
+  });
+});
+
+describe("the elements Tab stops at", () => {
+  const TABS = ["servers", "plugins", "skills"].map((value) => ({ value, label: value, testId: `tab-${value}` }));
+  /** Where a Tab went, and who took the step. */
+  const stepFrom = (testId: string, shiftKey = false): { to: unknown; by: "browser" | "dialog" } => {
+    focusOn(testId);
+    const e = key("Tab", shiftKey);
+    return { to: idOf(page.focused()), by: e.defaultPrevented ? "dialog" : "browser" };
+  };
+
+  test("a tab that is not selected is none, from Close and back from the content", async () => {
+    await show(
+      <Dialog open onClose={noop}>
+        <button type="button" data-testid="close">Close</button>
+        <Tabs id="t" value="plugins" onChange={noop} items={TABS} aria-label="Parts" orientation="vertical" />
+        <div tabIndex={-1} data-testid="home"><button type="button" data-testid="content">Content</button></div>
+      </Dialog>,
+    );
+    expect(byId("tab-servers").props.tabIndex).toBe(-1);
+    expect(stepFrom("close")).toEqual({ to: "tab-plugins", by: "browser" });
+    expect(stepFrom("home", true)).toEqual({ to: "tab-plugins", by: "browser" });
+    expect(stepFrom("content", true)).toEqual({ to: "tab-plugins", by: "browser" });
+    expect(stepFrom("content")).toEqual({ to: "close", by: "dialog" });
+  });
+
+  test("a tab list at the end of the dialog has the selected tab as the last stop", async () => {
+    await show(
+      <Dialog open onClose={noop}>
+        <button type="button" data-testid="close">Close</button>
+        <Tabs id="t" value="servers" onChange={noop} items={TABS} aria-label="Parts" />
+      </Dialog>,
+    );
+    expect(stepFrom("tab-servers")).toEqual({ to: "close", by: "dialog" });
+    expect(stepFrom("close", true)).toEqual({ to: "tab-servers", by: "dialog" });
+  });
+
+  test("the buttons of a form kept mounted under `hidden` are none, from a row after them and at the ends", async () => {
+    await show(
+      <Dialog open onClose={noop}>
+        <div hidden><input data-testid="first-hidden" /></div>
+        <button type="button" data-testid="add">Add server</button>
+        <div hidden><button type="button" data-testid="form-save">Save</button></div>
+        <div tabIndex={-1} data-testid="row"><button type="button" data-testid="reject">Reject</button></div>
+        <div hidden><button type="button" data-testid="last-hidden">Save</button></div>
+      </Dialog>,
+    );
+    expect(stepFrom("row", true)).toEqual({ to: "add", by: "browser" });
+    expect(stepFrom("row")).toEqual({ to: "reject", by: "browser" });
+    expect(stepFrom("reject")).toEqual({ to: "add", by: "dialog" });
+    expect(stepFrom("add", true)).toEqual({ to: "reject", by: "dialog" });
+  });
+
+  test("nor is what an `inert` block or a closed disclosure holds; its summary and an open one's content are", async () => {
+    const content = (open: boolean) => (
+      <Dialog open onClose={noop}>
+        <button type="button" data-testid="close">Close</button>
+        <div {...{ inert: true }}><button type="button" data-testid="inert">No</button></div>
+        <details open={open}><summary data-testid="summary">More</summary><button type="button" data-testid="more">More</button></details>
+        <div {...{ inert: true }}><button type="button" data-testid="inert-last">No</button></div>
+      </Dialog>
+    );
+    await show(content(false));
+    expect(stepFrom("summary")).toEqual({ to: "close", by: "dialog" });
+    expect(stepFrom("close", true)).toEqual({ to: "summary", by: "dialog" });
+    await show(content(true));
+    expect(stepFrom("summary")).toEqual({ to: "more", by: "browser" });
+    expect(stepFrom("close", true)).toEqual({ to: "more", by: "dialog" });
+  });
+
+  test("a radio group at the end is one stop: the checked one, else the first, and the one that has the focus", async () => {
+    const content = (checked: string | null) => (
+      <Dialog open onClose={noop}>
+        <button type="button" data-testid="close">Close</button>
+        {["a", "b", "c"].map((v) => <input key={v} type="radio" name="where" checked={checked === v} onChange={noop} data-testid={`radio-${v}`} />)}
+      </Dialog>
+    );
+    await show(content("b"));
+    expect(stepFrom("radio-b")).toEqual({ to: "close", by: "dialog" });
+    expect(stepFrom("close", true)).toEqual({ to: "radio-b", by: "dialog" });
+    await show(content(null));
+    expect(stepFrom("radio-a")).toEqual({ to: "close", by: "dialog" });
+    expect(stepFrom("radio-c")).toEqual({ to: "close", by: "dialog" });
+    // First in the dialog: from its last one, which has the focus, there is nothing before the group.
+    await show(
+      <Dialog open onClose={noop}>
+        {["a", "b", "c"].map((v) => <input key={v} type="radio" name="where" onChange={noop} data-testid={`radio-${v}`} />)}
+        <button type="button" data-testid="ok">OK</button>
+      </Dialog>,
+    );
+    expect(stepFrom("radio-c", true)).toEqual({ to: "ok", by: "dialog" });
+  });
+
+  test("the same where the browser has no `checkVisibility`, and for what `visibility` hides", async () => {
+    for (const checkVisibility of [true, false]) {
+      await page.close();
+      page = openDialogPage({ checkVisibility });
+      await show(
+        <Dialog open onClose={noop}>
+          <div style={{ visibility: "hidden" }}><button type="button" data-testid="unseen">No</button></div>
+          <button type="button" data-testid="first">First</button>
+          <button type="button" data-testid="last">Last</button>
+          <div hidden><button type="button" data-testid="hidden">No</button></div>
+        </Dialog>,
+      );
+      expect("checkVisibility" in byId("last")).toBe(checkVisibility);
+      expect(stepFrom("last")).toEqual({ to: "first", by: "dialog" });
+      expect(stepFrom("first", true)).toEqual({ to: "last", by: "dialog" });
+      expect(stepFrom("first")).toEqual({ to: "last", by: "browser" });
+    }
+  });
+
+  test("where the browser steps over buttons, the focus does not leave the dialog: it goes to the next one there", async () => {
+    await page.close();
+    page = openDialogPage({ tabToButtons: false });
+    await show(
+      <>
+        <input data-testid="behind" />
+        <Dialog open onClose={noop}>
+          <button type="button" data-testid="cancel">Cancel</button>
+          <div tabIndex={-1} data-testid="row">Row</div>
+          <button type="button" data-testid="other">Other</button>
+          <input data-testid="name" />
+          <button type="button" data-testid="confirm">Confirm</button>
+        </Dialog>
+      </>,
+    );
+    const after = async (testId: string, shiftKey = false): Promise<unknown> => {
+      const { by } = stepFrom(testId, shiftKey);
+      expect(by).toBe("browser");
+      await page.until("the focus is in the dialog", () => page.focused() !== null && idOf(page.focused()) !== "behind");
+      return idOf(page.focused());
+    };
+    expect(await after("name")).toBe("confirm");
+    expect(await after("name", true)).toBe("other");
+    expect(await after("row", true)).toBe("cancel");
+    // What the browser does stop at is left to it.
+    expect(await after("cancel")).toBe("name");
+  });
+
+  test("a dialog with no control, or with hidden ones only, keeps the focus on itself", async () => {
+    for (const held of [null, <div key="h" hidden><button type="button" data-testid="hidden">Save</button></div>]) {
+      await show(
+        <>
+          <button type="button" data-testid="behind">Behind</button>
+          <Dialog key={held ? "hidden" : "none"} open onClose={noop}><p data-testid="text">Working…</p>{held}</Dialog>
+        </>,
+      );
+      const panel = page.focused();
+      expect(panel?.props.tabIndex).toBe(-1);
+      for (const shiftKey of [false, true]) {
+        expect(key("Tab", shiftKey).defaultPrevented).toBe(true);
+        expect(idOf(page.focused())).toBe("<div>");
+        expect(page.focused() === panel).toBe(true);
+      }
+      focusOn("behind");
+      key("Tab");
+      expect(idOf(page.focused())).toBe("<div>");
+      expect(page.focused() === panel).toBe(true);
+    }
+  });
+
+  test("a frame between two controls is the browser's to enter, and the focus outside the panel comes back to its ends", async () => {
+    await show(
+      <>
+        <Dialog open onClose={noop}>
+          <button type="button" data-testid="first">First</button>
+          <iframe title="Preview" sandbox="" data-testid="frame" />
+          <button type="button" data-testid="last">Last</button>
+        </Dialog>
+        {/* A picker's panel, portaled beside the dialog, that left the key to the dialog. */}
+        <input data-testid="picker-search" />
+        <button type="button" data-button="" data-testid="undo">Undo</button>
+      </>,
+    );
+    expect(stepFrom("first")).toEqual({ to: "frame", by: "browser" });
+    expect(stepFrom("picker-search")).toEqual({ to: "first", by: "dialog" });
+    expect(stepFrom("picker-search", true)).toEqual({ to: "last", by: "dialog" });
+    // A toast on screen comes after the last one and before the first.
+    expect(stepFrom("last")).toEqual({ to: "undo", by: "dialog" });
+    expect(stepFrom("undo")).toEqual({ to: "first", by: "dialog" });
+    expect(stepFrom("first", true)).toEqual({ to: "undo", by: "dialog" });
   });
 });
 
@@ -208,6 +284,98 @@ describe("a dialog and the one it opened, closed together", () => {
   });
 });
 
+describe("a dialog opened with the mouse from another one", () => {
+  // WebKit gives a pressed button no focus: the focus goes to the panel around it, and that is what opened the dialog.
+  function Outer({ inner }: { inner: boolean }) {
+    const first = useRef<HTMLInputElement>(null);
+    return (
+      <>
+        <button type="button" data-testid="opener">Open</button>
+        <Dialog open onClose={noop} initialFocusRef={first}>
+          <input ref={first} data-testid="title" />
+          <button type="button" data-testid="ask">Ask</button>
+        </Dialog>
+        <Dialog open={inner} onClose={noop}><button type="button" data-testid="ok">OK</button></Dialog>
+      </>
+    );
+  }
+
+  test("gives the focus back to the panel it was on, not to the outer dialog's first field", async () => {
+    await show(<Outer inner={false} />);
+    expect(idOf(focus.on)).toBe("title");
+    const panel = (byId("ask") as unknown as { parentElement: HostNode }).parentElement;
+    page.focusOn(panel);
+    await show(<Outer inner />);
+    await show(<Outer inner={false} />);
+    expect(idOf(focus.on)).toBe("<div>");
+    expect(focus.on === panel).toBe(true);
+  });
+});
+
+describe("a dialog raised while another is open in it", () => {
+  let closed: string[];
+  const apps = (a: { front: number; nested: boolean; portaled: boolean; later: boolean }) => (
+    <>
+      {createPortal(
+        <Dialog open onClose={() => closed.push("settings")} frontKey={a.front}>
+          <button type="button" data-testid="settings">Settings</button>
+          {a.nested && <Dialog open onClose={() => closed.push("nested")}><button type="button" data-testid="nested">Guide</button></Dialog>}
+          {a.portaled && createPortal(<Dialog open onClose={() => closed.push("portaled")}><button type="button" data-testid="portaled">Install</button></Dialog>, document.body)}
+        </Dialog>,
+        document.body,
+      )}
+      {a.later && createPortal(<Dialog open onClose={() => closed.push("later")}><button type="button" data-testid="later">Later</button></Dialog>, document.body)}
+    </>
+  );
+  beforeEach(() => {
+    closed = [];
+  });
+
+  for (const how of ["nested", "portaled"] as const) {
+    test(`the one open in it (${how}) comes along and stays on top, with the keyboard`, async () => {
+      const at = { nested: how === "nested", portaled: how === "portaled" };
+      await show(apps({ front: 1, nested: false, portaled: false, later: false }));
+      await show(apps({ front: 1, ...at, later: false }));
+      await show(apps({ front: 1, ...at, later: true }));
+      key("Escape");
+      expect(closed.splice(0)).toEqual(["later"]);
+      await show(apps({ front: 2, ...at, later: true }));
+      expect(page.layerOf(byId(how))).toBeGreaterThan(page.layerOf(byId("later")));
+      expect(page.layerOf(byId(how))).toBeGreaterThanOrEqual(page.layerOf(byId("settings")));
+      key("Escape");
+      expect(closed.splice(0)).toEqual([how]);
+      // Raised with nothing over them, the focus stays where the user has it.
+      focusOn(how);
+      await show(apps({ front: 3, ...at, later: true }));
+      expect(idOf(focus.on)).toBe(how);
+      key("Escape");
+      expect(closed).toEqual([how]);
+    });
+  }
+});
+
+describe("the page behind the dialogs", () => {
+  const overflow = (): string => document.body.style.overflow;
+  const two = (a: boolean, b: boolean) => (
+    <>
+      <Dialog open={a} onClose={noop} question><p>First</p></Dialog>
+      <Dialog open={b} onClose={noop}><p>Second</p></Dialog>
+    </>
+  );
+
+  test("scrolls again once the last dialog is closed, in whatever order they close, and not before", async () => {
+    document.body.style.overflow = "clip";
+    for (const [afterOne, name] of [[two(false, true), "the first one first"], [two(true, false), "the last one first"]] as const) {
+      await show(two(true, false));
+      await show(two(true, true));
+      await show(afterOne);
+      expect(overflow(), name).toBe("hidden");
+      await show(two(false, false));
+      expect(overflow(), name).toBe("clip");
+    }
+  });
+});
+
 describe("the top layer", () => {
   let closed: string[];
   /** A question that starts on its Cancel, as the manager's replace question does. */
@@ -232,12 +400,6 @@ describe("the top layer", () => {
   beforeEach(() => {
     closed = [];
   });
-  const overlayOf = (testId: string): HostNode => body.children.find((o) => "type" in o && JSON.stringify(walkIds(o)).includes(testId)) as HostNode;
-  const walkIds = (n: HostNode): string[] => {
-    const ids: string[] = [];
-    walk(n, (d) => void (typeof d.props["data-testid"] === "string" && ids.push(d.props["data-testid"])));
-    return ids;
-  };
 
   test("a dialog that opens while it is shown goes beneath it: the keyboard and the focus stay with the top layer", async () => {
     await show(layers({ quit: true, other: false }));
@@ -247,7 +409,7 @@ describe("the top layer", () => {
     key("Escape");
     expect(closed).toEqual(["quit"]);
     // Painted beneath it too: earlier in the page.
-    expect(body.children.indexOf(overlayOf("other-cancel"))).toBeLessThan(body.children.indexOf(overlayOf("keep")));
+    expect(page.layerOf(byId("other-cancel"))).toBeLessThan(page.layerOf(byId("keep")));
   });
 
   test("asked for again, the other dialog still stays beneath it; once it is gone the other one has the keyboard", async () => {

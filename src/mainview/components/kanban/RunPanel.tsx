@@ -306,6 +306,8 @@ export function capabilitiesTaskOf(task: Pick<Task, "id" | "multiRepo" | "reposi
 
 /** Said when a manager command was kept in the box, see `managerSlashOf`. */
 export const ACCOUNTS_LOADING_HINT = "The accounts are still loading. Try again in a moment.";
+/** Said when the manager was opened and the message kept, because a list that decides could not be read, see `routeManagerSlash`. */
+export const LISTS_UNREAD_HINT = "Nothing was sent: this task's commands or servers could not be read. The message is still here to try again.";
 
 /** What the manager would have shown for a command, in the words of the note that says it does not (`ownCommandRunNote`). */
 const MANAGER_SCREEN: Record<ManagerTab, string> = {
@@ -333,8 +335,20 @@ export interface OwnCommandRun {
   own: string;
 }
 
-export function isOwnCommandRun(r: ManagerSlashTarget | "wait" | OwnCommandRun | null): r is OwnCommandRun {
+export function isOwnCommandRun(r: SlashRoute): r is OwnCommandRun {
   return typeof r === "object" && r !== null && "own" in r;
+}
+
+/** A message the manager opens for although a list that decides could not be read: it may be one for Claude, so it is kept. */
+export interface UnreadListRoute {
+  unread: ManagerSlashTarget;
+}
+
+/** Where `routeManagerSlash` sends a message: the manager, nowhere yet, an own command, the manager with the message kept, or Claude. */
+export type SlashRoute = ManagerSlashTarget | "wait" | OwnCommandRun | UnreadListRoute | null;
+
+function isUnreadList(r: SlashRoute): r is UnreadListRoute {
+  return typeof r === "object" && r !== null && "unread" in r;
 }
 
 /**
@@ -422,16 +436,20 @@ export function holdSlashRouting(held: Set<string>, taskId: string): (() => void
 
 /**
  * How long a press waits for each list `routeManagerSlash` reads. One that has not come by then is one that cannot be read: the
- * manager command means what it did before there was a list, so nothing is sent on a guess, and the press never hangs.
+ * manager opens, so nothing is sent on a guess, and the press never hangs.
  */
 export const MANAGER_SLASH_READ_LIMIT_MS = 10_000;
 
-/** `read`'s answer, or null when it fails or has not come in `limitMs`. */
-function readWithin<T>(read: () => Promise<T | null>, limitMs: number): Promise<T | null> {
+/** `read`'s answer, or null when it fails or has not come in `limitMs`: its signal then ends it, which gives its connection back. */
+function readWithin<T>(read: (signal: AbortSignal) => Promise<T | null>, limitMs: number): Promise<T | null> {
   return new Promise<T | null>((resolve) => {
-    const timer = setTimeout(() => resolve(null), limitMs);
+    const late = new AbortController();
+    const timer = setTimeout(() => {
+      resolve(null);
+      late.abort();
+    }, limitMs);
     Promise.resolve()
-      .then(read)
+      .then(() => read(late.signal))
       .then(
         (value) => {
           clearTimeout(timer);
@@ -448,24 +466,24 @@ function readWithin<T>(read: () => Promise<T | null>, limitMs: number): Promise<
 /**
  * Where a message that may be a manager command goes, asked right before it goes: the command list of the task's folders is
  * read again then, so a command the person added a moment ago counts, and a list that was still loading or belongs to another
- * task does not decide it. A list that cannot be read, or does not come within `limitMs`, is `null` to `managerSlashOf`: the
- * manager opens and nothing is sent.
+ * task does not decide it. A list that cannot be read, or does not come within `limitMs`, says nothing of what it would have
+ * had: the answer is `{ unread }`, the manager opens at what the message names, nothing is sent, and the message stays.
  *
  * A command of the task's own with the name wins (owner decision), and the answer says which runs: `{ own }`, the note the box
  * shows when it sends the message.
  *
  * When a connector's name decides it (`/mcp reconnect claude.ai Example Drive` and not `… claude.ai keeps failing`), the
- * names of the task's servers are read then too (`readServers`). A list that cannot be read leaves `known` out, and only a name
- * of one word after "claude.ai" opens the manager.
+ * names of the task's servers are read then too (`readServers`). A name of one word after "claude.ai" is the manager's also
+ * when that list cannot be read.
  */
 export async function routeManagerSlash(
   extensions: "yes" | "no" | "loading",
   text: string,
   references: readonly TaskReference[],
-  readOwn: () => Promise<readonly AvailableCommand[] | null>,
-  readServers?: () => Promise<readonly string[] | null>,
+  readOwn: (signal: AbortSignal) => Promise<readonly AvailableCommand[] | null>,
+  readServers?: (signal: AbortSignal) => Promise<readonly string[] | null>,
   limitMs: number = MANAGER_SLASH_READ_LIMIT_MS,
-): Promise<ManagerSlashTarget | "wait" | OwnCommandRun | null> {
+): Promise<SlashRoute> {
   const candidate = managerSlashOf(extensions, text, references, null, anyServerName);
   if (candidate === null || candidate === "wait") return candidate;
   const nameDecides = managerSlashOf(extensions, text, references, null, () => false) === null;
@@ -473,9 +491,12 @@ export async function routeManagerSlash(
     readWithin(readOwn, limitMs),
     nameDecides && readServers ? readWithin(readServers, limitMs) : Promise.resolve(null),
   ]);
-  const known = servers === null ? undefined : knownServerNames(servers);
-  return managerSlashOf(extensions, text, references, commands === null ? null : ownCommandNames(commands), known)
-    ?? ownCommandRunOf(extensions, text, references, commands, known);
+  // Without the list, a name of several words may be a connector's.
+  const nameUnknown = nameDecides && servers === null && managerSlashOf(extensions, text, references, null) === null;
+  const known = servers !== null ? knownServerNames(servers) : nameUnknown ? anyServerName : undefined;
+  const target = managerSlashOf(extensions, text, references, commands === null ? null : ownCommandNames(commands), known);
+  if (target !== null && target !== "wait" && (commands === null || nameUnknown)) return { unread: target };
+  return target ?? ownCommandRunOf(extensions, text, references, commands, known);
 }
 
 /**
@@ -4098,20 +4119,27 @@ function RunPanelBody({
   // (`holdSlashRouting`): a read still under way for the task shown before holds nothing of this one.
   const [routingSlash, setRoutingSlash] = useState(false);
   const routingSlashRef = useRef(new Set<string>());
-  /** The task's own commands, read now (`routeManagerSlash`). */
-  const readOwnCommands = async (): Promise<readonly AvailableCommand[] | null> => {
+  /**
+   * The task's own commands, read now for the message `text` (`routeManagerSlash`). Null also when the commands of one of the
+   * task's repositories could not be read and no other one has the message's command: it may be that one's.
+   */
+  const readOwnCommands = (text: string) => async (signal: AbortSignal): Promise<readonly AvailableCommand[] | null> => {
     const targets = (multiScopesOrNull(multiRepoScopes) ?? [fileScope]).filter((sc) => !!sc.dir?.trim());
-    return (await discoverAgentCapabilities(task.agent, targets, { task: discoveryTask }))?.commands ?? null;
+    const read = await discoverAgentCapabilities(task.agent, targets, { task: discoveryTask, isCurrent: () => !signal.aborted, signal });
+    if (read === null || (read.partial && !ownCommandNames(read.commands).has(/^\S*/.exec(text.trim())![0]))) return null;
+    return read.commands;
   };
   // The names of the task's servers, as last read for a message (`readServerNames`): what the Send button, the saved messages
   // and the earlier turns show they would do with a connector's name. Kept with the task it was read for, so another task's
   // list is never used (`shownServerNames`).
   const [knownServers, setKnownServers] = useState<{ taskId: string; names: readonly string[] } | null>(null);
   const shownKnownServers = useMemo(() => shownServerNames(knownServers, task.id), [knownServers, task.id]);
-  /** The names of the task's servers and connectors, read now (`routeManagerSlash`). */
-  const readServerNames = async (): Promise<readonly string[]> => {
+  /** The names of the task's servers and connectors, read now (`routeManagerSlash`). Null for a session started without MCP servers: its list has no connector to name. */
+  const readServerNames = async (signal: AbortSignal): Promise<readonly string[] | null> => {
     const taskId = task.id;
-    const names = (await api.listClaudeExtServers({ task: taskId })).servers.map((s) => s.name);
+    const { servers, strict } = await api.listClaudeExtServers({ task: taskId }, { signal });
+    if (strict !== null) return null;
+    const names = servers.map((s) => s.name);
     setKnownServers({ taskId, names });
     return names;
   };
@@ -4130,9 +4158,9 @@ function RunPanelBody({
     const release = holdSlashRouting(routingSlashRef.current, taskId);
     if (release === null) return;
     setRoutingSlash(true);
-    let target: ManagerSlashTarget | "wait" | OwnCommandRun | null;
+    let target: SlashRoute;
     try {
-      target = await routeManagerSlash(extensions, text, refs, readOwnCommands, readServerNames);
+      target = await routeManagerSlash(extensions, text, refs, readOwnCommands(text), readServerNames);
     } finally {
       release();
       if (currentTaskIdRef.current === taskId) setRoutingSlash(false);
@@ -4145,6 +4173,11 @@ function RunPanelBody({
     }
     if (target === null || isOwnCommandRun(target)) {
       deliverTypedRef.current(target);
+      return;
+    }
+    if (isUnreadList(target)) {
+      openManager(target.unread, sendRef.current);
+      setSendHint(LISTS_UNREAD_HINT);
       return;
     }
     // Back to the box, not to the Send button, which is disabled once the box is empty.
@@ -4324,14 +4357,19 @@ function RunPanelBody({
       const release = holdSlashRouting(routingSlashRef.current, routedTaskId);
       if (release === null) return;
       setRoutingSlash(true);
-      let manager: ManagerSlashTarget | "wait" | OwnCommandRun | null;
+      let manager: SlashRoute;
       try {
-        manager = await routeManagerSlash(extensions, item.text, item.references, readOwnCommands, readServerNames);
+        manager = await routeManagerSlash(extensions, item.text, item.references, readOwnCommands(item.text), readServerNames);
       } finally {
         release();
         if (currentTaskIdRef.current === routedTaskId) setRoutingSlash(false);
       }
       if (currentTaskIdRef.current !== routedTaskId) return;
+      if (isUnreadList(manager)) {
+        openManager(manager.unread);
+        setSendHint(LISTS_UNREAD_HINT);
+        return;
+      }
       if (manager !== null && manager !== "wait" && !isOwnCommandRun(manager)) {
         openManager(manager);
         await removeBacklogItem(item.id);

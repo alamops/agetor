@@ -557,13 +557,15 @@ transfer target the directory the CLI really reads.
   propagated **per name** (`SETTINGS_NAMED_CONTAINERS`; a row an earlier run
   recorded for the whole `extraKnownMarketplaces` key is dropped, a preexisted
   one staying as an un-owned restore pointer; one for the whole
-  `skillOverrides` key is split into a row per name while nobody edited the
-  value (`splitWholeKeyRow`), so a switch that was copied can still be taken
-  back; every other nested object still deep-merges, see
+  `skillOverrides` key is split into a row for each name the primary has while
+  nobody edited the value (`splitWholeKeyRow`), so a switch that was copied can
+  still be taken back; that row does not say who set a name the primary does not
+  have, so such a name stays as the backup's own; every other nested object still deep-merges, see
   Known limitations); `hooks` and `permissions` are replaced outright by the primary's in
   full mode, so an edited hook does not run twice on the backup and a revoked
   permission does not survive there; a primary without the key leaves the
-  backup's alone) and only the `mcpServers` / `enabledPlugins` keys of
+  backup's own alone, and gives it back where the mirror had replaced it, see
+  Deletion propagation) and only the `mcpServers` / `enabledPlugins` keys of
   `.claude.json` plus the `mcpServers` of each `projects.<path>` entry
   (`claude mcp add` defaults to project scope), each server replaced whole by
   name, with backup-only servers kept, and each entry's two on/off lists
@@ -574,7 +576,15 @@ transfer target the directory the CLI really reads.
   Copy the user-level instruction
   files (`CLAUDE.md`, `output-styles/`), `skills/`, `commands/`, `agents/`,
   the installed plugin payload (`plugins/cache/`), the marketplaces and
-  `plugins/data/`. The two plugin registries
+  `plugins/data/` (what plugins store themselves: a whole copy brings it, a
+  copy limited by `only` never does). A plugin that `settings.json` switches on,
+  and a marketplace it declares, reach a backup only with the record and the
+  files they point at: a limited copy brings those along (`pluginNeeds`), and
+  when the backup's registry shows they did not arrive, the switch is left out,
+  or stays the backup's own, and is reported (`withholdPlugins`). A registry that
+  cannot be read there holds nothing back, and a `plugins` folder the two accounts
+  share is not copied at all. A marketplace whose address holds a credential never
+  crosses: its plugins stay off until the backup adds it itself. The two plugin registries
   (`plugins/installed_plugins.json`, `plugins/known_marketplaces.json`) are
   merged with every absolute path under the primary's config root rewritten to
   the destination root, so a backup loads its own payload copy rather than
@@ -774,7 +784,9 @@ manager: `MirrorResult.leftOut` lists what the run did not bring to a backup
 (an allowlist entry or merged file, a path inside an entry, one key of a
 merged file as `<file>:<key>` (`settings.json:env.FOO`, `leftOutKey`) when a
 backup edited a key the primary dropped, or null for a whole account that was
-refused; neither what the mirror never copies nor a
+refused; `fates` says of such an item that the backup has nothing there or
+keeps its own, and of a dropped key that the backup got its own back or could
+not; neither what the mirror never copies nor a
 backup that shares the primary's config folder counts), so a change can say
 whether every account has it; and `mirrorReplacements` works out, dry and
 outside the accounts' queues, what the next run would replace on the
@@ -786,8 +798,14 @@ primary applied first (`edit`; a registry is given to it with its paths
 rewritten to the backup's folder), and only in the files the run will copy
 (`only`). Given the primary as an earlier run read it (`before`, that run's
 `seen`), a run after the change judges what the change itself took away as
-the first run did, and reports in `kept` the backups' own entries of keys the
-primary no longer has, which the merge leaves as they are. `mirrorStack`'s
+the first run did, and reports in `kept` the backups' entries of keys the
+primary no longer has, which the merge leaves as they are (the backup's own, or,
+in safe mode, what an earlier copy wrote: `stacks`). An entry merged part by
+part is asked about only when a part of the backup's own would be lost
+(`holdsEntry`). `MirrorResult.replaced` lists the entries of which a run
+replaced something of the backup's own (names and hashes, no values), and `giveBack` hands that list to the
+copy after an undo, which then puts the backup's own originals back although
+the primary has a value. `mirrorStack`'s
 `only` copies just the allowlist entries, merged files or folders inside an
 entry (`skills/notes`) it names, a plugin registry with its payload: a change
 made through the extensions manager copies only what it touched, while a
@@ -881,9 +899,20 @@ directory), `key` (`''` for a file or link; the key path for a merged file —
 `env.FOO`, `mcpServers.x`, `projects.<path>.mcpServers.x` in JSON, and
 `projects.<path>.disabledMcpServers.x` for the member `x` of an on/off list; a table
 header or top-level key in `config.toml`), the hash of what the mirror wrote
-(sha256 of the file, of the canonical JSON value or TOML text; the target for a
-link), the source's mtime and size (a cheap "nothing changed" check), whether
-the target `preexisted`, and the saved original's `backup_ref`. A merged file the mirror **created**
+(sha256 of the file, of the canonical JSON value, a plugin registry's without the
+times Claude refreshes, or TOML text; the target for a link), the source's mtime and size (a cheap "nothing changed" check), whether
+the target `preexisted`, and the saved original's `backup_ref`. For an entry
+merged part by part (a deep-merged object of `settings.json`, the entries of the
+two plugin registries) the hash of the whole does not say which part the backup
+added, so the hashes of the parts the mirror wrote are kept too (`WroteParts`),
+under the name `(the parts the mirror wrote)` in the `keys/` file of the saved
+originals. A part is a member of an object, down to a value that is no object (a
+list is one part); an install record is one part (`partsOf`). These hashes count
+only while the hash of their whole is the row's. An earlier version of Agetor
+neither reads nor drops them, and it renews the row's hash over whatever the value
+holds, the backup's additions included, so a row it wrote or renewed has none that
+count: such a value is told apart once, at the next copy, by comparing it with the
+primary and the saved original (`unsureParts`; Deletion propagation below). A merged file the mirror **created**
 (absent before the write) also gets a marker row: `scope` `file`, `key`
 `(created by the mirror)` (`CREATED_FILE_KEY`), `value_hash` the sha256 of the
 text the mirror last wrote. It is written before the write that creates the
@@ -935,8 +964,32 @@ missing or unsafe file, a tree that hit its copy cap, a refused symlink):
   deleted from the merged document);
 - the same, but the backup edited it → **kept**, listed in `plan.kept` with a
   warning, and ownership is dropped, so it is never mirrored or removed again;
-- a `preexisted` item → ownership is dropped and the backup's file or value
-  stays (a primary deletion must not destroy it, nor resurrect an older value).
+- a `preexisted` **key of a merged file** (JSON or TOML, a plugin registry's
+  entry included), still as the mirror wrote it → the backup's own saved original
+  goes back and is the backup's own again (`ownOriginal`): the mirror's value
+  must not outlive the primary's under the backup's name. Edited since, it
+  stays. A plugin's record or switch, or a marketplace's record, whose files are
+  gone is not put back (`returnable`), and an original that cannot be read leaves
+  the key out; both are reported. Files of a plugin's payload follow the same
+  rule (`giveFileBack`). Where only parts of an entry are merged, a part the
+  primary dropped goes with it, and what the backup added stays its own: each copy
+  saves it as the original (`ownPartsOf`), part by part for `pluginConfigs`,
+  `sandbox` and install records, else the whole value. When the primary drops one
+  of those three whole, its parts go and only the backup's own stay, also after
+  the backup edited the value. After an undo gave the backup's part back, the
+  primary's other parts are still the mirror's, with the backup's part as the
+  saved original;
+- a value **an earlier version of Agetor copied**, at its first copy by this one:
+  a part that neither the primary nor the saved original has is the backup's own,
+  and stays. A part the primary dropped before that copy looks the same, so it
+  stays too. When the primary dropped the whole value, the backup keeps it with the
+  warning "was copied by an earlier version, which did not record what in it is
+  this account's own". Not so for what can have no addition: a value that is one
+  part, a marketplace record with only Claude's own fields, a plugin's only
+  install;
+- any other `preexisted` **file or link** → ownership is dropped and it stays as
+  it is: a deletion by the primary must not destroy it, and only Restore puts
+  its original back.
 
 **The primary's and the backup's folders are pinned.** An account with no
 config folder of its own resolves through the core's process environment
@@ -1058,7 +1111,7 @@ backup already had, the original goes to
 `<dataDir>/mirror-backups/<harnessId>/`: `files/<rel>` (bytes, up to 64 MB),
 `modes/<rel>` (permission bits only, never setuid/setgid/sticky), `links/<rel>`
 (a symlink's target) and `keys/<encoded file>.json` (original key values, TOML
-as block text). The store is in the data directory, never in an account root
+as block text, and the hashes of the parts the mirror wrote). The store is in the data directory, never in an account root
 (an agent writes those); directories are 0700, files 0600, every write is
 atomic, a symlinked or non-directory path component is refused, and a ref is
 recomputed from the account id and the relative path, never taken from a row's
@@ -1092,13 +1145,14 @@ thread. A mirror in flight when its account is deleted stops writing
 (`accountAlive`) so it recreates neither rows nor backups.
 
 **Un-owned restore pointers.** When the mirror stops owning a `preexisted` item
-that has a saved original — the primary deleted it, or safe mode no longer
-mirrors that key — the item stays on the backup as the mirror last wrote it and
+that has a saved original — the primary deleted that file or link, or safe mode
+no longer mirrors that key — the item stays on the backup as the mirror last wrote it and
 its row is kept, re-stamped with `UNOWNED_STAMP` (-1) in both source columns
-(`isUnownedRow`; no schema change, a real stamp is never negative). Deletion
-propagation and later merges skip such a row, a later mirror write that adopts
-the item again replaces the stamp with the original intact, and Restore still
-puts the original back. Every other dropped row goes with its saved original; an
+(`isUnownedRow`; no schema change, a real stamp is never negative). Such a row counts only while
+the item still holds what the mirror wrote: a merge may then adopt it again, or
+give a key's original back. Once the account was seen without that value, the row
+is for Restore only (`SEEN_WITHOUT`), and an equal value set later is the account's
+own. Every other dropped row goes with its saved original; an
 invalid-shape row is purged outright.
 
 **Restore** (`restoreMirror`, `POST /harnesses/:id/mirror-restore`) works row by
@@ -1109,6 +1163,11 @@ row after the same checks:
   reported, and its original not restored);
 - an item the mirror added is removed while unedited, kept when edited, and
   simply forgotten when already gone;
+- a value an earlier version copied and this one has not yet (see **What is
+  recorded**) loses the parts the first account has (`primaryDocOf`: the recorded
+  primary, else the first member of the stack) and gets its saved original back;
+  any other part is kept, with a warning. With no first account to compare with,
+  a value that can hold an addition is kept whole;
 - added rows are handled before originals go back, so a server that moved from
   one on/off list to the other is not in both for a moment; a server the account
   has since switched the other way is kept, its original not restored, and the
@@ -2128,11 +2187,14 @@ account move and every blocked outcome. The trigger per path is the table under
 - **A backup's own edit to something the mirror owns loses to the primary**
   (the primary wins), reversibly: it is saved first and Restore brings it
   back, but it is not preserved in place.
-- **A nested member the primary removes from a deep-merged `settings.json`
-  object stays on the backups.** Only top-level keys and the members of the
-  per-name containers (`env`, `mcpServers`, `enabledPlugins`,
-  `extraKnownMarketplaces`, `skillOverrides`) are owned and propagated; any
-  other nested object deep-merges, so a member the primary drops is never removed from a backup.
+- **What the primary dropped before the first copy by this version can stay on a
+  backup.** An earlier version did not record which parts of a merged value were
+  its own, so a member of a `settings.json` object, an install record or a skill
+  switch that the primary dropped between the last copy by that version and the
+  first one by this version cannot be told from the backup's addition. It is kept
+  as the backup's own and has to be removed there by hand. Where the first account
+  and the saved original both have such a part with another value, the saved one
+  counts as the backup's own and the one in place as the primary's.
 
 ## Risks
 

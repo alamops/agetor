@@ -147,6 +147,15 @@ describe("parseClaudeMcpAddLine", () => {
     ["C:\\Users\\me\\claude.exe mcp add name -- node C:\\\\x\\\\y.js", server("name", { type: "stdio", command: "node", args: ["C:\\x\\y.js"] })],
     ['claude mcp add name -- cmd a\\ b \\"q\\" \\$x \\\\n \\#', server("name", { type: "stdio", command: "cmd", args: ["a b", '"q"', "$x", "\\n", "#"] })],
     ["claude mcp add name -- cmd 'C:\\a b\\c' \"C:\\d\"", server("name", { type: "stdio", command: "cmd", args: ["C:\\a b\\c", "C:\\d"] })],
+    // An unquoted word that is a Windows network path keeps every backslash.
+    ["claude mcp add name -- \\\\server\\share\\tool.exe --dir \\\\files-01.corp\\d$\\x\\", server("name", { type: "stdio", command: "\\\\server\\share\\tool.exe", args: ["--dir", "\\\\files-01.corp\\d$\\x\\"] })],
+    ["\\\\srv\\apps\\claude.exe mcp add name -- \\\\wsl$\\Ubuntu\\x \\\\h\\s", server("name", { type: "stdio", command: "\\\\wsl$\\Ubuntu\\x", args: ["\\\\h\\s"] })],
+    ["claude mcp add name -- \\\\srv\\a\\\\b\\(c\\$d\\ e", server("name", { type: "stdio", command: "\\\\srv\\a\\\\b\\(c\\$d\\", args: ["e"] })],
+    ["claude mcp add name -- \\\\srv\\share\\x.exe\\\n  --flag", server("name", { type: "stdio", command: "\\\\srv\\share\\x.exe", args: ["--flag"] })],
+    // Any other word reads as before: an escaped path, one in quotes or with a quote in it, and two backslashes that begin no path.
+    ["claude mcp add name -- \\\\\\\\srv\\\\share\\\\x", server("name", { type: "stdio", command: "\\\\srv\\share\\x" })],
+    ["claude mcp add name -- cmd '\\\\srv\\share' \"\\\\srv\\share\" \\\\srv\\a\\\"b", server("name", { type: "stdio", command: "cmd", args: ["\\\\srv\\share", "\\srv\\share", "\\srv\\a\"b"] })],
+    ["claude mcp add name -- cmd \\\\srv \\\\ \\\\.\\pipe\\x a\\\\srv\\share --dir=\\\\srv\\share", server("name", { type: "stdio", command: "cmd", args: ["\\srv", "\\", "\\.\\pipe\\x", "a\\srv\\share", "--dir=\\srv\\share"] })],
     // An unquoted # at the start of a word starts a comment.
     ["claude mcp add -t http name https://h.example/mcp # the team's server", server("name", { type: "http", url: "https://h.example/mcp" })],
     ["claude mcp add name -- cmd #$HOME `x` & rm", server("name", { type: "stdio", command: "cmd" })],

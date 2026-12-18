@@ -149,7 +149,8 @@ function unanswered(res: CliResult): ExtError {
 
 const INSTALLED = "plugins/installed_plugins.json";
 const KNOWN = "plugins/known_marketplaces.json";
-const PLUGIN_FILES = [INSTALLED, "plugins/cache", "plugins/data"];
+/** What plugins keep in `plugins/data` is not among them: a change of one plugin leaves every account's data as it is. */
+const PLUGIN_FILES = [INSTALLED, "plugins/cache"];
 const MARKETPLACE_FILES = [KNOWN, "plugins/marketplaces"];
 /** One key of a merged file, as `leftOutKey` (harness-mirror.ts) names it. */
 const keyIn = (file: string, key: string): string => `${file}:${key}`;
@@ -169,20 +170,60 @@ function pluginSwitch(at: ExtConfigScope, id: string, value: boolean | undefined
   return { "settings.json": (doc) => withEntry(doc, "enabledPlugins", id, value) };
 }
 
+const recordsIn = (doc: Obj, id: string): unknown[] => {
+  const plugins = isObj(doc.plugins) ? doc.plugins : {};
+  return Array.isArray(plugins[id]) ? (plugins[id] as unknown[]) : [];
+};
+
+/**
+ * The install record in `records` of scope `at` that a command in a repository works on: `folders` are its worktree's top, the
+ * working folder and the main checkout, and the first one that has a record is it. At user scope there is one.
+ */
+function recordOf(records: readonly unknown[], at: ExtConfigScope, folders: readonly string[]): unknown {
+  const inScope = records.filter((r) => isObj(r) && r.scope === at) as Obj[];
+  if (at === "user") return inScope[0];
+  for (const folder of folders) {
+    const here = inScope.find((r) => typeof r.projectPath === "string" && samePath(folder, r.projectPath));
+    if (here) return here;
+  }
+  return undefined;
+}
+
 /**
  * The install record of `id` in `scope` that an install or an update writes in the account's `installed_plugins.json`, whatever
- * `claude` puts in it: a backup's own record of the plugin is then asked about before the command runs, and named by its own
- * value as the gate after the change names it. Undefined for a bare name, whose key only `claude` knows.
+ * `claude` puts in it: a backup's own record of the same install (the scope, and for a repository its folder) is then asked about
+ * before the command runs, and named by its own value as the gate after the change names it. Undefined for a bare name, whose key
+ * only `claude` knows.
  */
-function installRecord(at: ExtConfigScope, id: string): AccountWriteOptions["predict"] {
+function installRecord(at: ExtConfigScope, id: string, folders: readonly string[]): AccountWriteOptions["predict"] {
   if (marketplaceOf(id) === null) return undefined;
   return {
     [INSTALLED]: (doc: Obj) => {
-      const plugins = isObj(doc.plugins) ? doc.plugins : {};
-      const records = Array.isArray(plugins[id]) ? (plugins[id] as unknown[]).filter((r) => !(isObj(r) && r.scope === at && at === "user")) : [];
-      return withEntry(doc, "plugins", id, [...records, { scope: at, predicted: true }]);
+      const records = recordsIn(doc, id);
+      const replaced = recordOf(records, at, folders.slice(0, 1));
+      const others = records.filter((r) => r !== replaced);
+      const where = at === "user" || folders[0] === undefined ? {} : { projectPath: folders[0] };
+      return withEntry(doc, "plugins", id, [...others, { scope: at, ...where, predicted: true }]);
     },
   };
+}
+
+/** The install record an uninstall of `id` in `scope` takes away: a backup's own is then kept, and nothing about it is asked. */
+function withoutRecord(at: ExtConfigScope, id: string, folders: readonly string[]): AccountWriteOptions["predict"] {
+  if (marketplaceOf(id) === null) return undefined;
+  return {
+    [INSTALLED]: (doc: Obj) => {
+      const records = recordsIn(doc, id);
+      const taken = recordOf(records, at, folders);
+      const left = records.filter((r) => r !== taken);
+      return left.length === records.length ? null : withEntry(doc, "plugins", id, left.length > 0 ? left : undefined);
+    },
+  };
+}
+
+/** Two predictions about different files as one; undefined when there is neither. */
+function together(a: AccountWriteOptions["predict"], b: AccountWriteOptions["predict"]): AccountWriteOptions["predict"] {
+  return a === undefined && b === undefined ? undefined : { ...a, ...b };
 }
 
 /**
@@ -430,6 +471,13 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     return folder;
   }
 
+  /** The repository a change in `scope` is recorded for, as `claude` may name its folder, the likeliest first; empty for the account. */
+  async function foldersOf(place: Place, scope: ExtConfigScope): Promise<string[]> {
+    if (scope === "user" || place.cwd === null) return [];
+    const roots = await deps.configRead.resolveRepoRoots(place.cwd).catch(() => null);
+    return [...new Set([...(roots === null ? [] : [roots.top]), place.cwd, ...(roots === null ? [] : [roots.main])])];
+  }
+
   /** A command that changes something: one whose end nobody saw may have made its change (`OutcomeUnknown`). */
   async function must(harness: Harness, a: Parameters<ClaudeCli["run"]>[1], confirm?: { accepted?: string }): Promise<CliResult> {
     const res = await deps.cli.run(harness, a);
@@ -452,7 +500,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
    * A command whose end nobody saw may have made the change: the mirror, the sessions and the duplicate check follow all the
    * same, and then the answer is the error that says so. `onOthers` is left out then: what the first account took is not known.
    * `leftOut` then gives what that error adds about the stack's other accounts, when there are any.
-   * `unchanged`: the command said it changed nothing, so nobody has anything to catch up on.
+   * `unchanged`: the command said it changed nothing, so nothing is copied and nobody has anything to catch up on.
    */
   async function change<T>(
     scope: ExtScope,
@@ -461,25 +509,28 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     unchanged?: (value: T) => boolean,
     leftOut?: (others: string[]) => Promise<string | undefined>,
     /** What the change writes on the account, for the stack gate and the copy. */
-    writes?: AccountWriteOptions,
+    writes?: AccountWriteOptions | ((place: Place) => Promise<AccountWriteOptions>),
   ): Promise<{ value: T; result: ExtChangeResult }> {
     const place = await placeOf(scope);
+    const written = typeof writes === "function" ? await writes(place) : writes;
     const accounts = new Set([place.harness.id]);
     let others: string[] = [];
-    const seen: { unknown: OutcomeUnknown | null } = { unknown: null };
+    const seen: { unknown: OutcomeUnknown | null; same: boolean } = { unknown: null, same: false };
     const { result: value, ...copy } = await deps.accountWrite.withCopy(place.harness.id, async (ctx) => {
       for (const id of [ctx.writeAccount, ...ctx.members]) accounts.add(id);
       others = [...new Set(ctx.members)].filter((id) => id !== ctx.writeAccount);
       try {
-        return await fn(ctx.writeAccount === place.harness.id ? place.harness : await account(ctx.writeAccount), place);
+        const made = await fn(ctx.writeAccount === place.harness.id ? place.harness : await account(ctx.writeAccount), place);
+        seen.same = unchanged?.(made) === true;
+        return made;
       } catch (e) {
         if (!(e instanceof OutcomeUnknown)) throw e;
         seen.unknown = e;
         return undefined as T;
       }
-    }, writes);
+    }, unchanged === undefined ? written : { ...written, unchanged: () => seen.same });
     const { unknown } = seen;
-    if (unknown === null && unchanged?.(value)) return { value, result: { ok: true, waiting: 0, held: false, changed: false } };
+    if (unknown === null && seen.same) return { value, result: { ok: true, waiting: 0, held: false, changed: false } };
     if (unknown === null && others.length > 0) await onOthers?.(others, place);
     const acting = place.task === null ? undefined : deps.sessions.live().find((s) => s.taskId === place.task!.id);
     let after = { waiting: 0, held: false };
@@ -567,10 +618,11 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     // An update says whether there was something newer. Any other answer leaves that unknown, and the change counts as made.
     const outcome = (res: CliResult): unknown => (isObj(res.json) ? res.json.updateOutcome : undefined);
     // Switching writes the plugin's switch in the scope's settings; an update and an uninstall the install records and files too.
-    const predict = command === "enable" ? pluginSwitch(at, id, true)
+    const predict = (folders: string[]): AccountWriteOptions["predict"] =>
+      command === "enable" ? pluginSwitch(at, id, true)
       : command === "disable" ? pluginSwitch(at, id, false)
-      : command === "uninstall" ? pluginSwitch(at, id, undefined)
-      : installRecord(at, id);
+      : command === "uninstall" ? together(pluginSwitch(at, id, undefined), withoutRecord(at, id, folders))
+      : installRecord(at, id, folders);
     const record = marketplaceOf(id) === null ? [] : [keyIn(INSTALLED, `plugins.${id}`)];
     const files = command === "enable" || command === "disable" ? [] : [...PLUGIN_FILES, ...record];
     const { value, result } = await change(
@@ -580,7 +632,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       // `claude` 2.1.352 says `already_up_to_date`; a stub of an older one says `up_to_date`.
       (res) => command === "update" && (outcome(res) === "already_up_to_date" || outcome(res) === "up_to_date"),
       undefined,
-      pluginWrites(at, id, predict, files, command !== "update"),
+      async (place) => pluginWrites(at, id, predict(await foldersOf(place, at)), files, command !== "update"),
     );
     return command === "update" && outcome(value) === "updated" ? { ...result, changed: true } : result;
   }
@@ -639,8 +691,6 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       if (isBuiltIn(plugin)) throw invalid("A built-in plugin comes with Claude Code and is not installed.");
       const accepted = body.acceptCommand === undefined ? undefined : argument(body.acceptCommand, "The confirmed command");
       const args = ["plugin", "install", plugin, "--scope", at, "--json", ...(accepted === undefined ? [] : ["--accept-command", accepted])];
-      // An install switches the plugin on in its scope, and writes its install record and files on the account.
-      const predict = { ...pluginSwitch(at, plugin, true), ...installRecord(at, plugin) };
       const { value, result } = await change(scope, async (harness, place) => {
         const cwd = await changeFolder(place, at);
         const { json } = await must(harness, { args, cwd }, { accepted });
@@ -652,8 +702,9 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           () => true,
         );
         return { id, needsOptions };
-      }, undefined, undefined, undefined, pluginWrites(
-        at, plugin, Object.keys(predict).length === 0 ? undefined : predict,
+      }, undefined, undefined, undefined, async (place) => pluginWrites(
+        // An install switches the plugin on in its scope, and writes its install record and files on the account.
+        at, plugin, together(pluginSwitch(at, plugin, true), installRecord(at, plugin, await foldersOf(place, at))),
         [...PLUGIN_FILES, ...(marketplaceOf(plugin) === null ? [] : [keyIn(INSTALLED, `plugins.${plugin}`)])], true,
       ));
       return { ...result, ...value };
@@ -751,7 +802,8 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const name = argument(marketplace, "The marketplace");
       // Claude takes it out of the settings it sees from the working folder. From another one than the repository that declares
       // it, the answer is "ok" and the declaration stays.
-      // It goes from the account's settings with the switches of its plugins, which `claude` uninstalls along with it.
+      // It goes from the account's settings and records with the switches and records of its plugins, which `claude` uninstalls
+      // along with it.
       const forget = (doc: Obj): Obj => {
         let out = withEntry(doc, "extraKnownMarketplaces", name, undefined);
         for (const plugin of Object.keys(isObj(doc.enabledPlugins) ? doc.enabledPlugins : {})) {
@@ -759,12 +811,17 @@ export function makePlugins(deps: PluginsDeps): Plugins {
         }
         return out;
       };
+      const uninstall = (doc: Obj): Obj => {
+        const gone = Object.keys(isObj(doc.plugins) ? doc.plugins : {}).filter((plugin) => marketplaceOf(plugin) === name);
+        return gone.reduce((out, plugin) => withEntry(out, "plugins", plugin, undefined), doc);
+      };
+      const unlist = (doc: Obj): Obj => Object.fromEntries(Object.entries(doc).filter(([known]) => known !== name));
       const { value, result } = await change(scope, async (harness, place) => {
         const cwd = await readFolder(place);
         const { message } = await must(harness, { args: ["plugin", "marketplace", "remove", name, "--json"], cwd });
         return { everywhere: cwd === place.cwd, said: saidBesides(message) };
       }, undefined, undefined, undefined, {
-        predict: { "settings.json": forget },
+        predict: { "settings.json": forget, [INSTALLED]: uninstall, [KNOWN]: unlist },
         touched: [...MARKETPLACE_FILES, ...PLUGIN_FILES, keyIn(KNOWN, name)],
       });
       // What Claude says it also did (the plugins it uninstalled with it, wherever they were installed) is passed on as it said

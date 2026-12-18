@@ -40,7 +40,7 @@ for (const [k, v] of Object.entries(PINNED)) {
 
 const { disclaimEnabled, getDisclaimSwitch, setDisclaimSwitch } = await import("../disclaim.ts");
 const { makeSettingsEdit } = await import("./settings-edit.ts");
-const { settingsFileIo, withSettingsPathLock } = await import("./settings-files.ts");
+const { amendBackup, settingsFileIo, withSettingsPathLock, withSettingsPathLocks } = await import("./settings-files.ts");
 const { rmTestRoot } = await import("../test-data-dir.ts");
 const { ExtError } = await import("./types.ts");
 import type { SettingsFileIo } from "./settings-files.ts";
@@ -772,6 +772,25 @@ describe.skipIf(WIN)("a change made meanwhile", () => {
   });
 });
 
+describe("the lock of several files", () => {
+  test("two callers that name the same files the other way round both finish, one after the other, and one file's own lock waits for them", async () => {
+    const [a, b] = [path.join(project, "a", "x.json"), path.join(project, "b", "x.json")];
+    const log: string[] = [];
+    const work = (name: string) => async () => {
+      log.push(`${name} in`);
+      await Bun.sleep(5);
+      log.push(`${name} out`);
+    };
+    await Promise.all([withSettingsPathLocks([a, b], work("ab")), withSettingsPathLocks([b, a, b], work("ba")), withSettingsPathLock(b, work("b")), withSettingsPathLock(a, work("a"))]);
+    expect(log.length).toBe(8);
+    const span = (name: string) => [log.indexOf(`${name} in`), log.indexOf(`${name} out`)] as const;
+    for (const [one, other] of [["ab", "ba"], ["ab", "a"], ["ab", "b"], ["ba", "a"], ["ba", "b"]] as const) {
+      const [[in1, out1], [in2, out2]] = [span(one), span(other)];
+      expect(out1 < in2 || out2 < in1).toBe(true);
+    }
+  });
+});
+
 describe.skipIf(WIN)("originals and undo", () => {
   test("an edit saves the old text in a 0700 folder and a 0600 file, and undo puts it back byte for byte", async () => {
     const before = seed(userFile(), '{ "permissions": {"allow": ["Bash"]} }');
@@ -879,6 +898,33 @@ describe.skipIf(WIN)("originals and undo", () => {
     expect((await refusal(e.undo(backupId!))).code).toBe("ext-changed");
     expect(existsSync(elsewhere)).toBe(false);
     expect(json(projectFile())).toEqual({ permissions: { allow: ["Read"] } });
+  });
+
+  test("what is added to a saved original is used only where the change can have written it", async () => {
+    const e = editor();
+    seed(userFile(), { a: 1 });
+    const account = await e.edit(USER, ALLOW("Read"));
+    const local = await e.edit(target("local"), ALLOW("Bash"));
+    const [userNow, localNow] = [text(userFile()), text(localFile())];
+    // An account's file is never put back as "the other file" of a repository's: only the account's own undo asks its stack.
+    await amendBackup(dataDir, local.backupId!, { also: account.backupId! });
+    expect((await refusal(e.undo(local.backupId!))).code).toBe("not-found");
+    await amendBackup(dataDir, account.backupId!, { also: local.backupId! });
+    expect((await refusal(e.undo(account.backupId!))).code).toBe("not-found");
+    expect([text(userFile()), text(localFile())]).toEqual([userNow, localNow]);
+    await expect(amendBackup(dataDir, "nope", {})).rejects.toThrow("not the id");
+  });
+
+  test("a repository's file gives no account's entry back, and a list that is not one is not used", async () => {
+    const e = editor();
+    const replaced = [{ harnessId: "first", file: "settings.json", key: "permissions", original: "x" }];
+    const account = await e.edit(USER, ALLOW("Read"));
+    const local = await e.edit(target("local"), ALLOW("Bash"));
+    const now = [text(userFile()), text(localFile())];
+    await amendBackup(dataDir, local.backupId!, { replaced });
+    await amendBackup(dataDir, account.backupId!, { replaced: [...replaced, null] as never });
+    for (const { backupId } of [local, account]) expect((await refusal(e.undo(backupId!))).code).toBe("not-found");
+    expect([text(userFile()), text(localFile())]).toEqual(now);
   });
 
   test("undo is refused when the account now takes its settings from another one", async () => {

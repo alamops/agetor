@@ -601,6 +601,61 @@ describe("what the copy would replace", () => {
     expect(onlys).toEqual([undefined, ["settings.json"], [".claude.json"], ["plugins/installed_plugins.json", "plugins/cache"]]);
   });
 
+  test("what the copy says became of each item is said once per account, apart from what an account kept of its own; an undo's list reaches the copy", async () => {
+    const given: unknown[] = [];
+    const at = (harnessId: string, rel: string, fate: "absent" | "kept" | "given-back" | "files-gone" | "unreadable") => ({ harnessId, rel, fate });
+    const giveBack = [{ harnessId: "backup", file: "settings.json", key: "permissions", original: "0".repeat(64) }];
+    const replaced = [{ harnessId: "backup", file: "settings.json", key: "model", original: "1".repeat(64) }];
+    const write = makeAccountWrite({
+      getHarness: async (id) => harness(id),
+      stackOf: async () => stackOf(["first", "backup", "third"]),
+      withLock: (id, fn) => withAccountConfigLock(`test-only:${id}`, fn),
+      mirror: async (_s, opts) => {
+        given.push(opts);
+        return {
+          copied: [], warnings: [], replaced,
+          leftOut: [
+            { harnessId: "backup", rel: "settings.json:enabledPlugins.p@m" }, { harnessId: "third", rel: "settings.json:enabledPlugins.p@m" },
+            { harnessId: "backup", rel: "plugins/cache" }, { harnessId: "backup", rel: "skills/elsewhere" }, { harnessId: "backup", rel: "settings.json:model" },
+          ],
+          fates: [
+            at("backup", "settings.json:enabledPlugins.p@m", "absent"), at("third", "settings.json:enabledPlugins.p@m", "kept"),
+            at("backup", "plugins/cache", "absent"), at("backup", "settings.json:permissions", "given-back"),
+            at("third", "settings.json:permissions", "unreadable"), at("third", "plugins/installed_plugins.json:plugins.q@m", "files-gone"),
+          ],
+        };
+      },
+      replacements: async () => [],
+    });
+    const done = await write.withCopy("first", async () => "made", { touched: ["settings.json", "plugins/cache"], giveBack });
+    expect(given).toEqual([{ only: ["settings.json", "plugins/cache"], giveBack }]);
+    expect(done).toEqual({
+      result: "made", copied: false, stacked: true, replaced,
+      kept: [{ harnessId: "third", label: "third", kind: "setting", text: "plugin p@m" }],
+      note: "Saved on first. third kept its own plugin p@m: the copy left it as it was. backup did not get plugin p@m and the plugins’ files. "
+        + "backup has its own permissions back. third did not get its own plugin q@m (install record) back, because the files are gone. "
+        + "third did not get its own permissions back, because the saved copy cannot be read.",
+    });
+  });
+
+  test("a change that says it changed nothing is neither judged after it nor copied", async () => {
+    let [gates, copies] = [0, 0];
+    const write = makeAccountWrite({
+      getHarness: async (id) => harness(id),
+      stackOf: async () => stackOf(["first", "backup"]),
+      withLock: (id, fn) => withAccountConfigLock(`test-only:${id}`, fn),
+      mirror: async () => ((copies += 1), { copied: [], warnings: [], leftOut: [] }),
+      replacements: async () => ((gates += 1), []),
+    });
+    let same = true;
+    const opts = { touched: ["plugins/cache"], unchanged: () => same };
+    expect(await write.withCopy("first", async () => "made", opts)).toEqual({ result: "made", copied: true, stacked: false, kept: [] });
+    expect([gates, copies]).toEqual([1, 0]);
+    same = false;
+    expect(await write.withCopy("first", async () => "made", opts)).toEqual({ result: "made", copied: true, stacked: true, kept: [] });
+    expect([gates, copies]).toEqual([3, 1]);
+  });
+
   test("a stack that cannot be read after the change: the answer says the copy is not known, never that there was no stack (re-review N2)", async () => {
     for (const failing of [4, 5]) {
       // Calls: where the account is, again under its lock, the gate, the gate after the change, the copy.

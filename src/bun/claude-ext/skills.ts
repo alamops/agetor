@@ -46,9 +46,9 @@ import { endOwnChild, killOwnChild, readProcIdRetry } from "../host/process-tree
 import { isPlainDirBelow, READ_NOFOLLOW, readTextNoFollow } from "../no-follow.ts";
 import { IS_WINDOWS } from "../platform.ts";
 import { copyTreeIntoTaskDir } from "../task-dir-fs.ts";
-import { isObject, makeSettingsTab, member, type SettingsFileRead, type SettingsPlace, type SettingsTabDeps } from "./rules.ts";
+import { byPrecedence, isObject, makeSettingsTab, member, PRECEDENCE, type SettingsFileRead, type SettingsPlace, type SettingsTabDeps } from "./rules.ts";
 import { assertReplacements, copyNote } from "./account-write.ts";
-import { settingsLayers } from "./config-read.ts";
+import { amendBackup, type SettingsBackupLink } from "./settings-files.ts";
 import {
   ExtError, type AccountWrite, type CliFolders, type CopyOutcome, type ExtScope, type ExtSession, type ExtSessions, type SettingsEditOp,
   type SettingsTarget,
@@ -61,11 +61,12 @@ export interface SkillsDeps extends SettingsTabDeps {
   listCapabilities: typeof listAgentCapabilities;
   /** Tests only: where each project skill and command of a session is (`listClaudeProjectEntries`, the same reader as the picker's). */
   projectEntries?: typeof listClaudeProjectEntries;
-  /** Where previews are kept. */
+  /** Where previews are kept, and the originals of settings changes (`settings-edit.ts`). */
   dataDir: string;
   /** Keeps a task's folder from being removed while a skill is copied into it (`CliFolders.during`). */
   during: CliFolders["during"];
   /** Tests only. */
+  amendBackup?: typeof amendBackup;
   now?: () => number;
   previewTtlMs?: number;
   gitTimeoutMs?: number;
@@ -92,6 +93,10 @@ const SOURCE_MAX_BYTES = 2 * IMPORT_MAX_BYTES;
 /** A cloned repository is searched for skills up to here. */
 const SEARCH_MAX_ENTRIES = 50_000;
 const SKILL_MD_MAX_BYTES = 1024 * 1024;
+/** The folder an install of skills works in, beside the skills (`installForAccount`). */
+const INSTALL_FOLDER = /^\.agetor-tmp-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+/** Past this age no install is still at work in it. */
+const INSTALL_FOLDER_STALE_MS = 60 * 60_000;
 const GIT_TIMEOUT_MS = 120_000;
 const TAR_TIMEOUT_MS = 30_000;
 /** How long the output of a child that has exited is waited for: ssh can leave a connection open behind it. */
@@ -809,20 +814,6 @@ function stateIn(file: SettingsFileRead, name: string): SkillState {
   return STATES.includes(stored) ? stored : "on";
 }
 
-/**
- * The settings files a skill's switch can be in, the one that wins first: the project's files in Claude's order
- * (`settingsLayers`, where the main checkout's local file wins over the working folder's own), then the user's. A stack's backup
- * reads its own `settings.json` as the user's file: what it holds of its own (`own`, the entries the copy of the first account's
- * has not replaced) is what its session goes by, before the first account's.
- */
-const PRECEDENCE = [
-  ...settingsLayers<"project" | "local-worktree" | "local">({ project: "project", ownLocal: "local-worktree", local: "local" }).reverse(),
-  "own",
-  "user",
-] as const;
-const byPrecedence = (files: readonly SettingsFileRead[]): SettingsFileRead[] =>
-  PRECEDENCE.flatMap((source) => files.filter((f) => f.source === source));
-
 /* ── The service ────────────────────────────────────────────────────────── */
 
 export function makeSkills(deps: SkillsDeps): Skills {
@@ -1030,12 +1021,30 @@ export function makeSkills(deps: SkillsDeps): Skills {
   const throughLink = (link: string): ExtError =>
     new ExtError("ext-settings-symlink", `${link} is a symbolic link, and Agetor does not write through links. Add the skill in the folder it points to`, { path: link });
 
+  /**
+   * Removes the working folders of installs that a crash or a kill cut off. Only a real folder of exactly that name, and an old
+   * one: another core can be installing into the same account now. Best effort.
+   */
+  async function sweepInstallFolders(dir: string): Promise<void> {
+    for (const name of await readdir(dir).catch(() => [])) {
+      if (!INSTALL_FOLDER.test(name)) continue;
+      const left = path.join(dir, name);
+      try {
+        const st = await lstat(left);
+        if (st.isDirectory() && now() - Math.max(st.mtimeMs, st.ctimeMs) >= INSTALL_FOLDER_STALE_MS) await removeTree(left);
+      } catch (e) {
+        console.warn(`[agetor:claude-ext] could not remove ${left}: ${errnoCode(e) ?? "error"}`);
+      }
+    }
+  }
+
   /** Puts the skills into the account's folder, whole or not at all. Runs under the account's lock. */
   async function installForAccount(writeAccount: string, skills: readonly SkillToInstall[]): Promise<string> {
     const configDir = claudeConfigDirFor(await harnessOf(writeAccount));
     const dir = path.join(configDir, "skills");
     if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw throughLink(dir);
     ensurePlainDirUnder(configDir, dir);
+    await sweepInstallFolders(dir);
     const there = (name: string) => lstatSync(path.join(dir, name), { throwIfNoEntry: false }) !== undefined;
     const taken = skills.find((s) => there(s.name));
     if (taken) throw skillExists(taken.name);
@@ -1126,13 +1135,57 @@ export function makeSkills(deps: SkillsDeps): Skills {
     return false;
   }
 
+  /** Makes the undo of `change` take `link` back too. False when that could not be saved: the undo is then of its own file only. */
+  async function linkUndo(change: Pick<ExtSettingsResult, "backupId">, link: SettingsBackupLink): Promise<boolean> {
+    try {
+      if (change.backupId === null) return false;
+      await (deps.amendBackup ?? amendBackup)(deps.dataDir, change.backupId, link);
+      return true;
+    } catch (e) {
+      console.warn("[agetor:claude-ext] an undo covers one of the two files a skill switch changed:", e instanceof Error ? e.name : "error");
+      return false;
+    }
+  }
+
+  /**
+   * One switch in each of `targets`, all of them or none. The answer is the last one's that changed something, and its undo takes
+   * back what the others changed.
+   */
+  async function editAll(at: SettingsPlace, targets: readonly SettingsTarget[], op: SettingsEditOp): Promise<ExtSettingsResult> {
+    let result: ExtSettingsResult | undefined;
+    for (const t of targets) {
+      let one: ExtSettingsResult;
+      try {
+        one = await tab.edit(at, t, op);
+      } catch (e) {
+        if (!result?.changed || result.backupId === null) throw e;
+        try {
+          await deps.settings.undo(result.backupId);
+        } catch {
+          throw new ExtError("ext-settings-conflict", `${result.path} was changed, and the other file of this switch could not be: ${e instanceof ExtError ? e.message : "the write failed"}`, { path: result.path });
+        }
+        // Sessions were told of the change: they are told that it is gone.
+        await deps.afterChange(at.context.harnessId, { kind: "settings" }, liveSession(at.scope)).catch(() => undefined);
+        throw e;
+      }
+      if (result?.changed && one.changed && !(await linkUndo(one, { also: result.backupId! }))) {
+        one = { ...one, note: `Undo will put back ${one.path} only, not ${result.path}.` };
+      }
+      if (!result || one.changed) result = one;
+    }
+    return result!;
+  }
+
   /**
    * A switch asked of a stack's backup account is stored on the first account, and the copy gives it to the backup. An entry the
    * backup holds of its own, which no copy takes away, is removed from its own file when the skill is switched on. The answer
-   * then says what the backup's file holds: `mirrored` is true only when it holds the new state.
+   * then says what the backup's file holds: `mirrored` is true only when it holds the new state. `had`: the switch of its own it
+   * went by before the change, undefined for none or the first account's, which the undo's copy brings back by itself.
    */
-  async function onBackup(at: SettingsPlace, op: Extract<SettingsEditOp, { kind: "skill-state" }>, first: ExtSettingsResult): Promise<Partial<ExtSettingsResult>> {
-    const own: SettingsTarget = { kind: "own", harnessId: at.context.harnessId };
+  async function onBackup(
+    at: SettingsPlace, op: Extract<SettingsEditOp, { kind: "skill-state" }>, first: ExtSettingsResult, had: unknown,
+  ): Promise<Partial<ExtSettingsResult>> {
+    const own = { kind: "own", harnessId: at.context.harnessId } as const;
     const holds = async (): Promise<unknown> => {
       const { json } = await deps.settings.read(own);
       if (json === null) throw new Error("unreadable");
@@ -1144,8 +1197,16 @@ export function makeSkills(deps: SkillsDeps): Skills {
       const out: Partial<ExtSettingsResult> = {};
       if (entry !== wants && op.state === "on") {
         const edited = await deps.settings.edit(own, op);
-        if (edited.changed && !first.changed) {
-          // The undo of the stack's file is the one that changes what every account of it gets, so it is kept when both changed.
+        if (edited.changed && first.changed) {
+          // The undo of the stack's file is the one that changes what every account of it gets, so it is kept when both changed,
+          // and gives this account its own entry back.
+          if (had === undefined && first.note !== undefined) {
+            // The copy gave it back the entry the stack's switch had replaced, and said so; that one is out now too.
+            out.note = `${first.note} ${at.context.harnessLabel}’s own switch for this skill was then taken out, so the skill is on there.`;
+          } else if (had !== undefined && !(await linkUndo(first, { own: { harnessId: own.harnessId, name: op.name, value: had } }))) {
+            out.note = [first.note, `Undo will not give ${at.context.harnessLabel} its own switch for this skill back.`].filter(Boolean).join(" ");
+          }
+        } else if (edited.changed) {
           Object.assign(out, { changed: true, backupId: edited.backupId, path: (await deps.settings.read(own)).path });
           try {
             Object.assign(out, await deps.afterChange(at.context.harnessId, { kind: "settings" }, liveSession(at.scope)));
@@ -1283,11 +1344,7 @@ export function makeSkills(deps: SkillsDeps): Skills {
       // the file that decides.
       const inWorktree = to === "local" && held.some((f) => f.source === "local-worktree");
       const targets = inWorktree ? [tab.target(at, "local-worktree"), target] : [target];
-      let result: ExtSettingsResult | undefined;
-      for (const t of targets) {
-        const one = await tab.edit(at, t, op);
-        if (!result || one.changed) result = one;
-      }
+      let result = await editAll(at, targets, op);
       // The file Claude goes by now. An edited one holds the new state, or no entry when that is "on": then the next one decides.
       const edited = new Set<SettingsFileRead["source"]>(targets.map((t) => t.kind));
       const onABackup = target.kind === "user" && at.context.harnessId !== at.writeAccount;
@@ -1297,13 +1354,13 @@ export function makeSkills(deps: SkillsDeps): Skills {
       const other = decides && !edited.has(decides) ? held.find((f) => f.source === decides) : undefined;
       const inForce = other ? stateIn(other, name) : state;
       if (other && inForce !== state) {
-        if (state === "on" && !result!.changed) throw invalid(`This skill is switched to ${inForce} in ${other.path}. Switch it on there`);
+        if (state === "on" && !result.changed) throw invalid(`This skill is switched to ${inForce} in ${other.path}. Switch it on there`);
         const where = `The change is stored, but Claude goes by ${other.path}, where this skill is switched to ${inForce}. Change it there too`;
         // The stack copy's note, when there is one, is kept beside it.
-        result = { ...result!, note: result!.note === undefined ? where : `${result!.note} ${where}` };
+        result = { ...result, note: result.note === undefined ? where : `${result.note} ${where}` };
       }
-      if (onABackup) return { ...result!, ...(await onBackup(at, op, result!)) };
-      return result!;
+      if (onABackup) return { ...result, ...(await onBackup(at, op, result, held.flatMap((f) => (f.source === "own" ? [overrideIn(f, name)] : []))[0])) };
+      return result;
     },
 
     async create(scope, { name, description, body, scope: to }) {

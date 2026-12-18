@@ -27,13 +27,18 @@ interface DialogProps {
   /**
    * When this value changes while the dialog is open and another dialog was opened over it, this one comes to the front again:
    * it is moved to the end of `document.body` (only a dialog portaled there can be) and takes the keyboard. A dialog asked
-   * for again (the quit question, the manager opened for another account) must not stay hidden under what came after it.
+   * for again (the quit question, the manager opened for another account) must not stay hidden under what came after it. The
+   * dialogs open in it (its React children, also portaled ones) come along and stay above it.
    */
   frontKey?: unknown;
   /**
-   * Stays above every other dialog while it is open (the quit question): a dialog that opens, or is asked for again, while it
-   * is shown goes beneath it, in the keyboard's order and in the page, and does not take the focus from it.
+   * Asks the user something before anything else goes on (the confirmations, a stack's replace question): while it is open, a
+   * dialog that opens, or is asked for again, goes beneath it, in the keyboard's order and in the page, and does not take the
+   * focus from it. Of two questions the one asked last is on top; one that asks something new in the open dialog passes a new
+   * `frontKey`.
    */
+  question?: boolean;
+  /** Like `question`, and above those too (the quit question). */
   topLayer?: boolean;
 }
 
@@ -59,48 +64,46 @@ const TOAST_ACTIONS_SELECTOR =
 
 /**
  * Where Tab goes from `active`, given the dialog's tabbable elements and the toasts' buttons after them, as one ring; null
- * leaves it to the browser, between two elements of the dialog.
+ * leaves it to the browser, while there is another element of the dialog in that direction: it knows what it stops at between
+ * the two (a frame, a scrolling block).
  *
  * `before` is set when `active` is in the panel but not in the ring (the panel itself, a row or a heading the dialog focused): how
- * many of the panel's elements come before it in the page. Tab goes on from there, as the browser would, and the ring is used
- * only at its ends. `active` outside the panel and the ring goes to the first (Tab) or last (Shift+Tab) element of the dialog.
+ * many of the panel's elements come before it in the page. The browser goes on from there, and the ring is used only at its
+ * ends. `active` outside the panel and the ring goes to the first (Tab) or last (Shift+Tab) element of the dialog.
  */
 export function nextTabStop<T>(panel: readonly T[], toasts: readonly T[], active: T | null, shift: boolean, before?: number | null): T | null {
   const ring = [...panel, ...toasts];
   if (ring.length === 0) return null;
   const at = active === null ? -1 : ring.indexOf(active);
   if (at === -1 && before != null) {
-    const place = Math.max(0, Math.min(before, panel.length));
-    if (shift) return place > 0 ? panel[place - 1]! : ring[ring.length - 1]!;
-    return place < panel.length ? panel[place]! : (toasts[0] ?? ring[0]!);
+    if (shift) return before > 0 ? null : ring[ring.length - 1]!;
+    return before < panel.length ? null : (toasts[0] ?? ring[0]!);
   }
   if (at === -1) return shift ? (panel[panel.length - 1] ?? ring[ring.length - 1]!) : (panel[0] ?? ring[0]!);
-  // Inside the dialog, away from its ends, the browser's own order is kept.
-  if (at < panel.length && at > 0 && at < panel.length - 1) return null;
+  // Between two elements of the dialog the browser's own order is kept.
+  if (at < panel.length && (shift ? at > 0 : at < panel.length - 1)) return null;
   // The only one keeps the focus, rather than letting it leave the dialog.
   return ring[(at + (shift ? -1 : 1) + ring.length) % ring.length]!;
 }
 
-/**
- * Puts an open dialog last in `stack`, where the keyboard goes, but beneath the top layers that are open (`pinned`, the quit
- * question): false when it is there already, or not open.
- */
-export function raiseInStack<T>(stack: T[], panel: T, pinned: (p: T) => boolean = () => false): boolean {
-  const at = stack.indexOf(panel);
-  if (at === -1) return false;
-  const rest = stack.filter((p) => p !== panel);
-  const top = pinned(panel) ? -1 : rest.findIndex(pinned);
-  const to = top === -1 ? rest.length : top;
-  if (to === at) return false;
-  stack.splice(at, 1);
-  stack.splice(to, 0, panel);
-  return true;
+/** Puts a dialog that opens in `stack`: last, or beneath the first open one of a higher `level` (a question, the quit question). */
+export function placeInStack<T>(stack: T[], panel: T, level: (p: T) => number): void {
+  const above = stack.findIndex((p) => level(p) > level(panel));
+  stack.splice(above === -1 ? stack.length : above, 0, panel);
 }
 
-/** Puts a dialog that opens in `stack`: last, or beneath the top layers that are open. */
-export function placeInStack<T>(stack: T[], panel: T, pinned: (p: T) => boolean): void {
-  const top = pinned(panel) ? -1 : stack.findIndex(pinned);
-  stack.splice(top === -1 ? stack.length : top, 0, panel);
+/**
+ * Puts an open dialog last in `stack`, where the keyboard goes, but beneath the open ones of a higher `level`, and the dialogs
+ * open in it (`inside`) over it in the order they have: false when nothing moved, or it is not open.
+ */
+export function raiseInStack<T>(stack: T[], panel: T, level: (p: T) => number = () => 0, inside: (p: T) => boolean = () => false): boolean {
+  if (!stack.includes(panel)) return false;
+  const was = [...stack];
+  for (const p of [panel, ...was.filter(inside)]) {
+    stack.splice(stack.indexOf(p), 1);
+    placeInStack(stack, p, level);
+  }
+  return stack.some((p, i) => p !== was[i]);
 }
 
 /** Moves the focus, also when a toast that loses it gives it back to where it came from (sonner does so on blur). */
@@ -120,13 +123,41 @@ export function focusAfterClose<T>(a: { wasTop: boolean; trigger: T | null; trig
   return a.top;
 }
 
-/** The panel's tabbable elements, in DOM order. A form control disabled by
- *  an ancestor `<fieldset disabled>` carries no `disabled` attribute of its
- *  own, so the selector alone would trap focus onto it; `:disabled` is the
- *  browser's own answer, and it already exempts controls in the fieldset's
- *  first `<legend>` (links and summaries are never disabled by a fieldset). */
+/**
+ * Whether the browser draws `el` and lets it take the focus: not under `display: none` (`hidden`), `visibility: hidden` or a
+ * closed `<details>`, and not `inert`. The browser's own answer; a WebKit without `checkVisibility` (before 17.4) has no box for
+ * such an element, or says its `visibility`.
+ */
+function isRendered(el: HTMLElement): boolean {
+  if (el.closest("[inert]")) return false;
+  if (typeof el.checkVisibility === "function") return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true });
+  return el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible";
+}
+
+/** The radios of `el`'s group in `items`: the same name in the same form. */
+function radioGroup(el: HTMLElement, items: readonly HTMLElement[]): HTMLInputElement[] {
+  const radio = 'input[type="radio"][name]';
+  if (!el.matches(radio)) return [];
+  const { name, form } = el as HTMLInputElement;
+  return (items as HTMLInputElement[]).filter((o) => o.matches(radio) && o.name === name && o.form === form);
+}
+
+/**
+ * The elements of the panel Tab stops at, in DOM order: what the browser renders, with a `tabIndex` of 0 or more (the tabs of a
+ * tab list that are not selected have -1, a form kept mounted under `hidden` is not rendered), and one radio per group, the one
+ * with the focus, else the checked one, else the first.
+ *
+ * A form control disabled by an ancestor `<fieldset disabled>` carries no `disabled` attribute of its own, so the selector alone
+ * would trap focus onto it; `:disabled` is the browser's own answer, and it already exempts controls in the fieldset's first
+ * `<legend>` (links and summaries are never disabled by a fieldset).
+ */
 function tabbables(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => !el.matches(":disabled"));
+  const active = document.activeElement;
+  const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && isRendered(el));
+  return items.filter((el) => {
+    const group = radioGroup(el, items);
+    return group.length < 2 || el === (group.find((o) => o === active) ?? group.find((o) => o.checked) ?? group[0]);
+  });
 }
 
 // Dialogs can nest (Settings → GitHub setup guide, confirm.tsx overlays over
@@ -137,9 +168,19 @@ function tabbables(root: HTMLElement): HTMLElement[] {
 // (last-registered) panel; that keeps Escape/Tab scoped to the dialog
 // actually on top instead of always resolving to the outermost one.
 const openDialogStack: HTMLElement[] = [];
-/** The panels of the open dialogs that stay above the others (`topLayer`). */
-const topLayers = new Set<HTMLElement>();
-const isTopLayer = (p: HTMLElement): boolean => topLayers.has(p);
+/** The open dialogs that keep the page from scrolling, and what the page's `overflow` was before the first of them. */
+const scrollLock = { held: 0, before: "" };
+/** How far above the others an open dialog stays: 0, 1 for a `question`, 2 for the `topLayer`. */
+const dialogLevels = new WeakMap<HTMLElement, number>();
+const levelOf = (p: HTMLElement): number => dialogLevels.get(p) ?? 0;
+/** The panel of the dialog each open dialog is drawn in, as a React child: also one portaled out of it. */
+const dialogParents = new WeakMap<HTMLElement, HTMLElement>();
+function isInDialog(p: HTMLElement, panel: HTMLElement): boolean {
+  for (let at = dialogParents.get(p); at; at = dialogParents.get(at)) if (at === panel) return true;
+  return false;
+}
+/** For the dialogs drawn in a dialog: its panel and its level, which theirs is not beneath. */
+const ParentDialog = React.createContext<{ panel: React.RefObject<HTMLDivElement | null>; level: number } | null>(null);
 /** What each open dialog gives the focus back to when it closes (its `triggerRef`), so a dialog that closes can hand its own on. */
 const dialogTriggers = new WeakMap<HTMLElement, { current: HTMLElement | null }>();
 /** Where each open dialog puts the focus when it gets the keyboard: its `initialFocusRef`, or the panel. */
@@ -152,7 +193,7 @@ export function hasDialogKeyboard(el: HTMLElement): boolean {
 }
 
 /**
- * Brings the overlay of `panel` to where it is in the stack in the page too: last, or before the first top layer above it. Only
+ * Brings the overlay of `panel` to where it is in the stack in the page too: last, or before the first one above it. Only
  * a dialog portaled to `document.body` can be moved.
  */
 function placeOverlay(panel: HTMLElement): void {
@@ -188,12 +229,15 @@ export function Dialog({
   initialFocusRef,
   closeOnBackdrop = true,
   frontKey,
+  question = false,
   topLayer = false,
 }: DialogProps) {
   const panelRef = React.useRef<HTMLDivElement>(null);
-  const overlayRef = React.useRef<HTMLDivElement>(null);
   /** What has the focus back when this dialog closes. */
   const triggerRef = React.useRef<HTMLElement | null>(null);
+  const parent = React.useContext(ParentDialog);
+  const level = Math.max(topLayer ? 2 : question ? 1 : 0, parent?.level ?? 0);
+  const asParent = React.useMemo(() => ({ panel: panelRef, level }), [level]);
   const onCloseRef = React.useRef(onClose);
   // Keep the ref current without making it a dep of the effect below.
   onCloseRef.current = onClose;
@@ -207,7 +251,7 @@ export function Dialog({
   React.useEffect(() => {
     if (!open) return;
     triggerRef.current = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
+    if (scrollLock.held++ === 0) scrollLock.before = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     // Register this panel as the topmost open dialog. Guard for null: the
@@ -215,11 +259,12 @@ export function Dialog({
     // runs post-render (post-commit) so it's safe here.
     const panel = panelRef.current;
     if (panel) {
-      if (topLayer) topLayers.add(panel);
+      dialogLevels.set(panel, level);
+      if (parent?.panel.current) dialogParents.set(panel, parent.panel.current);
       dialogTriggers.set(panel, triggerRef);
       dialogHomes.set(panel, () => initialFocusRefRef.current?.current ?? panel);
-      placeInStack(openDialogStack, panel, isTopLayer);
-      // Opened while a top layer is shown: beneath it in the page too. A dialog that opens last is already last.
+      placeInStack(openDialogStack, panel, levelOf);
+      // Opened while a question is shown: beneath it in the page too. A dialog that opens last is already last.
       if (openDialogStack[openDialogStack.length - 1] !== panel) placeOverlay(panel);
     }
 
@@ -303,13 +348,35 @@ export function Dialog({
       if (target) {
         e.preventDefault();
         moveFocus(target);
+        return;
       }
+      // The browser's step. WebKit's goes over every button while macOS has "Keyboard navigation" off, so it can leave the dialog
+      // although it has another element in that direction: that one gets the focus then, or the panel when it takes none.
+      const at = active ? items.indexOf(active) : -1;
+      const next = at === -1 ? items[(before ?? 0) - (e.shiftKey ? 1 : 0)] : items[at + (e.shiftKey ? -1 : 1)];
+      setTimeout(() => {
+        if (openDialogStack[openDialogStack.length - 1] !== root || root.contains(document.activeElement)) return;
+        if (next) moveFocus(next);
+        if (!root.contains(document.activeElement)) root.focus();
+      }, 0);
+    };
+
+    // What is drawn in a dialog beneath a question can take the focus by itself (the row a toast's "Review" brings into view, a
+    // field with `autoFocus`): the question, while it is the top one, takes it back, to where it was.
+    const onFocusIn = (e: FocusEvent) => {
+      const at = e.target as HTMLElement;
+      if (!panel || openDialogStack[openDialogStack.length - 1] !== panel || panel.contains(at) || !at.closest("[aria-modal]")) return;
+      const from = e.relatedTarget as HTMLElement | null;
+      (from && panel.contains(from) ? from : (dialogHomes.get(panel)?.() ?? panel)).focus();
     };
 
     document.addEventListener("keydown", onKey);
+    if (level > 0) document.addEventListener("focusin", onFocusIn);
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("focusin", onFocusIn);
+      // Dialogs close in any order: the page scrolls again with the last one.
+      if (--scrollLock.held === 0) document.body.style.overflow = scrollLock.before;
       // Splice by identity — unmount order isn't guaranteed to match open
       // order (e.g. an inner dialog can close first), so don't assume this
       // panel is last in the stack.
@@ -318,7 +385,8 @@ export function Dialog({
       if (panel) {
         const idx = openDialogStack.indexOf(panel);
         if (idx !== -1) openDialogStack.splice(idx, 1);
-        topLayers.delete(panel);
+        dialogLevels.delete(panel);
+        dialogParents.delete(panel);
         dialogTriggers.delete(panel);
         dialogHomes.delete(panel);
         // A dialog opened from this one hands the focus back to what opened this one, when it closes: in the same commit
@@ -331,7 +399,9 @@ export function Dialog({
         }
       }
       // Back to whatever opened us, unless another dialog is open over this one: the focus is the top one's. A trigger that is
-      // gone (a toast's button, a row) leaves the focus with the dialog beneath, if any.
+      // gone (a toast's button, a row) leaves the focus with the dialog beneath, if any, where that one starts. The panel
+      // beneath can be the trigger itself (WebKit gives a pressed button no focus, its panel gets it): then the focus goes
+      // there, not to that dialog's first field.
       const top = openDialogStack[openDialogStack.length - 1] ?? null;
       const to = focusAfterClose({
         wasTop,
@@ -340,7 +410,7 @@ export function Dialog({
         top,
         triggerInTop: !top || !trigger || top.contains(trigger),
       });
-      if (to !== null) (to === top ? (dialogHomes.get(top)?.() ?? top) : to).focus();
+      if (to !== null) (to === trigger ? to : (dialogHomes.get(to)?.() ?? to)).focus();
     };
   }, [open]);
 
@@ -350,15 +420,16 @@ export function Dialog({
     const changed = lastFrontKey.current !== frontKey;
     lastFrontKey.current = frontKey;
     const panel = panelRef.current;
-    const overlay = overlayRef.current;
-    if (!open || !changed || !panel || !overlay || !raiseInStack(openDialogStack, panel, isTopLayer)) return;
-    placeOverlay(panel);
-    // Beneath a top layer it is in front of the others again, but the keyboard and the focus stay with the top layer.
-    if (openDialogStack[openDialogStack.length - 1] !== panel) return;
+    if (!open || !changed || !panel) return;
+    const inside = (p: HTMLElement): boolean => isInDialog(p, panel);
+    if (!raiseInStack(openDialogStack, panel, levelOf, inside)) return;
+    // The topmost first: each is placed before the one above it.
+    for (const p of [...openDialogStack].reverse()) if (p === panel || inside(p)) placeOverlay(p);
+    // Beneath a question it is in front of the others again, but the keyboard and the focus stay with the question.
+    const top = openDialogStack[openDialogStack.length - 1]!;
+    if (top !== panel && !inside(top)) return;
     triggerRef.current = document.activeElement as HTMLElement | null;
-    (initialFocusRef?.current ?? panel).focus();
-    // initialFocusRef is read when the key changes; its own effect re-applies it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    (dialogHomes.get(top)?.() ?? top).focus();
   }, [open, frontKey]);
 
   // Apply (and re-apply) initial focus. Splitting this out lets confirm.tsx
@@ -367,7 +438,7 @@ export function Dialog({
   React.useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
-    // Opened beneath a top layer: the focus stays there.
+    // Opened beneath a question: the focus stays there.
     if (panel && openDialogStack.includes(panel) && openDialogStack[openDialogStack.length - 1] !== panel) return;
     const target = initialFocusRef?.current ?? panel;
     target?.focus();
@@ -377,7 +448,6 @@ export function Dialog({
 
   return (
     <div
-      ref={overlayRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}
@@ -401,7 +471,7 @@ export function Dialog({
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        {children}
+        <ParentDialog.Provider value={asParent}>{children}</ParentDialog.Provider>
       </div>
     </div>
   );

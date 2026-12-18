@@ -39,7 +39,8 @@ export const QUIT_DICTATION_MS = 2_000;
  * a task's folder: here only an edit halfway is worth the wait, and the recovery file puts back one cut short. It begins with
  * the freeze and runs beside the freeze, gateway and dictation steps, so while it is no longer than those three together it
  * adds nothing to the cap (`quit-budget.test.ts`). The headless core starts it at the same moment of its shutdown, and at the
- * start of a hand-off, where the launch wait (8 s) covers it.
+ * start of a hand-off, where the launch wait (8 s) covers it. Ending a command that still runs is part of it (`settle` in
+ * `claude-ext/claude-cli.ts` keeps the last second for that), also one that ignores the first signal.
  */
 export const QUIT_CLAUDE_EXT_MS = 5_000;
 /** Asking the idle Claude sessions to end on a quit that keeps the tasks (the hosts acknowledge; the working ones go on). */

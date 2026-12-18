@@ -509,6 +509,27 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     await until(() => !hostAlive(left), "the session with the abandoned sign-in to end", 30_000);
   });
 
+  test("I1.8 a session whose host refused to end while a request was open ends at a later review, whatever the clock says", async () => {
+    const t = await idleLive(account({ mcpServers: { slow: remote("slow") }, seed: { knobs: { connectMs: 1_500 } } }));
+    await untilStatus(t, "slow", "connected");
+    const stops = () => readRecords(DATA, t.hostId).filter((r) => r.k === "cmd" && r.type === "stop");
+    // One idle period in which the clock does not move: nothing tells the two asks apart but the asks themselves.
+    const now = Date.now();
+    setSystemTime(new Date(now));
+    const session = driver.__sdkSessionForTest(t.id)!;
+    const since = session.idleSince;
+    // A request the host still works on and this core does not know of, as after a restart: only the host can refuse.
+    let answered = false;
+    const open = session.client.request("reconnect", { name: "slow" }, { timeoutMs: 45_000 }).finally(() => (answered = true));
+    driver.setIdleSessionsFollow("tasks");
+    await driver.reviewIdleSessions();
+    expect([stops().length > 0, answered, hostAlive(t)]).toEqual([true, false, true]);
+    await open;
+    expect([session.idleSince, Date.now()]).toEqual([since, now]);
+    await driver.reviewIdleSessions();
+    await until(() => !hostAlive(t), "the session to end at the second review", 15_000);
+  });
+
   test("I1.8 a sign-in finished with a pasted address keeps the session until the server was reconnected", async () => {
     const t = await idleLive(account({ mcpServers: { mail: NEEDS_SIGN_IN } }));
     await untilStatus(t, "mail", "needs-auth");

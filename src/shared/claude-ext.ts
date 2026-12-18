@@ -476,7 +476,10 @@ export interface ExtChangeResult extends ExtOk {
   waiting: number;
   /** The stored change waits for the user's choice, because taking it costs the cached conversation ("Apply now" / "From the next session"). */
   held: boolean;
-  /** The change was made, and something about it is left for the user to know. */
+  /**
+   * The change was made, and something about it is left for the user to know. Also with `mirrored: true`: what another account
+   * of the stack got back of its own.
+   */
   note?: string;
   /** `false`: it was so already (nothing newer to update to, a switch that stood that way), and nothing was changed. */
   changed?: boolean;
@@ -486,7 +489,8 @@ export interface ExtChangeResult extends ExtOk {
    * Absent for a change no stack copy follows (an account in no stack, a repository's file, a backup's own entry).
    */
   mirrored?: boolean;
-  /** With `mirrored: false`: the entries another account of the stack kept of its own, because the copy left them out or was held. */
+  /** With `mirrored: false`: the entries another account of the stack kept of its own, because the copy left them out or was held.
+   *  What an account lacks, with nothing of its own there, is only in `note`. */
   kept?: StackReplacement[];
 }
 
@@ -1351,12 +1355,17 @@ function maskHeader(text: string, onSecret: OnSecret): string {
 /**
  * `user:password` with the password masked, and `:token` (a token with no user name, as curl takes one) with all after the
  * colon. `1000:1000` is a user and a group, a text with no colon a user name alone, and `C:\srv\x.py` a Windows path, as after
- * Python's `-u`. An address is masked as one (`maskUrl`), so it still reads as an address.
+ * Python's `-u`. A web address is masked as one (`maskUrl`), so it still reads as an address. Any other `name://…` may be a
+ * user name and a password that begins with `//`: all after the colon is masked, and what is a secret if it is an address
+ * after all is told too.
  */
 function maskUserPassword(text: string, onSecret: OnSecret): string {
-  if (hasScheme(text)) return maskUrl(text, onSecret);
+  if (hasScheme(text)) {
+    const address = maskUrl(text, onSecret);
+    if (/^(?:https?|wss?):/i.test(text)) return address;
+  }
   const colon = text.indexOf(":");
-  if (colon < 0 || /^\d+:\d+$/.test(text) || /^[A-Za-z]:[\\/]/.test(text)) return text;
+  if (colon < 0 || /^\d+:\d+$/.test(text) || /^[A-Za-z]:(?:\\|\/(?!\/))/.test(text)) return text;
   return `${text.slice(0, colon + 1)}${mask(text.slice(colon + 1), onSecret)}`;
 }
 
@@ -1434,15 +1443,19 @@ function maskUrl(url: string, onSecret: OnSecret): string {
   return scheme + user + host + maskedPath + (query === "" ? "" : `?${maskedQuery}`) + (fragment.length > 1 ? `#${mask(fragment.slice(1), onSecret)}` : fragment);
 }
 
-/** A value: quoted, or a run of characters where a `;` counts only before another one, so the `;` that ends a shell command stays out. */
-const VALUE = `"[^"]*"|'[^']*'|(?:[^\\s"'\`;]|;(?=[^\\s"'\`;]))+`;
+/** A value: quoted, or a run of characters where one or more `;` count only before another one, so the `;` that ends a shell command stays out. */
+const VALUE = `"[^"]*"|'[^']*'|(?:[^\\s"'\`;]|;+(?=[^\\s"'\`;]))+`;
 const BEFORE = `(^|[\\s"'\`([{,;&])`;
 /** Between a flag and its value: `=`, spaces, or `","` in printed JSON arguments. After the last two, `--…` is the next flag. */
 const SEPARATOR = `=|(?:\\s+|["']\\s*,\\s*["'])(?!--)`;
 const TEXT_URL_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"'`<>]+/gi;
 const TEXT_AUTH_RE = /\b(Bearer|Basic)(\s+)([^\s"'`,]{8,})/gi;
-/** As in `VALUE`, a `;` before a space, another `;` or the end ends a credential. (Not in `TEXT_AUTH_RE`: JSC runs that form slowly.) */
-const VALUE_END_RE = /;(?![^\s"'`,;])/;
+/** As in `VALUE`, the `;`s a credential ends with are not part of it. (Not in `TEXT_AUTH_RE`: JSC runs that form slowly.) */
+function withoutEndingSemicolons(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === ";") end -= 1;
+  return value.slice(0, end);
+}
 /** The name must be a secret's before the value is taken: a harmless `a=b;TOKEN=c` would otherwise swallow the next pair. */
 /**
  * The text rules then read the name whole with `isSecretName`. The words of `SECRET_PARTS` count here only after another
@@ -1535,8 +1548,7 @@ function maskText(text: string, onSecret: OnSecret, nested = false): string {
     // "Basic authentication required" is a sentence; a credential has a digit, a capital or a symbol in it. A mask counts as
     // one character: a short value masked by another rule must not grow into a credential the next time.
     .replace(TEXT_AUTH_RE, (all, scheme: string, space: string, value: string) => {
-      const end = value.search(VALUE_END_RE);
-      const credential = end < 0 ? value : value.slice(0, end);
+      const credential = withoutEndingSemicolons(value);
       if (!/[0-9A-Z=_+/-]/.test(credential) || credential.replaceAll(EXT_MASK, "•").length < 8) return all;
       return scheme + space + mask(credential, onSecret) + value.slice(credential.length);
     })
@@ -1971,16 +1983,34 @@ const SERVER_WORDS: ReadonlySet<string> = new Set(["server", "proxy", "registry"
 const IP = String.raw`(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:.]+\]`;
 /** A host name with a dot and a top-level name of letters, as `api.example.com`; not a version (`1.2.3`). */
 const HOST_NAME = String.raw`localhost|[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*`;
+/** A version that ends in a name's letters and is no host: `1.x`, `1.2.x.x`, `1.0.post1`, `1.0rc1.dev3`. No top-level domain is `x`, `postN` or `devN`. */
+const LETTERED_VERSION = String.raw`\d+(?:\.\d+)*(?:(?:\.x)+(?:-[a-z\d-]+)?|(?:(?:a|b|rc)\d+)?(?:\.post\d+|(?:\.post\d+)?\.dev\d+))`;
 /** A bare host, with or without a port. */
-const HOST_RE = new RegExp(`^(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+const HOST_RE = new RegExp(`^(?!${LETTERED_VERSION}$)(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
 /** What is an address wherever it stands: an IP address, or a host name with a port (`10.0.0.1:8080`, `h.example:443`). */
 const BARE_ADDRESS_RE = new RegExp(`^(?:(?:${IP})(?::\\d{1,5})?|(?:${HOST_NAME}):\\d{1,5})$`, "i");
 /** A login at a host, as ssh and scp take it: `deploy@good.example`, `root@10.0.0.1:22`. */
-const USER_HOST_RE = new RegExp(`^[^@\\s/]+@(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+const USER_HOST_RE = new RegExp(`^[^@\\s/]+@(?!${LETTERED_VERSION}$)(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+/** What an email looks like: as `USER_HOST_RE`, with a host name that has a top-level domain, and no port. */
+const EMAIL_RE = /^[^@\s/:]+@[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*$/i;
+/** Last words of a variable's name that say it holds who somebody is: `JIRA_USERNAME`, `API_USER`, `gitEmail` (and `USER_NAME`). */
+const PERSON_WORDS: ReadonlySet<string> = new Set(["user", "username", "email", "mail"]);
+/** Words that say a user is one at a host: `SSH_USER` may hold `deploy@h.example`. */
+const LOGIN_WORDS: ReadonlySet<string> = new Set([
+  "ssh", "scp", "sftp", "ftp", "rsync", "deploy", "target", "jump", "bastion", "tunnel", "machine", "node",
+  "server", "proxy", "registry", "remote", "upstream", "gateway",
+]);
 /** Where a shell line or a sentence splits into words. */
 const WORD_GAP_RE = /[\s"'`;|&()<>]+/;
 
 const nameWords = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+
+/** Whether a variable or key (not a flag) is named for a person and not for a way to log in somewhere. Its email is no address. */
+function namesPerson(name: string, words: readonly string[]): boolean {
+  if (name.startsWith("-") || words.some((w) => LOGIN_WORDS.has(w))) return false;
+  const last = words[words.length - 1]!;
+  return PERSON_WORDS.has(last) || (last === "name" && words[words.length - 2] === "user");
+}
 
 const isWordCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
 
@@ -2015,7 +2045,7 @@ function addressOfWord(word: string, name: string): string[] {
   const isAddress = words.some((w) => ADDRESS_WORDS.has(w))
     || (words.some((w) => SERVER_WORDS.has(w)) && HOST_RE.test(text))
     || BARE_ADDRESS_RE.test(text)
-    || USER_HOST_RE.test(text);
+    || (USER_HOST_RE.test(text) && !(EMAIL_RE.test(text) && namesPerson(name, words)));
   return isAddress ? [text.toLowerCase()] : [];
 }
 
@@ -2023,7 +2053,8 @@ function addressOfWord(word: string, name: string): string[] {
  * Where a definition sends to, as texts to compare: the scheme, host and port of every address in any of its values; the
  * value of an argument, a variable or a key whose name says it is an address (`--host h`, `--host=h`, `API_HOST: h`), or names
  * a server and holds a host (`--server h:443`, `HTTPS_PROXY: h:3128`); and an IP address, a host and port or a login at a host
- * (`deploy@h.example`) anywhere, a word of a shell line included. A masked value counts for none: it is the stored one.
+ * (`deploy@h.example`) anywhere, a word of a shell line included, but not an email in a variable named for a person
+ * (`JIRA_USERNAME`). A masked value counts for none: it is the stored one.
  */
 function addressesOf(value: unknown, name = ""): string[] {
   if (typeof value === "string") {
@@ -2051,20 +2082,24 @@ function hasNewAddress(stored: unknown, sent: unknown): boolean {
   return addressesOf(sent).some((a) => !before.has(a));
 }
 
-/** How the package or image a launcher runs names its version: npm's `pkg@1.2`, pip's `pkg==1.2` (and uv's `pkg@1.2`), `img:1.2`. */
-type VersionForm = "npm" | "pip" | "image";
+/**
+ * How the package or image a launcher runs names its version: npm's `pkg@1.2`, pip's `pkg==1.2` (and uv's `pkg@1.2`), `img:1.2`.
+ * `requirement`: pip's, with the ranges it takes (`pkg>=1,<2`), for a word that reaches the launcher through no shell.
+ */
+type VersionForm = "npm" | "pip" | "requirement" | "image";
 
 /**
  * A command that runs another program, named by its first argument that is no option: a package, a script, a module, an image
  * or a command. `sub`: words before it, which are not it (`docker run`, `uv tool run`); `value`: options whose value is the next
  * argument; `names`: options whose value is (part of) what runs (`npx --package p`, a folder: `uv --directory /p`), and of those,
- * `ends` stand for the whole program (`python -m mod`, `node -e code`); `line`: a short option, alone or among others, whose
- * next word is a command line that is the whole program (`sh -c`, `bash -lc`); `plus`: `+o` is an option too. `booleans`: the
+ * `ends` stand for the whole program (`python -m mod`, `node -e code`); `line`: an option after which everything, itself
+ * included, is the program (`sh -c`, `bash -lc`); `plus`: `+o` is an option too. `booleans`: the
  * options known to take no value. Any other option may take the next word or not, so both readings are part of the program:
  * a change of either is another program, at the cost of one more press when the next word was the program's own argument.
  * `command`: its arguments are a command line of its own after its own words, which `own` matches (`cmd /c`, `env A=1`). What
  * runs may be a launcher itself (`uv run python s.py`), and is read the same way. `form`: the word it runs is a package or an
- * image, which names its version so; `subForm`: a word of `sub` that says it does (`npm exec`, `uv tool`).
+ * image, which names its version so; `subForm`: a word of `sub` that says it does (`npm exec`, `uv tool`). `direct`: it hands its
+ * words on as they are, through no shell, so `>` and `<` in one are no redirect.
  */
 interface Launcher {
   sub?: readonly string[];
@@ -2078,6 +2113,7 @@ interface Launcher {
   own?: RegExp;
   form?: VersionForm;
   subForm?: Readonly<Record<string, VersionForm>>;
+  direct?: true;
 }
 /** uv's options with a value, for `uv` and `uvx`, and those that say which folder, package or extra packages run. */
 const UV_VALUE = [
@@ -2117,13 +2153,15 @@ const DOCKER: Launcher = {
   booleans: /^(?:-[dDPqit]+|--(?:debug|detach|help|init|interactive|no-healthcheck|oom-kill-disable|privileged|publish-all|quiet|read-only|rm|sig-proxy|tls|tlsverify|tty|use-api-socket|disable-content-trust))$/,
   form: "image",
 };
-/** A shell: `-c` (or `-lc`, `-ec`) makes the next word the whole program; `-o pipefail` takes a value. */
+/** A shell: after `-c` (or `-lc`, `-ec`) stand more options, the line it runs and the words it gives to that line; `-o pipefail` takes a value. */
 const SHELL: Launcher = {
   value: ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
   line: /^-[a-zA-Z]*c[a-zA-Z]*$/,
   plus: true,
   booleans: /^(?:[-+][abefhikmnprstuvxBCEHPTl]+|--(?:login|norc|noprofile|posix|verbose|restricted|noediting|debugger|protected))$/,
 };
+/** PowerShell: an option may take the next word or all the rest (`-Command npx …`, `-ExecutionPolicy Bypass -File s.ps1`), so from the first one on all of it is the program. */
+const POWERSHELL: Launcher = { command: true, line: /^-/ };
 const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   npx: NPM_EXEC,
   npm: { ...NPM_EXEC, sub: ["exec", "x", "run", "run-script"], form: undefined, subForm: { exec: "npm", x: "npm" } },
@@ -2135,11 +2173,11 @@ const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"], booleans: /^(?:-q|--(?:quiet|silent|verbose|offline|prefer-offline|top-level))$/, subForm: { dlx: "npm" } },
   bunx: { names: ["-p", "--package"], booleans: /^(?:-b|--(?:bun|silent|verbose|no-install|force|no-cache))$/, form: "npm" },
   pnpx: { ...NPM_EXEC, names: ["--prefix", "-p", "--package", "-c"], ends: ["-c"] },
-  uvx: { value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, form: "pip" },
-  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, subForm: { tool: "pip" } },
+  uvx: { value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, form: "pip", direct: true },
+  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, subForm: { tool: "pip" }, direct: true },
   pipx: {
     sub: ["run"], value: ["--python", "--pip-args", "--index-url", "-i"], names: ["--spec"],
-    booleans: /^(?:-[vq]+|--(?:verbose|quiet|no-cache|system-site-packages|pypackages|include-deps|force))$/, subForm: { run: "pip" },
+    booleans: /^(?:-[vq]+|--(?:verbose|quiet|no-cache|system-site-packages|pypackages|include-deps|force))$/, subForm: { run: "pip" }, direct: true,
   },
   node: {
     value: ["-C", "--conditions", "--env-file", "--input-type", "--inspect-port", "--title"],
@@ -2165,9 +2203,11 @@ const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   docker: DOCKER,
   podman: DOCKER,
   cmd: { command: true, own: /^\/[a-z](?::\w+)?$/i },
+  powershell: POWERSHELL,
+  pwsh: POWERSHELL,
   // `-C` and `-P` say where the command is found; `-S` is a whole command line.
   env: {
-    command: true,
+    command: true, direct: true,
     own: /^(?:[A-Za-z_][\w.-]*=|-$|-[i0v]+$|--(?:ignore-environment|null|debug|list-signal-handling)$|--(?:block|default|ignore)-signal(?:=|$))/,
     value: ["-u", "--unset"], names: ["-C", "--chdir", "-P", "-S", "--split-string"], ends: ["-S", "--split-string"],
   },
@@ -2201,6 +2241,8 @@ function optionOf(arg: string): { flag: string; value: string | undefined } {
 interface ProgramPart {
   text: string;
   form?: VersionForm;
+  /** No word: the reading went on past where it was unsure (`commandWords`). */
+  on?: true;
 }
 
 const isOption = (word: string | undefined, plus = false): boolean =>
@@ -2216,6 +2258,10 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
   for (; i < list.length; i += 1) {
     const arg = list[i]!;
     if (l.own?.test(arg)) continue;
+    if (l.line?.test(arg)) {
+      for (const word of list.slice(i)) parts.push({ text: word });
+      return { at: list.length, form };
+    }
     if (arg === "--") return { at: i + 1, form };
     if (!isOption(arg, l.plus)) {
       if (!l.sub?.includes(arg)) return { at: i, form };
@@ -2223,10 +2269,6 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
       continue;
     }
     const next = list[i + 1];
-    if (l.line?.test(arg)) {
-      parts.push({ text: arg }, ...(next === undefined ? [] : [{ text: next }]));
-      return { at: list.length, form };
-    }
     const listed = (f: string): boolean => l.value?.includes(f) === true || l.names?.includes(f) === true;
     const eq = arg.indexOf("=");
     // The flag as written first (`-it`, `--rm`, `-o`), and only then with a value joined to it (`-eA=1`, `-mmod`).
@@ -2264,20 +2306,36 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
 /** A subcommand or a command's name: `run`, `serve`, `python`. A file, a package with a scope or version, or a host is not one. */
 const BARE_WORD_RE = /^[a-z][a-z0-9_-]*$/;
 
-/** Where the first word from `i` that is no option stands, when options take no value (`a`) and when each takes the next word (`b`). */
-function firstWords(list: readonly string[], i: number): { a: number; b: number } {
-  let a = i;
-  while (a < list.length && isOption(list[a]) && list[a] !== "--") a += 1;
-  if (list[a] === "--") a += 1;
-  let b = i;
-  while (b < list.length && isOption(list[b])) {
-    if (list[b] === "--") {
-      b += 1;
-      break;
+/**
+ * Where the first word from each place that is no option stands, when options take no value (`a`) and when each takes the next
+ * word (`b`). After `--` the next word is it. Read once for a list, from its end, so a long one takes linear time.
+ */
+function firstWords(list: readonly string[]): { a: number[]; b: number[] } {
+  const end = list.length;
+  const a = new Array<number>(end + 1).fill(end);
+  const b = new Array<number>(end + 1).fill(end);
+  for (let i = end - 1; i >= 0; i -= 1) {
+    if (!isOption(list[i])) a[i] = b[i] = i;
+    else if (list[i] === "--") a[i] = b[i] = i + 1;
+    else {
+      a[i] = a[i + 1]!;
+      b[i] = b[list[i]!.includes("=") || isOption(list[i + 1]) ? i + 1 : Math.min(i + 2, end)]!;
     }
-    b += list[b]!.includes("=") || isOption(list[b + 1]) ? 1 : 2;
   }
   return { a, b };
+}
+
+/** The command of a line of two words or more, after the variables it sets. */
+const COMMAND_LINE_RE = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?![A-Za-z_]\w*=)(\S+)\s+\S/;
+
+/**
+ * True for one word that holds a whole command line begun by a launcher: `npx good`, `A=1 npx good`, and in an option after its
+ * first `=` (`--command=npx good`).
+ */
+function holdsCommandLine(word: string): boolean {
+  const line = isOption(word) ? word.slice(word.indexOf("=") + 1 || word.length) : word;
+  const command = COMMAND_LINE_RE.exec(line)?.[1];
+  return command !== undefined && launcherOf(command) !== undefined;
 }
 
 /**
@@ -2285,44 +2343,80 @@ function firstWords(list: readonly string[], i: number): { a: number; b: number 
  * its options (an option it has may take the next word or not: `ssh -l deploy good.example`, `java -cp lib.jar Main`). When
  * both readings name the same word and it is a subcommand (`go run main.go`, `podman run … img`), the words after it are read
  * the same way. Returns where a launcher is named that runs the rest (`poetry run python s.py`), or `list.length`.
+ *
+ * Where the readings differ, or the word is no subcommand, the rest may be the command's own or what it runs, so `sure` is false
+ * from there on: the words are only looked through, to the end, for a launcher (`nix shell nixpkgs#nodejs -c npx p`,
+ * `timeout 30 npx p`), for the command after `--` (`dotenv -e .env -- my-tool`), which is read as above again, and for a command
+ * line in one word (`nix-shell --run "npx p"`), which is part of the program whole.
  */
-function commandWords(list: readonly string[], i: number, parts: ProgramPart[]): number {
-  while (i < list.length) {
-    const { a, b } = firstWords(list, i);
-    if (a !== b) {
-      for (const at of [a, b]) if (at < list.length) parts.push({ text: list[at]! });
-      return list.length;
+function commandWords(
+  list: readonly string[], i: number, parts: ProgramPart[], first: { a: number[]; b: number[] }, sure: boolean,
+): { at: number; sure: boolean } {
+  const end = list.length;
+  const on: ProgramPart = { text: "", on: true };
+  while (i < end) {
+    if (sure) {
+      const a = first.a[i]!;
+      const b = first.b[i]!;
+      for (; i < a; i += 1) if (holdsCommandLine(list[i]!)) parts.push(on, { text: list[i]! });
+      if (a >= end) break;
+      const word = list[a]!;
+      if (a === b && launcherOf(word) !== undefined) return { at: a, sure };
+      parts.push({ text: word });
+      if (a !== b && b < end) parts.push({ text: list[b]! });
+      sure = a === b && BARE_WORD_RE.test(word);
+      // Where the readings differ, the word of the first one may be a launcher itself, so it is looked at again.
+      if (a === b) i += 1;
+      continue;
     }
-    if (a >= list.length) return list.length;
-    const word = list[a]!;
-    if (launcherOf(word) !== undefined) return a;
-    parts.push({ text: word });
-    if (!BARE_WORD_RE.test(word)) return list.length;
-    i = a + 1;
+    const word = list[i]!;
+    if (word === "--" && i + 1 < end && !isOption(list[i + 1])) {
+      parts.push(on);
+      sure = true;
+      i += 1;
+      continue;
+    }
+    if (!isOption(word) && launcherOf(word) !== undefined) {
+      parts.push(on);
+      return { at: i, sure };
+    }
+    if (holdsCommandLine(word)) parts.push(on, { text: word });
+    i += 1;
   }
-  return list.length;
+  return { at: end, sure };
 }
 
 /**
  * The program a definition runs, as its parts: its command and, under a launcher (`LAUNCHERS`), what the launcher runs
  * (`npx @scope/pkg`, `python -m mod`, `docker ghcr.io/o/img`, `uv --directory /p server.py`). Options and the program's own
  * arguments are not part of it. `commands`: a command outside the table, and what `cmd` or `env` runs when it is none, is read
- * by `commandWords`; without it, such a command is its name alone.
+ * by `commandWords`; without it, such a command is its name alone. A launcher that only an unsure reading found may be a value
+ * of the command before it (`nix-shell -p python3 git --run "npx p"`), so the words after what it runs are looked through too.
  */
 function programParts(command: string, args: unknown, commands: boolean): ProgramPart[] {
   const list = Array.isArray(args) ? args.map((a) => (typeof a === "string" ? a : canonicalMcpDefinition(a))) : [];
   const parts: ProgramPart[] = [{ text: command }];
+  let first: ReturnType<typeof firstWords> | undefined;
   let l = launcherOf(command);
   let asCommand = commands && l === undefined;
+  let sure = true;
+  /** Whether every word so far hands the next ones on through no shell: a `.cmd` or `.bat` file runs in one. */
+  let direct = true;
+  const inShell = (word: string): boolean => /\.(?:cmd|bat)$/i.test(word);
   let i = 0;
   // A loop, not a call of its own: `cmd /c env uv run …` may be long.
-  while (i < list.length && (l !== undefined || asCommand)) {
+  while (i < list.length && (l !== undefined || asCommand || !sure)) {
     let form: VersionForm | undefined;
+    direct &&= l?.direct === true && !inShell(parts[parts.length - 1]!.text);
     if (l !== undefined) {
       const read = launcherWords(l, list, i, parts);
       i = read.at;
-      form = read.form;
-    } else i = commandWords(list, i, parts);
+      form = read.form === "pip" && direct ? "requirement" : read.form;
+    } else {
+      const read = commandWords(list, i, parts, (first ??= firstWords(list)), sure);
+      i = read.at;
+      sure = read.sure;
+    }
     if (i >= list.length) break;
     const word = list[i]!;
     parts.push({ text: word, form });
@@ -2337,17 +2431,21 @@ function programParts(command: string, args: unknown, commands: boolean): Progra
 const VERSION = String.raw`[\w^~=*+!-][\w.^~=*+!-]*`;
 const NPM_VERSIONED_RE = new RegExp(String.raw`^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)@(${VERSION})$`);
 const PIP_VERSIONED_RE = new RegExp(String.raw`^([A-Za-z0-9][\w.-]*(?:\[[\w.,-]*\])?)(?:===?|~=|@)(${VERSION})$`);
+const SPECIFIER = String.raw`\s?(?:===?|~=|!=|<=?|>=?)\s?(\d[\w.*+!-]*)`;
+const REQUIREMENT_RE = new RegExp(String.raw`^([A-Za-z0-9][\w.-]*(?:\[[\w.,-]*\])?)((?:${SPECIFIER},)*${SPECIFIER})$`);
 const IMAGE_VERSIONED_RE = /^((?:[\w.-]+(?::\d{1,5})?\/)?[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)*)(?::(\w[\w.-]{0,127}))?(?:@sha256:[a-f0-9]{64})?$/;
 
 /**
  * The package or image a launcher runs without its version or tag: `files-mcp` of `files-mcp@2`, `@scope/pkg` of
- * `@scope/pkg@^1.2`, `mcp-tool` of `mcp-tool==1.4` or `mcp-tool@1.4`, `ghcr.io/o/img` of `ghcr.io/o/img:1.2@sha256:…`. Another
+ * `@scope/pkg@^1.2`, `mcp-tool` of `mcp-tool==1.4`, `mcp-tool@1.4` or `mcp-tool>=1,<2`, `ghcr.io/o/img` of `ghcr.io/o/img:1.2@sha256:…`. Another
  * version of one package is the same program to keep a secret for. Only a plain version is dropped: `pkg@git+https://…`,
  * `pkg@npm:other`, `pkg@.`, `pkg@1|nc`, and a "version" or a whole word that reads as a host or a host and port
  * (`deploy@evil.example`, `good.example:443`) stay as written.
  */
 function unversioned(word: string, form: VersionForm): string {
-  const m = (form === "npm" ? NPM_VERSIONED_RE : form === "pip" ? PIP_VERSIONED_RE : IMAGE_VERSIONED_RE).exec(word);
+  const range = form === "requirement" ? REQUIREMENT_RE.exec(word) : null;
+  if (range) return [...range[2]!.matchAll(new RegExp(SPECIFIER, "g"))].some((v) => HOST_RE.test(v[1]!)) ? word : range[1]!;
+  const m = (form === "npm" ? NPM_VERSIONED_RE : form === "image" ? IMAGE_VERSIONED_RE : PIP_VERSIONED_RE).exec(word);
   if (!m) return word;
   if (m[2] !== undefined && HOST_RE.test(m[2])) return word;
   if (BARE_ADDRESS_RE.test(word) || USER_HOST_RE.test(word)) return word;
@@ -2360,7 +2458,7 @@ function unversioned(word: string, form: VersionForm): string {
  */
 function sameProgram(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   const key = (d: Record<string, unknown>): string | null =>
-    typeof d.command !== "string" ? null : JSON.stringify(programParts(d.command, d.args, true).map((p) => (p.form ? unversioned(p.text, p.form) : p.text)));
+    typeof d.command !== "string" ? null : JSON.stringify(programParts(d.command, d.args, true).map((p) => (p.on ? null : p.form ? unversioned(p.text, p.form) : p.text)));
   return key(a) === key(b);
 }
 

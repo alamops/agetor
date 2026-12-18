@@ -67,8 +67,9 @@ function parseObject(text: string): Obj | null {
  * keeps "Only me" in (`local`, the main checkout's for a worktree or a sub-folder of it), which wins a key both local files set.
  * Measured on claude 2.1.352 through `getSkillsDialog`, one `skillOverrides` key set differently in the two local files: for a
  * worktree and for a sub-folder of the main checkout, the main checkout's value was in force whichever value each file held, and
- * a key only one file set was in force too. Every reader that layers these files takes the order from here (`commands.ts`, this
- * module, `skills.ts`). A null entry is a file the session does not read.
+ * a key only one file set was in force too. A single value, `disableAllHooks`, was measured through `get_hooks_listing` in both
+ * places with the same result. Every reader that layers these files takes the order from here (`commands.ts`, this module, and
+ * `PRECEDENCE` in `rules.ts` for the Skills and Hooks tabs). A null entry is a file the session does not read.
  */
 export function settingsLayers<T>(files: { project: T | null; ownLocal: T | null; local: T | null }): T[] {
   return [...new Set([files.project, files.ownLocal, files.local].filter((f): f is T => f !== null))];

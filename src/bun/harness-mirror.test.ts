@@ -18,6 +18,7 @@ import {
   renameSync,
   statSync,
   symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -2667,35 +2668,102 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: backups and Restore", () => {
     rmSync(store, { recursive: true, force: true });
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("W2: a primary deletion of a preexisted key never removes it, and Restore still recovers the original", async () => {
-    const { primary, backup, b, stack } = await claudePair("ttc-w2-key");
+  test.skipIf(AGETOR_WINDOWS_SKIP)("W2: a primary deletion of a preexisted key puts the backup's own value back, and nothing is left to restore", async () => {
+    const { primary, backup, a, b, stack } = await claudePair("ttc-w2-key");
+    const model = () => JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).model;
+    write(path.join(primary, "settings.json"), JSON.stringify({ model: "primary" }));
+    write(path.join(backup, "settings.json"), JSON.stringify({ model: "mine" }));
+    const first = await mirror.mirrorStack(stack, {});
+    expect(model()).toBe("primary");
+    expect(first.replaced).toEqual([{ harnessId: b, file: "settings.json", key: "model", original: new Bun.CryptoHasher("sha256").update('"mine"').digest("hex") }]);
+    write(path.join(primary, "settings.json"), JSON.stringify({}));
+    const plan = (await mirror.previewMirror({ kind: "claude-code", members: [a, b], mirrorMode: "full" })).plans[0]!;
+    expect(plan.keys).toEqual([{ file: "settings.json", key: "model", action: "update" }]);
+    const second = await mirror.mirrorStack(stack, {});
+    expect(model()).toBe("mine");
+    expect(second.leftOut).toEqual([]);
+    expect(second.fates).toEqual([{ harnessId: b, rel: "settings.json:model", fate: "given-back" }]);
+    expect(await (await provs()).get(b, "settings.json", "model")).toBeNull();
+    expect(await (await import("./harness-mirror-backup.ts")).readKeyBackup(b, "settings.json", "model")).toEqual({ found: false });
+    // The account's own from here on: no later run or Restore touches it.
+    await mirror.mirrorStack(stack, {});
+    expect((await mirror.restoreMirror(b)).warnings).toEqual([]);
+    expect(model()).toBe("mine");
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("W2: a primary deletion of a preexisted Codex TOML key puts the backup's own back", async () => {
+    const cx = await codexPair("ttc-w2-toml");
+    const file = path.join(cx.bRoot, "config.toml");
+    const doc = () => Bun.TOML.parse(readFileSync(file, "utf8")) as Record<string, any>;
+    write(path.join(cx.pRoot, "config.toml"), 'model = "primary"\nother = "x"\n\n[tools]\nweb = true\n');
+    write(file, '# my file\n\nmodel = "mine"\n\n[tools]\nweb = false\nown = 1\n');
+    await mirror.mirrorStack(cx.stack, {});
+    expect(doc()).toEqual({ model: "primary", other: "x", tools: { web: true } });
+    write(path.join(cx.pRoot, "config.toml"), 'other = "x"\n');
+    await mirror.mirrorStack(cx.stack, {});
+    expect(doc()).toEqual({ model: "mine", other: "x", tools: { web: false, own: 1 } });
+    const text = readFileSync(file, "utf8");
+    expect(text).toStartWith("# my file\n");
+    await mirror.mirrorStack(cx.stack, {});
+    expect(readFileSync(file, "utf8")).toBe(text);
+    expect((await mirror.restoreMirror(cx.b)).warnings).toEqual([]);
+    expect(doc()).toEqual({ model: "mine", tools: { web: false, own: 1 } });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex server's stale subtable the merge took out goes back with the server, once the primary has neither", async () => {
+    const cx = await codexPair("ttc-w2-subtable");
+    const file = path.join(cx.bRoot, "config.toml");
+    const own = '[mcp_servers.x]\ncommand = "mine"\n\n[mcp_servers.x.env]\nA = "1"\n';
+    write(path.join(cx.pRoot, "config.toml"), 'other = "x"\n\n[mcp_servers.x]\ncommand = "primary"\n');
+    write(file, own);
+    await mirror.mirrorStack(cx.stack, {});
+    await mirror.mirrorStack(cx.stack, {});
+    expect((Bun.TOML.parse(readFileSync(file, "utf8")) as Record<string, any>).mcp_servers).toEqual({ x: { command: "primary" } });
+    write(path.join(cx.pRoot, "config.toml"), 'other = "x"\n');
+    await mirror.mirrorStack(cx.stack, {});
+    expect((Bun.TOML.parse(readFileSync(file, "utf8")) as Record<string, any>).mcp_servers).toEqual({ x: { command: "mine", env: { A: "1" } } });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a dropped key the backup changed since stays, and one whose original cannot be read goes", async () => {
+    const { primary, backup, b, stack } = await claudePair("ttc-w2-edited");
+    write(path.join(primary, "settings.json"), JSON.stringify({ model: "primary", theme: "primary" }));
+    write(path.join(backup, "settings.json"), JSON.stringify({ model: "mine", theme: "mine" }));
+    await mirror.mirrorStack(stack, {});
+    write(path.join(backup, "settings.json"), JSON.stringify({ model: "edited", theme: "primary" }));
+    await (await import("./harness-mirror-backup.ts")).removeMirrorBackups(b);
+    write(path.join(primary, "settings.json"), JSON.stringify({}));
+    const run = await mirror.mirrorStack(stack, {});
+    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8"))).toEqual({ model: "edited" });
+    expect(run.leftOut).toEqual([{ harnessId: b, rel: "settings.json:model" }]);
+    expect(run.fates).toEqual([{ harnessId: b, rel: "settings.json:theme", fate: "unreadable" }]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a run cut short before its records went calls the backup's own value its own", async () => {
+    const { primary, backup, b, stack } = await claudePair("ttc-w2-crash");
     write(path.join(primary, "settings.json"), JSON.stringify({ model: "primary" }));
     write(path.join(backup, "settings.json"), JSON.stringify({ model: "mine" }));
     await mirror.mirrorStack(stack, {});
     write(path.join(primary, "settings.json"), JSON.stringify({}));
-    await mirror.mirrorStack(stack, {});
-    // Kept (it was the account's own to begin with)...
-    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).model).toBe("primary");
-    // ...and still restorable.
-    const row = await (await provs()).get(b, "settings.json", "model");
-    expect(row?.preexisted).toBe(true);
-    await mirror.restoreMirror(b);
-    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).model).toBe("mine");
+    // The file was written, its record is still there.
+    write(path.join(backup, "settings.json"), JSON.stringify({ model: "mine" }));
+    const run = await mirror.mirrorStack(stack, {});
+    expect(run.leftOut).toEqual([]);
+    expect(run.fates).toBeUndefined();
+    expect(await (await provs()).get(b, "settings.json", "model")).toBeNull();
+    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8"))).toEqual({ model: "mine" });
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("W2: a primary deletion of a preexisted Codex TOML key never removes it, and Restore recovers the original", async () => {
-    const cx = await codexPair("ttc-w2-toml");
-    write(path.join(cx.pRoot, "config.toml"), 'model = "primary"\nother = "x"\n');
-    write(path.join(cx.bRoot, "config.toml"), 'model = "mine"\n');
-    await mirror.mirrorStack(cx.stack, {});
-    write(path.join(cx.pRoot, "config.toml"), 'other = "x"\n');
-    await mirror.mirrorStack(cx.stack, {});
-    const kept = Bun.TOML.parse(readFileSync(path.join(cx.bRoot, "config.toml"), "utf8")) as Record<string, any>;
-    expect(kept.model).toBe("primary");
-    await mirror.restoreMirror(cx.b);
-    const back = Bun.TOML.parse(readFileSync(path.join(cx.bRoot, "config.toml"), "utf8")) as Record<string, any>;
-    expect(back.model).toBe("mine");
-    expect(back.other).toBeUndefined();
+  test.skipIf(AGETOR_WINDOWS_SKIP)("safe mode leaves what an earlier full copy wrote; back in full mode a key the primary has no more goes back to the backup's own", async () => {
+    const { primary, backup, stack } = await claudePair("ttc-w2-safe");
+    const allow = () => JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).permissions;
+    write(path.join(primary, "settings.json"), JSON.stringify({ permissions: { allow: ["Read"] } }));
+    write(path.join(backup, "settings.json"), JSON.stringify({ permissions: { allow: ["Edit"] } }));
+    await mirror.mirrorStack(stack, {});
+    write(path.join(primary, "settings.json"), JSON.stringify({}));
+    await mirror.mirrorStack({ ...stack, mirrorMode: "safe" }, {});
+    expect(allow()).toEqual({ allow: ["Read"] });
+    await mirror.mirrorStack(stack, {});
+    expect(allow()).toEqual({ allow: ["Edit"] });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a planted symlink in the backup store makes the overwrite refuse to save through it; nothing lands outside", async () => {
@@ -4427,13 +4495,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
       expect((await p.get(b, "settings.json", "skillOverrides.shared"))?.preexisted).toBe(true);
       expect(await p.get(b, "settings.json", "skillOverrides.own")).toBeNull();
 
-      // The primary drops everything: only what the mirror added leaves.
-      write(path.join(primary, "settings.json"), JSON.stringify({}));
-      await mirror.mirrorStack(stack, {});
-      expect(readJson(backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "name-only" });
-
+      const before = readFileSync(path.join(backup, "settings.json"), "utf8");
       const restored = await mirror.restoreMirror(b);
       expect(restored.restored).toContain("settings.json:skillOverrides.shared");
+      expect(readJson(backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "off" });
+
+      // The primary drops everything: what the mirror added leaves, and what it replaced is the account's own again.
+      await mirror.mirrorStack(stack, {});
+      expect(JSON.parse(before)).toEqual(readJson(backup, "settings.json"));
+      write(path.join(primary, "settings.json"), JSON.stringify({}));
+      await mirror.mirrorStack(stack, {});
       expect(readJson(backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "off" });
     });
   }
@@ -4445,16 +4516,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     const p = await provs();
     const backups = await import("./harness-mirror-backup.ts");
 
-    // The object was the mirror's own, and a skill is switched back on.
+    // That row says nothing of a name the first account does not have: the account may have switched that skill itself. It stays,
+    // as its own; the names the first account has are owned from here on, and go once they go there.
     const one = await claudePair("skills-legacy-added");
     write(path.join(one.primary, "settings.json"), JSON.stringify({ skillOverrides: { keep: "off" } }));
     write(path.join(one.backup, "settings.json"), JSON.stringify({ skillOverrides: { back: "off", keep: "off" } }));
     await p.upsert({ ...wholeRow, harnessId: one.b, stackId: one.stack.id, valueHash: hashOf('{"back":"off","keep":"off"}'), preexisted: false, backupRef: null });
-    expect((await planOf(one.a, one.b)).keys).toEqual([{ file: "settings.json", key: "skillOverrides.back", action: "remove" }]);
+    expect((await planOf(one.a, one.b)).keys).toEqual([]);
     expect((await p.listForPath(one.b, "settings.json")).map((r) => r.key)).toEqual(["skillOverrides"]);
     await mirror.mirrorStack(one.stack, {});
-    expect(readJson(one.backup, "settings.json").skillOverrides).toEqual({ keep: "off" });
+    expect(readJson(one.backup, "settings.json").skillOverrides).toEqual({ back: "off", keep: "off" });
     expect((await p.listForPath(one.b, "settings.json")).map((r) => r.key)).toEqual(["skillOverrides.keep"]);
+    write(path.join(one.primary, "settings.json"), JSON.stringify({ skillOverrides: {} }));
+    await mirror.mirrorStack(one.stack, {});
+    expect(readJson(one.backup, "settings.json").skillOverrides).toEqual({ back: "off" });
 
     // The account had switches of its own: they survive, and Restore brings
     // back the one that was overwritten.
@@ -4464,16 +4539,33 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     const ref = await backups.backupKeyOriginal(two.b, "settings.json", "skillOverrides", { own: "off", shared: "name-only" });
     await p.upsert({ ...wholeRow, harnessId: two.b, stackId: two.stack.id, valueHash: hashOf('{"gone":"off","own":"off","shared":"off"}'), preexisted: true, backupRef: ref });
     await mirror.mirrorStack(two.stack, {});
-    expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "off" });
+    expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ gone: "off", own: "off", shared: "off" });
     await mirror.restoreMirror(two.b);
-    expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ own: "off", shared: "name-only" });
+    expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ gone: "off", own: "off", shared: "name-only" });
 
-    // Restored straight after the update, before any mirror split the row.
+    // Restored straight after the update, before any mirror split the row: what the first account has goes.
     const three = await claudePair("skills-legacy-restore");
+    write(path.join(three.primary, "settings.json"), JSON.stringify({ skillOverrides: { back: "off" } }));
     write(path.join(three.backup, "settings.json"), JSON.stringify({ model: "opus", skillOverrides: { back: "off" } }));
     await p.upsert({ ...wholeRow, harnessId: three.b, stackId: three.stack.id, valueHash: hashOf('{"back":"off"}'), preexisted: false, backupRef: null });
     expect((await mirror.restoreMirror(three.b)).removed).toEqual(["settings.json:skillOverrides"]);
     expect(readJson(three.backup, "settings.json")).toEqual({ model: "opus" });
+    const four = await claudePair("skills-legacy-restore-own");
+    write(path.join(four.primary, "settings.json"), JSON.stringify({ skillOverrides: { back: "off" } }));
+    write(path.join(four.backup, "settings.json"), JSON.stringify({ skillOverrides: { back: "off", own: "off" } }));
+    await p.upsert({ ...wholeRow, harnessId: four.b, stackId: four.stack.id, valueHash: hashOf('{"back":"off","own":"off"}'), preexisted: false, backupRef: null });
+    await mirror.restoreMirror(four.b);
+    expect(readJson(four.backup, "settings.json")).toEqual({ skillOverrides: { own: "off" } });
+
+    // Changed by the account since the original was saved: it stays, with the original kept for Restore.
+    const five = await claudePair("skills-legacy-changed");
+    write(path.join(five.primary, "settings.json"), JSON.stringify({ skillOverrides: {} }));
+    write(path.join(five.backup, "settings.json"), JSON.stringify({ skillOverrides: { own: "off" } }));
+    const saved = await backups.backupKeyOriginal(five.b, "settings.json", "skillOverrides", { own: "name-only" });
+    await p.upsert({ ...wholeRow, harnessId: five.b, stackId: five.stack.id, valueHash: hashOf('{"own":"off"}'), preexisted: true, backupRef: saved });
+    for (let i = 0; i < 2; i++) expect((await mirror.mirrorStack(five.stack, {})).warnings).toEqual([]);
+    expect(readJson(five.backup, "settings.json").skillOverrides).toEqual({ own: "off" });
+    expect(await backups.readKeyBackup(five.b, "settings.json", "skillOverrides.own")).toEqual({ found: true, value: "name-only" });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("on/off lists merge per entry: added, removed only when the mirror added it, backup-only and other fields kept", async () => {
@@ -4561,14 +4653,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("Restore never leaves a server in both lists after the account switched it itself", async () => {
-    // Switched the other way: its choice stays, the original is not put back.
+    // It has the other switch of its own too: that choice stays, the original is not put back.
     const one = await claudePair("toggle-restore-other");
     setToggles(one.primary, { enabledMcpServers: ["srv"] });
-    setToggles(one.backup, { disabledMcpServers: ["srv"] });
+    setToggles(one.backup, { disabledMcpServers: ["srv"], enabledMcpServers: ["srv"] });
     await mirror.mirrorStack(one.stack, {});
-    setToggles(one.primary, {});
-    await mirror.mirrorStack(one.stack, {});
-    setToggles(one.backup, { disabledMcpServers: [], enabledMcpServers: ["srv"] });
     const kept = await mirror.restoreMirror(one.b);
     expect(kept.kept).toEqual([`.claude.json:${keyOf("disabledMcpServers", "srv")}`]);
     expect(kept.warnings.some((w) => w.includes("switched the server the other way"))).toBe(true);
@@ -4585,6 +4674,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     expect(done.warnings).toEqual([]);
     expect(toggles(two.backup)).toEqual({ disabledMcpServers: ["srv"], enabledMcpServers: [] });
     expect(await (await provs()).list(two.b)).toEqual([]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a switch the primary contradicted comes back once it says neither, also runs later, and not over the account's own other switch", async () => {
+    const pair = await claudePair("toggle-back");
+    setToggles(pair.primary, { enabledMcpServers: ["srv", "other"] });
+    setToggles(pair.backup, { disabledMcpServers: ["srv", "other"] });
+    await mirror.mirrorStack(pair.stack, {});
+    await mirror.mirrorStack(pair.stack, {});
+    expect(toggles(pair.backup)).toEqual({ disabledMcpServers: [], enabledMcpServers: ["srv", "other"] });
+    // The account takes "other" for its own by changing the mirror's record of it away.
+    await (await provs()).remove(pair.b, ".claude.json", keyOf("enabledMcpServers", "other"));
+    setToggles(pair.primary, {});
+    await mirror.mirrorStack(pair.stack, {});
+    expect(toggles(pair.backup)).toEqual({ disabledMcpServers: ["srv"], enabledMcpServers: ["other"] });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a switch made on a backup and claimed for the mirror follows the primary; an unclaimed one is the account's own", async () => {
@@ -4754,6 +4857,166 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a copy of only what a change touched, and 
     expect((await mirror.mirrorReplacements(stack)).map((r) => [r.file, r.key])).toEqual([["plugins/known_marketplaces.json", "m"]]);
     // A copy that does not bring the registry replaces nothing there.
     expect(await mirror.mirrorReplacements(stack, { only: ["settings.json"] })).toEqual([]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the gate names a value merged part by part only when part of the backup's own would be lost, and any other whole", async () => {
+    const at = (extra: object) => ({ scope: "user", installPath: "/elsewhere/p", version: "1.0.0", lastUpdated: "2026-12-01", ...extra });
+    const other = at({ scope: "project", projectPath: "/work/other" });
+    const market = (extra: object) => ({ source: { source: "github", repo: "owner/m" }, installLocation: "/elsewhere/m", ...extra });
+    const inSettings = (key: string) => (value: unknown) => ({ "settings.json": { [key]: value } });
+    const record = (...records: object[]) => ({ "plugins/installed_plugins.json": { version: 2, plugins: { "p@m": records } } });
+    const listed = (extra: object) => ({ "plugins/known_marketplaces.json": { m: market(extra) } });
+    const options = inSettings("pluginConfigs");
+    type Files = Record<string, object>;
+    /** Every part of `part` is in `whole`, whenever Claude last refreshed it. */
+    const holds = (whole: any, part: any): boolean => Array.isArray(part)
+      ? part.every((x) => whole.some((y: any) => holds(y, x)))
+      : typeof part === "object" ? Object.entries(part).every(([k, v]) => k === "lastUpdated" || holds(whole?.[k], v)) : whole === part;
+    const table: [what: string, primary: Files, own: Files, named: string[]][] = [
+      ["options of another plugin", options({ a: { options: { x: "1" } } }), options({ b: { options: { x: "2" } } }), []],
+      ["another option of the same plugin", options({ a: { options: { x: "1" } } }), options({ a: { options: { y: "2" } } }), []],
+      ["the same option, set otherwise", options({ a: { options: { x: "1" } } }), options({ a: { options: { x: "2" } } }), ["pluginConfigs"]],
+      ["a part the first account has with the same value", options({ a: { options: { x: "1" } }, c: {} }), options({ a: { options: { x: "1" } } }), []],
+      ["an empty value", options({ a: {} }), options({}), []],
+      ["an object where the first account has a text", inSettings("statusLine")("text"), inSettings("statusLine")({ type: "command" }), ["statusLine"]],
+      ["a list", inSettings("companyAnnouncements")(["a"]), inSettings("companyAnnouncements")(["b"]), ["companyAnnouncements"]],
+      ["a single value", inSettings("model")("opus"), inSettings("model")("sonnet"), ["model"]],
+      ["permissions, replaced whole", inSettings("permissions")({ allow: ["Read"] }), inSettings("permissions")({ deny: ["Edit"] }), ["permissions"]],
+      ["hooks, replaced whole", inSettings("hooks")({ Stop: [] }), inSettings("hooks")({ Start: [] }), ["hooks"]],
+      ["a variable of the same name", inSettings("env")({ A: "1" }), inSettings("env")({ A: "2", B: "3" }), ["env.A"]],
+      ["a marketplace's declaration, replaced whole", inSettings("extraKnownMarketplaces")({ m: market({}) }), inSettings("extraKnownMarketplaces")({ m: market({ autoUpdate: true }) }), ["extraKnownMarketplaces.m"]],
+      ["the install record of another repository", record(at({})), record(other), []],
+      ["the same install, refreshed at another time", record(at({})), record(at({ lastUpdated: "2026-12-15" }), other), []],
+      ["the same install in another version", record(at({})), record(at({ version: "2.0.0" }), other), ["plugins.p@m"]],
+      ["a marketplace's record with something more", listed({}), listed({ autoUpdate: true }), []],
+      ["a marketplace's record of another address", listed({}), listed({ source: { source: "github", repo: "someone/else" } }), ["m"]],
+      ["a server, replaced whole", { ".claude.json": { mcpServers: { s: { command: "x" } } } }, { ".claude.json": { mcpServers: { s: { command: "x", env: { A: "1" } } } } }, ["mcpServers.s"]],
+      ["a server that gets more than it had, replaced whole", { ".claude.json": { mcpServers: { s: { command: "x", env: { A: "1" } } } } }, { ".claude.json": { mcpServers: { s: { command: "x" } } } }, ["mcpServers.s"]],
+    ];
+    for (const [what, theirs, own, named] of table) {
+      const { primary, backup, stack } = await claudePair("gate-table");
+      for (const [root, files] of [[primary, theirs], [backup, own]] as const) {
+        for (const [rel, doc] of Object.entries(files)) write(path.join(root, rel), JSON.stringify(doc));
+      }
+      expect([what, (await mirror.mirrorReplacements(stack)).map((r) => r.key)]).toEqual([what, named]);
+      if (named.length > 0) continue;
+      // Nothing is asked, so nothing of it may be lost.
+      await mirror.mirrorStack(stack, {});
+      for (const [rel, doc] of Object.entries(own)) {
+        const now = JSON.parse(readFileSync(path.join(backup, rel), "utf8"));
+        expect([what, holds(now, doc)]).toEqual([what, true]);
+      }
+      expect([what, (await mirror.mirrorReplacements(stack)).map((r) => r.key)]).toEqual([what, []]);
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a whole mirror brings no switch of a plugin whose files did not come, leaves one that was there, and says which", async () => {
+    const { primary, backup, b, stack } = await claudePair("withheld");
+    const id = ["p@m", "q@m"];
+    const installPath = (p: string) => path.join(primary, "plugins", "cache", "m", p, "1.0.0");
+    for (const p of ["p", "q"]) write(path.join(installPath(p), "plugin.json"), "{}");
+    write(path.join(primary, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: {
+      [id[0]!]: [{ scope: "user", installPath: installPath("p"), version: "1.0.0" }],
+      [id[1]!]: [{ scope: "user", installPath: installPath("q"), version: "1.0.0" }],
+    } }));
+    write(path.join(primary, "settings.json"), JSON.stringify({ model: "x", enabledPlugins: { [id[0]!]: true, [id[1]!]: true, "off@m": false, "tool@builtin": true } }));
+    write(path.join(backup, "settings.json"), JSON.stringify({ enabledPlugins: { [id[1]!]: true } }));
+    const cut = await mirror.mirrorStack(stack, { copyLimits: { "plugins/cache": { maxEntries: 1 } } });
+    const switches = () => JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8"));
+    expect(switches()).toEqual({ model: "x", enabledPlugins: { [id[1]!]: true, "off@m": false, "tool@builtin": true } });
+    expect(cut.leftOut).toContainEqual({ harnessId: b, rel: "settings.json:enabledPlugins.p@m" });
+    expect(cut.fates).toContainEqual({ harnessId: b, rel: "settings.json:enabledPlugins.p@m", fate: "absent" });
+    const whole = await mirror.mirrorStack(stack, {});
+    expect(switches().enabledPlugins).toEqual({ [id[0]!]: true, [id[1]!]: true, "off@m": false, "tool@builtin": true });
+    expect(whole.fates).toBeUndefined();
+    expect(whole.leftOut).toEqual([]);
+  });
+
+  /** A pair whose first account has plugins of marketplace `m`: `install` writes their files, records and switches, and `uninstall` their records out. */
+  async function pluginPair(name: string) {
+    const pair = await claudePair(name);
+    const file = (root: string) => path.join(root, "plugins", "installed_plugins.json");
+    const registry = (root: string) => JSON.parse(readFileSync(file(root), "utf8"));
+    const settings = (root: string) => JSON.parse(readFileSync(path.join(root, "settings.json"), "utf8"));
+    const folder = (root: string, p: string) => path.join(root, "plugins", "cache", "m", p, "1.0.0");
+    const record = (root: string, p: string) => ({ scope: "user", installPath: folder(root, p), version: "1.0.0" });
+    const installed: string[] = [];
+    const save = () => write(file(pair.primary), JSON.stringify({ version: 2, plugins: Object.fromEntries(installed.map((p) => [`${p}@m`, [record(pair.primary, p)]])) }));
+    const install = (...names: string[]) => {
+      for (const p of names) write(path.join(folder(pair.primary, p), "plugin.json"), "{}");
+      installed.push(...names);
+      save();
+      write(path.join(pair.primary, "settings.json"), JSON.stringify({ enabledPlugins: Object.fromEntries(installed.map((p) => [`${p}@m`, true])) }));
+    };
+    const uninstall = (p: string) => {
+      installed.splice(installed.indexOf(p), 1);
+      save();
+    };
+    return { ...pair, registry, settings, folder, record, install, uninstall };
+  }
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a copy of the settings alone brings the record of a plugin they switch on, and leaves every other record for the copy that brings it", async () => {
+    const p = await pluginPair("limited-records");
+    p.install("a", "b", "c");
+    await mirror.mirrorStack(p.stack, {});
+    p.uninstall("a");
+    p.install("new");
+    await mirror.mirrorStack(p.stack, { only: ["settings.json"] });
+    expect(p.settings(p.backup).enabledPlugins["new@m"]).toBe(true);
+    expect(p.registry(p.backup).plugins["new@m"]).toEqual([p.record(p.backup, "new")]);
+    expect(Object.keys(p.registry(p.backup).plugins).sort()).toEqual(["a@m", "b@m", "c@m", "new@m"]);
+    // Still known as the stack's: what the first account has no more goes with the next whole copy.
+    p.uninstall("b");
+    await mirror.mirrorStack(p.stack, {});
+    expect(Object.keys(p.registry(p.backup).plugins).sort()).toEqual(["c@m", "new@m"]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a registry made by a copy of the settings alone says its format's version", async () => {
+    const p = await pluginPair("limited-version");
+    p.install("a");
+    await mirror.mirrorStack(p.stack, { only: ["settings.json"] });
+    expect(p.registry(p.backup)).toEqual({ version: 2, plugins: { "a@m": [p.record(p.backup, "a")] } });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("one plugin's folder, copied on its own, may be as large as the whole cache may", async () => {
+    const p = await pluginPair("limited-size");
+    p.install("a");
+    // More than any other folder may hold.
+    const big = (root: string) => path.join(p.folder(root, "a"), "model.bin");
+    write(big(p.primary), "");
+    truncateSync(big(p.primary), 65 * 1024 * 1024);
+    const done = await mirror.mirrorStack(p.stack, { only: ["settings.json"] });
+    expect(done.warnings).toEqual([]);
+    expect(statSync(big(p.backup)).size).toBe(65 * 1024 * 1024);
+    expect(p.settings(p.backup).enabledPlugins).toEqual({ "a@m": true });
+  }, 30_000);
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plugin whose marketplace did not come is not switched on, though its own files did", async () => {
+    const p = await pluginPair("market-missing");
+    p.install("a");
+    const market = (root: string) => path.join(root, "plugins", "marketplaces", "m");
+    write(path.join(market(p.primary), "marketplace.json"), "{}");
+    write(path.join(market(p.primary), "more.json"), "{}");
+    write(path.join(p.primary, "plugins", "known_marketplaces.json"), JSON.stringify({ m: { source: { source: "github", repo: "owner/m" }, installLocation: market(p.primary) } }));
+    const cut = await mirror.mirrorStack(p.stack, { copyLimits: { "plugins/marketplaces": { maxEntries: 1 } } });
+    expect(p.registry(p.backup).plugins["a@m"]).toEqual([p.record(p.backup, "a")]);
+    expect(p.settings(p.backup).enabledPlugins).toBeUndefined();
+    expect(cut.fates).toContainEqual({ harnessId: p.b, rel: "settings.json:enabledPlugins.a@m", fate: "absent" });
+    await mirror.mirrorStack(p.stack, {});
+    expect(p.settings(p.backup).enabledPlugins).toEqual({ "a@m": true });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the gate after a change that switched a plugin on knows its record was there before", async () => {
+    const p = await pluginPair("gate-seen");
+    p.install("a");
+    write(path.join(p.primary, "settings.json"), "{}");
+    write(path.join(p.backup, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "a@m": [{ ...p.record(p.backup, "a"), version: "9.9.9" }] } }));
+    const seen: import("./harness-mirror.ts").MirrorGateDocs = new Map();
+    expect(await mirror.mirrorReplacements(p.stack, { only: ["settings.json"], seen })).toEqual([]);
+    write(path.join(p.primary, "settings.json"), JSON.stringify({ enabledPlugins: { "a@m": true } }));
+    // As the backup would have it, with its own paths.
+    const after = await mirror.mirrorReplacements(p.stack, { only: ["settings.json"], before: seen });
+    expect(after.map((r) => [r.key, r.before])).toEqual([["plugins.a@m", { value: [p.record(p.backup, "a")] }]]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the gate applies a change of .claude.json, and judges after it from the files as they were before", async () => {

@@ -193,16 +193,20 @@ describe("a claude.ai connector's name", () => {
   });
 
   test("without names, the command alone decides: only a name of one word after claude.ai opens the manager", () => {
-    // What a press decides when the list cannot be read (`routeManagerSlash`).
+    // `routeManagerSlash` asks this to tell a name that needs the list from one that does not.
     expect(managerSlashOf("yes", "/mcp reconnect claude.ai Example Drive", [], null)).toBeNull();
     expect(managerSlashOf("yes", "/mcp reconnect claude.ai Drive", [], null)).toEqual({ tab: "servers", focus: "claude.ai Drive", intent: "reconnect" });
   });
 
-  test("a list that cannot be read decides nothing: only a name of one word after claude.ai opens the manager", async () => {
+  test("a list that cannot be read is not one without that connector: the manager opens, and the message is kept", async () => {
     for (const failed of [servers(new Error("down")), servers(null)]) {
-      expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], noOwn, failed.fn)).toBeNull();
+      expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], noOwn, failed.fn))
+        .toEqual({ unread: { tab: "servers", focus: "claude.ai Example Drive", intent: "reconnect" } });
+      // A command of the person's own wins whatever the servers are, and a name of one word needs no list.
+      expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], async () => [{ name: "/mcp", description: "Mine", source: "user", kind: "command" }], failed.fn))
+        .toEqual({ own: "Runs your own /mcp command, not Agetor's servers screen." });
       expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Drive", [], noOwn, failed.fn)).toEqual({ tab: "servers", focus: "claude.ai Drive", intent: "reconnect" });
-      expect(failed.read.count).toBe(2);
+      expect(failed.read.count).toBe(3);
     }
   });
 
@@ -275,9 +279,10 @@ describe("a command of the person's own with a manager command's name", () => {
     expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/mcp", "user")]))).toEqual({ own: "Runs your own /mcp command, not Agetor's servers screen." });
     expect(await routeManagerSlash("yes", "/mcp reconnect docs", [], list([mine("/mcp", "user")]))).toEqual({ own: "Runs your own /mcp command, not Agetor's servers screen." });
     expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/other", "user")]))).toEqual({ tab: "servers" });
-    // A list that could not be read says nothing of the person's commands: the manager command means what it always did.
-    expect(await routeManagerSlash("yes", "/mcp", [], list(null))).toEqual({ tab: "servers" });
-    expect(await routeManagerSlash("yes", "/mcp", [], () => Promise.reject(new Error("down")))).toEqual({ tab: "servers" });
+    // A list that could not be read says nothing of the person's commands: the manager opens, and the message, which may be one
+    // of them, is kept.
+    expect(await routeManagerSlash("yes", "/mcp", [], list(null))).toEqual({ unread: { tab: "servers" } });
+    expect(await routeManagerSlash("yes", "/mcp", [], () => Promise.reject(new Error("down")))).toEqual({ unread: { tab: "servers" } });
     let asked = false;
     const ask = async () => {
       asked = true;
@@ -309,11 +314,20 @@ describe("a command of the person's own with a manager command's name", () => {
     expect(await routeManagerSlash("yes", "/allowed-tools", [], list([mine("/allowed-tools", "project")]))).toEqual({ own: "Runs this repository's /allowed-tools command, not Agetor's rules screen." });
   });
 
-  test("a list that does not come in time decides nothing: the manager opens, and the message is not sent", async () => {
-    const never = () => new Promise<AvailableCommand[] | null>(() => {});
+  test("a list that does not come in time decides nothing: the manager opens, the message is not sent, and the read is ended", async () => {
+    const signals: AbortSignal[] = [];
+    const never = (signal: AbortSignal) => (signals.push(signal), new Promise<AvailableCommand[] | null>(() => {}));
     const started = Date.now();
-    expect(await routeManagerSlash("yes", "/permissions", [], never, undefined, 20)).toEqual({ tab: "permissions" });
-    const names = () => new Promise<string[] | null>(() => {});
+    expect(await routeManagerSlash("yes", "/permissions", [], never, undefined, 20)).toEqual({ unread: { tab: "permissions" } });
+    const names = (signal: AbortSignal) => (signals.push(signal), new Promise<string[] | null>(() => {}));
+    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], async () => [], names, 20))
+      .toEqual({ unread: { tab: "servers", focus: "claude.ai Example Drive", intent: "reconnect" } });
+    expect(signals.map((s) => s.aborted)).toEqual([true, true]);
+    // Not a read that answered.
+    let kept: AbortSignal | undefined;
+    expect(await routeManagerSlash("yes", "/permissions", [], async (signal) => { kept = signal; return []; }, undefined, 20)).toEqual({ tab: "permissions" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(kept!.aborted).toBe(false);
     expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Drive", [], async () => [], names, 20)).toEqual({ tab: "servers", focus: "claude.ai Drive", intent: "reconnect" });
     expect(Date.now() - started).toBeLessThan(2_000);
   });

@@ -172,6 +172,8 @@ interface Run {
   stdinUsed: boolean;
   /** A change was sent: an answer that gets lost does not mean nothing happened. */
   sent: boolean;
+  /** The server being added after others of the same command already were: a refusal is about this one alone (`ofThisOne`). */
+  adding?: string;
   /** A JSON document was printed: `--json` prints one per command, so what goes wrong after it goes to stderr as text. */
   printed: boolean;
   /** The `accept` of the last list of `ext-stack-replaces` the user said yes to, sent with every change after it. */
@@ -252,11 +254,16 @@ function hostLine(raw: string): string[] {
   return [`  ${c.yellow("!")} ${user ? `It goes to ${id(u.host)}. What comes before the @ is a user name, not where it goes.` : say(address.refused)}`];
 }
 
-/** A source a marketplace or a plugin names: a web address with a user name in it is not shown (`linkLines`); anything else is. */
+/**
+ * A source a marketplace or a plugin names. A web address with a user name or a password in it is shown with a mask in their
+ * place and with the host it goes to, because a user name can look like one.
+ */
 function sourceText(raw: string): string {
   if (!/^https?:\/\//i.test(raw)) return id(raw);
   const address = webLinkAddress(raw);
-  return "refused" in address ? "(an address with a user name or a password in it, not shown)" : id(address.url);
+  if (!("refused" in address)) return id(address.url);
+  const host = URL.canParse(raw) ? new URL(raw).host : "";
+  return `${id(redactUrl(raw))}${host === "" ? "" : ` (it goes to ${id(host)})`}`;
 }
 
 /** The one JSON document of a `--json` command. */
@@ -530,8 +537,12 @@ const replacesOf = (err: unknown): ExtErrorExtras["ext-stack-replaces"] | null =
   return Array.isArray(replaces) && typeof accept === "string" ? { replaces: replaces as StackReplacement[], accept } : null;
 };
 
+/** A refusal as this command may repeat it: the core's "Nothing was changed" is about one request, and servers before it were added. */
+const ofThisOne = (run: Run, message: string): string =>
+  run.adding === undefined ? message : message.replace(/\bNothing was changed\b/g, () => `${run.adding} was not added`);
+
 /** What the copy to a stack's other accounts would replace, account by account. */
-function replaceLines(err: ApiError, list: StackReplacement[]): string[] {
+function replaceLines(run: Run, err: ApiError, list: StackReplacement[]): string[] {
   const byAccount = new Map<string, { label: string; items: StackReplacement[] }>();
   for (const r of list) {
     const at = byAccount.get(r.harnessId) ?? { label: r.label, items: [] };
@@ -539,7 +550,7 @@ function replaceLines(err: ApiError, list: StackReplacement[]): string[] {
     byAccount.set(r.harnessId, at);
   }
   return [
-    `${c.yellow("!")} ${say(err.message)}`,
+    `${c.yellow("!")} ${say(ofThisOne(run, err.message))}`,
     ...[...byAccount.values()].flatMap(({ label, items }) => [
       `  only ${c.bold(id(label))} has:`,
       ...items.map((r) => `    ${r.kind.padEnd(7)}  ${say(r.text)}`),
@@ -564,7 +575,7 @@ async function change<T>(run: Run, t: Target, send: (scope: ExtRequestScope) => 
       const asked = replacesOf(err);
       if (!asked || (run.args.has("--yes") ? rounds > MAX_REPLACE_ROUNDS : !canAsk(run))) throw err;
       // What --yes accepts is said too, on stderr under --json, which keeps stdout for its one document.
-      for (const line of replaceLines(err as ApiError, asked.replaces)) (run.json ? errln : out)(line);
+      for (const line of replaceLines(run, err as ApiError, asked.replaces)) (run.json ? errln : out)(line);
       if (!run.args.has("--yes") && !answered(await ask(run, "Make the change, and replace these?"), cancelled)) throw new Declined();
       run.acceptReplace = asked.accept;
     }
@@ -702,13 +713,14 @@ function explain(run: Run, err: unknown, t: Target | null): void {
   }
   const replaces = replacesOf(err);
   if (replaces) {
-    for (const line of replaceLines(err, replaces.replaces)) errln(line);
+    for (const line of replaceLines(run, err, replaces.replaces)) errln(line);
+    const nothing = say(ofThisOne(run, "Nothing was changed"));
     errln(run.args.has("--yes")
-      ? `  Nothing was changed. The list changed each time it was accepted, so --yes stopped after ${MAX_REPLACE_ROUNDS} lists. Look at the stack's other accounts before you try again.`
-      : "  Nothing was changed. Run it again with --yes to make the change and replace them.");
+      ? `  ${nothing}. The list changed each time it was accepted, so --yes stopped after ${MAX_REPLACE_ROUNDS} lists. Look at the stack's other accounts before you try again.`
+      : `  ${nothing}. Run it again with --yes to make the change and replace them.`);
     return;
   }
-  for (const line of printableLines(err.message)) errln(c.red(line));
+  for (const line of printableLines(ofThisOne(run, err.message))) errln(c.red(line));
   if (typeof body.link === "string") errln(`  add it by hand: ${id(body.link)}`);
   if (typeof body.path === "string" && !err.message.includes(body.path)) errln(`  file: ${id(body.path)}`);
   if (body.terminal === true && t) errln(`  in a terminal on this account: agetor harness shell ${word(t.harnessId)}`);
@@ -815,9 +827,10 @@ const MASK_RULE = `  A value shown as ${EXT_MASK} keeps what is stored there. A 
 /**
  * What an edited definition or hook takes what it keeps to: its address's host, or its program and what that one runs. Read
  * from the masked definition, and only one word of each: a value typed on stdin to stay out of view (a token in a shell line,
- * code after `node -e`) is never printed.
+ * code after `node -e`) is never printed. `from`: the stored definition. Under the same command, only a launcher that runs
+ * something else is said to start another program.
  */
-function destination(definition: Record<string, unknown>): string {
+function destination(definition: Record<string, unknown>, from: unknown): string {
   const shown = redactMcpConfig(definition);
   if (typeof shown.url === "string") {
     const host = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]+)/i.exec(shown.url)?.[1];
@@ -828,10 +841,11 @@ function destination(definition: Record<string, unknown>): string {
   const program = shown.type === "command" ? shown.command.trim().split(/\s+/)[0] ?? "" : shown.command;
   if (program === "" || program.includes(EXT_MASK)) return "given to the new program";
   const runs = launchedProgram(shown);
-  if (runs === null) return `given to the program ${id(program)}`;
-  return /^[^\s'"`$]+$/.test(runs) && !runs.includes(EXT_MASK)
-    ? `given to ${id(program)} ${id(runs)}`
-    : `given to ${id(program)}, which now starts another program`;
+  const sameCommand = shown.type !== "command" && (from as { command?: unknown } | null)?.command === shown.command;
+  const otherArguments = ", which is now started with other arguments";
+  if (runs === null) return `given to the program ${id(program)}${sameCommand ? otherArguments : ""}`;
+  if (/^[^\s'"`$]+$/.test(runs) && !runs.includes(EXT_MASK)) return `given to ${id(program)} ${id(runs)}`;
+  return `given to ${id(program)}${sameCommand && runs === launchedProgram(from) ? otherArguments : ", which now starts another program"}`;
 }
 
 /**
@@ -842,7 +856,7 @@ const keptLines = (kept: string[], to: Record<string, unknown>, from: unknown): 
   kept.map((what) =>
     sameEndpoint(from, to)
       ? `  ${c.yellow("!")} The stored ${say(what)} will be kept while these settings name a new address.`
-      : `  ${c.yellow("!")} The stored ${say(what)} will be ${destination(to)}.`);
+      : `  ${c.yellow("!")} The stored ${say(what)} will be ${destination(to, from)}.`);
 
 /** With `--yes` nothing is asked, but a stored secret that goes somewhere else is still said. */
 function sayKept(run: Run, lines: string[]): void {
@@ -969,6 +983,7 @@ async function addServers(run: Run, t: Target, requests: Parameters<Target["ext"
   const notTried = () => requests.slice(tried).flatMap((r) => (r.name === undefined ? [] : [r.name]));
   for (const request of requests) {
     tried++;
+    run.adding = added.length > 0 ? request.name : undefined;
     let result: ServerAddResponse;
     try {
       // A no to a question on the way leaves the servers before it added.

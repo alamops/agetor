@@ -1966,14 +1966,15 @@ describe("claude: the folders a session loads skills and commands from (R2-S11)"
     );
   });
 
-  test("at a ref, the sub-folder's committed skills and commands are read from the ref, with its settings", async () => {
+  test("at a ref, a sub-folder's project gets the committed skills and commands of the top level only", async () => {
     const { repo, pkg, home } = layout();
-    writeFileSync(path.join(pkg, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: {} }));
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "skills");
     git(repo, "branch", "side");
-    skill(pkg, "uncommitted", "not on the ref");
-    expect(projectRows(await listAvailableCommands({ agent: "claude-code", workdir: pkg, branch: "side", harnessEnv: { HOME: home } }))).toEqual(PKG_SESSION);
+    skill(repo, "uncommitted", "not on the ref");
+    expect(projectRows(await listAvailableCommands({ agent: "claude-code", workdir: pkg, branch: "side", harnessEnv: { HOME: home } }))).toEqual([
+      "/dup skill from-root", "/mix skill skill-at-root", "/root-cmd command root", "/root-skill skill root",
+    ]);
   });
 
   test("a command-line caller's loader reads each folder, so the core reads none of them itself", async () => {
@@ -2041,5 +2042,143 @@ describe("claude: the folders a session loads skills and commands from (R2-S11)"
     expect(claudeSkillFolders("/h/p/q", null, "/h")).toEqual(["/h/p/q", "/h/p"]);
     expect(claudeSkillFolders("/x/y", null, "/h")).toEqual(["/x/y", "/x", "/"]);
     expect(claudeSkillFolders("/h", "/h", "/h")).toEqual([]);
+  });
+});
+
+describe("claude: what is offered before an isolated task starts is what its session loads", () => {
+  function git(cwd: string, ...args: string[]) {
+    const res = Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${res.stderr.toString()}`);
+  }
+  const json = (file: string, value: unknown) => writeCmd(path.dirname(file), path.basename(file), JSON.stringify(value));
+  const off = (id: string) => ({ enabledPlugins: { [`${id}@m`]: false } });
+  const PLUGINS = ["plain", "root-off", "pkg-off", "pkg-local-off", "main-off"];
+
+  /** `mono` with a package that has skills and settings of its own, all committed, and an account with one plugin per settings file. */
+  function layout() {
+    const base = realpathSync.native(mkdtempSync(path.join(tmpRoot, "before-start-")));
+    const [repo, home] = [path.join(base, "mono"), path.join(base, "home")];
+    const [pkg, account] = [path.join(repo, "pkg"), path.join(home, ".claude")];
+    const skill = (folder: string, name: string, says: string) =>
+      writeCmd(path.join(folder, ".claude", "skills", name), "SKILL.md", `---\nname: ${name}\ndescription: ${says}\n---\n`);
+    skill(repo, "root-skill", "root");
+    skill(pkg, "pkg-skill", "pkg");
+    skill(repo, "dup", "from-root");
+    skill(pkg, "dup", "from-pkg");
+    json(path.join(repo, ".claude", "settings.json"), off("root-off"));
+    json(path.join(pkg, ".claude", "settings.json"), off("pkg-off"));
+    json(path.join(pkg, ".claude", "settings.local.json"), off("pkg-local-off"));
+    const record = (name: string, over: Record<string, string>) => {
+      const installPath = path.join(account, "plugins", "cache", "m", name);
+      writeCmd(path.join(installPath, "commands"), "go.md", `---\ndescription: ${name}\n---\n`);
+      return { scope: "user", installPath, ...over };
+    };
+    json(path.join(account, "plugins", "installed_plugins.json"), {
+      version: 2,
+      plugins: {
+        ...Object.fromEntries(PLUGINS.map((name) => [`${name}@m`, [record(name, {})]])),
+        // Installed for the repository, and for the package alone, whose folder no session of the worktree is in.
+        "for-repo@m": [record("for-repo", { scope: "local", projectPath: repo })],
+        "for-pkg@m": [record("for-pkg", { scope: "local", projectPath: pkg })],
+      },
+    });
+    git(base, "init", "-q", "-b", "main", repo);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "all of it");
+    // The main checkout's own local file is never committed, and Claude reads it for every worktree on macOS and Linux.
+    json(path.join(repo, ".claude", "settings.local.json"), off("main-off"));
+    return { base, repo, pkg, home, account };
+  }
+  type TaskShape = Partial<import("../shared/types.ts").Task>;
+  const taskIn = (workdir: string, over: TaskShape = {}) => ({
+    id: crypto.randomUUID(), title: "t", workdir, worktreePath: null, isolation: "worktree", baseRef: null, branchSource: "new",
+    branch: `agetor/${crypto.randomUUID().slice(0, 8)}`, checkoutBranch: null, ...over,
+  }) as unknown as import("../shared/types.ts").Task;
+
+  /** What discovery offers for the task as it is, and then for the folder `prepareWorkdir` starts its session in. */
+  async function beforeAndAfter(at: { home: string; account: string }, task: import("../shared/types.ts").Task) {
+    const { discoveryParamsForTask } = await import("../shared/file-scope.ts");
+    const { prepareWorkdir } = await import("./worktree.ts");
+    const offered = async (where: { workdir: string; branch: string | null }) =>
+      (await listAvailableCommands({ agent: "claude-code", ...where, harnessEnv: { HOME: at.home, CLAUDE_CONFIG_DIR: at.account } }))
+        .filter((c) => c.source !== "builtin").map((c) => `${c.name} ${c.description}`);
+    const before = await offered(discoveryParamsForTask(task));
+    const prepared = await prepareWorkdir(task);
+    if ("error" in prepared) throw new Error(prepared.error);
+    return { before, after: await offered({ workdir: prepared.cwd, branch: null }) };
+  }
+  const go = (name: string) => `/${name}:go ${name}`;
+  const TOP_LEVEL = ["/dup from-root", go("for-repo"), go("pkg-local-off"), go("pkg-off"), go("plain"), "/root-skill root"];
+
+  // On Windows Claude keeps "Only me" in the folder of the session itself.
+  const expected = (rows: string[]) => (process.platform === "win32" ? [...rows, go("main-off")].sort((a, b) => a.localeCompare(b)) : rows);
+
+  test("a project that is a sub-folder of its repository", async () => {
+    const at = layout();
+    const { before, after } = await beforeAndAfter(at, taskIn(at.pkg));
+    expect(before).toEqual(expected(TOP_LEVEL));
+    expect(after).toEqual(before);
+  });
+
+  test("a project that is a linked worktree, or a folder in one: its own commits, and the main checkout's local file", async () => {
+    const at = layout();
+    const linked = path.join(at.base, "linked");
+    git(at.repo, "worktree", "add", "-q", "-b", "side", linked);
+    writeCmd(path.join(linked, ".claude", "skills", "on-side"), "SKILL.md", "---\ndescription: side\n---\n");
+    git(linked, "add", "-A");
+    git(linked, "commit", "-q", "-m", "side");
+    // The linked worktree's own local file stays there: the worktree to be cut does not have it.
+    json(path.join(linked, ".claude", "settings.local.json"), off("plain"));
+    for (const workdir of [linked, path.join(linked, "pkg")]) {
+      const { before, after } = await beforeAndAfter(at, taskIn(workdir));
+      expect(before).toEqual(expected(["/dup from-root", go("for-repo"), "/on-side side", ...TOP_LEVEL.slice(2)]));
+      expect(after).toEqual(before);
+    }
+  });
+
+  test("a sub-folder at another branch, one that is only on the remote included", async () => {
+    const at = layout();
+    const clone = path.join(at.base, "clone");
+    git(at.repo, "switch", "-q", "-c", "elsewhere");
+    writeCmd(path.join(at.repo, ".claude", "skills", "remote-only"), "SKILL.md", "---\ndescription: remote\n---\n");
+    git(at.repo, "add", ".claude/skills");
+    git(at.repo, "commit", "-q", "-m", "remote");
+    git(at.repo, "switch", "-q", "main");
+    git(at.base, "clone", "-q", at.repo, clone);
+    const { before, after } = await beforeAndAfter(at, taskIn(path.join(clone, "pkg"), { branchSource: "existing", branch: "elsewhere" }));
+    // `for-repo` belongs to the other checkout, and so does the local file that switches `main-off` off.
+    expect(before).toEqual(["/dup from-root", go("main-off"), go("pkg-local-off"), go("pkg-off"), go("plain"), "/remote-only remote", "/root-skill root"]);
+    expect(after).toEqual(before);
+  });
+
+  test("each repository of a task with several: the skills of its top level", async () => {
+    const at = layout();
+    const { discoveryScopesForTask } = await import("../shared/file-scope.ts");
+    const { prepareTaskWorkdir } = await import("./worktree.ts");
+    const repository = { path: at.pkg, name: "mono", slug: "mono", branch: "agetor/several", branchSource: "new", baseRef: null, worktreePath: null, checkoutBranch: null };
+    const task = taskIn(at.pkg, { repositories: [repository], multiRepo: true } as unknown as TaskShape);
+    const skills = async (scopes: { workdir: string; branch: string | null }[], sessionRoot: string) => {
+      expect(scopes).toHaveLength(1);
+      const { commands } = await listAgentCapabilities({ agent: "claude-code", ...scopes[0]!, sessionRoot, harnessEnv: { HOME: at.home, CLAUDE_CONFIG_DIR: at.account } });
+      return commands.filter((c) => c.source === "project").map((c) => `${c.name} ${c.description}`);
+    };
+    // No session root yet: any folder that is no repository stands for it.
+    const before = await skills(discoveryScopesForTask(task), at.base);
+    expect(before).toEqual(["/dup from-root", "/root-skill root"]);
+    const prepared = await prepareTaskWorkdir(task);
+    if ("error" in prepared) throw new Error(prepared.error);
+    const started = { ...task, worktreePath: prepared.worktreePath, repositories: prepared.repositories! };
+    expect(await skills(discoveryScopesForTask(started), prepared.cwd)).toEqual(before);
+  });
+
+  test("a bare repository's worktree: no local file outside the worktree counts", async () => {
+    const at = layout();
+    const [bare, linked] = [path.join(at.base, "bare.git"), path.join(at.base, "bare-linked")];
+    git(at.base, "clone", "-q", "--bare", at.repo, bare);
+    git(bare, "worktree", "add", "-q", "-b", "side", linked);
+    json(path.join(bare, ".claude", "settings.local.json"), off("main-off"));
+    const { before, after } = await beforeAndAfter(at, taskIn(linked));
+    expect(before).toEqual(["/dup from-root", go("main-off"), go("pkg-local-off"), go("pkg-off"), go("plain"), "/root-skill root"]);
+    expect(after).toEqual(before);
   });
 });

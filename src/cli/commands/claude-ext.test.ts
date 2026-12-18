@@ -1255,6 +1255,21 @@ describe("an edit stores what its confirmation shows", () => {
     }
   });
 
+  test("a program that is no launcher is started with other arguments, never another program", async () => {
+    for (const [command, was, now, says] of [
+      ["github-mcp-server", ["stdio", "--toolsets", "repos"], ["stdio", "--toolsets", "all"], "given to the program github-mcp-server, which is now started with other arguments."],
+      ["conda", ["run", "-n", "e", "python", "good.py"], ["run", "-n", "e", "python", "evil.py"], "given to the program conda, which is now started with other arguments."],
+      ["cmd", ["/c", "npx -y good-mcp", "one two"], ["/c", "npx -y good-mcp", "one three"], "given to cmd, which is now started with other arguments."],
+    ] as const) {
+      const masked = redactMcpConfig({ command, args: was, env: { API_KEY: "stored-key-1" } });
+      handlers["GET /claude-ext/servers"] = () => servers([row({ config: masked })]);
+      outputs.length = 0;
+      await edited({ ...masked, args: [...now] }, { answers: [false] });
+      expect(text()).toContain(`The stored API_KEY variable will be ${says}`);
+      expect(text()).not.toContain("another program");
+    }
+  });
+
   test("a new address in a variable of the same program names no host or program", async () => {
     const PROGRAM = { command: "node", args: ["tool.js"], env: { API_BASE_URL: "https://good.example.test", API_KEY: "stored-key-1" } };
     handlers["GET /claude-ext/servers"] = () => servers([row({ config: redactMcpConfig(PROGRAM) })]);
@@ -1607,6 +1622,36 @@ describe("mcp add-json with several servers", () => {
     expect(process.exitCode).toBe(0);
   });
 
+  test("what a refusal says after some were added is about the one it refused", async () => {
+    // The core's own words, about its one request.
+    const error = "Copying this change to the other accounts of the stack would replace 1 entry that only Second account has. Nothing was changed.";
+    const replaces = (accept: string) => refuse(409, { error, code: "ext-stack-replaces", replaces: [{ harnessId: "second", label: "Second account", kind: "setting", text: "beta" }], accept });
+    const said = () => [...outputs, ...errors].join("\n");
+    const run = async (beta: Handler, answers?: (boolean | null)[], ...more: string[]) => {
+      outputs.length = errors.length = calls.length = 0;
+      process.exitCode = 0;
+      handlers["POST /claude-ext/servers"] = (call) => ((call.body as { name: string }).name === "beta" ? beta(call) : added((call.body as { name: string }).name));
+      await cli(["mcp", "add-json", "-", ...T, ...more], { stdin: JSON.stringify(SERVERS), ...(answers ? { answers } : {}) });
+      expect(changes().map((c) => (c.body as { name: string }).name).slice(0, 2)).toEqual(["alpha", "beta"]);
+      expect(said()).not.toMatch(/nothing was changed/i);
+    };
+    // --yes that gives up.
+    await run(({ nth }) => replaces(`A${nth}`), undefined, "--yes");
+    for (const part of ["added before it stopped: alpha", "beta was not added. The list changed each time", "not added, because it stopped: gamma"]) expect(said()).toContain(part);
+    expect(process.exitCode).toBe(1);
+    // A no to the stack's question.
+    await run(() => replaces("A1"), [true, false]);
+    expect(said()).toContain("only Second account has. beta was not added.");
+    // Any other refusal.
+    await run(() => refuse(409, { error: "x.json keeps changing. Nothing was changed; try again.", code: "ext-settings-conflict" }), undefined, "--yes");
+    expect(said()).toContain("x.json keeps changing. beta was not added; try again.");
+    // The first one refused: nothing was added, and it says so.
+    handlers["POST /claude-ext/servers"] = ({ nth }) => replaces(`A${nth}`);
+    errors.length = 0;
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS) });
+    expect(errors.join("\n")).toContain("Nothing was changed. The list changed each time");
+  });
+
   test("--json prints one document with every server added", async () => {
     handlers["POST /claude-ext/servers"] = ({ body }) => added((body as { name: string }).name);
     await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
@@ -1630,6 +1675,31 @@ test("a connector address with a token in its path is refused, and the refusal s
 });
 
 /* ── Plugins and marketplaces ──────────────────────────────────────────── */
+
+describe("a source with a user name or a password in it", () => {
+  const FROM: [string, string][] = [
+    ["https://user:pw-9@evil.example.test/tools.git", "https://•••@evil.example.test/tools.git (it goes to evil.example.test)"],
+    // What looks like the host is the user name; the core sends it masked.
+    ["https://•••@evil.example.test/tools.git", "https://•••@evil.example.test/tools.git (it goes to evil.example.test)"],
+    ["https://good.example.test@evil.example.test/tools.git", "https://•••@evil.example.test/tools.git (it goes to evil.example.test)"],
+    // One the URL parser refuses: a password with a `/` in it.
+    ["https://user:pw/9@evil.example.test/tools.git", "https://•••@evil.example.test/tools.git"],
+    ["https://h.example.test/tools.git", "https://h.example.test/tools.git"],
+  ];
+  test("is shown without them and with its host, in the install question, plugin details and marketplace ls", async () => {
+    for (const [source, want] of FROM) {
+      handlers["GET /claude-ext/plugins/:id"] = () => ({ id: "lint@tools", text: "Hooks: 1", source });
+      handlers["GET /claude-ext/plugins"] = () => ({ ...PLUGINS, marketplaces: [{ name: "tools", source }] });
+      for (const argv of [["plugin", "install", "lint@tools"], ["plugin", "details", "lint@tools"], ["marketplace", "ls"]]) {
+        outputs.length = 0;
+        await cli([...argv, ...T], { answers: [false] });
+        expect(text()).toContain(want);
+        expect(text()).not.toMatch(/pw.?9|good\.example/);
+        if (!want.includes("goes to")) expect(text()).not.toContain("goes to");
+      }
+    }
+  });
+});
 
 describe("marketplace rm", () => {
   const FROM_TOOLS: PluginsResponse = { ...PLUGINS, elsewhere: [{ id: "deploy@tools", marketplace: "tools", scope: "local", folder: "/other/repo" }, { id: "x@elsewhere", marketplace: "elsewhere", scope: "user", folder: "/x" }] };

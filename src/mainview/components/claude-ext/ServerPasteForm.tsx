@@ -42,15 +42,17 @@ const hasClientId = (d: McpServerDefinition): boolean => {
   return typeof oauth === "object" && oauth !== null && "clientId" in oauth;
 };
 
-/** Reads what was pasted: JSON when it begins with a brace, else a `claude mcp add` line. */
-/** What an add of the pasted servers changes, for when nobody knows whether it did: their names. */
-export function pastedSubject(pasted: Pasted): ChangeSubject {
-  const names = pasted.kind === "servers" ? pasted.servers.map((s) => s.name).filter((n): n is string => n !== null && n.trim() !== "") : [];
+/** What an add of what was pasted changes, for when nobody knows whether it did: the names, with `nameGiven` for one that has none. */
+export function pastedSubject(pasted: Pasted, nameGiven: string): ChangeSubject {
+  if (pasted.kind === "connector") return { what: `The connector “${subjectText(pasted.name)}”`, done: "added" };
+  const servers = pasted.kind === "servers" ? pasted.servers : [];
+  const names = servers.map((s) => (s.name ?? nameGiven).trim()).filter((n) => n !== "");
   if (names.length === 1) return { what: `The server “${subjectText(names[0]!)}”`, done: "added" };
   if (names.length > 1) return { what: `The servers ${names.map((n) => `“${subjectText(n, 40)}”`).join(", ")}`, done: "added" };
-  return { what: "The pasted servers", done: "added" };
+  return { what: servers.length === 1 ? "The pasted server" : "The pasted servers", done: "added" };
 }
 
+/** Reads what was pasted: JSON when it begins with a brace, else a `claude mcp add` line. */
 export function readPasted(text: string): Pasted {
   const value = text.trim();
   if (value === "") return { kind: "empty" };
@@ -89,7 +91,7 @@ export function ServerPasteForm({ scope, context, onClose }: Omit<ServerFormProp
 
   const pasted = useMemo(() => readPasted(text), [text]);
   // The same key as the form's, so the two never add at once.
-  const request = useFormRequest(scope, "add", "The servers were not added", pastedSubject(pasted));
+  const request = useFormRequest(scope, "add", pasted.kind === "connector" ? "The connector was not added" : "The servers were not added", pastedSubject(pasted, name.trim()));
   /** The server the typed secret is for: another one must not get it. */
   const secretFor = pasted.kind === "servers" ? JSON.stringify(pasted.servers) : "";
   useEffect(() => setClientSecret(""), [secretFor]);

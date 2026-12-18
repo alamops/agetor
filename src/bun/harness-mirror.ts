@@ -35,9 +35,15 @@
  * - An item the mirror wrote that the primary no longer has is removed only
  *   while its current hash still equals the recorded one. An edited item is
  *   kept (warning, ownership dropped).
- * - An item that PREEXISTED on the backup (different content, no row) is never
- *   removed by propagation: ownership is dropped and the backup's value stays.
- *   A primary deletion must not resurrect the backup's old value.
+ * - A merged key (and a file of a plugin's payload) that PREEXISTED on the backup
+ *   goes back to the backup's own original when the primary drops it, while it
+ *   still holds exactly what the mirror wrote: the mirror's value never outlives
+ *   the primary's as the backup's own. An edited one stays as it is. A plugin's
+ *   record or switch whose files are gone is never put back, and an original
+ *   that cannot be read leaves the key out. Any other preexisted file or link
+ *   stays as it is, un-owned: only Restore puts that original back.
+ * - A plugin's switch, and a marketplace's declaration, reach a backup only with
+ *   the records and files they point at (`pluginNeeds`, `withholdPlugins`).
  * - The first overwrite of a preexisted item saves the original under the data
  *   dir (`harness-mirror-backup.ts`), once; `restoreMirror` puts it back.
  * - An identical item the backup already had is not recorded (the mirror did
@@ -158,6 +164,29 @@ export interface MirrorResult {
    * credential, safe mode's skips) are not in it, nor is a backup that shares the primary's config folder: it has every file.
    */
   leftOut?: { harnessId: string; rel: string | null }[];
+  /** What a backup has now of an item it did not get, or that it got back ({@link MirrorFate}); absent when there is none. */
+  fates?: { harnessId: string; rel: string; fate: MirrorFate }[];
+  /** The backups' own entries this run saved and replaced; absent when there is none. */
+  replaced?: ReplacedOriginal[];
+}
+
+/**
+ * What became of an item, named as `MirrorResult.leftOut` names it. Of an item left out: `absent`, the backup has nothing of its
+ * own there; `kept`, a plugin's switch or a marketplace's declaration it keeps as its own because the primary's cannot be loaded
+ * there. One left out without a fate was kept as the backup's own. Of a key the primary dropped: `given-back`, the backup has its
+ * own value again; `files-gone` and `unreadable`, it has none, because the plugin's files are gone or the saved original cannot
+ * be read.
+ */
+export type MirrorFate = "absent" | "kept" | "given-back" | "files-gone" | "unreadable";
+
+/** A backup's own entry of a merged file that a copy saved and replaced. It holds no value, and can be stored as JSON. */
+export interface ReplacedOriginal {
+  harnessId: string;
+  file: string;
+  /** The merged key (`permissions`, `enabledPlugins.x@y`). */
+  key: string;
+  /** sha256 of the saved original, in canonical form. */
+  original: string;
 }
 
 export interface MirrorOptions {
@@ -167,8 +196,15 @@ export interface MirrorOptions {
    * Copy only these: allowlist entries and merged files (`settings.json`, `skills`), or one folder inside an entry
    * (`skills/notes`). A plugin registry brings its payload along. Absent: everything, as a stack's Save and a swap copy. A change
    * made through the extensions manager copies only what it touched, so nothing else a backup has of its own is replaced unnamed.
+   * A plugin these files switch on, or a marketplace they declare, brings its own record and files along.
    */
   only?: readonly string[];
+  /**
+   * Entries of merged JSON files that an earlier copy replaced ({@link MirrorResult.replaced}) that go back to the backup's own, although the primary has a
+   * value for them: the undo of that change. Only one that still holds exactly what the mirror wrote, with that very original
+   * saved; the value is the backup's own afterwards.
+   */
+  giveBack?: readonly ReplacedOriginal[];
   /** Per-allowlist-entry copy budget override, used by tests to exercise the
    *  truncation/registry interaction without planting 25,000 files. Any tree
    *  without an entry keeps the defaults (`MIRROR_PAYLOAD_LIMITS`, then the
@@ -261,15 +297,20 @@ export async function mirrorStack(
     dry: false,
     copyLimits: opts.copyLimits,
     only: opts.only,
+    giveBack: opts.giveBack,
   });
   if (run.fatal) return { copied, warnings: [run.fatal], leftOut: targetIds.map((t) => ({ harnessId: t.id, rel: null })) };
   const leftOut: { harnessId: string; rel: string | null }[] = [];
+  const fates: NonNullable<MirrorResult["fates"]> = [];
+  const replaced: ReplacedOriginal[] = [];
   for (const one of run.results) {
     copied.push(...one.copied.map((p) => `${one.harnessId}:${p}`));
     warnings.push(...one.warnings.map((w) => `${one.label}: ${w}`));
     leftOut.push(...(one.missed ?? [null]).map((rel) => ({ harnessId: one.harnessId, rel })));
+    fates.push(...(one.fates ?? []));
+    replaced.push(...(one.replaced ?? []));
   }
-  return { copied, warnings, leftOut };
+  return { copied, warnings, leftOut, ...(fates.length > 0 ? { fates } : {}), ...(replaced.length > 0 ? { replaced } : {}) };
 }
 
 /**
@@ -320,6 +361,8 @@ export interface MirrorReplacement {
   own: unknown;
   next: unknown;
   before: { value: unknown } | null;
+  /** {@link MirrorGate.kept} only: `own` is what the mirror wrote there, not the backup's; `restorable`: Restore has its original. */
+  stacks?: { restorable: boolean };
 }
 
 /**
@@ -362,8 +405,9 @@ interface MirrorGate {
   before?: ReadonlyMap<string, Record<string, unknown>>;
   found: MirrorReplacement[];
   /**
-   * The backups' own entries of keys the primary had before the change and no longer has, which the merge leaves as they are
-   * (a backup-only entry survives a copy): that backup does not get the change. `next` is null.
+   * The backups' entries of keys the primary had before the change and no longer has, which the merge leaves as they are (a
+   * backup-only entry survives a copy; safe mode leaves what an earlier copy wrote, `stacks`): that backup does not get the
+   * change. `next` is null.
    */
   kept: MirrorReplacement[];
 }
@@ -412,6 +456,7 @@ interface MirrorRunInput {
   /** {@link mirrorReplacements}: a dry run of the merged settings files only, outside the accounts' queues. */
   gate?: MirrorGate;
   only?: readonly string[];
+  giveBack?: readonly ReplacedOriginal[];
 }
 
 interface OneResult extends MirrorResult {
@@ -448,7 +493,7 @@ async function runMirror(input: MirrorRunInput): Promise<{ results: OneResult[];
     if (target.id === primary.id) continue;
     const label = target.label;
     try {
-      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate, input.only);
+      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate, input.only, input.giveBack);
       // The gate only reads, and must not wait in a backup's queue while the caller holds the first account's.
       const one = input.gate ? await run() : await serializeForDestination(target.id, run);
       results.push({ ...one, harnessId: target.id, label });
@@ -664,15 +709,48 @@ interface MirrorCtx {
   gone?: boolean;
   /** Entries and merged files this run did not bring over ({@link MirrorResult.leftOut}). */
   missed: Set<string>;
+  /** {@link MirrorResult.fates} of this account, by the item's name. */
+  fates: Map<string, MirrorFate>;
+  replaced: ReplacedOriginal[];
+  /** {@link MirrorOptions.giveBack} of this account: the hash of the original, by {@link rowId}. */
+  giveBack: ReadonlyMap<string, string>;
+  /** Where each side's `.claude.json` is (the config root for Codex). */
+  fromJson: string;
+  toJson: string;
+  /** The primary's merged files as {@link primaryDoc} read them. */
+  primaryDocs: Map<string, { read: Record<string, unknown>; doc: Record<string, unknown> } | null>;
+  /** The backup's merged files as this run left them (a dry run: would leave them). */
+  mergedDocs: Map<string, Record<string, unknown>>;
+  /** The backup's merged files as {@link backupDoc} read them, before their merge. */
+  backupDocs: Map<string, Record<string, unknown> | null>;
+  /** {@link wroteIn} of each merged file this run looked at. */
+  wrote: Map<string, Map<string, WroteParts>>;
   gate?: MirrorGate;
 }
 
 const rowId = (p: string, key: string) => `${p}\u0000${key}`;
 
-/** The row of a file, link or merged key. A merged key spelled like the
- *  created-file marker's key is never one the mirror owns: it has no row. */
+/**
+ * The `valueHash` of an un-owned record whose item this account was seen without the mirror's value (removed or changed there).
+ * No value has this hash, so the record is for Restore only: whatever the item holds from then on is the account's own, also
+ * when it is once more what the mirror had written.
+ */
+const SEEN_WITHOUT = "";
+
+const isRestoreOnly = (row: MirrorProvenanceRow): boolean => isUnownedRow(row) && row.valueHash === SEEN_WITHOUT;
+
+/**
+ * Where {@link WroteParts} of a merged file are kept: an entry of this name beside the saved originals of its keys, gone with them.
+ * An earlier version neither reads nor drops it.
+ */
+const WROTE_KEY = "(the parts the mirror wrote)";
+
+/** Names this module uses beside the keys of a merged file. A merged key spelled like one is never the mirror's: it has no row. */
+const isReservedKey = (key: string): boolean => key === CREATED_FILE_KEY || key === WROTE_KEY;
+
+/** The row of a file, link or merged key. */
 function getRow(ctx: MirrorCtx, p: string, key = ""): MirrorProvenanceRow | undefined {
-  if (key === CREATED_FILE_KEY) return undefined;
+  if (isReservedKey(key)) return undefined;
   return ctx.rows.get(rowId(p, key));
 }
 
@@ -698,7 +776,7 @@ async function putRow(ctx: MirrorCtx, row: Omit<MirrorProvenanceRow, "harnessId"
   if (ctx.dry) return;
   if (!(await accountAlive(ctx))) return;
   // Only the marker itself may use the marker's key (see `getRow`).
-  if (row.key === CREATED_FILE_KEY && row.scope !== "file") return;
+  if (isReservedKey(row.key) && row.scope !== "file") return;
   const full: MirrorProvenanceRow = { ...row, harnessId: ctx.harnessId, stackId: ctx.stackId, updatedAt: Date.now() };
   await mirrorProvenance.upsert(full);
   ctx.rows.set(rowId(row.path, row.key), full);
@@ -710,14 +788,15 @@ async function putRow(ctx: MirrorCtx, row: Omit<MirrorProvenanceRow, "harnessId"
  *  re-adopts it with the original intact, and Restore still puts the original
  *  back. Any other row goes, with its saved original (so an orphaned backup can
  *  never shadow a later, different original). `purge` drops the row whatever
- *  it is (a row that is garbage: an invalid shape). */
-async function dropRow(ctx: MirrorCtx, p: string, key = "", purge = false): Promise<void> {
+ *  it is (a row that is garbage: an invalid shape). `without`: the account does
+ *  not hold the mirror's value any more ({@link SEEN_WITHOUT}). */
+async function dropRow(ctx: MirrorCtx, p: string, key = "", purge = false, without = false): Promise<void> {
   if (ctx.dry) return;
   const row = ctx.rows.get(rowId(p, key));
   if (row && !purge && row.preexisted && row.backupRef) {
-    if (!isUnownedRow(row)) {
+    if (!isUnownedRow(row) || (without && !isRestoreOnly(row))) {
       await putRow(ctx, {
-        scope: row.scope, path: p, key, valueHash: row.valueHash,
+        scope: row.scope, path: p, key, valueHash: without ? SEEN_WITHOUT : row.valueHash,
         srcMtimeMs: UNOWNED_STAMP, srcSize: UNOWNED_STAMP, preexisted: true, backupRef: row.backupRef,
       });
     }
@@ -825,6 +904,7 @@ async function mirrorOne(
   stackId: string | null,
   gate?: MirrorGate,
   only?: readonly string[],
+  giveBack?: readonly ReplacedOriginal[],
 ): Promise<MirrorResult & { plan: MirrorPlan; dropsRecords?: boolean; missed?: (string | null)[] }> {
   const plan = emptyPlan(target.id, target.label);
   const fromRoot = mirrorRootFor(primary);
@@ -853,14 +933,7 @@ async function mirrorOne(
   // would rewrite the primary's own files.
   // Nothing is left out of such an account: it reads the primary's own files.
   if (sameConfigRoot(fromRoot, toRoot)) return { ...refuse("source and destination share a config directory"), missed: [] };
-  // Roots a re-created symlink must never expose (see `linkTopLevelSymlinks`).
-  const guard: LinkGuard = {
-    kind,
-    configRoots: [canonicalRoot(fromRoot), canonicalRoot(toRoot)],
-    accountDirs: kind === "claude-code"
-      ? [canonicalRoot(claudeJsonDirFor(primary)), canonicalRoot(claudeJsonDirFor(target))]
-      : [],
-  };
+  const guard = linkGuardOf(kind, primary, target);
   // The mirror trusts that the primary's folder is the one the last run read.
   // The same primary, with unchanged root settings, resolving to a different
   // folder means the core's environment changed, not the user's files. Copying
@@ -963,6 +1036,15 @@ async function mirrorOne(
     warnings: [...plan.warnings],
     lastYield: Date.now(),
     missed: new Set(),
+    fates: new Map(),
+    replaced: [],
+    giveBack: new Map((giveBack ?? []).filter((g) => g.harnessId === target.id).map((g) => [rowId(g.file, g.key), g.original] as const)),
+    fromJson: kind === "claude-code" ? claudeJsonDirFor(primary) : fromRoot,
+    toJson: kind === "claude-code" ? claudeJsonDirFor(target) : toRoot,
+    primaryDocs: new Map(),
+    mergedDocs: new Map(),
+    backupDocs: new Map(),
+    wrote: new Map(),
     gate,
   };
 
@@ -972,8 +1054,19 @@ async function mirrorOne(
   //    registry: the CLI would resolve plugins to files that do not exist.
   const incompletePayloads = new Set<string>();
   const wanted = only ? onlyWithPayloads(only) : null;
-  for (const { rel, entry } of gate ? [] : copiedEntries(spec, wanted)) {
+  if (gate && kind === "claude-code") {
+    // Whatever registry entries the gate after the change looks at, it finds here how they were before.
+    for (const rel of PLUGIN_REGISTRIES) gate.seen?.set(gateDocKey(target.id, rel), cloneJson(primaryDoc(ctx, rel)?.read ?? {}));
+  }
+  const needs = wanted && kind === "claude-code" ? pluginNeeds(ctx, wanted) : new Map<string, RegistryNeeds>();
+  const payloads = [...needs.values()].flatMap((entries) => [...entries.values()].flat());
+  // Nothing is left out of a `plugins` folder the two accounts share: the backup reads the primary's own files.
+  const shared = (rel: string) => sharesPlugins && rel.startsWith("plugins/");
+  const sharesPlugins = kind === "claude-code" && sameFolderLexically(path.join(fromRoot, "plugins"), path.join(toRoot, "plugins"));
+  if (sharesPlugins && !wanted) warn(ctx, "plugins: this account and the primary share this folder — nothing to copy");
+  for (const { rel, entry } of gate ? [] : copiedEntries(spec, wanted && new Set([...wanted, ...payloads]))) {
     if (ctx.gone) break;
+    if (shared(rel)) continue;
     try {
       await copyEntry(ctx, spec, rel, copyLimits, incompletePayloads, entry);
     } catch (err) {
@@ -985,8 +1078,10 @@ async function mirrorOne(
 
   if (!gate) await mirrorHoldPoint(target.id, "after-copy");
 
-  // 2. Merge the declared JSON/TOML files.
-  for (const rel of spec.merge.filter((r) => (!gate || GATED_FILES.includes(r)) && (!wanted || wanted.has(r)))) {
+  // 2. Merge the declared JSON/TOML files, the plugin registries first: a switch
+  //    or a declaration in the settings is merged only when what it points at came.
+  const merges = [...spec.merge.filter((r) => PLUGIN_REGISTRIES.includes(r)), ...spec.merge.filter((r) => !PLUGIN_REGISTRIES.includes(r))];
+  for (const rel of merges.filter((r) => (!gate || GATED_FILES.includes(r)) && (!wanted || wanted.has(r) || needs.has(r)) && !shared(r))) {
     if (ctx.gone) break;
     try {
       assertNotCredentialPath(rel, kind);
@@ -1004,6 +1099,16 @@ async function mirrorOne(
         await mergeClaudeJson(ctx, primary, target);
       } else if (rel === "plugins/installed_plugins.json" || rel === "plugins/known_marketplaces.json") {
         const payload = rel === "plugins/installed_plugins.json" ? "plugins/cache" : "plugins/marketplaces";
+        const needed = wanted && !wanted.has(rel) ? needs.get(rel) : undefined;
+        if (needed) {
+          const complete = [...needed].filter(([key, folders]) => {
+            if (!folders.some((folder) => incompletePayloads.has(folder))) return true;
+            warn(ctx, `${rel}: ${key} was not copied, because the copy of its files was incomplete`);
+            return false;
+          });
+          if (complete.length > 0) await mergePluginRegistry(ctx, rel, new Set(complete.map(([key]) => key)));
+          continue;
+        }
         if (incompletePayloads.has(payload)) {
           miss(
             ctx,
@@ -1032,12 +1137,312 @@ async function mirrorOne(
     }
   }
 
-  return { copied: ctx.copied, warnings: ctx.warnings, plan, dropsRecords, missed: [...ctx.missed] };
+  for (const rel of ctx.missed) {
+    const file = rel.slice(0, Math.max(0, rel.indexOf(":")));
+    if (!ctx.fates.has(rel) && !spec.merge.includes(file) && !hasItsOwn(ctx, rel)) ctx.fates.set(rel, "absent");
+  }
+  return {
+    copied: ctx.copied, warnings: ctx.warnings, plan, dropsRecords, missed: [...ctx.missed],
+    fates: [...ctx.fates].map(([rel, fate]) => ({ harnessId: target.id, rel, fate })),
+    replaced: ctx.replaced,
+  };
 }
 
-/** The payload a plugin registry points at: a registry is never copied without it ({@link mirrorOne}). */
+/** Whether two folders are one, through links: resolved without a stat inside what a link points at (see {@link resolveDotfile}). */
+function sameFolderLexically(a: string, b: string): boolean {
+  const [x, y] = [resolvePathLexically(a), resolvePathLexically(b)];
+  return [x, y].every((r) => !r.protectedFolder && !r.error && !r.missing) && x.path === y.path;
+}
+
+/** Whether the backup has something of its own at `rel`, an entry, folder or file left out: not nothing, nor what the mirror wrote there. */
+function hasItsOwn(ctx: MirrorCtx, rel: string): boolean {
+  // Plugin files are nobody's setting: what is missing is said of the plugin they belong to.
+  if (ctx.kind === "claude-code" && rel.startsWith("plugins/")) return false;
+  const base = rel === ".claude.json" ? ctx.toJson : ctx.toRoot;
+  if (destinationState(base, path.join(base, rel)) === "absent") return false;
+  return ![...ctx.rows.values()].some((r) => (r.path === rel || r.path.startsWith(`${rel}/`)) && !isUnownedRow(r) && !isCreatedFileMarker(r));
+}
+
+// ---------------------------------------------------------------------------
+// A plugin's switch and what it points at
+// ---------------------------------------------------------------------------
+
+const INSTALLED_FILE = "plugins/installed_plugins.json";
+const MARKETPLACES_FILE = "plugins/known_marketplaces.json";
+const PLUGIN_REGISTRIES: readonly string[] = [INSTALLED_FILE, MARKETPLACES_FILE];
+
+/** The entries of one registry a limited copy has to bring (by provenance key), each with the folders its paths name. */
+type RegistryNeeds = Map<string, string[]>;
+
+const pluginMarketplace = (id: string): string | null => (id.lastIndexOf("@") > 0 ? id.slice(id.lastIndexOf("@") + 1) : null);
+
+/** The entry of plugin `name` in `installed_plugins.json`, or of marketplace `name` in `known_marketplaces.json`. */
+function registryEntry(rel: string, doc: Record<string, unknown>, name: string): { found: boolean; value?: unknown } {
+  return getAt(doc, rel === INSTALLED_FILE ? ["plugins", name] : [name]);
+}
+
+/** The primary's merged file as it is, a registry with its paths rewritten to the backup's folder. See {@link primaryDoc}. */
+function readPrimaryDoc(at: Pick<MirrorCtx, "fromRoot" | "fromJson" | "toRoot" | "guard">, rel: string): Record<string, unknown> | null {
+  const base = rel === ".claude.json" ? at.fromJson : at.fromRoot;
+  let file = path.join(base, rel);
+  if (!isPlainAncestorPathUnder(base, file)) return null;
+  const st = lstatOrNull(file);
+  if (!st) return {};
+  if (st.isSymbolicLink()) {
+    const resolved = DOTFILE_ENTRIES.includes(rel) ? resolveDotfile(at.guard, file, rel) : { ok: false as const };
+    if (!resolved.ok) return null;
+    file = resolved.path;
+  }
+  const text = readTextIfRegular(file, MAX_MIRROR_FILE_BYTES);
+  const doc = text.ok ? parseJsonObject(text.text) : null;
+  if (!doc || !PLUGIN_REGISTRIES.includes(rel)) return doc;
+  return rewritePathPrefixes(doc, path.resolve(at.fromRoot), path.resolve(at.toRoot)) as Record<string, unknown>;
+}
+
+/**
+ * The primary's merged file: as `read` (a registry with its paths rewritten to the backup's folder), and as a gate's `edit` makes
+ * it (`doc`). Null when it cannot be read safely, which the merge of that file warns about; a missing file is empty.
+ */
+function primaryDoc(ctx: MirrorCtx, rel: string): { read: Record<string, unknown>; doc: Record<string, unknown> } | null {
+  const known = ctx.primaryDocs.get(rel);
+  if (known !== undefined) return known;
+  const read = readPrimaryDoc(ctx, rel);
+  const edit = ctx.gate ? gateEditOf(ctx.gate, rel) : undefined;
+  const out = read && { read, doc: edit ? (edit(cloneJson(read)) ?? read) : read };
+  ctx.primaryDocs.set(rel, out);
+  return out;
+}
+
+/**
+ * The backup's merged file as this run left it, or as it is when the run did not merge it; a missing file is empty. Null when it
+ * cannot be read safely (its folder is a link, often to the primary's own): nothing is known then of what the backup has.
+ */
+function backupDoc(ctx: MirrorCtx, rel: string): Record<string, unknown> | null {
+  const merged = ctx.mergedDocs.get(rel);
+  if (merged) return merged;
+  const known = ctx.backupDocs.get(rel);
+  if (known !== undefined) return known;
+  const load = (): Record<string, unknown> | null => {
+    const base = rel === ".claude.json" ? ctx.toJson : ctx.toRoot;
+    const file = path.join(base, rel);
+    const state = destinationState(base, file);
+    if (state !== "present") return state === "absent" ? {} : null;
+    // The read refuses a symlinked file itself.
+    const text = readTextIfRegular(file, MAX_MIRROR_FILE_BYTES);
+    return text.ok ? parseJsonObject(text.text) : null;
+  };
+  const out = load();
+  ctx.backupDocs.set(rel, out);
+  return out;
+}
+
+/**
+ * What a limited copy of `wanted` ({@link MirrorOptions.only}) has to bring besides, per registry: the records of every plugin
+ * `wanted` switches on and of every marketplace it declares, when that entry changes on the backup or the backup has no record of
+ * it, and the marketplaces of the plugins it brings. Only a record the primary has and the backup lacks or has otherwise: one the
+ * backup already holds is not looked at, so a change of something else never asks about it. Nothing for a registry of the backup
+ * that cannot be read: it cannot be written either.
+ */
+function pluginNeeds(ctx: MirrorCtx, wanted: ReadonlySet<string>): Map<string, RegistryNeeds> {
+  const needs = new Map<string, RegistryNeeds>();
+  const need = (rel: string, name: string) => {
+    if (wanted.has(rel)) return;
+    const theirs = registryEntry(rel, primaryDoc(ctx, rel)?.doc ?? {}, name);
+    const registry = backupDoc(ctx, rel);
+    if (!theirs.found || !registry) return;
+    const mine = registryEntry(rel, registry, name);
+    const key = rel === INSTALLED_FILE ? `plugins.${name}` : name;
+    if (mine.found && holdsEntry(rel, mine.value, theirs.value) && !ctx.giveBack.has(rowId(rel, key))) return;
+    const entries: RegistryNeeds = needs.get(rel) ?? new Map();
+    entries.set(key, payloadFolders(ctx, rel, theirs.value));
+    needs.set(rel, entries);
+  };
+  const plugin = (id: string) => {
+    need(INSTALLED_FILE, id);
+    const marketplace = pluginMarketplace(id);
+    if (marketplace !== null) need(MARKETPLACES_FILE, marketplace);
+  };
+  const records = (doc: Record<string, unknown>) => (isPlainObject(doc.plugins) ? doc.plugins : {});
+  const recorded = (rel: string, name: string) => registryEntry(rel, backupDoc(ctx, rel) ?? {}, name).found;
+  for (const rel of ["settings.json", ".claude.json"]) {
+    if (!wanted.has(rel)) continue;
+    const from = primaryDoc(ctx, rel)?.doc ?? {};
+    const to = backupDoc(ctx, rel) ?? {};
+    const changes = (container: string, name: string, value: unknown) => {
+      const mine = getAt(to, [container, name]);
+      return !mine.found || canonicalJson(mine.value) !== canonicalJson(value);
+    };
+    for (const [id, value] of Object.entries(isPlainObject(from.enabledPlugins) ? from.enabledPlugins : {})) {
+      if (value !== false && (changes("enabledPlugins", id, value) || !recorded(INSTALLED_FILE, id))) plugin(id);
+    }
+    if (rel !== "settings.json") continue;
+    for (const [name, value] of Object.entries(isPlainObject(from.extraKnownMarketplaces) ? from.extraKnownMarketplaces : {})) {
+      if (changes("extraKnownMarketplaces", name, value) || !recorded(MARKETPLACES_FILE, name)) need(MARKETPLACES_FILE, name);
+    }
+  }
+  if (wanted.has(INSTALLED_FILE)) {
+    const mine = records(backupDoc(ctx, INSTALLED_FILE) ?? {});
+    for (const [id, value] of Object.entries(records(primaryDoc(ctx, INSTALLED_FILE)?.doc ?? {}))) {
+      if (!ownProp(mine, id) || !holdsEntry(INSTALLED_FILE, mine[id], value)) plugin(id);
+    }
+  }
+  for (const g of ctx.giveBack.keys()) {
+    const [rel, key] = g.split("\u0000") as [string, string];
+    if (PLUGIN_REGISTRIES.includes(rel)) need(rel, rel === INSTALLED_FILE ? key.slice("plugins.".length) : key);
+  }
+  return needs;
+}
+
+/** The payload folders inside the account that a registry entry's paths name, relative to its config root. */
+function payloadFolders(ctx: MirrorCtx, rel: string, entry: unknown): string[] {
+  const paths = rel === INSTALLED_FILE
+    ? (Array.isArray(entry) ? entry : []).map((r) => (isPlainObject(r) ? r.installPath : undefined))
+    : [isPlainObject(entry) ? entry.installLocation : undefined];
+  const payload = rel === INSTALLED_FILE ? "plugins/cache" : "plugins/marketplaces";
+  return [...new Set(paths.flatMap((p) => {
+    if (typeof p !== "string") return [];
+    const inside = path.relative(path.resolve(ctx.toRoot), p).split(path.sep).join("/");
+    return inside.startsWith(`${payload}/`) ? [inside] : [];
+  }))];
+}
+
+/**
+ * Whether the backup has, after the registry merges of this run, what the primary records of plugin or marketplace `name`. Only a
+ * registry of the backup that was read can say that something did not come.
+ */
+function registryArrived(ctx: MirrorCtx, rel: string, name: string): boolean {
+  const registry = backupDoc(ctx, rel);
+  if (!registry) return true;
+  const from = primaryDoc(ctx, rel);
+  const mine = registryEntry(rel, registry, name);
+  // A registry that cannot be read brings nothing: only what the backup has already can be loaded there.
+  if (!from) return mine.found;
+  const theirs = registryEntry(rel, from.doc, name);
+  // The primary has no record of it either: there is nothing to bring. One whose address holds a credential never crosses: the
+  // backup has the marketplace only when it was added there.
+  return !theirs.found || (mine.found && (containsUrlUserinfo(theirs.value) || holdsEntry(rel, mine.value, theirs.value)));
+}
+
+/** The marketplace of plugin `id` when it is why the plugin cannot be switched on: the primary's address of it holds a credential. */
+function privateMarketplace(ctx: MirrorCtx, id: string): string | null {
+  const name = pluginMarketplace(id);
+  if (name === null || registryArrived(ctx, MARKETPLACES_FILE, name)) return null;
+  return containsUrlUserinfo(registryEntry(MARKETPLACES_FILE, primaryDoc(ctx, MARKETPLACES_FILE)?.doc ?? {}, name).value) ? name : null;
+}
+
+function pluginArrived(ctx: MirrorCtx, id: string): boolean {
+  const marketplace = pluginMarketplace(id);
+  if (marketplace === "builtin") return true;
+  return registryArrived(ctx, INSTALLED_FILE, id) && (marketplace === null || registryArrived(ctx, MARKETPLACES_FILE, marketplace));
+}
+
+/**
+ * Take out of `filtered` every plugin it would switch on, and every marketplace it would declare, on a backup that did not get
+ * the records and files behind it: Claude would report an error there at every start. Returns their keys, which the merge then
+ * leaves as the backup has them. One whose value does not change on the backup stays as it is.
+ */
+async function withholdPlugins(ctx: MirrorCtx, rel: string, filtered: Record<string, unknown>, backup: Record<string, unknown>): Promise<ReadonlySet<string>> {
+  const withheld = new Set<string>();
+  const hold = async (container: string, arrived: (name: string) => boolean, needsFiles: (value: unknown) => boolean) => {
+    const entries = filtered[container];
+    if (!isPlainObject(entries)) return;
+    const left: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(entries)) {
+      const key = `${container}.${name}`;
+      const mine = getAt(backup, [container, name]);
+      const same = mine.found && canonicalJson(mine.value) === canonicalJson(value);
+      if (same || !needsFiles(value) || arrived(name) || (await askedBack(ctx, rel, key, mine))?.fate === "given-back") {
+        setOwn(left, name, value);
+        continue;
+      }
+      withheld.add(key);
+      const address = container === "enabledPlugins" ? privateMarketplace(ctx, name) : null;
+      miss(ctx, leftOutKey(rel, key), address !== null
+        ? `${rel}: ${key} was not copied, because the address of its marketplace ${address} holds a password or token, and such an address is never copied: add the marketplace on this account to use the plugin there`
+        : `${rel}: ${key} was not copied, because this account did not get ${container === "enabledPlugins" ? "the plugin" : "the marketplace"} itself`);
+      const row = getRow(ctx, rel, key);
+      const stacks = row !== undefined && !isUnownedRow(row) && mine.found && rowHolds(rel, row, mine.value);
+      ctx.fates.set(leftOutKey(rel, key), mine.found && !stacks ? "kept" : "absent");
+    }
+    if (withheld.size === 0) return;
+    if (Object.keys(left).length > 0) filtered[container] = left;
+    else delete filtered[container];
+  };
+  await hold("enabledPlugins", (id) => pluginArrived(ctx, id), (value) => value !== false);
+  if (rel === "settings.json") await hold("extraKnownMarketplaces", (name) => registryArrived(ctx, MARKETPLACES_FILE, name), () => true);
+  return withheld;
+}
+
+/** Whether a folder a plugin record names exists. The record is agent-writable, so it is looked up as {@link recordedFolderExists} does. */
+const hasFolder = (value: unknown, field: "installPath" | "installLocation"): boolean =>
+  !isPlainObject(value) || typeof value[field] !== "string" || recordedFolderExists(value[field]);
+
+/**
+ * What of a saved original can go back to the backup: all of it, except a plugin's record or switch, or a marketplace's record,
+ * whose files are gone (`null`: nothing is left). A plugin switched off needs no files.
+ */
+function returnable(ctx: MirrorCtx, rel: string, key: string, original: unknown): { value: unknown } | null {
+  if (rel === INSTALLED_FILE && key.startsWith("plugins.") && Array.isArray(original)) {
+    const records = original.filter((r) => hasFolder(r, "installPath"));
+    return records.length > 0 ? { value: records } : null;
+  }
+  if (rel === MARKETPLACES_FILE) return hasFolder(original, "installLocation") ? { value: original } : null;
+  if (key.startsWith("enabledPlugins.") && original !== false) {
+    const id = key.slice("enabledPlugins.".length);
+    const registry = backupDoc(ctx, INSTALLED_FILE);
+    const records = registryEntry(INSTALLED_FILE, registry ?? {}, id).value;
+    const loads = pluginMarketplace(id) === "builtin" || !registry || (Array.isArray(records) && records.some((r) => hasFolder(r, "installPath")));
+    return loads ? { value: original } : null;
+  }
+  return { value: original };
+}
+
+/** The saved original of a merged JSON key, as it can go back ({@link returnable}); `saved` is what was saved. */
+type OwnOriginal = { fate: "given-back"; value: unknown; saved: unknown } | { fate: "files-gone"; saved: unknown } | { fate: "unreadable" };
+
+async function ownOriginal(ctx: MirrorCtx, rel: string, key: string): Promise<OwnOriginal> {
+  const read = await readKeyBackup(ctx.harnessId, rel, key);
+  if (!read.found) return { fate: "unreadable" };
+  const back = returnable(ctx, rel, key, read.value);
+  return back ? { fate: "given-back", value: back.value, saved: read.value } : { fate: "files-gone", saved: read.value };
+}
+
+/**
+ * The original of a key that {@link MirrorOptions.giveBack} asks back, while the backup (`current`) still holds exactly what the
+ * mirror wrote and the saved original is the one that was replaced then; null for any other key.
+ */
+async function askedBack(ctx: MirrorCtx, rel: string, key: string, current: { found: boolean; value?: unknown }): Promise<OwnOriginal | null> {
+  const asked = ctx.giveBack.get(rowId(rel, key));
+  const row = getRow(ctx, rel, key);
+  if (asked === undefined || !row?.preexisted || isUnownedRow(row) || !current.found || !rowHolds(rel, row, current.value)) return null;
+  const original = await ownOriginal(ctx, rel, key);
+  return original.fate !== "unreadable" && hashValue(original.saved) === asked ? original : null;
+}
+
+/** Whether `whole` has every part of `part`, an object's members one by one; any other value is one part. */
+function holdsParts(whole: unknown, part: unknown): boolean {
+  if (!isPlainObject(part)) return canonicalJson(whole) === canonicalJson(part);
+  return isPlainObject(whole) && Object.entries(part).every(([key, value]) => ownProp(whole, key) && holdsParts(whole[key], value));
+}
+
+/**
+ * Whether `whole`, an entry of the merged file `rel`, has everything `part` has: {@link holdsParts}, and for a plugin's install
+ * records each record. The times Claude refreshes a registry entry at are not part of it.
+ */
+function holdsEntry(rel: string, whole: unknown, part: unknown): boolean {
+  if (!PLUGIN_REGISTRIES.includes(rel)) return holdsParts(whole, part);
+  const [all, some] = [withoutClockFields(whole), withoutClockFields(part)];
+  if (!Array.isArray(all) || !Array.isArray(some)) return holdsParts(all, some);
+  const has = new Set(all.map(canonicalJson));
+  return some.every((record) => has.has(canonicalJson(record)));
+}
+
+/**
+ * The payload a plugin registry points at: a registry is never copied without it ({@link mirrorOne}). What plugins keep in
+ * `plugins/data` is not payload: a copy of one change leaves it alone, and only a whole mirror brings it.
+ */
 const REGISTRY_PAYLOADS: Readonly<Record<string, readonly string[]>> = {
-  "plugins/installed_plugins.json": ["plugins/cache", "plugins/data"],
+  "plugins/installed_plugins.json": ["plugins/cache"],
   "plugins/known_marketplaces.json": ["plugins/marketplaces"],
 };
 
@@ -1261,7 +1666,7 @@ async function copyEntry(
       incompletePayloads.add(rel);
       return;
     }
-    const resolved = resolveDotfile(ctx, from, rel);
+    const resolved = resolveDotfile(ctx.guard, from, rel);
     if (!resolved.ok) {
       miss(ctx, rel, `${rel}: ${resolved.reason}`);
       incompletePayloads.add(rel);
@@ -1278,7 +1683,7 @@ async function copyEntry(
       incompletePayloads.add(rel);
       return;
     }
-    const limits = { ...MIRROR_PAYLOAD_LIMITS[rel], ...copyLimits?.[rel] };
+    const limits = { ...MIRROR_PAYLOAD_LIMITS[entry ?? rel], ...copyLimits?.[entry ?? rel] };
     const tree = await planTree(ctx, src, rel, limits);
     const visited = new Set<string>();
     const reasons = new Map<string, number>();
@@ -1559,7 +1964,7 @@ async function mirrorFile(
   if (existing.size === srcSt.size && sameMtime(existing.mtimeMs, srcSt.mtimeMs)) {
     // A row left half-written by a crash (intent row: no source stamp) is
     // refreshed so Restore can still tell edits from the mirror's own bytes.
-    if (row && !ctx.dry && !srcMatchesRow(row)) {
+    if (row && !ctx.dry && !srcMatchesRow(row) && !isRestoreOnly(row)) {
       await putRow(ctx, {
         scope: "file", path: rel, key: "", valueHash: await hashFile(to),
         srcMtimeMs: srcSt.mtimeMs, srcSize: srcSt.size, preexisted: row.preexisted, backupRef: row.backupRef,
@@ -1578,7 +1983,7 @@ async function mirrorFile(
     destHash ??= await hashFile(to);
     // Identical bytes: nothing to write (and nothing to back up).
     if (destHash === (await hashFile(from))) {
-      if (row && !ctx.dry) {
+      if (row && !ctx.dry && !isRestoreOnly(row)) {
         await putRow(ctx, {
           scope: "file", path: rel, key: "", valueHash: destHash,
           srcMtimeMs: srcSt.mtimeMs, srcSize: srcSt.size, preexisted: row.preexisted, backupRef: row.backupRef,
@@ -1682,18 +2087,20 @@ async function removeOwnedFile(ctx: MirrorCtx, row: MirrorProvenanceRow): Promis
     return;
   }
   if (!isPlainPathUnder(ctx.toRoot, abs)) {
-    await dropRow(ctx, rel);
+    await dropRow(ctx, rel, "", false, destinationState(ctx.toRoot, abs) === "absent");
     return;
   }
   const st = lstatOrNull(abs);
   if (!st || !st.isFile()) {
-    await dropRow(ctx, rel);
+    await dropRow(ctx, rel, "", false, true);
     return;
   }
-  // A preexisted item was the backup's own before the mirror: ownership ends,
-  // the file stays (a primary deletion must not resurrect or destroy it).
+  // A preexisted item was the backup's own before the mirror. A plugin's file
+  // goes back to it, as its record and switch do; for any other one ownership
+  // ends and the file stays (a primary deletion must not destroy it).
   if (row.preexisted) {
-    await dropRow(ctx, rel);
+    if (!isPluginPayload(ctx, rel)) await dropRow(ctx, rel);
+    else if (!(await giveFileBack(ctx, row, abs))) await dropRow(ctx, rel, "", false, true);
     return;
   }
   let hash: string;
@@ -1722,6 +2129,30 @@ async function removeOwnedFile(ctx: MirrorCtx, row: MirrorProvenanceRow): Promis
     pruneEmptyMirrorDirs(ctx, path.dirname(abs));
   }
   await dropRow(ctx, rel);
+}
+
+const isPluginPayload = (ctx: MirrorCtx, rel: string): boolean =>
+  ctx.kind === "claude-code" && Object.values(REGISTRY_PAYLOADS).some((payloads) => payloads.some((p) => rel.startsWith(`${p}/`)));
+
+/**
+ * Put the backup's own original of a plugin's file back where it still holds exactly what the mirror wrote (the caller checked the
+ * path), or take the mirror's file away when no original can be read. False when the account changed it since: it stays.
+ */
+async function giveFileBack(ctx: MirrorCtx, row: MirrorProvenanceRow, abs: string): Promise<boolean> {
+  const rel = row.path;
+  if ((await hashFile(abs).catch(() => null)) !== row.valueHash) return false;
+  const original = await readBackup(fileBackupRef(ctx.harnessId, rel));
+  (original ? ctx.plan.files.update : ctx.plan.files.remove).push(rel);
+  if (ctx.dry) return true;
+  if (original) {
+    const mode = await readBackupMode(ctx.harnessId, rel);
+    await atomicWriteFile(abs, original, { root: ctx.toRoot, ...(mode !== null ? { mode } : {}) });
+  } else {
+    unlinkSync(abs);
+    pruneEmptyMirrorDirs(ctx, path.dirname(abs));
+  }
+  await dropRow(ctx, rel, "", true);
+  return true;
 }
 
 /** Remove now-empty plain directories below a mirrored entry, from `start`
@@ -1753,13 +2184,14 @@ async function removeOwnedLink(ctx: MirrorCtx, row: MirrorProvenanceRow): Promis
     await dropRow(ctx, rel, "", true);
     return;
   }
-  if (destinationState(ctx.toRoot, abs) !== "present") {
-    await dropRow(ctx, rel);
+  const state = destinationState(ctx.toRoot, abs);
+  if (state !== "present") {
+    await dropRow(ctx, rel, "", false, state === "absent");
     return;
   }
   const st = lstatOrNull(abs);
   if (!st?.isSymbolicLink() || row.preexisted) {
-    await dropRow(ctx, rel);
+    await dropRow(ctx, rel, "", false, !st?.isSymbolicLink());
     return;
   }
   let current: string;
@@ -1882,6 +2314,15 @@ function homeCandidates(): string[] {
   return homes;
 }
 
+/** The roots a re-created or followed symlink must never expose (see `linkTopLevelSymlinks`). */
+function linkGuardOf(kind: LinkGuard["kind"], primary: Harness, target: Harness): LinkGuard {
+  return {
+    kind,
+    configRoots: [canonicalRoot(mirrorRootFor(primary)), canonicalRoot(mirrorRootFor(target))],
+    accountDirs: kind === "claude-code" ? [canonicalRoot(claudeJsonDirFor(primary)), canonicalRoot(claudeJsonDirFor(target))] : [],
+  };
+}
+
 /**
  * Resolve a symlinked top-level config file the way `linkTopLevel` resolves a
  * skill: lexically (`resolvePathLexically`, no stat inside a macOS-protected
@@ -1890,7 +2331,7 @@ function homeCandidates(): string[] {
  * path, and the secret-bearing home folders. The accepted path has no symlink
  * component left, so the caller reads it with a no-follow final component.
  */
-function resolveDotfile(ctx: MirrorCtx, linkPath: string, name: string): { ok: true; path: string } | { ok: false; reason: string } {
+function resolveDotfile(guard: LinkGuard, linkPath: string, name: string): { ok: true; path: string } | { ok: false; reason: string } {
   const resolved = resolvePathLexically(linkPath);
   if (resolved.protectedFolder) {
     return { ok: false, reason: `symlink points into the macOS-protected folder ~/${resolved.protectedFolder} — skipped` };
@@ -1898,7 +2339,7 @@ function resolveDotfile(ctx: MirrorCtx, linkPath: string, name: string): { ok: t
   if (resolved.error) return { ok: false, reason: `symlink target could not be resolved (${resolved.error}) — skipped` };
   if (resolved.missing) return { ok: false, reason: "symlink target is missing — skipped" };
   const base = path.basename(name);
-  if (isForbiddenLinkTarget(resolved.path, ctx.guard, base)) {
+  if (isForbiddenLinkTarget(resolved.path, guard, base)) {
     return { ok: false, reason: "symlink points at account login or session data — skipped" };
   }
   // Only a regular file of the entry's own type: a link must not turn
@@ -2001,7 +2442,7 @@ async function linkTopLevelSymlinks(
       }
       const current = readlinkSync(dest);
       if (current === target) {
-        if (row && (row.valueHash !== target || isUnownedRow(row))) {
+        if (row && !isRestoreOnly(row) && (row.valueHash !== target || isUnownedRow(row))) {
           await putRow(ctx, { scope: "link", path: relPath, key: "", valueHash: target, srcMtimeMs: null, srcSize: null, preexisted: row.preexisted, backupRef: row.backupRef });
         }
         continue;
@@ -2207,7 +2648,7 @@ async function loadMergeTexts(
   } else {
     let readPath = fromPath;
     if (srcSt.isSymbolicLink() && opts.dotfile) {
-      const resolved = resolveDotfile(ctx, fromPath, path.basename(fromPath));
+      const resolved = resolveDotfile(ctx.guard, fromPath, path.basename(fromPath));
       if (!resolved.ok) {
         miss(ctx, rel, `${rel}: primary file ${resolved.reason}`);
         return null;
@@ -2309,6 +2750,10 @@ interface JsonMerge {
   /** Entries of the merged document that contradict what the primary says under
    *  another key, so the merge takes them out, saving the account's own first. */
   contradicted?(merged: Record<string, unknown>): JsonEntry[];
+  /** Entries `mergeDoc` merges part by part, so that what only the backup has in them survives; any other is replaced whole. */
+  inParts?(entry: JsonEntry): boolean;
+  /** Keys this run has nothing to say about: they, and their records, stay as they are on the backup. */
+  leaves?(key: string): boolean;
   /** A recorded key the current policy no longer mirrors: ownership is dropped
    *  and nothing is deleted on the backup (plan D11). */
   excluded(key: string): boolean;
@@ -2341,34 +2786,380 @@ function enumerateNamed(doc: Record<string, unknown>, containers: readonly strin
   return out;
 }
 
+/** Why something is kept that an earlier version copied, or that the account may have added to what it copied ({@link unsureParts}). */
+const UNSURE = "was copied by an earlier version, which did not record what in it is this account's own";
+
+/** Whether `value` is what the mirror last wrote, by the record of its key. Rows hold a registry entry without its times; an older row may have them. */
+const rowHolds = (rel: string, row: MirrorProvenanceRow, value: unknown): boolean =>
+  row.valueHash !== null && (row.valueHash === entryHash(rel, value) || row.valueHash === hashValue(value));
+
+/** A merged entry as it is compared: a plugin registry's without the times Claude refreshes it at. */
+const comparable = (rel: string, value: unknown): unknown => (PLUGIN_REGISTRIES.includes(rel) ? withoutClockFields(value) : value);
+
+const entryHash = (rel: string, value: unknown): string => hashValue(comparable(rel, value));
+
+const sameEntry = (rel: string, a: unknown, b: unknown): boolean => canonicalJson(comparable(rel, a)) === canonicalJson(comparable(rel, b));
+
+/**
+ * The record of an entry, when it says something about the value the backup holds (`current`). One that ownership ended for does
+ * only while that value is still the mirror's: any other value is the account's own, and the record is for Restore.
+ */
+function liveRow(rel: string, row: MirrorProvenanceRow | undefined, current: { found: boolean; value?: unknown }): MirrorProvenanceRow | undefined {
+  if (!row || !isUnownedRow(row)) return row;
+  return current.found && rowHolds(rel, row, current.value) ? row : undefined;
+}
+
+/**
+ * Settings whose parts are told apart: every member of them, and of their members, means something alone. Of any other value that
+ * is merged part by part, the whole is the account's own once it added something: a `statusLine` without its `command` would not
+ * load. The install records of a plugin are told apart too, one by one.
+ */
+const SEPARABLE_SETTINGS: ReadonlySet<string> = new Set(["pluginConfigs", "sandbox"]);
+
+const isSeparable = (rel: string, key: string): boolean =>
+  (rel === "settings.json" && SEPARABLE_SETTINGS.has(key)) || (rel === INSTALLED_FILE && key.startsWith("plugins."));
+
+/** A merged value as the parts that are told apart. Null `parts`: it is one part itself. */
+interface Parts {
+  value: unknown;
+  parts: ReadonlyMap<string, Parts> | null;
+}
+
+/**
+ * The parts of a value, for every question that is asked part by part: the members of an object and their members, down to a value
+ * that is no object (a list is one part, since the primary's replaces it). Of `installed_plugins.json` each install record is one
+ * part, named by what it is an install of, and nothing in a record is.
+ */
+function partsOf(rel: string, value: unknown): Parts {
+  const one = (v: unknown): Parts => ({ value: v, parts: null });
+  if (rel === INSTALLED_FILE) return Array.isArray(value) ? { value, parts: new Map(value.map((record) => [installIdentity(record), one(record)])) } : one(value);
+  if (!isPlainObject(value) || Object.keys(value).length === 0) return one(value);
+  return { value, parts: new Map(Object.entries(value).map(([name, part]) => [name, partsOf(rel, part)])) };
+}
+
+/** `parts` as the kind of value `like` is; undefined for none. */
+function fromParts(parts: ReadonlyMap<string, unknown>, like: unknown): unknown {
+  if (parts.size === 0) return undefined;
+  if (Array.isArray(like)) return [...parts.values()];
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of parts) setOwn(out, name, value);
+  return out;
+}
+
+/** `now` with what `of` makes of each of its parts; a part it makes undefined is left out, and nothing is left of it when all are. */
+function eachPart(now: Parts & { parts: ReadonlyMap<string, Parts> }, of: (name: string, part: Parts) => unknown): unknown {
+  const left = new Map<string, unknown>();
+  for (const [name, part] of now.parts) {
+    const kept = of(name, part);
+    if (kept !== undefined) left.set(name, kept);
+  }
+  return fromParts(left, now.value);
+}
+
+const hasParts = (value: Parts): value is Parts & { parts: ReadonlyMap<string, Parts> } => value.parts !== null;
+
+/** Whether every part of `now`, by its name, is one of `shape` too. */
+function namesWithin(now: Parts, shape: Parts): boolean {
+  if (!hasParts(now)) return true;
+  return hasParts(shape) && [...now.parts].every(([name, part]) => {
+    const there = shape.parts.get(name);
+    return there !== undefined && namesWithin(part, there);
+  });
+}
+
+/**
+ * What the mirror wrote in an entry merged part by part, as hashes. A row has the hash of the whole only, which does not say what
+ * the account added since, nor, when an earlier version wrote it, what it had added before: that one took a value that already
+ * held an addition for its own writing. So this is what a row is believed by: without it, or with the hash of another value
+ * (an earlier version has copied since), nothing is known of whose each part is ({@link unsureParts}).
+ */
+type WroteParts = string | { hash: string; parts: Record<string, WroteParts> };
+
+function wrotePartsOf(rel: string, value: Parts): WroteParts {
+  const hash = entryHash(rel, value.value);
+  if (!hasParts(value)) return hash;
+  const parts: Record<string, WroteParts> = {};
+  for (const [name, part] of value.parts) setOwn(parts, name, wrotePartsOf(rel, part));
+  return { hash, parts };
+}
+
+const wroteHash = (wrote: WroteParts): string => (typeof wrote === "string" ? wrote : wrote.hash);
+
+/** The file is agent-writable: anything that is not {@link WroteParts} is nothing. */
+function isWroteParts(value: unknown): value is WroteParts {
+  return typeof value === "string" || (isPlainObject(value) && typeof value.hash === "string" && isPlainObject(value.parts) && Object.values(value.parts).every(isWroteParts));
+}
+
+async function readWrote(harnessId: string, rel: string): Promise<Map<string, WroteParts>> {
+  const kept = await readKeyBackup(harnessId, rel, WROTE_KEY);
+  return new Map(kept.found && isPlainObject(kept.value) ? Object.entries(kept.value).filter((e): e is [string, WroteParts] => isWroteParts(e[1])) : []);
+}
+
+async function wroteIn(ctx: MirrorCtx, rel: string): Promise<Map<string, WroteParts>> {
+  const wrote = ctx.wrote.get(rel) ?? (await readWrote(ctx.harnessId, rel));
+  ctx.wrote.set(rel, wrote);
+  return wrote;
+}
+
+/** What is known of the parts of `row`'s value, see {@link WroteParts}. */
+function wroteFor(wrote: ReadonlyMap<string, WroteParts>, row: MirrorProvenanceRow): WroteParts | undefined {
+  const parts = wrote.get(row.key);
+  return parts !== undefined && wroteHash(parts) === row.valueHash ? parts : undefined;
+}
+
+/** Keep `set` beside the rows just written, and drop what no row of `rel` goes with any more. */
+async function saveWrote(ctx: MirrorCtx, rel: string, set: ReadonlyMap<string, WroteParts>): Promise<void> {
+  const known = await wroteIn(ctx, rel);
+  const next = new Map([...known, ...set].filter(([key, parts]) => getRow(ctx, rel, key)?.valueHash === wroteHash(parts)));
+  const asObject = (parts: ReadonlyMap<string, WroteParts>) => fromParts(parts, {});
+  if (canonicalJson(asObject(known)) === canonicalJson(asObject(next)) || !(await accountAlive(ctx))) return;
+  if (next.size === 0) await removeBackupEntry(ctx.harnessId, "key", rel, WROTE_KEY);
+  else await backupKeyOriginal(ctx.harnessId, rel, WROTE_KEY, asObject(next), { force: true });
+  ctx.wrote.set(rel, next);
+}
+
+/**
+ * The account's own parts of a separable value that holds `now`, where the mirror had `wrote` and the saved original was `own`:
+ * what it added or changed, and of the original what it has not taken out since. Undefined when nothing is its own.
+ */
+function ownPartsIn(rel: string, own: Parts | undefined, wrote: WroteParts | undefined, now: Parts): unknown {
+  if (wrote === undefined) return now.value;
+  if (entryHash(rel, now.value) === wroteHash(wrote)) return own?.value;
+  if (!hasParts(now) || typeof wrote === "string") return now.value;
+  return eachPart(now, (name, part) => ownPartsIn(rel, own?.parts?.get(name), ownProp(wrote.parts, name) ? wrote.parts[name] : undefined, part));
+}
+
+/** What {@link unsureParts} takes for the account's own: the value it stays with, and what is (or stays) saved as the original. */
+interface UnsureParts {
+  stays: unknown;
+  original: unknown;
+}
+
+/**
+ * {@link ownPartsIn} where nothing says what the mirror wrote ({@link WroteParts}). A part the primary has (`theirs`) is the
+ * mirror's; one that neither it nor the saved original (`own`) has is the account's. Nothing here may lose one of the account's:
+ * a part the primary dropped in the meantime looks like an addition and stays, and where the saved original has another value of a
+ * part the primary does not have, the account stays with the one it has and the original is kept too. A part of the original that
+ * the value lacks is one the account took out. `holds`: the value is the one an earlier version left; otherwise the account has
+ * changed it since.
+ */
+function unsureParts(rel: string, theirs: Parts | undefined, own: Parts | undefined, now: Parts, holds: boolean): UnsureParts {
+  const both = (value: unknown): UnsureParts => ({ stays: value, original: value });
+  const told = hasParts(now) && own?.parts;
+  if (theirs && !told && sameEntry(rel, now.value, theirs.value)) return both(own?.value);
+  if (hasParts(now) && (theirs?.parts || own?.parts)) {
+    const of = new Map([...now.parts].map(([name, part]) => [name, unsureParts(rel, theirs?.parts?.get(name), own?.parts?.get(name), part, holds)]));
+    return { stays: eachPart(now, (name) => of.get(name)!.stays), original: eachPart(now, (name) => of.get(name)!.original) };
+  }
+  // The primary's was written over the original, or is the same install, updated there since.
+  if (theirs && holds && (own || rel === INSTALLED_FILE)) return both(own?.value);
+  return { stays: now.value, original: own && holds ? own.value : now.value };
+}
+
+/** {@link unsureParts} of a whole entry. A plugin's only install in a row's value is the one the row was written for. */
+function unsureEntry(rel: string, theirs: unknown, own: unknown, now: unknown, holds: boolean): UnsureParts {
+  const [ownOf, nowOf] = [own === undefined ? undefined : partsOf(rel, own), partsOf(rel, now)];
+  if (holds && rel === INSTALLED_FILE && hasParts(nowOf) && nowOf.parts.size === 1) {
+    const before = eachPart(nowOf, (name) => ownOf?.parts?.get(name)?.value);
+    return { stays: before, original: before };
+  }
+  return unsureParts(rel, theirs === undefined ? undefined : partsOf(rel, theirs), ownOf, nowOf, holds);
+}
+
+/** The fields of a plugin registry entry that Claude rewrites by itself, at an update check or a refresh. */
+const REGISTRY_CLOCK_FIELDS: ReadonlySet<string> = new Set(["installedAt", "lastUpdated"]);
+
+/** The fields every record of a marketplace has. One with no other has nothing a backup added to it. */
+const MARKETPLACE_FIELDS: ReadonlySet<string> = new Set(["source", "installLocation", ...REGISTRY_CLOCK_FIELDS]);
+
+/** Whether a value an earlier version left in a row may hold something the account added: one that is a single part cannot. */
+function mayHoldOwn(rel: string, value: unknown): boolean {
+  const { parts } = partsOf(rel, value);
+  return parts !== null && !(rel === MARKETPLACES_FILE && [...parts.keys()].every((name) => MARKETPLACE_FIELDS.has(name)));
+}
+
+/** The parts of `own` that `now` still has; undefined for none. */
+function stillThere(rel: string, own: Parts, now: Parts): unknown {
+  if (sameEntry(rel, own.value, now.value)) return own.value;
+  if (!hasParts(own)) return undefined;
+  return eachPart(own, (name, part) => {
+    const there = now.parts?.get(name);
+    return there && stillThere(rel, part, there);
+  });
+}
+
+/** What the backup has of its own in an entry merged part by part. */
+interface OwnPart {
+  /** Undefined when nothing is its own. */
+  value: unknown;
+  /** What is to be saved as the original. It is `value`, but for a part {@link unsureParts} cannot tell. */
+  original: unknown;
+  /** `original` is not what is saved now (nothing, for an entry without one). */
+  changed: boolean;
+  /** Something of it is still not told apart after the merge: the record goes on saying nothing of the parts ({@link WroteParts}). */
+  unsure?: boolean;
+}
+
+/**
+ * The backup's document as the merge starts from it, and what is the backup's own (`own`) in each entry merged part by part. Such
+ * an entry starts from the backup's own part only: the original while it still holds exactly what the mirror wrote, so a part the
+ * primary dropped goes with it, and that original with what the account added or changed since for any other value
+ * ({@link WroteParts}). `originals` are the saved ones used.
+ */
+async function ownPartsOf(ctx: MirrorCtx, m: JsonMerge): Promise<{ base: Record<string, unknown>; own: Map<string, OwnPart>; originals: Map<string, unknown> }> {
+  let base = m.backup;
+  const own = new Map<string, OwnPart>();
+  const originals = new Map<string, unknown>();
+  const wrote = await wroteIn(ctx, m.rel);
+  for (const entry of m.enumerate(m.filtered)) {
+    if (m.inParts?.(entry) !== true) continue;
+    const current = getEntry(m.backup, entry);
+    const row = liveRow(m.rel, getRow(ctx, m.rel, entry.key), current);
+    if (!row) {
+      if (current.found) own.set(entry.key, { value: current.value, original: current.value, changed: true });
+      continue;
+    }
+    const known = wroteFor(wrote, row);
+    const original = row.preexisted ? await ownOriginal(ctx, m.rel, entry.key) : null;
+    const saved = original?.fate === "given-back" ? original.value : undefined;
+    const unreadable = original?.fate === "unreadable";
+    if (unreadable && !(current.found && rowHolds(m.rel, row, current.value) && known === undefined && mayHoldOwn(m.rel, current.value))) {
+      // Nothing can go back any more: what is there is all there is.
+      if (current.found && !rowHolds(m.rel, row, current.value)) own.set(entry.key, { value: current.value, original: current.value, changed: true });
+      continue;
+    }
+    const part = current.found ? ownPart(m, entry, row, current.value, saved, known) : { value: saved, original: saved, changed: false };
+    if (unreadable) part.changed = true;
+    own.set(entry.key, part);
+    if (base === m.backup) base = cloneJson(m.backup);
+    if (part.value !== undefined) {
+      setEntry(base, entry, part.value);
+      if (!part.changed) originals.set(entry.key, part.value);
+    } else if (current.found) {
+      setEntry(base, entry, Array.isArray(current.value) ? [] : isPlainObject(current.value) ? {} : current.value);
+    }
+  }
+  return { base, own, originals };
+}
+
+/** {@link ownPartsOf} for one entry that holds `now`, with `saved` the original that can go back and `wrote` what is known of its parts. */
+function ownPart(m: JsonMerge, entry: JsonEntry, row: MirrorProvenanceRow, now: unknown, saved: unknown, wrote: WroteParts | undefined): OwnPart {
+  const { rel } = m;
+  const same: OwnPart = { value: saved, original: saved, changed: false };
+  const holds = rowHolds(rel, row, now);
+  if (holds && (wrote !== undefined || !mayHoldOwn(rel, now))) return same;
+  const theirs = getEntry(m.filtered, entry).value;
+  const again = withOwn(m, entry, theirs, saved);
+  if (sameEntry(rel, now, again)) return same;
+  if (!isSeparable(rel, entry.key)) {
+    // Parts taken out of what the mirror wrote come back, and are nobody's own. Nor is one an earlier version left that has no part
+    // the merge does not have: the primary changed it since.
+    const onlyLess = holds
+      ? namesWithin(partsOf(rel, now), partsOf(rel, again))
+      : holdsEntry(rel, again, now) && (saved === undefined || holdsEntry(rel, now, saved) || !holdsEntry(rel, again, saved));
+    return onlyLess ? same : { value: now, original: now, changed: true };
+  }
+  const replaces = (value: unknown) => (value === undefined ? saved !== undefined : saved === undefined || !sameEntry(rel, value, saved));
+  if (wrote !== undefined) {
+    const value = ownPartsIn(rel, saved === undefined ? undefined : partsOf(rel, saved), wrote, partsOf(rel, now));
+    return { value, original: value, changed: replaces(value) };
+  }
+  const { stays, original } = unsureEntry(rel, theirs, saved, now, holds);
+  return {
+    value: stays, original, changed: replaces(original),
+    ...(sameEntry(rel, withOwn(m, entry, theirs, stays), withOwn(m, entry, theirs, original)) ? {} : { unsure: true }),
+  };
+}
+
+/** One entry as the merge makes it of `over` and `under`, whose own parts survive. */
+function withOwn(m: JsonMerge, entry: JsonEntry, over: unknown, under: unknown): unknown {
+  if (under === undefined) return over;
+  const doc = (value: unknown) => {
+    const out: Record<string, unknown> = {};
+    setEntry(out, entry, value);
+    return out;
+  };
+  return getEntry(m.mergeDoc(doc(over), doc(under)), entry).value;
+}
+
 /**
  * The merge itself, shared by every JSON file: compute the merged document and
  * the key operations, then hand them to {@link commitMerged}. Deletion
- * propagation (plan D8): a recorded key the primary no longer has is removed
- * from the backup only while the backup's value still hashes to the recorded
- * value and the key did not preexist; an edited one is kept and unowned.
+ * propagation (plan D8): a recorded key the primary no longer has leaves the
+ * backup only while the backup's value is still the one recorded ({@link rowHolds});
+ * one that preexisted goes back to the backup's own original ({@link ownOriginal}).
+ * An edited one is kept and unowned.
+ *
+ * An entry merged part by part is recorded with what is the backup's own in it ({@link ownPartsOf}) saved as its original, also
+ * when the merge changes nothing: the next one would otherwise take what the account added for the mirror's.
  */
 async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
   const { rel, texts } = m;
-  const merged = cloneJson(m.mergeDoc(m.filtered, m.backup));
+  const leaves = (key: string) => m.leaves?.(key) === true;
+  const { base, own: ownOf, originals } = await ownPartsOf(ctx, m);
+  const wrote = await wroteIn(ctx, rel);
+  /** What to keep of `value` for an entry merged part by part; nothing to for a value that is one part. */
+  const partsKept = (entry: JsonEntry, value: unknown) => {
+    const parts = m.inParts?.(entry) === true ? partsOf(rel, value) : null;
+    return parts && hasParts(parts) ? { wrote: wrotePartsOf(rel, parts) } : {};
+  };
+  const merged = cloneJson(m.mergeDoc(m.filtered, base));
   const owned = m.enumerate(m.filtered);
   const ownedKeys = new Set(owned.map((e) => e.key));
   const upserts: KeyUpsert[] = [];
   const refresh: KeyRefresh[] = [];
+  /** Keys that hold the backup's own value again, or can never: their records and saved originals go. */
+  const returned: string[] = [];
+  /** Keys the mirror has no say about any more, because the account was seen without its value. */
+  const without: string[] = [];
+  const fates = new Map<string, MirrorFate>();
+  /** Keys the primary dropped, of which the backup has its own part as it had it all along. */
+  const stayed = new Set<string>();
   for (const entry of owned) {
     const next = getEntry(merged, entry);
     if (!next.found) continue;
     const old = getEntry(m.backup, entry);
-    const nextHash = hashValue(next.value);
-    if (old.found && canonicalJson(old.value) === canonicalJson(next.value)) {
-      const row = getRow(ctx, rel, entry.key);
-      if (row && (row.valueHash !== nextHash || isUnownedRow(row))) refresh.push({ key: entry.key, valueHash: nextHash });
+    const original = await askedBack(ctx, rel, entry.key, old);
+    if (original) fates.set(entry.key, original.fate);
+    if (original?.fate === "given-back") {
+      // Of a value whose parts are told apart only those were saved: the primary's others stay beside them.
+      const back = isSeparable(rel, entry.key) ? withOwn(m, entry, original.value, getEntry(m.filtered, entry).value) : original.value;
+      setEntry(merged, entry, back);
+      if (sameEntry(rel, back, original.value)) {
+        returned.push(entry.key);
+      } else {
+        // Those others are still the mirror's, so it goes on owning the value, with the account's part as its original.
+        upserts.push({
+          key: entry.key, valueHash: entryHash(rel, back), hasOld: true, oldValue: old.value, oldHash: hashValue(old.value),
+          own: { value: original.value, original: original.value, changed: false },
+          next: back, ...partsKept(entry, back), ...(ctx.gate ? { before: getEntry(m.before ?? m.raw, entry) } : {}),
+        });
+      }
+      continue;
+    }
+    const own = originals.get(entry.key);
+    if (own !== undefined && !holdsEntry(rel, old.value, own) && holdsEntry(rel, next.value, own)) fates.set(entry.key, "given-back");
+    const nextHash = entryHash(rel, next.value);
+    const part = ownOf.get(entry.key);
+    const equal = old.found && canonicalJson(old.value) === canonicalJson(next.value);
+    const recorded = getRow(ctx, rel, entry.key);
+    const row = liveRow(rel, recorded, old);
+    if (equal && !row) {
+      // The account's own value, which the primary happens to have too.
+      if (recorded && !isRestoreOnly(recorded)) without.push(entry.key);
+      continue;
+    }
+    const kept = part?.unsure ? {} : partsKept(entry, next.value);
+    if (equal && part?.changed !== true) {
+      const stale = row && (isUnownedRow(row) || !rowHolds(rel, row, next.value) || (kept.wrote !== undefined && wroteFor(wrote, row) === undefined));
+      if (stale) refresh.push({ key: entry.key, valueHash: nextHash, ...kept });
       continue;
     }
     upserts.push({
       key: entry.key, valueHash: nextHash, hasOld: old.found, oldValue: old.value,
       oldHash: old.found ? hashValue(old.value) : undefined,
-      ...(ctx.gate ? { value: next.value, before: getEntry(m.before ?? m.raw, entry) } : {}),
+      ...(part ? { own: part } : {}), ...(equal ? { unchanged: true } : {}), ...kept,
+      next: next.value, ...(ctx.gate ? { before: getEntry(m.before ?? m.raw, entry) } : {}),
     });
   }
   const removals: string[] = [];
@@ -2376,27 +3167,96 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
   const backupIndex = new Map(m.enumerate(m.backup).map((e) => [e.key, e] as const));
   const rawKeys = new Set(m.enumerate(m.raw).map((e) => e.key));
   if (ctx.propagate) {
-    for (const row of [...ctx.rows.values()]) {
-      if (row.path !== rel || row.scope !== "key" || ownedKeys.has(row.key) || isUnownedRow(row)) continue;
-      await tick(ctx);
-      if (m.excluded(row.key) || rawKeys.has(row.key)) {
-        drops.push(row.key);
-        continue;
+    const dropped = [...ctx.rows.values()].filter((r) => r.path === rel && r.scope === "key" && !ownedKeys.has(r.key) && !leaves(r.key));
+    /** Put the backup's own value of `entry` back in place of the mirror's, or take the mirror's out when there is none to put back. */
+    const giveBack = (entry: JsonEntry, original: OwnOriginal) => {
+      const now = getEntry(m.backup, entry);
+      if (original.fate === "given-back" && now.found && isSeparable(rel, entry.key) && holdsEntry(rel, now.value, original.value)) stayed.add(entry.key);
+      else fates.set(entry.key, original.fate);
+      if (original.fate === "given-back") {
+        setEntry(merged, entry, original.value);
+        returned.push(entry.key);
+        return;
       }
+      // Nothing is left of it to put back, for Restore either.
+      if (getEntry(merged, entry).found) removals.push(entry.key);
+      deleteEntry(merged, entry);
+      returned.push(entry.key);
+    };
+    const keep = (key: string, why: string) => {
+      ctx.plan.kept.push(`${rel}:${key}`);
+      miss(ctx, leftOutKey(rel, key), `${rel}: ${key} ${why} — kept, no longer mirrored`);
+    };
+    const edited = "was edited on this account since the mirror wrote it";
+    for (const row of dropped.filter((r) => !isTakenOut(r))) {
+      await tick(ctx);
+      // An un-owned record only points at a saved original: it counts while the backup still holds what the mirror wrote.
+      const unowned = isUnownedRow(row);
       const loc = backupIndex.get(row.key);
       const current = loc ? getEntry(m.backup, loc) : { found: false };
-      if (!loc || !current.found || row.preexisted) {
-        drops.push(row.key);
+      const holds = current.found && rowHolds(rel, row, current.value);
+      const end = () => {
+        if (!holds) without.push(row.key);
+        else if (!unowned) drops.push(row.key);
+      };
+      if (isRestoreOnly(row)) continue;
+      if (m.excluded(row.key) || rawKeys.has(row.key) || !loc || !current.found) {
+        end();
         continue;
       }
-      if (hashValue(current.value) !== row.valueHash) {
-        ctx.plan.kept.push(`${rel}:${row.key}`);
-        miss(ctx, leftOutKey(rel, row.key), `${rel}: ${row.key} was edited on this account since the mirror wrote it — kept, no longer mirrored`);
-        drops.push(row.key);
+      const original = row.preexisted ? await ownOriginal(ctx, rel, row.key) : null;
+      if (original && original.fate !== "unreadable" && sameEntry(rel, original.saved, current.value)) {
+        returned.push(row.key);
         continue;
       }
-      removals.push(row.key);
-      deleteEntry(merged, loc);
+      if (!holds && unowned) {
+        end();
+        continue;
+      }
+      const known = wroteFor(wrote, row);
+      const unsure = known === undefined && m.inParts?.(loc) === true && mayHoldOwn(rel, current.value);
+      let taken = false;
+      if (isSeparable(rel, row.key) && (known !== undefined ? !holds : unsure)) {
+        // The primary's parts go, and what is the account's own stays.
+        const saved = original?.fate === "given-back" ? original.value : undefined;
+        const own = known === undefined
+          ? unsureEntry(rel, undefined, saved, current.value, holds)
+          : { stays: ownPartsIn(rel, saved === undefined ? undefined : partsOf(rel, saved), known, partsOf(rel, current.value)), original: undefined };
+        if (own.stays !== undefined && (saved === undefined || !sameEntry(rel, own.stays, saved))) {
+          setEntry(merged, loc, own.stays);
+          if (known !== undefined || sameEntry(rel, own.stays, own.original)) returned.push(row.key);
+          else end();
+          if (!unowned) keep(row.key, known !== undefined || !holds ? edited : UNSURE);
+          continue;
+        }
+        if (own.stays === undefined && saved !== undefined && !unowned) {
+          // The account had taken all of its own out of it.
+          removals.push(row.key);
+          returned.push(row.key);
+          deleteEntry(merged, loc);
+          continue;
+        }
+        taken = true;
+      }
+      if (!holds && !taken) {
+        end();
+        keep(row.key, edited);
+      } else if (unsure && !taken) {
+        end();
+        if (!unowned) keep(row.key, UNSURE);
+      } else if (original) {
+        giveBack(loc, original);
+      } else if (!unowned) {
+        removals.push(row.key);
+        deleteEntry(merged, loc);
+      }
+    }
+    // What the mirror took out because the primary said the opposite goes back once nothing says that any more.
+    for (const row of dropped.filter(isTakenOut)) {
+      const entry = entryForKey(rel, row.key, merged);
+      if (m.excluded(row.key) || switchedTheOtherWay(merged, entry)) continue;
+      if (getEntry(merged, entry).found) returned.push(row.key);
+      else giveBack(entry, await ownOriginal(ctx, rel, row.key));
     }
   }
   const foreign: ForeignRemoval[] = [];
@@ -2409,16 +3269,20 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     deleteEntry(merged, entry);
   }
   if (ctx.gate && m.before) {
-    // A key the change takes away from the primary, which this backup keeps as its own: a backup-only entry survives the copy.
+    // A key the change takes away from the primary, which this backup keeps: a backup-only entry survives the copy. One that got
+    // its own value back kept nothing.
     for (const entry of m.enumerate(m.before)) {
-      if (rawKeys.has(entry.key)) continue;
+      if (rawKeys.has(entry.key) || leaves(entry.key) || fates.has(entry.key) || stayed.has(entry.key)) continue;
       const loc = backupIndex.get(entry.key);
       const there = loc ? getEntry(merged, loc) : { found: false as const };
       if (!there.found) continue;
       const was = getEntry(m.before, entry);
+      const row = getRow(ctx, rel, entry.key);
+      const stacks = row !== undefined && !returned.includes(entry.key) && rowHolds(rel, row, there.value);
       ctx.gate.kept.push({
         harnessId: ctx.harnessId, label: ctx.plan.label, file: rel, key: entry.key,
         own: there.value, next: null, before: was.found ? { value: was.value } : null,
+        ...(stacks ? { stacks: { restorable: row.preexisted && row.backupRef !== null } } : {}),
       });
     }
   }
@@ -2438,10 +3302,18 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     upserts,
     removals,
     drops,
+    without,
+    returned,
     foreign,
     refresh,
+    parted: m.inParts !== undefined,
   });
+  ctx.mergedDocs.set(rel, merged);
+  for (const [key, fate] of fates) ctx.fates.set(leftOutKey(rel, key), fate);
 }
+
+/** The record of an entry the merge took out because the primary says the opposite under another key ({@link ForeignRemoval}). */
+const isTakenOut = (row: MirrorProvenanceRow): boolean => row.scope === "key" && row.preexisted && row.valueHash === null;
 
 interface KeyUpsert {
   key: string;
@@ -2452,9 +3324,16 @@ interface KeyUpsert {
   oldValue?: unknown;
   /** Hash of `oldValue` in the same canonical form rows use. */
   oldHash?: string;
-  /** {@link MirrorGate} only: the value the merge writes, and the primary's before the gate's `edit`. */
-  value?: unknown;
+  /** The value the merge writes; absent for TOML. */
+  next?: unknown;
+  /** {@link MirrorGate} only: the primary's value before the gate's `edit`. */
   before?: { found: boolean; value?: unknown };
+  /** What is the account's own in an entry merged part by part; absent for any other, which is its own whole or not at all. */
+  own?: OwnPart;
+  /** The value is right already: only its record and saved original are not. */
+  unchanged?: boolean;
+  /** {@link WroteParts} of `next`. */
+  wrote?: WroteParts;
 }
 
 /** A key whose value is already right but whose row is stale (a crash left
@@ -2462,6 +3341,8 @@ interface KeyUpsert {
 interface KeyRefresh {
   key: string;
   valueHash: string;
+  /** {@link WroteParts} of the value. */
+  wrote?: WroteParts;
 }
 
 interface ForeignRemoval {
@@ -2484,12 +3365,19 @@ interface MergedCommit {
   removals: string[];
   /** Rows to drop without touching the document. */
   drops: string[];
+  /** The same for an item the account does not hold the mirror's value of any more ({@link SEEN_WITHOUT}). */
+  without: string[];
+  /** Keys that hold the backup's own value again, or whose original cannot go back any more: the row goes with its saved
+   *  original, once the file is written. A run cut short before finds the value equal to the original, and drops them then. */
+  returned: string[];
   /** Backup content the merge removes that the mirror never wrote (a stale
    *  Codex subtable, a server's on/off entry the primary contradicts); saved
    *  under keys/ first and kept as a `preexisted` row so Restore can put it
    *  back. */
   foreign: ForeignRemoval[];
   refresh: KeyRefresh[];
+  /** The file has entries merged part by part. */
+  parted?: boolean;
 }
 
 /**
@@ -2501,31 +3389,42 @@ interface MergedCommit {
  */
 async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
   const fileChanged = c.backupText !== c.text;
-  const pending: Array<{ key: string; oldValue: unknown; oldHash: string | null }> = [];
+  const pending: Array<{ key: string; original: unknown; oldHash: string | null; wrote?: WroteParts }> = [];
   const preexistedOf = new Map<string, boolean>();
+  const replaced: ReplacedOriginal[] = [];
   for (const u of c.upserts) {
     const row = getRow(ctx, c.rel, u.key);
     // A value the account changed since the mirror wrote it is, from now on,
     // that account's original: the primary still wins, but reversibly.
-    const edited = row !== undefined && u.hasOld && (row.valueHash === null || row.valueHash !== u.oldHash);
-    const preexisted = row ? row.preexisted || edited : u.hasOld;
+    const edited = u.own ? u.own.changed : row !== undefined && u.hasOld && (row.valueHash === null || row.valueHash !== u.oldHash);
+    const preexisted = u.own ? u.own.original !== undefined : row ? row.preexisted || edited : u.hasOld;
     preexistedOf.set(u.key, preexisted);
-    ctx.plan.keys.push({ file: c.rel, key: u.key, action: u.hasOld ? "update" : "add" });
-    const needsBackup = u.hasOld && (!row || edited || (preexisted && !row.backupRef));
-    // The account's own value: not one the mirror wrote and the account left as it was. A registry entry that differs only in
-    // when Claude last refreshed it is the same install or marketplace.
-    if (ctx.gate && u.hasOld && (!row || edited) && !sameRegistryEntry(c.rel, u.oldValue, u.value)) {
+    if (!u.unchanged) ctx.plan.keys.push({ file: c.rel, key: u.key, action: u.hasOld ? "update" : "add" });
+    const original = u.own ? u.own.original : u.oldValue;
+    const needsBackup = u.own ? edited && preexisted : u.hasOld && (!row || edited || (preexisted && !row.backupRef));
+    // The account's own value: not one the mirror wrote and the account left as it was. A value merged part by part is replaced
+    // only when a part of the account's that it has now is missing afterwards, or is another one ({@link holdsEntry}).
+    const there = u.own && u.hasOld ? stillThere(c.rel, partsOf(c.rel, u.own.value), partsOf(c.rel, u.oldValue)) : undefined;
+    const lost = u.own ? there !== undefined && !holdsEntry(c.rel, u.next, there) : u.hasOld && (!row || edited);
+    if (lost) replaced.push({ harnessId: ctx.harnessId, file: c.rel, key: u.key, original: hashValue(original) });
+    if (ctx.gate && lost) {
       ctx.gate.found.push({
         harnessId: ctx.harnessId, label: ctx.plan.label, file: c.rel, key: u.key,
-        own: u.oldValue, next: u.value, before: u.before?.found ? { value: u.before.value } : null,
+        own: u.own ? u.own.value : original, next: u.next, before: u.before?.found ? { value: u.before.value } : null,
       });
     }
     if (needsBackup) {
-      ctx.plan.backups.push(`${c.rel}:${u.key}`);
-      pending.push({ key: u.key, oldValue: u.oldValue, oldHash: u.oldHash ?? null });
+      if (!u.unchanged) ctx.plan.backups.push(`${c.rel}:${u.key}`);
+      // A run cut short after this finds the old value, whose own part is the original saved here.
+      const parts = u.wrote !== undefined && u.hasOld ? wrotePartsOf(c.rel, partsOf(c.rel, u.oldValue)) : undefined;
+      pending.push({
+        key: u.key, original, oldHash: u.oldHash ?? null,
+        ...(parts !== undefined && typeof parts !== "string" && u.oldHash !== undefined ? { wrote: { ...parts, hash: u.oldHash } } : {}),
+      });
     }
   }
   for (const key of c.removals) ctx.plan.keys.push({ file: c.rel, key, action: "remove" });
+  if (fileChanged) for (const key of c.returned) if (!c.removals.includes(key)) ctx.plan.keys.push({ file: c.rel, key, action: "update" });
   for (const f of c.foreign) {
     ctx.plan.keys.push({ file: c.rel, key: f.key, action: "remove" });
     if (f.needsBackup) ctx.plan.backups.push(`${c.rel}:${f.key}`);
@@ -2547,7 +3446,7 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
     // `force`: the entry may be an orphan of a dropped row; this value is the
     // original now.
     if (!(await accountAlive(ctx))) throw new Error("account deleted");
-    const ref = await backupKeyOriginal(ctx.harnessId, c.rel, item.key, item.oldValue, { force: true });
+    const ref = await backupKeyOriginal(ctx.harnessId, c.rel, item.key, item.original, { force: true });
     savedRefs.set(item.key, ref);
     // Record the intent before the write (crash safety, as for files).
     await putRow(ctx, {
@@ -2555,6 +3454,11 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
       srcMtimeMs: null, srcSize: null, preexisted: true, backupRef: ref,
     });
   }
+  /** Of the rows just written: nothing for a file whose entries are never merged part by part. */
+  const keepParts = async (items: readonly { key: string; wrote?: WroteParts }[]) => {
+    if (c.parted) await saveWrote(ctx, c.rel, new Map(items.flatMap((i) => (i.wrote === undefined ? [] : [[i.key, i.wrote] as const]))));
+  };
+  if (pending.length > 0) await keepParts(pending);
   for (const f of c.foreign) {
     if (!f.needsBackup) continue;
     if (!(await accountAlive(ctx))) throw new Error("account deleted");
@@ -2595,30 +3499,29 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
       scope: "key", path: c.rel, key: u.key, valueHash: u.valueHash,
       srcMtimeMs: null, srcSize: null,
       preexisted: preexistedOf.get(u.key) ?? false,
-      backupRef: savedRefs.get(u.key) ?? row?.backupRef ?? null,
+      backupRef: preexistedOf.get(u.key) === true ? savedRefs.get(u.key) ?? row?.backupRef ?? null : null,
     });
+    // The account took its own part out: there is nothing left to put back.
+    if (u.own && u.own.original === undefined && row?.backupRef) await removeBackupEntry(ctx.harnessId, "key", c.rel, u.key);
   }
   for (const r of c.refresh) {
     const row = getRow(ctx, c.rel, r.key);
     if (row) await putRow(ctx, { ...row, valueHash: r.valueHash, srcMtimeMs: null, srcSize: null });
   }
   for (const key of [...c.removals, ...c.drops]) await dropRow(ctx, c.rel, key);
+  for (const key of c.without) await dropRow(ctx, c.rel, key, false, true);
+  for (const key of c.returned) await dropRow(ctx, c.rel, key, true);
+  await keepParts([...c.upserts, ...c.refresh]);
+  ctx.replaced.push(...replaced);
   // A removed item that was the mirror's own and unedited just goes away; one
   // that was not stays as a `preexisted` row until Restore.
   for (const f of c.foreign) if (!f.needsBackup) await dropRow(ctx, c.rel, f.key);
 }
 
-/** The fields of a plugin registry entry that Claude rewrites by itself, at an update check or a refresh. */
-const REGISTRY_CLOCK_FIELDS: ReadonlySet<string> = new Set(["installedAt", "lastUpdated"]);
-
 function withoutClockFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutClockFields);
   if (!isPlainObject(value)) return value;
   return Object.fromEntries(Object.entries(value).filter(([k]) => !REGISTRY_CLOCK_FIELDS.has(k)).map(([k, v]) => [k, withoutClockFields(v)]));
-}
-
-function sameRegistryEntry(rel: string, a: unknown, b: unknown): boolean {
-  return Object.hasOwn(REGISTRY_PAYLOADS, rel) && canonicalJson(withoutClockFields(a)) === canonicalJson(withoutClockFields(b));
 }
 
 /**
@@ -2704,7 +3607,7 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
   if (!backup) return void miss(ctx, "settings.json", "settings.json: backup file is not a JSON object — left alone");
   const { raw, before } = gateDocs(ctx, rel, read);
 
-  await splitWholeKeyRow(ctx, rel, "skillOverrides", backup);
+  await splitWholeKeyRow(ctx, rel, "skillOverrides", raw, backup);
 
   const safe = ctx.safe;
   const filtered: Record<string, unknown> = { ...raw };
@@ -2767,6 +3670,7 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
       `settings.json: kept this account's own login settings; did not copy ${strippedSettings} login key${strippedSettings === 1 ? "" : "s"} from the primary`,
     );
   }
+  const withheld = await withholdPlugins(ctx, rel, filtered, backup);
   await mergeJsonDoc(ctx, {
     rel,
     texts,
@@ -2774,6 +3678,8 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
     before,
     filtered,
     backup,
+    leaves: (key) => withheld.has(key),
+    inParts: (entry) => entry.segs.length === 1 && !(!safe && FULL_MODE_REPLACED_SETTINGS_KEYS.includes(entry.key)),
     mergeDoc: (f, b) => {
       const merged = deepMerge(f, b) as Record<string, unknown>;
       for (const container of SETTINGS_NAMED_CONTAINERS) {
@@ -2802,12 +3708,13 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
 
 /**
  * Turn the one row an earlier build recorded for a whole object into a row per
- * name. Without it the names that build copied would have no owner: switched
- * back on the primary, a skill would stay off on the backup for good. Only an
- * unedited object is split, since only there is it known who wrote each name;
- * any other row keeps its own rules.
+ * name, so that a name the primary has goes on this backup once it goes there.
+ * Such a row does not say which names the account added since ({@link WroteParts}):
+ * one the primary does not have is the account's, and where the saved original
+ * has another value for it, that is kept for Restore. Only an unedited object
+ * is split; any other row keeps its own rules.
  */
-async function splitWholeKeyRow(ctx: MirrorCtx, rel: string, container: string, backup: Record<string, unknown>): Promise<void> {
+async function splitWholeKeyRow(ctx: MirrorCtx, rel: string, container: string, primary: Record<string, unknown>, backup: Record<string, unknown>): Promise<void> {
   const whole = getRow(ctx, rel, container);
   const current = ownProp(backup, container) ? backup[container] : undefined;
   if (!whole || isUnownedRow(whole) || !isPlainObject(current) || hashValue(current) !== whole.valueHash) return;
@@ -2817,14 +3724,18 @@ async function splitWholeKeyRow(ctx: MirrorCtx, rel: string, container: string, 
     if (!saved.found || !isPlainObject(saved.value)) return;
     original = saved.value;
   }
+  const theirs = isPlainObject(primary[container]) ? primary[container] : {};
   for (const [name, value] of Object.entries(current)) {
     const key = `${container}.${name}`;
     const had = ownProp(original, name);
     // The account's own, untouched by the mirror: no row, like any other.
     if (had && canonicalJson(original[name]) === canonicalJson(value)) continue;
+    const copied = ownProp(theirs, name);
+    if (!copied && !had) continue;
+    const stamp = copied ? null : UNOWNED_STAMP;
     const row = {
-      scope: "key" as const, path: rel, key, valueHash: hashValue(value),
-      srcMtimeMs: null, srcSize: null, preexisted: had, backupRef: had ? whole.backupRef : null,
+      scope: "key" as const, path: rel, key, valueHash: copied ? hashValue(value) : SEEN_WITHOUT,
+      srcMtimeMs: stamp, srcSize: stamp, preexisted: had, backupRef: had ? whole.backupRef : null,
     };
     if (ctx.dry) {
       // The plan must decide on the same rows a real run would have.
@@ -2884,6 +3795,7 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
   if (!backup) return void miss(ctx, ".claude.json", ".claude.json: backup file is not a JSON object — left alone");
   const { raw, before } = gateDocs(ctx, rel, read);
   const filtered = claudeJsonOwned(raw);
+  const withheld = await withholdPlugins(ctx, rel, filtered, backup);
   await mergeJsonDoc(ctx, {
     rel,
     texts,
@@ -2891,6 +3803,7 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
     before,
     filtered,
     backup,
+    leaves: (key) => withheld.has(key),
     mergeDoc: (f, b) => {
       const merged: Record<string, unknown> = { ...b };
       for (const container of ["mcpServers", "enabledPlugins"]) {
@@ -3039,9 +3952,10 @@ function enumerateClaudeJson(doc: Record<string, unknown>): JsonEntry[] {
  * the primary wins on a shared key. `installed_plugins.json` arrays are merged
  * by install identity — scope plus `projectPath` (review S1, R17-M1) — and the
  * caller has already refused to write this registry when the payload copy was
- * incomplete (review S3).
+ * incomplete (review S3). `limit`: merge only these keys (a limited copy's
+ * {@link pluginNeeds}) and leave every other entry as the backup has it.
  */
-async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
+async function mergePluginRegistry(ctx: MirrorCtx, rel: string, limit?: ReadonlySet<string>): Promise<void> {
   const toPath = path.join(ctx.toRoot, rel);
   const texts = await loadMergeTexts(ctx, rel, path.join(ctx.fromRoot, rel), ctx.toRoot, toPath, { dotfile: false, emptyText: "{}" });
   if (!texts) return;
@@ -3050,7 +3964,9 @@ async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
   if (!raw) return void miss(ctx, rel, `${rel}: primary file is not a JSON object — left alone`);
   if (!backup) return void miss(ctx, rel, `${rel}: backup file is not a JSON object — left alone`);
   // A gate's prediction of an install record or a marketplace is applied to the registry as the backup would read it.
-  const { raw: rewritten, before } = gateDocs(ctx, rel, rewritePathPrefixes(raw, path.resolve(ctx.fromRoot), path.resolve(ctx.toRoot)) as Record<string, unknown>);
+  const read = rewritePathPrefixes(raw, path.resolve(ctx.fromRoot), path.resolve(ctx.toRoot)) as Record<string, unknown>;
+  const { raw: rewritten, before } = gateDocs(ctx, rel, read);
+  ctx.primaryDocs.set(rel, { read, doc: rewritten });
   // `installed_plugins.json` maps a plugin to an ARRAY of per-scope install
   // records. A generic array union kept the primary's AND the backup's `user`
   // record, so the CLI saw the same plugin installed twice at user scope
@@ -3078,6 +3994,10 @@ async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
   if (credentialed > 0) {
     warn(ctx, `${rel}: did not copy ${credentialed} entr${credentialed === 1 ? "y" : "ies"} whose URL carries credentials`);
   }
+  const enumerate = enumeratorFor(rel)!;
+  // A registry made here needs its format's `version` beside the entries.
+  const leaves = (key: string) => limit !== undefined && !limit.has(key) && !(installed && key === "version" && !ownProp(backup, key));
+  for (const entry of enumerate(filtered)) if (leaves(entry.key)) deleteAt(filtered, entry.segs);
   await mergeJsonDoc(ctx, {
     rel,
     texts,
@@ -3086,9 +4006,9 @@ async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
     filtered,
     backup,
     mergeDoc: (f, b) => installed ? mergeInstalledPluginsJson(f, b) : (deepMerge(f, b) as Record<string, unknown>),
-    enumerate: (doc) => installed
-      ? enumerateNamed(doc, ["plugins"], true)
-      : Object.keys(doc).map((k) => ({ key: k, segs: [k] })),
+    enumerate,
+    inParts: () => true,
+    leaves,
     excluded: () => false,
   });
 }
@@ -3291,30 +4211,61 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
   const removeHeaders = new Set<string>();
   const removals: string[] = [];
   const drops: string[] = [];
+  /** Keys the account was seen without the mirror's value of. */
+  const without: string[] = [];
+  const returned: string[] = [];
+  /** The backup's own blocks that go back in place of the mirror's, or where the merge took a stale one out. */
+  const giveBacks = new Map<string, string>();
   if (ctx.propagate) {
     for (const row of [...ctx.rows.values()]) {
-      if (row.path !== rel || row.scope !== "key" || ownedKeys.has(row.key) || staleHeaders.has(row.key) || isUnownedRow(row)) continue;
+      if (row.path !== rel || row.scope !== "key" || ownedKeys.has(row.key) || staleHeaders.has(row.key)) continue;
       await tick(ctx);
       const segments = splitTomlKeyPath(row.key);
+      // An un-owned record only points at a saved original: it counts while the backup still holds what the mirror wrote.
+      const unowned = isUnownedRow(row);
+      const current = oldValues.get(row.key);
+      const takenOut = isTakenOut(row);
+      const end = () => {
+        if (!takenOut && (current === undefined || sha256(current) !== row.valueHash)) without.push(row.key);
+        else if (!unowned) drops.push(row.key);
+      };
+      if (isRestoreOnly(row)) continue;
       if (
         segments[0] === "projects"
         || isCodexLoginBearingKeyPath(segments)
         || isCodexSecretKeyPath(segments)
         || safeExcluded(segments)
         || primaryKeys.has(row.key)
+        || (current === undefined && !takenOut)
       ) {
-        drops.push(row.key);
+        end();
         continue;
       }
-      const current = oldValues.get(row.key);
-      if (current === undefined || row.preexisted) {
-        drops.push(row.key);
-        continue;
+      // A stale subtable stays out while the primary has a table or key at or above it.
+      if (takenOut && [...ownedKeys].some((key) => isUnder(segments, splitTomlKeyPath(key)))) continue;
+      if (row.preexisted) {
+        const saved = await readKeyBackup(ctx.harnessId, rel, row.key);
+        const original = saved.found && typeof saved.value === "string" ? saved.value : null;
+        if (current !== undefined && (takenOut || original === current)) {
+          returned.push(row.key);
+          continue;
+        }
+        if (original !== null && (current === undefined || sha256(current) === row.valueHash)) {
+          giveBacks.set(row.key, original);
+          continue;
+        }
+        if (current === undefined) {
+          returned.push(row.key);
+          continue;
+        }
+        if (original === null && sha256(current) === row.valueHash) returned.push(row.key);
       }
+      if (current === undefined) continue;
       if (sha256(current) !== row.valueHash) {
+        end();
+        if (unowned) continue;
         ctx.plan.kept.push(`${rel}:${row.key}`);
         miss(ctx, leftOutKey(rel, row.key), `${rel}: ${row.key} was edited on this account since the mirror wrote it — kept, no longer mirrored`);
-        drops.push(row.key);
         continue;
       }
       removals.push(row.key);
@@ -3390,7 +4341,21 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
     }
     out.push(block.text.trimEnd());
   }
-  const merged = `${out.filter(Boolean).join("\n\n")}\n`;
+  let merged = `${out.filter(Boolean).join("\n\n")}\n`;
+  if (giveBacks.size > 0) {
+    let withOriginals = merged;
+    for (const [key, original] of giveBacks) withOriginals = replaceTomlKey(withOriginals, key, original);
+    try {
+      Bun.TOML.parse(withOriginals);
+      merged = withOriginals;
+      for (const key of giveBacks.keys()) replacedPrefixes.push(splitTomlKeyPath(key));
+      returned.push(...giveBacks.keys());
+    } catch {
+      // An original that no longer fits the file (it spells a table another way now) stays saved: Restore still has it.
+      warn(ctx, `config.toml: this account's own ${[...giveBacks.keys()].join(", ")} could not go back into the file — left as it is`);
+      drops.push(...giveBacks.keys());
+    }
+  }
   let mergedParsed: Record<string, unknown>;
   try {
     mergedParsed = Bun.TOML.parse(merged) as Record<string, unknown>;
@@ -3434,7 +4399,10 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
     const old = oldValues.get(key);
     if (old === value) {
       const row = getRow(ctx, rel, key);
-      if (row && (row.valueHash !== sha256(value) || isUnownedRow(row))) refresh.push({ key, valueHash: sha256(value) });
+      const holds = row?.valueHash === sha256(value);
+      // The account's own value, which the primary happens to have too.
+      if (row && isUnownedRow(row) && !holds) without.push(key);
+      else if (row && (!holds || isUnownedRow(row))) refresh.push({ key, valueHash: sha256(value) });
       continue;
     }
     upserts.push({
@@ -3451,9 +4419,12 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
     upserts,
     removals,
     drops,
+    without,
+    returned,
     foreign,
     refresh,
   });
+  for (const key of returned) if (giveBacks.has(key)) ctx.fates.set(leftOutKey(rel, key), "given-back");
 }
 
 /** Leaf key paths of a parsed TOML/JSON value (arrays and empty tables are
@@ -4037,6 +5008,7 @@ async function restoreOne(requestedId: string): Promise<MirrorRestoreResult> {
   }
   const rows = (await mirrorProvenance.list(harnessId)).filter((r) => !refusedLines.has(folderLineOf(kind, r)));
   const spec = MIRROR_SPECS[kind];
+  const theirs = (rel: string) => primaryDocOf(harness, recorded?.primaryId, rel);
   let lastYield = Date.now();
   const yieldNow = async () => {
     if (Date.now() - lastYield >= YIELD_EVERY_MS) {
@@ -4186,7 +5158,7 @@ async function restoreOne(requestedId: string): Promise<MirrorRestoreResult> {
       }
       const outcome = rel === "config.toml"
         ? await restoreTomlKeys(harnessId, rel, fileRows, read.text, result, failed)
-        : await restoreJsonKeys(harnessId, rel, fileRows, read.text, result, failed);
+        : await restoreJsonKeys(harnessId, rel, fileRows, read.text, theirs, result, failed);
       if (outcome.text !== null && outcome.text !== read.text) {
         // A file the mirror created that Restore empties goes away, rather
         // than staying behind as `{}` or a comment-only TOML file. "Created"
@@ -4256,11 +5228,40 @@ function switchedTheOtherWay(doc: Record<string, unknown>, entry: JsonEntry): bo
   return getEntry(doc, { ...entry, segs: [...entry.segs.slice(0, -1), oppositeToggleList(list)] }).found;
 }
 
+/**
+ * The merged file `rel` of the account `target` was mirrored from, to tell its parts from the account's in a value an earlier
+ * version left ({@link unsureParts}). Null when there is no such account, or its file cannot be read safely.
+ */
+async function primaryDocOf(target: Harness, recordedId: string | undefined, rel: string): Promise<Record<string, unknown> | null> {
+  const id = recordedId ?? (await harnessStacks.getByMember(target.id))?.members[0]?.harnessId;
+  const primary = id === undefined || id === target.id ? null : await harnesses.getByIdOrKind(id);
+  if (!primary || primary.kind !== target.kind || primary.kind !== "claude-code") return null;
+  const fromRoot = mirrorRootFor(primary);
+  const fromJson = claudeJsonDirFor(primary);
+  if (rootsRedirectRefusal([[fromRoot, "the primary's config directory"], [fromJson, "the primary's .claude.json directory"]])) return null;
+  return readPrimaryDoc({ fromRoot, fromJson, toRoot: mirrorRootFor(target), guard: linkGuardOf(primary.kind, primary, target) }, rel);
+}
+
+/**
+ * What Restore leaves of a value an earlier version copied, of which the record does not say what is the account's own
+ * ({@link WroteParts}): its saved original, and the parts neither that nor the primary (`theirs`) has. `unsure`: there are such.
+ */
+function restoredParts(rel: string, key: string, theirs: unknown, saved: unknown, now: unknown): { value: unknown; unsure: boolean } {
+  if (isSeparable(rel, key) || SETTINGS_NAMED_CONTAINERS.includes(key)) {
+    const { original } = unsureEntry(rel, theirs, saved, now, true);
+    if (original === undefined || saved === undefined) return { value: original ?? saved, unsure: original !== undefined };
+    const value = Array.isArray(saved) && Array.isArray(original) ? mergeInstallRecords(saved, original) : deepMerge(saved, original);
+    return { value, unsure: !sameEntry(rel, value, saved) };
+  }
+  return namesWithin(partsOf(rel, now), partsOf(rel, deepMerge(theirs, saved))) ? { value: saved, unsure: false } : { value: now, unsure: true };
+}
+
 async function restoreJsonKeys(
   harnessId: string,
   rel: string,
   rows: MirrorProvenanceRow[],
   text: string,
+  primary: (rel: string) => Promise<Record<string, unknown> | null>,
   result: MirrorRestoreResult,
   failed: (m: string) => void,
 ): Promise<KeyRestore> {
@@ -4273,6 +5274,8 @@ async function restoreJsonKeys(
   const index = new Map(enumerate(doc).map((e) => [e.key, e] as const));
   const done: MirrorProvenanceRow[] = [];
   let changed = false;
+  const wrote = await readWrote(harnessId, rel);
+  let theirs: Record<string, unknown> | null | undefined;
   // What the mirror added goes first: a server it switched the other way must
   // be out of one on/off list before the original goes back into the other.
   for (const row of [...rows.filter((r) => !r.preexisted), ...rows.filter((r) => r.preexisted)]) {
@@ -4281,9 +5284,29 @@ async function restoreJsonKeys(
     const loc = index.get(row.key) ?? (wholeObject ? { key: row.key, segs: [row.key] } : undefined);
     const current = loc ? getEntry(doc, loc) : { found: false };
     const name = `${rel}:${row.key}`;
-    const untouched = current.found && row.valueHash !== null && hashValue(current.value) === row.valueHash;
-    if (row.preexisted) {
-      const original = await readKeyBackup(harnessId, rel, row.key);
+    const untouched = current.found && rowHolds(rel, row, current.value);
+    const original = row.preexisted ? await readKeyBackup(harnessId, rel, row.key) : undefined;
+    const parted = rel !== ".claude.json" && loc?.segs.length === 1 + (rel === INSTALLED_FILE ? 1 : 0) && !FULL_MODE_REPLACED_SETTINGS_KEYS.includes(row.key);
+    if (loc && untouched && parted && original?.found !== false && wroteFor(wrote, row) === undefined && mayHoldOwn(rel, current.value)) {
+      if (theirs === undefined) theirs = await primary(rel);
+      const their = theirs ? getEntry(theirs, loc) : { found: false };
+      const saved = original?.found ? original.value : undefined;
+      const left = restoredParts(rel, row.key, their.found ? their.value : undefined, saved, current.value);
+      if (left.unsure) {
+        result.kept.push(name);
+        failed(`${name} ${UNSURE} — kept${sameEntry(rel, left.value, current.value) ? "" : " where the first account has nothing like it"}`);
+      }
+      if (sameEntry(rel, left.value, current.value)) continue;
+      if (left.value === undefined) {
+        deleteEntry(doc, loc);
+        result.removed.push(name);
+      } else {
+        setEntry(doc, loc, left.value);
+        if (!left.unsure) result.restored.push(name);
+      }
+      done.push(row);
+      changed = true;
+    } else if (original) {
       if (!original.found) {
         failed(`${name}: the saved original is missing — left alone`);
       } else if (current.found && loc?.member !== undefined) {
@@ -4434,6 +5457,18 @@ export function mergeInstalledPluginsJson(
   return merged;
 }
 
+function installIdentity(record: unknown): string {
+  if (isPlainObject(record) && typeof record.scope === "string") {
+    const projectPath = typeof record.projectPath === "string" ? record.projectPath : "";
+    return `scope:${record.scope}\u0000project:${projectPath}`;
+  }
+  try {
+    return `record:${JSON.stringify(record)}`;
+  } catch {
+    return `record:${String(record)}`;
+  }
+}
+
 /** Primary-first union of install records keyed by install identity —
  *  `scope` plus `projectPath` when present (full-record identity when the
  *  scope is missing).
@@ -4445,21 +5480,10 @@ export function mergeInstalledPluginsJson(
  *  part of the key; a `user` record has no `projectPath` and therefore still
  *  dedupes to one. */
 export function mergeInstallRecords(primary: unknown[], backup: unknown[]): unknown[] {
-  const keyOf = (record: unknown): string => {
-    if (isPlainObject(record) && typeof record.scope === "string") {
-      const projectPath = typeof record.projectPath === "string" ? record.projectPath : "";
-      return `scope:${record.scope}\u0000project:${projectPath}`;
-    }
-    try {
-      return `record:${JSON.stringify(record)}`;
-    } catch {
-      return `record:${String(record)}`;
-    }
-  };
   const out: unknown[] = [];
   const seen = new Set<string>();
   for (const record of [...primary, ...backup]) {
-    const key = keyOf(record);
+    const key = installIdentity(record);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(record);

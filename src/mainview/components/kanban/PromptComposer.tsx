@@ -292,15 +292,16 @@ export function useAgentCapabilities(
  * single scope fetches at once, unchanged.
  *
  * A discovery that could not read any scope resolves `null` too: whether the
- * lists shown until then stay is the hook's to decide.
+ * lists shown until then stay is the hook's to decide. `partial` says that some scopes could not be read: what is not in the
+ * lists may be in theirs.
  *
- * `opts.task` goes with every request (`api.listAgentCapabilities`).
+ * `opts.task` goes with every request (`api.listAgentCapabilities`), and `opts.signal` ends them.
  */
 export async function discoverAgentCapabilities(
   agent: string,
   targets: readonly FileScope[],
-  opts: { awaitReady?: (() => Promise<void>) | null; isCurrent?: () => boolean; task?: string | null } = {},
-): Promise<{ commands: AvailableCommand[]; extensions: AvailableExtension[] } | null> {
+  opts: { awaitReady?: (() => Promise<void>) | null; isCurrent?: () => boolean; task?: string | null; signal?: AbortSignal } = {},
+): Promise<{ commands: AvailableCommand[]; extensions: AvailableExtension[]; partial: boolean } | null> {
   const isCurrent = opts.isCurrent ?? (() => true);
   const multi = targets.length > 1;
   if (multi && opts.awaitReady) {
@@ -315,7 +316,7 @@ export async function discoverAgentCapabilities(
     !isCurrent()
       ? Promise.resolve(null)
       : api
-        .listAgentCapabilities({ agent, workdir: s.dir.trim(), branch: s.ref?.trim() || undefined, ...(opts.task ? { task: opts.task } : {}) })
+        .listAgentCapabilities({ agent, workdir: s.dir.trim(), branch: s.ref?.trim() || undefined, ...(opts.task ? { task: opts.task } : {}), ...(opts.signal ? { signal: opts.signal } : {}) })
         .catch(() => null),
   );
   if (!isCurrent()) return null;
@@ -324,7 +325,7 @@ export async function discoverAgentCapabilities(
   // repositories appears once). A failed scope contributes nothing. The
   // merge itself is the tested pure helper in
   // `src/mainview/lib/agent-capabilities.ts`.
-  return mergeAgentCapabilities(results);
+  return { ...mergeAgentCapabilities(results), partial: results.includes(null) };
 }
 
 /**

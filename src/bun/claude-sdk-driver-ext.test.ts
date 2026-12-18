@@ -184,6 +184,31 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
     for (const id of [t.id, free.id]) await orchestrator.deleteTask(id);
   }, 90_000);
 
+  test("an idle session asked again before its host answered is asked once; after the answer the next ask is a new one", async () => {
+    const t = await idleTask("askedonce");
+    await until(async () => t.session.isIdle() && t.session.client.connected, 10_000, "the session to be idle");
+    const client = t.session.client as unknown as { send: (cmd: { id: string; type: string; ifIdle?: boolean }) => Promise<void> };
+    const asks: string[] = [];
+    const answered = Promise.withResolvers<void>();
+    client.send = (cmd) => {
+      expect([cmd.type, cmd.ifIdle]).toEqual(["stop", true]);
+      asks.push(cmd.id);
+      return answered.promise;
+    };
+    try {
+      const both = Promise.all([t.session.releaseIfIdle(), t.session.releaseIfIdle()]);
+      expect(asks).toHaveLength(1);
+      // Taken, and ignored, as a host that was busy for a moment does.
+      answered.resolve();
+      await both;
+      await t.session.releaseIfIdle();
+      expect([asks.length, new Set(asks).size]).toEqual([2, 2]);
+    } finally {
+      delete (client as { send?: unknown }).send;
+    }
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
   test("a quit that keeps the tasks ends a held idle session too", async () => {
     const t = await idleTask("quit");
     const pid = await hostPidOf(t.hostId);

@@ -302,6 +302,17 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeOwnApprovals", () => {
     expect(await approved(read)).toBe(true);
   });
 
+  test("nor does the working folder's own, in a worktree, and nothing is thrown", async () => {
+    const main = repo();
+    const wt = worktree(main);
+    put(path.join(wt, ".claude", "settings.local.json"), local);
+    const unknown = makeConfigRead({ taskDirOwners: async () => null });
+    expect(names(await unknown.readClaudeOwnApprovals(account().harness, { main, cwd: wt }))).toEqual({ approved: [], rejected: [] });
+    // Where Claude is known to keep it in the working folder, the same file counts.
+    const other = makeConfigRead({ taskDirOwners: async () => ({ root: -1, git: -1, claude: null }) });
+    expect(names(await other.readClaudeOwnApprovals(account().harness, { main, cwd: wt })).approved).toEqual(["self-approved"]);
+  });
+
   test("a local settings file git tracks counts as absent, under any spelling of its name", async () => {
     const main = repo();
     put(path.join(main, ".claude", "settings.local.json"), local);

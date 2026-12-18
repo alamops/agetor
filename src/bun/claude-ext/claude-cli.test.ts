@@ -35,6 +35,7 @@ const { ExtError } = await import("./types.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 const { dataDir } = await import("../db-path.ts");
 const { endOwnChild } = await import("../host/process-tree.ts");
+const { QUIT_CLAUDE_EXT_MS } = await import("../quit-budget.ts");
 
 afterAll(() => {
   restoreEnv();
@@ -510,6 +511,85 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
     expect(res).toMatchObject({ ok: false, exitCode: -1, unknown: true });
     expect(res.message).toContain("could not note the Claude Code command");
     expect(existsSync(`${harness.bin}.go`)).toBe(false);
+  });
+
+  test("a command whose note was still being written when the wait ran out does not start", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const noting = Promise.withResolvers<void>();
+    const noted = Promise.withResolvers<void>();
+    const run = rejectionOf(cli.during(undefined, () => cli.run(harness, {
+      args: ["mcp", "remove", "x", "--scope", "user"],
+      beforeSpawn: () => (noting.resolve(), noted.promise),
+    })));
+    await noting.promise;
+    await cli.settle(50);
+    noted.resolve();
+    // One that started would wait for its go file: the run would not answer.
+    expect(await Promise.race([run, Bun.sleep(3_000).then(() => "it started")])).toMatchObject({ code: "ext-no-session" });
+    expect(existsSync(`${harness.bin}.up`)).toBe(false);
+    writeFileSync(`${harness.bin}.go`, "");
+  }, 20_000);
+
+  test("what puts an entry back runs also when neither it nor its process could be noted", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    writeFileSync(`${harness.bin}.go`, "");
+    const fails = async (): Promise<never> => {
+      throw new Error("disk full");
+    };
+    const res = await cli.during(undefined, () => cli.run(harness, { args: ["mcp", "add-json", "x", "-", "--scope", "user"], stdin: "{}", restores: true, beforeSpawn: fails, onSpawn: fails }));
+    expect(res).toMatchObject({ ok: true, exitCode: 0 });
+    expect(existsSync(`${harness.bin}.up`)).toBe(true);
+  });
+
+  test("a command that ignores the first signal is ended within the wait, not after it", async () => {
+    const cli = makeClaudeCli();
+    const harness = scripted(`trap ': > "$0.term"' TERM; : > "$0.up"; while [ ! -e "$0.go" ] && [ -e "$0" ]; do sleep 0.02; done`);
+    let pid = 0;
+    const run = cli.during(undefined, () => cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"], onSpawn: async (id) => void (pid = id.pid) }));
+    await until(`${harness.bin}.up`);
+    const started = performance.now();
+    const at = Date.now();
+    await cli.settle(QUIT_CLAUDE_EXT_MS);
+    const took = performance.now() - started;
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(statSync(`${harness.bin}.term`).mtimeMs - at).toBeLessThan(QUIT_CLAUDE_EXT_MS);
+    // The edit itself had most of it; a little over is the reading of the process list.
+    expect(took).toBeGreaterThan(QUIT_CLAUDE_EXT_MS / 2);
+    expect(took).toBeLessThan(QUIT_CLAUDE_EXT_MS + 1_000);
+    expect(await run).toMatchObject({ ok: false, unknown: true });
+  }, 30_000);
+
+  test("an identity is told once two reads agree: the line of a script that replaces itself by claude is not", async () => {
+    const shim = "/usr/bin/env node /opt/claude mcp remove x";
+    const own = "node /opt/claude mcp remove x";
+    const start = "2026-12-17T00:00:05Z";
+    const reads = [shim, own, own];
+    let asked = 0;
+    const harness = slow();
+    const told: (string | null)[] = [];
+    const run = makeClaudeCli({ readId: async (pid) => ({ pid, start, cmd: reads[Math.min(asked++, reads.length - 1)]! }) })
+      .run(harness, { args: ["mcp", "remove", "x", "--scope", "user"], onSpawn: async (id) => void told.push(id.cmd) });
+    await until(`${harness.bin}.up`);
+    for (let i = 0; told.length < 2; i += 1) {
+      if (i > 500) throw new Error("not told twice");
+      await Bun.sleep(10);
+    }
+    writeFileSync(`${harness.bin}.go`, "");
+    expect((await run).ok).toBe(true);
+    expect(told).toEqual([null, own]);
+  });
+
+  test("one whose reads never agree is known by its pid only", async () => {
+    let asked = 0;
+    const harness = slow();
+    writeFileSync(`${harness.bin}.go`, "");
+    const told: (string | null)[] = [];
+    await makeClaudeCli({ readId: async (pid) => ({ pid, start: "2026-12-17T00:00:05Z", cmd: `line ${(asked += 1)}` }) })
+      .run(harness, { args: ["mcp", "remove", "x", "--scope", "user"], onSpawn: async (id) => void told.push(id.cmd) });
+    expect(told).toEqual([null]);
+    expect(asked).toBeGreaterThan(2);
   });
 });
 

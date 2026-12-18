@@ -277,7 +277,7 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
       long: true,
       body: true,
       run: async ({ ext, harnessId, body }) => {
-        const account = ext.accountOfBackup(body.backupId) ?? harnessId;
+        const account = ext.accountsOfBackup(body.backupId)[0] ?? harnessId;
         const copy = await ext.settings.undo(body.backupId);
         await ext.propagate.afterChange(account, { kind: "settings" });
         return answerWithCopy(copy);
@@ -472,9 +472,10 @@ export function makeClaudeExtRoutes(deps: ClaudeExtRoutesDeps): ClaudeExtRouter 
     const { harnessId, accounts } = await ext.accountsOf(scope);
     const changes = !route.startsWith("GET ");
     if (changes) {
-      // An id names the file it puts back, which can be another account's than the one the request names.
-      const other = route === "POST /claude-ext/settings/undo" ? ext.accountOfBackup((body as { backupId: string }).backupId) : null;
-      const refused = await deps.gateAccounts(req, other === null ? accounts : [...new Set([...accounts, ...(await ext.accountsOf({ harness: other })).accounts])]);
+      // An id names the file it puts back, which can be another account's than the one the request names, and an account that
+      // gets an entry of its own back, which can have left that one's stack since.
+      const [other, ...givenBack] = route === "POST /claude-ext/settings/undo" ? ext.accountsOfBackup((body as { backupId: string }).backupId) : [];
+      const refused = await deps.gateAccounts(req, other === undefined ? accounts : [...new Set([...accounts, ...(await ext.accountsOf({ harness: other })).accounts, ...givenBack])]);
       if (refused) return refused;
     }
 

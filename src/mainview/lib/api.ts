@@ -1935,7 +1935,7 @@ export const api = {
    *  (both thrown as `ApiError`). `retry: false`. */
   runRetentionPass: () =>
     j<RetentionPassResult>("/db/retention/run", { method: "POST" }, { retry: false }),
-  listAgentCapabilities: (opts: { agent: string; workdir?: string | null; branch?: string; task?: string | null }) => {
+  listAgentCapabilities: (opts: { agent: string; workdir?: string | null; branch?: string; task?: string | null; signal?: AbortSignal }) => {
     // Slash commands/skills + MCP/skill/plugin extensions in one fetch. `agent`
     // is a harness id (built-ins use id-equals-kind, so "claude-code" / "codex"
     // still works). The server resolves to the harness via getByIdOrKind and
@@ -1952,6 +1952,7 @@ export const api = {
     if (opts.task) q.set("task", opts.task);
     return j<{ commands: AvailableCommand[]; extensions: AvailableExtension[] }>(
       `/agent-discovery?${q.toString()}`,
+      opts.signal ? { signal: opts.signal } : undefined,
     );
   },
   // -- Claude extensions (docs/plans/claude-mcp-plugins-parity.md §3.13) -------------------------------------------------------

@@ -33,6 +33,7 @@ import type {
 } from "../../shared/claude-ext.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
+import { settingsLayers } from "./config-read.ts";
 import {
   accountFolderError,
   claudeAccountFolders,
@@ -355,8 +356,22 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
 }
 
 /**
- * What `own` holds and `first` does not: rules and folders, hooks, and skill switches with another value. The rest of the file is
- * not shown on these tabs.
+ * The settings files by which of them wins a value several set, the winner first: the project's in Claude's order
+ * (`settingsLayers`, where the main checkout's local file wins over the working folder's own), then the user's. A stack's backup
+ * reads its own `settings.json` as the user's file: what it holds of its own (`own`, the entries the copy of the first account's
+ * has not replaced) is what its session goes by, before the first account's.
+ */
+export const PRECEDENCE = [
+  ...settingsLayers<"project" | "local-worktree" | "local">({ project: "project", ownLocal: "local-worktree", local: "local" }).reverse(),
+  "own",
+  "user",
+] as const;
+export const byPrecedence = (files: readonly SettingsFileRead[]): SettingsFileRead[] =>
+  PRECEDENCE.flatMap((source) => files.filter((f) => f.source === source));
+
+/**
+ * What `own` holds and `first` does not: rules and folders, hooks, and skill switches or a switch of all hooks with another value.
+ * The rest of the file is not shown on these tabs.
  */
 export function onlyIn(own: Json, first: Json): Json {
   const out: Json = {};
@@ -371,6 +386,8 @@ export function onlyIn(own: Json, first: Json): Json {
     }
     out.permissions = kept;
   }
+  const allHooks = member(own, "disableAllHooks");
+  if (allHooks !== undefined && allHooks !== member(first, "disableAllHooks")) out.disableAllHooks = allHooks;
   const hooks = member(own, "hooks");
   if (isObject(hooks)) {
     // `fromEntries` makes each event an own key, also one named `__proto__`.

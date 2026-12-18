@@ -127,8 +127,8 @@ export function ReplaceQuestionBody({ question, titleId, descriptionId, cancelRe
 
 /**
  * The first question waiting, above the manager or alone: a change made from the run panel can ask too. Each question is drawn
- * new (`key`) and starts on its Cancel, so the Enter that answered one does not accept the next. The quit question stays above
- * it (`Dialog`'s `topLayer`).
+ * new (`key`) and starts on its Cancel, so the Enter that answered one does not accept the next. It stays above a dialog that is
+ * opened or raised meanwhile, the manager too (`Dialog`'s `question`), and beneath the quit question (`topLayer`).
  */
 function ReplaceQuestion() {
   const { replace } = useClaudeExt();
@@ -155,6 +155,7 @@ function ReplaceQuestion() {
       describedBy={descriptionId}
       initialFocusRef={cancelRef}
       closeOnBackdrop={false}
+      question
       frontKey={question?.id}
     >
       {question ? <ReplaceQuestionBody key={question.id} question={question} titleId={titleId} descriptionId={descriptionId} cancelRef={cancelRef} /> : null}

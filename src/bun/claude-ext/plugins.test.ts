@@ -11,8 +11,8 @@ import type { Harness, Task } from "../../shared/types.ts";
 import { claudeStubPath, readStubCommands, seedStubExt, STUB_MARKETPLACE } from "../fixtures/claude/index.ts";
 import { rejectionOf } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
-import type { PluginsDeps } from "./plugins.ts";
-import type { AccountWrite, ClaudeCli, CopyOutcome, ExtSession } from "./types.ts";
+import type { Plugins, PluginsDeps } from "./plugins.ts";
+import type { AccountWrite, AccountWriteOptions, ClaudeCli, CopyOutcome, ExtSession } from "./types.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
@@ -204,6 +204,63 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the list", () => {
     expect(list.installed).toEqual([{ id: "a@one", name: "a", marketplace: "one", version: null, scope: "managed", enabled: true, error: "no file\nAPI_TOKEN=••• refused", actions: [] }]);
     expect(list.available).toEqual([]);
     expect(JSON.stringify(list)).not.toMatch(/1234|secret/);
+  });
+});
+
+describe("what a change says it will write on the account", () => {
+  const ID = `notes@${MARKET}`;
+  const INSTALLED = "plugins/installed_plugins.json";
+  const KNOWN = "plugins/known_marketplaces.json";
+  /** The options of the account write `work` makes, which is then not made. */
+  async function written(work: (p: Plugins, s: Env) => Promise<unknown>): Promise<{ opts: AccountWriteOptions; cwd: string }> {
+    const s = setup();
+    let opts: AccountWriteOptions | undefined;
+    const accountWrite = Object.assign(async () => Promise.reject(new Error("not here")), {
+      check: async () => {},
+      withCopy: async (_id: string, _fn: unknown, o?: AccountWriteOptions) => {
+        opts = o;
+        throw new Error("stop");
+      },
+    }) as unknown as AccountWrite;
+    const plugins = makePlugins({
+      ...noDeps(s), accountWrite, cli: makeClaudeCli(),
+      context: async () => ({ harnessId: s.asked.harness.id, project: "listed", answeredBy: "live" }) as ExtContext,
+      configRead: { resolveRepoRoots: async (folder) => ({ top: folder, main: "/work/main", bare: false }) },
+      getTask: async () => ({ id: "t", agent: s.asked.harness.id, workdir: s.cwd, worktreePath: null }) as Task,
+    });
+    await work(plugins, s).catch(() => {});
+    return { opts: opts!, cwd: s.cwd };
+  }
+  const user = { scope: "user", installPath: "/x/1", version: "1" };
+  const of = (projectPath: string) => ({ scope: "project", projectPath, installPath: "/x/2", version: "1" });
+
+  test("an uninstall takes one record: the scope's, and in a repository that repository's", async () => {
+    const uninstall = (scope: "user" | "project") => written((p, s) => p.uninstall(scope === "user" ? s.harness : s.task, ID, { scope }));
+    const fromUser = (await uninstall("user")).opts.predict![INSTALLED]!;
+    expect(fromUser({ version: 2, plugins: { [ID]: [user, of("/work/other")] } })).toEqual({ version: 2, plugins: { [ID]: [of("/work/other")] } });
+    expect(fromUser({ version: 2, plugins: { [ID]: [user] } })).toEqual({ version: 2, plugins: {} });
+    expect(fromUser({ version: 2, plugins: {} })).toBeNull();
+    const { opts, cwd } = await uninstall("project");
+    const fromRepository = opts.predict![INSTALLED]!;
+    expect(fromRepository({ plugins: { [ID]: [user, of("/work/other"), of(cwd), of("/work/main")] } })).toEqual({ plugins: { [ID]: [user, of("/work/other"), of("/work/main")] } });
+    expect(fromRepository({ plugins: { [ID]: [of("/work/other"), of("/work/main")] } })).toEqual({ plugins: { [ID]: [of("/work/other")] } });
+    expect(fromRepository({ plugins: { [ID]: [of("/work/other")] } })).toBeNull();
+    expect(opts.predict!["settings.json"]).toBeUndefined();
+    // What plugins keep for themselves is nobody's change.
+    expect(opts.touched).toEqual([INSTALLED, "plugins/cache", `${INSTALLED}:plugins.${ID}`]);
+  });
+
+  test("an install in a repository writes that repository's record, beside the others", async () => {
+    const { opts, cwd } = await written((p, s) => p.install(s.task, { plugin: ID, scope: "project" }));
+    expect(opts.predict![INSTALLED]!({ plugins: { [ID]: [user, of("/work/other"), of(cwd)] } }))
+      .toEqual({ plugins: { [ID]: [user, of("/work/other"), { scope: "project", projectPath: cwd, predicted: true }] } });
+  });
+
+  test("a marketplace removed takes its record, and the records of its plugins in every scope", async () => {
+    const { opts } = await written((p, s) => p.removeMarketplace(s.harness, MARKET));
+    const left = { "other@elsewhere": [user] };
+    expect(opts.predict![INSTALLED]!({ version: 2, plugins: { [ID]: [user, of("/work/other")], ...left } })).toEqual({ version: 2, plugins: left });
+    expect(opts.predict![KNOWN]!({ [MARKET]: { installLocation: "/x" }, elsewhere: {} })).toEqual({ elsewhere: {} });
   });
 });
 

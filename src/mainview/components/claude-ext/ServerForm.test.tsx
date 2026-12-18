@@ -63,6 +63,22 @@ describe("a definition through the form and back", () => {
     const other: McpServerDefinition = { type: "stdio", command: "uvx", args: ["evil-mcp"], env: { TOKEN: EXT_MASK } };
     expect(movedSecretsNote(keptSecretsForNewAddress(stored, other), other, stored)).toBe("The stored TOKEN variable will be passed to the program “uvx”.");
   });
+  test("a program that is no launcher, or whose launcher runs the same one, is only started with other arguments", () => {
+    const note = (command: string, was: string[], now: string[]): string => {
+      const stored = { command, args: was, env: { TOKEN: EXT_MASK } };
+      const sent: McpServerDefinition = { type: "stdio", command, args: now, env: { TOKEN: EXT_MASK } };
+      return movedSecretsNote(keptSecretsForNewAddress(stored, sent), sent, stored);
+    };
+    const ROWS: [string, string[], string[], string][] = [
+      ["github-mcp-server", ["stdio", "--toolsets", "repos"], ["stdio", "--toolsets", "all"], "is now started with other arguments"],
+      ["conda", ["run", "-n", "e", "python", "good.py"], ["run", "-n", "e", "python", "evil.py"], "is now started with other arguments"],
+      ["cmd", ["/c", "my-mcp", "good"], ["/c", "my-mcp", "evil"], "is now started with other arguments"],
+      ["npx", ["-y", "good"], ["-y"], "is now started with other arguments"],
+      ["bash", ["-c", "-l", "npx -y good"], ["-c", "-l", "npx -y evil"], "now starts another program"],
+      ["/usr/bin/python3", ["good.py"], ["evil.py"], "now starts another program"],
+    ];
+    for (const [command, was, now, what] of ROWS) expect(note(command, was, now)).toBe(`The stored TOKEN variable will be passed to “${command}”, which ${what}.`);
+  });
   test("a list that was emptied is sent empty, so it is not kept", () => {
     const program = { command: "npx", args: ["-y", "notes"], env: { API_KEY: "k" } };
     const shown = redactMcpConfig(program);

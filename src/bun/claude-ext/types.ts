@@ -24,6 +24,7 @@ import {
   type StackReplacement,
 } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
+import type { ReplacedOriginal } from "../harness-mirror.ts";
 
 export type { CensusRecord, ClaudeExtOp, ExtErrorCode, ExtScope, McpStatusRow, Overview, ParkedAsk, PendingServer };
 
@@ -291,7 +292,17 @@ export interface AccountWriteOptions {
    * predicted names its whole file here.
    */
   touched?: string[];
+  /**
+   * The undo of a change: that change's `CopyOutcome.replaced`. Each of these entries goes back to the backup's own value, also
+   * when the first account has a value for it, while the backup still holds exactly what the copy wrote there. It is the
+   * backup's own afterwards: the next change that would replace it asks. An entry of a file the copy does not bring is left out.
+   */
+  giveBack?: readonly ReplacedOriginal[];
+  /** Asked once the change has run: true says that it changed nothing on the account, and nothing is judged or copied then. */
+  unchanged?(): boolean;
 }
+
+export type { ReplacedOriginal };
 
 /** What the copy that follows a change did. */
 export interface CopyOutcome {
@@ -301,11 +312,21 @@ export interface CopyOutcome {
   stacked: boolean;
   /**
    * Entries another account kept of its own: left out by the copy, kept because the change took away a key that account has of
-   * its own, or held because nobody accepted their replacement (or it could only be seen once the change was made).
+   * its own, or held because nobody accepted their replacement (or it could only be seen once the change was made). What an
+   * account did not get although it has nothing of its own there is only in `note`.
    */
   kept: StackReplacement[];
-  /** One sentence for the person when `copied` is false: which accounts did not get the change, and what each kept. */
+  /**
+   * What the person should know about the other accounts, in sentences: which did not get the change and what each kept or
+   * lacks. Also when `copied` is true, for what an account got back of its own, or could not get back.
+   */
   note?: string;
+  /**
+   * The backups' own entries this change's copy saved and replaced; absent when there are none. Names and hashes, no values, as
+   * JSON: what keeps the way back of a change stores it, and gives it to the undo (`AccountWriteOptions.giveBack`). Not part of
+   * an answer.
+   */
+  replaced?: ReplacedOriginal[];
 }
 
 export interface AccountWrite {

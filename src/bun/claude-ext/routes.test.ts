@@ -62,7 +62,7 @@ function recorded(calls: Calls, real: Record<string, (...args: never[]) => unkno
       if (id === undefined || !ACCOUNTS[id]) throw new ExtError("not-found", "gone");
       return { harnessId: id, accounts: ACCOUNTS[id] };
     },
-    accountOfBackup: (id: string) => (id === "of-other" ? "other" : null),
+    accountsOfBackup: (id: string) => (id === "of-other" ? ["other", "left-the-stack"] : []),
   };
   return new Proxy(top, {
     get: (_t, service: string) => top[service] ?? new Proxy({}, { get: (_s, name: string) => method(`${service}.${name}`) }),
@@ -212,10 +212,10 @@ describe("every route", () => {
     }
   });
 
-  test("an undo also asks for the account whose file comes back, and tells that account's sessions", async () => {
+  test("an undo also asks for the account whose file comes back and those that get an entry of their own back, and tells the first one's sessions", async () => {
     const r = rig();
     await r.ask("POST /claude-ext/settings/undo", { body: { backupId: "of-other" } });
-    expect(r.gated).toEqual([["solo", "other"]]);
+    expect(r.gated).toEqual([["solo", "other", "left-the-stack"]]);
     expect(r.calls).toContainEqual(["propagate.afterChange", "other", { kind: "settings" }]);
   });
 

@@ -3,7 +3,7 @@ import { api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
 import { ApiTransitError } from "../../lib/net-retry.ts";
 import type { ExtConfigScope } from "../../../shared/claude-ext.ts";
-import { ServerPasteForm, readPasted } from "./ServerPasteForm.tsx";
+import { ServerPasteForm, pastedSubject, readPasted } from "./ServerPasteForm.tsx";
 import { context, fakeToasts, mount, textOf, toasts, type Screen } from "./servers-test-host.ts";
 
 const PROGRAM = "It is a program that runs on this computer with your permissions.";
@@ -76,6 +76,21 @@ describe("the form", () => {
     await s.type(`${id}-text`, '{"docs": {"command": "npx"}}');
     await s.submit(`${id}-form`);
     expect(textOf(s.get(`${id}-error`))).toStartWith("The server “docs” may or may not have been added.");
+  });
+  test("a pasted connector, and a server whose name is typed, are named too; what has no name is not", async () => {
+    api.addClaudeExtServer = (async () => {
+      throw new ApiTransitError("request to http://127.0.0.1:1/x failed");
+    }) as never;
+    const s = await open();
+    await s.type(`${id}-text`, "claude mcp add --web docs https://a.example");
+    await s.submit(`${id}-form`);
+    expect(textOf(s.get(`${id}-error`))).toStartWith("The connector “docs” may or may not have been added.");
+    await s.type(`${id}-text`, '{"command": "npx"}');
+    await s.type(`${id}-name`, "notes");
+    await s.submit(`${id}-form`);
+    expect(textOf(s.get(`${id}-error`))).toStartWith("The server “notes” may or may not have been added.");
+    expect(pastedSubject(readPasted('{"command": "npx"}'), "")).toEqual({ what: "The pasted server", done: "added" });
+    expect(pastedSubject(readPasted('{"a": {"command": "x"}, "b": {"command": "y"}}'), "")).toEqual({ what: "The servers “a”, “b”", done: "added" });
   });
   test("the preview says what each one runs", async () => {
     const s = await open();

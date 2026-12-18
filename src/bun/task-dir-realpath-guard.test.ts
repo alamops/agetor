@@ -48,6 +48,7 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
       "realpath(p: string): Promise<string | null>;",
       "realpath: taskDirRealpath,",
       "const [realMain, realCwd, realHome] = await Promise.all([deps.realpath(roots.main), deps.realpath(cwd), deps.realpath(deps.platform.home)]);",
+      "realpath: (p) => (p === worktree ? Promise.resolve(worktree) : deps.realpath(p)),",
     ],
   },
   "src/bun/claude-ext/config-read.ts": {

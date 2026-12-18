@@ -217,6 +217,39 @@ describe("the list", () => {
     expect((await hooks().list(TASK)).allDisabled).toBe(false);
   });
 
+  for (const [inMain, inWorktree] of [[true, false], [false, true]] as const) {
+    test(`hooks switched off: the main checkout's local file (${inMain}) wins over the worktree's own (${inWorktree}), as Claude reads them`, async () => {
+      put(file.local(), { disableAllHooks: inMain });
+      put(file.worktree(), { disableAllHooks: inWorktree });
+      expect((await hooks().list(TASK)).allDisabled).toBe(inMain);
+      // One that says nothing leaves it to the other.
+      put(file.local(), {});
+      expect((await hooks().list(TASK)).allDisabled).toBe(inWorktree);
+    });
+
+    test.skipIf(WIN)(`a session with its hooks ${inMain ? "off" : "on"} in the main checkout's local file and ${inWorktree ? "off" : "on"} in its own says what the files say`, async () => {
+      put(file.local(), { disableAllHooks: inMain });
+      put(file.worktree(), { disableAllHooks: inWorktree });
+      const stub = new StubProc({ ...makeStubDirs(dir, "stub"), cwd: tree, configDir: path.join(dir, "first") }, { args: [...STREAM_ARGS] });
+      stubs.push(stub);
+      const claude = (await stub.request("get_hooks_listing")).response as unknown as HooksOpResult;
+      expect(claude.policy?.allDisabled).toBe(inMain);
+      expect((await hooks().list(TASK)).allDisabled).toBe(inMain);
+    }, 20_000);
+  }
+
+  test("hooks switched off in a backup account's own file, which its session goes by: off, also where the first account's says otherwise", async () => {
+    w.harnessId = "second";
+    w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+    put(file.user("second"), { disableAllHooks: true });
+    expect((await hooks().list(TASK)).allDisabled).toBe(true);
+    put(file.user("first"), { disableAllHooks: false });
+    expect((await hooks().list(TASK)).allDisabled).toBe(true);
+    put(file.user("second"), { disableAllHooks: false });
+    put(file.user("first"), { disableAllHooks: true });
+    expect((await hooks().list(TASK)).allDisabled).toBe(false);
+  });
+
   test("hooks switched off outside managed settings leave the organization's running, and the answer says how many", async () => {
     const stillRun = async (policy: Record<string, unknown> | undefined, kind: ExtSession["kind"] = "live") => {
       w.session = () => session(async () => ({ ...answer([], { off: true }), ...(policy ? { policy } : {}) }), kind);
