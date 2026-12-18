@@ -40,7 +40,7 @@ import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
 import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
-import { NewTaskForm } from "@/components/kanban/NewTaskForm";
+import { NewTaskForm, type NewTaskFocusRequest } from "@/components/kanban/NewTaskForm";
 import { EXIT_DURATION_MS as RUN_PANEL_EXIT_MS, RunPanel } from "@/components/kanban/RunPanel";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { humanReviewSubtitle, newHumanGateSeqs } from "../shared/pipeline.ts";
@@ -378,9 +378,7 @@ function AppInner() {
   // "Get started" in WelcomeDialog is session-only (doesn't write the
   // server pref) — only "Skip" and the checklist's own dismiss persist.
   const [welcomeAcknowledged, setWelcomeAcknowledged] = useState(false);
-  // Nonce bumped by onboarding's "Choose a project…" / "Create your first
-  // task" actions — NewTaskForm reacts to increments (expand + focus Title).
-  const [newTaskFocusNonce, setNewTaskFocusNonce] = useState(0);
+  const [newTaskFocus, setNewTaskFocus] = useState<NewTaskFocusRequest>();
   const [githubOpen, setGithubOpen] = useState(false);
   // Set by RunPanel's "Open PR" chip to open GitHubDialog pre-seeded for a
   // specific task; cleared when the dialog closes so a later plain "GitHub"
@@ -2192,8 +2190,8 @@ function AppInner() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [runMenuAction]);
-  const onFocusNewTask = useCallback(() => {
-    setNewTaskFocusNonce((n) => n + 1);
+  const onFocusNewTask = useCallback((target: NewTaskFocusRequest["target"]) => {
+    setNewTaskFocus({ target });
   }, []);
   const onOpenOnboardingTerminal = useCallback((harnessId: string) => {
     void api.openHarnessTerminal(harnessId).catch((e: unknown) => {
@@ -2938,7 +2936,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           agentModels={agentModels}
           harnessModels={harnessModels}
           onRefreshModels={onRefreshModels}
-          focusNonce={newTaskFocusNonce}
+          focusRequest={newTaskFocus}
           onSubmit={async (input, { start }) => {
             try {
               setError(null);

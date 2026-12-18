@@ -148,11 +148,25 @@ test.describe("onboarding: progressive check-off", () => {
     await expect(checklist(page)).toBeVisible();
     await expect(step(page, "project")).toHaveAttribute("data-done", "false");
 
+    await page.getByTestId("launch-section-workspace-toggle").click();
+    await page.getByRole("button", { name: "Collapse new task panel" }).click();
+    const choose = step(page, "project").getByRole("button", { name: "Choose a project" });
+    const picker = page.getByRole("dialog", { name: "Select projects" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await choose.click();
+      await expect(picker).toBeVisible();
+      await picker.getByRole("button", { name: "Cancel" }).click();
+      await expect(picker).toBeHidden();
+    }
+
     // Registered behind the webview's back, so the app learns of it when the
     // window regains focus (App.tsx `onVisible`); the poll is a 60 s backstop.
     await registerProject(request, freshBackend);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(step(page, "project")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
+
+    await step(page, "task").getByRole("button", { name: "Create your first task" }).click();
+    await expect(page.locator("#launch-title")).toBeFocused();
 
     const task = await createTask(request, freshBackend, `onboarding-e2e-${Date.now()}`);
     await expect(step(page, "task")).toHaveAttribute("data-done", "true", { timeout: 10_000 });

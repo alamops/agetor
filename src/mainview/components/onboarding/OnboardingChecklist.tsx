@@ -18,7 +18,7 @@ interface Props {
    *  renders the slim strip that sits above the columns once tasks exist. */
   compact: boolean;
   onOpenSettingsHarnesses: () => void;
-  onFocusNewTask: () => void;
+  onFocusNewTask: (target: "project" | "title") => void;
   /** Best-effort — failures (e.g. the 501 a headless build returns) are the
    *  caller's responsibility to surface (toast), not this component's. */
   onOpenTerminal: (harnessId: string) => void;
@@ -261,7 +261,7 @@ function StepDetail({
   statuses: HarnessStatus[];
   harnessRows: Harness[] | null;
   onOpenSettingsHarnesses: () => void;
-  onFocusNewTask: () => void;
+  onFocusNewTask: Props["onFocusNewTask"];
   onOpenTerminal: (harnessId: string) => void;
 }) {
   switch (id) {
@@ -280,7 +280,7 @@ function StepDetail({
           <p className="text-xs text-muted-foreground">
             Register the folder of a repo you want agents to work in.
           </p>
-          <Button variant="outline" size="sm" onClick={onFocusNewTask}>
+          <Button variant="outline" size="sm" onClick={() => onFocusNewTask("project")}>
             Choose a project…
           </Button>
         </div>
@@ -291,7 +291,7 @@ function StepDetail({
           <p className="text-xs text-muted-foreground">
             Give it a title and a prompt — the panel on the left has everything else prefilled.
           </p>
-          <Button variant="outline" size="sm" onClick={onFocusNewTask}>
+          <Button variant="outline" size="sm" onClick={() => onFocusNewTask("title")}>
             Create your first task
           </Button>
         </div>
