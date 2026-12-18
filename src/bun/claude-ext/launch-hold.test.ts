@@ -134,7 +134,7 @@ describe("steps 1 to 4, project servers", () => {
   test("the version is asked once a launch, and only a good answer in time holds by name", async () => {
     const good = setup({ chain: held });
     expect((await good.hold({ claudeVersion: null, census: "none" })).settings).toEqual({ disabledMcpjsonServers: ["new"] });
-    expect(good.calls).toEqual(["chain", "version"]);
+    expect(good.calls).toEqual(["chain", "version", "chain"]);
     const old = setup({ chain: held, askVersion: async () => "2.1.347", versionWaitMs: 20 });
     expect(await old.hold({ claudeVersion: "2.1.350" })).toMatchObject({ strict: true, reason: "claude-too-old" });
   });
@@ -161,7 +161,7 @@ describe("step 5, connectors to hide", () => {
     expect((await setup({ stored: record("maps") }).hold({ census: "stored" })).settings).toEqual(hiding);
     const empty = setup();
     expect((await empty.hold({ census: "stored" })).settings).toEqual({});
-    expect(empty.calls).toEqual(["chain", "stored"]);
+    expect(empty.calls).toEqual(["chain", "stored", "chain"]);
   });
 
   test("run: a stored check is used, an empty one too; with none, one runs now", async () => {
@@ -172,7 +172,7 @@ describe("step 5, connectors to hide", () => {
     expect([...t.calls, ...none.calls]).not.toContain("run");
     const first = setup();
     expect((await first.hold()).settings).toEqual(hiding);
-    expect(first.calls).toEqual(["chain", "stored", "run"]);
+    expect(first.calls).toEqual(["chain", "stored", "run", "chain"]);
   });
 
   test("a check that fails or is late hides nothing and the launch goes on", async () => {
@@ -247,41 +247,35 @@ describe("step 5, connectors to hide", () => {
 });
 
 describe("a server added to the file during a wait", () => {
-  /** The file gains `late` while `slow` is waited for; the clock moves by what each wait took. */
-  const adding = (slow: "version" | "census", tookMs: number) => {
-    let at = 0;
+  /** The file gains `late` while `slow` is waited for, however short that is. */
+  const adding = (slow: "version" | "stored" | "census" | "plugins") => {
     const chain = slow === "version" ? [entry("new", "pending-new")] : [];
-    const wait = () => {
-      at += tookMs;
-      chain.push(entry("late", "pending-new"));
-    };
+    const during = (what: typeof slow) => void (slow === what && chain.push(entry("late", "pending-new")));
     return setup({
-      chain,
-      clock: () => at,
       approvals: { chainFor: async () => [...chain] },
-      askVersion: async () => ((slow === "version" ? wait() : undefined), "2.1.350"),
-      census: { stored: async () => null, run: async () => ((slow === "census" ? wait() : undefined), record("maps")) },
+      askVersion: async () => (during("version"), "2.1.350"),
+      census: { stored: async () => (during("stored"), null), run: async () => (during("census"), record("maps")) },
+      config: { readPluginServersOnDisk: async () => (during("plugins"), [{ plugin: "maps", server: "plugin:maps:api" }]) },
     });
   };
 
-  test.each(["version", "census"] as const)("is held: the files are read again after the %s", async (slow) => {
-    const got = await adding(slow, 3_000).hold({ claudeVersion: null });
+  test.each(["version", "stored", "census", "plugins"] as const)("is held: the files are read again after the %s", async (slow) => {
+    const got = await adding(slow).hold({ claudeVersion: null });
     const names = slow === "version" ? ["new", "late"] : ["late"];
     expect(got).toMatchObject({ strict: false, settings: { disabledMcpjsonServers: names, deniedMcpServers: [{ serverName: "claude.ai maps" }] } });
     expect(got.pending.map((p) => p.name)).toEqual(names);
   });
 
-  test("with no real wait the files are read once", async () => {
-    let reads = 0;
-    const t = setup({ clock: () => 0, approvals: { chainFor: async () => ((reads += 1), [entry("new", "pending-new")]) } });
-    await t.hold({ claudeVersion: null });
-    expect(reads).toBe(1);
+  test("what is decided on is the last thing asked for, and each question is asked once", async () => {
+    const chains = [[], [entry("late", "pending-new")], [entry("late", "pending-new"), entry("later", "pending-new")]];
+    const t = setup({ stored: record("maps"), approvals: { chainFor: async () => (t.calls.push("chain"), chains.shift()!) } });
+    expect((await t.hold()).settings.disabledMcpjsonServers).toEqual(["late", "later"]);
+    expect(t.calls).toEqual(["chain", "stored", "chain", "version", "chain"]);
   });
 
   test("a file that becomes unreadable meanwhile starts the session strict", async () => {
-    let at = 0;
     const chains: (ClassifiedEntry[] | "unknown")[] = [[], "unknown"];
-    const t = setup({ clock: () => at, approvals: { chainFor: async () => chains.shift()! }, census: { stored: async () => null, run: async () => ((at += 200), record()) } });
+    const t = setup({ approvals: { chainFor: async () => chains.shift()! } });
     expect(await t.hold()).toMatchObject({ strict: true, reason: "unreadable" });
   });
 });

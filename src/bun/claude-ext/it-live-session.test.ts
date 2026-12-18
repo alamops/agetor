@@ -485,8 +485,11 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
 
   test("I1.8 an open sign-in keeps an idle session until it is finished or ten minutes have passed", async () => {
     const acct = account({ mcpServers: { mail: NEEDS_SIGN_IN } });
-    const [left, finished, control] = [await idleLive(acct), await idleLive(acct), await idleLive(acct)];
+    // A sign-in that is finished on an account ends the others of that account, so the one nobody finishes has its own.
+    const abandoned = account({ mcpServers: { mail: NEEDS_SIGN_IN } });
+    const [left, finished, control] = [await idleLive(abandoned), await idleLive(acct), await idleLive(acct)];
     for (const t of [left, finished]) await untilStatus(t, "mail", "needs-auth");
+    const askedToEnd = (t: Live): boolean => readRecords(DATA, t.hostId).some((r) => r.k === "cmd" && r.type === "stop");
     const { result, advance } = await withLongTimers(async () => {
       await ok(left, "POST", "/servers/mail/sign-in");
       return await ok<SignInStartResponse>(finished, "POST", "/servers/mail/sign-in");
@@ -506,9 +509,11 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     await askHost(finished, "auth-callback", { name: "mail", url: `${searchParams.get("redirect_uri")}?code=c-1&state=${searchParams.get("state")}` });
     await askHost(finished, "reconnect", { name: "mail" });
     await until(() => !hostAlive(finished), "the session with the finished sign-in to end", 30_000);
-    expect(hostAlive(left)).toBe(true);
 
-    advance(61_000);
+    // Nine minutes after it began nobody has asked it to end, and at ten the end of its time is what does.
+    await driver.reviewIdleSessions();
+    expect([askedToEnd(left), hostAlive(left), viewOf(left) !== undefined]).toEqual([false, true, true]);
+    expect(advance(61_000)).toBeGreaterThan(0);
     await until(() => !hostAlive(left), "the session with the abandoned sign-in to end", 30_000);
   });
 

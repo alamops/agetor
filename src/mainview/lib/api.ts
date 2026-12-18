@@ -1936,7 +1936,7 @@ export const api = {
    *  (both thrown as `ApiError`). `retry: false`. */
   runRetentionPass: () =>
     j<RetentionPassResult>("/db/retention/run", { method: "POST" }, { retry: false }),
-  listAgentCapabilities: (opts: { agent: string; workdir?: string | null; branch?: string; task?: string | null; signal?: AbortSignal }) => {
+  listAgentCapabilities: (opts: { agent: string; workdir?: string | null; branch?: string; task?: string | null; multiRepo?: boolean; signal?: AbortSignal }) => {
     // Slash commands/skills + MCP/skill/plugin extensions in one fetch. `agent`
     // is a harness id (built-ins use id-equals-kind, so "claude-code" / "codex"
     // still works). The server resolves to the harness via getByIdOrKind and
@@ -1946,11 +1946,15 @@ export const api = {
     // omitted/empty means "no workdir" rather than an empty-string one, same
     // convention as `listProjectFiles`'s `ref`. `task`: the id of a task with
     // several repositories, whose Claude session runs at its workspace root;
-    // the server looks that folder up itself.
+    // the server looks that folder up itself. `multiRepo`: the same before
+    // there is a task: its workspace root will be no repository, so what the
+    // session finds only from a repository's own folder is left out. Sent for
+    // every kind of agent; the server knows which ones it concerns.
     const q = new URLSearchParams({ agent: opts.agent });
     if (opts.workdir) q.set("workdir", opts.workdir);
     if (opts.branch) q.set("branch", opts.branch);
     if (opts.task) q.set("task", opts.task);
+    if (opts.multiRepo) q.set("multiRepo", "1");
     return j<{ commands: AvailableCommand[]; extensions: AvailableExtension[] }>(
       `/agent-discovery?${q.toString()}`,
       opts.signal ? { signal: opts.signal } : undefined,

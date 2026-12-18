@@ -100,7 +100,8 @@ export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>, c
       // The core's note says what the copy left out; the tab's own words only stand in for one it did not give.
       const said = result.note ? escapeFreeText(result.note) : await stackSwitchNote(result, context);
       if (notEverywhere) toast.warning(`${shownName} was switched to “${stateLabel(state)}”, but not yet on every account`, { description: said ?? undefined, duration: Infinity });
-      else if (said) toast.warning(`${shownName}: something is left to do`, { description: said });
+      // What it says can be something to do, or only what happened on another account.
+      else if (said) toast.warning(`${shownName}: the switch is saved`, { description: said });
     } catch (e) {
       // "Cancel" to what the stack's other accounts would lose: nothing was changed, as the user chose.
       if (!isClaudeExtDeclined(e)) {

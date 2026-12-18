@@ -1,5 +1,5 @@
 import { isImeKey } from "@/lib/ime-key";
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -49,6 +49,7 @@ import {
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
 import { antigravityClassOf, antigravityStartMode } from "@/lib/antigravity-ui";
 import { useConfirm } from "@/components/ui/confirm";
+import { hasDialogKeyboard } from "@/components/ui/dialog";
 import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
@@ -120,7 +121,7 @@ import { QueuedMessages } from "@/components/kanban/QueuedMessages";
 import { shouldPollBackgroundCommands } from "@/lib/background-commands";
 import { runIsReconnecting } from "@/lib/run-notes";
 import { openClaudeExt, useClaudeExtOverview } from "@/lib/claude-ext-store";
-import { managerBadge, managerButtonTitle } from "@/lib/claude-ext-view";
+import { managerSigns } from "@/lib/claude-ext-view";
 import { ClaudeExtNotice, ClaudeLinkActions } from "@/components/kanban/ClaudeExtNotice";
 import { focusHomeRef } from "@/components/claude-ext/focus-home";
 import { trustCardView } from "@/lib/trust-card";
@@ -242,6 +243,7 @@ import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue 
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@/lib/handoff-view";
 import { SpeedPicker } from "./SpeedPicker";
+import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
 
 /** Layers that own an Escape before the panel or its search bar do: a modal
@@ -320,6 +322,10 @@ export function capabilitiesTaskOf(task: Pick<Task, "id" | "multiRepo" | "reposi
 export const ACCOUNTS_LOADING_HINT = "The accounts are still loading. Try again in a moment.";
 /** Said when the manager was opened and the message kept, because a list that decides could not be read, see `routeManagerSlash`. */
 export const LISTS_UNREAD_HINT = "Nothing was sent: this task's commands or servers could not be read. The message is still here to try again.";
+/** Shown while a manager command waits for the lists that decide, see `routeManagerSlash`. */
+export const LOOKING_UP_HINT = "Looking up this command…";
+/** Said when the lists came and what was pressed was not there any more as it was pressed. */
+export const NOT_DONE_HINT = "Nothing was sent or opened: something changed while the command was looked up. Try again.";
 
 /** What the manager would have shown for a command, in the words of the note that says it does not (`ownCommandRunNote`). */
 const MANAGER_SCREEN: Record<ManagerTab, string> = {
@@ -1308,7 +1314,8 @@ function RunPanelBody({
   // always is, unlike a notice or a saved message that the visit used up.
   const managerButtonRef = useRef<HTMLButtonElement>(null);
   const openManager = (to: Partial<ManagerSlashTarget> = {}, returnTo: HTMLElement | null = managerButtonRef.current) => {
-    returnTo?.focus({ preventScroll: true });
+    // Not out of a question that was asked while the command was looked up: the manager opens beneath it.
+    if (returnTo && hasDialogKeyboard(returnTo)) returnTo.focus({ preventScroll: true });
     openClaudeExt({ scope: { task: task.id }, ...to });
   };
   /** The task id this render's async handlers should be writing state for.
@@ -1324,6 +1331,12 @@ function RunPanelBody({
    *  against `currentTaskIdRef.current` after every `await` before writing
    *  shared per-task state. */
   const currentTaskIdRef = useRef(task.id);
+  // Whether the panel is open: closing it takes this body away and leaves `currentTaskIdRef` as it was.
+  const mountedRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   // Agent-profile header chip: `resolveTaskProfileDisplay` gives the
   // deleted flag + summary (live profile until the task's first run — plan
   // D2 — else the frozen snapshot); `agentProfileForCard` resolves the
@@ -1664,8 +1677,8 @@ function RunPanelBody({
     setSending(false);
     setSendHint(null);
     setBacklogBusy(false);
-    // A slash command still routed for the task before does not hold this task's box, and the server names read for it are not this task's.
-    setRoutingSlash(false);
+    // The server names read for the task before are not this task's. A slash command still routed for a task is kept by its id
+    // (`routingSlashRef`): it holds that task's box, when it is shown again too, and no other.
     setKnownServers(null);
     setRebuildBusy(false);
     // fx-only busy flags (Resume / Cancel auto-resume buttons) — same per-task
@@ -1722,7 +1735,8 @@ function RunPanelBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `awaitStreamReady` is a new function every render and reads refs only.
   }, [task.id, claudeTask, archived]);
   const extOverview = useClaudeExtOverview(claudeTask && !archived && extTaskId === task.id ? task.id : null);
-  const extBadge = managerBadge(extOverview);
+  const extSigns = managerSigns(extOverview);
+  const extBadge = extSigns.badge;
 
   // Latest run for this task — drives the send button, indicator, and
   // JSONL rebuild target. Newest first in `runs`.
@@ -3711,6 +3725,8 @@ function RunPanelBody({
   // each mutation also updates this optimistically from the endpoint's returned
   // Task so the tray reacts immediately instead of waiting for the next poll.
   const [backlogItems, setBacklogItems] = useState<BacklogMessage[]>(task.backlog);
+  const backlogItemsRef = useRef(backlogItems);
+  backlogItemsRef.current = backlogItems;
   // Guards concurrent backlog mutations (and shares the send lock so a
   // "Send now" from the tray can't race a composer send).
   const [backlogBusy, setBacklogBusy] = useState(false);
@@ -4224,9 +4240,26 @@ function RunPanelBody({
     } else if (action === "save") void saveForLater();
   };
   // Held while the command list is read for one message, so a second press does not act twice. Kept by task
-  // (`holdSlashRouting`): a read still under way for the task shown before holds nothing of this one.
-  const [routingSlash, setRoutingSlash] = useState(false);
+  // (`holdSlashRouting`): a read still under way for the task shown before holds nothing of this one, and still holds its own
+  // when that one is shown again.
   const routingSlashRef = useRef(new Set<string>());
+  const [, redrawRouting] = useReducer((n: number) => n + 1, 0);
+  const routingSlash = routingSlashRef.current.has(task.id);
+  /** Holds the box and the saved messages of the task shown, which say so meanwhile. Null when they are held already. */
+  const holdRouting = (): (() => void) | null => {
+    const release = holdSlashRouting(routingSlashRef.current, task.id);
+    if (release === null) return null;
+    redrawRouting();
+    return () => {
+      release();
+      redrawRouting();
+    };
+  };
+  // Whether the panel is still open on a task: what was read for a press of that task has nowhere to land otherwise.
+  const showsTask = (taskId: string): boolean => mountedRef.current && currentTaskIdRef.current === taskId;
+  // A message on its way, or being saved: the latest render's, for what lands after a read.
+  const busyRef = useRef(false);
+  busyRef.current = sending || backlogBusy;
   /**
    * The task's own commands, read now for the message `text` (`routeManagerSlash`). Null also when the commands of one of the
    * task's repositories could not be read and no other one has the message's command: it may be that one's.
@@ -4263,18 +4296,22 @@ function RunPanelBody({
     const text = input;
     const refs = sendRefs;
     const taskId = task.id;
-    const release = holdSlashRouting(routingSlashRef.current, taskId);
+    const release = holdRouting();
     if (release === null) return;
-    setRoutingSlash(true);
     let target: SlashRoute;
     try {
       target = await routeManagerSlash(extensions, text, refs, readOwnCommands(text), readServerNames);
     } finally {
       release();
-      if (currentTaskIdRef.current === taskId) setRoutingSlash(false);
     }
-    // The box changed meanwhile, or another task is shown: what was pressed is not there any more.
-    if (currentTaskIdRef.current !== taskId || sendRef.current?.value !== text) return;
+    if (!showsTask(taskId)) return;
+    // Only what was pressed is acted on: the same text, still without a file (a line with a file is a message), and not a text
+    // that is being sent or saved by now.
+    if (inputRef.current !== text || sendRefsRef.current.length > 0 || busyRef.current) {
+      // An emptied box went somewhere by another button: there is nothing to try again.
+      if (inputRef.current.trim() || sendRefsRef.current.length > 0) setSendHint(NOT_DONE_HINT);
+      return;
+    }
     if (target === "wait") {
       setSendHint(ACCOUNTS_LOADING_HINT);
       return;
@@ -4303,6 +4340,14 @@ function RunPanelBody({
   useEffect(() => {
     if (extensions !== "loading") setSendHint((hint) => (hint === ACCOUNTS_LOADING_HINT ? null : hint));
   }, [extensions]);
+  /** Empties the box of a message that went. A file attached while it was on its way did not go with it, and stays. */
+  const emptyComposer = (sent: readonly TaskReference[]): void => {
+    const gone = new Set(sent.map((r) => r.path));
+    const kept = sendRefsRef.current.filter((r) => !gone.has(r.path));
+    sendRefsRef.current = kept;
+    onComposerChange("");
+    setSendRefs(kept);
+  };
   const sendNow = async (clears: Promise<unknown>[]) => {
     const line = input.trim();
     if (!line && !sendRefs.length) return;
@@ -4331,9 +4376,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          sendRefsRef.current = [];
-          onComposerChange("");
-          setSendRefs([]);
+          emptyComposer(sendRefs);
         }
         // The composer is now empty — clear the persisted draft so it can't
         // resurrect on next open. Cancel any pending autosave first, then
@@ -4425,9 +4468,7 @@ function RunPanelBody({
       const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
-        sendRefsRef.current = [];
-        onComposerChange("");
-        setSendRefs([]);
+        emptyComposer(sendRefs);
         // Stashed into the backlog — clear the draft slot so it doesn't also
         // resurrect in the composer on next open. Cancel any pending autosave
         // first, then bump the write generation before firing the clear so an
@@ -4464,17 +4505,21 @@ function RunPanelBody({
     }
     if (candidate && !sending && !backlogBusy) {
       const routedTaskId = task.id;
-      const release = holdSlashRouting(routingSlashRef.current, routedTaskId);
+      const release = holdRouting();
       if (release === null) return;
-      setRoutingSlash(true);
       let manager: SlashRoute;
       try {
         manager = await routeManagerSlash(extensions, item.text, item.references, readOwnCommands(item.text), readServerNames);
       } finally {
         release();
-        if (currentTaskIdRef.current === routedTaskId) setRoutingSlash(false);
       }
-      if (currentTaskIdRef.current !== routedTaskId) return;
+      if (!showsTask(routedTaskId)) return;
+      // Only the message that was pressed, as it was: one changed or deleted meanwhile (here, or by the CLI) is not used up.
+      const now = backlogItemsRef.current.find((m) => m.id === item.id);
+      if (now === undefined || appendReferences(now.text, now.references) !== appendReferences(item.text, item.references) || busyRef.current) {
+        setSendHint(NOT_DONE_HINT);
+        return;
+      }
       if (isUnreadList(manager)) {
         openManager(manager.unread);
         setSendHint(LISTS_UNREAD_HINT);
@@ -4569,7 +4614,7 @@ function RunPanelBody({
     const sentTaskId = task.id;
     setBacklogBusy(true);
     setSendHint(null);
-    const prev = backlogItems;
+    const prev = backlogItemsRef.current;
     setBacklogItems((p) => p.filter((m) => m.id !== itemId)); // optimistic
     try {
       const updated = await api.deleteBacklogItem(sentTaskId, itemId);
@@ -4977,7 +5022,14 @@ function RunPanelBody({
     setPrompt: setInput,
     setReferences: setSendRefs,
     onReport: setSendHint,
+    mayLand: (items) => showsTask(task.id) || notAttached(items.map((i) => i.ref)),
   });
+  /** Says that files whose upload or picker ended after a switch were not attached: the box shown then is another task's. */
+  const notAttached = (refs: readonly TaskReference[]): false => {
+    const names = refs.map((r) => escapeCapped(refBasename(r.path), 80)).join(", ");
+    if (names) toast.warning(`${names} ${refs.length === 1 ? "was" : "were"} not attached: its task was closed or left in the meantime. Open the task and attach ${refs.length === 1 ? "the file" : "the files"} again.`);
+    return false;
+  };
   // Which tree the `@` file popover lists/validates against — derived via
   // the shared `fileScopeForTask` (src/shared/file-scope.ts), the single
   // source of truth for this rule across the webview, TUI and CLI. Declared
@@ -5132,14 +5184,8 @@ function RunPanelBody({
     setSendDragging(false);
     if (!canSend) return;
     setSendHint(null);
-    // Captured before the first await — see `currentTaskIdRef`'s doc comment.
-    // `capture.handleResult` writes into this composer's `setInput`/
-    // `setSendRefs`/`setSendHint`, which belong to whichever task is
-    // currently displayed — not necessarily the one the drop happened on.
-    const sentTaskId = task.id;
-    const result = await captureDroppedOrPastedItems(e.dataTransfer, { kind: "drop" });
-    if (currentTaskIdRef.current !== sentTaskId) return;
-    capture.handleResult(result);
+    // This render's `capture` asks whether this render's task is still shown (`mayLand`).
+    capture.handleResult(await captureDroppedOrPastedItems(e.dataTransfer, { kind: "drop" }));
   };
 
   // Captured as a local const (not read inline) so its narrowing to non-null
@@ -5364,7 +5410,7 @@ function RunPanelBody({
               count is what waits for the user, or, muted, the servers that are
               just not connected; the tooltip says it in words. */}
           {claudeTask && (
-            <Tooltip align="end" label={managerButtonTitle(extOverview)}>
+            <Tooltip align="end" label={extSigns.title}>
               <Button
                 ref={managerButtonRef}
                 size="icon"
@@ -5700,7 +5746,9 @@ function RunPanelBody({
           runs: runs.length,
         }}
         changesDot={!!activeGitStatus && !activeGitStatus.ignored && (activeGitStatus.hasChanges || activeGitStatus.ahead > 0)}
-        waiting={interactions.length > 0 || extBadge?.tone === "warning"}
+        waiting={interactions.length > 0 || extSigns.waiting > 0}
+        // On the Conversation tab the extensions' notice is in view and says it itself.
+        waitingSaid={interactions.length === 0 && panelTab === "conversation"}
       />
 
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -6166,7 +6214,7 @@ function RunPanelBody({
             onTextInserted={noteTextInserted}
             agent={task.agent}
             references={sendRefs}
-            onReferencesChange={setSendRefs}
+            onReferencesChange={(refs) => (showsTask(task.id) ? setSendRefs(refs) : void notAttached(refs.filter((r) => !sendRefsRef.current.includes(r))))}
             setReferences={setSendRefs}
             textareaRef={sendRef}
             capture={capture}
@@ -6451,7 +6499,7 @@ function RunPanelBody({
                 else if (action !== "nothing") void send();
               }
             }}
-            hint={sendHint}
+            hint={routingSlash ? LOOKING_UP_HINT : sendHint}
             // Keeps this dock's hint paragraph's rendered class list
             // byte-identical to before `hintClassName` existed on
             // `PromptComposer` (see that prop's doc).
@@ -6914,6 +6962,8 @@ function BacklogItemRow({
             <button
               type="button"
               className={BACKLOG_ICON_BTN}
+              // A message on its way is used up when it arrives, and an edit begun meanwhile with it.
+              disabled={busy}
               onClick={onStartEdit}
               aria-label="Edit"
             >
@@ -7252,6 +7302,7 @@ function TaskPanelTabs({
   counts,
   changesDot,
   waiting,
+  waitingSaid,
 }: {
   tab: TaskPanelTab;
   onSelect: (tab: TaskPanelTab) => void;
@@ -7261,6 +7312,8 @@ function TaskPanelTabs({
   /** A card waits on the person, or the extensions' notice has something for
    *  them (marks Conversation, where both are). */
   waiting: boolean;
+  /** What waits is already read out where it is: the dot has no words of its own. */
+  waitingSaid: boolean;
 }) {
   const refs = useRef<Partial<Record<TaskPanelTab, HTMLButtonElement | null>>>({});
   const move = (next: TaskPanelTab) => {
@@ -7298,7 +7351,7 @@ function TaskPanelTabs({
           >
             {TASK_PANEL_TAB_LABEL[t]}
             {t === "conversation" && waiting && (
-              <span className="size-1.5 rounded-full bg-warning" aria-label="waiting for you" />
+              <span className="size-1.5 rounded-full bg-warning" data-testid="task-panel-waiting-dot" {...(waitingSaid ? { "aria-hidden": true } : { "aria-label": "waiting for you" })} />
             )}
             {t === "changes" && changesDot && (
               <span className="size-1.5 rounded-full bg-warning" aria-label="uncommitted or unpushed work" />

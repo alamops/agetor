@@ -46,8 +46,8 @@ async function until(what: string, ok: () => boolean): Promise<void> {
 }
 
 const row = (name: string, status: McpConnectionStatus, scope = "user"): McpStatusRow => ({ name, status, scope });
-const entry = (name: string, state: ClassifiedEntry["state"], o: { folder?: string; entry?: unknown } = {}): ClassifiedEntry => ({
-  folder: o.folder ?? "/work/t", fileKey: o.folder ?? "/repo", name, entry: o.entry ?? { command: name }, fingerprint: `fp-${name}`, state,
+const entry = (name: string, state: ClassifiedEntry["state"], o: { folder?: string; entry?: unknown; fileKey?: null } = {}): ClassifiedEntry => ({
+  folder: o.folder ?? "/work/t", fileKey: o.fileKey === null ? null : (o.folder ?? "/repo"), name, entry: o.entry ?? { command: name }, fingerprint: `fp-${name}`, state,
 });
 
 class FakeSession implements ExtSession {
@@ -70,6 +70,7 @@ class FakeSession implements ExtSession {
     readonly kind: "live" | "child" = "live",
     readonly harnessId = "acc",
     readonly repoKey: string | null = "/repo",
+    readonly repoUnknown = false,
   ) {}
 
   async call<T>(op: ClaudeExtOp): Promise<T> {
@@ -333,7 +334,7 @@ describe("the overview (§3.12)", () => {
   test("the project servers may come from a read a few seconds old", async () => {
     const w = world();
     await w.view();
-    expect(w.chainAsked).toEqual([{ recentMs: 5_000 }]);
+    expect(w.chainAsked).toEqual([{ recentMs: 5_000, taskId: "t" }]);
   });
 
   test("a folder that cannot be read for a moment does not take a pending server away", async () => {
@@ -345,6 +346,14 @@ describe("the overview (§3.12)", () => {
       expect((await w.view()).pending).toHaveLength(1);
     }
     w.chain = [];
+    expect((await w.view()).pending).toEqual([]);
+  });
+
+  test("while git cannot say the repository, no server the user approved turns into one that waits for an answer", async () => {
+    const w = world();
+    w.chain = [entry("docs", "approved")];
+    expect((await w.view()).pending).toEqual([]);
+    w.chain = [entry("docs", "pending-new", { fileKey: null })];
     expect((await w.view()).pending).toEqual([]);
   });
 
@@ -549,6 +558,13 @@ describe("noteStatus", () => {
     expect(w.marks).toEqual([["acc", "/repo", ["a", "b"]]]);
     await w.note([...rows, row("c", "connected")]);
     expect(w.marks).toHaveLength(2);
+  });
+
+  test("while git cannot say the repository, only the servers that belong to none are recorded", async () => {
+    const w = world();
+    w.session = new FakeSession("t", "live", "acc", null, true);
+    await w.note([row("docs", "connected", "project"), row("mine", "connected", "local"), row("everywhere", "connected", "user")]);
+    expect(w.marks).toEqual([["acc", "", ["everywhere"]]]);
   });
 
   test("an account that was removed and made again is recorded again; another one is not", async () => {

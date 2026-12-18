@@ -46,13 +46,14 @@ import {
 import { isValidMcpServerName, parseClaudeMcpAddLine, parseMcpJsonPaste } from "../../shared/claude-ext-parse.ts";
 import { PIPELINE_MCP_SERVER_NAME } from "../../shared/pipeline.ts";
 import type { Harness, Task } from "../../shared/types.ts";
+import { isRepository } from "../claude-trust.ts";
 import { discoveryFs } from "../discovery-fs.ts";
 import { extProbeCwd } from "../discovery/probe-cwd.ts";
 import { claudeJsonDirFor } from "../harness-config-root.ts";
 import type { ProcessTable } from "../host/process-tree.ts";
-import { taskDirLexists, taskDirRealpath } from "../task-dir-fs.ts";
+import { taskDirRealpath } from "../task-dir-fs.ts";
 import { maySignIn } from "./account.ts";
-import { connectsLive } from "./approvals.ts";
+import { connectsLive, NO_REPOSITORY, unjudged } from "./approvals.ts";
 import { strictReasonOf } from "./launch-hold.ts";
 import { cliFolderFor, type SpawnedCommand, type WatchedCli } from "./claude-cli.ts";
 import {
@@ -61,9 +62,12 @@ import {
   openServerCommand,
   openServerEdit,
   ServerEditTooBig,
+  UnreadServerEdits,
   serverEditsRunning,
+  serversHomeOf,
   settleServerEdits,
   withServerFileLock,
+  type CommandNotes,
   type JournalDeps,
   type LeftoverEdit,
   type OpenEdit,
@@ -278,8 +282,9 @@ function serverPrediction(scope: ExtConfigScope, repo: string | null | undefined
   };
 }
 
-/** What a switch does to the first account's `.claude.json`: Claude files it in the repository's on/off lists. */
-function switchPrediction(repoKey: string, name: string, enabled: boolean): AccountWriteOptions {
+/** What a switch does to the first account's `.claude.json`: Claude files it in the repository's on/off lists. `repoKey` null: not known, as above. */
+function switchPrediction(repoKey: string | null, name: string, enabled: boolean): AccountWriteOptions {
+  if (repoKey === null) return { touched: [".claude.json"] };
   return {
     predict: {
       ".claude.json": (doc) => {
@@ -463,8 +468,11 @@ interface ListInput {
   stored: { user: Json; local: Json };
   /** On a stack's backup: the entries it has and the first account has not. Null elsewhere. */
   own: { user: Json; local: Json } | null;
-  /** Edits of these accounts whose old entry the last start could not put back. */
-  leftovers: LeftoverEdit[];
+  /**
+   * Edits of these accounts whose old entry the last start could not put back. `moved`: the account keeps its servers in another
+   * folder now, so no start does.
+   */
+  leftovers: (LeftoverEdit & { moved?: boolean })[];
   realCwd: string;
   pipelineStep: boolean;
 }
@@ -506,6 +514,9 @@ function buildRows(input: ListInput): ServerRow[] {
   const picked = new Set((census?.hidden ?? []).filter((h) => h.picked).map((h) => h.connector));
   /** The plugin servers a connector was picked for: what a clear-pick names. */
   const pickedFor = (connector: string): string[] => (census?.hidden ?? []).filter((h) => h.picked && h.connector === connector).map((h) => h.server);
+
+  /** Why a server waits with nothing to decide: no answer can be looked up or kept for it now. */
+  const undecidable = (entries: readonly ClassifiedEntry[]): string | undefined => (unjudged(entries) ? NO_REPOSITORY : undefined);
 
   const out: ServerRow[] = [];
   const shownEntries = new Set<ClassifiedEntry>();
@@ -557,6 +568,8 @@ function buildRows(input: ListInput): ServerRow[] {
         running.sourceLabel = entry.folder;
         if (entry.folder === realCwd) running.scope = "project";
         mayStart = entries.every((e) => e.state === "approved");
+        const why = undecidable(entries);
+        if (why !== undefined) running.error = running.error === undefined ? why : `${why}\n${running.error}`;
         if (mayStart) {
           if (entry.folder === realCwd) running.config = redactMcpConfig(entry.entry);
           actions.push(...fileActions(entry));
@@ -616,6 +629,7 @@ function buildRows(input: ListInput): ServerRow[] {
         config: redactMcpConfig(e.entry),
         toolCount: null,
         project: info,
+        ...(e.fileKey === null ? { error: NO_REPOSITORY } : {}),
         // A held server offers the decision and nothing else.
         actions: [...(e.state === "approved" ? fileActions(e) : []), ...decisions(e)],
       });
@@ -655,8 +669,10 @@ function buildRows(input: ListInput): ServerRow[] {
   for (const l of input.leftovers) {
     const there = isStored(l) ? out.find((r) => r.scope === l.scope && r.name === l.name) : undefined;
     if (there) {
+      // Of which repository it is a copy is not known, or it is of the folder the account had: nothing says it is of this server.
+      if (l.ranIn !== undefined || l.moved) continue;
       const why = l.kind === "edit"
-        ? `Agetor did not see an edit of "${l.name}" end. Check that this is the entry you want. Its old entry is kept in ${l.file} until Agetor starts again.`
+        ? `Agetor did not see an edit of "${l.name}" end. Check that this is the entry you want. Its old entry is kept in ${l.file} until a start of Agetor has looked at it.`
         : `A Claude Code command of an earlier change of "${l.name}" was not seen to end, so it may still change this server. Agetor looks again when you change the server or Agetor starts again.${l.kind === "taken-over" ? ` A copy of this entry is in ${l.file} until then.` : ""}`;
       there.error = there.error === undefined ? why : `${why}\n${there.error}`;
       continue;
@@ -665,11 +681,16 @@ function buildRows(input: ListInput): ServerRow[] {
     if (l.kind === "command") continue;
     // Remove drops the copy, so the entry does not come back at the next start. A backup's own edit is that account's to remove.
     const own = l.harnessId !== (input.context.stack?.writeAccount ?? input.context.harnessId);
+    const what = l.ranIn !== undefined
+      ? `An edit of "${l.name}" in ${l.ranIn} did not end in sight, and git could not say which repository that folder belongs to, so whether the server is still stored there is not known.`
+      : l.kind === "edit"
+        ? `An edit of "${l.name}" stopped half way, and its old entry is not back.`
+        : `A Claude Code command of an earlier change of "${l.name}" may have taken its entry away after an edit of it had ended.`;
     out.push({
       name: l.name, source: l.scope, sourceLabel: SCOPE_LABELS[l.scope], scope: null, status: "failed", config: null, toolCount: null,
-      error: `${l.kind === "edit"
-        ? `An edit of "${l.name}" stopped half way, and its old entry is not back.`
-        : `A Claude Code command of an earlier change of "${l.name}" may have taken its entry away after an edit of it had ended.`} A copy of it is in ${l.file}. Agetor tries to put it back when it starts again, unless you remove it.`,
+      error: `${what} A copy of it is in ${l.file}. ${l.moved
+        ? "The account keeps its servers in another folder now, so Agetor does not put it back: remove it once you need the copy no longer."
+        : "Agetor tries to put it back at a start, once no command of that edit can still run, unless you remove it."}`,
       ...(own ? { own: true as const } : {}),
       actions: ["remove"],
     });
@@ -714,6 +735,8 @@ export function makeServers(deps: ServersDeps): Servers {
     if (!harness) throw new ExtError("not-found", "That account no longer exists");
     return harness;
   }
+
+  const taskIdOf = (scope: ExtScope): string | undefined => ("task" in scope ? scope.task : undefined);
 
   async function taskOf(scope: ExtScope): Promise<Task | null> {
     if (!("task" in scope)) return null;
@@ -772,10 +795,14 @@ export function makeServers(deps: ServersDeps): Servers {
     const neutral = session.cwd === extProbeCwd();
     const [{ user, local }, chain] = await Promise.all([
       (neutral ? Promise.resolve(null) : resolveFolder(session.cwd)).then((real) => storedDefinitions(session.harnessId, session, real ?? session.cwd)),
-      neutral ? [] : harnessOf(session.harnessId).then((h) => approvals.chainFor(session.cwd, h, o)).catch(() => []),
+      neutral ? [] : harnessOf(session.harnessId).then((h) => approvals.chainFor(session.cwd, h, { ...o, taskId: session.taskId })).catch(() => []),
     ]);
+    // Not known which repository's servers are the session's: a secret of any one of that name is taken out.
+    const anyRepository = !neutral && session.repoUnknown === true
+      ? Object.values(member(await harnessOf(session.harnessId).then(accountJson, () => null), "projects")).map((p) => member(p, "mcpServers"))
+      : [];
     return (name) => {
-      const own = [user, local].flatMap((at) => (Object.hasOwn(at, name) ? [at[name]] : []));
+      const own = [user, local, ...anyRepository].flatMap((at) => (Object.hasOwn(at, name) ? [at[name]] : []));
       const repository = Array.isArray(chain) ? chain.filter((e) => e.name === name).map((e) => e.entry) : [];
       return [...own, ...repository].flatMap((d) => mcpSecretValues(d));
     };
@@ -828,7 +855,7 @@ export function makeServers(deps: ServersDeps): Servers {
     const realCwd = inFolder ? ((await resolveFolder(session.cwd)) ?? session.cwd) : session.cwd;
     const writeAccount = context.stack?.writeAccount ?? harness.id;
     const [chain, census, stored, mine] = await Promise.all([
-      inFolder ? approvals.chainFor(session.cwd, harness) : null,
+      inFolder ? approvals.chainFor(session.cwd, harness, { taskId: session.taskId }) : null,
       deps.census.stored(harness.id),
       storedDefinitions(writeAccount, session, realCwd),
       writeAccount === harness.id ? null : storedDefinitions(harness.id, session, realCwd),
@@ -838,12 +865,16 @@ export function makeServers(deps: ServersDeps): Servers {
     const own = mine && { user: only(mine.user, stored.user), local: only(mine.local, stored.local) };
     // Edits of another task's folder belong to its list, and one whose folder is gone to nobody's (recovery drops it). One of
     // "Only me, this repository" belongs to the repository, which every worktree of it shares.
+    const accounts = new Map([[harness.id, harness], [writeAccount, writeAccount === harness.id ? harness : await harnessOf(writeAccount)]]);
     const leftovers = leftoverServerEdits(
       deps.dataDir,
-      [...new Set([writeAccount, harness.id])],
+      [...accounts.keys()],
       inFolder ? [...new Set([realCwd, session.cwd])] : [],
       inFolder && session.repoKey !== null ? [session.repoKey] : [],
-    );
+    ).map((l) => {
+      const account = accounts.get(l.harnessId);
+      return { ...l, moved: l.home !== undefined && account !== undefined && l.home !== serversHomeOf(account) };
+    });
     const answered: ExtContext = {
       ...context,
       answeredBy: session.kind,
@@ -874,16 +905,19 @@ export function makeServers(deps: ServersDeps): Servers {
     harness: Harness;
     scope: ExtConfigScope;
     cwd: string | undefined;
+    /** For `local`, what `repoOf` answered: the key its servers are filed under, null when that could not be told. */
+    repo?: string | null;
   }
   /** Told of each command a change starts, before it is awaited, so a later start can wait for one that outlives this core. */
   type OnSpawn = (id: SpawnedCommand) => Promise<void>;
   /** The change's file, told of each of its commands before it starts and once it runs (`WatchedCli`). */
-  type Watch = { beforeSpawn: () => Promise<void>; onSpawn: OnSpawn };
+  type Watch = { beforeSpawn: () => Promise<void>; onSpawn: OnSpawn; onExit: (pid: number) => void };
+  const watchOf = (notes: CommandNotes): Watch => ({ beforeSpawn: notes.noteSpawning, onSpawn: notes.noteCommand, onExit: notes.noteExit });
 
   /** A command that could not be run at all is an answer like a failed one: an edit has an entry to put back. */
   async function claude(
     at: Place,
-    a: { args: string[]; stdin?: string; env?: Record<string, string>; secrets: string[]; restores?: boolean; onSpawn?: OnSpawn; beforeSpawn?: () => Promise<void> },
+    a: { args: string[]; stdin?: string; env?: Record<string, string>; secrets: string[]; restores?: boolean } & Partial<Watch>,
   ): Promise<CliResult> {
     try {
       return await cli.run(at.harness, { ...a, ...(at.cwd === undefined ? {} : { cwd: at.cwd }) });
@@ -893,7 +927,11 @@ export function makeServers(deps: ServersDeps): Servers {
     }
   }
 
-  const readStored = (at: Place, name: string): Promise<unknown> => deps.config.readStoredServer(at.harness, at.scope, name, at.cwd);
+  /** Null: there is none. Throws when that could not be told: never "there is none", which a change would go on from. */
+  async function readStored(at: Place, name: string): Promise<unknown> {
+    if (at.scope === "local" && at.repo === null) throw repositoryUnknown(name, "Not read");
+    return deps.config.readStoredServer(at.harness, at.scope, name, at.cwd, at.repo ?? undefined);
+  }
 
   /** The one way a definition is stored: on stdin, and a client secret in the environment. */
   async function store(
@@ -919,27 +957,22 @@ export function makeServers(deps: ServersDeps): Servers {
 
   const secretsOf = (...values: unknown[]): string[] => values.flatMap((v) => (typeof v === "string" ? [v] : v === undefined ? [] : mcpSecretValues(v)));
 
-  /** Whether no folder from `cwd` up has a `.git`: git naming no repository for it is then an answer, not a lookup that failed. */
-  async function outsideRepository(cwd: string): Promise<boolean> {
-    const real = await resolveFolder(cwd);
-    if (real === null) return false;
-    const up = [real];
-    for (let parent = path.dirname(real); parent !== up.at(-1); parent = path.dirname(parent)) up.push(parent);
-    return (await Promise.all(up.map((dir) => taskDirLexists(path.join(dir, ".git"))))).every((there) => there === false);
-  }
-
   /**
    * The main checkout a server of "Only me, this repository" is filed under, which is what its edit's copy belongs to: every
-   * worktree of the repository shares it. The folder itself outside a repository; null when git could not say, asked twice;
-   * undefined for the other scopes.
+   * worktree of the repository shares it. The folder itself where it certainly has no repository; null when git could not say,
+   * asked twice, and Agetor does not know it either; undefined for the other scopes.
    */
-  async function repoOf(to: ExtConfigScope, cwd: string | undefined): Promise<string | null | undefined> {
+  async function repoOf(to: ExtConfigScope, cwd: string | undefined, scope: ExtScope): Promise<string | null | undefined> {
     if (to !== "local" || cwd === undefined) return undefined;
-    const ask = (): Promise<string | undefined> => deps.config.resolveRepoRoots(cwd).then((roots) => roots?.main, () => undefined);
-    const main = await ask();
-    if (main !== undefined) return main;
-    return (await outsideRepository(cwd)) ? cwd : ((await ask()) ?? null);
+    const ask = () => deps.config.resolveRepoRoots(cwd, { known: true, taskId: taskIdOf(scope) }).catch(() => "unknown" as const);
+    const first = await ask();
+    const said = first === "unknown" ? await ask() : first;
+    return said === "unknown" ? null : isRepository(said) ? said.main : cwd;
   }
+
+  /** For a change that begins from what is stored: without the repository, what a read finds or misses says nothing. */
+  const repositoryUnknown = (name: string, refusal: string): ExtError =>
+    new ExtError("ext-changed", `${refusal}: git could not say which repository this folder belongs to, so which "${name}" is stored for it is not known. Nothing was changed; try again.`);
 
   /**
    * The names of `names` that are stored in another scope too, for the account and folders of `scope`. A reload keeps the copy a
@@ -954,7 +987,7 @@ export function makeServers(deps: ServersDeps): Servers {
         continue;
       }
       const cwd = await folderFor(scope, other, context).catch(() => null);
-      if (cwd) places.push({ harness, scope: other, cwd });
+      if (cwd) places.push({ harness, scope: other, cwd, repo: await repoOf(other, cwd, scope) });
     }
     const found: string[] = [];
     for (const name of names) {
@@ -970,11 +1003,11 @@ export function makeServers(deps: ServersDeps): Servers {
    * have. `copy`: what the copy to the stack's other accounts did; null when none followed.
    */
   async function onAccount<T>(
-    context: ExtContext, own: boolean, to: ExtConfigScope, name: string, cwd: string | undefined, opts: AccountWriteOptions,
+    context: ExtContext, own: boolean, to: ExtConfigScope, name: string, at: Pick<Place, "cwd" | "repo">, opts: AccountWriteOptions,
     work: (account: string) => Promise<T>,
   ): Promise<{ result: T; copy: CopyOutcome | null }> {
     if (!own) {
-      const { result, ...copy } = await deps.accountWrite.withCopy(context.harnessId, ({ writeAccount }) => withServerFileLock(to, cwd, () => work(writeAccount)), opts);
+      const { result, ...copy } = await deps.accountWrite.withCopy(context.harnessId, ({ writeAccount }) => withServerFileLock(to, at.cwd, () => work(writeAccount)), opts);
       return { result, copy };
     }
     const first = context.stack?.writeAccount;
@@ -982,7 +1015,7 @@ export function makeServers(deps: ServersDeps): Servers {
     if (to === "project") throw invalid("A repository's server belongs to no account.");
     const firstHarness = await harnessOf(first);
     // The next copy would put the first account's over it.
-    if ((await readStored({ harness: firstHarness, scope: to, cwd }, name)) !== null) {
+    if ((await readStored({ harness: firstHarness, scope: to, ...at }, name)) !== null) {
       throw new ExtError("ext-changed", `"${name}" is stored on ${firstHarness.label}, the stack's first account, too. Change it there.`);
     }
     return { result: await deps.lockAccount(context.harnessId, () => work(context.harnessId)), copy: null };
@@ -999,13 +1032,13 @@ export function makeServers(deps: ServersDeps): Servers {
     let unseen = false;
     let replaced: string[] = [];
     const failure = (): string => (failed.length === 1 ? failed[0]!.error : failed.map((f) => `${f.name}: ${f.error}`).join("\n"));
-    const repo = await repoOf(asked.scope, cwd);
+    const repo = await repoOf(asked.scope, cwd, scope);
     const settled = new Set((await Promise.all(asked.servers.map((s) => settleEarlier(context, false, asked.scope, cwd, repo, s.name)))).flatMap((s) => [...s]));
     const predicted = serverPrediction(asked.scope, repo, asked.servers.map((s) => [s.name, () => s.definition]));
     const copy: CopyOutcome = await deps.accountWrite.withCopy(context.harnessId, ({ writeAccount }) => withServerFileLock(asked.scope, cwd, async () => {
-      const at: Place = { harness: await harnessOf(writeAccount), scope: asked.scope, cwd };
+      const at: Place = { harness: await harnessOf(writeAccount), scope: asked.scope, cwd, repo };
       for (const server of asked.servers) {
-        const key = keyFor(at, server.name, repo);
+        const key = keyFor(at, server.name);
         const res = await refuseWhileRunning(key, settled, "Not added")
           .then(() => traced(key, "Not added", (watch) => store(at, server, clientSecret, secretsOf(server.definition, clientSecret), { watch })))
           .catch((err: unknown): CliResult => {
@@ -1013,8 +1046,15 @@ export function makeServers(deps: ServersDeps): Servers {
             throw err;
           });
         // The new entry is what the user decided last: an old one that an edit of the name left must not come back.
-        if (res.ok) dropServerEdits(deps.dataDir, key);
-        if (res.ok) added.push(server.name);
+        if (res.ok) {
+          try {
+            dropServerEdits(deps.dataDir, key);
+          } catch (err) {
+            // The server is stored, and a start puts nothing back for a name that is.
+            warn("what earlier changes of a server left could not be read after it was added", err);
+          }
+          added.push(server.name);
+        }
         else failed.push({ name: server.name, error: res.unknown ? withCheck(res.message) : res.message });
         unseen ||= !res.ok && res.unknown === true;
       }
@@ -1031,26 +1071,31 @@ export function makeServers(deps: ServersDeps): Servers {
 
   /**
    * Removes an entry. Done as well when Claude did not say so but the entry is gone. Throws when the entry is still there: an
-   * `OutcomeUnknown` when nobody saw the command end, for then it may still take the entry away.
+   * `OutcomeUnknown` when nobody saw the command end, for then it may still take the entry away, and when what is stored after
+   * it could not be read.
    */
   async function removeEntry(at: Place, name: string, secrets: string[], watch?: Watch): Promise<void> {
     const res = await claude(at, { args: ["mcp", "remove", name, "--scope", at.scope], secrets, ...(watch ?? {}) });
-    if (res.ok || (await readStored(at, name)) === null) return;
-    throw res.unknown ? new OutcomeUnknown(res.message) : claudeFailed(res.message);
+    if (res.ok) return;
+    const there = await readStored(at, name).then((v) => v !== null, () => "unknown" as const);
+    if (there === false) return;
+    throw res.unknown || there === "unknown" ? new OutcomeUnknown(res.message) : claudeFailed(res.message);
   }
 
   const notStored = (name: string, scope: ExtConfigScope, harness: Harness): ExtError =>
     new ExtError("not-found", `There is no server "${name}" under "${SCOPE_LABELS[scope]}"${scope === "project" ? "" : ` on ${harness.label}`}.`);
 
   const journal: JournalDeps = { dataDir: deps.dataDir, table: deps.processTable, commandWaitMs: deps.commandWaitMs };
-  const keyFor = (at: Place, name: string, repo: string | null | undefined): ServerKey => ({ harnessId: at.harness.id, scope: at.scope, cwd: at.cwd, repo, name });
+  const keyFor = (at: Place, name: string): ServerKey => ({ harnessId: at.harness.id, scope: at.scope, cwd: at.cwd, repo: at.repo, name, home: serversHomeOf(at.harness) });
 
   /**
    * Before a change of a server takes its locks: a `claude mcp` command an earlier change of it left running when its core stopped
    * would still change what is stored, so it is waited for and ended. `own`: as in `onAccount`, which picks the account again.
    */
-  const settleEarlier = (context: ExtContext, own: boolean, scope: ExtConfigScope, cwd: string | undefined, repo: string | null | undefined, name: string): Promise<SettledEdits> =>
-    settleServerEdits(journal, { harnessId: own ? context.harnessId : (context.stack?.writeAccount ?? context.harnessId), scope, cwd, repo, name });
+  const settleEarlier = async (context: ExtContext, own: boolean, scope: ExtConfigScope, cwd: string | undefined, repo: string | null | undefined, name: string): Promise<SettledEdits> => {
+    const harness = await harnessOf(own ? context.harnessId : (context.stack?.writeAccount ?? context.harnessId));
+    return settleServerEdits(journal, keyFor({ harness, scope, cwd, repo }, name));
+  };
 
   /**
    * Runs the one command of a Remove or an Add (`work`) with a trace of it in the data folder, for it can outlive this core. Throws
@@ -1064,28 +1109,37 @@ export function makeServers(deps: ServersDeps): Servers {
     });
     try {
       begun?.();
-      return await work({ beforeSpawn: trace.noteSpawning, onSpawn: trace.noteCommand });
+      return await work(watchOf(trace));
     } finally {
       await trace.done();
     }
   }
 
+  const unreadEdits = (err: unknown, name: string, refusal: string): ExtError => {
+    warn("what earlier changes of a server left could not be read", err);
+    const where = err instanceof UnreadServerEdits ? `${err.path}, where it keeps what an earlier change of a server left` : "what earlier changes of servers left";
+    return new NotStarted("ext-changed", `${refusal}: Agetor could not read ${where}, so whether one of "${name}" still waits is not known. Nothing was changed; try again, or make it readable for your user.`);
+  };
+
   /** A Remove and an Add hold no entry to put back, so neither can take over a command that may still change the server. */
   async function refuseWhileRunning(key: ServerKey, settled: SettledEdits, refusal: string): Promise<void> {
-    const earlier = await serverEditsRunning(journal, key, settled);
+    const earlier = await serverEditsRunning(journal, key, settled).catch((err: unknown) => {
+      throw unreadEdits(err, key.name, refusal);
+    });
     if (earlier.commands.length === 0 && earlier.spawning === null) return;
     const pids = earlier.commands.map((c) => c.pid).join(", ");
     throw new NotStarted("ext-changed", `${refusal}: a Claude Code command of an earlier change of "${key.name}" may still run${pids === "" ? "" : ` (process ${pids})`} and could change it again. Try again once it has ended.`);
   }
 
   /** The old entry, kept in the data folder until the new one or the old one is stored again. Throws when it cannot be kept. */
-  async function keep(at: Place, name: string, old: Json, repo: string | null | undefined, settled: SettledEdits): Promise<OpenEdit> {
+  async function keep(at: Place, name: string, old: Json, settled: SettledEdits): Promise<OpenEdit> {
     try {
-      return await openServerEdit({ ...journal, now }, { ...keyFor(at, name, repo), old }, settled);
+      return await openServerEdit({ ...journal, now }, { ...keyFor(at, name), old }, settled);
     } catch (err) {
       if (err instanceof ServerEditTooBig) {
         throw invalid(`The stored entry of "${name}" is too big for Agetor to keep a copy of while it edits it, so nothing was changed. Edit it in a terminal.`);
       }
+      if (err instanceof UnreadServerEdits) throw unreadEdits(err, name, "Not edited");
       warn("the old entry of a server could not be kept before an edit", err);
       // Nothing would bring the server back if Agetor stopped between the two commands.
       throw new Error("The old entry could not be saved first, so nothing was changed.");
@@ -1099,7 +1153,8 @@ export function makeServers(deps: ServersDeps): Servers {
     if (!isValidMcpServerName(name)) throw invalid(`"${name}" can't be edited here, because Claude Code accepts no new server with that name.`);
     const context = await deps.context(scope);
     const cwd = await folderFor(scope, to, context);
-    const repo = await repoOf(to, cwd);
+    const repo = await repoOf(to, cwd, scope);
+    if (repo === null) throw repositoryUnknown(name, "Not edited");
     const settled = await settleEarlier(context, request.own === true, to, cwd, repo, name);
     let changed = true;
     let note: string | undefined;
@@ -1114,8 +1169,8 @@ export function makeServers(deps: ServersDeps): Servers {
         return old;
       }
     };
-    const { copy } = await onAccount(context, request.own === true, to, name, cwd, serverPrediction(to, repo, [[name, nextOf]]), async (account) => {
-      const at: Place = { harness: await harnessOf(account), scope: to, cwd };
+    const { copy } = await onAccount(context, request.own === true, to, name, { cwd, repo }, serverPrediction(to, repo, [[name, nextOf]]), async (account) => {
+      const at: Place = { harness: await harnessOf(account), scope: to, cwd, repo };
       const old = await readStored(at, name);
       if (!isObject(old)) throw notStored(name, to, at.harness);
       if (!isObject(request.definition)) throw invalid("Send the server's definition.");
@@ -1131,10 +1186,10 @@ export function makeServers(deps: ServersDeps): Servers {
       // The file of the old entry goes only once what is stored is known; after a command that ended unseen, a start looks again.
       try {
         await cli.during(cwd, async () => {
-          const kept = await keep(at, name, old, repo, settled);
+          const kept = await keep(at, name, old, settled);
           // Each command is written into the file before it starts and before it is awaited: a start after this core ended waits
           // for one that may still run.
-          const watch: Watch = { beforeSpawn: kept.noteSpawning, onSpawn: kept.noteCommand };
+          const watch = watchOf(kept);
           // Until it ends, the list does not show the missing name as a failed edit; after, a file still there is left over.
           try {
             try {
@@ -1190,21 +1245,28 @@ export function makeServers(deps: ServersDeps): Servers {
     if (name.startsWith("-")) throw invalid(`"${name}" can be removed only in a terminal.`);
     const context = await deps.context(scope);
     const cwd = await folderFor(scope, from, context);
-    const repo = await repoOf(from, cwd);
+    const repo = await repoOf(from, cwd, scope);
+    if (repo === null) throw repositoryUnknown(name, "Not removed");
     const settled = await settleEarlier(context, own, from, cwd, repo, name);
     let still: string[] = [];
     let unknown: OutcomeUnknown | null = null;
     let onlyCopies = false;
-    const { copy } = await onAccount(context, own, from, name, cwd, serverPrediction(from, repo, [[name, () => undefined]]), async (account) => {
-      const at: Place = { harness: await harnessOf(account), scope: from, cwd };
+    const { copy } = await onAccount(context, own, from, name, { cwd, repo }, serverPrediction(from, repo, [[name, () => undefined]]), async (account) => {
+      const at: Place = { harness: await harnessOf(account), scope: from, cwd, repo };
       // Removed on purpose, however the command ends: an old entry an earlier edit left behind must not come back at the next start.
-      const key = keyFor(at, name, repo);
-      const dropCopies = (): number => dropServerEdits(deps.dataDir, key);
+      const key = keyFor(at, name);
+      const dropCopies = (o: { repoUnknown?: boolean } = {}): number => {
+        try {
+          return dropServerEdits(deps.dataDir, key, o);
+        } catch (err) {
+          throw unreadEdits(err, name, "Not removed");
+        }
+      };
       await refuseWhileRunning(key, settled, "Not removed");
       const old = await readStored(at, name);
       if (old === null || old === undefined) {
-        // Only an edit's copy is left of it, which the list shows: that is what goes.
-        if (dropCopies() > 0) {
+        // Only an edit's copy is left of it, which the list shows: that is what goes, also one whose repository is not known.
+        if (dropCopies({ repoUnknown: true }) > 0) {
           onlyCopies = true;
           return;
         }
@@ -1266,7 +1328,7 @@ export function makeServers(deps: ServersDeps): Servers {
    */
   async function checkMayStart(session: ExtSession, name: string, refusal: string): Promise<void> {
     if (await approvals.mayEnable(session, name)) return;
-    throw new ExtError("ext-changed", `${refusal}: the definition of "${name}" in this repository's .mcp.json is not approved, or the file could not be read.`);
+    throw new ExtError("ext-changed", `${refusal}: the definition of "${name}" in this repository's .mcp.json is not approved, or Agetor could not tell whether it is.`);
   }
 
   /** One switch in one session. Throws when it was not made. */
@@ -1300,6 +1362,16 @@ export function makeServers(deps: ServersDeps): Servers {
     return ![project.disabledMcpServers, project.enabledMcpServers].some((list) => Array.isArray(list) && list.includes(name));
   }
 
+  /** The key Claude files a switch under: the repository's main checkout, else the folder's real path. Null when git could not say which. */
+  async function switchKeyOf(scope: ExtScope, session: ExtSession): Promise<string | null> {
+    if (session.repoKey !== null) return session.repoKey;
+    if (session.repoUnknown === true) {
+      const repo = await repoOf("local", session.cwd, scope);
+      if (repo !== session.cwd) return repo ?? null;
+    }
+    return (await resolveFolder(session.cwd)) ?? session.cwd;
+  }
+
   async function toggle(scope: ExtScope, name: string, enabled: boolean): Promise<ExtChangeResult> {
     checkName(name);
     if (typeof enabled !== "boolean") throw invalid("Say whether the server is on or off.");
@@ -1311,8 +1383,11 @@ export function makeServers(deps: ServersDeps): Servers {
     // Off in a terminal, it must be possible to switch it on again here.
     if (!enabled) await refusePipelineServer(scope, session, name);
     const harness = await harnessOf(session.harnessId);
-    // Outside a repository Claude files the switch under the folder's real path.
-    const repoKey = session.repoKey ?? (await resolveFolder(session.cwd)) ?? session.cwd;
+    const repoKey = await switchKeyOf(scope, session);
+    // Only the switch on a stack's first account, made for a backup's, is looked up and taken over by that key.
+    if (repoKey === null && context.stack && context.stack.writeAccount !== harness.id) {
+      throw new ExtError("ext-changed", `Not switched ${enabled ? "on" : "off"}: git could not say which repository this folder belongs to, so where the stack's first account keeps the switch is not known. Nothing was changed; try again.`);
+    }
     const predicted = switchPrediction(repoKey, name, enabled);
     // The switch is made in the session before the account write, and the copy that follows may be refused.
     await deps.accountWrite.check(harness.id, predicted);
@@ -1344,7 +1419,7 @@ export function makeServers(deps: ServersDeps): Servers {
       try {
         const there = await childOf(first.id);
         // The mirror leaves an entry alone that only the backup has.
-        if (await absentOn(first, there, name, repoKey)) return;
+        if (await absentOn(first, there, name, repoKey!)) return;
         await switchIn(there, name, enabled);
       } catch (err) {
         note = `"${name}" is ${enabled ? "on" : "off"} on ${harness.label} only. It could not be switched on ${first.label}, the stack's first account, `
@@ -1365,7 +1440,7 @@ export function makeServers(deps: ServersDeps): Servers {
         note = `"${name}" is ${enabled ? "on" : "off"} on both accounts, but a later switch on the first account may not reach ${harness.label}.`;
       });
     }
-    const result = await told(scope, harness.id, { kind: "toggle", name, enabled, key: session.repoKey ?? session.cwd }, session);
+    const result = await told(scope, harness.id, { kind: "toggle", name, enabled, key: session.repoKey ?? (session.repoUnknown === true ? repoKey : null) ?? session.cwd }, session);
     return { ...result, ...copyPart(copy, note) };
   }
 
@@ -1458,12 +1533,12 @@ export function makeServers(deps: ServersDeps): Servers {
       if (stored.entry !== undefined) return { kind: "stored", scope: source, definition: JSON.stringify(stored.entry) };
       // Filed under a repository git has not named for this session: the entry is there, and every later look could not judge it.
       // The session asks git again only a minute after it last did (`RepoKey`).
-      if (source === "local" && session.repoKey === null && !(await outsideRepository(session.cwd))) throw noRepository(name, "Try again in a minute.");
+      if (source === "local" && session.repoUnknown === true) throw noRepository(name, "Try again in a minute.");
       return null;
     }
     // A copy connected live keeps the definition it was given; only one Claude loaded from the file can start another.
     if (source !== "project" || caps.dynamic.some((d) => d.name === name)) return null;
-    const chain = await approvals.chainFor(session.cwd, await harnessOf(session.harnessId));
+    const chain = await approvals.chainFor(session.cwd, await harnessOf(session.harnessId), { taskId: session.taskId });
     if (chain === "unknown") throw new ExtError("ext-changed", `Not signed in: this repository's .mcp.json could not be read, so which "${name}" would start is not known.`);
     const entries = chain.filter((e) => e.name === name);
     const entry = entries[0];
@@ -1480,7 +1555,7 @@ export function makeServers(deps: ServersDeps): Servers {
    * the start. Here, unlike the launch hold, which fails closed, a lookup that failed proves no change.
    */
   async function projectEntriesOf(flow: OpenSignIn & { basis: { kind: "project" } }): Promise<ClassifiedEntry[] | "unknown"> {
-    const chain = await approvals.chainFor(flow.session.cwd, await harnessOf(flow.session.harnessId));
+    const chain = await approvals.chainFor(flow.session.cwd, await harnessOf(flow.session.harnessId), { taskId: flow.session.taskId });
     if (chain === "unknown") return "unknown";
     const entries = chain.filter((e) => e.name === flow.name);
     const { folder, fileKey } = flow.basis;
@@ -1794,7 +1869,7 @@ export function makeServers(deps: ServersDeps): Servers {
       const [caps, rows, chain] = await Promise.all([
         session.call<CapabilitiesResult>("capabilities"),
         statusOf(session),
-        harnessOf(session.harnessId).then((h) => approvals.chainFor(session.cwd, h)),
+        harnessOf(session.harnessId).then((h) => approvals.chainFor(session.cwd, h, { taskId: session.taskId })),
       ]);
       const ofProject = (all: McpStatusRow[]): McpStatusRow | undefined =>
         all.find((r) => r.name === name && (r.scope === "project" || caps.dynamic.some((d) => d.name === name)));

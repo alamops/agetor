@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { redactMcpStatus, type CapabilitiesResult, type ClaudeExtOp, type McpStatusRow } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
+import { rejectionOf } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { ApprovalsDeps } from "./approvals.ts";
 import type { ExtSession } from "./types.ts";
@@ -27,6 +28,7 @@ process.env.AGETOR_CORE_WORKER_ENTRY = path.join(import.meta.dir, "../core-worke
 
 const { claudeExt, preferences, createDbAsync, createDbRpc } = await import("../db-async.ts");
 const { createCoreWorker } = await import("../worker-entry.ts");
+const { withGitHelperAuthority } = await import("../core-spawn.ts");
 const { classify, connectsLive, heldNames, makeApprovals, mcpFingerprint, pendingServers } = await import("./approvals.ts");
 const { makeConfigRead } = await import("./config-read.ts");
 const { ExtError } = await import("./types.ts");
@@ -119,6 +121,8 @@ class FakeClaude implements ExtSession {
   /** Requests that gave up before the server had its 30 s. */
   gaveUp = 0;
   before?: (op: ClaudeExtOp, args: any) => void | Promise<void>;
+  /** The host was started by a build that knew fewer secrets: its rows show what today's rules mask. */
+  olderHost = false;
 
   constructor(private readonly w: { top: string; main: string; files: { folder: string; servers: Record<string, unknown> }[] }) {
     this.cwd = w.top;
@@ -173,7 +177,8 @@ class FakeClaude implements ExtSession {
       case "status":
         return [...this.rows].map(([name, r]) => {
           const { env: _env, ...shown } = r.definition as Record<string, unknown>;
-          return redactMcpStatus({ name, status: r.status, scope: r.scope, config: { type: "stdio", ...shown } });
+          const row: McpStatusRow = { name, status: r.status, scope: r.scope, config: { type: "stdio", ...shown } };
+          return this.olderHost ? row : redactMcpStatus(row);
         });
       case "hold":
         this.hold = args.disabledMcpjsonServers;
@@ -364,36 +369,24 @@ describe.skipIf(WINDOWS)("the key of a file", () => {
     expect(await keysOf(dir)).toEqual({ alone: [dir, "approved"] });
   });
 
-  test("git that may answer next time: no key, and pending although Claude's record approves it", async () => {
+  test("git could not say: no key, and pending although Claude's record approves it", async () => {
     const main = repo();
     put(main, "top");
-    const noRoots = { config: { ...config, resolveRepoRoots: async () => null, readClaudeOwnApprovals: async () => own } };
-    // Slow to fail: it waited on something.
-    let clock = 0;
-    const slow = { ...noRoots, now: () => clock, io: { lookupChild: async () => ((clock += 2_000), null) } };
-    expect(await keysOf(main, slow)).toEqual({ top: [null, "pending-new"] });
-    // Once quick and once slow, or one of the two questions answered.
-    let calls = 0;
-    const onceQuick = { ...noRoots, now: () => clock, io: { lookupChild: async () => ((calls += 1) > 2 && (clock += 2_000), null) } };
-    expect(await keysOf(main, onceQuick)).toEqual({ top: [null, "pending-new"] });
-    const half = { ...noRoots, io: { lookupChild: async (argv: string[]) => (argv.includes("rev-parse") ? `${main}\n` : null) } };
-    expect(await keysOf(main, half)).toEqual({ top: [null, "pending-new"] });
-    // A repository after all: the first look failed, and a key from this one would differ from the next.
-    expect(await keysOf(main, { ...noRoots })).toEqual({ top: [null, "pending-new"] });
+    expect(await keysOf(main, { config: { ...config, resolveRepoRoots: async () => "unknown", readClaudeOwnApprovals: async () => own } })).toEqual({ top: [null, "pending-new"] });
     // The folder's own path cannot be told either.
     const dir = fresh();
     put(dir, "alone");
     expect(await keysOf(dir, { io: { taskDirRealpath: async () => null } })).toEqual({ alone: [null, "pending-new"] });
   });
 
-  test("a .git git refuses to read: the folder's own key, never a repository's, and a record that holds names only is not believed", async () => {
+  test("a broken .git: the folder's own key, never a repository's, and a record that holds names only is not believed", async () => {
     const main = repo();
     put(main, "top");
     const w = world();
     // An answer kept while the repository was whole.
     await claudeExt.setApproval({ fileKey: main, serverName: "top", fingerprint: mcpFingerprint(stdio("top")), decision: "approved", source: "agetor", decidedAt: 1 });
     writeFileSync(path.join(main, ".git", "HEAD"), "not a ref\n");
-    expect(await config.resolveRepoRoots(main)).toBeNull();
+    expect(await config.resolveRepoRoots(main)).toBe("broken");
     const ownKey = `folder:${main}`;
     expect(await keysOf(main)).toEqual({ top: [ownKey, "pending-new"] });
     // It can be answered about there, and the answer is kept under that key only.
@@ -413,7 +406,7 @@ describe.skipIf(WINDOWS)("the key of a file", () => {
     const main = repo();
     git(["submodule", "add", repo(), "sub"], main);
     const sub = path.join(main, "sub");
-    expect(await config.resolveRepoRoots(sub)).toBeNull();
+    expect(await config.resolveRepoRoots(sub)).toBe("elsewhere");
     put(sub, "sub");
     expect(await keysOf(sub)).toEqual({ sub: [sub, "pending-new"] });
   });
@@ -436,7 +429,7 @@ describe("approve and reject", () => {
       expect(await codeOf(w.approvals[act](task, a))).toBe("ext-not-trusted");
       w.unreadable = false;
     }
-    const noKey = makeApprovals({ ...w.deps, config: { ...w.deps.config, resolveRepoRoots: async () => null }, io: { taskDirRealpath: async () => null } });
+    const noKey = makeApprovals({ ...w.deps, config: { ...w.deps.config, resolveRepoRoots: async () => "unknown" } });
     expect(await codeOf(noKey.approve(task, a))).toBe("ext-not-trusted");
     expect(await claudeExt.approvalsFor([w.main])).toEqual([]);
     expect(w.sessions[0]!.changes()).toEqual([]);
@@ -517,6 +510,17 @@ describe("approve and reject", () => {
       expect((await w.approvals.reconcileSession(s, { userAsked: true })).waiting).toHaveLength(0);
       expect(s.changes()).toEqual([]);
     }
+  });
+
+  test("a server whose row an older host masked with fewer rules is not taken for a changed one", async () => {
+    const w = world();
+    w.servers.docs = stdio("v1", { args: ["--token", "made-up-value"] });
+    await w.decide("docs", "approved");
+    const s = w.session({ conversation: true }).start();
+    s.olderHost = true;
+    expect((await w.approvals.reconcileSession(s, { userAsked: true })).waiting).toHaveLength(0);
+    expect(s.reconnects).toEqual([]);
+    expect(s.changes()).toEqual([]);
   });
 
   test("a changed server that is slow to start, or never confirmed, is reconnected once for one approval", async () => {
@@ -656,6 +660,25 @@ describe("approve and reject", () => {
     expect(s.changes()).toEqual(["dynamic-add docs"]);
     await w.approvals.reconcileSession(s, { userAsked: true });
     expect(s.changes()).toEqual([]);
+  });
+
+  test("answers given during a turn wait while git cannot say the repository, also after the core restarted, and are carried out once it can", async () => {
+    const w = world();
+    Object.assign(w.servers, { docs: stdio("v1"), more: stdio("m") });
+    const s = w.session({ conversation: true }).start(["docs", "more"]);
+    await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
+    s.changes();
+    s.turn = true;
+    // Another definition by now: only the answer itself still says that the one that runs has to go.
+    w.servers.docs = stdio("v2");
+    await w.approvals.reject({ task: s.taskId }, seen(w, "docs"));
+    await w.approvals.approve({ task: s.taskId }, seen(w, "more"));
+    s.turn = false;
+    const blind = makeApprovals({ ...w.deps, config: { ...w.deps.config, resolveRepoRoots: async () => "unknown" } });
+    expect(await blind.reconcileSession(s, { userAsked: false })).toEqual({ waiting: [] });
+    expect(s.changes()).toEqual([]);
+    await makeApprovals(w.deps).reconcileSession(s, { userAsked: false });
+    expect(s.changes()).toEqual(["dynamic-remove docs", "dynamic-add more"]);
   });
 
   test("the answer stands when the session cannot follow", async () => {
@@ -966,8 +989,35 @@ describe("guardSession", () => {
   });
 });
 
+describe("chainFor with asked", () => {
+  test("the reads of one decision ask git once for some seconds, and read the files and the answers each time", async () => {
+    let [git, at] = [0, 1_000];
+    const w = world({ now: () => at });
+    const roots = w.deps.config.resolveRepoRoots;
+    w.deps.config.resolveRepoRoots = (...a) => ((git += 1), roots(...a));
+    const asked = {};
+    const read = async () => {
+      const chain = await w.approvals.chainFor(w.top, HARNESS, { asked });
+      return [git, chain === "unknown" ? chain : chain.map((e) => `${e.name}:${e.state}`).join()];
+    };
+    w.servers.docs = stdio("a");
+    expect(await read()).toEqual([1, "docs:pending-new"]);
+    await w.decide("docs", "approved");
+    w.servers.late = stdio("b");
+    at += 4_999;
+    expect(await read()).toEqual([1, "docs:approved,late:pending-new"]);
+    at += 1;
+    expect(await read()).toEqual([2, "docs:approved,late:pending-new"]);
+    // A clock that went back says nothing about the age.
+    at -= 10;
+    expect((await read())[0]).toBe(3);
+    await w.approvals.chainFor(w.top, HARNESS);
+    expect(git).toBe(4);
+  });
+});
+
 describe("chainFor with recentMs", () => {
-  /** Counts the reads of the files; each waits for `gate` when there is one. */
+  /** Counts the chains worked out, by what each asks git once, or by a file that could not be read; each read of the files waits for `gate` when there is one. */
   const counted = () => {
     const w = world();
     const c = { reads: 0, at: 1_000, gate: undefined as Promise<void> | undefined };
@@ -975,11 +1025,11 @@ describe("chainFor with recentMs", () => {
       ...w.deps,
       now: () => c.at,
       config: { ...w.deps.config, readProjectMcpChain: async (cwd) => {
-        c.reads += 1;
         const files = await w.deps.config.readProjectMcpChain(cwd);
+        if (files === "unknown") c.reads += 1;
         await c.gate;
         return files;
-      } },
+      }, resolveRepoRoots: async (...a) => ((c.reads += 1), w.deps.config.resolveRepoRoots(...a)) },
     });
     const recent = async (harness = HARNESS, cwd = w.top) => {
       const chain = await approvals.chainFor(cwd, harness, { recentMs: 500 });
@@ -1007,6 +1057,21 @@ describe("chainFor with recentMs", () => {
     c.at -= 5_000;
     await recent();
     expect(c.reads).toBe(5);
+  });
+
+  test("what git said to the app answers no one else, and an answer git could not give is not kept", async () => {
+    const { w, c, recent } = counted();
+    await withGitHelperAuthority(true, () => recent());
+    await withGitHelperAuthority(true, () => recent());
+    expect(c.reads).toBe(1);
+    await withGitHelperAuthority(false, () => recent());
+    expect(c.reads).toBe(2);
+    c.at += 10_000;
+    const blind = makeApprovals({ ...w.deps, config: { ...w.deps.config, resolveRepoRoots: async () => ((c.reads += 1), "unknown") } });
+    for (const expected of [3, 4]) {
+      await blind.chainFor(w.top, HARNESS, { recentMs: 500 });
+      expect(c.reads).toBe(expected);
+    }
   });
 
   test("joins a read that is under way; without it, and to decide anything, every read is new", async () => {
@@ -1151,5 +1216,64 @@ describe("guardedReconnect and mayEnable", () => {
     // With the hold switched off Claude would start the repository's.
     w.switchedOff = true;
     expect(await codeOf(w.approvals.guardedReconnect(s, "docs"))).toBe("ext-changed");
+  });
+
+  test("while git cannot say the repository no hold is sent, so an approved server stays what it is, and nothing unapproved starts", async () => {
+    const w = world();
+    const git = w.deps.config.resolveRepoRoots;
+    Object.assign(w.servers, { docs: stdio("a"), theirs: stdio("b"), late: stdio("c") });
+    await w.decide("docs", "approved");
+    const s = w.session({ user: { own: stdio("o"), theirs: stdio("mine"), late: stdio("mine too") } }).start(["theirs", "late"]);
+    // The launch held `theirs`, and nothing holds `late`: the file gained it later, while the user's own of that name ran.
+    s.launch = ["theirs"];
+    w.deps.config.resolveRepoRoots = async () => "unknown";
+    for (const name of ["own", "theirs"]) {
+      await w.approvals.guardedReconnect(s, name);
+      expect(await w.approvals.mayEnable(s, name)).toBe(true);
+    }
+    expect(s.changes()).toEqual(["reconnect own", "reconnect theirs"]);
+    expect([s.running("theirs"), s.hold]).toEqual([stdio("mine"), null]);
+    // The user's own, but the name would give the file's, and a hold cannot be sent without naming the approved ones too.
+    for (const name of ["late", "docs"]) {
+      expect(await rejectionOf(w.approvals.guardedReconnect(s, name))).toMatchObject({ code: "ext-changed", message: expect.stringContaining("git could not say which repository this folder belongs to") });
+      expect(await w.approvals.mayEnable(s, name)).toBe(false);
+    }
+    expect(await codeOf(w.approvals.guardSession(s))).toBe("ext-not-trusted");
+    await w.approvals.reconcileSession(s, { userAsked: true });
+    expect(s.changes()).toEqual([]);
+
+    w.deps.config.resolveRepoRoots = git;
+    await w.approvals.guardedReconnect(s, "late");
+    expect(s.changes()).toEqual(["hold late,theirs", "reconnect late"]);
+    expect(s.running("late")).toEqual(stdio("mine too"));
+  });
+
+  test("what a running session is told goes by files read after everything it was asked itself", async () => {
+    const late = (w: ReturnType<typeof world>, s: FakeClaude, when: ClaudeExtOp, change: () => void) => {
+      s.before = (op) => void (op === when && change());
+    };
+    for (const when of ["capabilities", "status"] as const) {
+      const w = world();
+      const s = w.session({ user: { own: stdio("o") } }).start();
+      late(w, s, when, () => (w.servers.added = stdio("new")));
+      await w.approvals.guardedReconnect(s, "own");
+      expect([when, s.changes()]).toEqual([when, ["hold added", "reconnect own"]]);
+    }
+    const guarded = world();
+    const g = guarded.session().start();
+    late(guarded, g, "capabilities", () => (guarded.servers.added = stdio("new")));
+    await guarded.approvals.guardSession(g);
+    expect(g.changes()).toEqual(["hold added"]);
+
+    // A reconnect starts what the file says by then.
+    const w = world();
+    w.servers.docs = stdio("v1");
+    await w.decide("docs", "approved");
+    const s = w.session().start();
+    w.servers.docs = stdio("v2");
+    await w.decide("docs", "approved");
+    late(w, s, "status", () => (w.servers.docs = stdio("v3")));
+    await w.approvals.reconcileSession(s, { userAsked: true });
+    expect([s.changes(), s.running("docs")]).toEqual([[], stdio("v1")]);
   });
 });

@@ -27,6 +27,8 @@ process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 mkdirSync(process.env.HOME, { recursive: true });
 
 const { makePlugins } = await import("./plugins.ts");
+const { withAcceptedReplacements } = await import("./account-write.ts");
+const { ExtError } = await import("./types.ts");
 const { makeClaudeCli } = await import("./claude-cli.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 
@@ -38,10 +40,10 @@ afterAll(() => {
 const MARKET = "fixture-market";
 
 /** An account write of a test: the plain call, with the other two ways in made of it. `copy`: what its copy did, none by default. */
-function accountWriteOf(write: (harnessId: string, fn: Parameters<AccountWrite>[1]) => Promise<unknown>, copy: CopyOutcome = { copied: true, stacked: false, kept: [] }): AccountWrite {
+function accountWriteOf(write: (harnessId: string, fn: Parameters<AccountWrite>[1]) => Promise<unknown>, copy: () => CopyOutcome = () => ({ copied: true, stacked: false, kept: [] })): AccountWrite {
   return Object.assign(write, {
     check: async () => {},
-    withCopy: async (harnessId: string, fn: Parameters<AccountWrite>[1]) => ({ result: await write(harnessId, fn), ...copy }),
+    withCopy: async (harnessId: string, fn: Parameters<AccountWrite>[1]) => ({ result: await write(harnessId, fn), ...copy() }),
   }) as AccountWrite;
 }
 let n = 0;
@@ -76,6 +78,7 @@ function setup(o: Setup = {}) {
   const live = { kind: "live", harnessId: asked.harness.id, taskId: task.id } as ExtSession;
   const events: unknown[] = [];
   const cli = o.cli ?? makeClaudeCli();
+  const members = () => o.members ?? (o.backup ? [first.harness.id, asked.harness.id] : [asked.harness.id]);
   const plugins = makePlugins({
     cli: {
       run: async (harness, a) => {
@@ -85,11 +88,11 @@ function setup(o: Setup = {}) {
     },
     accountWrite: accountWriteOf(async (harnessId, fn) => {
       events.push(["lock", harnessId]);
-      const value = await fn({ writeAccount: first.harness.id, members: o.members ?? (o.backup ? [first.harness.id, asked.harness.id] : [asked.harness.id]), mirrorsSettings: true });
+      const value = await fn({ writeAccount: first.harness.id, members: members(), mirrorsSettings: true });
       o.mirror?.(first.dir, asked.dir);
       events.push(["mirrored"]);
       return value;
-    }, o.copy),
+    }, () => o.copy ?? { copied: true, stacked: false, kept: [], reached: members().filter((m) => m !== first.harness.id) }),
     lockAccount: async (harnessId, fn) => {
       events.push(["lock-other", harnessId]);
       return fn();
@@ -104,13 +107,22 @@ function setup(o: Setup = {}) {
     getTask: async (t) => (t === task.id ? task : null),
     getHarness: async (h) => [asked, first].find((a) => a.harness.id === h)?.harness ?? null,
     isTrusted: async () => o.trusted ?? true,
-    context: async (scope) =>
-      ({ harnessId: asked.harness.id, project: "task" in scope ? (o.project ?? "listed") : "account", answeredBy: "live" }) as ExtContext,
+    context: async (scope) => ({
+      harnessId: asked.harness.id, project: "task" in scope ? (o.project ?? "listed") : "account", answeredBy: "live",
+      ...(o.backup ? { stack: { writeAccount: first.harness.id, members: o.members ?? [first.harness.id, asked.harness.id], mirrorsSettings: true } } : {}),
+    }) as ExtContext,
   });
   const argvs = (dir = first.dir): string[][] => readStubCommands(dir).map((c) => c.argv);
   return { plugins, events, cwd, asked, first, argvs, task: { task: task.id }, harness: { harness: asked.harness.id } };
 }
 type Env = ReturnType<typeof setup>;
+
+/** The change, with "Replace" pressed when it asks before another account's own value goes. */
+async function agreed<T>(work: () => Promise<T>): Promise<T> {
+  const e = await rejectionOf(withAcceptedReplacements(null, work));
+  expect(e).toMatchObject({ code: "ext-stack-replaces" });
+  return withAcceptedReplacements((e as InstanceType<typeof ExtError>).extra!.accept as string, work);
+}
 
 const addMarket = (s: Env, source = STUB_MARKETPLACE) => s.plugins.addMarketplace(s.harness, { source, scope: "user" });
 const installed = async (s: Env, scope: { task: string } | { harness: string } = s.harness) =>
@@ -272,7 +284,7 @@ function noDeps(s: Env): Omit<PluginsDeps, "cli"> {
     afterChange: () => Promise.reject(new Error("not here")),
     census: { scheduleRefresh: () => {} },
     sessions: { live: () => [] },
-    configRead: { resolveRepoRoots: async () => null },
+    configRead: { resolveRepoRoots: async () => "outside" as const },
     getTask: async (id) => ({ id, workdir: s.cwd, worktreePath: path.join(s.cwd, "sub") }) as Task,
     getHarness: async () => s.asked.harness,
     isTrusted: async () => true,
@@ -579,15 +591,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("options", () => {
     const saved = await s.plugins.setOptions(s.harness, REPORTS, { values: { region: "north", apiToken: "tok-abcd-1234" } });
     expect(saved).toEqual({ ok: true, waiting: 2, held: true });
     expect(sent).toEqual([[first, { region: "north", apiToken: "tok-abcd-1234" }], [asked, { apiToken: "tok-abcd-1234" }]]);
+    // Each is looked at before anything changes, and the other account once more right before its secret is saved.
     expect((s.events as string[][]).map((e) => e.slice(0, 2).join(" "))).toEqual([
-      `lock ${asked}`, `claude ${first}`, `claude ${first}`, "mirrored", `lock-other ${asked}`, `claude ${asked}`, `afterChange ${asked}`, `census ${asked}`, `census ${first}`,
+      `claude ${first}`, `claude ${asked}`, `lock ${asked}`, `claude ${first}`, "mirrored", `lock-other ${asked}`, `claude ${asked}`, `claude ${asked}`, `afterChange ${asked}`, `census ${asked}`, `census ${first}`,
     ]);
     // The account that was asked says what it has itself.
     expect(await stateOf(s)).toEqual([["region", true, "north"], ["apiToken", true, undefined]]);
     // Nothing secret: the mirror carries it. Clearing a secret is for every account again.
     await s.plugins.setOptions(s.harness, REPORTS, { values: { region: "south" } });
     expect(saves(s.asked.dir)).toHaveLength(1);
-    await s.plugins.setOptions(s.harness, REPORTS, { values: { apiToken: "" } });
+    await agreed(() => s.plugins.setOptions(s.harness, REPORTS, { values: { apiToken: "" } }));
     expect(sent.slice(-2)).toEqual([[first, { apiToken: "" }], [asked, { apiToken: "" }]]);
   }, 40_000);
 
@@ -852,7 +865,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a command whose end nobody saw", () => {
       const s = setup({ cli: { run: async (_h, a) => (a.stdin === undefined ? schema : res) } });
       const err = await rejectionOf(s.plugins.setOptions(s.harness, "a@m", { values: { key: "plain" } }));
       expect(err).toMatchObject({ code: "ext-claude-failed", message: expect.stringContaining("The change may have been made") });
-      expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude", "claude", "mirrored", "afterChange", "census"]);
+      expect((s.events as string[][]).map((e) => e[0])).toEqual(["claude", "lock", "claude", "mirrored", "afterChange", "census"]);
     }
   });
 
@@ -864,11 +877,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a command whose end nobody saw", () => {
         expect([err.code, err.message.includes("Nothing was changed; try again."), err.message.includes("may have been made")])
           .toEqual(["ext-claude-failed", true, false]);
       }
-      // The form's own read before a save: nothing was saved, so nothing follows.
+      // The save's own read of the options, before anything is locked or saved: nothing follows.
       s.events.length = 0;
       const err = await rejectionOf(s.plugins.setOptions(s.harness, "a@m", { values: { key: "plain" } }));
       expect((err as Error).message).not.toContain("may have been made");
-      expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude"]);
+      expect((s.events as string[][]).map((e) => e[0])).toEqual(["claude"]);
     }
   });
 });
@@ -915,7 +928,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("clearing options", () => {
     await s.plugins.setOptions(s.harness, REPORTS, { values: { region: "north", apiToken: SECRET } });
     sent.length = 0;
     const [asked, first] = [s.asked.harness.id, s.first.harness.id];
-    const done = await s.plugins.setOptions(s.harness, REPORTS, { values: {}, clear: ["apiToken", "region"] });
+    const done = await agreed(() => s.plugins.setOptions(s.harness, REPORTS, { values: {}, clear: ["apiToken", "region"] }));
     expect(sent).toEqual([[first, { apiToken: "", region: "" }], [asked, { apiToken: "" }]]);
     expect(done).toEqual({ ok: true, waiting: 2, held: true, note: `${REPORTS} needs "Region" to work. Set it again before you use it.` });
     expect(JSON.stringify(done)).not.toContain(SECRET);

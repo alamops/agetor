@@ -591,6 +591,43 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
     expect(told).toEqual([null]);
     expect(asked).toBeGreaterThan(2);
   });
+
+  test("a command that ended while its identity was being read answers at once, and its end is told", async () => {
+    const harness = slow();
+    writeFileSync(`${harness.bin}.go`, "");
+    const ended: number[] = [];
+    let pid = 0;
+    // A `ps` that does not come back.
+    const run = makeClaudeCli({ readId: () => new Promise(() => {}) }).run(harness, {
+      args: ["mcp", "remove", "x", "--scope", "user"],
+      onSpawn: async (id) => void (pid = id.pid),
+      onExit: (of) => void ended.push(of),
+    });
+    expect(await Promise.race([run, Bun.sleep(3_000).then(() => "still waiting")])).toMatchObject({ ok: true });
+    expect(ended).toEqual([pid]);
+  });
+
+  test("a launcher that takes a while before it replaces itself by claude is told again, under the line it has then", async () => {
+    const start = "2026-12-17T00:00:05Z";
+    let line = "/bin/sh /opt/launcher mcp remove x";
+    let asked = 0;
+    const harness = slow();
+    const told: (string | null)[] = [];
+    const run = makeClaudeCli({ readId: async (pid) => ((asked += 1), { pid, start, cmd: line }) })
+      .run(harness, { args: ["mcp", "remove", "x", "--scope", "user"], onSpawn: async (id) => void told.push(id.cmd) });
+    const twice = async (n: number) => {
+      for (let i = 0; told.length < n && i < 400; i += 1) await Bun.sleep(10);
+    };
+    await twice(2);
+    line = "/opt/claude mcp remove x";
+    await twice(3);
+    expect(told).toEqual([null, "/bin/sh /opt/launcher mcp remove x", "/opt/claude mcp remove x"]);
+    writeFileSync(`${harness.bin}.go`, "");
+    expect((await run).ok).toBe(true);
+    const before = asked;
+    await Bun.sleep(600);
+    expect(asked).toBe(before);
+  });
 });
 
 describe("cliFolderFor", () => {

@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { AlertTriangle, Clock, ExternalLink, Info, MessageCircleQuestion, Plug } from "lucide-react";
 import { api } from "@/lib/api";
 import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
-import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE } from "@/lib/claude-ext-view";
+import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE, managerSigns } from "@/lib/claude-ext-view";
 import { APPLY_KEY, RESTART_KEY, errorText, freeText, toastFailure, useMountedRef, type ChangeSubject } from "@/components/claude-ext/common";
 import { ExtTextField } from "@/components/claude-ext/fields";
 import { reportChange } from "@/components/claude-ext/ServerForm";
@@ -43,10 +43,7 @@ const RESTART_WHY: Record<RestartReason, string> = {
 
 /** Whether there is anything to say. Servers that are just not connected (`quiet`) are a count on the button, never a notice. */
 export function hasClaudeExtNotice(o: Overview | null): o is Overview {
-  return o !== null && (
-    o.pending.length > 0 || o.attention.length > 0 || o.asks.length > 0 || o.waitingChanges > 0 ||
-    o.violations.length > 0 || o.strict !== null || (o.restart !== null && o.session === "live")
-  );
+  return o !== null && managerSigns(o).waiting > 0;
 }
 
 /* ── A link ─────────────────────────────────────────────────────────────── */

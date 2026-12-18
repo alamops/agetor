@@ -7,9 +7,11 @@ import { createPortal } from "react-dom";
 import type { AvailableCommand, BacklogMessage, Harness, Run, Task } from "../../../shared/types.ts";
 import { api } from "../../lib/api.ts";
 import { __forTest, closeClaudeExt, getClaudeExtState } from "../../lib/claude-ext-store.ts";
-import { fakeToasts, mount, response, row, textOf, toasts, until, type HostNode, type Screen } from "../claude-ext/servers-test-host.ts";
+import { fakeToasts, focus, mount, response, row, textOf, toasts, until, type HostNode, type Screen } from "../claude-ext/servers-test-host.ts";
 import { ConfirmProvider } from "../ui/confirm.tsx";
-import { LISTS_UNREAD_HINT, MANAGER_SLASH_READ_LIMIT_MS, RunPanel } from "./RunPanel.tsx";
+import { Dialog } from "../ui/dialog.tsx";
+import { PromptComposer } from "./PromptComposer.tsx";
+import { LISTS_UNREAD_HINT, LOOKING_UP_HINT, MANAGER_SLASH_READ_LIMIT_MS, NOT_DONE_HINT, RunPanel } from "./RunPanel.tsx";
 
 const DRIVE = "/mcp reconnect claude.ai Example Drive";
 const OWN: AvailableCommand = { name: "/permissions", description: "Mine", source: "project", kind: "command" };
@@ -39,6 +41,11 @@ const ELEMENT: Record<string, unknown> = {
   getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), setSelectionRange() {},
   scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetHeight: 0, style: {}, dataset: {}, parentElement: null,
   get ownerDocument() { return document; },
+  contains(this: HostNode, other: unknown) {
+    let found = false;
+    walk(this, (n) => void (found ||= n === other));
+    return found;
+  },
 };
 const global = (name: string, value: unknown): void => {
   const was = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -112,6 +119,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await screen?.unmount();
   screen = null;
+  focus.on = null;
   noToasts();
   for (const s of spies) s.mockRestore();
   for (const r of restore.reverse()) r();
@@ -134,25 +142,40 @@ const sent = (): string[] => calls.filter((c) => c.name === "sendRunInput").map(
 const called = (name: string): number => calls.filter((c) => c.name === name).length;
 const told = (): string[] => toasts.map((t) => `${t.kind}: ${t.title}`);
 
-async function open(over: Partial<Task> = {}): Promise<void> {
-  const panel = (
+/** The panel on a task, or closed. One panel serves every task: the page only changes what it is given. */
+const panelOn = (shown: Partial<Task> | null) => createPortal(
+  <ConfirmProvider>
     <RunPanel
       {...({
-        task: { ...task, ...over }, stickyUserMessages: false, agents: [], harnesses, profiles: [], agentModels: {}, harnessModels: {}, homeDir: "/home/dev",
+        task: shown && { ...task, ...shown }, stickyUserMessages: false, agents: [], harnesses, profiles: [], agentModels: {}, harnessModels: {}, homeDir: "/home/dev",
         onOpenSettingsHarnesses: noop, onOpenSettingsAgents: noop, onRunTask: noop, onRefreshModels: noop, onTaskFieldsChanged: noop, onClose: noop, onShowDiff: noop,
         onArchive: noop, onUnarchive: noop, onOpenPullRequest: noop, onViewPullRequest: noop, onViewIssue: noop,
       } as never as Parameters<typeof RunPanel>[0])}
     />
-  );
-  screen = await mount(<>{createPortal(<ConfirmProvider>{panel}</ConfirmProvider>, body as never)}</>);
+  </ConfirmProvider>,
+  body as never,
+);
+/** What the core has is what the page was given. */
+const served = (shown: Partial<Task> | null): void => void (answers.getTask = async () => ({ ...task, ...shown }));
+async function show(shown: Partial<Task> | null): Promise<void> {
+  served(shown);
+  await screen!.render(<>{panelOn(shown)}</>);
+}
+async function open(over: Partial<Task> = {}): Promise<void> {
+  served(over);
+  screen = await mount(<>{panelOn(over)}</>);
   await until("the task's run is read", () => calls.some((c) => c.name === "listRuns") && box() !== undefined);
 }
-/** Types a message and presses Enter once it can be sent. */
-async function enter(text: string): Promise<void> {
+async function type(text: string): Promise<void> {
   // A controlled field holds what it was drawn with.
   Object.defineProperty(box(), "value", { configurable: true, get(this: HostNode) { return this.props.value; } });
   (box().props.onChange as (e: object) => void)({ target: { value: text, selectionStart: text.length }, currentTarget: { value: text } });
-  await until("the message can be sent", () => box().props.value === text && byLabel("Send")?.props.disabled === false);
+  await until("the text is in the box", () => box().props.value === text);
+}
+/** Types a message and presses Enter once it can be sent. */
+async function enter(text: string): Promise<void> {
+  await type(text);
+  await until("the message can be sent", () => byLabel("Send")?.props.disabled === false);
   (box().props.onKeyDown as (e: object) => void)({ key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, nativeEvent: {}, defaultPrevented: false, preventDefault: noop, stopPropagation: noop, currentTarget: box(), target: box() });
 }
 const pressSaved = (label: string): void => (byLabel(label)!.props.onClick as (e: object) => void)({ preventDefault: noop });
@@ -329,4 +352,329 @@ describe("a command of the task's own that runs instead of the manager", () => {
     await until("it is sent", () => sent().length === 1);
     expect(told()).toEqual([]);
   });
+});
+
+/*
+ * Where what was found lands. A press of Enter, or of a saved message, only acts on what was pressed:
+ *
+ *   what happened while the lists were read | typed                                  | saved
+ *   nothing                                 | the manager, or the message is sent    | the same, and it is used up
+ *   the text changed                        | nothing, said                          | nothing, said
+ *   a file was attached                     | nothing, said: text and file stay      | nothing, said
+ *   another task is shown                   | nothing, in neither task               | nothing, in neither task
+ *   away and back                           | acts; button and hint waited meanwhile | the same
+ *   the panel was closed                    | nothing                                | nothing
+ *   the message went meanwhile              | nothing                                | nothing
+ */
+describe("a press that waits for the lists acts on what was pressed, or not at all", () => {
+  const FILE = { path: "/tmp/shot.png", isDirectory: false };
+  const OTHER = { id: "t2", title: "Other", runId: "r2", draft: { text: "the other draft", references: [] } } as unknown as Partial<Task>;
+  let land: (commands: AvailableCommand[]) => Promise<void>;
+
+  beforeEach(() => {
+    const waiting: ((a: unknown) => void)[] = [];
+    // The list read for a press carries a signal; the one for the `/` list does not.
+    answers.listAgentCapabilities = ((o: { signal?: AbortSignal }) =>
+      o.signal ? new Promise((r) => waiting.push(r)) : Promise.resolve({ commands: [], extensions: [] })) as never;
+    answers.addBacklogItem = async () => task;
+    land = async (commands) => {
+      await until("the lists are read for the press", () => waiting.length > 0);
+      for (const answer of waiting.splice(0)) answer({ commands, extensions: [] });
+      await settle();
+    };
+  });
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+  };
+  const waits = () => ({ send: byLabel("Send")?.props.disabled === true, said: textOf(body).includes(LOOKING_UP_HINT) });
+  const nothing = { opened: null, sent: [] as string[], draftCleared: 0, usedUp: 0 };
+  const did = () => ({
+    opened: getClaudeExtState().open?.tab ?? null,
+    sent: sent(),
+    draftCleared: called("clearTaskDraft"),
+    usedUp: called("deleteBacklogItem"),
+  });
+  const attach = async (): Promise<void> => {
+    answers.pickRefs = async () => [FILE];
+    (all((n) => n.props["data-testid"] === "refs-pick-files")[0]!.props.onClick as (e: object) => void)({ stopPropagation: noop });
+    await until("the file is attached", () => textOf(body).includes("shot.png"));
+  };
+  const pressSavedCommand = async (over: Partial<Task> = {}): Promise<void> => {
+    await open({ backlog: [saved("/permissions")], ...over });
+    await until("the saved message can be pressed", () => byLabel("Open the extensions manager")?.props.disabled === false);
+    pressSaved("Open the extensions manager");
+  };
+
+  describe("typed", () => {
+    test("unchanged: the box says that it waits, then the manager opens and the text is used up", async () => {
+      await open();
+      await type("/permissions");
+      await settle();
+      await enter("/permissions");
+      await settle();
+      // At once, not with whatever draws the panel next.
+      expect(waits()).toEqual({ send: true, said: true });
+      await land([]);
+      expect(did()).toEqual({ ...nothing, opened: "permissions", draftCleared: 1 });
+      expect(box().props.value).toBe("");
+      expect(textOf(body)).not.toContain(LOOKING_UP_HINT);
+    });
+
+    test("a question is asked meanwhile: the manager opens, and the question keeps the focus", async () => {
+      await open();
+      await enter("/permissions");
+      await screen!.render(<>{panelOn({})}{createPortal(<Dialog open onClose={noop} question><p>Quit?</p></Dialog>, body as never)}</>);
+      await settle();
+      const asked = focus.on;
+      expect(asked && textOf(asked)).toBe("Quit?");
+      await land([]);
+      expect(did()).toEqual({ ...nothing, opened: "permissions", draftCleared: 1 });
+      expect(focus.on === asked).toBe(true);
+    });
+
+    test("the text changed: nothing is done with it, and that is said", async () => {
+      await open();
+      await enter("/permissions");
+      await type("/permissions are wrong here");
+      await land([]);
+      expect(did()).toEqual(nothing);
+      expect(box().props.value).toBe("/permissions are wrong here");
+      expect(textOf(body)).toContain(NOT_DONE_HINT);
+    });
+
+    test("a file was attached: the text, the file and the draft stay, whoever the command is", async () => {
+      for (const commands of [[], [OWN]]) {
+        await open();
+        await enter("/permissions");
+        await attach();
+        await land(commands);
+        expect(did()).toEqual(nothing);
+        expect(box().props.value).toBe("/permissions");
+        expect(textOf(body)).toContain("shot.png");
+        expect(textOf(body)).toContain(NOT_DONE_HINT);
+        await screen!.unmount();
+        screen = null;
+      }
+    });
+
+    test("another task is shown: nothing happens in either, and its box never waited", async () => {
+      await open();
+      await enter("/permissions");
+      await show(OTHER);
+      await until("the other task is shown", () => box().props.value === "the other draft");
+      expect(waits().said).toBe(false);
+      await land([]);
+      expect(did()).toEqual(nothing);
+      expect(box().props.value).toBe("the other draft");
+      expect(textOf(body)).not.toContain(NOT_DONE_HINT);
+    });
+
+    test("away and back: the button and the hint still wait, then the command acts", async () => {
+      await open();
+      await enter("/permissions");
+      await show(OTHER);
+      await until("the other task is shown", () => box().props.value === "the other draft");
+      await show({ draft: { text: "/permissions", references: [] } as never });
+      await until("the first task is back", () => box().props.value === "/permissions");
+      expect(waits()).toEqual({ send: true, said: true });
+      await land([]);
+      expect(did()).toEqual({ ...nothing, opened: "permissions", draftCleared: 1 });
+      expect(waits().said).toBe(false);
+    });
+
+    test("the panel was closed: nothing opens, and the draft stays", async () => {
+      await open();
+      await enter("/permissions");
+      await show(null);
+      await until("the panel is gone", () => box() === undefined);
+      await land([]);
+      expect(did()).toEqual(nothing);
+    });
+
+    test("the message was saved for later meanwhile: it is not acted on too", async () => {
+      await open();
+      await enter("/permissions");
+      (all((n) => n.type === "button" && textOf(n).includes("Save for later"))[0]!.props.onClick as () => void)();
+      await until("it is saved", () => box().props.value === "");
+      await land([OWN]);
+      expect(did()).toEqual({ ...nothing, draftCleared: 1 });
+      expect(textOf(body)).not.toContain(NOT_DONE_HINT);
+      expect(waits().said).toBe(false);
+    });
+
+    test("another message is still on its way: nothing is done, and the text stays", async () => {
+      answers.addBacklogItem = () => pending();
+      await open();
+      await enter("/permissions");
+      (all((n) => n.type === "button" && textOf(n).includes("Save for later"))[0]!.props.onClick as () => void)();
+      await settle();
+      await land([]);
+      expect(did()).toEqual(nothing);
+      expect(box().props.value).toBe("/permissions");
+    });
+  });
+
+  describe("saved", () => {
+    test("unchanged: the manager opens and the message is used up; its Edit waited too", async () => {
+      await pressSavedCommand();
+      await until("it waits", () => waits().said);
+      expect(byLabel("Edit")!.props.disabled).toBe(true);
+      await land([]);
+      await until("it is used up", () => called("deleteBacklogItem") === 1);
+      expect(did()).toEqual({ ...nothing, opened: "permissions", usedUp: 1 });
+    });
+
+    test("its text changed, a file was added to it or it is gone: nothing is done, and that is said", async () => {
+      for (const backlog of [[saved("/permissions, not now")], [{ ...saved("/permissions"), references: [FILE] }], []]) {
+        for (const commands of [[], [OWN]]) {
+          await pressSavedCommand();
+          await show({ backlog });
+          await land(commands);
+          expect(did()).toEqual(nothing);
+          expect(textOf(body)).toContain(NOT_DONE_HINT);
+          await screen!.unmount();
+          screen = null;
+        }
+      }
+    });
+
+    test("another task is shown: nothing happens in either", async () => {
+      await pressSavedCommand();
+      await show({ ...OTHER, backlog: [saved("/permissions")] });
+      await until("the other task is shown", () => box().props.value === "the other draft");
+      expect(waits().said).toBe(false);
+      await land([]);
+      expect(did()).toEqual(nothing);
+    });
+
+    test("away and back: it still waits, then the message acts", async () => {
+      const backlog = [saved("/permissions")];
+      await pressSavedCommand();
+      await show(OTHER);
+      await until("the other task is shown", () => box().props.value === "the other draft");
+      await show({ backlog });
+      await until("the first task is back", () => byLabel("Open the extensions manager") !== undefined);
+      expect(byLabel("Open the extensions manager")!.props.disabled).toBe(true);
+      expect(waits().said).toBe(true);
+      await land([]);
+      await until("it is used up", () => called("deleteBacklogItem") === 1);
+      expect(getClaudeExtState().open?.tab).toBe("permissions");
+    });
+
+    test("the panel was closed: nothing opens, nothing is sent, and the message stays saved", async () => {
+      for (const commands of [[], [OWN]]) {
+        await pressSavedCommand();
+        await show(null);
+        await until("the panel is gone", () => box() === undefined);
+        await land(commands);
+        expect(did()).toEqual(nothing);
+        await screen!.unmount();
+        screen = null;
+      }
+    });
+
+    test("another message is still on its way: it is neither sent nor used up", async () => {
+      answers.addBacklogItem = () => pending();
+      await pressSavedCommand();
+      await type("later");
+      (all((n) => n.type === "button" && textOf(n).includes("Save for later"))[0]!.props.onClick as () => void)();
+      await settle();
+      await land([]);
+      expect(did()).toEqual(nothing);
+    });
+  });
+
+  test("a file attached while a message is sent, or saved for later, stays attached: it did not go with it", async () => {
+    for (const [call, press] of [
+      ["sendRunInput", () => enter("fix the build")],
+      ["addBacklogItem", async () => { await type("fix the build"); (all((n) => n.type === "button" && textOf(n).includes("Save for later"))[0]!.props.onClick as () => void)(); }],
+    ] as const) {
+      let answer = (_: unknown): void => {};
+      answers[call] = () => new Promise((r) => (answer = r));
+      await open();
+      await press();
+      await until("it is on its way", () => called(call) === 1);
+      await attach();
+      answer(call === "sendRunInput" ? { delivered: true } : task);
+      await until("the box is emptied", () => box().props.value === "");
+      expect(all((n) => n.props["data-testid"] === "refs-chip").map((n) => n.props.title), call).toEqual([FILE.path]);
+      await screen!.unmount();
+      screen = null;
+    }
+  });
+
+  test("a file that went with the message does not stay attached", async () => {
+    await open();
+    await attach();
+    await enter("look at this");
+    await until("the box is emptied", () => box().props.value === "");
+    expect(sent()).toEqual([expect.stringContaining(FILE.path)]);
+    expect(textOf(body)).not.toContain("shot.png");
+  });
+
+  test("a file picked for one task is not attached to the one shown when the picker ends, and that is said", async () => {
+    let picked = (_: unknown): void => {};
+    answers.pickRefs = () => new Promise((r) => (picked = r));
+    await open();
+    (all((n) => n.props["data-testid"] === "refs-pick-files")[0]!.props.onClick as (e: object) => void)({ stopPropagation: noop });
+    await until("the picker is open", () => called("pickRefs") === 1);
+    await show(OTHER);
+    await until("the other task is shown", () => box().props.value === "the other draft");
+    picked([FILE]);
+    await settle();
+    expect(textOf(body)).not.toContain("shot.png");
+    expect(told()).toEqual(["warning: shot.png was not attached: its task was closed or left in the meantime. Open the task and attach the file again."]);
+  });
+
+  test("a file attached while the picker is open stays when the picker ends", async () => {
+    let picked = (_: unknown): void => {};
+    answers.pickRefs = () => new Promise((r) => (picked = r));
+    answers.uploadScreenshot = async () => ({ path: FILE.path, basename: "shot.png" });
+    await open();
+    const chips = () => all((n) => n.props["data-testid"] === "refs-chip").map((n) => n.props.title);
+    (all((n) => n.props["data-testid"] === "refs-pick-files")[0]!.props.onClick as (e: object) => void)({ stopPropagation: noop });
+    await until("the picker is open", () => called("pickRefs") === 1);
+    const file = { name: "shot.png", type: "image/png", size: 4 };
+    const item = { kind: "file", type: "image/png", getAsFile: () => file, webkitGetAsEntry: () => null };
+    (box().props.onPaste as (e: object) => void)({ preventDefault: noop, clipboardData: { items: [item], files: [file], types: ["Files"], getData: () => "" } });
+    await until("the screenshot is attached", () => chips().length === 1);
+    picked([{ path: "/tmp/notes.md", isDirectory: false }]);
+    await until("the picked file is attached", () => chips().includes("/tmp/notes.md"));
+    expect(chips()).toEqual([FILE.path, "/tmp/notes.md"]);
+  });
+
+  test("a screenshot pasted before a switch is not put into the task shown then, and that is said", async () => {
+    let uploaded = (_: unknown): void => {};
+    answers.uploadScreenshot = () => new Promise((r) => (uploaded = r));
+    await open();
+    const file = { name: "shot.png", type: "image/png", size: 4 };
+    const item = { kind: "file", type: "image/png", getAsFile: () => file, webkitGetAsEntry: () => null };
+    (box().props.onPaste as (e: object) => void)({ preventDefault: noop, clipboardData: { items: [item], files: [file], types: ["Files"], getData: () => "" } });
+    await until("it is uploaded", () => called("uploadScreenshot") === 1);
+    await show(OTHER);
+    await until("the other task is shown", () => box().props.value === "the other draft");
+    uploaded({ path: FILE.path, basename: "shot.png" });
+    await settle();
+    expect(box().props.value).toBe("the other draft");
+    expect(textOf(body)).not.toContain("shot.png");
+    expect(told()).toEqual(["warning: shot.png was not attached: its task was closed or left in the meantime. Open the task and attach the file again."]);
+  });
+});
+
+test("a composer that starts a task says whether the task will have several repositories; the panel names its task instead", async () => {
+  const launch = (fileScopes: { name: string; dir: string }[] | null) => createPortal(
+    <PromptComposer value="" onChange={noop} agent="claude-code" references={[]} onReferencesChange={noop} fileScope={{ dir: "/repos/one" }} fileScopes={fileScopes} />,
+    body as never,
+  );
+  const asked = () => calls.filter((c) => c.name === "listAgentCapabilities").map((c) => {
+    const { workdir, multiRepo } = c.args[0] as { workdir: string; multiRepo?: boolean };
+    return `${workdir}${multiRepo ? " multi" : ""}`;
+  });
+  screen = await mount(<>{launch(null)}</>);
+  await until("the one project is read", () => asked().length === 1);
+  await screen.render(<>{launch([{ name: "one", dir: "/repos/one" }, { name: "two", dir: "/repos/two" }])}</>);
+  await until("both are read", () => asked().length === 3);
+  await screen.render(<>{launch([{ name: "one", dir: "/repos/one" }])}</>);
+  await until("the one left is read", () => asked().length === 4);
+  expect(asked()).toEqual(["/repos/one", "/repos/one multi", "/repos/two multi", "/repos/one multi"]);
 });

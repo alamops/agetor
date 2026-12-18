@@ -36,9 +36,10 @@ setDisclaimSwitch(false);
 
 const stubs: StubProc[] = [];
 afterAll(async () => {
-  await Promise.all(stubs.map((s) => s.finish()));
-  setDisclaimSwitch(savedSwitch);
+  // Before the wait: a hook that runs into its time limit goes on beside the next file, and would hand that one the real home.
   restoreEnv();
+  setDisclaimSwitch(savedSwitch);
+  await Promise.all(stubs.map((s) => s.finish()));
   rmTestRoot(ROOT, DATA_DIR);
 });
 
@@ -269,7 +270,7 @@ describe("the list", () => {
   test("a worktree whose repository cannot be told: the place is named as unknown, no file is called unreadable, Claude's own rows have no place, and nothing is written to the worktree instead", async () => {
     put(file.worktree(), { ask: ["Edit"] });
     w.session = answering([{ rule: "Grep", behavior: "allow", source: "localSettings" } as SessionRule]);
-    const r = rules({ resolveRepoRoots: async () => null });
+    const r = rules({ resolveRepoRoots: async () => "unknown" as const });
     const got = await r.list(TASK);
     expect(got.problems.map((p) => [p.code, path.basename(p.path)])).toEqual([["ext-settings-unknown-location", "settings.local.json"]]);
     expect(got.rules.map((x) => [x.source, x.rule, x.path])).toEqual([["local-worktree", "Edit", file.worktree()], ["local", "Grep", null]]);

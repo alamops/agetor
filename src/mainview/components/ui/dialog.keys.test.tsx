@@ -200,6 +200,29 @@ describe("the elements Tab stops at", () => {
     expect(await after("cancel")).toBe("name");
   });
 
+  test("where the browser left the dialog and the next control takes no focus any more, the dialog itself has it", async () => {
+    await page.close();
+    page = openDialogPage({ tabToButtons: false });
+    const form = (saving: boolean) => (
+      <>
+        <input data-testid="behind" />
+        <Dialog open onClose={noop}>
+          <input data-testid="name" />
+          <div hidden={saving}><button type="button" data-testid="save">Save</button></div>
+        </Dialog>
+      </>
+    );
+    await show(form(false));
+    focusOn("behind");
+    focusOn("name");
+    // The browser's step leaves the dialog, and the button goes before the dialog looks where the focus went.
+    key("Tab", false);
+    expect(page.focused()).toBeNull();
+    await show(form(true));
+    await page.until("the focus is back", () => page.focused() !== null);
+    expect(idOf(page.focused())).toBe("<div>");
+  });
+
   test("a dialog with no control, or with hidden ones only, keeps the focus on itself", async () => {
     for (const held of [null, <div key="h" hidden><button type="button" data-testid="hidden">Save</button></div>]) {
       await show(
@@ -354,6 +377,137 @@ describe("a dialog raised while another is open in it", () => {
   }
 });
 
+describe("a dialog brought to the front", () => {
+  /** Settings, opened from the page; the manager, opened from Settings or from a toast; and a question of neither. */
+  const app = (a: { settings?: number; manager?: number; question?: boolean; toast?: boolean; title?: boolean | "hidden"; name?: boolean }) => (
+    <>
+      <button type="button" data-testid="opener">Open</button>
+      <button type="button" data-testid="other-opener">Open the manager</button>
+      {a.toast && <button type="button" data-testid="toast">Review</button>}
+      <Dialog open={a.settings !== undefined} onClose={noop} frontKey={a.settings}>
+        <button type="button" data-testid="settings-first">Close</button>
+        {a.title !== false && <div hidden={a.title === "hidden"}><input data-testid="settings-title" /></div>}
+      </Dialog>
+      <Dialog open={a.manager !== undefined} onClose={noop} frontKey={a.manager}>
+        <button type="button" data-testid="manager-first">Close</button>
+        {a.name !== false && <input data-testid="manager-name" />}
+      </Dialog>
+      <Dialog open={a.question === true} onClose={noop} question><button type="button" data-testid="ask">OK</button></Dialog>
+    </>
+  );
+  const at = (): unknown => idOf(page.focused());
+  /** Compared by identity: a tree of host nodes is not one to print. */
+  const unmoved = (before: readonly unknown[]): boolean => before.every((o, i) => o === page.overlays()[i]);
+
+  test("paints above the others without leaving the page, so it keeps its scroll, its text and its caret", async () => {
+    await show(app({}));
+    focusOn("opener");
+    await show(app({ settings: 1 }));
+    focusOn("settings-title");
+    await show(app({ settings: 1, manager: 1 }));
+    expect(page.layerOf(byId("manager-first"))).toBeGreaterThan(page.layerOf(byId("settings-first")));
+    const before = page.overlays();
+    await show(app({ settings: 2, manager: 1 }));
+    expect(unmoved(before)).toBe(true);
+    expect(page.layerOf(byId("settings-first"))).toBeGreaterThan(page.layerOf(byId("manager-first")));
+    // The field the user was in, not the dialog's start.
+    expect(at()).toBe("settings-title");
+    // And back again, with a question over both.
+    await show(app({ settings: 2, manager: 1, question: true }));
+    focusOn("ask");
+    await show(app({ settings: 2, manager: 2, question: true }));
+    expect(unmoved(before)).toBe(true);
+    const layers = ["settings-first", "manager-first", "ask"].map((id) => page.layerOf(byId(id)));
+    expect(layers).toEqual([...layers].sort((a, b) => a - b));
+    expect(at()).toBe("ask");
+  });
+
+  test("the last one to close gives the focus to the first opener still on the page, whichever closes first", async () => {
+    for (const closing of [{ manager: 1 }, { settings: 2 }]) {
+      await show(app({}));
+      focusOn("opener");
+      await show(app({ settings: 1 }));
+      focusOn("settings-title");
+      await show(app({ settings: 1, manager: 1 }));
+      focusOn("manager-name");
+      await show(app({ settings: 2, manager: 1 }));
+      await show(app(closing));
+      expect(at(), "the one that is left").toBe(closing.manager ? "manager-name" : "settings-title");
+      await show(app({}));
+      expect(at(), "none is left").toBe("opener");
+    }
+  });
+
+  test("an opener that is gone, or takes no focus any more, is passed over", async () => {
+    await show(app({ toast: true }));
+    focusOn("opener");
+    await show(app({ settings: 1, toast: true }));
+    focusOn("toast");
+    await show(app({ settings: 1, manager: 1, toast: true }));
+    // Settings closes under the manager, whose own opener goes too.
+    await show(app({ manager: 1 }));
+    await show(app({}));
+    expect(at()).toBe("opener");
+
+    // What the user was in is gone, or not shown: the dialog's own start, when it is raised and when the one over it closes.
+    for (const title of [false, "hidden"] as const) {
+      for (const then of [{ settings: 2, manager: 1 }, { settings: 1 }]) {
+        await show(app({}));
+        focusOn("opener");
+        await show(app({ settings: 1 }));
+        focusOn("settings-title");
+        await show(app({ settings: 1, manager: 1 }));
+        focusOn("manager-name");
+        await show(app({ ...then, title }));
+        expect(at(), JSON.stringify({ title, then })).toBe("<div>");
+      }
+    }
+  });
+
+  test("the focus never goes behind the dialog that is left, nor to the page itself", async () => {
+    await show(app({}));
+    focusOn("opener");
+    await show(app({ settings: 1 }));
+    await show(app({ settings: 1, manager: 1 }));
+    focusOn("manager-name");
+    await show(app({ settings: 2, manager: 1 }));
+    // What had the focus when Settings came back is gone, and what opened Settings is behind the manager.
+    await show(app({ manager: 1, name: false }));
+    expect(at()).toBe("<div>");
+    // Nothing has the focus when Settings opens again: that is no place to go back to.
+    page.blur();
+    await show(app({ settings: 3, manager: 1, name: false }));
+    await show(app({ settings: 3 }));
+    await show(app({}));
+    expect(at()).toBe("opener");
+  });
+
+  test("a question asked again starts anew, not where the user left it", async () => {
+    const two = (first: number, second: boolean) => (
+      <>
+        <Dialog open onClose={noop} question frontKey={first}><input data-testid="first-field" /></Dialog>
+        <Dialog open={second} onClose={noop} question><button type="button" data-testid="second">OK</button></Dialog>
+      </>
+    );
+    await show(two(1, false));
+    focusOn("first-field");
+    await show(two(1, true));
+    await show(two(2, true));
+    expect(at()).toBe("<div>");
+    expect(page.layerOf(byId("first-field"))).toBeGreaterThan(page.layerOf(byId("second")));
+  });
+
+  test("a dialog beneath that closes takes nothing from the one on top", async () => {
+    await show(app({}));
+    focusOn("opener");
+    await show(app({ settings: 1 }));
+    await show(app({ settings: 1, manager: 1 }));
+    focusOn("manager-name");
+    await show(app({ manager: 1 }));
+    expect(at()).toBe("manager-name");
+  });
+});
+
 describe("the page behind the dialogs", () => {
   const overflow = (): string => document.body.style.overflow;
   const two = (a: boolean, b: boolean) => (
@@ -408,7 +562,7 @@ describe("the top layer", () => {
     expect(focus.on).toBe(byId("keep"));
     key("Escape");
     expect(closed).toEqual(["quit"]);
-    // Painted beneath it too: earlier in the page.
+    // Painted beneath it too, though it came later in the page.
     expect(page.layerOf(byId("other-cancel"))).toBeLessThan(page.layerOf(byId("keep")));
   });
 

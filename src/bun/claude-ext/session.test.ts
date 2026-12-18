@@ -31,6 +31,7 @@ mkdirSync(process.env.HOME, { recursive: true });
 
 const { makeSessions, whileChanging } = await import("./session.ts");
 const { ConnectionDownError, ExtError } = await import("./types.ts");
+const { currentGitHelperAuthority, withGitHelperAuthority } = await import("../core-spawn.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 const { HostRequestLostError, HostRequestTimeoutError, HostUnsupportedError } = await import("../host/client.ts");
 const { ExtOpError } = await import("../host/mode.ts");
@@ -254,6 +255,53 @@ describe("who answers (the six rows of §3.5)", () => {
     // one object per session: callers tell sessions apart by it
     expect(w.sessions.live()[0]).toBe(w.sessions.live()[0]!);
     expect(await w.sessions.get({ task: "t1" })).toBe(s);
+  });
+
+  test("R4-M7f: git that named no repository for a caller without the app's Git permission is asked again for the app at once, and the other way round", async () => {
+    const lookups: boolean[] = [];
+    const w = world({
+      // A repository on an external volume: only the app's Git may read it.
+      config: {
+        resolveRepoRoots: async (cwd) => {
+          lookups.push(currentGitHelperAuthority());
+          return currentGitHelperAuthority() ? { top: cwd, main: "/volume/main", bare: false } : "unknown";
+        },
+      },
+    });
+    trustedTask(w);
+    w.live("t1");
+    const keyFor = (app: boolean) => withGitHelperAuthority(app, async () => (await w.sessions.get({ task: "t1" })).repoKey);
+    expect(await keyFor(false)).toBeNull();
+    expect(await keyFor(false)).toBeNull(); // each one's own answer is kept for a while
+    expect(await keyFor(true)).toBe("/volume/main");
+    expect(lookups).toEqual([false, true]);
+
+    const none = world({ config: { resolveRepoRoots: async () => (lookups.push(currentGitHelperAuthority()), "unknown") } });
+    trustedTask(none);
+    none.live("t1");
+    lookups.length = 0;
+    for (const app of [true, true, false, false]) await withGitHelperAuthority(app, () => none.sessions.get({ task: "t1" }));
+    expect(lookups).toEqual([true, false]);
+    await none.clock.advance(MINUTE);
+    for (const app of [true, false]) await withGitHelperAuthority(app, () => none.sessions.get({ task: "t1" }));
+    expect(lookups).toEqual([true, false, true, false]);
+  });
+
+  test("2: a folder that git found no repository for stays one when git cannot say it the next time", async () => {
+    let said: "outside" | "unknown" = "unknown";
+    const w = world({ config: { resolveRepoRoots: async () => said } });
+    trustedTask(w);
+    w.live("t1");
+    const look = async () => {
+      await w.clock.advance(60_000);
+      const { repoKey, repoUnknown } = await w.sessions.get({ task: "t1" });
+      return [repoKey, repoUnknown];
+    };
+    expect(await look()).toEqual([null, true]);
+    said = "outside";
+    expect(await look()).toEqual([null, false]);
+    said = "unknown";
+    expect(await look()).toEqual([null, false]);
   });
 
   test("2: when the host says its session is over, a read goes on with a child and a change answers ext-no-session", async () => {
@@ -833,6 +881,35 @@ describe("census, childOnAccount and closing", () => {
     trust(true);
     expect((await checking).code).toBe("ext-no-session");
     expect(slow.started).toHaveLength(0);
+  });
+
+  test("R4-M6: a server that comes into .mcp.json while git is still asked about the folder is held in the child that starts", async () => {
+    const folder = mkdtempSync(path.join(ROOT, "slow-git-"));
+    const mcpJson = path.join(folder, ".mcp.json");
+    const write = (...names: string[]) => writeFileSync(mcpJson, JSON.stringify({ mcpServers: Object.fromEntries(names.map((n) => [n, { command: n }])) }));
+    write("first");
+    let answer!: () => void;
+    const git = new Promise<void>((resolve) => (answer = resolve));
+    const w = world({
+      config: { resolveRepoRoots: async (cwd) => (await git, { top: cwd, main: cwd, bare: false }) },
+      // As the real one: what it holds is what the file names when it is asked.
+      launchHold: async () => ({ settings: { disabledMcpjsonServers: Object.keys(JSON.parse(readFileSync(mcpJson, "utf8")).mcpServers) }, strict: false, pending: [] }),
+    });
+    w.trusted.add("t1");
+    w.task("t1", { worktreePath: folder });
+    const asked = w.sessions.get({ task: "t1" });
+    await flush();
+    write("first", "written-meanwhile");
+    answer();
+    await asked;
+    expect(w.started.map((c) => c.config?.settings)).toEqual([{ disabledMcpjsonServers: ["first", "written-meanwhile"] }]);
+  });
+
+  test("R4-M6: a hold that fails starts nothing, also after the lookup", async () => {
+    const w = world({ launchHold: async () => { throw new Error("no answer about the folder"); } });
+    trustedTask(w);
+    await refusal(w.sessions.get({ task: "t1" }));
+    expect(w.started).toHaveLength(0);
   });
 
   const teardown = () => {

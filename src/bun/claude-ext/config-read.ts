@@ -10,12 +10,13 @@
 
 import path from "node:path";
 import type { Harness } from "../../shared/types.ts";
-import { lookupChild, lookupRepoRoots } from "../claude-trust.ts";
+import { isRepository, lookupChild, lookupRepoRoots } from "../claude-trust.ts";
 import { discoveryFs } from "../discovery-fs.ts";
 import { claudeConfigDirFor, claudeJsonDirFor } from "../harness-config-root.ts";
 import { isPlainDirBelow, readTextNoFollow } from "../no-follow.ts";
 import { IS_WINDOWS } from "../platform.ts";
 import { readTaskDirFile, taskDirOwners, taskDirRealpath } from "../task-dir-fs.ts";
+import { makeKnownRepos, type KnownReposDeps } from "./known-repos.ts";
 import { realSettingsFoldersDeps, settingsFoldersOf, type SettingsFoldersDeps } from "./settings-files.ts";
 import { ExtError, type ConfigRead } from "./types.ts";
 
@@ -40,6 +41,8 @@ export interface ConfigReadDeps {
   /** Who owns a checkout's folders, for where Claude keeps "Only me" (`settingsFoldersOf`). */
   taskDirOwners: typeof taskDirOwners;
   platform: SettingsFoldersDeps["platform"];
+  /** The database `known` reads and writes. */
+  known?: Pick<KnownReposDeps, "preferences" | "getTask">;
 }
 
 type Obj = Record<string, unknown>;
@@ -107,9 +110,11 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     platform: realSettingsFoldersDeps(lookupRepoRoots).platform,
     ...overrides,
   };
+  const knownRepo = makeKnownRepos({ lookupRepoRoots: deps.lookupRepoRoots, taskDirRealpath: deps.taskDirRealpath, ...deps.known });
+  const resolveRepoRoots: ConfigRead["resolveRepoRoots"] = (cwd, o) => (o?.known === true ? knownRepo(cwd, o.taskId, o.evenBroken) : deps.lookupRepoRoots(cwd));
   /** The files Claude reads settings from for a session in `cwd` (`settings-files.ts`). */
-  const settingsFolders = (cwd: string) => settingsFoldersOf(cwd, false, {
-    resolveRepoRoots: deps.lookupRepoRoots,
+  const settingsFolders = (cwd: string, taskId?: string) => settingsFoldersOf(cwd, false, {
+    resolveRepoRoots: (folder) => resolveRepoRoots(folder, { known: true, taskId }),
     realpath: deps.taskDirRealpath,
     owners: deps.taskDirOwners,
     platform: deps.platform,
@@ -217,15 +222,15 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
    * command picker: the session folder's settings, then its own local file, then the main checkout's local file where Claude
    * keeps "Only me" there.
    */
-  async function activePlugins(harness: Harness, cwd?: string): Promise<{ name: string; installPath: string }[]> {
+  async function activePlugins(harness: Harness, cwd?: string, taskId?: string): Promise<{ name: string; installPath: string }[]> {
     const configDir = claudeConfigDirFor(harness);
     const given = cwd === undefined ? undefined : path.resolve(cwd);
     const [installed, claudeJson, userSettings, here, settings] = await Promise.all([
       readAccountJson(path.join(configDir, "plugins", "installed_plugins.json")),
       readAccountJson(path.join(claudeJsonDirFor(harness), ".claude.json")),
       readAccountJson(path.join(configDir, "settings.json")),
-      given === undefined ? null : foldersOf(given),
-      given === undefined ? null : settingsFolders(given),
+      given === undefined ? null : foldersOf(given, taskId),
+      given === undefined ? null : settingsFolders(given, taskId),
     ]);
     // Lowest first; a later layer wins.
     const layers = [claudeJson, userSettings];
@@ -261,13 +266,13 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
   /**
    * The folders that stand for a working folder. `main` is the key Claude files a repository's state under, `all` every
    * folder a record may name, and `local` the checkout whose `settings.local.json` applies in every worktree (a bare
-   * repository has none: the worktree's own).
+   * repository has none: the worktree's own). Outside a repository they are all the folder itself, and also where git could not
+   * say: a plugin of that repository is then taken for one that is not on, which costs a connector shown twice and nothing else.
    */
-  async function foldersOf(cwd: string): Promise<{ top: string; main: string; local: string; all: string[] }> {
-    const [roots, real] = await Promise.all([deps.lookupRepoRoots(cwd), deps.taskDirRealpath(cwd)]);
-    const top = roots?.top ?? cwd;
-    const main = roots?.main ?? cwd;
-    return { top, main, local: roots?.bare === true ? top : main, all: [cwd, real ?? cwd, top, main] };
+  async function foldersOf(cwd: string, taskId?: string): Promise<{ top: string; main: string; local: string; all: string[] }> {
+    const [repo, real] = await Promise.all([resolveRepoRoots(cwd, { known: true, taskId }), deps.taskDirRealpath(cwd)]);
+    const { top, main, bare } = isRepository(repo) ? repo : { top: cwd, main: cwd, bare: false };
+    return { top, main, local: bare ? top : main, all: [cwd, real ?? cwd, top, main] };
   }
 
   /** A JSON file inside a plugin's folder; null when it is missing, not JSON, or leads out of the folder (`rel` is the plugin's own word). */
@@ -299,9 +304,9 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     return Object.assign({}, serversOfFile(file), ...parts);
   }
 
-  async function readPluginServersOnDisk(harness: Harness, cwd?: string) {
+  async function readPluginServersOnDisk(harness: Harness, cwd?: string, taskId?: string) {
     const configDir = claudeConfigDirFor(harness);
-    const plugins = await activePlugins(harness, cwd);
+    const plugins = await activePlugins(harness, cwd, taskId);
     const out: { plugin: string; server: string; url?: string }[] = [];
     for (let i = 0; i < plugins.length; i += PLUGIN_READ_CONCURRENCY) {
       const chunk = plugins.slice(i, i + PLUGIN_READ_CONCURRENCY);
@@ -327,22 +332,32 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     return json;
   }
 
-  async function readStoredServer(harness: Harness, scope: string, name: string, cwd?: string): Promise<unknown | null> {
+  /** The folders Claude may have filed a working folder's own servers under. */
+  async function localKeys(cwd: string, repo: string | undefined): Promise<string[]> {
+    const real = await deps.taskDirRealpath(cwd);
+    // Claude stores a worktree's under the main checkout (F13).
+    if (repo !== undefined) return [repo, cwd, real ?? cwd];
+    const said = await resolveRepoRoots(cwd, { known: true });
+    // Never "there is no such server", from which the caller would go on with a change or call one done.
+    if (said === "unknown") throw new ExtError("ext-changed", "git could not say which repository this folder belongs to, so which server is stored for it is not known. Nothing was changed; try again.");
+    return isRepository(said) ? [said.main, cwd, real ?? cwd, said.top] : [cwd, real ?? cwd];
+  }
+
+  async function readStoredServer(harness: Harness, scope: string, name: string, cwd?: string, repo?: string): Promise<unknown | null> {
     const pick = (servers: Obj): unknown => (Object.hasOwn(servers, name) ? servers[name] : undefined);
     const readClaudeJson = () => readForEdit(path.join(claudeJsonDirFor(harness), ".claude.json"), CLAUDE_JSON_MAX_BYTES);
     if (scope === "user") return pick(member(await readClaudeJson(), "mcpServers")) ?? null;
     if (cwd === undefined) return null;
     if (scope === "project") return pick(member(await readForEdit(path.join(cwd, ".mcp.json"), FILE_MAX_BYTES), "mcpServers")) ?? null;
     if (scope !== "local") return null;
-    const [json, here] = await Promise.all([readClaudeJson(), foldersOf(path.resolve(cwd))]);
+    const [json, keys] = await Promise.all([readClaudeJson(), localKeys(path.resolve(cwd), repo)]);
     const projects = member(json, "projects");
-    // Claude stores a worktree's under the main checkout (F13).
-    for (const key of [here.main, ...here.all]) {
+    for (const key of keys) {
       const found = pick(member(member(projects, key), "mcpServers"));
       if (found !== undefined) return found;
     }
     return null;
   }
 
-  return { readProjectMcpChain, resolveRepoRoots: deps.lookupRepoRoots, readClaudeOwnApprovals, readPluginServersOnDisk, readStoredServer };
+  return { readProjectMcpChain, resolveRepoRoots, readClaudeOwnApprovals, readPluginServersOnDisk, readStoredServer };
 }

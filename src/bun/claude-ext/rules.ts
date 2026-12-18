@@ -70,7 +70,7 @@ export interface SettingsTabDeps {
    */
   context(scope: ExtScope): Promise<ExtContext>;
   /** Tests only: where Claude reads the settings of a folder (`settingsFoldersOf`). `worktree`: the folder is a task's worktree. */
-  settingsFolders?(folder: string, worktree: boolean): Promise<SettingsFolders>;
+  settingsFolders?(folder: string, worktree: boolean, taskId?: string): Promise<SettingsFolders>;
   /** Tests only: where Claude accounts keep their settings (`claudeAccountFolders`). */
   accountFolders?(): Promise<string[]>;
 }
@@ -154,7 +154,7 @@ function ownLocalOf(folders: NonNullable<SettingsPlace["folders"]>): string | nu
 
 export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
   const foldersOf = deps.settingsFolders
-    ?? ((folder: string, worktree: boolean) => settingsFoldersOf(folder, worktree, realSettingsFoldersDeps(deps.resolveRepoRoots)));
+    ?? ((folder: string, worktree: boolean, taskId?: string) => settingsFoldersOf(folder, worktree, realSettingsFoldersDeps((cwd) => deps.resolveRepoRoots(cwd, { known: true, taskId }))));
 
   async function place(scope: ExtScope): Promise<SettingsPlace> {
     const found = await deps.context(scope);
@@ -164,7 +164,7 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
     if (!task) throw new ExtError("not-found", "That task no longer exists");
     // The session runs there, and Claude finds the project's file and the local one from there.
     const folder = task.worktreePath ?? task.workdir;
-    const where = await foldersOf(folder, task.worktreePath !== null);
+    const where = await foldersOf(folder, task.worktreePath !== null, scope.task);
     const context: ExtContext = where.localInWorktree ? { ...found, localInWorktree: true } : found;
     const accounts = await (deps.accountFolders ?? claudeAccountFolders)();
     const candidates = [...new Set([where.project, where.local, where.ownLocal].filter((f): f is string => f !== null))];

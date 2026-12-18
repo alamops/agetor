@@ -150,7 +150,9 @@ const copyOpts: (Parameters<AccountWrite["withCopy"]>[2])[] = [];
 
 const withCopy: AccountWrite["withCopy"] = async (harnessId, fn, opts) => {
   copyOpts.push(opts);
-  const result = await fn({ writeAccount: w.stack?.writeAccount ?? harnessId, members: w.stack?.members ?? [], mirrorsSettings: w.stack?.mirrorsSettings ?? true });
+  const ctx = { writeAccount: w.stack?.writeAccount ?? harnessId, members: w.stack?.members ?? [], mirrorsSettings: w.stack?.mirrorsSettings ?? true };
+  await opts?.refuses?.(ctx);
+  const result = await fn(ctx);
   const copied = copySwitches();
   // A test sets `w.copy` for what the copy says of itself.
   return { result, copied, stacked: w.stack !== null, kept: [], ...w.copy };
@@ -448,11 +450,12 @@ describe("switching a skill", () => {
     w.stack = { writeAccount: "first", members: ["first", "second", "third"], mirrorsSettings: true };
     switches(settingsFile.user("second"), { mine: "off" });
     const own = (harnessId: string): StackReplacement => ({ harnessId, label: harnessId, kind: "skill", text: "mine" });
-    w.copy = { copied: false, kept: [own("second"), own("third")], note: "Saved on first. second and third kept their own skill mine." };
-    expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ mirrored: false });
-    // Only the asked backup's own entry was left out, and it went: every account has the change.
+    w.copy = { copied: false, kept: [own("third")], note: "Saved on first. third kept its own skill mine." };
+    expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ mirrored: false, kept: [own("third")] });
+    // The asked backup's own entry goes right after the copy, so the copy is told to leave it out of what it says.
+    expect(copyOpts.at(-1)?.settled).toEqual([{ harnessId: "second", kind: "skill", text: "mine" }]);
     switches(settingsFile.user("second"), { mine: "off" });
-    w.copy = { copied: false, kept: [own("second")], note: "Saved on first. second kept its own skill mine." };
+    w.copy = { copied: true };
     expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ mirrored: true });
   });
 
@@ -549,6 +552,67 @@ describe.skipIf(WIN)("undoing a switch that went into two files", () => {
     expect(no.message).toBe(`Only a part of the change was undone: ${is} is as it was before, and ${isNot} could not be written. Change it there by hand.`);
   });
 
+  test("an undo that was cut short between its two writes can be asked for again, and puts the other file back too", async () => {
+    for (const done of ["local", "worktree"] as const) {
+      switches(settingsFile.local(), { shared: "off" });
+      switches(settingsFile.worktree(), { shared: "name-only" });
+      const before = both();
+      const { backupId } = await skills().setState(TASK, "shared", { state: "on", scope: "local" });
+      const changed = both();
+      // What a crash leaves: one file is back, the other still holds the change.
+      writeFileSync(settingsFile[done](), before[done === "local" ? 0 : 1]!);
+      const half = both();
+      // A failure in the second try changes nothing more, and the third one works.
+      await expect(editor(failingWrites(1)).undo(backupId!)).rejects.toThrow("the disk is full");
+      expect(both()).toEqual(half);
+      await editor().undo(backupId!);
+      expect(both()).toEqual(before);
+      // Both are back: nothing of the change is left to undo, and a file that then holds it again by hand is not touched for the other.
+      expect((await refusal(editor().undo(backupId!))).code).toBe(CONFLICT);
+      switches(settingsFile[done](), { since: "off" });
+      writeFileSync(settingsFile[done === "local" ? "worktree" : "local"](), changed[done === "local" ? 1 : 0]!);
+      expect((await refusal(editor().undo(backupId!))).code).toBe(CONFLICT);
+    }
+  });
+
+  test.skipIf(process.getuid?.() === 0)("the worktree's file cannot be looked at: nothing is put back, and the undo works once it can be", async () => {
+    switches(settingsFile.local(), { shared: "off" });
+    switches(settingsFile.worktree(), { shared: "name-only" });
+    const before = both();
+    const { backupId } = await skills().setState(TASK, "shared", { state: "on", scope: "local" });
+    const changed = both();
+    const folder = path.dirname(settingsFile.worktree());
+    chmodSync(folder, 0o000);
+    try {
+      await refusal(editor().undo(backupId!));
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+    expect(both()).toEqual(changed);
+    await editor().undo(backupId!);
+    expect(both()).toEqual(before);
+  });
+
+  test("the first file was saved by someone else before the second write failed: theirs stays", async () => {
+    switches(settingsFile.local(), { shared: "off" });
+    switches(settingsFile.worktree(), { shared: "name-only" });
+    const { backupId } = await skills().setState(TASK, "shared", { state: "on", scope: "local" });
+    const changed = both();
+    const written: string[] = [];
+    const no = await refusal(editor({
+      // The second write alone fails: one that put the change back into the first file would go through.
+      write: async (file, text) => {
+        written.push(file.path);
+        if (written.length !== 2) return settingsFileIo.write(file, text);
+        switches(written[0]!, { theirs: "off" });
+        throw new Error("the disk is full");
+      },
+    }).undo(backupId!));
+    expect(no.code).toBe(CONFLICT);
+    expect(stored(written[0]!)).toEqual({ theirs: "off" });
+    expect(both().filter((text, i) => text === changed[i])).toHaveLength(1);
+  });
+
   test("a worktree that is gone has no file to put back, so the main checkout's is", async () => {
     switches(settingsFile.worktree(), { shared: "name-only" });
     switches(settingsFile.local(), { shared: "off" });
@@ -619,7 +683,7 @@ describe.skipIf(WIN)("undoing a switch that went into two files", () => {
     const before = bytes(settingsFile.user("first"));
     const done = await skills().setState(TASK, "mine", { state: "on", scope: "user" });
     expect(done).toMatchObject({ changed: true, mirrored: true });
-    expect([stored(settingsFile.user("first")), stored(settingsFile.user("second"))]).toEqual([{}, { other: "off" }]);
+    expect([stored(settingsFile.user("first")), stored(settingsFile.user("second"))]).toEqual([undefined, { other: "off" }]);
     const undone = await editor().undo(done.backupId!);
     expect(bytes(settingsFile.user("first"))).toBe(before);
     expect(stored(settingsFile.user("second"))).toEqual({ mine: "name-only", other: "off" });
@@ -633,7 +697,7 @@ describe.skipIf(WIN)("undoing a switch that went into two files", () => {
     switches(settingsFile.user("second"), { mine: "name-only" });
     const done = await skills({ amendBackup: async () => { throw new Error("no space"); } }).setState(TASK, "mine", { state: "on", scope: "user" });
     expect(done).toMatchObject({ changed: true, note: "Undo will not give second its own switch for this skill back." });
-    expect([stored(settingsFile.user("first")), stored(settingsFile.user("second"))]).toEqual([{}, {}]);
+    expect([stored(settingsFile.user("first")), stored(settingsFile.user("second"))]).toEqual([undefined, {}]);
   });
 
   // "off" is also what the stack's copy brings back with the undo: it is still what the person chose.
@@ -652,6 +716,21 @@ describe.skipIf(WIN)("undoing a switch that went into two files", () => {
       expect(undone.note).toBe("second had its own switch for the skill mine. It was changed since, so it was not put back.");
     });
   }
+
+  test("a backup's own entry the person sets while the undo runs is kept, and the undo says so", async () => {
+    w.harnessId = "second";
+    w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+    switches(settingsFile.user("first"), { mine: "off" });
+    switches(settingsFile.user("second"), { mine: "name-only" });
+    const done = await skills().setState(TASK, "mine", { state: "on", scope: "user" });
+    const undone = await makeSettingsEdit({
+      accountWrite: plainAccountWrite, getHarness, dataDir: path.join(dir, "data"),
+      // Right before the backup's own file is opened for the last time.
+      lockAccount: async (_id, work) => (switches(settingsFile.user("second"), { mine: "user-invocable-only" }), work()),
+    }).undo(done.backupId!);
+    expect(stored(settingsFile.user("second"))).toEqual({ mine: "user-invocable-only" });
+    expect(undone.note).toBe("second had its own switch for the skill mine. It was changed since, so it was not put back.");
+  });
 
   test("a backup whose file cannot be written any more: the stack's file is undone, and the answer says what is not", async () => {
     w.harnessId = "second";
@@ -1682,31 +1761,6 @@ describe("what a stack change answers about its copy (R2-M1, R2-S2)", () => {
     const s = skills();
     const { previewId } = await s.previewImport(ACCOUNT, { path: source });
     expect(await s.importPreviewed(ACCOUNT, { previewId, scope: "user" })).toMatchObject({ names: ["good"], mirrored: false, note: "Saved on first. It was not copied to second." });
-  });
-
-  test.skipIf(WIN)("a backup whose folder of the skill is a link keeps its own, and the answer says so", async () => {
-    w.stack = STACK;
-    const theirs = path.join(dir, "their-notes");
-    put(path.join(theirs, "SKILL.md"), "the backup's own, kept elsewhere");
-    mkdirSync(path.join(dir, "second", "skills"), { recursive: true });
-    symlinkSync(theirs, userSkill("notes", "second"));
-    const done = await create("notes");
-    expect(done.mirrored).toBe(false);
-    expect(done.kept).toEqual([{ harnessId: "second", label: "second", kind: "skill", text: "notes" }]);
-    expect(done.note).toContain("second kept its own");
-    expect(done.note).toContain("notes");
-    // Nothing is said twice when the copy names it too.
-    w.copy = { copied: false, kept: [{ harnessId: "second", label: "second", kind: "skill", text: "again" }], note: "From the copy." };
-    symlinkSync(theirs, userSkill("again", "second"));
-    expect(await create("again")).toMatchObject({ mirrored: false, kept: [{ harnessId: "second", label: "second", kind: "skill", text: "again" }], note: "From the copy." });
-  });
-
-  test.skipIf(WIN)("a backup whose skills folder is a link keeps all of its own", async () => {
-    w.stack = STACK;
-    const elsewhere = path.join(dir, "their-skills");
-    mkdirSync(elsewhere);
-    symlinkSync(elsewhere, path.join(dir, "second", "skills"));
-    expect((await create("solo")).kept).toEqual([{ harnessId: "second", label: "second", kind: "skill", text: "solo" }]);
   });
 
   test.skipIf(WIN)("a folder of the backup's skill that is a link is not read through: what is behind it counts as replaced", async () => {

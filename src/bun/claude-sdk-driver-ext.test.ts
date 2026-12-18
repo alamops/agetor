@@ -5,7 +5,7 @@
 
 const WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { HostLaunchRefusedError, type LaunchHostOptions } from "./host/launcher.ts";
@@ -30,6 +30,8 @@ afterAll(restoreEnv);
 /** Every `sessionIdle`, beside what the orchestrator does with the other hooks. */
 const idles: string[] = [];
 const ended: string[] = [];
+/** Whether the manager is told too (`quietTask`). */
+let tellManager = true;
 let before: ReturnType<typeof driver.setSdkDriverHooks>;
 beforeAll(() => {
   before = driver.setSdkDriverHooks({ openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} });
@@ -38,7 +40,7 @@ beforeAll(() => {
     sessionEnded: (taskId) => void ended.push(taskId),
     sessionIdle: (taskId) => {
       idles.push(taskId);
-      before.sessionIdle?.(taskId);
+      if (tellManager) before.sessionIdle?.(taskId);
     },
   });
 });
@@ -126,6 +128,12 @@ describe.skipIf(WINDOWS_SKIP)("the live sessions", () => {
 
 describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle session", () => {
   const FAR = (): number => Date.now() + 600_000;
+  let firstLook: { mockRestore(): void } | null = null;
+  afterEach(() => {
+    tellManager = true;
+    firstLook?.mockRestore();
+    firstLook = null;
+  });
 
   test("a release that became due while it was held comes when the hold is cleared, and one that went idle while held is a candidate then", async () => {
     const held = await idleTask("held");
@@ -211,6 +219,105 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
     await orchestrator.deleteTask(t.id);
   }, 60_000);
 
+  /**
+   * An idle task whose session the manager never reads by itself, neither when it is idle nor some seconds after the launch: the end
+   * of any read has the idle sessions reviewed, and would hide that nothing else did.
+   */
+  async function quietTask(name: string): Promise<Awaited<ReturnType<typeof idleTask>>> {
+    tellManager = false;
+    const { getClaudeExt } = await import("./claude-ext/index.ts");
+    firstLook = spyOn(getClaudeExt().notices, "sessionLaunched").mockImplementation(() => {});
+    const t = await idleTask(name);
+    await until(async () => t.session.isIdle() && t.session.client.connected, 10_000, "the session to be idle");
+    return t;
+  }
+
+  /**
+   * An idle session of a task in Done whose first ask to end is on its way: `refuse` is the host saying it took it, having ignored
+   * it. Every later ask goes to the real host. Nothing here calls for a review: that is what has to come by itself.
+   */
+  async function withCrossedRelease(name: string, work: (t: Awaited<ReturnType<typeof idleTask>>, refuse: () => Promise<void>) => Promise<void>): Promise<void> {
+    const t = await quietTask(name);
+    const pid = await hostPidOf(t.hostId);
+    const client = t.session.client as unknown as { send: (cmd: { type: string; ifIdle?: boolean }) => Promise<void> };
+    const toHost = client.send.bind(client);
+    const taken = Promise.withResolvers<void>();
+    let asks = 0;
+    client.send = (cmd) => {
+      if (cmd.type !== "stop" || cmd.ifIdle !== true) return toHost(cmd);
+      return (asks += 1) === 1 ? taken.promise : toHost(cmd);
+    };
+    try {
+      await moveToDone(t.id);
+      await until(async () => asks === 1, 10_000, "the first ask to end");
+      await work(t, async () => {
+        expect([asks, pidAlive(pid)]).toEqual([1, true]);
+        taken.resolve();
+        await Bun.sleep(0); // the ask is over for the session
+      });
+      // What ended it has to be another ask: the first never reached the host.
+      await until(async () => !pidAlive(pid), 15_000, "the session to end once nothing uses it");
+      expect(asks).toBeGreaterThan(1);
+    } finally {
+      delete (client as { send?: unknown }).send;
+      await orchestrator.deleteTask(t.id);
+    }
+  }
+  /** A request of the manager whose answer the test gives. */
+  function heldRequest(t: Awaited<ReturnType<typeof idleTask>>): { finish: () => Promise<void>; lose: () => Promise<void> } {
+    const client = t.session.client as unknown as { request?: unknown };
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    client.request = () => promise;
+    const asked = driver.sdkExtRequest(t.id, "status", undefined, { timeoutMs: 15_000 });
+    delete client.request;
+    return {
+      finish: async () => (resolve([]), void (await asked)),
+      lose: async () => (reject(new HostRequestLostError()), void (await rejectionOf(asked))),
+    };
+  }
+
+  test("R4-X1: a session whose host refused to end for a request of the manager ends after that request", async () => {
+    await withCrossedRelease("crossrequest", async (t, refuse) => {
+      const request = heldRequest(t);
+      await refuse();
+      await request.finish();
+    });
+  }, 60_000);
+
+  test("R4-X1: a session whose host refused to end during a change of the manager ends after that change", async () => {
+    await withCrossedRelease("crossuse", async (t, refuse) => {
+      const release = driver.useSdkSessionForExt(t.id);
+      await refuse();
+      release();
+    });
+  }, 60_000);
+
+  test("R4-X1: the request or change is over before the refusal is known: the session is asked again", async () => {
+    await withCrossedRelease("crosslate", async (t, refuse) => {
+      driver.useSdkSessionForExt(t.id)();
+      await heldRequest(t).finish();
+      await refuse();
+    });
+  }, 60_000);
+
+  test("R4-X1: a request that ended with the connection: the session is asked to end once the host is back", async () => {
+    const t = await quietTask("crosslost");
+    const pid = await hostPidOf(t.hostId);
+    const client = t.session.client as unknown as { attemptOnce: () => Promise<unknown> };
+    const connect = client.attemptOnce.bind(client);
+    const back = Promise.withResolvers<void>();
+    client.attemptOnce = () => back.promise.then(connect);
+    const request = heldRequest(t);
+    await moveToDone(t.id);
+    await forceDisconnect(t.id);
+    await request.lose();
+    await driver.reviewIdleSessions();
+    expect([t.session.isIdle(), t.session.client.connected, pidAlive(pid)]).toEqual([true, false, true]);
+    back.resolve();
+    await until(async () => !pidAlive(pid), 30_000, "the session to end after the reconnect");
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
   test("a quit that keeps the tasks ends a held idle session of a task in Done too, and no other", async () => {
     const t = await idleTask("quit");
     const review = await idleTask("quitreview");
@@ -277,7 +384,8 @@ describe.skipIf(WINDOWS_SKIP)("requests of MCP servers with no run to own a card
     await until(async () => idlesOf(t.id) > told, 10_000, "sessionIdle when it went");
     await until(async () => readStubExtEvents(CONFIG).some((e) => e.event === "elicitation-answer"), 10_000, "Claude to get the answer");
     expect(readStubExtEvents(CONFIG).find((e) => e.event === "elicitation-answer")).toMatchObject({ server: "api", answer: { action: "accept", content: { project: "one" } } });
-    expect(driver.__sdkSessionForTest(t.id)!.isIdle()).toBe(true);
+    // Being told, the manager reads the session, which counts as busy for that long.
+    await until(async () => driver.__sdkSessionForTest(t.id)!.isIdle(), 10_000, "the session to be idle again");
     expect(await refusal(driver.answerParkedAsk(t.id, ask!.id, { action: "accept" }))).toBe("not-found");
     await orchestrator.deleteTask(t.id);
   }, 120_000);

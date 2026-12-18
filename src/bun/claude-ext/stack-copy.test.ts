@@ -4,13 +4,15 @@
  * or takes away: the question is asked on the first account's files as the change leaves them, and what a backup kept is said.
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExtChangeResult, ExtContext, StackReplacement } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
 import { claudeStubPath, STUB_MARKETPLACE } from "../fixtures/claude/index.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
+import type { ClaudeCli, SettingsEditOp } from "./types.ts";
 
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-stack-copy-")));
@@ -22,15 +24,17 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 mkdirSync(process.env.HOME, { recursive: true });
 
-const { assertReplacements, makeAccountWrite, withAcceptedReplacements } = await import("./account-write.ts");
+const { assertReplacements, makeAccountWrite, makeStackView, withAcceptedReplacements } = await import("./account-write.ts");
 const { makeSettingsEdit } = await import("./settings-edit.ts");
 const { makePlugins } = await import("./plugins.ts");
 const { makeClaudeCli } = await import("./claude-cli.ts");
 const { ExtError } = await import("./types.ts");
 const { mirrorStack, restoreMirror, withAccountConfigLock } = await import("../harness-mirror.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
+const { mirrorProvenance } = await import("../harness-mirror-provenance.ts");
+const { readKeyBackups, writeKeyBackups } = await import("../harness-mirror-backup.ts");
 // The mirror keeps its saved originals in the folder the process opened first: another test file's, when one ran before this one.
-const { harnesses, dataDir } = await import("../db.ts");
+const { db, harnesses, dataDir } = await import("../db.ts");
 const { snapshotHarnessState } = await import("../test-harness-state.ts");
 
 const restoreHarnesses = snapshotHarnessState();
@@ -67,10 +71,10 @@ function account(name: string): Account {
 const stack = (first: Account, ...backups: Account[]) =>
   harnessStacks.create({ label: `stack-${first.id}`, kind: "claude-code", members: [first.id, ...backups.map((b) => b.id)], mirrorMode: "full" });
 
-/** The plugins of the manager, as `index.ts` builds them, on the real account write. */
-function pluginsAsked(asked: string) {
+/** The plugins of the manager, as `index.ts` builds them, on the real account write. `cli`: what stands in for the stub's own. */
+function pluginsAsked(asked: string, cli: ClaudeCli = makeClaudeCli()) {
   return makePlugins({
-    cli: makeClaudeCli(),
+    cli,
     accountWrite: makeAccountWrite(),
     lockAccount: withAccountConfigLock,
     afterChange: async () => ({ waiting: 0, held: false }),
@@ -80,7 +84,7 @@ function pluginsAsked(asked: string) {
     getTask: async () => null,
     getHarness: async (id) => harnesses.getByIdOrKind(id) as Harness | null,
     isTrusted: async () => true,
-    context: async () => ({ harnessId: asked, project: "account", answeredBy: "files" }) as ExtContext,
+    context: async () => ({ harnessId: asked, project: "account", answeredBy: "files", stack: await makeStackView()(asked) }) as ExtContext,
   });
 }
 
@@ -283,7 +287,7 @@ describe.skipIf(WIN)("what the copy after a change brings", () => {
 
   test("an accepted removal is copied: the gate after it judges what the change took away as the one before it did", async () => {
     const [first, backup] = [account("removal-first"), account("removal-backup")];
-    write(first.settings, { permissions: { allow: ["Read"] } });
+    write(first.settings, { permissions: { allow: ["Read", "Grep"] } });
     write(backup.settings, { permissions: { allow: ["Read", "Edit"] } });
     await stack(first, backup);
     const edit = makeSettingsEdit({ accountWrite: makeAccountWrite(), getHarness: async (id) => harnesses.getByIdOrKind(id), dataDir: DATA_DIR });
@@ -294,7 +298,19 @@ describe.skipIf(WIN)("what the copy after a change brings", () => {
     const done = await quietly(() => withAcceptedReplacements(accept(asked), remove));
     expect(done).toMatchObject({ changed: true, copied: true });
     expect(done.kept).toBeUndefined();
-    expect(read(backup.settings).permissions).toEqual({ allow: [] });
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Grep"] });
+  }, 60_000);
+
+  test("a removal that leaves the stack none of the setting takes nothing from a backup that has its own: nothing is asked, and it is named", async () => {
+    const [first, backup] = [account("emptied-first"), account("emptied-backup")];
+    write(first.settings, { permissions: { allow: ["Read"] } });
+    write(backup.settings, { permissions: { allow: ["Read", "Edit"] } });
+    await stack(first, backup);
+    const { asked, done } = await acceptingAll(() => edits().edit({ kind: "user", harnessId: first.id }, { kind: "rule-remove", behavior: "allow", rule: "Read" }));
+    expect(asked).toEqual([]);
+    expect([read(first.settings).permissions, read(backup.settings).permissions]).toEqual([undefined, { allow: ["Read", "Edit"] }]);
+    expect(done).toMatchObject({ changed: true, copied: false, kept: [{ harnessId: backup.id, kind: "setting", text: "permissions" }] });
+    expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} kept its own permissions: the copy left it as it was.`);
   }, 60_000);
 
   test("a change whose prediction missed a key is held after it is made: the backup keeps its own entry, and it is named", async () => {
@@ -410,7 +426,7 @@ describe.skipIf(WIN)("a server switch on a stack, with the backup's own switch o
 });
 
 describe.skipIf(WIN)("a copy held after the change", () => {
-  test("is held for the whole stack, and the note names every account that did not get the change", async () => {
+  test("is held for the account with the entry alone, and the note names it; the others have the change", async () => {
     const [first, backup, third] = [account("held-first"), account("held-backup"), account("held-third")];
     write(first.claudeJson, { mcpServers: {} });
     write(backup.claudeJson, { mcpServers: { files: { command: "own-server" } } });
@@ -421,10 +437,11 @@ describe.skipIf(WIN)("a copy held after the change", () => {
     }, { predict: { ".claude.json": (doc) => doc } })));
     expect(done).toMatchObject({ copied: false, stacked: true });
     expect(done.note).toBe(
-      `Saved on ${first.id}. It was not copied to ${backup.id} and ${third.id}, because ${backup.id} has its own MCP server files, `
+      `Saved on ${first.id}. It was not copied to ${backup.id}, because ${backup.id} has its own MCP server files, `
       + "which Agetor could only see once the change was made, so nobody was asked.",
     );
-    expect(existsSync(third.claudeJson)).toBe(false);
+    expect(read(backup.claudeJson).mcpServers).toEqual({ files: { command: "own-server" } });
+    expect(read(third.claudeJson).mcpServers).toEqual({ files: { command: "stack-server" } });
   }, 60_000);
 
   test("a list that grew between the question and the change made after it holds the copy instead of refusing what is already made", async () => {
@@ -716,7 +733,9 @@ describe.skipIf(WIN)("what the stack takes back goes back to the backup's own en
     expect(read(backup.settings).skillOverrides).toEqual({ notes: "off" });
     const { done } = await acceptingAll(set("on"));
     expect(read(backup.settings).skillOverrides).toEqual({ notes: "name-only" });
-    expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} has its own skill notes back.`);
+    expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} has its own skill notes back. ${backup.id} still has its own switch for this skill, so it is not on there.`);
+    expect(done.copied).toBe(false);
+    expect(done.kept).toBeUndefined();
   }, 60_000);
 
   async function replacedPlugin(name: string, ownFiles: boolean, switched: boolean) {
@@ -814,6 +833,28 @@ describe.skipIf(WIN)("what the stack takes back goes back to the backup's own en
     expect(read(backup.settings).permissions).toEqual({ allow: ["Read"] });
     expect(undone).toMatchObject({ copied: false, kept: [] });
     expect(undone.note).toBe(`Saved on ${first.id}. ${backup.id} still has the stack’s permissions. Restore brings its own back.`);
+  }, 60_000);
+
+  test("a stack switched to safe mode, and an undo after which the first account still has rules: the answer says who keeps the change", async () => {
+    const { first, backup, st } = await copiedPair("safe-since", (a) => write(a.settings, { permissions: { allow: ["Grep"] } }));
+    const { done } = await acceptingAll(() => ruleAdd(backup, "Read"));
+    await harnessStacks.update(st.id, { mirrorMode: "safe" });
+    const undone = await quietly(() => withAcceptedReplacements(null, () => edits().undo(done.backupId!)));
+    expect([read(first.settings).permissions, read(backup.settings).permissions]).toEqual([{ allow: ["Grep"] }, { allow: ["Grep", "Read"] }]);
+    expect(undone).toMatchObject({ copied: false, stacked: true });
+    expect(undone.note).toBe(`Undone on ${first.id}. ${backup.id} got this change, and in safe mode the stack copies no rules, folders or hooks, so the undo did not reach it: take the change out there by hand.`);
+  }, 60_000);
+
+  test("in safe mode too, the removal of the last rule leaves no empty setting on the first account: back in full mode it would be copied over a backup's own", async () => {
+    const { first, backup, st } = await copiedPair("safe-emptied", (a, b) => {
+      write(a.settings, { permissions: { allow: ["Read"] }, model: "opus" });
+      write(b.settings, { permissions: { allow: ["Edit"] } });
+    }, "safe");
+    await quietly(() => withAcceptedReplacements(null, () => edits().edit({ kind: "user", harnessId: first.id }, { kind: "rule-remove", behavior: "allow", rule: "Read" })));
+    expect(read(first.settings)).toEqual({ model: "opus" });
+    await harnessStacks.update(st.id, { mirrorMode: "full" });
+    await mirrorAll((await harnessStacks.getByMember(first.id))!);
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Edit"] });
   }, 60_000);
 
   test("a skill the copy cannot bring is not called the backup's own when the backup has none", async () => {
@@ -1022,12 +1063,16 @@ describe.skipIf(WIN)("a plugin command that replaces nothing asks nothing", () =
     expect((done.kept ?? []).map((k) => k.text).sort()).toEqual([`marketplace ${MARKET} (record)`, `plugin ${PLUGIN} (install record)`]);
   }, 60_000);
 
-  test("an update that finds nothing newer copies nothing, also when its question was accepted", async () => {
-    const { backup, own } = await newer("update-newer");
+  test("an update that finds nothing newer leaves the backup's own record, also when its question was accepted, and says so", async () => {
+    const { first, backup, own } = await newer("update-newer");
     const { asked, done } = await acceptingAll(() => pluginsAsked(backup.id).update({ harness: backup.id }, PLUGIN, { scope: "user" }));
     // Whether there is something newer is known only once `claude` has looked.
     expect(asked).toEqual([[backup.id, `plugin ${PLUGIN} (install record)`]]);
-    expect(done).toEqual({ ok: true, waiting: 0, held: false, changed: false });
+    expect(done).toEqual({
+      ok: true, waiting: 0, held: false, changed: false, mirrored: false,
+      kept: [{ harnessId: backup.id, label: backup.id, kind: "setting", text: `plugin ${PLUGIN} (install record)` }],
+      note: `${first.id} had this already. ${backup.id} kept its own plugin ${PLUGIN} (install record): the copy left it as it was.`,
+    });
     expect(records(backup)).toEqual(own);
   }, 60_000);
 
@@ -1055,5 +1100,889 @@ describe.skipIf(WIN)("a plugin command that replaces nothing asks nothing", () =
     await mirrorAll(st);
     expect(readFileSync(data(backup), "utf8")).toBe("the first account's");
     expect(first.id).not.toBe(backup.id);
+  }, 60_000);
+});
+
+/* ── What belongs to an account alone ───────────────────────────────────── */
+
+describe.skipIf(WIN)("a plugin's secret goes only to an account that has the change, and over its own only when that was agreed", () => {
+  const KEY = "apiToken";
+  const [THEIRS, OURS] = ["tok-backup-own-1", "tok-of-the-stack-2"];
+  const configure = async (a: Account, values: Json) => {
+    const done = await makeClaudeCli().run(harnesses.getByIdOrKind(a.id) as Harness, { args: ["plugin", "configure", REPORTS, "--values-stdin", "--json"], stdin: JSON.stringify(values), cwd: ROOT });
+    if (!done.ok) throw new Error(done.message);
+  };
+
+  /** Accounts of one stack that all have the plugin; each of `own` sets these options in its own terminal afterwards. */
+  async function pairWith(name: string, own: Json | null, o: { third?: boolean } = {}) {
+    const accounts = ["first", "backup", ...(o.third ? ["third"] : [])].map((role) => account(`${name}-${role}`));
+    const [first, backup, third] = accounts as [Account, Account, Account];
+    for (const a of accounts) {
+      write(a.settings, {});
+      await inTerminal(a, "marketplace", "add", STUB_MARKETPLACE);
+      await inTerminal(a, "install", REPORTS);
+    }
+    await mirrorAll(await harnessStacks.create({ label: `stack-${first.id}`, kind: "claude-code", members: accounts.map((a) => a.id), mirrorMode: "full" }));
+    if (own) await configure(backup, own);
+    return { first, backup, third };
+  }
+
+  /** What each account's `claude` was given on stdin from now on. `around` runs in place of a command and may run it. */
+  function recorded(asked: Account, around?: (id: string, args: string[], run: () => ReturnType<ClaudeCli["run"]>) => ReturnType<ClaudeCli["run"]>) {
+    const real = makeClaudeCli();
+    const sent: [string, Json][] = [];
+    const plugins = pluginsAsked(asked.id, {
+      run: (h, a) => {
+        if (a.stdin !== undefined) sent.push([h.id, JSON.parse(a.stdin) as Json]);
+        return around ? around(h.id, a.args, () => real.run(h, a)) : real.run(h, a);
+      },
+    });
+    const save = (body: Parameters<typeof plugins.setOptions>[2]) => plugins.setOptions({ harness: asked.id }, REPORTS, body);
+    return { save, sentTo: (a: Account) => sent.filter(([id]) => id === a.id).map(([, values]) => values) };
+  }
+  const notCopied = (a: Account) => ({ harnessId: a.id, label: a.id, message: "The change was not copied to this account, so its secret values were left as they are." });
+  const secretRow = (a: Account, what: "replaces" | "deletes") =>
+    ({ harnessId: a.id, label: a.id, kind: "setting", text: `API token of ${REPORTS}: a secret value is set there, and this ${what} it. Agetor cannot bring it back.` });
+
+  test("a held copy: the backup's own secret stays, and the answer names the account", async () => {
+    const { first, backup } = await pairWith("secret-held", { region: "own", [KEY]: THEIRS });
+    const { save, sentTo } = recorded(first);
+    const { done } = await acceptingAll(() => save({ values: { region: "north", [KEY]: OURS } }));
+    expect(sentTo(first)).toEqual([{ region: "north", [KEY]: OURS }]);
+    expect(sentTo(backup)).toEqual([]);
+    expect(done).toMatchObject({ ok: true, mirrored: false, kept: [{ text: "pluginConfigs" }], notSaved: [notCopied(backup)] });
+    expect(read(backup.settings).pluginConfigs).toEqual({ [REPORTS]: { options: { region: "own" } } });
+  }, 60_000);
+
+  test("a copy that failed: no secret is written on the account it did not reach", async () => {
+    const { first, backup } = await pairWith("secret-failed", null);
+    const { save, sentTo } = recorded(first, async (id, args, run) => {
+      const done = await run();
+      // The backup's files cannot be written from here on.
+      if (id === first.id && args.includes("--values-stdin")) writeFileSync(backup.settings, "{ broken");
+      return done;
+    });
+    const { done } = await acceptingAll(() => save({ values: { region: "north", [KEY]: OURS } }));
+    expect(sentTo(backup)).toEqual([]);
+    expect(done).toMatchObject({ ok: true, mirrored: false, notSaved: [notCopied(backup)] });
+  }, 60_000);
+
+  test("a copy one of two accounts did not get: that one alone is left out, the other has the secret", async () => {
+    const { first, backup, third } = await pairWith("secret-one", null, { third: true });
+    const { save, sentTo } = recorded(first, async (id, args, run) => {
+      const done = await run();
+      if (id === first.id && args.includes("--values-stdin")) writeFileSync(backup.settings, "{ broken");
+      return done;
+    });
+    const { done } = await acceptingAll(() => save({ values: { region: "north", [KEY]: OURS } }));
+    expect(sentTo(backup)).toEqual([]);
+    expect(sentTo(third)).toEqual([{ [KEY]: OURS }]);
+    expect(done).toMatchObject({ ok: true, mirrored: false, notSaved: [notCopied(backup)] });
+  }, 60_000);
+
+  /** `then` runs right after the first account has saved. */
+  const onceSaved = (first: Account, then: () => Promise<unknown>) => recorded(first, async (id, args, run) => {
+    const done = await run();
+    if (id === first.id && args.includes("--values-stdin")) await then();
+    return done;
+  });
+  const stackOf = async (a: Account) => (await harnessStacks.getByMember(a.id))!;
+
+  for (const [what, own, body] of [["a save", null, { values: { [KEY]: OURS } }], ["a clear it had agreed to", { [KEY]: THEIRS }, { values: {}, clear: [KEY] }]] as const) {
+    test(`${what} leaves an account alone that left the stack meanwhile, and names it; one still in it has the change`, async () => {
+      const { first, backup, third } = await pairWith("secret-left", own, { third: true });
+      const st = await stackOf(first);
+      const { save, sentTo } = onceSaved(first, () => harnessStacks.update(st.id, { members: [first.id, third.id] }));
+      const { done } = await acceptingAll(() => save(body as { values: Record<string, string> }));
+      expect([sentTo(backup), sentTo(third)]).toEqual([[], sentTo(first)]);
+      expect(done.notSaved).toEqual([notCopied(backup)]);
+    }, 60_000);
+  }
+
+  test("an account that leaves the stack while its own options are read gets no secret either", async () => {
+    const { first, backup, third } = await pairWith("secret-left-late", null, { third: true });
+    const st = await stackOf(first);
+    let saved = false;
+    const { save, sentTo } = recorded(first, async (id, args, run) => {
+      const done = await run();
+      if (id === first.id && args.includes("--values-stdin")) saved = true;
+      else if (saved && id === backup.id) await harnessStacks.update(st.id, { members: [first.id, third.id] });
+      return done;
+    });
+    const { done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect([sentTo(backup), sentTo(third)]).toEqual([[], [{ [KEY]: OURS }]]);
+    expect(done.notSaved).toEqual([{ harnessId: backup.id, label: backup.id, message: "This account was not seen in the stack any more, so its secret values were left as they are." }]);
+  }, 60_000);
+
+  test("a stack deleted while the first account saves: no other account gets the secret", async () => {
+    const { first, backup } = await pairWith("secret-deleted", { [KEY]: THEIRS });
+    const st = await stackOf(first);
+    const { save, sentTo } = onceSaved(first, () => harnessStacks.delete(st.id));
+    const { done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect(sentTo(backup)).toEqual([]);
+    expect(done.notSaved).toEqual([notCopied(backup)]);
+  }, 60_000);
+
+  test("an account that joined the stack meanwhile gets it, unless it has a secret of its own: nobody was asked about that", async () => {
+    for (const own of [null, { [KEY]: THEIRS }]) {
+      const { first, backup, third } = await pairWith("secret-joined", null, { third: true });
+      if (own) await configure(third, own);
+      const st = await stackOf(first);
+      await harnessStacks.update(st.id, { members: [first.id, backup.id] });
+      const { save, sentTo } = onceSaved(first, () => harnessStacks.update(st.id, { members: [first.id, backup.id, third.id] }));
+      const { done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+      expect([sentTo(backup), sentTo(third)]).toEqual([[{ [KEY]: OURS }], own ? [] : [{ [KEY]: OURS }]]);
+      expect(done.notSaved?.map((x) => [x.harnessId, x.message])).toEqual(own
+        ? [[third.id, "This account has a secret value of its own for API token, and nobody agreed to replace it. Nothing was saved on it."]] : undefined);
+    }
+  }, 60_000);
+
+  for (const read of [true, false]) {
+    test(`a stack put in another order after the question is not followed: the new first account's own secret${read ? "" : ", which could not be looked at,"} stays`, async () => {
+      const { first, backup } = await pairWith("secret-order", read ? null : { [KEY]: THEIRS });
+      const st = await stackOf(first);
+      let once = false;
+      const { save, sentTo } = recorded(first, async (id, args, run) => {
+        if (once || id !== backup.id || args.includes("--values-stdin")) return run();
+        once = true;
+        const done = read ? await run() : { ok: false as const, message: "the keychain is locked" };
+        if (read) await configure(backup, { [KEY]: THEIRS });
+        await harnessStacks.update(st.id, { members: [backup.id, first.id] });
+        return done as Awaited<ReturnType<typeof run>>;
+      });
+      const refused = await quietly(() => refusal(withAcceptedReplacements(null, () => save({ values: { [KEY]: OURS } }))));
+      expect(refused.code).toBe("ext-changed");
+      expect(once).toBe(true);
+      for (const a of [first, backup]) expect(sentTo(a)).toEqual([]);
+    }, 60_000);
+  }
+
+  test("an account whose version of the plugin keeps the option in plain text is not given the secret", async () => {
+    const { first, backup } = await pairWith("secret-plain", null);
+    const manifest = path.join(records(backup, REPORTS)[0]!.installPath as string, ".claude-plugin", "plugin.json");
+    const plugin = read(manifest) as { userConfig: Record<string, Json> };
+    plugin.userConfig[KEY]!.sensitive = false;
+    write(manifest, plugin);
+    const { save, sentTo } = recorded(first);
+    const { done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect(sentTo(first)).toEqual([{ [KEY]: OURS }]);
+    expect(sentTo(backup)).toEqual([]);
+    expect(readFileSync(backup.settings, "utf8")).not.toContain(OURS);
+    expect(done.notSaved).toEqual([{
+      harnessId: backup.id, label: backup.id,
+      message: "This account’s version of the plugin keeps API token in plain text in its settings file, so Agetor did not change it there.",
+    }]);
+  }, 60_000);
+
+  for (const [what, body, sent, verb] of [
+    ["a save of the secret alone", { values: { [KEY]: OURS } }, { [KEY]: OURS }, "replaces"],
+    ["clearing it", { values: {}, clear: [KEY] }, { [KEY]: "" }, "deletes"],
+  ] as const) {
+    test(`${what} asks before the backup's own one goes, and changes nothing until it is agreed`, async () => {
+      const { first, backup } = await pairWith(`secret-${verb}`, { [KEY]: THEIRS });
+      const { save, sentTo } = recorded(first);
+      const request = () => save(body as { values: Record<string, string> });
+      const asked = await quietly(() => refusal(withAcceptedReplacements(null, request)));
+      expect(asked.code).toBe("ext-stack-replaces");
+      expect((asked.extra as { replaces: StackReplacement[] }).replaces).toEqual([secretRow(backup, verb)] as StackReplacement[]);
+      for (const a of [first, backup]) expect(sentTo(a)).toEqual([]);
+      expect(JSON.stringify([asked.message, asked.extra])).not.toContain("tok-");
+      const done = await quietly(() => withAcceptedReplacements(accept(asked), request));
+      expect([sentTo(first), sentTo(backup)]).toEqual([[sent], [sent]]);
+      expect(done).toMatchObject({ ok: true, mirrored: true });
+      expect(done.notSaved).toBeUndefined();
+    }, 60_000);
+  }
+
+  test("an account with no secret there is not asked about, and gets it", async () => {
+    const { first, backup } = await pairWith("secret-none", null);
+    const { save, sentTo } = recorded(backup);
+    const { asked, done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect(asked).toEqual([]);
+    expect([sentTo(first), sentTo(backup)]).toEqual([[{ [KEY]: OURS }], [{ [KEY]: OURS }]]);
+    expect(done.notSaved).toBeUndefined();
+  }, 60_000);
+
+  test("a secret set on the backup after the question is not overwritten, and the answer says so", async () => {
+    const { first, backup } = await pairWith("secret-since", null);
+    const { save, sentTo } = recorded(first, async (id, args, run) => {
+      const done = await run();
+      if (id === first.id && args.includes("--values-stdin")) await configure(backup, { [KEY]: THEIRS });
+      return done;
+    });
+    const { asked, done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect(asked).toEqual([]);
+    expect(sentTo(backup)).toEqual([]);
+    expect(done.notSaved).toEqual([{ harnessId: backup.id, label: backup.id, message: "This account has a secret value of its own for API token, and nobody agreed to replace it. Nothing was saved on it." }]);
+    expect(JSON.stringify(done)).not.toContain("tok-");
+  }, 60_000);
+
+  test("when the backup cannot be looked at, nothing is saved on it and the answer says it could not be told", async () => {
+    const { first, backup } = await pairWith("secret-unknown", { [KEY]: THEIRS });
+    const { save, sentTo } = recorded(first, (id, args, run) =>
+      id === backup.id && args.includes("configure") ? Promise.resolve({ ok: false, exitCode: 1, message: "the keychain is locked" }) : run());
+    const { asked, done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect(asked).toEqual([]);
+    expect(sentTo(first)).toEqual([{ [KEY]: OURS }]);
+    expect(sentTo(backup)).toEqual([]);
+    expect(done.notSaved).toEqual([{
+      harnessId: backup.id, label: backup.id,
+      message: "Agetor could not tell whether this account has secret values of its own for this plugin, so it saved nothing on it. Claude Code said: the keychain is locked",
+    }]);
+  }, 60_000);
+
+  test("an account that keeps its settings in the first one's folder has the same secret: nothing is asked or saved twice", async () => {
+    const { first, backup } = await pairWith("secret-shared", null);
+    await configure(first, { [KEY]: THEIRS });
+    // A stack is not made of two such accounts, but an account's folder can be changed afterwards.
+    db.run("UPDATE harnesses SET home = ? WHERE id = ?", [first.dir, backup.id]);
+    const { save, sentTo } = recorded(first);
+    const { asked, done } = await acceptingAll(() => save({ values: { [KEY]: OURS } }));
+    expect(asked).toEqual([]);
+    expect(sentTo(first)).toEqual([{ [KEY]: OURS }]);
+    expect(sentTo(backup)).toEqual([]);
+    expect(done.notSaved).toBeUndefined();
+  }, 60_000);
+
+  test("an option the plugin does not have is refused before anything is asked", async () => {
+    const { first } = await pairWith("secret-wrong", { [KEY]: THEIRS });
+    const refused = await quietly(() => refusal(withAcceptedReplacements(null, () => recorded(first).save({ values: { [KEY]: OURS, nope: "x" } }))));
+    expect(refused).toMatchObject({ code: "invalid", message: `${REPORTS} has no option "nope".` });
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("a rule, folder or hook removed after it had replaced the backup's own", () => {
+  const hook = (command: string) => ({ event: "Stop", matcher: "", config: { type: "command", command } });
+  const hooksOf = (...commands: string[]) => ({ Stop: commands.map((command) => ({ hooks: [{ type: "command", command }] })) });
+  const on = (a: Account, op: SettingsEditOp) => () => edits().edit({ kind: "user", harnessId: a.id }, op);
+  const cases: { what: string; key: "permissions" | "hooks"; own: Json; add: SettingsEditOp; remove: SettingsEditOp; other: Json; left: Json }[] = [
+    {
+      what: "a rule", key: "permissions", own: { deny: ["Bash(rm *)"] }, other: { allow: ["Grep"] }, left: { allow: ["Grep"] },
+      add: { kind: "rule-add", behavior: "allow", rule: "Read" }, remove: { kind: "rule-remove", behavior: "allow", rule: "Read" },
+    },
+    {
+      what: "a folder", key: "permissions", own: { additionalDirectories: ["/work/own"] }, other: { allow: ["Grep"] }, left: { allow: ["Grep"] },
+      add: { kind: "folder-add", folder: "/work/stack" }, remove: { kind: "folder-remove", folder: "/work/stack" },
+    },
+    {
+      what: "a hook", key: "hooks", own: hooksOf("own"), other: hooksOf("kept"), left: hooksOf("kept"),
+      add: { kind: "hook-add", entry: hook("stack") }, remove: { kind: "hook-remove", expect: hook("stack") },
+    },
+  ];
+  for (const { what, key, own, add, remove, other, left } of cases) {
+    test(`${what}: the first account keeps nothing of the setting, so the backup has its own back and the answer says so; an undo of the removal works`, async () => {
+      const { first, backup } = await copiedPair("remove", (_a, b) => write(b.settings, { [key]: own }));
+      await acceptingAll(on(backup, add));
+      expect(read(backup.settings)[key]).not.toEqual(own);
+      const { asked, done } = await acceptingAll(on(backup, remove));
+      expect(asked).toEqual([]);
+      expect(read(backup.settings)[key]).toEqual(own);
+      expect(key in read(first.settings)).toBe(false);
+      expect(done).toMatchObject({ changed: true, copied: true });
+      expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} has its own ${key} back.`);
+      // Its own again, so the undo asks before it replaces it, and then puts the stack's back.
+      const undone = await acceptingAll(() => edits().undo(done.backupId!));
+      expect(undone.asked).toHaveLength(1);
+      expect(read(backup.settings)[key]).toEqual(read(first.settings)[key] as Json);
+      expect(JSON.stringify(read(first.settings)[key])).toContain(what === "a rule" ? "Read" : "stack");
+    }, 60_000);
+
+    test(`${what}, while the stack has others: the backup's own is not back, and the answer says it is saved and how to get it`, async () => {
+      const { first, backup } = await copiedPair("remove-left", (a, b) => {
+        write(a.settings, { [key]: other });
+        write(b.settings, { [key]: own });
+      });
+      // The stack was made over the backup's own entry: its value is the stack's, its own is saved.
+      await acceptingAll(on(backup, add));
+      const { done } = await acceptingAll(on(backup, remove));
+      expect(read(first.settings)[key]).toMatchObject(left);
+      expect(read(backup.settings)[key]).toEqual(read(first.settings)[key] as Json);
+      expect(done.copied).toBe(true);
+      expect(done.note).toBe(`${backup.id}’s own ${key} are saved, not back: the stack still has ${key}. Restore in the stack’s settings brings them back.`);
+    }, 60_000);
+  }
+
+  test("only what the removal emptied goes: an empty list and another setting that were there stay", async () => {
+    const removeRead: SettingsEditOp = { kind: "rule-remove", behavior: "allow", rule: "Read" };
+    for (const [before, after] of [
+      [{ allow: ["Read"], deny: [] }, { deny: [] }],
+      [{ allow: ["Read"], defaultMode: "plan" }, { defaultMode: "plan" }],
+      [{ allow: ["Read", "Grep"] }, { allow: ["Grep"] }],
+    ] as [Json, Json][]) {
+      const { first } = await copiedPair("remove-only", (a) => write(a.settings, { permissions: before, model: "opus" }));
+      await acceptingAll(on(first, removeRead));
+      expect(read(first.settings)).toEqual({ permissions: after, model: "opus" });
+    }
+  }, 60_000);
+
+  test("nothing is said of an own entry the stack has too, and an account in no stack keeps its empty list", async () => {
+    const { backup } = await copiedPair("remove-same", (a, b) => {
+      write(a.settings, { permissions: { allow: ["Read", "Grep"] } });
+      write(b.settings, { permissions: { allow: ["Grep"] } });
+    });
+    const { done } = await acceptingAll(on(backup, { kind: "rule-remove", behavior: "allow", rule: "Read" }));
+    expect(done.note).toBeUndefined();
+    const alone = account("remove-alone");
+    write(alone.settings, { permissions: { allow: ["Read"] } });
+    await on(alone, { kind: "rule-remove", behavior: "allow", rule: "Read" })();
+    expect(read(alone.settings)).toEqual({ permissions: { allow: [] } });
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("an undo of a change that replaced the backup's own rules or hooks", () => {
+  test("gives the backup its own back, not what the first account had before", async () => {
+    const hook = (command: string) => ({ event: "Stop", matcher: "", config: { type: "command", command } });
+    const hooksOf = (command: string) => ({ Stop: [{ hooks: [{ type: "command", command }] }] });
+    for (const [key, before, own, op] of [
+      ["permissions", { allow: ["Grep"] }, { allow: ["Edit"] }, { kind: "rule-add", behavior: "allow", rule: "Read" }],
+      ["permissions", { allow: ["Grep"] }, { additionalDirectories: ["/work/own"] }, { kind: "folder-add", folder: "/work/stack" }],
+      ["hooks", hooksOf("first"), hooksOf("own"), { kind: "hook-add", entry: hook("stack") }],
+    ] as [string, Json, Json, SettingsEditOp][]) {
+      const { first, backup } = await copiedPair("give-back", (a) => write(a.settings, { [key]: before }));
+      write(backup.settings, { [key]: own });
+      const { asked, done } = await acceptingAll(() => edits().edit({ kind: "user", harnessId: backup.id }, op));
+      expect(asked).toHaveLength(1);
+      expect(read(backup.settings)[key]).toEqual(read(first.settings)[key] as Json);
+      expect((await acceptingAll(() => edits().undo(done.backupId!))).asked).toEqual([]);
+      expect([read(first.settings)[key], read(backup.settings)[key]], op.kind).toEqual([before, own]);
+    }
+  }, 60_000);
+});
+
+/** The row and the saved original that Agetor 1.3.0 leaves: the hash of all `value` had when it copied, and nothing of its parts. */
+async function releasedRow(b: Account, stackId: string, rel: string, key: string, value: unknown, saved?: unknown): Promise<void> {
+  const canonical = (v: unknown): string => Array.isArray(v) ? `[${v.map(canonical).join(",")}]`
+    : v && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as Json)[k])}`).join(",")}}` : JSON.stringify(v);
+  const backupRef = saved === undefined ? null : await writeKeyBackups(b.id, rel, { ...(await readKeyBackups(b.id, rel)), [key]: saved });
+  await mirrorProvenance.upsert({
+    harnessId: b.id, stackId, scope: "key", path: rel, key, valueHash: createHash("sha256").update(canonical(value)).digest("hex"),
+    srcMtimeMs: null, srcSize: null, preexisted: saved !== undefined, backupRef, updatedAt: 1,
+  });
+}
+
+/** One change of the first account's settings through the manager. */
+const settingsSet = (first: Account, doc: Json, opts: object = {}) =>
+  makeAccountWrite().withCopy(first.id, async () => write(first.settings, doc), { predict: { "settings.json": () => doc }, ...opts });
+
+describe.skipIf(WIN)("a backup that had set the changed value itself", () => {
+  const hook = (command: string) => ({ event: "Stop", matcher: "", config: { type: "command", command } });
+  const hooksOf = (...groups: string[][]) => ({ Stop: groups.map((g) => ({ hooks: g.map((command) => ({ type: "command", command })) })) });
+  type Case = { what: string; key: string; named: string; op: SettingsEditOp; before: unknown; own: unknown; alone: unknown };
+  const cases: Case[] = [
+    { what: "a rule", key: "permissions", named: "permissions", op: { kind: "rule-add", behavior: "allow", rule: "Read" }, before: { allow: ["Grep"] }, own: { allow: ["Grep", "Read"] }, alone: { allow: ["Read"] } },
+    { what: "a deny", key: "permissions", named: "permissions", op: { kind: "rule-add", behavior: "deny", rule: "Read" }, before: { allow: ["Grep"] }, own: { allow: ["Grep"], deny: ["Read"] }, alone: { deny: ["Read"] } },
+    { what: "a skill switch", key: "skillOverrides", named: "skill notes", op: { kind: "skill-state", name: "notes", state: "off" }, before: { notes: "name-only" }, own: { notes: "off" }, alone: { notes: "off" } },
+    { what: "a hook", key: "hooks", named: "hooks", op: { kind: "hook-add", entry: hook("y") }, before: hooksOf(["x"]), own: hooksOf(["x", "y"]), alone: hooksOf(["y"]) },
+  ];
+  for (const { what, key, named, op, before, own, alone } of cases) {
+    for (const copied of [true, false]) {
+      test(`${what}, ${copied ? "over the stack's value" : "where the stack had none"}: the undo leaves it, and says that it was kept, not that it is back`, async () => {
+        const { first, backup } = await copiedPair("equal", (a) => write(a.settings, copied ? { [key]: before } : {}));
+        const mine = copied ? own : alone;
+        write(backup.settings, { [key]: mine });
+        const { asked, done } = await acceptingAll(() => edits().edit({ kind: "user", harnessId: first.id }, op));
+        expect([asked, done.copied, done.note]).toEqual([[], true, undefined]);
+        expect(read(first.settings)[key]).toEqual(mine);
+        // Something else the undo's copy brings along does not make it "back".
+        write(backup.settings, { ...read(backup.settings), env: { OWN: "1" } });
+        const undone = await acceptingAll(() => edits().undo(done.backupId!));
+        expect(undone.asked).toEqual([]);
+        expect([read(first.settings)[key], read(backup.settings)[key]]).toEqual([copied ? before : undefined, mine]);
+        expect(undone.done).toMatchObject({ copied: false, kept: [{ harnessId: backup.id, text: named === "skill notes" ? "notes" : named }] });
+        expect(undone.done.note).toBe(`Saved on ${first.id}. ${backup.id} kept its own ${named}: the copy left it as it was.`);
+      }, 60_000);
+    }
+  }
+
+  test("a skill switched on again on the stack stays off there, and the answer says so", async () => {
+    const { first, backup } = await copiedPair("equal-on", (a) => write(a.settings, { skillOverrides: { notes: "name-only" } }));
+    write(backup.settings, { skillOverrides: { notes: "off" } });
+    const set = (state: "on" | "off") => acceptingAll(() => edits().edit({ kind: "user", harnessId: first.id }, { kind: "skill-state", name: "notes", state }));
+    await set("off");
+    const { done } = await set("on");
+    expect(read(backup.settings).skillOverrides).toEqual({ notes: "off" });
+    expect(done).toMatchObject({ copied: false, kept: [{ harnessId: backup.id, kind: "skill", text: "notes" }] });
+    expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} kept its own skill notes: the copy left it as it was.`);
+  }, 60_000);
+
+  test("an option cleared on the stack that the backup had set itself stays there, and is named; its other options are not", async () => {
+    const options = (o: Json) => ({ pluginConfigs: { "x@m": { options: o } } });
+    const { first, backup } = await copiedPair("equal-part", (a) => write(a.settings, options({ k: 0, z: 1 })));
+    write(backup.settings, options({ k: 1, z: 1, mine: 1 }));
+    await acceptingAll(() => settingsSet(first, options({ k: 1, z: 1 })));
+    const { done } = await acceptingAll(() => settingsSet(first, options({ z: 1 })));
+    expect(read(backup.settings)).toEqual(options({ k: 1, z: 1, mine: 1 }));
+    expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} kept its own pluginConfigs: the copy left it as it was.`);
+    const z = (await acceptingAll(() => settingsSet(first, options({ y: 1 })))).done;
+    expect(read(backup.settings)).toEqual(options({ k: 1, y: 1, mine: 1 }));
+    expect(z).toMatchObject({ copied: true, kept: [] });
+    expect(z.note).toBeUndefined();
+  }, 60_000);
+
+  test("an undo of a rule only a third account had lacked: the backup that had it like the stack gets nothing back, and the answer does not say so", async () => {
+    const [first, backup, third] = ["first", "backup", "third"].map((role) => account(`equal-third-${role}`)) as [Account, Account, Account];
+    write(first.settings, { permissions: { allow: ["Grep"] } });
+    await mirrorAll(await stack(first, backup, third));
+    for (const a of [first, backup]) write(a.settings, { permissions: { allow: ["Grep", "Read"] } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(done).toMatchObject({ changed: true, copied: true, note: `${first.id} had this already. It was copied to ${third.id} now.` });
+    const undone = (await acceptingAll(() => edits().undo(done.backupId!))).done;
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Grep", "Read"] });
+    expect(undone.note ?? "").not.toContain("back");
+  }, 60_000);
+
+  test("a backup whose settings file is a link does not get the change: what is in it is not called its own", async () => {
+    const { first, backup } = await copiedPair("equal-link", (a) => write(a.settings, { permissions: { allow: ["Grep"] } }));
+    renameSync(backup.settings, `${backup.settings}.real`);
+    symlinkSync(`${backup.settings}.real`, backup.settings);
+    const { disclaimEnabled, getDisclaimSwitch, setDisclaimSwitch } = await import("../disclaim.ts");
+    const was = getDisclaimSwitch();
+    try {
+      // Off: the answer reads an account's file through a link, which the mirror never does.
+      setDisclaimSwitch(false);
+      expect(disclaimEnabled()).toBe(false);
+      const { done } = await acceptingAll(() => settingsSet(first, {}));
+      expect(read(backup.settings).permissions).toEqual({ allow: ["Grep"] });
+      expect(done).toMatchObject({ copied: false, kept: [], note: `Saved on ${first.id}. ${backup.id} did not get settings.json.` });
+    } finally {
+      setDisclaimSwitch(was);
+    }
+  }, 60_000);
+
+  test("a copy that failed for an account says only that, also where the account had the dropped value itself", async () => {
+    const { first, backup } = await copiedPair("equal-failed", (a) => write(a.settings, { permissions: { allow: ["Grep"] } }));
+    const done = await quietly(() => makeAccountWrite({ mirror: async () => { throw new Error("disk full"); } })
+      .withCopy(first.id, async () => write(first.settings, {}), { predict: { "settings.json": () => ({}) } }));
+    expect(done).toMatchObject({ copied: false, kept: [], note: `Saved on ${first.id}. It was not copied to ${backup.id}.` });
+  }, 60_000);
+
+  test("in safe mode, what an earlier copy wrote there is not called the backup's own when the first account drops a part of it", async () => {
+    const { first, backup, st } = await copiedPair("equal-safe", (a) => write(a.settings, { permissions: { allow: ["Grep"], deny: ["Read"] } }));
+    await harnessStacks.update(st.id, { mirrorMode: "safe" });
+    const { done } = await acceptingAll(() => settingsSet(first, { permissions: { allow: ["Grep"] } }));
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Grep"], deny: ["Read"] });
+    expect(done.kept).toEqual([]);
+    expect(done.note ?? "").not.toContain("its own");
+  }, 60_000);
+
+  test("what an undo gives back is not asked about, before the change or after it", async () => {
+    const options = (o: Json) => ({ pluginConfigs: { "x@m": { options: o } } });
+    const { first, backup } = await copiedPair("equal-ask", (a) => write(a.settings, options({ k: 0 })));
+    write(backup.settings, options({ k: 1, mine: 1 }));
+    const { done } = await acceptingAll(() => settingsSet(first, options({ k: 1 })));
+    expect(done.replaced).toEqual([{ harnessId: backup.id, file: "settings.json", key: "pluginConfigs", original: expect.any(String), parts: [["x@m", "options", "k"]] }]);
+    const undone = await quietly(() => withAcceptedReplacements(null, () => settingsSet(first, options({ k: 0 }), { giveBack: JSON.parse(JSON.stringify(done.replaced)) })));
+    expect(read(backup.settings)).toEqual(options({ k: 1, mine: 1 }));
+    expect(undone.note).toBe(`Saved on ${first.id}. ${backup.id} kept its own pluginConfigs: the copy left it as it was.`);
+    // Without the list it would be lost, so it is asked about.
+    const { first: a, backup: b } = await copiedPair("equal-ask-no-list", (x) => write(x.settings, options({ k: 0 })));
+    write(b.settings, options({ k: 1, mine: 1 }));
+    await acceptingAll(() => settingsSet(a, options({ k: 1 })));
+    expect((await acceptingAll(() => settingsSet(a, options({ k: 0 })))).asked).toEqual([[b.id, "pluginConfigs"]]);
+  }, 60_000);
+
+  test("a rule every account has by now, while one cannot be reached: nothing was changed, so there is no undo", async () => {
+    const [first, backup, third] = ["first", "backup", "third"].map((role) => account(`equal-had-${role}`)) as [Account, Account, Account];
+    write(first.settings, { permissions: { allow: ["Grep"] } });
+    await mirrorAll(await stack(first, backup, third));
+    for (const a of [first, backup]) write(a.settings, { permissions: { allow: ["Grep", "Read"] } });
+    writeFileSync(third.settings, "{ broken");
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(done).toMatchObject({ changed: false, copied: false, backupId: null });
+    expect(done.note).toContain(third.id);
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("a value Agetor 1.3.0 copied, that the backup's user edited since", () => {
+  /** The stack as 1.3.0 left it: `has` is what the backup holds, and `saved` what it had before the stack. */
+  async function released(name: string, key: string, stackHas: unknown, has: unknown, saved?: unknown) {
+    const [first, backup] = [account(`${name}-first`), account(`${name}-backup`)];
+    write(first.settings, { [key]: stackHas });
+    write(backup.settings, { [key]: has });
+    const st = await stack(first, backup);
+    await releasedRow(backup, st.id, "settings.json", key, has, saved);
+    return { first, backup };
+  }
+  const line = (o: Json = {}) => ({ type: "command", command: "stack", ...o });
+
+  test("a rule: one it edited, and one it took out, are as the user left them; what cannot be told is said to be", async () => {
+    const edited = await released("old-rule", "autoMode", { soft_deny: ["s"] }, { allow: ["edited"], soft_deny: ["s"] }, { allow: ["own"] });
+    expect((await acceptingAll(() => ruleAdd(edited.first, "Read"))).done.note).toBeUndefined();
+    expect(read(edited.backup.settings).autoMode).toEqual({ allow: ["edited"], soft_deny: ["s"] });
+    const gone = await released("old-rule-gone", "autoMode", { soft_deny: ["s"] }, { soft_deny: ["s"] }, { allow: ["own"] });
+    const { done } = await acceptingAll(() => ruleAdd(gone.first, "Read"));
+    expect(done.note).toBeUndefined();
+    await acceptingAll(() => edits().undo(done.backupId!));
+    expect(read(gone.backup.settings).autoMode).toEqual({ soft_deny: ["s"] });
+    // The first account drops all of it at once: which part is the backup's own is not known any more.
+    const unsure = await released("old-rule-unsure", "autoMode", { soft_deny: ["s"] }, { allow: ["edited"], soft_deny: ["s"] }, { allow: ["own"] });
+    const dropped = (await acceptingAll(() => settingsSet(unsure.first, {}))).done;
+    expect(read(unsure.backup.settings).autoMode).toEqual({ allow: ["edited"], soft_deny: ["s"] });
+    expect(dropped).toMatchObject({ copied: false, kept: [] });
+    expect(dropped.note).toBe(`Saved on ${unsure.first.id}. ${unsure.backup.id} still has autoMode as before, because Agetor cannot tell what of that is its own.`);
+  }, 60_000);
+
+  test("a status line's padding: saved when nothing is left to pad, back with the stack's next one, and kept beside the backup's own command", async () => {
+    const { first, backup } = await released("old-line", "statusLine", line(), line({ padding: 3 }));
+    const { done } = await acceptingAll(() => settingsSet(first, {}));
+    expect(read(backup.settings).statusLine).toBeUndefined();
+    expect(done).toMatchObject({ copied: true, kept: [] });
+    expect(done.note).toBe(`Saved on ${first.id}. What ${backup.id} had added to statusLine means nothing alone: it is saved, and comes back with the stack’s next one.`);
+    await acceptingAll(() => settingsSet(first, { statusLine: line() }));
+    expect(read(backup.settings).statusLine).toEqual(line({ padding: 3 }));
+    const own = await released("old-line-own", "statusLine", line(), line({ padding: 3 }), line({ command: "own", padding: 1 }));
+    const back = (await acceptingAll(() => settingsSet(own.first, {}))).done;
+    expect(read(own.backup.settings).statusLine).toEqual(line({ command: "own", padding: 3 }));
+    expect(back).toMatchObject({ copied: true, kept: [] });
+    expect(back.note).toBe(`Saved on ${own.first.id}. ${own.backup.id} has its own statusLine back.`);
+  }, 60_000);
+
+  test("a marketplace's autoUpdate: removed with the marketplace it belongs to, saved, and said to be", async () => {
+    const { first, backup, st } = await copiedPair("old-market", (a) => withMarketplace(a));
+    const record = { ...(read(knownFile(backup))[MARKET] as Json), autoUpdate: true };
+    write(knownFile(backup), { [MARKET]: record });
+    await releasedRow(backup, st.id, "plugins/known_marketplaces.json", MARKET, record);
+    const { done: added } = await acceptingAll(() => pluginsAsked(first.id).install({ harness: first.id }, { plugin: PLUGIN, scope: "user" }));
+    expect(added.note).toBeUndefined();
+    expect((read(knownFile(backup))[MARKET] as Json).autoUpdate).toBe(true);
+    const { done } = await acceptingAll(() => pluginsAsked(first.id).removeMarketplace({ harness: first.id }, MARKET));
+    expect(read(knownFile(backup))).toEqual({});
+    expect(done.note).toContain(`What ${backup.id} had added to marketplace ${MARKET} (record) means nothing alone: it is saved, and comes back with the stack’s next one.`);
+  }, 60_000);
+
+  test("a member it deleted does not come back: not with the stack's change of another one, its undo, nor once the stack has none", async () => {
+    const { first, backup } = await released("old-gone", "attribution", { pr: "p" }, { pr: "p" }, { commit: "own" });
+    await acceptingAll(() => settingsSet(first, { attribution: { pr: "new" } }));
+    expect(read(backup.settings).attribution).toEqual({ pr: "new" });
+    const { done } = await acceptingAll(() => settingsSet(first, { attribution: { pr: "p" } }));
+    expect(done.note).toBeUndefined();
+    expect(read(backup.settings).attribution).toEqual({ pr: "p" });
+    await acceptingAll(() => settingsSet(first, {}));
+    expect(JSON.stringify(read(backup.settings))).not.toContain("own");
+    const pad = await released("old-gone-line", "statusLine", line(), line(), line({ command: "own", padding: 1 }));
+    expect((await acceptingAll(() => settingsSet(pad.first, {}))).done.note).toBe(`Saved on ${pad.first.id}. ${pad.backup.id} has its own statusLine back.`);
+    expect(read(pad.backup.settings).statusLine).toEqual(line({ command: "own" }));
+  }, 60_000);
+
+  test("only what is the backup's own of an edited value is kept, and the answer does not say that nothing went", async () => {
+    const { first, backup } = await copiedPair("part-left", (a) => write(a.settings, { attribution: { pr: "p", commit: "c" } }));
+    write(backup.settings, { attribution: { pr: "p", commit: "edited" } });
+    const { done } = await acceptingAll(() => settingsSet(first, {}));
+    expect(read(backup.settings).attribution).toEqual({ commit: "edited" });
+    expect(done).toMatchObject({ copied: false, kept: [{ harnessId: backup.id, text: "attribution" }] });
+    expect(done.note).toBe(`Saved on ${first.id}. ${backup.id} kept only its own part of attribution.`);
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("what the first account had already", () => {
+  test("something else of the file that the copy brought is not the change", async () => {
+    const { first, backup } = await copiedPair("had-else", (a) => write(a.settings, { permissions: { allow: ["Read"] } }));
+    write(first.settings, { permissions: { allow: ["Read"] }, env: { NEW: "1" } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(read(backup.settings).env).toEqual({ NEW: "1" });
+    expect(done).toMatchObject({ changed: false, copied: true, backupId: null });
+    expect(done.note).toBeUndefined();
+  }, 60_000);
+
+  test("what a backup got back because of something else is said, and is not the change either", async () => {
+    const { first, backup } = await copiedPair("had-back", (a, b) => {
+      write(a.settings, { permissions: { allow: ["Read"] }, env: { X: "stack" } });
+      write(b.settings, { env: { X: "own" } });
+    });
+    write(first.settings, { permissions: { allow: ["Read"] } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(read(backup.settings).env).toEqual({ X: "own" });
+    expect(done).toMatchObject({ changed: false, note: `${first.id} had this already. ${backup.id} has its own env X back.` });
+  }, 60_000);
+
+  test("its undo can be made once: the second time there is nothing to take back", async () => {
+    const { first, backup } = await copiedPair("had-undo", (a) => write(a.settings, { permissions: { allow: ["Read"] } }));
+    write(backup.settings, { permissions: { allow: ["Edit"] } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Read"] });
+    await acceptingAll(() => edits().undo(done.backupId!));
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Edit"] });
+    expect((await refusal(edits().undo(done.backupId!))).code).toBe("not-found");
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Edit"] });
+  }, 60_000);
+
+  test("an undo whose copy failed can be made again", async () => {
+    const { first, backup } = await copiedPair("had-undo-failed", (a) => write(a.settings, { permissions: { allow: ["Read"] } }));
+    write(backup.settings, { permissions: { allow: ["Edit"] } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    const good = readFileSync(backup.settings, "utf8");
+    writeFileSync(backup.settings, "{ broken");
+    expect((await acceptingAll(() => edits().undo(done.backupId!))).done.copied).toBe(false);
+    writeFileSync(backup.settings, good);
+    await acceptingAll(() => edits().undo(done.backupId!));
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Edit"] });
+  }, 60_000);
+
+  const others: [string, Json, SettingsEditOp][] = [
+    ["a hook", { hooks: { Stop: [{ hooks: [{ type: "command", command: "x" }] }] } }, { kind: "hook-add", entry: { event: "Stop", matcher: "", config: { type: "command", command: "x" } } }],
+    ["a skill that is on", {}, { kind: "skill-state", name: "notes", state: "on" }],
+  ];
+  for (const [what, settings, op] of others) {
+    test(`${what} it had, and the copy puts another setting over a backup's own: that is a change, is said, and can be undone`, async () => {
+      const { first, backup } = await copiedPair("had-over", (a) => write(a.settings, settings));
+      write(first.settings, { ...settings, permissions: { allow: ["Grep"] } });
+      write(backup.settings, { ...settings, permissions: { deny: ["Read(.env)"] } });
+      const { asked, done } = await acceptingAll(() => edits().edit({ kind: "user", harnessId: first.id }, op));
+      expect(asked.length).toBeGreaterThan(0);
+      expect(read(backup.settings).permissions).toEqual({ allow: ["Grep"] });
+      expect(done).toMatchObject({ changed: true, copied: true, note: `${first.id} had this already. Other settings were copied to ${backup.id} now, over its own.` });
+      await acceptingAll(() => edits().undo(done.backupId!));
+      expect(read(backup.settings).permissions).toEqual({ deny: ["Read(.env)"] });
+    }, 60_000);
+  }
+});
+
+describe.skipIf(WIN)("a skill switched on while another account keeps it off", () => {
+  const on = (a: Account) => acceptingAll(() => edits().edit({ kind: "user", harnessId: a.id }, { kind: "skill-state", name: "notes", state: "on" }));
+
+  test("the account that has a switch of its own is named, also when the first one had none", async () => {
+    const { first, backup } = await copiedPair("skill-own");
+    write(backup.settings, { skillOverrides: { notes: "off" } });
+    const { done } = await on(first);
+    expect(read(backup.settings).skillOverrides).toEqual({ notes: "off" });
+    expect(done).toMatchObject({ changed: false, copied: false, kept: [{ harnessId: backup.id, label: backup.id, kind: "skill", text: "notes" }] });
+    expect(done.note).toBe(`${backup.id} still has its own switch for this skill, so it is not on there.`);
+  }, 60_000);
+
+  test("a switch of its own that says on keeps nothing off", async () => {
+    const { first, backup } = await copiedPair("skill-says-on");
+    write(backup.settings, { skillOverrides: { notes: "on" } });
+    const { done } = await on(first);
+    expect(done).toMatchObject({ changed: false, copied: true });
+    expect(done.note).toBeUndefined();
+  }, 60_000);
+
+  test("one the copy named already is named once, and an account without a switch not at all", async () => {
+    const { first, backup } = await copiedPair("skill-named", (a) => write(a.settings, { skillOverrides: { notes: "name-only" } }));
+    write(backup.settings, { skillOverrides: { notes: "off" } });
+    const { done } = await on(first);
+    expect(done).toMatchObject({ copied: false, note: `Saved on ${first.id}. ${backup.id} kept its own skill notes: the copy left it as it was.` });
+    expect(done.kept).toHaveLength(1);
+    const none = await copiedPair("skill-none", (a) => write(a.settings, { skillOverrides: { notes: "off" } }));
+    expect((await on(none.first)).done).toMatchObject({ changed: true, copied: true });
+    expect((await on(none.first)).done.note).toBeUndefined();
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("an undo that cannot reach an account its change reached", () => {
+  async function threeWithRule(name: string) {
+    const [first, backup, third] = ["first", "backup", "third"].map((role) => account(`${name}-${role}`)) as [Account, Account, Account];
+    write(first.settings, {});
+    const st = await harnessStacks.create({ label: `stack-${first.id}`, kind: "claude-code", members: [first.id, backup.id, third.id], mirrorMode: "full" });
+    await mirrorAll(st);
+    const { done } = await acceptingAll(() => ruleAdd(backup, "Bash(rm *)"));
+    for (const a of [backup, third]) expect(read(a.settings).permissions).toEqual({ allow: ["Bash(rm *)"] });
+    return { first, backup, third, st, id: done.backupId! };
+  }
+  const said = (first: Account, ...left: Account[]) =>
+    `Undone on ${first.id}. ${left.map((a) => a.id).join(" and ")} got this change and ${left.length === 1 ? "is" : "are"} no longer in its stack, so the undo did not reach ${left.length === 1 ? "it" : "them"}: take the change out there by hand.`;
+
+  test("an account that left the stack is named; the ones still in it have the undo", async () => {
+    const { first, backup, third, st, id } = await threeWithRule("left");
+    await harnessStacks.update(st.id, { members: [first.id, third.id] });
+    const { done } = await acceptingAll(() => edits().undo(id));
+    expect([first, backup, third].map((a) => read(a.settings).permissions)).toEqual([undefined, { allow: ["Bash(rm *)"] }, undefined]);
+    expect(done).toMatchObject({ copied: false, stacked: true });
+    expect(done.note).toBe(said(first, backup));
+  }, 60_000);
+
+  test("a stack that was deleted: every account the change reached is named", async () => {
+    const { first, backup, third, st, id } = await threeWithRule("gone");
+    await harnessStacks.delete(st.id);
+    const { done } = await acceptingAll(() => edits().undo(id));
+    expect(read(first.settings).permissions).toBeUndefined();
+    expect(done).toMatchObject({ copied: false, stacked: true });
+    expect(done.note).toBe(said(first, backup, third));
+  }, 60_000);
+
+  test("a stack in safe mode copies no rules, so nobody is said to have the change", async () => {
+    const { first, st } = await copiedPair("left-safe", undefined, "safe");
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    await harnessStacks.delete(st.id);
+    const undone = await acceptingAll(() => edits().undo(done.backupId!));
+    expect(read(first.settings).permissions).toBeUndefined();
+    expect(undone.done).toMatchObject({ copied: true, stacked: false });
+    expect(undone.done.note).toBeUndefined();
+  }, 60_000);
+
+  test("an account that had set the same itself is not told to take it out", async () => {
+    const [first, backup, third] = ["first", "backup", "third"].map((role) => account(`left-equal-${role}`)) as [Account, Account, Account];
+    write(first.settings, { permissions: { allow: ["Grep"] } });
+    const st = await stack(first, backup, third);
+    await mirrorAll(st);
+    write(backup.settings, { permissions: { allow: ["Grep", "Read"] } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    await harnessStacks.delete(st.id);
+    const undone = (await acceptingAll(() => edits().undo(done.backupId!))).done;
+    expect(undone.note).toBe(said(first, third));
+  }, 60_000);
+
+  test("one whose own value the copy had replaced is told that it is not back, and not that it got the change", async () => {
+    const { first, backup, st } = await copiedPair("left-over", (a) => write(a.settings, { hooks: { Stop: [{ hooks: [{ type: "command", command: "x" }] }] } }));
+    write(first.settings, { ...read(first.settings), permissions: { allow: ["Grep"] } });
+    write(backup.settings, { ...read(backup.settings), permissions: { allow: ["Own"] } });
+    const { done } = await acceptingAll(() => edits().edit({ kind: "user", harnessId: first.id }, { kind: "hook-add", entry: { event: "Stop", matcher: "", config: { type: "command", command: "x" } } }));
+    await harnessStacks.delete(st.id);
+    expect((await acceptingAll(() => edits().undo(done.backupId!))).done).toMatchObject({
+      copied: false, note: `What the copy of this change had replaced of ${backup.id}’s own was not put back: it is no longer in the stack.`,
+    });
+  }, 60_000);
+
+  test("in safe mode an account whose own skill switch the copy replaced is not said to have the rule, and has its switch back", async () => {
+    const { first, backup } = await copiedPair("over-safe", (a) => write(a.settings, {}), "safe");
+    write(first.settings, { permissions: { allow: ["Grep"] }, skillOverrides: { notes: "name-only" } });
+    write(backup.settings, { skillOverrides: { notes: "off" } });
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(read(backup.settings)).toEqual({ skillOverrides: { notes: "name-only" } });
+    const undone = (await acceptingAll(() => edits().undo(done.backupId!))).done;
+    expect(read(backup.settings)).toEqual({ skillOverrides: { notes: "off" } });
+    expect(undone.copied).toBe(true);
+    expect(undone.note ?? "").not.toContain("got this change");
+  }, 60_000);
+
+  test("an account the change never reached is not named", async () => {
+    const { first, backup, st } = await copiedPair("never", (_a, b) => writeFileSync(b.settings, "{ broken"));
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    expect(done.copied).toBe(false);
+    await harnessStacks.delete(st.id);
+    const undone = await acceptingAll(() => edits().undo(done.backupId!));
+    expect(undone.done).toMatchObject({ copied: true, stacked: false });
+    expect(undone.done.note).toBeUndefined();
+    expect(backup.id).not.toBe(first.id);
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("a change the first account had already", () => {
+  test("a plugin update tried again after its copy failed reaches the backup, and the answer says so", async () => {
+    const market = path.join(ROOT, `own-market-${++n}`);
+    cpSync(STUB_MARKETPLACE, market, { recursive: true });
+    const { first, backup } = await copiedPair("again", async (a) => {
+      await inTerminal(a, "marketplace", "add", market);
+      await inTerminal(a, "install", PLUGIN);
+    });
+    const manifest = path.join(market, "plugins", "notes", ".claude-plugin", "plugin.json");
+    write(manifest, { ...read(manifest), version: "9.9.9" });
+    const good = readFileSync(installedFile(backup), "utf8");
+    writeFileSync(installedFile(backup), "{ broken");
+    const update = () => pluginsAsked(backup.id).update({ harness: backup.id }, PLUGIN, { scope: "user" });
+    expect((await acceptingAll(update)).done).toMatchObject({ changed: true, mirrored: false });
+    // Still out of reach: the next try says that too.
+    const still = (await acceptingAll(update)).done;
+    expect(still).toMatchObject({ changed: false, mirrored: false });
+    expect(still.note).toContain(backup.id);
+    writeFileSync(installedFile(backup), good);
+    expect(records(backup)[0]!.version).toBe("1.0.0");
+    const { asked, done } = await acceptingAll(update);
+    expect(asked).toEqual([]);
+    expect(records(backup)[0]!.version).toBe("9.9.9");
+    expect(done).toEqual({ ok: true, waiting: 0, held: false, changed: true, mirrored: true, note: `${first.id} had this already. It was copied to ${backup.id} now.` });
+    // Every account has it: nothing is changed any more.
+    expect((await acceptingAll(update)).done).toEqual({ ok: true, waiting: 0, held: false, changed: false });
+  }, 90_000);
+
+  test("one account's own newer record does not cost the others the update, and stays", async () => {
+    const market = path.join(ROOT, `own-market-${++n}`);
+    cpSync(STUB_MARKETPLACE, market, { recursive: true });
+    const [first, backup, third] = ["first", "backup", "third"].map((role) => account(`again-own-${role}`)) as [Account, Account, Account];
+    write(first.settings, {});
+    await inTerminal(first, "marketplace", "add", market);
+    await inTerminal(first, "install", PLUGIN);
+    await mirrorAll(await harnessStacks.create({ label: `stack-${first.id}`, kind: "claude-code", members: [first.id, backup.id, third.id], mirrorMode: "full" }));
+    const manifest = path.join(market, "plugins", "notes", ".claude-plugin", "plugin.json");
+    write(manifest, { ...read(manifest), version: "9.9.9" });
+    await inTerminal(first, "update", PLUGIN);
+    const own = records(backup).map((r) => ({ ...r, version: "99.0.0" }));
+    write(installedFile(backup), { version: 2, plugins: { [PLUGIN]: own } });
+    const { done } = await acceptingAll(() => pluginsAsked(first.id).update({ harness: first.id }, PLUGIN, { scope: "user" }));
+    expect(records(third)[0]!.version).toBe("9.9.9");
+    expect(records(backup)).toEqual(own);
+    expect(done).toMatchObject({ changed: true });
+    expect(done.note).toContain(`It was copied to ${third.id} now.`);
+  }, 90_000);
+
+  const noOps: [string, (a: Account) => Promise<unknown>, (a: Account) => unknown][] = [
+    ["a plugin switched on that is on", (a) => pluginsAsked(a.id).enable({ harness: a.id }, PLUGIN, { scope: "user" }), (a) => switches(a)[PLUGIN]],
+    ["a marketplace updated", (a) => pluginsAsked(a.id).updateMarketplace({ harness: a.id }, MARKET), (a) => Object.keys(read(knownFile(a)))],
+    ["a rule that is there", (a) => ruleAdd(a, "Read"), (a) => read(a.settings).permissions],
+    ["a skill in the state it has", (a) => edits().edit({ kind: "user", harnessId: a.id }, { kind: "skill-state", name: "pdf", state: "off" }), (a) => read(a.settings).skillOverrides],
+  ];
+  for (const [what, change, holds] of noOps) {
+    test(`${what}: an account that lacks it gets it`, async () => {
+      const { first, backup } = await copiedPair("noop", async (a) => {
+        await withMarketplace(a, { installed: true });
+        write(a.settings, { ...read(a.settings), permissions: { allow: ["Read"] }, skillOverrides: { pdf: "off" } });
+      });
+      const want = holds(first);
+      rmSync(backup.settings);
+      rmSync(path.join(backup.dir, "plugins"), { recursive: true });
+      await acceptingAll(() => change(first));
+      expect(holds(backup)).toEqual(want);
+    }, 60_000);
+  }
+
+  test("a rule the first account has, agreed to replace the backup's own list: changed, with an undo that gives the list back", async () => {
+    const { first, backup } = await copiedPair("had-rule", (a) => write(a.settings, { permissions: { allow: ["Read"] } }));
+    write(backup.settings, { permissions: { allow: ["Edit"] } });
+    const before = readFileSync(first.settings, "utf8");
+    const { asked, done } = await acceptingAll(() => ruleAdd(backup, "Read"));
+    expect(asked).toEqual([[backup.id, "allow Edit"]]);
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Read"] });
+    expect(done).toMatchObject({ changed: true, copied: true });
+    expect(done.backupId).toBeString();
+    expect(done.note).toBe(`${first.id} had this already. It was copied to ${backup.id} now.`);
+    const undone = await acceptingAll(() => edits().undo(done.backupId!));
+    expect(undone.asked).toEqual([]);
+    expect(read(backup.settings).permissions).toEqual({ allow: ["Edit"] });
+    expect(readFileSync(first.settings, "utf8")).toBe(before);
+  }, 60_000);
+
+  test("a rule every account has: nothing was changed, and there is no undo", async () => {
+    const { first } = await copiedPair("had-all", (a) => write(a.settings, { permissions: { allow: ["Read"] } }));
+    expect((await acceptingAll(() => ruleAdd(first, "Read"))).done).toEqual({ changed: false, backupId: null, copied: true });
+  }, 60_000);
+});
+
+describe.skipIf(WIN)("a refusal that is certain comes before the question", () => {
+  test("of an undo of a file edited since, and of an undo on an account that is a backup now", async () => {
+    const { first, backup, st } = await copiedPair("certain", (a) => write(a.settings, { permissions: { allow: ["Grep"] } }));
+    const { done } = await acceptingAll(() => ruleAdd(first, "Read"));
+    write(backup.settings, { permissions: { allow: ["Edit"] } });
+    const good = readFileSync(first.settings, "utf8");
+    write(first.settings, { permissions: { allow: ["Grep", "Read", "Glob"] } });
+    const undo = () => quietly(() => refusal(withAcceptedReplacements(null, () => edits().undo(done.backupId!))));
+    expect((await undo()).code).toBe("ext-settings-conflict");
+    writeFileSync(first.settings, good);
+    await harnessStacks.update(st.id, { members: [backup.id, first.id] });
+    expect((await undo()).code).toBe("ext-changed");
+  }, 60_000);
+
+  test("of a removal of a rule or hook that is not there, and of a file that is no JSON", async () => {
+    const { first, backup } = await copiedPair("certain-edit", (a) => write(a.settings, { permissions: { allow: ["Grep"] } }));
+    write(backup.settings, { permissions: { allow: ["Edit"] } });
+    const edit = (op: SettingsEditOp) => quietly(() => refusal(withAcceptedReplacements(null, () => edits().edit({ kind: "user", harnessId: backup.id }, op))));
+    expect((await edit({ kind: "rule-remove", behavior: "allow", rule: "Nope" })).code).toBe("not-found");
+    expect((await edit({ kind: "hook-remove", expect: { event: "Stop", matcher: "", config: { type: "command", command: "x" } } })).code).toBe("not-found");
+    writeFileSync(first.settings, '{"permissions": {"allow": ["Grep"]}, "n": 1e999}');
+    expect((await edit({ kind: "rule-add", behavior: "allow", rule: "Read" })).code).toBe("ext-settings-unparsable");
+  }, 60_000);
+
+  test("of a plugin change in a repository that is not offered there", async () => {
+    const { first, backup } = await copiedPair("certain-plugin", (a) => withMarketplace(a, { installed: true }));
+    // Each change would ask about the backup's own record of the plugin, or of the marketplace.
+    write(installedFile(backup), { version: 2, plugins: { [PLUGIN]: records(backup).map((r) => ({ ...r, version: "9.9.9" })) } });
+    write(knownFile(backup), { [MARKET]: { source: { source: "directory", path: "/work/their-market" }, installLocation: "/work/their-market" } });
+    const plugins = pluginsAsked(first.id);
+    for (const change of [
+      () => plugins.update({ harness: first.id }, PLUGIN, { scope: "project" }),
+      () => plugins.install({ harness: first.id }, { plugin: PLUGIN, scope: "local" }),
+      () => plugins.addMarketplace({ harness: first.id }, { source: STUB_MARKETPLACE, scope: "project" }),
+    ]) {
+      expect((await quietly(() => refusal(withAcceptedReplacements(null, change as () => Promise<unknown>)))).code).toBe("invalid");
+    }
   }, 60_000);
 });

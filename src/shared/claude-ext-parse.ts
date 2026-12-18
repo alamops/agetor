@@ -105,24 +105,41 @@ const fail = (error: string): Failure => ({ ok: false, error });
 const SHELL_SPECIAL = " \t\\'\"`$;|&<>()#*?[]{}~!\r\n";
 
 /**
- * A word with no quote in it that begins as a Windows network path does: two backslashes, a host's name (`wsl$` too), one
- * backslash and a share. Sticky, so it is asked for at a word's start only.
+ * How a Windows network path begins: two backslashes, a host's name (`wsl$` too), one backslash and a share. Sticky: it is asked
+ * for at a word's start, inside one after a `=` or `,` (`--dir=\\srv\share`), and at such a place in double quotes. In those a
+ * host of one character is none: `"\\d\w+"` is a pattern.
  */
-const UNC_WORD_RE = /\\\\[A-Za-z0-9][\w.@-]*\$?\\[^\s\\'"`][^\s'"`]*(?![^\s])/y;
+const UNC_START_RE = /\\\\[A-Za-z0-9][\w.@-]*\$?\\[^\s\\'"`]/y;
+
+/** What an editor or a web page writes for `-` and `--`, and for quotes, and what each is called. */
+const TYPOGRAPHIC_DASHES: Readonly<Record<string, string>> = {
+  "\u2010": "a typographic hyphen", "\u2011": "a non-breaking hyphen", "\u2012": "a figure dash", "\u2013": "an en dash", "\u2014": "an em dash",
+  "\u2015": "a horizontal bar", "\u2212": "a minus sign", "\ufe58": "a small em dash", "\ufe63": "a small hyphen", "\uff0d": "a full-width hyphen",
+};
+const CURLY_QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f";
 
 /**
- * Splits a line the way a POSIX shell would, and refuses what only a running shell can do. Three differences, all for a line
+ * Splits a line the way a POSIX shell would, and refuses what only a running shell can do. Four differences, all for a line
  * pasted from Windows or a document: outside quotes a backslash escapes only a character a shell treats as special, so
- * `C:\\bin\\server.exe` keeps its backslashes while `a\\ b` and `\\"` work as in a shell; an unquoted Windows network path
- * (`UNC_WORD_RE`) keeps every backslash, so a space after one ends it; and `#` at the start of a word starts a comment, which
- * ends at the end of the line.
+ * `C:\bin\server.exe` keeps its backslashes while `a\ b` and `\"` work as in a shell; a Windows network path keeps the two
+ * backslashes it begins with; `#` at the start of a word starts a comment, which ends at the end of the line; and a
+ * typographic dash at the start of a word, or a curly quote at either end of one, is refused, because no shell reads it as the
+ * sign it stands for (inside a word or in quotes it is text: `it’s`, `--title=–x`).
+ *
+ * The network path, where bash would lose a backslash: unquoted (`\\srv\share`, `--dir=\\srv\share`) bash makes it `\srvshare`, and
+ * here every backslash stays, so a space after one ends it, unless the word has a quote in it. In double quotes bash turns
+ * `"\\srv\share"` into `\srv\share`, which names nothing on Windows; `cmd` and PowerShell, where such a line was written, keep both.
+ * So the two it begins with stay, and the rest is read as in any double quotes. Written out for bash (`"\\\\srv\\share"`) it
+ * reads as bash reads it.
  */
 function shellWords(line: string): { ok: true; words: string[] } | Failure {
   const words: string[] = [];
   let word: string | null = null;
   let quote: "'" | '"' | null = null;
-  /** Where a Windows network path that was begun ends. */
+  /** Where an unquoted Windows network path that was begun ends. */
   let uncEnd = 0;
+  /** Where the next space or quote after a place already looked from is, so that a long word is searched once. */
+  let gap = 0;
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i]!;
     if (quote === "'") {
@@ -132,9 +149,16 @@ function shellWords(line: string): { ok: true; words: string[] } | Failure {
     }
     if (c === "\\") {
       const next = line[i + 1];
-      if (quote === null && word === null) {
-        UNC_WORD_RE.lastIndex = i;
-        if (UNC_WORD_RE.test(line)) uncEnd = UNC_WORD_RE.lastIndex;
+      const before = line[i - 1] ?? "";
+      UNC_START_RE.lastIndex = i;
+      if ((quote === null ? word === null || /[=,]/.test(before) : /["=,;\s]/.test(before)) && UNC_START_RE.test(line) && (quote === null || line[i + 3] !== "\\")) {
+        if (quote !== null) {
+          word += "\\\\";
+          i += 1;
+          continue;
+        }
+        if (gap <= i) for (gap = i; gap < line.length && !/[\s'"`]/.test(line[gap]!); gap += 1);
+        if (gap === line.length || /\s/.test(line[gap]!)) uncEnd = gap;
       }
       // A backslash before the end of the line still joins it to the next one.
       if (i < uncEnd && next !== "\n" && next !== "\r") {
@@ -178,6 +202,11 @@ function shellWords(line: string): { ok: true; words: string[] } | Failure {
     } else if (";|&<>()".includes(c)) {
       return fail(`"${c}" needs a shell. Paste only the "claude mcp add" command, or put the text in quotes.`);
     } else {
+      const dash = word === null ? TYPOGRAPHIC_DASHES[c] : undefined;
+      if (dash !== undefined) return fail(`A part of the line starts with “${c}”, which is ${dash} and not the “-” of an option. Type “-” or “--” there, or put the text in quotes to keep it as it is.`);
+      if (CURLY_QUOTES.includes(c) && (word === null || /^\s?$/.test(line[i + 1] ?? ""))) {
+        return fail(`A part of the line has the curly quote ${c} at its edge, which is no quote to a shell. Type ' or " there, or put the text in quotes to keep it as it is.`);
+      }
       word = (word ?? "") + c;
     }
   }
@@ -383,20 +412,57 @@ function readDefinition(v: unknown, label: string): { ok: true; definition: McpS
   return { ok: true, definition: { ...v, command } as McpStdioDefinition };
 }
 
-/** Pasted JSON: one definition, `{"name": {…}}` with one or more servers, or a whole `{"mcpServers": {…}}`. */
+/** A first property with no brace before it: `"mcpServers": {…}`, as copied out of the middle of a file. */
+const BARE_PROPERTY_RE = /^"[^"\\\n]{1,200}"\s*:/;
+
+/** Whether a pasted text is meant as JSON: it begins with a brace, a property or a comment (of which a command line has none). */
+export function looksLikeMcpJson(text: string): boolean {
+  const start = text.trimStart();
+  return /^(?:[{[]|\/\/\s|\/\*)/.test(start) || BARE_PROPERTY_RE.test(start);
+}
+
+/** What only VS Code fills in. Claude would start the server with the text itself, or with nothing. */
+const VSCODE_VARIABLE_RE = /\$\{(?:input:[^}"]{0,200}|env:[^}"]{0,200}|workspaceFolder[^}"]{0,200}|userHome)\}/;
+
+/** `command`, `url` and `type` with a text are a definition's own; with an object they are servers that happen to be called that. */
+const hasOwnDefinition = (v: Record<string, unknown>): boolean => ["command", "url", "type"].some((k) => typeof v[k] === "string");
+
+/** VS Code's `{"servers": {…}, "inputs": […]}`: its `servers` holds the servers, and no other key holds one. */
+function vsCodeServers(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  const { servers, ...others } = value;
+  return isObject(servers) && !hasOwnDefinition(servers) && !hasOwnDefinition(value) && !Object.values(others).some(isObject) ? servers : undefined;
+}
+
+/**
+ * Pasted JSON: one definition, `{"name": {…}}` with one or more servers, a whole `{"mcpServers": {…}}` or VS Code's
+ * `{"servers": {…}}`. The outer braces may be missing.
+ */
 export function parseMcpJsonPaste(text: string): McpJsonPaste {
+  let json = text.trim();
+  if (BARE_PROPERTY_RE.test(json)) json = `{${json.endsWith(",") ? json.slice(0, -1) : json}}`;
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(json);
   } catch {
     // The engine's own message can quote the text, secrets included.
-    return fail("This is not valid JSON. Check its quotes, commas and braces.");
+    // First what stands in its quotes, then the addresses that have none, or other ones: the `//` of `https://` is no comment.
+    const rest = json.replace(/"(?:[^"\\]|\\[\s\S])*"?/g, '""').replace(/\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"',}\]]+/gi, "");
+    const code = rest.replace(/\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, "");
+    if (/[{[,:]\s*'/.test(code) || [...CURLY_QUOTES].some((q) => code.includes(q))) {
+      return fail('JSON takes only straight double quotes ("). Put them in place of the single or typographic ones around its names and texts.');
+    }
+    return fail(code !== rest
+      ? "JSON cannot have comments. Take out each // with the rest of its line, and what stands between /* and */."
+      : "This is not valid JSON. Check its quotes, commas and braces.");
   }
   if (!isObject(value)) return fail("Paste a JSON object.");
 
-  const whole = value.mcpServers;
-  // `command`, `url` and `type` with a text are a definition's own; with an object they are servers that happen to be called that.
-  if (whole === undefined && ["command", "url", "type"].some((k) => typeof value[k] === "string")) {
+  const own = value.mcpServers;
+  const fromVsCode = own === undefined ? vsCodeServers(value) : undefined;
+  const variable = fromVsCode && VSCODE_VARIABLE_RE.exec(JSON.stringify(fromVsCode))?.[0];
+  if (variable) return fail(`${variable} is filled in by VS Code only. Put the value itself there.`);
+  const whole = own === undefined ? fromVsCode : own;
+  if (whole === undefined && hasOwnDefinition(value)) {
     const one = readDefinition(value, "The server");
     return one.ok ? { ok: true, servers: [{ name: null, definition: one.definition }] } : one;
   }

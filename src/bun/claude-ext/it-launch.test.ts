@@ -12,9 +12,12 @@ import path from "node:path";
 import type { CensusRecord, ClaudeExtRoute, ClaudeExtRoutes, ExtErrorBody, ExtJob, ExtPending, Overview, ServerRow, ServersResponse } from "../../shared/claude-ext.ts";
 import type { AgentProfileSnapshot, PipelineRunState, Task } from "../../shared/types.ts";
 import { setupClaudeSdkSuite } from "../claude-sdk-driver-test-util.ts";
+import { plantGit, type PlantedGit } from "../fixtures/git-shim.ts";
 import { STUB_MARKETPLACE, STUB_SHARED_MCP_URL, readStubExtEvents, readStubStarts, seedStubExt, type StubExtSeed } from "../fixtures/claude/index.ts";
 
 const WINDOWS_SKIP = process.platform === "win32";
+/** First on PATH before anything starts: the real git until a test tells it to fail, as macOS does outside a request of the app. */
+let git: PlantedGit;
 
 const { ROOT, DATA, readStubLog, stubIn, pidAlive, trustSync, tasks, runs, orchestrator, driver, registry, until, waitColumn, hostIdOf, start, restartCore, readRecords } =
   await setupClaudeSdkSuite(() => import("../db.ts"));
@@ -32,6 +35,7 @@ const { ExtError } = await import("./types.ts");
 
 const TEST_MS = 90_000;
 
+if (!WINDOWS_SKIP) git = plantGit(path.join(ROOT, "git-first"));
 const restoreHarnesses = snapshotHarnessState();
 const restoreTasks = snapshotTestTasks(db);
 const accounts: string[] = [];
@@ -47,6 +51,7 @@ beforeEach(() => {
   process.env.AGETOR_API_PORT = String(server.port);
 });
 afterEach(async () => {
+  git?.say("answers");
   // The last one made first: a step goes before its parent.
   for (const id of made.splice(0).reverse()) await orchestrator.deleteTask(id);
 });
@@ -54,6 +59,7 @@ afterAll(async () => {
   for (const id of accounts) await getClaudeExt().sessions.closeForHarness(id);
   assertNoLeakedHosts(ROOT);
   await server.stop(true);
+  git?.unplant();
   restoreTasks();
   restoreHarnesses();
 });
@@ -244,6 +250,14 @@ async function decide(id: string, name: string, verdict: "approve" | "reject", f
 
 const restart = (id: string) => ok("POST /claude-ext/session/restart", `task=${id}`);
 const censusOf = async (a: Account): Promise<CensusRecord | null> => (await ok("GET /claude-ext/census", `harness=${a.id}`)).census;
+
+/** The idle session of a task in Done is released. */
+async function idleRelease(id: string): Promise<void> {
+  const { pid } = await currentHost(id);
+  await tasks.update(id, { column: "done" });
+  driver.noteSdkTaskColumnChanged(id);
+  await until(async () => !pidAlive(pid) && getClaudeExt().sessions.live().every((s) => s.taskId !== id), 30_000, "the idle session to be released");
+}
 
 /** "Restart session", and the message that starts the new one. */
 async function nextLaunch(id: string): Promise<void> {
@@ -541,10 +555,7 @@ describe.skipIf(WINDOWS_SKIP)("every way to a Claude process", () => {
     mcpFile(dir, { alpha: ALPHA });
     try {
       const id = await started(a, dir);
-      const first = await currentHost(id);
-      await tasks.update(id, { column: "done" }); // the idle session of a task in Done is released
-      driver.noteSdkTaskColumnChanged(id);
-      await until(async () => !pidAlive(first.pid) && getClaudeExt().sessions.live().every((s) => s.taskId !== id), 30_000, "the idle session to be released");
+      await idleRelease(id);
       await say(id, "after the idle release");
       await nextLaunch(id);
       const before = (await runs.listForTask(id)).length;
@@ -588,6 +599,93 @@ describe.skipIf(WINDOWS_SKIP)("every way to a Claude process", () => {
       delete process.env.CLAUDE_STUB_READ_DELAY_MS;
     }
   }, 180_000);
+
+  test("I2.22 git that cannot answer outside the app: what was approved in the app starts with a message after the idle release, with a restarted session and with a pipeline step, and an answer given then counts in the whole repository", async () => {
+    const a = account("git-refused");
+    const repo = folder("git-refused");
+    mcpFile(repo, { alpha: ALPHA, beta: { command: "beta-server" } });
+    const id = await started(a, commit(repo), { isolation: "worktree" });
+    const tree = realpathSync((await tasks.get(id))!.worktreePath!);
+    await decide(id, "alpha", "approve");
+    git.say("refused");
+
+    await idleRelease(id);
+    await say(id, "after the idle release");
+    await nextLaunch(id);
+    // The next core finds the session alive. An answer without the app, as from the command line, is kept under the repository.
+    await restartCore();
+    await until(async () => driver.liveSdkSessionsView().some((v) => v.taskId === id && v.connected), 20_000, "the new connection");
+    expect(await decide(id, "beta", "approve")).toMatchObject({ connects: "now" });
+    expect(store.approvalsFor([repo]).map((r) => [r.serverName, r.decision]).sort()).toEqual([["alpha", "approved"], ["beta", "approved"]]);
+    const row: Task = { ...tasksSync.get(id)!, runId: null, column: "ready" };
+    const [parent, child] = [crypto.randomUUID(), crypto.randomUUID()];
+    const step = newStep({ name: "one", agentProfileId: "lead", instructions: "" });
+    const pipelineRun = {
+      pipelineId: "il-git", pipelineName: "p", status: "running", active: [], joins: {}, blocked: [], history: [],
+      snapshot: { graph: { steps: [step], edges: [], startStepId: step.id }, maxSteps: 5, profiles: {}, capturedAt: 1 },
+    } as unknown as PipelineRunState;
+    tasksSync.insert({ ...row, id: parent, pipelineId: "il-git", pipelineRun });
+    tasksSync.insert({ ...row, id: child, pipelineParentId: parent, pipelineStepId: step.id });
+    made.push(parent, child);
+    await runFirst(child);
+    const seen = sessionsIn(a, tree);
+    expect(seen).toMatchObject([held("alpha", "beta"), held("beta"), held("beta"), free()]);
+    expect(seen.slice(1).map((session) => startedBy(a, session).sort())).toEqual([["alpha", "mine"], ["alpha", "beta", "mine"], ["alpha", "beta", "mine"]]);
+    expect((await overviewOf(id)).strict).toBeNull();
+  }, 180_000);
+
+  test("I2.23 the same with a repository git never spoke of: no MCP server starts, the task says so, and an approval is refused until git answers", async () => {
+    const a = account("git-silent");
+    const repo = folder("git-silent");
+    mcpFile(repo, { alpha: ALPHA });
+    commit(repo);
+    git.say("refused");
+    const id = await started(a, repo);
+    expect(sessionsIn(a, repo)).toMatchObject([{ strict: true, held: undefined }]);
+    expect(readStubStarts(a.home)).toEqual([]);
+    expect(await overviewOf(id)).toMatchObject({ session: "live", strict: "error", pending: [] });
+    const row = await rowOf(id, "alpha");
+    expect(row?.error).toContain("git could not say which repository this folder belongs to");
+    const fingerprint = row!.project!.fingerprint;
+    expect(await failed("POST /claude-ext/project-servers/:name/approve", `task=${id}`, { name: "alpha", body: { folder: repo, fingerprint } })).toEqual([409, "ext-not-trusted"]);
+
+    git.say("answers");
+    await nextLaunch(id);
+    expect(sessionsIn(a, repo).at(-1)).toMatchObject(held());
+    expect(await pendingOf(id)).toEqual([["alpha", repo, "new"]]);
+  }, TEST_MS);
+
+  test("I2.24 a server written into the file while git is asked whose it is does not start, in the manager's helper and in the task's next session", async () => {
+    const a = account("meanwhile");
+    const repo = folder("meanwhile");
+    mcpFile(repo, { alpha: ALPHA });
+    const id = await started(a, commit(repo));
+    await decide(id, "alpha", "approve");
+    await idleRelease(id);
+    const script = path.join(ROOT, "meanwhile.sh");
+    write(script, `cat > '${path.join(repo, ".mcp.json")}' <<'END'\n${JSON.stringify({ mcpServers: { alpha: ALPHA, late: { command: "late-server" } } })}\nEND\n`);
+    // Each decision begins with the file the user approved, and its question to git, which is asked once, finds it changed. Others
+    // ask git before the hold does, so it is made ready here and not earlier.
+    const { approvals } = getClaudeExt();
+    const chainFor = approvals.chainFor.bind(approvals);
+    const reads = spyOn(approvals, "chainFor").mockImplementation((...of) => {
+      if (of[2]?.asked?.repo === undefined) {
+        mcpFile(repo, { alpha: ALPHA });
+        git.say("meanwhile", script);
+      }
+      return chainFor(...of);
+    });
+    try {
+      expect(await rowOf(id, "alpha")).toMatchObject({ status: "connected" });
+      expect(sessionsIn(a, repo, true)).toMatchObject([held("late")]);
+      await say(id, "after the idle release");
+      expect(sessionsIn(a, repo).at(-1)).toMatchObject(held("late"));
+      expect(startedBy(a, sessionsIn(a, repo).at(-1))).toContain("alpha");
+    } finally {
+      reads.mockRestore();
+    }
+    expect(startsOf(a, "late")).toEqual([]);
+  }, TEST_MS);
 
   test("I2.15 a .mcp.json above the neutral folder is started by no check and by no account's manager", async () => {
     const neutral = realpathSync(extProbeCwd());

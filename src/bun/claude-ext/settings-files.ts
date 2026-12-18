@@ -8,10 +8,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { SettingsTargetKind } from "../../shared/claude-ext.ts";
+import { isRepository } from "../claude-trust.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { harnesses } from "../db-async.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
@@ -171,8 +172,11 @@ export async function settingsFoldersOf(cwd: string, worktree: boolean, deps: Se
   const here = (local: string | null, inWorktree = false): SettingsFolders =>
     ({ project: cwd, local, ownLocal: null, localInWorktree: inWorktree && local !== null });
   const roots = await deps.resolveRepoRoots(cwd);
-  // Outside a repository Claude keeps it in the folder. A worktree's repository that git could not name is unknown.
-  if (!roots) return here(worktree ? null : cwd);
+  // git could not say, so the folder may be a worktree or a sub-folder of a checkout that keeps it. Never a guess: an edit of the
+  // folder's own file would be one Claude reads under the checkout's, or not at all.
+  if (roots === "unknown") return here(null);
+  // With no repository Claude keeps it in the folder. A worktree Agetor made has one, whatever its `.git` says now.
+  if (!isRepository(roots)) return here(worktree ? null : cwd);
   const [realMain, realCwd, realHome] = await Promise.all([deps.realpath(roots.main), deps.realpath(cwd), deps.realpath(deps.platform.home)]);
   if (realMain === null || realCwd === null) return here(null);
   if (realMain === realCwd) return here(cwd);
@@ -455,10 +459,17 @@ export interface SettingsBackup {
    * names and hashes, no values. Undoing gives each account its own back (`AccountWriteOptions.giveBack`).
    */
   replaced?: ReplacedOriginal[];
+  /**
+   * The stack's other accounts that have the change from its copy (harness ids), on the original of the stack's first account: an undo names the
+   * ones it cannot reach any more.
+   */
+  reached?: string[];
+  /** The stack's accounts in which the copy put the stack's value over one of their own, also of something else than the change. */
+  overwrote?: string[];
 }
 
 /** What can be added to a saved original once the change is whole: the facts an undo needs that were not known when the file was written. */
-export type SettingsBackupLink = Pick<SettingsBackup, "also" | "own" | "replaced">;
+export type SettingsBackupLink = Pick<SettingsBackup, "also" | "own" | "replaced" | "reached" | "overwrote">;
 
 const BACKUP_DIR = "claude-ext-backups";
 const BACKUPS_KEPT = 20;
@@ -512,19 +523,21 @@ function backupPath(dataDir: string, id: string): { file: string; dir: string; h
 export function loadBackup(dataDir: string, id: string): SettingsBackup {
   const at = backupPath(dataDir, id);
   if (!at) throw new ExtError("invalid", "That is not the id of a settings change");
-  let backup: SettingsBackup | null = null;
-  try {
-    if (isPlainDirBelow(dataDir, at.dir)) {
-      backup = JSON.parse(readTextNoFollow(at.file, { maxBytes: BACKUP_MAX_BYTES })) as SettingsBackup;
-    }
-  } catch (e) {
-    if (errnoCode(e) !== "ENOENT") console.warn(`[agetor:claude-ext] cannot read ${at.file}: ${errnoCode(e) ?? "not a saved original"}`);
-  }
-  // Agents can write this folder. The id names the file it belongs to, so an original filed under another one is not used.
-  if (!backup || !isBackup(backup) || pathHash(backup.path) !== at.hash) {
-    throw new ExtError("not-found", "The original of that change is no longer saved, so it cannot be undone");
-  }
+  const backup = isPlainDirBelow(dataDir, at.dir) ? readBackup(at.file, at.hash) : null;
+  if (!backup) throw new ExtError("not-found", "The original of that change is no longer saved, so it cannot be undone");
   return backup;
+}
+
+/** The original in `file`, or null when there is none or it is not one of the settings file whose path hashes to `hash`. */
+function readBackup(file: string, hash: string): SettingsBackup | null {
+  try {
+    const backup = JSON.parse(readTextNoFollow(file, { maxBytes: BACKUP_MAX_BYTES })) as SettingsBackup | null;
+    // Agents can write this folder. The id names the file it belongs to, so an original filed under another one is not used.
+    return backup && isBackup(backup) && pathHash(backup.path) === hash ? backup : null;
+  } catch (e) {
+    if (errnoCode(e) !== "ENOENT") console.warn(`[agetor:claude-ext] cannot read ${file}: ${errnoCode(e) ?? "not a saved original"}`);
+    return null;
+  }
 }
 
 function isBackup(b: SettingsBackup): boolean {
@@ -533,12 +546,17 @@ function isBackup(b: SettingsBackup): boolean {
   if (b.also !== undefined && !(typeof b.also === "string" && isProjectKind(t?.kind))) return false;
   if (b.own !== undefined && !(t?.kind === "user" && typeof b.own?.harnessId === "string" && typeof b.own.name === "string")) return false;
   if (b.replaced !== undefined && !(t?.kind === "user" && Array.isArray(b.replaced) && b.replaced.every(isReplaced))) return false;
+  for (const ids of [b.reached, b.overwrote]) {
+    if (ids !== undefined && !(t?.kind === "user" && Array.isArray(ids) && ids.every((id) => typeof id === "string"))) return false;
+  }
   if (t?.kind === "user" || t?.kind === "own") return typeof t.harnessId === "string";
   return isProjectKind(t?.kind) && typeof t.folder === "string";
 }
 
+/** `parts` is absent for a whole entry; read as that, a list that is not one would give back more than the change replaced. */
 const isReplaced = (r: ReplacedOriginal | null): boolean =>
-  typeof r?.harnessId === "string" && typeof r.file === "string" && typeof r.key === "string" && typeof r.original === "string";
+  typeof r?.harnessId === "string" && typeof r.file === "string" && typeof r.key === "string" && typeof r.original === "string"
+  && (r.parts === undefined || (Array.isArray(r.parts) && r.parts.every((at) => Array.isArray(at) && at.every((name) => typeof name === "string"))));
 
 /** Adds to a saved original what the same change did elsewhere, so that its undo takes that back too. Throws as `loadBackup` does. */
 export async function amendBackup(dataDir: string, id: string, link: SettingsBackupLink): Promise<void> {
@@ -546,12 +564,49 @@ export async function amendBackup(dataDir: string, id: string, link: SettingsBac
   await atomicWriteFile(backupPath(dataDir, id)!.file, JSON.stringify(backup), { root: dataDir });
 }
 
-/** Forget the original of an edit whose write failed. Best effort. */
+/** Forget an original that nothing can be undone with: the edit's write failed, or its one undo was made. Best effort. */
 export function dropBackup(dataDir: string, id: string): void {
   const at = backupPath(dataDir, id);
   try {
     if (at) unlinkSync(at.file);
   } catch {
     /* already gone */
+  }
+}
+
+/**
+ * Deletes the originals of the own settings files of accounts that no longer exist: they hold whatever the file held, secrets
+ * included, and nothing can undo onto them. Those of a file another Claude account keeps its settings in stay, and so do those of
+ * a project's file. One that cannot be read as an original goes with the others of its file. Call it once the account's row is
+ * deleted. What cannot be deleted is logged by name, and goes when the next account is removed.
+ */
+export async function dropBackupsOfRemovedAccounts(dataDir: string): Promise<void> {
+  const base = path.join(dataDir, BACKUP_DIR);
+  if (!isPlainDirBelow(dataDir, base)) return;
+  const all = await harnesses.list();
+  const ids = new Set(all.map((h) => h.id));
+  const folderKey = (dir: string) => sameFolderKey(plannedRealpath(dir));
+  const inUse = new Set((await claudeAccountFolders()).map(folderKey));
+  for (const hash of readdirSync(base)) {
+    // One settings file's originals at a time: the core has other work to do in between.
+    await new Promise((next) => setImmediate(next));
+    const dir = path.join(base, hash);
+    if (!isPlainDirBelow(dataDir, dir)) continue;
+    const saved = backupTimes(dir).map((time) => path.join(dir, `${time}.json`)).map((file) => ({ file, backup: readBackup(file, hash) }));
+    const known = saved.flatMap(({ backup }) => (backup ? [backup] : []));
+    const left = known.some(({ target, path: of }) => "folder" in target || ids.has(target.harnessId) || inUse.has(folderKey(path.dirname(of))));
+    if (known.length === 0 || left) continue;
+    for (const { file } of saved) {
+      try {
+        unlinkSync(file);
+      } catch (e) {
+        console.warn(`[agetor:claude-ext] cannot delete ${file}: ${errnoCode(e) ?? "error"}`);
+      }
+    }
+    try {
+      rmdirSync(dir);
+    } catch (e) {
+      if (errnoCode(e) !== "ENOTEMPTY") console.warn(`[agetor:claude-ext] cannot delete ${dir}: ${errnoCode(e) ?? "error"}`);
+    }
   }
 }

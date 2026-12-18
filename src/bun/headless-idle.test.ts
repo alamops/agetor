@@ -299,7 +299,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an account's sign-in nobody finishes keeps the
   const sessions = makeSessions({
     driver: { view: () => [], request: async () => null, setBusy: () => {} },
     launchHold: async () => ({ settings: {}, strict: false, pending: [] }),
-    config: { resolveRepoRoots: async () => null },
+    config: { resolveRepoRoots: async () => "outside" as const },
     getTask: async () => null,
     getHarness: async () => harness,
     isTrusted: async () => false,
@@ -406,7 +406,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a request to a helper session under way keeps 
   const sessions = makeSessions({
     driver: { view: () => [], request: async () => null, setBusy: () => {} },
     launchHold: async () => ({ settings: {}, strict: false, pending: [] }),
-    config: { resolveRepoRoots: async () => null },
+    config: { resolveRepoRoots: async () => "outside" as const },
     getTask: async () => null,
     getHarness: async () => harness,
     isTrusted: async () => false,
@@ -468,7 +468,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a server's sign-in keeps the core up while it 
     approvals: { chainFor: async () => chain as never, mayEnable: async () => chain[0]!.state === "approved", approve: unused, reject: unused, guardedReconnect: unused },
     census: { stored: async () => null, scheduleRefresh: () => {} },
     notices: { noteStatus: async () => {}, changed: () => {} },
-    config: { readStoredServer: async () => null, resolveRepoRoots: async () => null },
+    config: { readStoredServer: async () => null, resolveRepoRoots: async () => "outside" as const },
     cli: { during: unused, run: unused },
     accountWrite: Object.assign(unused, { check: unused, withCopy: unused }),
     lockAccount: unused,

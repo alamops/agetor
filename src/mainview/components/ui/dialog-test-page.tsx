@@ -17,6 +17,8 @@ export interface DialogPage {
   button(text: string): HostNode;
   /** Puts the focus on an element, as a click or `focus()` would. */
   focusOn(node: HostNode): void;
+  /** Takes the focus from what has it, as the browser does when that element goes. */
+  blur(): void;
   /** What has the focus. */
   focused(): HostNode | null;
   /** Shows `content` in the page (in the body, as an app's dialogs portal there), and again with what changed. */
@@ -25,8 +27,10 @@ export interface DialogPage {
   settle(): Promise<void>;
   /** Waits for `holds`, the page answering for what rendered meanwhile. */
   until(what: string, holds: () => boolean): Promise<void>;
-  /** Where the overlay holding `node` is among the body's children: a later one paints above. */
+  /** How high the overlay holding `node` paints, as a number to compare: by its `z-index`, then by its place in the page. */
   layerOf(node: HostNode): number;
+  /** The body's children, in the page's order. */
+  overlays(): readonly unknown[];
   /** Ends the page and gives back the real globals. */
   close(): Promise<void>;
 }
@@ -132,8 +136,6 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
           walk(n, (d) => void (d === other && (found = true)));
           return found;
         },
-        // Only `DOCUMENT_POSITION_FOLLOWING`, the one bit `Dialog` reads: `other` comes after this element in the page.
-        compareDocumentPosition: (other: Node) => (page().indexOf(other) > page().indexOf(n) ? 4 : 2),
         querySelectorAll: () => {
           const found: Node[] = [];
           walk(n, (d) => void (d !== n && focusable(d) && found.push(d)));
@@ -156,13 +158,28 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
       body.children.splice(body.children.indexOf(at), 0, c);
     },
   });
-  // A host node is a plain object: `parentElement` is answered for every one of them, until the page is closed.
-  Object.defineProperty(Object.prototype, "parentElement", {
-    configurable: true,
-    get(this: object) {
-      return "props" in this && "children" in this ? parentOf(this as HostNode) : undefined;
-    },
-  });
+  // A host node is a plain object: what an effect asks of one made after the last `dress` is answered for every one of them, until
+  // the page is closed.
+  const styles = new WeakMap<object, { zIndex: string }>();
+  const styleOf = (n: object): { zIndex: string } => styles.get(n) ?? styles.set(n, { zIndex: "" }).get(n)!;
+  const ELEMENT: Record<string, (n: HostNode) => unknown> = {
+    parentElement: parentOf,
+    style: styleOf,
+    // Only `DOCUMENT_POSITION_FOLLOWING`, the one bit `Dialog` reads: `other` comes after this element in the page.
+    compareDocumentPosition: (n) => (other: Node) => (page().indexOf(other) > page().indexOf(n as Node) ? 4 : 2),
+  };
+  for (const [name, answer] of Object.entries(ELEMENT)) {
+    Object.defineProperty(Object.prototype, name, {
+      configurable: true,
+      get(this: object) {
+        return Object.hasOwn(this, "props") && Object.hasOwn(this, "children") ? answer(this as HostNode) : undefined;
+      },
+      // An object of any other kind keeps a property of that name of its own, as without this.
+      set(this: object, value: unknown) {
+        Object.defineProperty(this, name, { configurable: true, enumerable: true, writable: true, value });
+      },
+    });
+  }
   Object.defineProperty(globalThis, "Node", { configurable: true, writable: true, value: { DOCUMENT_POSITION_FOLLOWING: 4 } });
   Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: (n: HostNode) => ({ visibility: invisible(n) ? "hidden" : "visible" }) });
   Object.defineProperty(globalThis, "document", {
@@ -171,9 +188,10 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
     value: {
       body,
       get activeElement() {
-        return focus.on;
+        // The body is what has the focus when nothing does.
+        return focus.on ?? body;
       },
-      contains: (n: unknown) => page().includes(n as Node),
+      contains: (n: unknown) => n === body || page().includes(n as Node),
       querySelector: () => null,
       // The one thing `Dialog` asks the document for: the buttons of the toasts on screen.
       querySelectorAll: () => page().filter((n) => n.props["data-button"] !== undefined || n.props["data-close-button"] !== undefined),
@@ -202,6 +220,7 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
       dress();
       focus.on = node;
     },
+    blur: () => void (focus.on = null),
     focused: () => focus.on,
     async show(content) {
       const element = <>{createPortal(content, document.body as never)}</>;
@@ -221,15 +240,18 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
     },
     layerOf(node) {
       dress();
-      return body.children.findIndex((o) => "type" in o && (o === node || (o as unknown as { contains(n: HostNode): boolean }).contains(node)));
+      const at = body.children.findIndex((o) => "type" in o && (o === node || (o as unknown as { contains(n: HostNode): boolean }).contains(node)));
+      // The overlays' own class is `z-50`.
+      return Number(styleOf(body.children[at]!).zIndex || 50) * 1000 + at;
     },
+    overlays: () => [...body.children],
     async close() {
       await screen?.unmount();
       screen = null;
       Object.defineProperty(focus, "on", { configurable: true, enumerable: true, writable: true, value: null });
       if (realDocument) Object.defineProperty(globalThis, "document", realDocument);
       else delete (globalThis as { document?: unknown }).document;
-      delete (Object.prototype as { parentElement?: unknown }).parentElement;
+      for (const name of Object.keys(ELEMENT)) delete (Object.prototype as Record<string, unknown>)[name];
       if (realNode) Object.defineProperty(globalThis, "Node", realNode);
       else delete (globalThis as { Node?: unknown }).Node;
       if (realStyle) Object.defineProperty(globalThis, "getComputedStyle", realStyle);

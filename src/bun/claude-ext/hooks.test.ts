@@ -37,9 +37,10 @@ setDisclaimSwitch(false);
 
 const stubs: StubProc[] = [];
 afterAll(async () => {
-  await Promise.all(stubs.map((s) => s.finish()));
-  setDisclaimSwitch(savedSwitch);
+  // Before the wait, as in rules.test.ts: a hook that runs into its time limit goes on beside the next file.
   restoreEnv();
+  setDisclaimSwitch(savedSwitch);
+  await Promise.all(stubs.map((s) => s.finish()));
   rmTestRoot(ROOT, DATA_DIR);
 });
 

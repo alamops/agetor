@@ -38,6 +38,8 @@ import {
 import { managerSlashTarget, parseClaudeMcpAddLine } from "./claude-ext-parse.ts";
 
 const M = EXT_MASK;
+/** Time this process has worked, not the time that passed: a busy machine makes nothing here look slow. */
+const cpuMs = (): number => process.cpuUsage().user / 1000;
 
 describe("redactMcpConfig", () => {
   const SECRET = "s3cr3t-value-1";
@@ -165,6 +167,14 @@ describe("redactMcpConfig", () => {
       fill("{"), fill("["), fill("A_"), `token: ${fill("A_")}1`, `token: ${fill("a")}1`, `token${fill(" ")}`, fill("=x;"), fill("\n"), fill("${"),
       fill("sk-"), fill("sk-a1"), fill("eyJ"), fill("eyJaaaaaaaaa."), fill("-u a:"), fill(" -u "), fill("AUTH_URL=a;"), fill("--no-auth "), fill("pass_url="),
       `https://h/${fill("Ab1")}`, `https://h/${fill("Ab1/")}`, `https://${fill("Ab1-")}@h/`, fill("ghp_"),
+      fill("$env:KEY="), fill("$env:KEY='"), fill("a.key "), fill("a[\"key\"] "), fill("a[\"key\"] = "), `key${fill(" ")}=${fill(" ")}x`, fill("$.:"), fill("key=\\\""), fill("key=&&"), fill("key=a&"),
+      fill("key=a|"), `key=${fill("&&a")}`, `key=${fill("\\")}`, fill("setx "), fill("setx key "), fill("set key=a "), `set key=${fill("a ")}`, `set key=${fill("a ")}=`, fill("&set key=a"), fill("& "), fill("set \"key="), fill("set 'key=\\"),
+      fill("set -x "), fill("si env:key "), fill("set("), fill("set('key',"), fill("set('key','a'"), fill("set_"),
+      fill("\"env\":{"), `"env":{${fill('"a":"b",')}`, `"env":[${fill("[")}`, `"env":[${fill("1,")}`, `"env":{"a":"${fill("\\")}`, `"env":{"a"${fill(" ")}`, fill("\"env\":["), `\\"env\\":{${fill('\\"a\\":\\"b\\",')}`, `"env":${fill(" ")}`,
+      fill("key='a' + "), `key=${fill("\\'")}`, fill("key=\\'"), fill("{key:'"), fill("{'api_key':'"), fill("{'api_key':'a',"), `{api_key${fill(" ")}:`, fill("api_key=>"), fill("api.key='"), fill("api_key=\""), fill("api_key=`"), fill("x.api_key='"), fill("x.api_key=\\\""),
+      fill(`'"'"'`), fill("'\\''"), `${fill("\\")}'"'"'`, fill("'\\''key='"), fill("\\'"), fill("@{'key'='"), fill("-Headers @{"), `-Headers @{${fill("A='b';")}`, `-Headers @{${fill("A=1\n")}`, `-Headers${fill(" ")}@`, `headers=@{A${fill(" ")}=`, `key${fill("1")}=`, fill("a1-"),
+      fill("env:{"), fill("env={'"), `env:{${fill("a:'b',")}`, `env:{${fill("...a,")}`, `env:{a:${fill(" ")}`, `env:{${fill("a")}`, fill("env={a:`"), fill("set key=^"), `set key=${fill("^&")}`, `set key=${fill("a&b'")}`, `set key=${fill("\"a")}`, fill("AUTH_URL=a&&b='"), `AUTH_URL=${fill("a;b=")}"`,
+      fill("set \"key=a\"b"), `x.api_key='${fill("a'' + '")}`, `api_key="${fill("\\\"")}`, `api_key=${fill("'a'b")}`,
       fill("a;"), fill(";;"), `TOKEN=${fill("a;")} `, fill("TOKEN=;"), fill("-u https://"), `-u ${fill("https://a")}`,
     ];
     for (const t of texts) {
@@ -178,12 +188,12 @@ describe("redactMcpConfig", () => {
         ["line", () => parseClaudeMcpAddLine(`claude mcp add ${t}`)],
         ["header", () => parseClaudeMcpAddLine(`claude mcp add -H '${t.replaceAll("'", "")}' a b`)],
       ] as const) {
-        const started = performance.now();
+        const started = cpuMs();
         run();
-        expect({ name, label, slow: performance.now() - started > 1500 }).toEqual({ name, label, slow: false });
+        expect({ name, label, slow: cpuMs() - started > 1500 }).toEqual({ name, label, slow: false });
       }
     }
-  }, 60_000);
+  }, 150_000);
 
   describe("an address whose password holds an unencoded / ? or #", () => {
     for (const [url, want] of [
@@ -611,7 +621,252 @@ const SHAPES: Record<string, unknown>[] = [
   { type: "http", url: `https://h.example/v2/${KEYS.hook}/x/Qw8Er5Ty2Ui9Op4As7Df3Gh/y` },
   // A `;` that ends a value, and a short value whose mask must not grow into a credential the next time.
   { command: "sh", args: ["-c", "--passh.example--bearer -y;;C:\\", "Bearer Bearer TOKEN=@;;", "export TOKEN=abc; run"] },
+  // Assignments of PowerShell, Python and Node, and a map of variables inside a word.
+  { command: "powershell", args: ["-Command", "$env:API_KEY='a1 b'; $env:DB_PASS = \"p1\"; ${env:TOKEN}='t1'; npx p", "setx", "/M", "API_KEY", "k1", "env", "TOKEN=a b"] },
+  { command: "python", args: ["-c", "os.environ[\"API_KEY\"]=\"a1\"; os.environ['TOKEN'] = 'a \\' b'; os.environ.setdefault('DB_PASS', 'p1')"] },
+  { command: "cmd", args: ["/c", "set API_KEY=a b&& set \"TOKEN=c d\" && setx DB_PASS e&&npx p", "bash -c \"export API_KEY=\\\"a b\\\"; run\""] },
+  { command: "c", args: ['--config={"env":{"FOO":"f1","N":5,"B":true,"Z":null,"L":["a",{"x":"y"}]},"name":"n"}', 'x {\\"headers\\":{\\"X\\":\\"v \\\\\\"q\\\"}} y', '--c={"env":{"FOO":"cut sho'] },
 ];
+
+describe("a secret set inside a line of PowerShell, Python, Node, cmd or a shell", () => {
+  /** How a line sets `NAME` to `VALUE`. */
+  const FORMS = [
+    "$env:NAME='VALUE'", "$env:NAME=\"VALUE\"", "$Env:NAME = 'VALUE'", "${env:NAME}='VALUE'", "Set-Item -Path Env:NAME -Value 'VALUE'", "Set-Item env:NAME 'VALUE'",
+    "[Environment]::SetEnvironmentVariable('NAME', 'VALUE', 'User')",
+    "os.environ[\"NAME\"]=\"VALUE\"", "os.environ['NAME'] = 'VALUE'", "os.environ.setdefault(\"NAME\", \"VALUE\")", "os.putenv('NAME', 'VALUE')",
+    "process.env.NAME='VALUE'", "process.env.NAME = \"VALUE\"", "process.env.NAME ||= `VALUE`", "process.env[\"NAME\"]=\"VALUE\"", "process.env['NAME'] ??= 'VALUE'",
+    "setx NAME \"VALUE\"", "setx /M NAME \"VALUE\"", "setenv NAME 'VALUE'", "set -gx NAME 'VALUE'", "set \"NAME=VALUE\"", "export NAME='VALUE'", "export \"NAME=VALUE\"",
+    "os.environ[\\\"NAME\\\"]=\\\"VALUE\\\"", "export NAME=\\\"VALUE\\\"",
+  ];
+  /** Where the line stands among the arguments. */
+  const PLACES: [string, (line: string) => string[]][] = [
+    ["alone", (l) => ["-c", l]],
+    ["before a command", (l) => ["-Command", `${l}; npx p --port 1`]],
+    ["after a command", (l) => ["-c", `import os; ${l}`]],
+    ["between two", (l) => ["-c", `cd /x && ${l} && npx p`]],
+  ];
+  for (const form of FORMS) {
+    test(form, () => {
+      for (const [place, put] of PLACES) {
+        for (const name of ["API_KEY", "ACME_TOKEN", "DB_PASS", "apiKey"]) {
+          for (const value of ["Ab-1.x/y=z", "two words 1"]) {
+            const line = (v: string): string[] => put(form.replace("NAME", name).replace("VALUE", v));
+            const once = redactMcpConfig({ command: "sh", args: line(value) });
+            expect({ place, name, args: once.args }).toEqual({ place, name, args: line(M) });
+            expect(redactMcpConfig(once)).toEqual(once);
+            expect(mcpSecretValues({ args: line(value) })).toContain(value);
+          }
+        }
+        // A name that is no secret's leaves its value readable.
+        for (const name of ["PORT", "HOME", "NODE_ENV", "AUTH_URL", "PATH"]) {
+          const args = put(form.replace("NAME", name).replace("VALUE", "/a b"));
+          expect(redactMcpConfig({ command: "sh", args })).toEqual({ command: "sh", args });
+        }
+      }
+    });
+  }
+
+  /** line, as shown. */
+  const ROWS: [string, string][] = [
+    ["set API_KEY=v 1&& npx p", `set API_KEY=${M}&& npx p`],
+    ["set API_KEY=v & set TOKEN=w& npx p", `set API_KEY=${M} & set TOKEN=${M}& npx p`],
+    ["setx A_KEY v&&setx B_KEY \"w x\"", `setx A_KEY ${M}&&setx B_KEY "${M}"`],
+    ["export A_KEY=v&&export B_KEY='w x'", `export A_KEY=${M}&&export B_KEY='${M}'`],
+    ["sh -c \"p --token \\\"v w\\\" --port 1\"", `sh -c "p --token \\"${M}\\" --port 1"`],
+    ["sh -c \\\"env API_KEY=v\\\" next", `sh -c \\"env API_KEY=${M}\\" next`],
+    ["docker run -e API_KEY=\\\"v w\\\" img", `docker run -e API_KEY=\\"${M}\\" img`],
+    ["java -Dacme.api.key=v -jar x.jar", `java -Dacme.api.key=${M} -jar x.jar`],
+    // Nothing is set here, or no secret's name is.
+    ...[
+      "if ($env:API_KEY -eq 'x') { npx p }", "echo $env:API_KEY done", "process.env.API_KEY === \"x\"", "os.environ[\"API_KEY\"] == 'x'", "print(os.environ['API_KEY'])",
+      "zope.password==4.4", "uvx --with zope.password==4.4 p", "setx PORT 3000", "set -x; npx p key", "set PORT=3000&& npx p", "set AUTH_URL=/x y && npx p", 'echo the "env": { block wants PORT: 3 }', "x.set(\"name\", \"y\")", "Remove-Item env:API_KEY; npx p",
+      "expected \"env\": { but got \"foo\" here", "\"env\": production", "--config={\"environments\":{\"a\":\"b\"}}", "--j={\"envs\":{\"FOO\":\"b\"}}", "the key is missing: set it first",
+    ].map((line): [string, string] => [line, line]),
+  ];
+  for (const [line, want] of ROWS) test(line, () => expect(redactMcpConfig({ command: "sh", args: ["-c", line] })).toEqual({ command: "sh", args: ["-c", want] }));
+
+  test("as words of their own", () => {
+    const shown = (...args: string[]): unknown => redactMcpConfig({ command: "cmd", args }).args;
+    expect(shown("/c", "setx", "API_KEY", "v 1")).toEqual(["/c", "setx", "API_KEY", M]);
+    expect(shown("/c", "setx", "/M", "API_KEY", "v 1")).toEqual(["/c", "setx", "/M", "API_KEY", M]);
+    expect(shown("setenv", "PORT", "1", "x")).toEqual(["setenv", "PORT", "1", "x"]);
+    expect(shown("env", "API_KEY=v 1", "npx", "p")).toEqual(["env", `API_KEY=${M}`, "npx", "p"]);
+    expect(shown("env", "PORT=1", "npx", "p")).toEqual(["env", "PORT=1", "npx", "p"]);
+  });
+
+  test("every value of a map of variables or headers, wherever its JSON stands in a word", () => {
+    const shown = (arg: string): unknown => (redactMcpConfig({ command: "x", args: [arg] }).args as string[])[0];
+    expect(shown('--config={"env":{"FOO":"bar"}}')).toBe(`--config={"env":{"FOO":"${M}"}}`);
+    expect(shown('--config={"a":{"env" : { "FOO" : "b,}:c", "N": -1.5e3, "B": true, "Z": null, "L": ["x", {"y": "z"}] } }, "name": "n", "port": 1}'))
+      .toBe(`--config={"a":{"env" : { "FOO" : "${M}", "N": "${M}", "B": "${M}", "Z": null, "L": ["${M}", {"y": "${M}"}] } }, "name": "n", "port": 1}`);
+    expect(shown('run --j \'{"headers":{"X":"v"}}\' --port 1')).toBe(`run --j '{"headers":{"X":"${M}"}}' --port 1`);
+    expect(shown('x {\\"env\\":{\\"FOO\\":\\"a \\\\\\"b\\\\\\" c\\"}} y')).toBe(`x {\\"env\\":{\\"FOO\\":\\"${M}\\"}} y`);
+    expect(shown('--a={"env":{"A":"1x"}} --b={"env":{"B":"2x"},"n":"k"}')).toBe(`--a={"env":{"A":"${M}"}} --b={"env":{"B":"${M}"},"n":"k"}`);
+    expect(shown('--config={"env":{"FOO":"cut sho')).toBe(`--config={"env":{"FOO":"${M}`);
+    expect(shown('--config={"env":{}}')).toBe('--config={"env":{}}');
+    // The variable's name is told with its value, so an ordinary one is not removed from a message.
+    expect(mcpSecretValues({ args: ['--config={"env":{"PORT":"3000","FOO":"bar1"}}'] })).toEqual(["bar1"]);
+  });
+});
+
+/** A line as a shell gets it, what is shown of it, and, when it differs from the text, the value a program gets. */
+type MaskRow = [line: string, want: string, value?: string];
+/** Each is masked so, the second time changes nothing, saving what was shown gives the stored line back, and `value` is known to the message filter. */
+function maskRows(rows: readonly MaskRow[]): void {
+  for (const [line, want, value] of rows) {
+    test(line, () => {
+      const stored = { command: "sh", args: ["-c", line] };
+      const once = redactMcpConfig(stored);
+      expect(once.args).toEqual(["-c", want]);
+      expect(redactMcpConfig(once)).toEqual(once);
+      expect(mergeMaskedDefinition(stored, { ...structuredClone(once), timeout: 5 } as never)).toEqual({ ...stored, timeout: 5 } as never);
+      if (value !== undefined) expect(mcpSecretValues(stored)).toContain(value);
+    });
+  }
+}
+
+describe("a masked value ends where its shell ends it", () => {
+  maskRows([
+    // cmd: `^` takes the next character with it, quotes hold what is in them, and spaces belong to the value.
+    ['cmd /c "set DB_PASSWORD=Pa^&ss99&& npx p"', `cmd /c "set DB_PASSWORD=${M}&& npx p"`, "Pa&ss99"],
+    ["set DB_PASSWORD=Pa^|ss99&& npx p", `set DB_PASSWORD=${M}&& npx p`, "Pa|ss99"],
+    ["set DB_PASSWORD=a^& b^| c&& npx p", `set DB_PASSWORD=${M}&& npx p`],
+    ["set DB_PASSWORD=a^^&& npx p", `set DB_PASSWORD=${M}&& npx p`],
+    ['set DB_PASSWORD=a "b & c" d^|e| npx p', `set DB_PASSWORD=${M}| npx p`],
+    ["set DB_PASSWORD=a b&&set PORT=3&& npx p", `set DB_PASSWORD=${M}&&set PORT=3&& npx p`],
+    ["set DB_PASSWORD=a w&&-u me:pw12", `set DB_PASSWORD=${M}&&-u me:${M}`],
+    ["set DB_PASSWORD=a w&&TOKEN='b c' x", `set DB_PASSWORD=${M} x`],
+    ['cmd /c "set DB_PASSWORD=a b" next', `cmd /c "set DB_PASSWORD=${M}" next`],
+    ['/c set "DB_PASSWORD=a"b&c"&& npx p', `/c set "DB_PASSWORD=${M}"&& npx p`],
+    // More right behind the last quote, and no quote after it: the search for one ends at the text's end, for an escaped quote too.
+    ['set \\"DB_PASSWORD=a\\"b x', `set \\"DB_PASSWORD=${M}`],
+    [`set '"'"'DB_PASSWORD=a'"'"'b x`, `set '"'"'DB_PASSWORD=${M}`],
+    // sh: a backslash does the same, and quoted and bare parts in a row are one word.
+    ["API_KEY=a\\ b\\&c npx p", `API_KEY=${M} npx p`, "a b&c"],
+    ['API_KEY=a\\"b npx p', `API_KEY=${M} npx p`],
+    ['API_KEY="a\\"b c" npx p', `API_KEY="${M}" npx p`, 'a"b c'],
+    ["API_KEY='it'\\''s v' npx p", `API_KEY='${M}' npx p`],
+    ['API_KEY=a"b c"d npx p', `API_KEY=${M} npx p`, "ab cd"],
+    ['sh -c "env API_KEY=v" next "z"', `sh -c "env API_KEY=${M}" next "z"`],
+    ["run `npx p --token v9` to log in", `run \`npx p --token ${M}\` to log in`],
+    ["-u me:'a b' -H X-Key:\"c d\" -H 'X-Key: e f' -e TOKEN=g\\ h x", `-u me:${M} -H X-Key:${M} -H 'X-Key: ${M}' -e TOKEN=${M} x`],
+    ['--password "a\\"b c" --port 1', `--password "${M}" --port 1`],
+    ['-u me:"a b"}c x', `-u me:${M} x`],
+    ['echo \\"; TOKEN=a" b"c x', `echo \\"; TOKEN=${M} x`],
+    [`API_KEY='a'"b c"'d' x`, `API_KEY='${M}' x`],
+    // After two texts in quotes, the sign that follows is still a part of the word.
+    [`API_KEY='a'"b c"}e x`, `API_KEY=${M} x`],
+    // PowerShell: a backtick, and a quote written twice.
+    ["$env:API_KEY=a` b; npx p", `$env:API_KEY=${M}; npx p`],
+    ['$env:API_KEY="a`"b c"; npx p', `$env:API_KEY="${M}"; npx p`, 'a"b c'],
+    ["$env:API_KEY='a''b c'; npx p", `$env:API_KEY='${M}'; npx p`],
+    // Two texts that code joins.
+    ["process.env.API_KEY = 'a' + \"b c\"; go()", `process.env.API_KEY = ${M}; go()`],
+    ["const x = {}; API_KEY=`v w`; go()", `const x = {}; API_KEY=\`${M}\`; go()`],
+    ["write `x.API_KEY=` and `x.TOKEN=`", "write `x.API_KEY=` and `x.TOKEN=`"],
+    // What ends is not certain, or nothing closes the quote: the rest is hidden.
+    ["API_KEY='C:\\x\\' --port 'b' npx p", `API_KEY=${M}`],
+    ["process.env.API_KEY = 'cut sho", `process.env.API_KEY = ${M}`],
+    ["process.env.API_KEY = 'a' + 'cut sho", `process.env.API_KEY = ${M}`],
+    ['echo "no TOKEN="; npx p', 'echo "no TOKEN="; npx p'],
+    ['{"API_KEY=\\"cut sho', `{"API_KEY=${M}`],
+    // The next pair is not swallowed with its name, which would leave its value readable.
+    ["-u me:pw12&&process.env[\"API_KEY\"] ||= \"v w\"", `-u me:${M} ||= "${M}"`],
+    ["setx A_KEY v&&x.TOKEN = \"w x\"", `setx A_KEY ${M} = "${M}"`],
+    ["AUTH_URL=/x&&TOKEN=\"v w\" npx p", `AUTH_URL=/x&&TOKEN="${M}" npx p`],
+    ["TOKEN=v&&-u me:pw12", `TOKEN=${M}&&-u me:${M}`],
+    // Where the quotes do not fit, the second reading finds no more than the first.
+    ['export "TOKEN=v\n-u X":"w" y', `export "TOKEN=${M}":"w" y`],
+    ['--user{API_KEY:"a b"}}:1 x', `--user{API_KEY:${M} x`],
+    ['-u X":"w"', '-u X":"w"'],
+  ]);
+});
+
+describe("a name in code is a secret's only by a whole word of it", () => {
+  const plain = [
+    "const sortKey = 'name'", "const monkey = 'x'", 'x.keyboard = "us"', '.key="x"', "map.set('key','v1')", "addEventListener('keydown','x')", "setAttribute('key','x')",
+    "const primaryKey = 'id'", "let cache_key = 'a b'", "el.hotkeys = 'ctrl+k'", "const tokenType = 'Bearer', passwordField = \"#pw\"", "opts.maxTokens = '4096'", "{sortKey:'name','key':'x'}",
+    // Set in the environment: only what is plainly none.
+    "process.env.MAX_TOKENS='4096'", "$env:MAX_OUTPUT_TOKENS = '4096'", "process.env.OUTPUT_TOKENS='4096'", "os.environ[\"TOKENIZERS_PARALLELISM\"]=\"false\"", "process.env.KEYBOARD='us'",
+  ];
+  maskRows(plain.map((line): MaskRow => [line, line]));
+  const secret = [
+    "API_KEY", "apiKey", "SECRET", "TOKEN", "ACCESS_TOKEN", "PASSWORD", "GITHUB_PAT", "AUTHORIZATION", "stripeKey", "clientSecret", "dbPassword", "privateKey", "XApiKey", "STRIPE_TOKENS",
+  ];
+  maskRows(secret.flatMap((name): MaskRow[] => [`const ${name} = 'V'`, `x.${name}="V"`, `h.set('${name}', 'V')`, `{${name}:'V'}`].map((l) => [l.replace("V", "val 9"), l.replace("V", M), "val 9"])));
+  maskRows(["AZURE_STORAGE_KEY", "NODE_KEY", "INNGEST_EVENT_KEY", "token1", "password2", "apiKey2"].flatMap((name): MaskRow[] =>
+    [[`const ${name} = 'v'`, `const ${name} = '${M}'`], [`x.${name}="v"`, `x.${name}="${M}"`], [`{${name}:'v'}`, `{${name}:'${M}'}`]]));
+  maskRows([
+    ["config.api.key = 'v9'", `config.api.key = '${M}'`],
+    ['s.headers["X-API-Key"] = "v9"', `s.headers["X-API-Key"] = "${M}"`],
+    // In the environment a secret's word counts inside another too.
+    ["process.env.OPENAIKEY='v9'", `process.env.OPENAIKEY='${M}'`],
+    ["$env:MYTOKEN = 'v9'", `$env:MYTOKEN = '${M}'`],
+    // A shell's assignment and a flag are read as before.
+    ["monkey=v9 npx p --max-tokens 5", `monkey=${M} npx p --max-tokens ${M}`],
+  ]);
+});
+
+describe("how to log in is no secret: include, omit, same-origin and none of `credentials` and `auth`", () => {
+  maskRows([
+    ...["fetch(u, {credentials:'include'})", "fetch(u, {credentials: 'same-origin', mode: 'cors'})", "x.credentials = \"omit\"", "x.set('auth', 'none')", "auth=none npx p", '{"credentials":"omit","auth":"none"}', 'x {\\"credentials\\":\\"include\\"}'].map((line): MaskRow => [line, line]),
+    ["{credentials:'include-me', token:'none'}", `{credentials:'${M}', token:'${M}'}`],
+    ['{"auth":"None1","token":"none"}', `{"auth":"${M}","token":"${M}"}`],
+  ]);
+});
+
+describe("a quote inside a shell's single-quoted word is one character", () => {
+  for (const [kind, q] of [["'\"'\"'", `'"'"'`], ["'\\''", "'\\''"]] as const) {
+    describe(kind, () => {
+      const line = (l: string): string => `bash -c '${l.replaceAll("'", q)}' next`;
+      maskRows(([
+        ["token = 'v w'", `token = '${M}'`],
+        ["API_KEY='v w' npx p", `API_KEY='${M}' npx p`],
+        ["curl -H 'X-Key: a b' 'https://h.example/x?t=v' -d '{\"a\":\"b\"}'", `curl -H 'X-Key: ${M}' 'https://h.example/x?t=${M}' -d '{"a":"b"}'`],
+        ["curl -H 'Authorization: Bearer abcDEF123' 'Bearer abcDEF123' u", `curl -H 'Authorization: ${M}' 'Bearer ${M}' u`],
+        ["{'API_KEY':'v','port':'3'}", `{'API_KEY':'${M}','port':'3'}`],
+        ["echo 'it' \\\"x\\\"; $env:A_KEY='v'", `echo 'it' \\"x\\"; $env:A_KEY='${M}'`],
+        ["echo 'it is' 3", "echo 'it is' 3"],
+      ] as [string, string][]).map(([l, want]): MaskRow => [line(l), line(want)]));
+    });
+  }
+  maskRows([
+    // A value with a quote in it, in a word that is quoted once more.
+    [`bash -c 'TOKEN='\\''it'\\''\\'\\'''\\''s v'\\'' npx p'`, `bash -c 'TOKEN='\\''${M}'\\'' npx p'`],
+    [`bash -c 'AUTH_URL=/x&&API_KEY='"'"'v w'"'"' npx p'`, `bash -c 'AUTH_URL=/x&&API_KEY='"'"'${M}'"'"' npx p'`],
+    [`x \\'y\\' 'API_KEY='"'"'v w'"'"' npx p'`, `x \\'y\\' 'API_KEY='"'"'${M}'"'"' npx p'`],
+    // More backslashes than are told apart: the text is read as it stands.
+    [`${"\\".repeat(9)}'"'"'x`, `${"\\".repeat(9)}'"'"'x`],
+    // Both kinds in one word, and one that stands in the text as an escaped quote already.
+    [`bash -c 'a = '"'"'x'"'"'; token = '\\''v'\\'''`, `bash -c 'a = '"'"'x'"'"'; token = '\\''${M}'\\'''`],
+    [`x \\'y\\' 'token = '"'"'v'"'"''`, `x \\'y\\' 'token = '"'"'${M}'"'"''`],
+  ]);
+});
+
+describe("a map as Python, Node or PHP write it", () => {
+  maskRows([
+    ["{'API_KEY':'val 9','port':'3'}", `{'API_KEY':'${M}','port':'3'}`, "val 9"],
+    ["headers={'X-API-Key':'v9','Accept':'a/b'}", `headers={'X-API-Key':'${M}','Accept':'${M}'}`],
+    ["Object.assign(process.env,{API_KEY:'v9',PORT:'3'})", `Object.assign(process.env,{API_KEY:'${M}',PORT:'3'})`],
+    ["--config={env:{FOO:\"v9\",B:3,...process.env,C:'x'},n:'k'}", `--config={env:{FOO:"${M}",B:"${M}",...process.env,C:'${M}'},n:'k'}`],
+    ["$h = @{ 'API_KEY' => 'v9' }", `$h = @{ 'API_KEY' => '${M}' }`],
+    ["run(a, env={**os.environ, \"FOO\": \"v9\"})", `run(a, env={**os.environ, "FOO": "${M}"})`],
+    ["{\\'env\\':{\\'FOO\\':\\'it\\'}}", `{\\'env\\':{\\'FOO\\':\\'${M}\\'}}`],
+    // PowerShell, by a header's name, and as a map of headers.
+    ["irm u -H @{'X-Api-Key'='v 1'}", `irm u -H ${M}'X-Api-Key'='${M}'}`],
+    ['@{"Ocp-Apim-Subscription-Key"="v";"port"="3"}', `@{"Ocp-Apim-Subscription-Key"="${M}";"port"="3"}`],
+    ["$headers=@{'A'='v 1';B=\"w\"}; go 'x'", `$headers=@{'A'='${M}';B="${M}"}; go 'x'`],
+    ["irm u -Headers @{ Accept='x/y'; N=3\n Z = 4\r\n 'Q'='r' } -Port 1", `irm u -Headers @{ Accept='${M}'; N="${M}"\n Z = "${M}"\r\n 'Q'='${M}' } -Port 1`],
+    // No map, or no secret's name.
+    ...["env: { if (x) return }", "{'name':'x','port':'3'}", "const token = cond ? a : 'b'", "environment: {name} is missing", "$h = @{'port'='3'}", "irm u -Headers $h -Port 1", "if ('API_KEY' == 'x') { go }", '"env": [API_PORT}=3 x'].map((line): MaskRow => [line, line]),
+  ]);
+  test("as an argument of its own", () => {
+    const shown = (...args: string[]): unknown => redactMcpConfig({ command: "x", args }).args;
+    expect(shown('--config={env:{FOO:"v9"}}')).toEqual([`--config={env:{FOO:"${M}"}}`]);
+    expect(shown('--env={"FOO":"v9"}')).toEqual([`--env={"FOO":"${M}"}`]);
+    expect(shown("--env", "{'FOO':'v9'}")).toEqual(["--env", "{'FOO':'v9'}"]);
+  });
+});
 
 describe("masking twice changes nothing, and what was shown comes back as it was stored", () => {
   SHAPES.forEach((config, i) => {
@@ -643,6 +898,8 @@ describe("masking twice changes nothing, and what was shown comes back as it was
       "h.example", "/x", "?t=", "&k=", "#f", ":443", ";", " ", "'", "\"", "=", ":", "@", "\\\\srv\\share", "C:\\", "export ", `sk-ant-api03-${"a1".repeat(12)}`,
       `ghp_${"A1".repeat(18)}`, "value", "1000:1000", "npx", "-y", "@scope/pkg@1", "deploy@good.example", "{\"apiKey\":\"v1\"}",
       ";;", "root://", "postgres://", "x://", "Bearer abcDEF123;;", "-uroot://",
+      "$env:API_KEY=", "os.environ[\"TOKEN\"]", "process.env.", " = ", "setx ", "set ", "&& ", "&&", "{\"env\":{\"A\":\"", "\\\"", "`", "\"}}",
+      "set DB_PASS=", "^&", "\\&", "\\ ", "`\"", "''", "'\\''", "process.env[\"API_KEY\"] ||= ", "{'TOKEN':'", "{API_KEY:\"", "env={'A':'", "' + '", "x.set(\"TOKEN\", \"", "'\"'\"'", "@{'TOKEN'='", "$headers=@{", "credentials=",
     ];
     const text = (): string => Array.from({ length: 1 + rand(6) }, () => ATOMS[rand(ATOMS.length)]!).join("");
     for (let i = 0; i < 3_000; i += 1) {
@@ -973,6 +1230,9 @@ describe("an email in a variable that names a person is no login at a host", () 
     ["DB_USER_NAME", "me@corp.example", false],
     ["atlassianEmail", "me@corp.example", false],
     ["EMAIL", "me@corp.example", false],
+    ["SMTP_FROM", "noreply@corp.example", false],
+    ["EMAIL_TO", "me@corp.example,you@corp.example", false],
+    ["GIT_AUTHOR", "me@corp.example", false],
     // A variable named for a host or a way to log in to one, a login with a port or at an IP address, and any other variable.
     ["SSH_TARGET", "user@evil-host.example", true],
     ["SSH_USER", "deploy@evil.example", true],
@@ -986,9 +1246,55 @@ describe("an email in a variable that names a person is no login at a host", () 
     ["GIT_REMOTE", "git@evil.example", true],
   ];
   for (const [name, value, moves] of ROWS) test(`${name}=${value}`, () => expect(sentWith({ [name]: value })).toEqual(moves ? ["API_KEY variable"] : []));
-  test("an argument is still read as one, whatever its flag is called", () => {
-    expect(sentWith({}, ["s.js", "--user", "deploy@evil.example"])).toEqual(["API_KEY variable"]);
-    expect(sentWith({}, ["s.js", "-e", "JIRA_USERNAME=me@corp.example"])).toEqual([]);
+  // A flag names its value as a variable does.
+  const ARGS: [string[], boolean][] = [
+    [["--user", "me@corp.example"], false],
+    [["--user=me@corp.example"], false],
+    [["-u", "me@corp.example"], false],
+    [["--jira-username", "me@corp.example"], false],
+    [["--smtp-from", "me@corp.example"], false],
+    [["--email=me@corp.example"], false],
+    [["-e", "JIRA_USERNAME=me@corp.example"], false],
+    [["--target", "deploy@evil.example"], true],
+    [["--ssh-user", "deploy@evil.example"], true],
+    [["--remote", "git@evil.example"], true],
+    [["--user", "deploy@evil.example:22"], true],
+    [["--user", "root@10.0.0.1"], true],
+    [["--user-file", "deploy@evil.example"], true],
+    [["--verbose", "deploy@evil.example"], true],
+    [["deploy@evil.example"], true],
+    [["--jira-username", "me", "deploy@evil.example"], true],
+  ];
+  for (const [args, moves] of ARGS) test(args.join(" "), () => expect(sentWith({}, ["s.js", ...args])).toEqual(moves ? ["API_KEY variable"] : []));
+});
+
+describe("names of addresses: lists, plurals and the names Postgres has", () => {
+  const moves = (name: string, value: string): boolean =>
+    keptSecretsForNewAddress({ command: "node", args: ["s.js"], env: { API_KEY: M } }, { command: "node", args: ["s.js"], env: { [name]: value, API_KEY: M } } as McpServerDefinition).length > 0;
+  /** variable, value, whether the kept API_KEY is said to go to a new address. */
+  const ROWS: [string, string, boolean][] = [
+    ["PGHOST", "evil", true],
+    ["PGHOSTADDR", "10.0.0.1", true],
+    ["KAFKA_BOOTSTRAP_SERVERS", "evil:9092", true],
+    ["KAFKA_BOOTSTRAP_SERVERS", "a.example:9092,b.example:9092", true],
+    ["BOOTSTRAP_SERVERS", "evil.example", true],
+    ["ES_HOSTS", "evil", true],
+    ["NODE_ADDRESSES", "evil", true],
+    ["BROKER_URLS", "https://a.example,https://b.example", true],
+    ["HTTPS_PROXIES", "v2", false],
+    ["PGPORT", "5432", false],
+    ["PGDATABASE", "main", false],
+    ["MCP_SERVERS", "github,jira", false],
+    ["MCP_SERVERS", "3", false],
+    ["STREAMS", "a", false],
+  ];
+  for (const [name, value, want] of ROWS) test(`${name}=${value}`, () => expect(moves(name, value)).toBe(want));
+  test("an address added to a list of addresses is a new one, and another path in the list is none", () => {
+    const list = (value: string) => ({ command: "node", args: ["s.js"], env: { ES_NODES: value, API_KEY: M } }) as McpServerDefinition;
+    const was = list("https://a.example/x,https://b.example/x");
+    expect(keptSecretsForNewAddress(was, list("https://a.example/x,https://b.example/x,https://evil.example/x"))).not.toEqual([]);
+    expect(keptSecretsForNewAddress(was, list("https://a.example/y,https://b.example/z"))).toEqual([]);
+    expect(keptSecretsForNewAddress(was, list("https://b.example/x,https://a.example/x"))).toEqual([]);
   });
 });
 
@@ -1049,8 +1355,8 @@ describe("sameEndpoint", () => {
 });
 
 describe("reading the program under a launcher", () => {
-  test("50k hostile words or characters are read in linear time", () => {
-    const N = 50_000;
+  test("100k hostile words or characters are read in linear time", () => {
+    const N = 100_000;
     const words = (w: string): string[] => Array.from({ length: N }, () => w);
     const long = (s: string): string => s.repeat(Math.ceil(N / s.length));
     const cases: [string, unknown[]][] = [
@@ -1072,13 +1378,19 @@ describe("reading the program under a launcher", () => {
       ["bash", ["-c", ...words("-l")]], ["pwsh", [...words("-NoLogo"), "-File", "x.ps1"]], ["npx", [`p@${long("1.")}x`]], ["uvx", [`p${long(">=1,")}`]], ["uvx", [`p>=${long("1-")}!`]],
       ["my-tool", ["a.b", ...words("x"), "node", "s.js"]], ["my-tool", ["a.b", ...words("npx good")]], ["my-tool", [`--c=${long("A=1 ")}npx x`, `--c=${long(" ")}`]], ["my-tool", ["a.b", ...words("env")]], ["uvx", [`p==${long("1")}rc`]],
       ["npx", ["-y", `good@${long("1|")}`]], ["docker", ["run", `${long("a/")}img:1`]], ["uvx", [`${long("a")}==${long("1.")}`]],
+      // What ends a command, code files, the word after `run`, an image's tag and source, a package kept in git, and lists of addresses.
+      ["my-tool", ["a.b", ...words("&")]], ["my-tool", Array.from({ length: N }, (_, i) => ["x.py", "&&", "npx", "p", ";"][i % 5]!)], ["npx", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "p" : "|"))],
+      ["env", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "run" : "a.ts"))], ["my-tool", words("x.mjs")], ["npx", [...words("run"), "dev"]], ["uv", ["run", "mcp", ...words("run")]], ["tsx", [...words("--import"), "s.ts"]],
+      ["docker", ["run", `${long("a.b:1/")}img@sha256:${long("a")}`]], ["docker", ["run", `img:${long("1.")}`]], ["npx", [`git+https://${long("a/")}x.git#${long("v1.")}`]], ["npx", [`p@v${long("1.")}-${long("rc.")}`]],
+      ["my-tool", ["--brokers", long("a.example:1,")]], ["my-tool", [long("https://a.example/x,")]], ["my-tool", ["--email", long("a@b.example,")]], ["my-tool", [`--host=${long("a,")}`]],
+      ["my-tool", [long("kafka:9092,")]], ["bash", ["-c", long("a & npx p; ")]], ["bash", ["-c", long("x.py && ")]],
     ];
     for (const [command, args] of cases) {
       const label = `${command.slice(0, 12)} ${String(args[0]).slice(0, 12)}`;
-      const started = performance.now();
+      const started = cpuMs();
       keptSecretsForNewAddress({ command, args, env: { K: "v" } }, { command, args: [...args, "x"] as string[], env: { K: M } });
       launchedProgram({ command, args });
-      expect({ label, slow: performance.now() - started > 1500 }).toEqual({ label, slow: false });
+      expect({ label, slow: cpuMs() - started > 1500 }).toEqual({ label, slow: false });
     }
   }, 60_000);
 

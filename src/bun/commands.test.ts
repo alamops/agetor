@@ -1764,6 +1764,79 @@ describe("claude: what is stored under the source repository shows in its worktr
     expect(names(await list(home, wt), "plugin")).toEqual(["checkout"]);
   });
 
+  for (const disclaimed of process.platform === "darwin" ? [false, true] : [false]) {
+    test(`R4-N2: the .mcp.json of the session's folder and of every folder above it, the nearest of a name first (disclaimed: ${disclaimed})`, async () => {
+      const { base, repo, home } = setup();
+      const pkg = path.join(repo, "pkg");
+      const servers = (...names: string[]) => ({ mcpServers: Object.fromEntries(names.map((n) => [n.split(" ")[0]!, { command: n.split(" ")[1]! }])) });
+      writeJson(path.join(pkg, ".mcp.json"), servers("in-pkg a", "dup from-pkg"));
+      writeJson(path.join(repo, ".mcp.json"), servers("in-top b", "dup from-top"));
+      writeJson(path.join(base, ".mcp.json"), servers("above c"));
+      git(repo, "add", "-A");
+      git(repo, "commit", "-q", "-m", "servers");
+      const run = async () => {
+        const rows = (await list(home, pkg)).filter((e) => e.kind === "mcp").map((e) => [e.name, e.description, e.source]);
+        expect(rows).toEqual([["above", "stdio · c", "project"], ["dup", "stdio · from-pkg", "project"], ["in-pkg", "stdio · a", "project"], ["in-top", "stdio · b", "project"]]);
+        // A worktree still to be cut from a ref starts at its top level.
+        expect(names(await list(home, pkg, "HEAD"), "mcp")).toEqual(["dup", "in-top"]);
+        // One that cannot be told: the session starts without any of them.
+        writeFileSync(path.join(base, ".mcp.json"), Buffer.alloc(1024 * 1024 + 1, " "));
+        expect(names(await list(home, pkg), "mcp")).toEqual([]);
+      };
+      if (disclaimed) await throughDisclaimedChild(base, run);
+      else await run();
+    });
+  }
+
+  test.skipIf(process.platform === "win32")("R4-N3: a project reached through a link has what is stored under the real folder, and under the link", async () => {
+    const { base, repo, home } = setup();
+    const pkg = path.join(repo, "pkg");
+    mkdirSync(pkg);
+    const link = path.join(base, "link");
+    symlinkSync(pkg, link);
+    writeJson(path.join(home, ".claude.json"), {
+      projects: {
+        [pkg]: { mcpServers: { "real-srv": { command: "a" } } },
+        [link]: { mcpServers: { "link-srv": { command: "b" } } },
+        [repo]: { mcpServers: { "repo-srv": { command: "c" } } },
+      },
+    });
+    const record = (projectPath: string) => [{ scope: "local", projectPath, installPath: "/nope" }];
+    writeJson(path.join(home, "plugins", "installed_plugins.json"), { plugins: { "real-plug@mp": record(pkg), "link-plug@mp": record(link) } });
+    const rows = await list(home, link);
+    expect(names(rows, "mcp")).toEqual(["link-srv", "real-srv", "repo-srv"]);
+    expect(names(rows, "plugin")).toEqual(["link-plug", "real-plug"]);
+  });
+
+  describe("R4-M7: each git lookup runs under its caller's Git permission, whatever the work around it has", () => {
+    /** What each lookup finds, for a session in a worktree's sub-folder. */
+    const FOUND = {
+      "the checkout's top level": (rows: Awaited<ReturnType<typeof listExtensions>>) => names(rows, "mcp").includes("at-top"),
+      "the repository's main checkout": (rows: Awaited<ReturnType<typeof listExtensions>>) => names(rows, "mcp").includes("at-main"),
+      "where Claude keeps the local settings": (rows: Awaited<ReturnType<typeof listExtensions>>) => !names(rows, "plugin").includes("off-in-main"),
+    };
+    for (const [what, found] of Object.entries(FOUND)) {
+      test(what, async () => {
+        const { withGitHelperAuthority } = await import("./core-spawn.ts");
+        const { repo, worktree, home } = setup();
+        const pkg = path.join(worktree, "pkg");
+        mkdirSync(pkg);
+        writeJson(path.join(home, ".claude.json"), {
+          projects: { [worktree]: { mcpServers: { "at-top": { command: "a" } } }, [repo]: { mcpServers: { "at-main": { command: "b" } } } },
+        });
+        plugins(home, ["off-in-main"]);
+        writeJson(path.join(repo, ".claude", "settings.local.json"), off("off-in-main"));
+        const ask = (caller: "app" | "cli", around: boolean) =>
+          withGitHelperAuthority(around, () => listExtensions({ agent: "claude-code", workdir: pkg, harnessHome: home, caller }));
+        expect(found(await ask("app", true))).toBe(true);
+        // From here git finds no repository, so only what it told the app is left: it answers the app, and nobody else.
+        rmSync(path.join(worktree, ".git"));
+        expect(found(await ask("cli", true))).toBe(false);
+        expect(found(await ask("app", false))).toBe(true);
+      });
+    }
+  });
+
   test("the source repository is not looked up again on the next request", async () => {
     const { repo, worktree, home } = setup();
     writeJson(path.join(home, ".claude.json"), { projects: { [repo]: { mcpServers: { srv: { command: "a" } } } } });

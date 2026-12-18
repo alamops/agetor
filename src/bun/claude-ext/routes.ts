@@ -30,6 +30,7 @@ import type { AppEvent } from "../../shared/types.ts";
 import { currentGitHelperAuthority } from "../core-spawn.ts";
 import { isDbWorkerError } from "../route-policy.ts";
 import { withAcceptedReplacements } from "./account-write.ts";
+import type { ClaudeRestartResult } from "../orchestrator.ts";
 import type { ClaudeExt } from "./index.ts";
 import { whileChanging } from "./session.ts";
 import { ExtError, type CopyOutcome, type ExtSession } from "./types.ts";
@@ -53,7 +54,7 @@ export interface ClaudeExtRoutesDeps {
   /** `gateStackMemberRoots`: the refusal when the CLI caller may not reach one of the accounts' folders. */
   gateAccounts(req: Request, harnessIds: readonly string[]): Promise<Response | null>;
   /** `restartClaudeSession` (orchestrator.ts). */
-  restartSession(taskId: string): Promise<{ ok: true } | { ok: false; code: "ext-busy" | "ext-not-confirmed" | "not-found" }>;
+  restartSession(taskId: string): Promise<ClaudeRestartResult>;
   /** `claudeExtTaskChanged`. */
   taskChanged(taskId: string): void;
   tell(event: AppEvent): void;
@@ -323,7 +324,9 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
         const done = await deps.restartSession(scope.task);
         if (!done.ok) {
           throw new ExtError(done.code, {
-            "ext-busy": "Claude is still working on this task. Restart the session when it is done.",
+            "ext-busy": done.code === "ext-busy" && done.notReady
+              ? "This session can't be restarted at the moment: it is starting or ending, waiting for your answer, or out of reach. Try again in a moment."
+              : "Claude is still working on this task. Restart the session when it is done.",
             "ext-not-confirmed": "The session was told to end, but it could not be checked that it has. Try again in a moment.",
             "not-found": "This task has no Claude session to restart.",
           }[done.code]);

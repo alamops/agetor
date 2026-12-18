@@ -117,6 +117,7 @@ class Session implements ExtSession {
   taskId: string | undefined = "t1";
   cwd = TREE;
   repoKey: string | null = REPO;
+  repoUnknown = false;
   rows: RawRow[] = [];
   caps = caps();
   calls: [string, unknown][] = [];
@@ -437,6 +438,21 @@ const one = (rows: ServerRow[], name: string): ServerRow => {
 /* ── The list ───────────────────────────────────────────────────────────── */
 
 describe("list", () => {
+  test("while git cannot say the repository, a secret of any repository's server of that name is out of its error", async () => {
+    const deps = w.deps();
+    servers = makeServers({ ...deps, readAccountJson: async () => ({ projects: { "/work/main": { mcpServers: { acme: ACME } } } }) });
+    w.session.rows = [{ name: "acme", status: "failed", error: `refused ${SECRET}`, scope: "local", source: "local", config: { type: "http", url: ACME.url } }] as RawRow[];
+    Object.assign(w.session, { repoKey: null, repoUnknown: true });
+    const { error } = one((await servers.list(TASK)).servers, "acme");
+    expect(error).toStartWith("refused");
+    expect(error).not.toContain(SECRET);
+  });
+
+  test("a repository's server whose file has no known key says why nothing can be decided about it", async () => {
+    w.chain = [entry("docs", "pending-new", { fileKey: null })];
+    expect(one((await servers.list(TASK)).servers, "docs").error).toContain("git could not say which repository this folder belongs to");
+  });
+
   test("a row per source with its scope and what may be done with it, and no secret in any of them", async () => {
     const a = w.accounts.get("a")!;
     a.user = { acme: ACME, tool: LOCAL_TOOL };
@@ -1163,6 +1179,109 @@ describe("an edit's file", () => {
     expect(atSpawn).toEqual([["remove", expect.any(Number), 0], ["add-json", expect.any(Number), 1], ["add-json", expect.any(Number), 2]]);
   });
 
+  test("a Remove's and an Add's one command is noted as about to start before it starts", async () => {
+    const deps = w.deps();
+    const atSpawn: [string, unknown, unknown][] = [];
+    servers = makeServers({
+      ...deps,
+      cli: { ...deps.cli, run: async (harness, a: Run) => {
+        await a.beforeSpawn?.();
+        atSpawn.push([a.args[1]!, recordNow().spawning, recordNow().old]);
+        await a.onSpawn?.({ pid: 4242, start: null, cmd: null });
+        return deps.cli.run(harness, a);
+      } },
+    });
+    await servers.add(TASK, { definition: ACME, name: "acme" });
+    await servers.remove(TASK, "acme", "user");
+    expect(atSpawn).toEqual([["add-json", expect.any(Number), null], ["remove", expect.any(Number), null]]);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  /** What another core left of an edit of `acme` on this account: a command was about to start, which nobody can look at. */
+  const aboutToStart = async (harnessId: string): Promise<void> => {
+    const edit = await openServerEdit({ dataDir: w.dataDir, table: w.table }, { harnessId, scope: "user", cwd: undefined, name: "acme", old: ACME as unknown as Record<string, unknown> });
+    edit.left();
+    writeFileSync(path.join(path.dirname(edit.file), "11111111-1111-4111-8111-111111111111.json"), JSON.stringify({ ...recordNow(), spawning: Date.now() }), { mode: 0o600 });
+    unlinkSync(edit.file);
+  };
+  test("on a stack's backup it waits for the first account's earlier change, whose entry it changes; with a backup's own entry, for the backup's", async () => {
+    w.first = "first";
+    servers = makeServers({ ...w.deps(), commandWaitMs: 120 });
+    w.accounts.get("first")!.user = { acme: structuredClone(ACME) };
+    await aboutToStart("first");
+    const started = performance.now();
+    await servers.remove(TASK, "acme", "user");
+    expect(performance.now() - started).toBeGreaterThan(60);
+    w.accounts.get("a")!.user = { acme: structuredClone(ACME) };
+    await aboutToStart("a");
+    await servers.remove(TASK, "acme", "user", true);
+    expect(w.runs.map((r) => [r.harness, r.args[1]])).toEqual([["first", "remove"], ["a", "remove"]]);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("a file of an earlier change that cannot be read: a Remove, an edit and an Add are refused with nothing changed, until it can", async () => {
+    w.accounts.get("a")!.user = { acme: structuredClone(ACME) };
+    (await openServerEdit({ dataDir: w.dataDir }, { harnessId: "a", scope: "user", cwd: undefined, name: "acme", old: ACME as unknown as Record<string, unknown> })).left();
+    const [file] = journalFiles(w.dataDir) as [string];
+    const moved = path.join(path.dirname(file), "22222222-2222-4222-8222-222222222222.json");
+    writeFileSync(moved, readFileSync(file), { mode: 0o600 });
+    unlinkSync(file);
+    chmodSync(moved, 0o000);
+    const { message: removing } = await refused(servers.remove(TASK, "acme", "user"), "ext-changed");
+    const { message: editing } = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-changed");
+    const { message: adding } = await refused(servers.add(TASK, { definition: ACME, name: "new" }), "ext-claude-failed");
+    for (const [message, refusal] of [[removing, "Not removed"], [editing, "Not edited"], [adding, "Not added"]] as const) {
+      // The message names the file: nothing but its being readable again, or gone, ends the refusal.
+      expect(message).toStartWith(`${refusal}: Agetor could not read ${moved}, `);
+      expect(message).toContain("Nothing was changed; try again");
+      expect(message).not.toContain(SECRET);
+    }
+    expect([w.runs, w.accounts.get("a")!.user, journalFiles(w.dataDir)]).toEqual([[], { acme: ACME }, [moved]]);
+    chmodSync(moved, 0o600);
+    await servers.remove(TASK, "acme", "user");
+    expect([w.accounts.get("a")!.user, journalFiles(w.dataDir)]).toEqual([{}, []]);
+  });
+
+  test("a Remove Claude refused, with what is stored not readable after it, is no success: the person checks first", async () => {
+    w.accounts.get("a")!.user = { acme: structuredClone(ACME) };
+    const deps = w.deps();
+    let reads = 0;
+    servers = makeServers({ ...deps, config: { ...deps.config, readStoredServer: async (...a) => {
+      if ((reads += 1) > 1) throw new ExtError("ext-changed", "could not be read");
+      return deps.config.readStoredServer(...a);
+    } } });
+    w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: 1, message: "locked" } : undefined);
+    expect((await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed")).message).toBe(`locked ${CHECK_FIRST}`);
+  });
+
+  test("what an edit left of a server whose repository was never known is listed in every task of the account, and Remove drops it there", async () => {
+    (await openServerEdit({ dataDir: w.dataDir }, { harnessId: "a", scope: "local", cwd: "/work/elsewhere", repo: null, name: "lost", old: ACME as unknown as Record<string, unknown> })).left();
+    const row = one((await servers.list(TASK)).servers, "lost");
+    expect(row).toMatchObject({ status: "failed", source: "local", actions: ["remove"] });
+    expect(row.error).toContain("in /work/elsewhere did not end in sight");
+    expect(await servers.remove(TASK, "lost", "local")).toEqual({ ok: true, waiting: 0, held: false });
+    expect(journalFiles(w.dataDir)).toEqual([]);
+    // A server of this repository that has the same name is another one, and its row says nothing of the copy.
+    w.accounts.get("a")!.local = { lost: structuredClone(MOVED) };
+    (await openServerEdit({ dataDir: w.dataDir }, { harnessId: "a", scope: "local", cwd: "/work/elsewhere", repo: null, name: "lost", old: ACME as unknown as Record<string, unknown> })).left();
+    expect(one((await servers.list(TASK)).servers, "lost").error).toBeUndefined();
+  });
+
+  test("a copy from before the account's folder was changed is listed as one nothing puts back, and Remove drops it", async () => {
+    const a = { harnessId: "a", scope: "user", cwd: undefined, name: "acme", home: path.join(ROOT, "folder-before"), old: ACME as unknown as Record<string, unknown> } as const;
+    (await openServerEdit({ dataDir: w.dataDir }, a)).left();
+    const row = one((await servers.list(TASK)).servers, "acme");
+    expect(row.error).toContain("keeps its servers in another folder now");
+    expect(row.error).not.toContain("tries to put it back");
+    // It says nothing about a server of that name the account has now.
+    w.accounts.get("a")!.user = { acme: ACME };
+    w.session.rows = [{ name: "acme", status: "connected", scope: "user", source: "user", config: ACME }] as RawRow[];
+    expect(one((await servers.list(TASK)).servers, "acme").error).toBeUndefined();
+    w.accounts.get("a")!.user = {};
+    await servers.remove(TASK, "acme", "user");
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
   const W1 = TREE;
   const W2 = "/work/tree-2";
   /** An edit of the local server `mine` in this worktree, whose remove ended unseen: its file is left. */
@@ -1189,7 +1308,7 @@ describe("an edit's file", () => {
     expect(journalFiles(w.dataDir)).toEqual([]);
   });
 
-  test("git that could not say the repository is asked again, and what is not known then is not written as the folder", async () => {
+  test("git that could not say the repository is asked again; what is not known then is refused, not read as the folder's", async () => {
     const folder = path.join(ROOT, `unsure-${(worlds += 1)}`);
     mkdirSync(path.join(folder, ".git"), { recursive: true });
     w.task = { ...w.task, worktreePath: folder } as Task;
@@ -1203,13 +1322,20 @@ describe("an edit's file", () => {
       w.cliFail = () => undefined;
       return repo;
     };
-    const roots = async (cwd: string) => ((failures -= 1) >= 0 ? null : { top: cwd, main: REPO, bare: false });
+    const roots = async (cwd: string) => (cwd !== folder ? "outside" as const : (failures -= 1) >= 0 ? "unknown" as const : { top: cwd, main: REPO, bare: false });
     servers = makeServers({ ...deps, config: { ...deps.config, resolveRepoRoots: roots } });
     expect(await repoOfFile()).toBe(REPO);
     failures = Infinity;
+    const ran = w.runs.length;
+    const tried = [["Not edited", () => servers.edit(TASK, "mine", { definition: MOVED, scope: "local" })], ["Not removed", () => servers.remove(TASK, "mine", "local")]] as const;
+    for (const [what, act] of tried) {
+      expect((await refused(act(), "ext-changed")).message).toStartWith(`${what}: git could not say which repository this folder belongs to`);
+    }
+    expect([w.runs.length, journalFiles(w.dataDir)]).toEqual([ran, []]);
+    // An Add begins from nothing that is stored, so Claude stores it where it finds the repository; the copy to a stack is judged
+    // by what the change touched, not by a place it was only guessed to touch.
     w.gated = [];
-    expect(await repoOfFile()).toBeNull();
-    // And the copy to a stack is judged by what the change touched, not by a place it was only guessed to touch.
+    await servers.add(TASK, { definition: ACME, name: "added", scope: "local" });
     expect(w.gated.at(-1)).toMatchObject({ touched: [".claude.json"], predict: undefined });
     // Outside a repository the folder is the answer.
     const plain = path.join(ROOT, `plain-${(worlds += 1)}`);
@@ -1742,6 +1868,19 @@ describe("toggle", () => {
     w.session.row("acme").status = "connected";
     await servers.toggle(TASK, "acme", false);
     expect(w.session.row("acme").status).toBe("disabled");
+  });
+
+  test("while git cannot say the repository: refused on a stack's backup, which has to find it on the first account, and made anywhere else", async () => {
+    const deps = w.deps();
+    Object.assign(w.session, { repoKey: null, repoUnknown: true });
+    servers = makeServers({ ...deps, config: { ...deps.config, resolveRepoRoots: async () => "unknown" } });
+    await servers.toggle(TASK, "acme", false);
+    expect(w.session.row("acme").status).toBe("disabled");
+    expect(w.gated.at(-1)).toMatchObject({ predict: undefined, touched: [".claude.json"] });
+    w.first = "first";
+    w.changes = [];
+    expect((await refused(servers.toggle(TASK, "acme", true), "ext-changed")).message).toContain("Nothing was changed; try again.");
+    expect([w.session.row("acme").status, w.child.ops("toggle"), w.changes]).toEqual(["disabled", [], []]);
   });
 
   test("refused for an account, before the first start and in the neutral folder: the switch belongs to a repository", async () => {
@@ -2409,7 +2548,7 @@ describe("sign-in", () => {
       expect(w.changes).toEqual([auth("proj")]);
     });
 
-    test("a server of this repository's own, while git names no repository: refused in one, and started as before outside one", async () => {
+    test("a server of this repository's own, while git names no repository: refused when it could not say, and started as before where there certainly is none", async () => {
       const folder = path.join(ROOT, `plain-${(worlds += 1)}`);
       mkdirSync(folder);
       w.session.rows = [{ name: "mine", status: "needs-auth", scope: "local", config: http("https://needs-auth.example.invalid") }];
@@ -2417,7 +2556,7 @@ describe("sign-in", () => {
       await servers.startSignIn(TASK, "mine");
       expect(servers.signInOpen()).toBe(true);
       servers.cancelSignIn(TASK, "mine");
-      mkdirSync(path.join(folder, ".git"));
+      Object.assign(w.session, { repoUnknown: true });
       // This session asks git again only a minute after it last did.
       expect((await refused(servers.startSignIn(TASK, "mine"), "ext-changed")).message).toEndWith("is not known. Try again in a minute.");
       expect(servers.signInOpen()).toBe(false);

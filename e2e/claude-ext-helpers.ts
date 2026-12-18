@@ -1,5 +1,7 @@
-import type { ManagerTab, ServerRowStatus, ServerSource } from "../src/shared/claude-ext.ts";
-import { expect, type E2EBackend, type Locator, type Page } from "./fixtures";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import type { ManagerTab, Overview, ServerRowStatus, ServerSource, ServersResponse } from "../src/shared/claude-ext.ts";
+import { expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { openSettingsHarnesses } from "./helpers";
 import { openTask, runPanel } from "./host-e2e-util";
 
@@ -133,4 +135,57 @@ export async function captureClipboard(page: Page): Promise<() => Promise<string
     });
   });
   return () => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied);
+}
+
+/* ── With the manager's routes answered here ────────────────────────────── */
+
+/*
+ * For the specs that are about the page around the manager: the core must not look into this machine's Claude folders for them.
+ * What the routes really answer is covered by the specs on `EXT_BACKEND_ENV`.
+ */
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+
+export const OVERVIEW: Overview = {
+  session: "none", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null,
+};
+export const PENDING: Overview["pending"][number] = { name: "shop-db", folder: "/repos/shop", entry: { command: "node" }, fingerprint: "f1", state: "new", liveConnect: true };
+export const SERVERS: ServersResponse = {
+  context: {
+    harnessId: "claude-code", harnessLabel: "Claude Code", email: null, taskId: null, answeredBy: "files", project: "account", scopes: ["user"],
+    turnOpen: false, hasConversation: false, claudeVersion: null, stack: null,
+  },
+  servers: [], strict: null, holdOff: false, censusAt: null,
+};
+
+/**
+ * The answers of `answerManagerRoutes`: `overview` can be replaced while the page is open; `reconnect` holds the answer to
+ * "Reconnect" back.
+ */
+export interface ManagerAnswers { overview: Overview; servers?: ServersResponse; reconnect?: Promise<void> }
+
+export async function answerManagerRoutes(page: Page, backend: E2EBackend, answers: ManagerAnswers = { overview: OVERVIEW }): Promise<void> {
+  // Only the backend's own: Vite serves the source files of `components/claude-ext/` to the same page.
+  const isManagerRoute = (url: URL) => url.port === new URL(backend.apiBase).port && url.pathname.includes("/claude-ext/");
+  await page.route(isManagerRoute, async (route) => {
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith("/reconnect")) await answers.reconnect;
+    if (pathname.endsWith("/session/apply")) answers.overview = { ...answers.overview, waitingChanges: 0 };
+    const body = pathname.endsWith("/claude-ext/overview") ? answers.overview
+      : pathname.endsWith("/reconnect") ? { ok: true, status: "connected" }
+      : pathname.endsWith("/session/apply") ? { ok: true, waiting: 0, held: false }
+      : (answers.servers ?? SERVERS);
+    await route.fulfill({ status: 200, contentType: "application/json", headers: CORS, body: JSON.stringify(body) });
+  });
+}
+
+/** A task that never ran, and needs no repository. */
+export async function createIdleTask(request: APIRequestContext, backend: E2EBackend, agent: string): Promise<{ id: string; title: string }> {
+  const title = `manager-e2e ${randomUUID()}`;
+  const res = await request.post(`${backend.apiBase}/tasks`, {
+    headers: { authorization: `Bearer ${backend.apiToken}` },
+    data: { title, prompt: "never started", agent, isolation: "none", workdir: tmpdir() },
+  });
+  expect(res.ok(), `POST /tasks -> ${res.status()}: ${await res.text()}`).toBeTruthy();
+  return (await res.json()) as { id: string; title: string };
 }

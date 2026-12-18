@@ -42,11 +42,13 @@ import { mcpSecretValues, type ExtConfigScope } from "../../shared/claude-ext.ts
 import { isValidMcpServerName } from "../../shared/claude-ext-parse.ts";
 import type { Harness } from "../../shared/types.ts";
 import { atomicWriteFile } from "../harness-file-transfer.ts";
+import { claudeJsonDirFor } from "../harness-config-root.ts";
 import { withAccountConfigLock } from "../harness-mirror.ts";
 import { classifyProcess, endVerified, readProcIdRetry, systemProcessTable, type ProcessTable } from "../host/process-tree.ts";
 import type { ProcId } from "../host/protocol.ts";
 import { isPlainDirBelow, readTextNoFollow } from "../no-follow.ts";
 import { taskDirLexists } from "../task-dir-fs.ts";
+import { isRepository } from "../claude-trust.ts";
 import { makeConfigRead } from "./config-read.ts";
 import { withSettingsPathLock } from "./settings-files.ts";
 import type { WatchedCli } from "./claude-cli.ts";
@@ -85,7 +87,12 @@ export interface ServerKey {
   cwd: string | undefined;
   repo?: string | null;
   name: string;
+  /** Where the account keeps its servers (`serversHomeOf`): two accounts on one folder have one set of them. */
+  home?: string;
 }
+
+/** The folder of the account's `.claude.json`, which holds its servers. */
+export const serversHomeOf = (harness: Parameters<typeof claudeJsonDirFor>[0]): string => path.resolve(claudeJsonDirFor(harness));
 
 /** One edit under way. `cwd`: the folder the commands ran in, null for `user`. */
 export interface ServerEditRecord {
@@ -100,6 +107,8 @@ export interface ServerEditRecord {
    */
   repo: string | null;
   name: string;
+  /** Where the account kept its servers then (`ServerKey.home`); absent in older files and for `project`. */
+  home?: string;
   /** The whole stored entry before the edit; after one that ended (`ended`), the one stored then. Null: the trace of a Remove's or an Add's command. */
   old: Record<string, unknown> | null;
   /** The edit ended as it should: the file stays only for a command it took over from an earlier change, which may still run. */
@@ -125,6 +134,10 @@ export interface LeftoverEdit {
   scope: ExtConfigScope;
   name: string;
   file: string;
+  /** Where the account kept its servers then, when the file says it: nothing is put back once it keeps them elsewhere. */
+  home?: string;
+  /** For a local one whose repository could not be told: the folder the change ran in. It may be of another repository than the one asked for. */
+  ranIn?: string;
 }
 
 /** How long a command an edit left running is waited for before it is ended, and how often it is looked at. Tests only. */
@@ -152,6 +165,8 @@ export interface CommandNotes {
    * Throws when it cannot be written; nothing once the change has ended.
    */
   noteCommand(id: { pid: number; start: string | null; cmd: string | null }): Promise<void>;
+  /** A command of the change was seen to end: nothing has to ask the system about it any more. */
+  noteExit(pid: number): void;
 }
 
 /** The command of a Remove or an Add. */
@@ -177,6 +192,20 @@ export class ServerEditTooBig extends Error {
   constructor() {
     super("the old entry is too big to keep");
     this.name = "ServerEditTooBig";
+  }
+}
+
+/**
+ * What an earlier change of a server left could not be read: whether a command of it still runs, or an old entry waits, is not
+ * known. Of which server it is neither: a file's name on disk says nothing about it.
+ */
+export class UnreadServerEdits extends Error {
+  constructor(
+    /** The file, or the folder of them all. */
+    readonly path: string,
+  ) {
+    super("what earlier changes of a server left could not be read");
+    this.name = "UnreadServerEdits";
   }
 }
 
@@ -227,7 +256,8 @@ export function withServerFileLock<T>(scope: ExtConfigScope, cwd: string | null 
  * Writes the old entry before an edit removes it. Throws when it cannot be written: the edit must not start then, since nothing
  * would bring the server back if the core stopped between its two commands. `old` is what is stored for the name right now, so
  * what earlier edits of the server left is out of date and goes once this file is written; a command of theirs that may still run
- * is taken over into it. `settled`: what `settleServerEdits` answered a moment ago.
+ * is taken over into it. `settled`: what `settleServerEdits` answered a moment ago. Throws as well when what earlier changes left
+ * could not be read.
  */
 export async function openServerEdit(deps: JournalDeps, a: ServerKey & { old: Record<string, unknown> }, settled?: SettledEdits): Promise<OpenEdit> {
   // The notes hold the wall clock's time, whatever `now` is.
@@ -236,13 +266,18 @@ export async function openServerEdit(deps: JournalDeps, a: ServerKey & { old: Re
   if (earlier.commands.length > COMMANDS_MAX - COMMANDS_OF_EDIT) throw new Error("too many commands of earlier edits may still run");
   const record = await recordOf(deps, a, a.old, earlier);
   const file = await create(deps.dataDir, record);
-  // Put back at a start, an older one would bring back a state from before what is stored now.
-  dropServerEdits(deps.dataDir, a);
+  try {
+    // Put back at a start, an older one would bring back a state from before what is stored now.
+    dropServerEdits(deps.dataDir, a);
+  } catch {
+    // They could be read a moment ago, and of several files of a server only the newest counts.
+  }
   const notes = notesOf(deps.dataDir, file, record, earlier);
   return {
     file,
     noteSpawning: notes.noteSpawning,
     noteCommand: notes.noteCommand,
+    noteExit: notes.noteExit,
     done: async (stored) => {
       notes.end();
       if (earlier.commands.length === 0 && earlier.spawning === null) {
@@ -288,10 +323,11 @@ export async function openServerCommand(deps: JournalDeps, a: ServerKey): Promis
     file,
     noteSpawning: notes.noteSpawning,
     noteCommand: notes.noteCommand,
+    noteExit: notes.noteExit,
     done: async () => {
       notes.end();
       await notes.written();
-      // One that answered has gone; one whose end nobody saw may not have.
+      // One whose end was seen is not asked about; one that was stopped, or given up on, may still run.
       const left = await commandsLeft(record.commands, deps, () => null).catch(() => record.commands);
       if (left.length === 0) drop(file);
       underWay.delete(file);
@@ -309,6 +345,7 @@ async function recordOf(
     cwd: a.cwd ?? null,
     repo: repoKeyOf(a.scope, a.cwd ?? null, a.repo),
     name: a.name,
+    ...(a.home === undefined || a.scope === "project" ? {} : { home: a.home }),
     old,
     writer: await writerOf(deps.table),
     commands: earlier.commands,
@@ -347,6 +384,9 @@ function notesOf(
   let ended = false;
   /** The commands this change started itself. */
   const own: RecordedCommand[] = [];
+  const exited = new Set<number>();
+  /** A process of an earlier command's pid that this change started is not that command: it has gone. */
+  const noted = (): RecordedCommand[] => [...earlier.commands.filter((c) => !own.some((o) => o.pid === c.pid)), ...own.filter((c) => !exited.has(c.pid))];
   /** One write at a time, in the order the notes came. */
   let writing: Promise<void> = Promise.resolve();
   const note = (change: () => void): Promise<void> => {
@@ -368,9 +408,13 @@ function notesOf(
         own.push({ pid: id.pid, start: id.start, cmd: id.cmd, at: Date.now() });
         record.spawning = earlier.spawning;
       }
-      // A process of an earlier command's pid that this change started is not that command: it has gone.
-      record.commands = [...earlier.commands.filter((c) => !own.some((o) => o.pid === c.pid)), ...own];
+      record.commands = noted();
     }),
+    // Not written by itself: after a crash, a start finds that the process of the pid has gone.
+    noteExit: (pid) => {
+      exited.add(pid);
+      if (!ended) record.commands = noted();
+    },
     end: () => {
       ended = true;
       // One taken over from an earlier change may still be about to start.
@@ -402,11 +446,18 @@ export function journalFileOk(
   return (st.mode & 0o077) === 0 && (uid === undefined || st.uid === uid);
 }
 
-/** A file's record as one of ours wrote it, else null. Nothing of what it says is trusted before this. */
-function parseRecord(file: string): ServerEditRecord | null {
+const isMissing = (err: unknown): boolean => ["ENOENT", "ENOTDIR"].includes(String((err as NodeJS.ErrnoException)?.code));
+
+/**
+ * A file's record as one of ours wrote it, else null. Nothing of what it says is trusted before this. `st`: the file as just
+ * looked at. Throws when it could not be read: that says nothing about whose it is.
+ */
+function parseRecord(file: string, st: Pick<Stats, "size">): ServerEditRecord | null {
+  if (st.size > FILE_MAX_BYTES) return null;
+  const text = readTextNoFollow(file, { maxBytes: FILE_MAX_BYTES });
   let v: unknown;
   try {
-    v = JSON.parse(readTextNoFollow(file, { maxBytes: FILE_MAX_BYTES }));
+    v = JSON.parse(text);
   } catch {
     return null;
   }
@@ -416,6 +467,7 @@ function parseRecord(file: string): ServerEditRecord | null {
   if (v.old !== null && !isValidMcpServerName(v.name)) return null;
   // `user` belongs to no folder; the other two only to an absolute one.
   if (v.scope === "user" ? v.cwd !== null : typeof v.cwd !== "string" || !path.isAbsolute(v.cwd)) return null;
+  if (!(v.home === undefined || typeof v.home === "string")) return null;
   if (!(isObj(v.old) || (v.old === null && v.version === 2)) || !(v.ended === undefined || v.ended === true)) return null;
   if (!isObj(v.writer) || !Number.isInteger(v.writer.pid) || (v.writer.pid as number) <= 0) return null;
   const { start, cmd } = v.writer;
@@ -456,6 +508,8 @@ interface Seen<R> {
   id: string | null;
   mtimeMs: number;
   record: R | null;
+  /** It is there and could not be read, so it may be any server's. Never remembered: the next look reads it again. */
+  unread?: true;
 }
 
 /** The same name holds the same file, unchanged, only while this is: an edit writes each file once, under a new name. */
@@ -479,20 +533,25 @@ function readRecord(file: string, full: boolean): Seen<Outline> {
   let st: Stats;
   try {
     st = lstatSync(file);
-  } catch {
-    return { file, id: null, mtimeMs: 0, record: null };
+  } catch (err) {
+    return { file, id: null, mtimeMs: isMissing(err) ? 0 : Infinity, record: null, ...(isMissing(err) ? {} : { unread: true as const }) };
   }
   if (!journalFileOk(st)) return { file, id: null, mtimeMs: 0, record: null };
   const id = idOf(st);
   const seen = { file, id, mtimeMs: st.mtimeMs };
-  if (full) return { ...seen, record: parseRecord(file) };
   const known = envelopes.get(file);
-  if (known?.id === id) return { ...seen, record: known.envelope };
-  const record = parseRecord(file);
+  if (!full && known?.id === id) return { ...seen, record: known.envelope };
+  let record: ServerEditRecord | null;
+  try {
+    record = parseRecord(file, st);
+  } catch (err) {
+    return isMissing(err) ? { file, id: null, mtimeMs: 0, record: null } : { ...seen, record: null, unread: true };
+  }
+  if (full) return { ...seen, record };
   const envelope: Envelope | null = record && {
     version: record.version, harnessId: record.harnessId, scope: record.scope, cwd: record.cwd, repo: record.repo, name: record.name,
     writer: record.writer, commands: record.commands, spawning: record.spawning ?? null, at: record.at,
-    ...(record.ended ? { ended: true as const } : {}), holds: record.old === null ? "command" : "entry",
+    ...(record.ended ? { ended: true as const } : {}), ...(record.home === undefined ? {} : { home: record.home }), holds: record.old === null ? "command" : "entry",
   };
   envelopes.set(file, { id, envelope });
   return { ...seen, record: envelope };
@@ -501,13 +560,16 @@ function readRecord(file: string, full: boolean): Seen<Outline> {
 /**
  * The server a record is of: several files of one key are edits of one server, of which the newest counts. A local server is the
  * account's for the repository (for the folder, when the repository could not be told), a repository's own the folder's alone.
+ * An account is the folder it keeps its servers in, where the file says it.
  */
-const keyOf = (r: Outline): string =>
-  JSON.stringify(r.scope === "user" ? [r.harnessId, "user", r.name] : r.scope === "local" ? [r.harnessId, "local", r.repo ?? r.cwd, r.name] : ["project", r.cwd, r.name]);
+const keyOf = (r: Outline): string => {
+  const account = r.home ?? r.harnessId;
+  return JSON.stringify(r.scope === "project" ? ["project", r.cwd, r.name] : [account, r.scope, r.scope === "user" ? null : (r.repo ?? r.cwd), r.name]);
+};
 
 /**
  * Every file of ours with its record, oldest edit first. Two edits in the same millisecond are told apart by when their file
- * was written, and only then by its random name.
+ * was written, and only then by its random name. Throws `UnreadServerEdits` when the folder is there and could not be listed.
  */
 function readAll(dataDir: string, full: true): Seen<ServerEditRecord>[];
 function readAll(dataDir: string, full: false): Seen<Envelope>[];
@@ -530,11 +592,13 @@ function newestOf<R extends Outline>(all: Seen<R>[], holdsEntry: (record: R) => 
 
 function listFiles(dataDir: string): string[] {
   const dir = folderOf(dataDir);
-  if (!isPlainDirBelow(dataDir, dir)) return [];
   try {
+    lstatSync(dir);
+    if (!isPlainDirBelow(dataDir, dir)) return [];
     return readdirSync(dir).filter((n) => FILE_RE.test(n)).sort().map((n) => path.join(dir, n));
-  } catch {
-    return [];
+  } catch (err) {
+    if (isMissing(err)) return [];
+    throw new UnreadServerEdits(dir);
   }
 }
 
@@ -569,27 +633,42 @@ export interface RecoverDeps extends WaitDeps {
 /**
  * What changes of servers left behind (`LeftoverEdit.kind`): of the files with an entry one per server, its newest. A user's server of these accounts; a
  * local one of these accounts and of one of these repositories (`repos`, keys Claude files a repository's servers under) or
- * folders; a repository's own of one of these folders, whichever account's edit left it. Not a change this process still has
- * under way: between its remove and its add the name is missing on purpose.
+ * folders, and one whose repository could not be told in any folder (`ranIn`): no other list would show it; a repository's own of
+ * one of these folders, whichever account's edit left it. Not a change this process still has under way: between its remove and
+ * its add the name is missing on purpose. A file that cannot be read now is left out: a later look shows it.
  */
 export function leftoverServerEdits(dataDir: string, harnessIds: readonly string[], folders: readonly string[], repos: readonly string[] = []): LeftoverEdit[] {
-  const all = readAll(dataDir, false);
+  let all: Seen<Envelope>[];
+  try {
+    all = readAll(dataDir, false);
+  } catch {
+    return [];
+  }
   const newest = newestOf(all, (r) => r.holds === "entry");
   return all.flatMap(({ file, record: r }) => {
     if (!r || (r.holds === "entry" && newest.get(keyOf(r)) !== file) || underWay.has(file)) return [];
-    const ours = r.scope === "project"
+    const here = r.scope === "project"
       ? r.cwd !== null && folders.includes(r.cwd)
       : harnessIds.includes(r.harnessId) && (r.scope === "user" || [...folders, ...repos].includes(r.repo!) || folders.includes(r.cwd!));
-    return ours ? [{ kind: r.holds === "command" ? "command" : r.ended ? "taken-over" : "edit", harnessId: r.harnessId, scope: r.scope, name: r.name, file }] : [];
+    const anywhere = !here && r.scope === "local" && r.repo === null && r.holds === "entry" && folders.length > 0 && harnessIds.includes(r.harnessId);
+    if (!here && !anywhere) return [];
+    return [{
+      kind: r.holds === "command" ? "command" : r.ended ? "taken-over" : "edit", harnessId: r.harnessId, scope: r.scope, name: r.name, file,
+      ...(r.home === undefined ? {} : { home: r.home }), ...(anywhere ? { ranIn: r.cwd! } : {}),
+    }];
   });
 }
 
-/** Whether a record is of the server `a` names (`keyOf`); a local one also when it ran in the same folder, as a file from before `repo` was written did. */
+/**
+ * Whether a record is of the server `a` names (`keyOf`); a local one also when it ran in the same folder, as a file from before
+ * `repo` was written did. An account's own copies stay its own when its folder was changed, and another account that keeps its
+ * servers in the same folder changes the same ones.
+ */
 function sameServer(r: Envelope, a: ServerKey): boolean {
   if (r.scope !== a.scope || r.name !== a.name) return false;
   const cwd = a.cwd ?? null;
   if (r.scope === "project") return r.cwd === cwd;
-  if (r.harnessId !== a.harnessId) return false;
+  if (r.harnessId !== a.harnessId && (r.home === undefined || r.home !== a.home)) return false;
   return r.scope === "user" || (r.repo !== null && r.repo === repoKeyOf("local", cwd, a.repo)) || r.cwd === cwd;
 }
 
@@ -598,9 +677,16 @@ function sameServer(r: Envelope, a: ServerKey): boolean {
  */
 export type SettledEdits = ReadonlySet<string>;
 
-/** What earlier changes left of this server; not one this process still has under way. */
-const leftOf = (dataDir: string, a: ServerKey): (Seen<Envelope> & { record: Envelope })[] =>
-  readAll(dataDir, false).filter((s): s is Seen<Envelope> & { record: Envelope } => s.record !== null && !underWay.has(s.file) && sameServer(s.record, a));
+/**
+ * What earlier changes left of this server; not one this process still has under way. Throws `UnreadServerEdits` when a file could
+ * not be read: it may be this server's, and taken for nothing, its old entry would come back at a start after a Remove.
+ */
+function leftOf(dataDir: string, a: ServerKey): (Seen<Envelope> & { record: Envelope })[] {
+  const all = readAll(dataDir, false).filter((s) => !underWay.has(s.file));
+  const unread = all.find((s) => s.unread);
+  if (unread) throw new UnreadServerEdits(unread.file);
+  return all.filter((s): s is Seen<Envelope> & { record: Envelope } => s.record !== null && sameServer(s.record, a));
+}
 
 /** Whether a command of this file was about to start when its core stopped. A file of an edit that ended in this process has none. */
 const spawningOf = (s: { file: string; record: Envelope }): number | null => (endedHere.has(s.file) ? null : (s.record.spawning ?? null));
@@ -609,19 +695,26 @@ const spawningOf = (s: { file: string; record: Envelope }): number | null => (en
  * Before a change of a server: waits until no command of its earlier changes can still run, and ends one that takes
  * longer than such a command gets from its own start (`commandWaitMs`), through `endVerified`. The user has decided about the
  * server again, so what such a command would still do is out of date. Call it before the account's lock is taken: it may take
- * that long. The files it could settle are the answer; nothing is dropped here. Never rejects.
+ * that long. The files it could settle are the answer; nothing is dropped here. Never rejects: what could not be read settles
+ * nothing, and the change is refused where it asks again (`serverEditsRunning`).
  */
 export async function settleServerEdits(deps: JournalDeps, a: ServerKey): Promise<SettledEdits> {
   const settled = new Set<string>();
-  await Promise.all(leftOf(deps.dataDir, a).map(async (seen) => {
+  let left: ReturnType<typeof leftOf>;
+  try {
+    left = leftOf(deps.dataDir, a);
+  } catch {
+    return settled;
+  }
+  await Promise.all(left.map(async (seen) => {
     await sleep(spawnLeftMs(spawningOf(seen), deps));
-    const left = await commandsLeft(seen.record.commands, deps, (c) => leftMs(c.at, deps)).catch(() => seen.record.commands);
-    if (left.length === 0 && seen.id !== null) settled.add(seen.id);
+    const running = await commandsLeft(seen.record.commands, deps, (c) => leftMs(c.at, deps)).catch(() => seen.record.commands);
+    if (running.length === 0 && seen.id !== null) settled.add(seen.id);
   }));
   return settled;
 }
 
-/** What of a server's earlier changes may still run right now, without waiting for it. `settled`: the files looked at before. */
+/** What of a server's earlier changes may still run right now, without waiting for it. `settled`: the files looked at before. Throws `UnreadServerEdits`. */
 export async function serverEditsRunning(
   deps: JournalDeps, a: ServerKey, settled: SettledEdits = new Set(),
 ): Promise<{ commands: RecordedCommand[]; spawning: number | null }> {
@@ -636,10 +729,16 @@ export async function serverEditsRunning(
 /**
  * What is stored for this server is what the user decided last, and an old entry an earlier edit left behind must not come back
  * at the next start. Changes still under way keep theirs. Ask `serverEditsRunning` first: a file whose command may still run is
- * the only trace of it. How many files with an entry went. Never throws.
+ * the only trace of it. How many files with an entry went. `repoUnknown`: the copies of that name whose repository could not be
+ * told go too, for a Remove of one the list shows (`LeftoverEdit.ranIn`). Throws `UnreadServerEdits`, with nothing dropped.
  */
-export function dropServerEdits(dataDir: string, a: ServerKey): number {
+export function dropServerEdits(dataDir: string, a: ServerKey, o: { repoUnknown?: boolean } = {}): number {
   const left = leftOf(dataDir, a);
+  if (o.repoUnknown === true && a.scope === "local") {
+    const known = new Set(left.map((l) => l.file));
+    left.push(...readAll(dataDir, false).filter((s): s is Seen<Envelope> & { record: Envelope } =>
+      s.record !== null && s.record.repo === null && s.record.cwd !== null && !underWay.has(s.file) && !known.has(s.file) && sameServer(s.record, { ...a, cwd: s.record.cwd })));
+  }
   for (const { file } of left) drop(file);
   return left.filter((l) => l.record.holds === "entry").length;
 }
@@ -648,11 +747,25 @@ export function dropServerEdits(dataDir: string, a: ServerKey): number {
  * The account was removed from Agetor: nothing would put its servers back any more (its own folder stays as it was, Agetor no
  * longer runs it), and their secrets do not wait for a start. Only a file whose command may still run stays until that one has
  * ended, or for the next start, which drops it then. A repository's own server is the folder's, so its copy stays for the next
- * start, which puts it back with another Claude account. Never throws.
+ * start, which puts it back with another Claude account. A put back or an edit of the account that is under way may write its file
+ * again, so they are looked at once more when it has let go of the account's lock. Never throws.
  */
-export function dropHarnessServerEdits(dataDir: string, harnessId: string, over: Omit<JournalDeps, "dataDir"> = {}): void {
-  const deps: JournalDeps = { dataDir, ...over };
-  for (const { file, id, record } of readAll(dataDir, false)) {
+export function dropHarnessServerEdits(dataDir: string, harnessId: string, over: Omit<JournalDeps, "dataDir"> & Pick<RecoverDeps, "lockAccount"> = {}): void {
+  const { lockAccount = withAccountConfigLock, ...rest } = over;
+  const deps: JournalDeps = { dataDir, ...rest };
+  dropEditsOf(deps, harnessId);
+  void lockAccount(harnessId, async () => dropEditsOf(deps, harnessId)).catch(() => undefined);
+}
+
+function dropEditsOf(deps: JournalDeps, harnessId: string): void {
+  let all: Seen<Envelope>[];
+  try {
+    all = readAll(deps.dataDir, false);
+  } catch {
+    // The next start finds an account it does not know, and drops them then.
+    return;
+  }
+  for (const { file, id, record } of all) {
     if (record?.harnessId !== harnessId || record.scope === "project" || underWay.has(file)) continue;
     const spawnMs = spawnLeftMs(spawningOf({ file, record }), deps);
     if (record.commands.length === 0 && spawnMs === 0) {
@@ -683,19 +796,29 @@ export async function recoverServerEdits(deps: RecoverDeps): Promise<void> {
     const settled = new Set<string>();
     /** Servers with a Remove's or an Add's command that may still run: what is stored says nothing yet. */
     const waiting = new Set<string>();
+    /** The newest file that could not be read: what is older than it may be out of date by it. */
+    const unread = all.reduce((at, s) => (s.unread ? Math.max(at, s.mtimeMs) : at), -Infinity);
     await Promise.all(all.map(async ({ file, id, record }) => {
       if (record === null || record.old !== null) return;
       if (await commandsOver(deps, record, file, log).catch(() => false)) {
         if (stillSame(file, id)) drop(file);
       } else waiting.add(keyOf(record));
     }));
-    for (const { file, id, record } of all) {
+    for (const { file, id, mtimeMs, record, unread: failed } of all) {
+      if (failed) {
+        log(`[agetor:claude-ext] ${path.basename(file)} in ${SERVER_EDITS_DIR} could not be read; the next start looks again`);
+        continue;
+      }
       if (!record) {
         log(`[agetor:claude-ext] ${path.basename(file)} in ${SERVER_EDITS_DIR} is not one of Agetor's server edits: left alone`);
         continue;
       }
       const { old } = record;
       if (old === null || newest.get(keyOf(record)) !== file || waiting.has(keyOf(record))) continue;
+      if (mtimeMs <= unread) {
+        log(`[agetor:claude-ext] the old entry of "${record.name}" is not put back now, for a newer file of a server change could not be read; it stays in ${file}`);
+        continue;
+      }
       const done = await recoverOne(deps, config, { file, id, record: { ...record, old } }).catch((err: unknown) => {
         log(`[agetor:claude-ext] the server "${record.name}" could not be put back after an edit that stopped half way (${err instanceof Error ? err.name : "unknown error"}); its old entry stays in ${file}`);
         return false;
@@ -718,7 +841,7 @@ async function commandsOver(deps: RecoverDeps, record: ServerEditRecord, file: s
   if (await writerLives(record.writer, deps.table ?? systemProcessTable())) return false;
   // A command that was about to start when its core stopped has no pid written: it may run, and may still change what is stored.
   await sleep(spawnLeftMs(record.spawning ?? null, deps));
-  if ((await commandsLeft(record.commands, deps, () => deps.commandWaitMs ?? COMMAND_WAIT_MS)).length === 0) return true;
+  if ((await commandsLeft(record.commands, deps, (c) => leftMs(c.at, deps))).length === 0) return true;
   log(record.old === null
     ? `[agetor:claude-ext] a command that adds or removes the server "${record.name}" may still run, and could not be ended; the next start looks again (${file})`
     : `[agetor:claude-ext] a command of an edit of "${record.name}" that stopped half way may still run, and could not be ended; its old entry stays in ${file}, and the next start looks again`);
@@ -749,10 +872,15 @@ async function recoverOne(
     drop(file);
     return true;
   }
+  if (record.home !== undefined && record.home !== serversHomeOf(harness)) {
+    // What is missing there is missing there: in the folder the account has now, the entry would be a server nobody added.
+    log(`[agetor:claude-ext] the account of an edit of "${record.name}" that stopped half way keeps its servers in another folder now; its old entry stays in ${file}`);
+    return false;
+  }
   const exists = deps.folderExists ?? taskDirLexists;
   const repo = await repoOfRecord(record, config, exists);
   if (repo === undefined) {
-    log(`[agetor:claude-ext] the repository of an older edit of "${record.name}" that stopped half way cannot be told, for the folder it ran in is gone; its old entry stays in ${file}`);
+    log(`[agetor:claude-ext] the repository of an edit of "${record.name}" that stopped half way cannot be told, for the folder it ran in is gone or git could not say it; its old entry stays in ${file}`);
     return false;
   }
   // A local server lives under the repository's main checkout, whichever worktree the edit ran in: gone only with it.
@@ -773,7 +901,9 @@ async function recoverOne(
       log(`[agetor:claude-ext] the server "${record.name}" was removed or changed while this start looked at it; it is left as it is`);
       return;
     }
-    if ((await config.readStoredServer(harness, record.scope, record.name, cwd)) !== null) {
+    // Under the repository of the edit, never one asked for again: git may not say it now, and the entry would look missing.
+    const stored = (): Promise<unknown> => config.readStoredServer(harness, record.scope, record.name, cwd, record.scope === "local" ? home : undefined);
+    if ((await stored()) !== null) {
       drop(file);
       dropped = true;
       return;
@@ -783,6 +913,7 @@ async function recoverOne(
     const res = await deps.cli.run(harness, {
       beforeSpawn: notes.noteSpawning,
       onSpawn: notes.noteCommand,
+      onExit: notes.noteExit,
       args: ["mcp", "add-json", record.name, "-", "--scope", record.scope],
       stdin: JSON.stringify(record.old),
       ...(cwd === undefined ? {} : { cwd }),
@@ -794,7 +925,7 @@ async function recoverOne(
     });
     // Stopped before it answered: a stored name tells it was done, since that command can only add. A missing one tells nothing
     // yet, for the stopped command may still store it: the file stays, and the next start looks again.
-    if (res.ok || (await config.readStoredServer(harness, record.scope, record.name, cwd)) !== null) {
+    if (res.ok || (await stored()) !== null) {
       log(`[agetor:claude-ext] the server "${record.name}" was put back as it was before an edit that stopped half way; a sign-in or client secret it had must be given again`);
       drop(file);
       restored = dropped = true;
@@ -811,18 +942,18 @@ async function recoverOne(
 /**
  * The key a record's server is filed under (`ServerEditRecord.repo`). A file from before it was written (version 1), or of an edit
  * that could not tell it, holds only the folder the edit ran in: a local server's repository is worked out from it as an edit does
- * now, and is not known (undefined) when that folder is gone or cannot be looked at, for then the file would be judged by a
- * folder its entry never lived in.
+ * now, and is not known (undefined) when that folder is gone or cannot be looked at, or git cannot say it, for then the file would
+ * be judged by a folder its entry never lived in. The list shows such a copy in every task of the account (`LeftoverEdit.ranIn`).
  */
 async function repoOfRecord(
   record: ServerEditRecord, config: Pick<ConfigRead, "resolveRepoRoots">, exists: (folder: string) => Promise<boolean | null>,
 ): Promise<string | null | undefined> {
   if (record.scope !== "local" || record.cwd === null || (record.version !== 1 && record.repo !== null)) return record.repo;
   if ((await exists(record.cwd)) !== true) return undefined;
-  const roots = await config.resolveRepoRoots(record.cwd).then((r) => r, () => undefined);
-  if (roots === undefined) return undefined;
+  const repo = await config.resolveRepoRoots(record.cwd, { known: true }).catch(() => "unknown" as const);
+  if (repo === "unknown") return undefined;
   // Not in a repository: Claude files it under the folder itself.
-  return roots?.main ?? record.cwd;
+  return isRepository(repo) ? repo.main : record.cwd;
 }
 
 const sleep = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());

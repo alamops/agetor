@@ -499,11 +499,11 @@ export type SettingsUndoResponse = ExtOk & Pick<ExtChangeResult, "mirrored" | "k
 
 /** An edit of a settings file: a rule, folder, hook or skill switch. */
 export interface ExtSettingsResult extends ExtChangeResult {
-  /** False: the file already said so, and nothing was written. */
+  /** False only when no account was changed. In a stack the first account can have had it already while another one got it now. */
   changed: boolean;
-  /** For `/claude-ext/settings/undo`; null when nothing was written. */
+  /** For `/claude-ext/settings/undo`; null when there is nothing to undo. */
   backupId: string | null;
-  /** The file that was edited. */
+  /** The settings file the change is made in: in a stack the first account's, also when that one said so already. */
   path: string;
   /**
    * True only when every account of the stack has the change now. False for a backup account's own change, for a stack that
@@ -1279,6 +1279,54 @@ function isSecretName(name: string): boolean {
   return at >= 0 && !OFF_WORDS.has(words[0]!) && !words.slice(at + 1).some((w) => ORDINARY_TAIL.has(w));
 }
 
+/** Words of a name that hold a secret's word and are none, whatever stands around them. */
+const ORDINARY_WORD_RE = /^(?:key(?:board|map|binding|stroke|word|frame|down|up|press|pad|note)|hotkey|monkey|donkey|turkey|tokeni[sz]\w*)s?$/;
+/** Words that make `token` a number of tokens (`MAX_TOKENS`, `tokenLimit`), and those that do it only for `tokens` (`input_tokens`). */
+const COUNT_WORDS: ReadonlySet<string> = new Set(["max", "min", "num", "number", "count", "limit", "total", "budget", "usage", "used", "remaining", "size", "length"]);
+const PART_WORDS: ReadonlySet<string> = new Set(["input", "output", "prompt", "completion", "thinking", "reasoning", "context", "cached"]);
+
+/** The words of a name (split at `_`, `-`, `.` and capitals, and without a number at their end: `apiKey2`) that do not plainly speak of no secret. */
+function secretWordsOf(name: string): string[] {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).map((w) => w.replace(/\d{1,9}$/, "")).filter(Boolean);
+  const counts = words.some((w) => COUNT_WORDS.has(w));
+  const parts = words.some((w) => PART_WORDS.has(w));
+  return words.filter((w) => !ORDINARY_WORD_RE.test(w) && !(w === "token" && counts) && !(w === "tokens" && (counts || parts)));
+}
+
+/** A name that is set in the environment: read as widely as `isSecretName` does, without the words that are plainly no secret's (`MAX_TOKENS`, `TOKENIZERS_PARALLELISM`). */
+const isSecretVariable = (name: string): boolean => isSecretName(secretWordsOf(name).join("_"));
+
+/** Whole words that make a name in code a secret's, besides `SECRET_PARTS` and a `key` (`isSecretInCode`). */
+const SECRET_CODE_WORD_RE = /^(?:tokens?|secrets?|passwords?|passwd|passphrase|credentials?|authorization|cookies?|(?:api|access|auth|secret|private)keys?|(?:api|access|auth|bearer)tokens?|clientsecret)$/;
+/** What stands before `key` when it is no secret: how something is sorted, stored or found, a key to press, a public one. */
+const KEY_KINDS: ReadonlySet<string> = new Set([
+  "sort", "order", "group", "primary", "foreign", "unique", "composite", "natural", "partition", "range", "hash", "cache", "storage", "map", "dict", "object",
+  "json", "row", "column", "item", "entry", "node", "list", "field", "index", "search", "lookup", "query", "filter", "config", "setting", "settings", "option", "prop",
+  "property", "state", "data", "type", "event", "route", "tag", "label", "message", "translation", "locale", "i18n", "idempotency", "dedupe", "dedup", "bucket", "file",
+  "first", "last", "next", "prev", "previous", "current", "selected", "active", "default", "old", "new", "parent", "child", "left", "right", "any", "each",
+  "hot", "shortcut", "arrow", "enter", "escape", "shift", "ctrl", "control", "alt", "meta", "cmd", "command", "tab", "space", "delete", "function", "modifier",
+  "public", "publishable",
+]);
+/** What else a value in code is, when one of these stands after the secret's word: `passwordField`, `tokenPrefix`. */
+const CODE_TAIL: ReadonlySet<string> = new Set([
+  ...[...ORDINARY_TAIL].filter((w) => w !== "id"), "endpoint", "field", "label", "prefix", "placeholder", "selector", "format", "algorithm", "ttl", "expiry", "event", "code",
+]);
+
+/**
+ * A name in code (`const apiKey = "…"`, `headers.set("X-Api-Key", "…")`, `{'TOKEN': '…'}`), where most names are no setting: it is
+ * a secret's only by a whole word of it. `key` counts after another word that does not say what kind of key it is (`apiKey`,
+ * `STRIPE_KEY`; not `key`, `sortKey`). A name in capitals is a setting's, so there any word before it will do (`AZURE_STORAGE_KEY`).
+ */
+function isSecretInCode(name: string): boolean {
+  const words = secretWordsOf(name);
+  const capitals = !/[a-z]/.test(name);
+  const at = words.findIndex((w, i) => SECRET_CODE_WORD_RE.test(w) || SECRET_PARTS.has(w) || (/^keys?$/.test(w) && i > 0 && (capitals || !KEY_KINDS.has(words[i - 1]!))));
+  return at >= 0 && !OFF_WORDS.has(words[0]!) && !words.slice(at + 1).some((w) => CODE_TAIL.has(w));
+}
+
+/** `credentials: "include"` and the like say how to log in, and are no secret. */
+const isLoginChoice = (name: string, value: string): boolean => /^(?:credentials|auth)$/i.test(name) && /^\\{0,8}["'`]?(?:include|omit|same-origin|none)\\{0,8}["'`]?$/.test(value);
+
 /** Keys whose every value is secret, whatever it is called. */
 const SECRET_MAP_KEY_RE = /^(?:headers|http_?headers|env|environment)$/i;
 const FLAG_RE = /^--?[\w.-]+$/;
@@ -1443,17 +1491,25 @@ function maskUrl(url: string, onSecret: OnSecret): string {
   return scheme + user + host + maskedPath + (query === "" ? "" : `?${maskedQuery}`) + (fragment.length > 1 ? `#${mask(fragment.slice(1), onSecret)}` : fragment);
 }
 
-/** A value: quoted, or a run of characters where one or more `;` count only before another one, so the `;` that ends a shell command stays out. */
-const VALUE = `"[^"]*"|'[^']*'|(?:[^\\s"'\`;]|;+(?=[^\\s"'\`;]))+`;
+/** A value in quotes, which may be escaped themselves, in a line inside a line (`\\"v\\"`). Where it really ends, `valueEnd` says. */
+const QUOTED_VALUE = `"[^"]*"|'[^']*'|\\\\{1,8}"[^"]*\\\\"|\\\\{1,8}'[^']*\\\\'`;
+/** What begins another name and value, the two apart: a command that sets one, a flag, a header's name. A `&&` right before it ends a value. */
+const NEXT_PAIR = "(?:(?:export|setx?(?:\\.exe)?|setenv|env|Set-Item|New-Item|Set-Content|si|ni|sc|--?[A-Za-z][\\w.-]{0,100}|[\\w-]{1,100}:)\\s)";
+/**
+ * The start of a value, as far as it is sure (`valueEnd` reads on): quoted, or a run of characters where one or more `;` count
+ * only before another one, so the `;` that ends a shell command stays out; and so does an `&&` or `||` before a space or the
+ * next pair. The backslash of an escaped quote is not part of it: masked, it would change how the rest reads.
+ */
+const VALUE = `${QUOTED_VALUE}|(?:[^\\s"'\`;&|\\\\]|\\\\(?!\\\\{0,8}["'])|;+(?=[^\\s"'\`;])|[&|](?!&\\s|&?$|\\|\\s|[&|]${NEXT_PAIR}))+`;
 const BEFORE = `(^|[\\s"'\`([{,;&])`;
 /** Between a flag and its value: `=`, spaces, or `","` in printed JSON arguments. After the last two, `--…` is the next flag. */
 const SEPARATOR = `=|(?:\\s+|["']\\s*,\\s*["'])(?!--)`;
 const TEXT_URL_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"'`<>]+/gi;
 const TEXT_AUTH_RE = /\b(Bearer|Basic)(\s+)([^\s"'`,]{8,})/gi;
-/** As in `VALUE`, the `;`s a credential ends with are not part of it. (Not in `TEXT_AUTH_RE`: JSC runs that form slowly.) */
-function withoutEndingSemicolons(value: string): string {
+/** As in `VALUE`, the `;`s a credential ends with are not part of it, nor is the backslash of an escaped quote behind it. (Not in the patterns: JSC runs that form slowly.) */
+function withoutEnding(value: string, signs: string): string {
   let end = value.length;
-  while (end > 0 && value[end - 1] === ";") end -= 1;
+  while (end > 0 && signs.includes(value[end - 1]!)) end -= 1;
   return value.slice(0, end);
 }
 /** The name must be a secret's before the value is taken: a harmless `a=b;TOKEN=c` would otherwise swallow the next pair. */
@@ -1469,45 +1525,141 @@ const TEXT_FLAG_RE = new RegExp(`${BEFORE}(--?${SECRET_AHEAD("[\\w.-]")}[\\w.-]{
 const TEXT_HEADER_RE = new RegExp(`${BEFORE}(-H|--header)(${SEPARATOR}|(?=[\\w-]{1,100}:))(${VALUE})`, "g");
 const TEXT_ENV_RE = new RegExp(`${BEFORE}(-e|--env)(${SEPARATOR}|(?=[A-Za-z_]\\w{0,100}=))((?:[A-Za-z_]\\w{0,100}=)?(?:${VALUE}))`, "g");
 const TEXT_USER_RE = new RegExp(`${BEFORE}(-u|--user)(${SEPARATOR}|(?=[^\\s"'\`-]))(${VALUE})`, "g");
-const TEXT_ASSIGN_RE = new RegExp(`${BEFORE}(${SECRET_AHEAD("\\w")}[A-Za-z_]\\w{0,100})=(${VALUE})`, "gi");
+const SECRET_NAME = `${SECRET_AHEAD("\\w")}[A-Za-z_]\\w{0,100}`;
+/** The same with dashes, as a header's name has them. Only where quotes or a colon say where the name ends. */
+const SECRET_HEADER = `${SECRET_AHEAD("[\\w-]")}[A-Za-z_][\\w-]{0,100}`;
+/** `NAME=value` as a shell line writes it. A value that is masked up to a `&` or `|` was read by `TEXT_CMD_SET_RE`, which knows where it ends. */
+const TEXT_ASSIGN_RE = new RegExp(`${BEFORE}(${SECRET_NAME})=(?!${EXT_MASK}[&|])(${VALUE}|(?=\\\\{0,8}["'\`][^\\s"'\`])[\\s\\S])`, "gi");
+/**
+ * The same in a line of PowerShell, Python, Node or Ruby: the name behind `$env:`, `process.env.` or `${env:`, or in
+ * `os.environ["…"]`, and, before a value in quotes, with spaces around the `=` and with `||=`, `??=`, `+=` or `:=`. After a `$`, `.`
+ * or `:`, `==` is a package's version (`zope.password==4.4`) or a comparison. Here and below only the first character of the
+ * value is matched: where it ends is read when the name is a secret's (`valueEnd`).
+ */
+const TEXT_CODE_RE = new RegExp(
+  `(^|[\\s"'\`([{,;&]|[$.:](?![A-Za-z_]\\w{0,100}==))(${SECRET_NAME}|${SECRET_HEADER}(?=\\\\{0,8}["']\\]))((?:\\\\{0,8}["']\\])?\\}?(?:=|\\s*(?:[:+]|\\|\\||\\?\\?)?=\\s*(?=\\\\{0,8}["'\`])))([^\\s=])`, "gi");
+/** What stands before a name that is set in the environment: `process.env.`, `$env:`, `os.environ["`, `ENV["`. */
+const ENV_BEFORE_RE = /(?:^|[^a-z])env(?:iron)?(?:[.:]|\[\s{0,3}\\{0,8}["'])$/i;
+/** What stands before a bare `key` that is a secret all the same: `config.api.key`. */
+const KEY_OWNER_RE = /(?:^|[^a-z])(?:api|access|private|secret|signing|encryption)\.$/i;
+/**
+ * A command that takes the name and the value as two words: `setx NAME value` (Windows), `setenv NAME value` (csh), `set -gx NAME
+ * value` (fish), `Set-Item env:NAME value` (PowerShell).
+ */
+const TEXT_SET_RE = new RegExp(
+  `${BEFORE}((?:setx(?:\\.exe)?\\s+(?:/\\w+\\s+)?|setenv\\s+|set\\s+(?:-\\w{1,9}|--export)\\s+|(?:Set-Item|New-Item|Set-Content|si|ni|sc)\\s+(?:-(?:Literal)?Path\\s+)?["']?env:[\\\\/]?)["']?)(${SECRET_NAME})(["']?\\s+(?:-Value\\s+)?)([^\\s-])`, "gi");
+/** `set "NAME=value"`, `export 'NAME=value'`: the quotes are around both, so the value may have spaces. */
+const TEXT_SET_QUOTED_RE = new RegExp(`${BEFORE}((?:set|export)\\s+)(\\\\{0,8}["'])(${SECRET_NAME})=((?:(?!\\3)[\\s\\S])*)`, "gi");
+/** `set NAME=value` in a line of `cmd`, quoted whole or not (`cmd /c "set …"`). The value goes on to the next command: `cmdValueEnd`. */
+const TEXT_CMD_SET_RE = new RegExp(`(^\\s*|[&(|]\\s*|/[ck]\\s+(\\\\{0,8}["'])?)(set\\s+)(${SECRET_NAME})=([^\\s&|])`, "gi");
+/** A call that sets a name to a value: `SetEnvironmentVariable("NAME", "value")`, `os.environ.setdefault('NAME', 'value')`, `headers.set(…)`. */
+const TEXT_CALL_RE = new RegExp(
+  `\\b((?:set|put|add)\\w{0,40}\\(\\s{0,9}\\\\{0,8}["'])(${SECRET_AHEAD("[\\w-]")}[\\w-]{1,100})(\\\\{0,8}["']\\s*,\\s*)(?=\\\\{0,8}["'\`])([\\s\\S])`, "gi");
+/** A pair of a map as Python, Node, PHP or Ruby write it, its value in quotes and its name in quotes or bare: `{'NAME':'value'}`, `{NAME:"value"}`, `'NAME' => 'value'`, or PowerShell: `@{'NAME'='value'}`. */
+const TEXT_PAIR_RE = new RegExp(`(^|[\\s{,([])((?:\\\\{0,8}["'])?)(${SECRET_HEADER})(\\2\\s*(?::|=>?)\\s*)(?=\\\\{0,8}["'\`])([\\s\\S])`, "gi");
 /** `Name: value`. With no space after the colon only a long value counts: `keycloak:24.0` is an image, not a header. */
 const TEXT_NAMED_RE = new RegExp(
   `${BEFORE}(${SECRET_AHEAD("[\\w-]")}[\\w-]{1,100})(\\s*:(?:\\s+|(?=[^\\s"'\`]{16})))((?:(?:Bearer|Basic|Token|Digest)\\s+)?(?:${VALUE}))`, "gi");
 /** The start of a JSON property with a text value, at any depth of escaping (`\\"key\\":\\"value\\"`). */
 const TEXT_JSON_RE = /(\\{0,63})"([^"\\\n]{1,100})\1"\s*:\s*\1"/g;
 
+/** The start of a map or list whose every value is secret, as JSON at any depth of escaping or as code writes it: `"env":{`, `env:{`, `headers={`, `-Headers @{`. */
+const TEXT_SECRET_MAP_RE = /(?:(\\{0,63}["'])|^|[^\w])(?:headers|http_?headers|env|environment)\1(?:\s*(?::|=>?)\s*@?|\s+@(?=\{))(?=[[{])/gi;
+/** What may stand in such a map outside its quotes: signs and spaces, another map taken in whole (`...process.env`, `**os.environ`), a number, a word. */
+const MAP_WORD_RE = /[\s,:;]+|=>?|[[{]|[\]}]|(?:\.{3}|\*\*)[\w$.]+|-?\d[\w.+-]*|[A-Za-z_$][\w$.-]*/y;
+const MAP_QUOTE_RE = /\\{0,63}["'`]/y;
+
 /** What follows "token:" in a sentence and not in a header: a word ("expired"), a status number, a variable's name, or an address, which has been masked already. */
 const PROSE_RE = /^(?:[A-Za-z]?[a-z]{1,14}[.,;:!?)]*|\d{1,3}[.,;:)]*|[A-Z]+(?:_[A-Z]+)+[.,;:)]*|[a-z][a-z0-9+.-]*:\/\/.*)$/;
 
-/** Masks the text values of secret-named JSON properties. The closing quote is the one escaped as deep as the opening one. */
+/** Where a text that began at `start`, after a `quote` with `depth` backslashes before it, ends: before the quote escaped as deep, or at the end. */
+function jsonTextEnd(text: string, start: number, depth: number, quote = '"'): number {
+  let slashes = 0;
+  for (let i = start; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === "\\") {
+      slashes += 1;
+      continue;
+    }
+    if (c === quote && slashes % (2 * (depth + 1)) === depth) return i - depth;
+    slashes = 0;
+  }
+  return text.length;
+}
+
+/** Masks the text values of secret-named JSON properties. */
 function maskJsonProperties(text: string, onSecret: OnSecret): string {
   let out = "";
   let done = 0;
   TEXT_JSON_RE.lastIndex = 0;
   for (let m = TEXT_JSON_RE.exec(text); m; m = TEXT_JSON_RE.exec(text)) {
-    if (!isSecretName(m[2]!)) {
-      // Go on inside the value: it may hold escaped JSON of its own.
+    if (!isSecretName(m[2]!) || m[2]!.includes(EXT_MASK)) {
+      // Go on inside the value: it may hold escaped JSON of its own. (A name with a mask in it is the end of a masked value.)
       continue;
     }
-    const depth = m[1]!.length;
     const start = m.index + m[0].length;
-    let end = text.length;
-    let slashes = 0;
-    for (let i = start; i < text.length; i += 1) {
-      const c = text[i];
-      if (c === "\\") {
-        slashes += 1;
-        continue;
-      }
-      if (c === '"' && slashes % (2 * (depth + 1)) === depth) {
-        end = i - depth;
-        break;
-      }
-      slashes = 0;
-    }
-    out += text.slice(done, start) + mask(text.slice(start, end), onSecret);
+    const end = jsonTextEnd(text, start, m[1]!.length);
+    const value = text.slice(start, end);
+    out += text.slice(done, start) + (isLoginChoice(m[2]!, value) ? value : mask(value, onSecret));
     done = end;
     TEXT_JSON_RE.lastIndex = end;
+  }
+  return out + text.slice(done);
+}
+
+/**
+ * Masks every value in an `env` or `headers` map wherever it stands in a word (`--config={"env":{"FOO":"bar"}}`), as `maskAll` does
+ * for a map of its own, also when its names are bare or in single quotes (`{env:{FOO:'bar'}}`). Read once and forward; it stops
+ * where the text is no such map, so a sentence that only names `"env": {` stays readable.
+ */
+function maskTextMaps(text: string, onSecret: OnSecret): string {
+  const after = (i: number): string => {
+    while (/\s/.test(text[i] ?? "")) i += 1;
+    return text[i] ?? "";
+  };
+  let out = "";
+  let done = 0;
+  TEXT_SECRET_MAP_RE.lastIndex = 0;
+  for (let m = TEXT_SECRET_MAP_RE.exec(text); m; m = TEXT_SECRET_MAP_RE.exec(text)) {
+    /** What a value that had no quotes is put in. */
+    const quotes = m[1] ?? '"';
+    let i = m.index + m[0].length;
+    /** The maps and lists that are open, and whether a value may stand here: after a `:`, or anywhere in a list. */
+    const open: string[] = [];
+    let atValue = true;
+    let valued = false;
+    const ends = (at: number): boolean => /^[ \t]{0,9}\r?\n/.test(text.slice(at, at + 11)) || ["", ",", ";", open.at(-1) === "[" ? "]" : "}"].includes(after(at));
+    let name: string | undefined;
+    do {
+      MAP_QUOTE_RE.lastIndex = MAP_WORD_RE.lastIndex = i;
+      const quote = MAP_QUOTE_RE.exec(text)?.[0];
+      const from = i + (quote?.length ?? 0);
+      const word = quote !== undefined ? text.slice(from, jsonTextEnd(text, from, quote.length - 1, quote.at(-1))) : MAP_WORD_RE.exec(text)?.[0];
+      if (word === undefined) break;
+      i = from + word.length + (quote?.length ?? 0);
+      if (quote === undefined && /^(?:[\s,:;[\]{}=]|\.{3}|\*\*)/.test(word)) {
+        if (word === "{" || word === "[") open.push(word);
+        else if (word === "}" || word === "]") open.pop();
+        // PowerShell ends a pair with its line too.
+        if (/^\s+$/.test(word)) atValue &&= !(valued && word.includes("\n"));
+        else atValue = /[=:]/.test(word) || open.at(-1) === "[";
+        valued = false;
+        continue;
+      }
+      valued = atValue;
+      if (!atValue) {
+        // A name: a `:` or `=>` follows it, or this is no such map.
+        if (!/[:=]/.test(after(i))) break;
+        if (open.length === 1) name = word;
+      } else if (quote !== undefined || (!/^(?:null|undefined|None)$/.test(word) && ends(i))) {
+        const masked = mask(word, onSecret, name);
+        if (masked !== word) {
+          out += text.slice(done, from) + (quote !== undefined ? masked : quotes + masked + quotes);
+          done = from + word.length;
+        }
+      } else if (!ends(i)) break;
+    } while (open.length > 0 && i < text.length);
+    TEXT_SECRET_MAP_RE.lastIndex = i;
   }
   return out + text.slice(done);
 }
@@ -1526,46 +1678,271 @@ function maskJsonText(text: string, onSecret: OnSecret): string {
   return after === before ? text : after;
 }
 
-/** Applies `fn` inside a matched value's quotes, when it has them. */
+/** Applies `fn` inside a matched value's quotes, when it has them, escaped or not. */
 function inQuotes(value: string, fn: (inner: string) => string): string {
-  const q = value[0];
-  return (q === '"' || q === "'") && value.length > 1 && value.endsWith(q) ? q + fn(value.slice(1, -1)) + q : fn(value);
+  const q = /^\\{0,8}["'`]/.exec(value)?.[0];
+  return q !== undefined && value.length >= 2 * q.length && value.endsWith(q) ? q + fn(value.slice(q.length, -q.length)) + q : fn(value);
+}
+
+/** Whether what follows a closing quote belongs to the same word: `"a"b`. After a comma, a bracket or the like it does not. */
+const goesOn = (next: string | undefined): boolean => next !== undefined && !/[\s"'`,;:()[\]{}&|<>\\]/.test(next);
+
+/**
+ * The end of the quoted text that begins at `at` (with its quote, escaped or not); -1 when nothing closes it. A quote behind a
+ * backslash, or in `"…"` behind a backtick, is part of the text in most shells and languages, and its end in the others. When
+ * both readings are possible and they part, the end is not known: the end of the whole text then, which hides more.
+ */
+function quotedEnd(text: string, at: number): number {
+  const depth = /^\\*/.exec(text.slice(at, at + 64))![0].length;
+  const quote = text[at + depth]!;
+  const from = at + depth + 1;
+  if (depth > 0) {
+    const end = jsonTextEnd(text, from, depth, quote);
+    return end < text.length ? end + depth + 1 : -1;
+  }
+  let escaped = -1;
+  for (let i = from; i < text.length; i += 1) {
+    const c = text[i];
+    if ((c === "\\" || (c === "`" && quote === '"')) && i + 1 < text.length) {
+      if (text[i + 1] === quote && escaped < 0) escaped = i + 2;
+      if (c === "\\" || text[i + 1] === quote) i += 1;
+    } else if (c === quote) return escaped >= 0 && (goesOn(text[i + 1]) || text[i - 1] === "=") ? text.length : i + 1;
+  }
+  return escaped;
+}
+
+/** What goes on in an unquoted value: an escaped character too (`\\` in sh, a backtick in PowerShell, `^` in cmd), a space included. */
+const VALUE_RUN_RE = new RegExp(
+  `(?:[^\\s"'\`;&|\\\\^]|\\\\+(?![\\\\"'])[\\s\\S]?|\\^[&|<>^();"']?|;+(?=[^\\s"'\`;])|[&|](?!&\\s|&?$|\\|\\s|[&|]${NEXT_PAIR}))+`, "y");
+/** Two texts in quotes that code joins: `'a' + 'b'`. */
+const JOINED_RE = /\s*\+\s*(?=\\{0,8}["'`])/y;
+
+/**
+ * Where the value that begins at `start` ends. `code`: it is one text in quotes, or several joined with `+`. Else it is a word as a
+ * shell reads one: quoted and unquoted parts in a row (`a"b c"d`, `'it'\\''s'`, `"a""b"`) and escaped characters. `odd`: whether an odd
+ * number of such quotes stands before the value, so that the next one may be the end of a text around it. `word`: the value is
+ * only the end of its word (`-u me:"v w"`), so quotes around it are masked with it and what follows them is the value's too.
+ */
+function valueEnd(text: string, start: number, code: boolean, word: boolean, odd: (quote: string) => boolean): number {
+  let i = start;
+  /** Nothing but one text in quotes so far, which keeps them when it is masked: a sign after them is not the value's. */
+  let quoted = !word;
+  let first: string | undefined;
+  while (i < text.length) {
+    const escape = /^\\{0,8}(?=["'`])/.exec(text.slice(i, i + 9))?.[0];
+    if (i === start) first = escape;
+    if (escape === undefined) {
+      if (code || (quoted && i > start && !goesOn(text[i]))) return i;
+      VALUE_RUN_RE.lastIndex = i;
+      const run = VALUE_RUN_RE.exec(text)?.[0].length ?? 0;
+      if (run === 0) return i;
+      i += run;
+      quoted = false;
+      continue;
+    }
+    const quote = text[i + escape.length]!;
+    const next = text[i + escape.length + 1];
+    if (i > start && escape !== "" && !(escape === first && text[i - 1] === quote)) {
+      // An escaped quote inside a word is a character of it, or ends a text around the value.
+      const opens = /^\\{0,8}["'`]/.exec(text.slice(i + escape.length + 1, i + escape.length + 10))?.[0].endsWith(quote) === true;
+      if (!goesOn(next) && !(opens && text[i - 1] === quote)) return i;
+      i += escape.length + 1;
+      if (!opens) quoted = false;
+      continue;
+    }
+    // The end of a text around the value. At its start only a backtick is taken for that: `'TOKEN=' x'` may be a value too.
+    if ((i > start || quote === "`") && odd(quote) && !goesOn(next)) return i;
+    if (quote === "`" && !code && i > start) {
+      // PowerShell's escape, unless it ends a text around the value.
+      if (next === undefined) return i;
+      i += 2;
+      quoted = false;
+      continue;
+    }
+    const end = quotedEnd(text, i);
+    // Nothing closes it: the rest may all be the value, unless this is the quote that ends a text around it.
+    if (end < 0) return i > start || (escape === "" && odd(quote)) ? i : text.length;
+    quoted &&= i === start;
+    i = end;
+    if (code) {
+      // `'it''s'`: PowerShell's quote in a text of the same quotes.
+      if (text[i] === quote) continue;
+      JOINED_RE.lastIndex = i;
+      const joined = JOINED_RE.exec(text);
+      if (!joined) return i;
+      i += joined[0].length;
+      if (quotedEnd(text, i) < 0) return text.length;
+    }
+  }
+  return i;
+}
+
+const NEXT_PAIR_RE = new RegExp(`(?:&&?|\\|\\|?)${NEXT_PAIR}`, "iy");
+/**
+ * Where the value of cmd's `set NAME=` ends: at the next command, the end of the line or the quote `around` the command. `^` takes the
+ * next character with it, and quotes what they hold. Other shells let a `&` in a word stand (`a\\&b`), so one with no space behind it
+ * ends the value only at the next space.
+ */
+function cmdValueEnd(text: string, start: number, around: string | undefined): number {
+  let i = start;
+  let past = false;
+  for (; i < text.length; i += 1) {
+    const c = text[i]!;
+    if (/[\r\n]/.test(c) || (past && /\s/.test(c))) break;
+    if (around !== undefined && text.startsWith(around, i) && !goesOn(text[i + around.length])) break;
+    if (c === "&" || c === "|") {
+      NEXT_PAIR_RE.lastIndex = i;
+      if (/^(?:&&?|\|\|?)(?:\s|$)/.test(text.slice(i, i + 3)) || NEXT_PAIR_RE.test(text)) break;
+      past = true;
+    } else if (c === "^" || (c === "\\" && /^[&|](?![&|])/.test(text.slice(i + 1, i + 3)))) i += 1;
+    else if (c === '"' || (past && (c === "'" || c === "`"))) {
+      const end = past ? quotedEnd(text, i) : text.indexOf(c, i + 1) + 1;
+      if (end > 0 && !/[\r\n]/.test(text.slice(i, end))) i = end - 1;
+    }
+  }
+  i = Math.min(i, text.length);
+  while (i > start && /\s/.test(text[i - 1]!)) i -= 1;
+  return i;
+}
+
+/** A whole value that is a mask, in quotes or not. */
+const MASKED_RE = new RegExp(`^(?:(\\\\{0,8}["'\`])${EXT_MASK}\\1(?=[\\s"'\`,;:()[\\]{}&|<>\\\\]|$)|${EXT_MASK}(?=[\\s"'\`;&|\\\\]|$))`);
+
+/**
+ * Replaces the value of each match of `re`, which is its last group: all of it as far as it is sure, or only its first character.
+ * `read` gives how the value is shown and where it ends (`valueEnd` unless it says so), or null for a name that is no secret's;
+ * `skip` is what stands before the value itself in that group. `refused` shows the value of such a name, which without it is
+ * left for what comes next.
+ */
+function replaceValues(
+  text: string, re: RegExp, read: (m: RegExpExecArray) => { show: (value: string) => string; code?: boolean; word?: boolean; skip?: number; end?: number } | null, refused?: (value: string) => string,
+): string {
+  let out = "";
+  let done = 0;
+  const seen: Record<string, number> = { '"': 0, "'": 0, "`": 0 };
+  const add = (piece: string): void => {
+    for (const c of piece.match(/\\[\s\S]|["'`]/g) ?? []) if (c.length === 1) seen[c]! += 1;
+    out += piece;
+  };
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const sure = m[m.length - 1]!;
+    const start = m.index + m[0].length - sure.length;
+    add(text.slice(done, start));
+    done = start;
+    const value = read(m);
+    if (value !== null) {
+      const from = start + (value.skip ?? 0);
+      // Masked already: where it ended was read then, and what follows may read otherwise now.
+      const masked = MASKED_RE.exec(text.slice(from, from + 24));
+      const end = masked && !(value.word && masked[1]) ? from + masked[0].length : value.end ?? valueEnd(text, from, value.code === true, value.word === true, (q) => seen[q]! % 2 === 1);
+      done = Math.max(end, sure.length > 1 ? start + sure.length : start);
+      if (done > start) add(value.show(text.slice(start, done)));
+    } else if (refused) {
+      // `AUTH_URL=/x&&TOKEN="v w"`: the quotes are the next name's value, which is read next.
+      const next = /^\\{0,8}["'`]/.test(text.slice(start + sure.length, start + sure.length + 9)) ? /[;&|][\w-]{1,100}=$/.exec(sure.slice(-102))?.[0].length ?? 0 : 0;
+      done += sure.length - next;
+      add(refused(text.slice(start, done)));
+    }
+    re.lastIndex = done;
+  }
+  return out + text.slice(done);
+}
+
+/** Where the secret of `-H name:value` and `-u user:password` begins. Without a name and a colon before it, only a text in quotes is read on. */
+function namedPart(m: RegExpExecArray): { word?: boolean; skip?: number; end?: number } {
+  const value = m[4]!;
+  const skip = /^[^\s"'`:]*:/.exec(value)?.[0].length;
+  return skip !== undefined ? { skip, word: true } : /^\\{0,8}["'`]/.test(value) ? {} : { end: m.index + m[0].length };
+}
+
+/** How a `'` is written inside a shell's single-quoted word, with the backslashes before it: to the program that gets the word they escape it. */
+const QUOTE_IN_WORD_RE = /\\{0,7}(?:'"'"'|'\\'')/g;
+
+/**
+ * `maskLine` for a text that may hold a shell's single-quoted word with quotes inside it (`bash -c 'x = '"'"'v'"'"''`). Each of
+ * those is one character to the program, so the rules get it as one escaped quote, of a depth the text does not use itself.
+ */
+function maskText(text: string, onSecret: OnSecret): string {
+  const free = [1, 3, 5, 7].filter((n) => !new RegExp(`(?:^|[^\\\\])\\\\{${n}}'`).test(text.replace(QUOTE_IN_WORD_RE, " ")));
+  const depths = new Map([...new Set(text.match(QUOTE_IN_WORD_RE))].map((written, i) => [written, free[i]]));
+  const back = (t: string): string => t.replace(/(?<!\\)\\{1,7}'/g, (all) => [...depths].find(([, n]) => n === all.length - 1)?.[0] ?? all);
+  const line = text.replace(QUOTE_IN_WORD_RE, (written) => `${"\\".repeat(depths.get(written) ?? 0)}'`);
+  return depths.size > 0 && back(line) === text ? back(maskLine(line, onSecret)) : maskLine(text, onSecret);
 }
 
 /**
  * The argument rule for free text: a shell line, an error message, printed JSON. The text rules find a name by a hint and then
  * read it whole: when it is no secret's, its value is read again on its own, so that `AUTH_URL=/x;TOKEN=v` still masks `v`.
  */
-function maskText(text: string, onSecret: OnSecret, nested = false): string {
-  const m = (v: string): string => inQuotes(v, (inner) => mask(inner, onSecret));
+function maskLine(text: string, onSecret: OnSecret, nested = false): string {
+  const m = (v: string): string => inQuotes(v, (inner) => {
+    // What the program gets has no quotes and escapes in it, and that is what a message may repeat.
+    if (inner !== EXT_MASK && /["'\\^`]/.test(inner)) onSecret(inner.replace(/[\\^`]([\s\S])|["']/g, "$1"));
+    return mask(inner, onSecret);
+  });
+  const of = (name: string) => (v: string): string => (isLoginChoice(name, v) ? v : m(v));
   // Once only: values do not overlap, so the second reading stays linear.
-  const again = (v: string): string => (nested ? v : maskText(v, onSecret, true));
-  return maskJsonText(maskJsonProperties(text, onSecret), onSecret)
-    .replace(TEXT_URL_RE, (url) => maskUrl(url, onSecret))
-    .replace(KEY_SHAPE_RE, (_all, before: string, key: string) => before + mask(key, onSecret))
-    .replace(TEXT_HEADER_RE, (_all, before: string, flag: string, sep: string, value: string) =>
-      before + flag + sep + inQuotes(value, (inner) => maskHeader(inner, onSecret)))
-    // "Basic authentication required" is a sentence; a credential has a digit, a capital or a symbol in it. A mask counts as
-    // one character: a short value masked by another rule must not grow into a credential the next time.
-    .replace(TEXT_AUTH_RE, (all, scheme: string, space: string, value: string) => {
-      const credential = withoutEndingSemicolons(value);
-      if (!/[0-9A-Z=_+/-]/.test(credential) || credential.replaceAll(EXT_MASK, "•").length < 8) return all;
-      return scheme + space + mask(credential, onSecret) + value.slice(credential.length);
+  const again = (v: string): string => (nested ? v : maskLine(v, onSecret, true));
+  let t = maskTextMaps(maskJsonText(maskJsonProperties(text, onSecret), onSecret), onSecret)
+    .replace(TEXT_URL_RE, (all) => {
+      const url = withoutEnding(all, "\\");
+      return maskUrl(url, onSecret) + all.slice(url.length);
     })
-    .replace(TEXT_FLAG_RE, (_all, before: string, flag: string, sep: string, value: string) =>
-      before + flag + sep + (isSecretName(flag) ? m(value) : again(value)))
-    .replace(TEXT_ENV_RE, (_all, before: string, flag: string, sep: string, value: string) =>
-      before + flag + sep + inQuotes(value, (inner) => maskAssignment(inner, onSecret) ?? inner))
-    .replace(TEXT_USER_RE, (_all, before: string, flag: string, sep: string, value: string) =>
-      before + flag + sep + inQuotes(value, (inner) => maskUserPassword(inner, onSecret)))
-    .replace(TEXT_ASSIGN_RE, (_all, before: string, name: string, value: string) => `${before}${name}=${isSecretName(name) ? m(value) : again(value)}`)
-    .replace(TEXT_NAMED_RE, (all, before: string, name: string, sep: string, value: string) =>
-      !isSecretName(name) ? before + name + sep + again(value) : PROSE_RE.test(value.replace(/^["']|["']$/g, "")) ? all : before + name + sep + m(value));
+    .replace(KEY_SHAPE_RE, (_all, before: string, key: string) => before + mask(key, onSecret));
+  // First the forms that say exactly where a name stands: the rules after them read on to the end of a word, names and all.
+  t = replaceValues(t, TEXT_SET_QUOTED_RE, (c) => {
+    if (!isSecretName(c[4]!)) return null;
+    const quote = c[3]!;
+    let end = quotedEnd(c.input, c.index + c[1]!.length + c[2]!.length);
+    // For cmd the last quote is the end, not one with more right behind it.
+    while (end > 0 && goesOn(c.input[end])) {
+      const next = c.input.indexOf(quote, end);
+      end = next < 0 ? c.input.length : next + quote.length;
+    }
+    if (end > 0 && c.input.startsWith(quote, end - quote.length)) end -= quote.length;
+    return { show: (v) => mask(v, onSecret), end: end < 0 ? c.index + c[0].length : end };
+  });
+  t = replaceValues(t, TEXT_CALL_RE, (c) => {
+    const env = /env/i.test(c[1]!) || ENV_BEFORE_RE.test(c.input.slice(Math.max(0, c.index - 9), c.index));
+    return (env ? isSecretVariable : isSecretInCode)(c[2]!) ? { show: of(c[2]!), code: true } : null;
+  });
+  // A bare name before a `=` is the rules' below.
+  t = replaceValues(t, TEXT_PAIR_RE, (c) => (isSecretInCode(c[3]!) && (c[2] !== "" || !/^\s*=\s*$/.test(c[4]!)) ? { show: of(c[3]!), code: true } : null));
+  t = replaceValues(t, TEXT_CODE_RE, (c) => {
+    const [, before, name, sign] = c as unknown as [string, string, string, string];
+    // A shell's own assignment is the next rule's, which reads the name as widely as a flag's.
+    if (sign === "=" && !/[$.:]/.test(before)) return null;
+    const at = c.index + before.length;
+    const lead = c.input.slice(Math.max(0, at - 20), at);
+    const secret = ENV_BEFORE_RE.test(lead) ? isSecretVariable(name) : isSecretInCode(name) || (/^keys?$/i.test(name) && KEY_OWNER_RE.test(lead));
+    return secret ? { show: of(name), code: /^\\{0,8}["'`]/.test(c.input.slice(c.index + c[0].length - 1)) } : null;
+  });
+  t = replaceValues(t, TEXT_SET_RE, (c) => (isSecretVariable(c[3]!) ? { show: m } : null));
+  t = replaceValues(t, TEXT_CMD_SET_RE, (c) =>
+    isSecretName(c[4]!) ? { show: m, end: cmdValueEnd(c.input, c.index + c[0].length - 1, c[2]) } : null);
+  t = replaceValues(t, TEXT_HEADER_RE, (c) => ({ ...namedPart(c), show: (v) => inQuotes(v, (inner) => maskHeader(inner, onSecret)) }));
+  // "Basic authentication required" is a sentence; a credential has a digit, a capital or a symbol in it. A mask counts as
+  // one character: a short value masked by another rule must not grow into a credential the next time.
+  t = t.replace(TEXT_AUTH_RE, (all, scheme: string, space: string, value: string) => {
+    const credential = withoutEnding(value, ";\\");
+    if (!/[0-9A-Z=_+/-]/.test(credential) || credential.replaceAll(EXT_MASK, "•").length < 8) return all;
+    return scheme + space + mask(credential, onSecret) + value.slice(credential.length);
+  });
+  t = replaceValues(t, TEXT_FLAG_RE, (f) => (isSecretName(f[2]!) ? { show: m } : null), again);
+  t = replaceValues(t, TEXT_ENV_RE, (c) => ({
+    skip: /^(?:[A-Za-z_]\w*=)?/.exec(c[4]!)![0].length,
+    show: (v) => inQuotes(v, (inner) => inner.replace(/^([A-Za-z_]\w*)=([\s\S]*)$/, (_pair, name: string, value: string) => `${name}=${inQuotes(value, (bare) => mask(bare, onSecret, name))}`)),
+  }));
+  t = replaceValues(t, TEXT_USER_RE, (c) => ({ ...namedPart(c), show: (v) => inQuotes(v, (inner) => maskUserPassword(inner, onSecret)) }));
+  t = replaceValues(t, TEXT_ASSIGN_RE, (c) => (isSecretName(c[2]!) ? { show: of(c[2]!) } : null), again);
+  return replaceValues(t, TEXT_NAMED_RE, (c) =>
+    isSecretName(c[2]!) && !PROSE_RE.test(c[4]!.replace(/^["']|["']$/g, "")) ? { show: of(c[2]!) } : null, again);
 }
 
 function maskArgs(args: readonly unknown[], onSecret: OnSecret): unknown[] {
   let next: "secret" | "header" | "env" | "user" | null = null;
-  return args.map((arg) => {
+  return args.map((arg, i) => {
     const expected = next;
     next = null;
     if (typeof arg !== "string") return maskNode(arg, "", onSecret);
@@ -1573,6 +1950,14 @@ function maskArgs(args: readonly unknown[], onSecret: OnSecret): unknown[] {
     if (expected === "env") return maskAssignment(arg, onSecret) ?? maskText(arg, onSecret);
     if (expected === "user") return maskText(maskUserPassword(arg, onSecret), onSecret);
     if (expected === "secret" && !arg.startsWith("--")) return mask(arg, onSecret);
+    const before = i > 0 ? args[i - 1] : null;
+    if (typeof before === "string") {
+      // `setx NAME value`, with one option of its own (`/M`); `env "NAME=a value"`: here the words are apart.
+      const setter = args[i - (/^\/\w+$/.test(String(args[i - 2])) ? 3 : 2)];
+      if (/^(?:setx(?:\.exe)?|setenv)$/i.test(String(setter)) && /^\w+$/.test(before) && isSecretVariable(before)) return mask(arg, onSecret);
+      const name = /^(?:env|set|export)$/i.test(before) ? /^(\w+)=/.exec(arg)?.[1] : undefined;
+      if (name !== undefined && isSecretName(name)) return maskAssignment(arg, onSecret) ?? arg;
+    }
 
     const eq = arg.indexOf("=");
     const flag = eq < 0 ? arg : arg.slice(0, eq);
@@ -1583,7 +1968,8 @@ function maskArgs(args: readonly unknown[], onSecret: OnSecret): unknown[] {
         next = header ? "header" : "env";
         return arg;
       }
-      return `${flag}=${header ? maskHeader(value, onSecret) : maskAssignment(value, onSecret) ?? value}`;
+      const shown = header ? maskHeader(value, onSecret) : maskAssignment(value, onSecret);
+      return shown === null ? maskText(arg, onSecret) : `${flag}=${shown}`;
     }
     if (USER_FLAGS.has(flag)) {
       if (value !== null) return `${flag}=${maskUserPassword(value, onSecret)}`;
@@ -1620,7 +2006,7 @@ function maskNode(value: unknown, key: string, onSecret: OnSecret): unknown {
   if (/^env/i.test(key) && SECRET_MAP_KEY_RE.test(key) && asRecord(value)) return mapObject(value as object, (v, name) => maskAll(v, onSecret, name));
   if (SECRET_MAP_KEY_RE.test(key)) return maskAll(value, onSecret);
   if (typeof value === "string") {
-    if (isSecretName(key)) return mask(value, onSecret);
+    if (isSecretName(key)) return isLoginChoice(key, value) ? value : mask(value, onSecret);
     return /url$/i.test(key) ? maskUrl(value, onSecret) : maskText(value, onSecret);
   }
   if (Array.isArray(value)) return key === "args" ? maskArgs(value, onSecret) : value.map((v) => maskNode(v, key, onSecret));
@@ -1977,39 +2363,54 @@ function maskedPlaces(sent: unknown, stored: unknown, key: string, path: string)
 }
 
 /** Words of a name that says its value is an address: `API_BASE_URL`, `--host`, `authServerMetadataUrl`. */
-const ADDRESS_WORDS: ReadonlySet<string> = new Set(["url", "uri", "host", "hostname", "endpoint", "address", "addr", "origin", "domain"]);
+const ADDRESS_WORDS: ReadonlySet<string> = new Set([
+  "url", "uri", "host", "hostname", "endpoint", "address", "addr", "origin", "domain", "pghost", "pghostaddr",
+]);
 /** Words of a name whose value is an address when it reads as one (`--server h:443`, `HTTPS_PROXY`), and else a word (`--api v2`). */
 const SERVER_WORDS: ReadonlySet<string> = new Set(["server", "proxy", "registry", "api", "remote", "upstream", "gateway"]);
+/** Whether a word, or the one it is the plural of (`BOOTSTRAP_SERVERS`, `ES_HOSTS`, `ADDRESSES`), is one of `set`. */
+const isOneOf = (set: ReadonlySet<string>, word: string): boolean =>
+  set.has(word) || (word.endsWith("s") && (set.has(word.slice(0, -1)) || (word.endsWith("es") && set.has(word.slice(0, -2)))));
 const IP = String.raw`(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:.]+\]`;
 /** A host name with a dot and a top-level name of letters, as `api.example.com`; not a version (`1.2.3`). */
 const HOST_NAME = String.raw`localhost|[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*`;
-/** A version that ends in a name's letters and is no host: `1.x`, `1.2.x.x`, `1.0.post1`, `1.0rc1.dev3`. No top-level domain is `x`, `postN` or `devN`. */
-const LETTERED_VERSION = String.raw`\d+(?:\.\d+)*(?:(?:\.x)+(?:-[a-z\d-]+)?|(?:(?:a|b|rc)\d+)?(?:\.post\d+|(?:\.post\d+)?\.dev\d+))`;
+/** A version that ends in a name's letters and is no host: `1.x`, `v1.x`, `1.2.x.x`, `1.0.post1`, `1.0rc1.dev3`. No top-level domain is `x`, `postN` or `devN`. */
+const LETTERED_VERSION = String.raw`v?\d+(?:\.\d+)*(?:(?:\.x)+(?:-[a-z\d-]+)?|(?:(?:a|b|rc)\d+)?(?:\.post\d+|(?:\.post\d+)?\.dev\d+))`;
+/** A version of three numbers with a pre-release: `1.0.0-next.canary`. It could be a host's name too, so it counts as a version only after a package's `@`. */
+const PRE_RELEASE = String.raw`v?\d+\.\d+\.\d+-[a-z\d-]+(?:\.[a-z\d-]+)*`;
 /** A bare host, with or without a port. */
 const HOST_RE = new RegExp(`^(?!${LETTERED_VERSION}$)(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+/** A host of any name with its port, as the value of a server's name: `kafka:9092`. */
+const NAMED_HOST_PORT_RE = /^[a-z\d][a-z\d-]*:\d{1,5}$/i;
 /** What is an address wherever it stands: an IP address, or a host name with a port (`10.0.0.1:8080`, `h.example:443`). */
 const BARE_ADDRESS_RE = new RegExp(`^(?:(?:${IP})(?::\\d{1,5})?|(?:${HOST_NAME}):\\d{1,5})$`, "i");
 /** A login at a host, as ssh and scp take it: `deploy@good.example`, `root@10.0.0.1:22`. */
-const USER_HOST_RE = new RegExp(`^[^@\\s/]+@(?!${LETTERED_VERSION}$)(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+const USER_HOST_RE = new RegExp(`^[^@\\s/]+@(?!(?:${LETTERED_VERSION}|${PRE_RELEASE})$)(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
 /** What an email looks like: as `USER_HOST_RE`, with a host name that has a top-level domain, and no port. */
 const EMAIL_RE = /^[^@\s/:]+@[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*$/i;
-/** Last words of a variable's name that say it holds who somebody is: `JIRA_USERNAME`, `API_USER`, `gitEmail` (and `USER_NAME`). */
-const PERSON_WORDS: ReadonlySet<string> = new Set(["user", "username", "email", "mail"]);
+/** Last words of a name that say it holds who somebody is: `JIRA_USERNAME`, `--user`, `gitEmail` (and `USER_NAME`), `SMTP_FROM`. */
+const PERSON_WORDS: ReadonlySet<string> = new Set([
+  "user", "username", "email", "mail", "login", "account", "owner", "author", "contact", "from", "sender", "recipient",
+]);
+/** A word anywhere in a name that says its value belongs to a mail (`EMAIL_TO`, `smtpReplyTo`). */
+const MAIL_WORDS: ReadonlySet<string> = new Set(["email", "mail", "smtp", "imap"]);
 /** Words that say a user is one at a host: `SSH_USER` may hold `deploy@h.example`. */
 const LOGIN_WORDS: ReadonlySet<string> = new Set([
   "ssh", "scp", "sftp", "ftp", "rsync", "deploy", "target", "jump", "bastion", "tunnel", "machine", "node",
   "server", "proxy", "registry", "remote", "upstream", "gateway",
 ]);
+/** The comma between two addresses of a list: `https://a.example,https://b.example`. */
+const URL_LIST_RE = /,(?=[a-z][a-z0-9+.-]{0,20}:\/\/)/i;
 /** Where a shell line or a sentence splits into words. */
 const WORD_GAP_RE = /[\s"'`;|&()<>]+/;
 
 const nameWords = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
 
-/** Whether a variable or key (not a flag) is named for a person and not for a way to log in somewhere. Its email is no address. */
+/** Whether a flag, variable or key is named for a person or a mail and not for a way to log in somewhere. Its email is no address. */
 function namesPerson(name: string, words: readonly string[]): boolean {
-  if (name.startsWith("-") || words.some((w) => LOGIN_WORDS.has(w))) return false;
+  if (words.some((w) => LOGIN_WORDS.has(w))) return false;
   const last = words[words.length - 1]!;
-  return PERSON_WORDS.has(last) || (last === "name" && words[words.length - 2] === "user");
+  return USER_FLAGS.has(name) || isOneOf(PERSON_WORDS, last) || (last === "name" && words[words.length - 2] === "user") || words.some((w) => isOneOf(MAIL_WORDS, w));
 }
 
 const isWordCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
@@ -2031,7 +2432,7 @@ function nameEnd(text: string, at: number): number {
   return text.charCodeAt(i) === 61 ? i + 1 : -1;
 }
 
-/** The address one word (no spaces) holds, if any. `name` is the flag or key it is the value of. */
+/** The addresses one word (no spaces) holds: one, or several with commas between them (`h1:9092,h2:9092`). `name` is the flag or key it is the value of. */
 function addressOfWord(word: string, name: string): string[] {
   let at = 0;
   // `--host=h`, `NAME=h`: the value, named by its own name; the last name of `A=B=h`.
@@ -2042,28 +2443,31 @@ function addressOfWord(word: string, name: string): string[] {
   const text = word.slice(at);
   if (text === "" || text.includes(EXT_MASK)) return [];
   const words = nameWords(name);
-  const isAddress = words.some((w) => ADDRESS_WORDS.has(w))
-    || (words.some((w) => SERVER_WORDS.has(w)) && HOST_RE.test(text))
-    || BARE_ADDRESS_RE.test(text)
-    || (USER_HOST_RE.test(text) && !(EMAIL_RE.test(text) && namesPerson(name, words)));
-  return isAddress ? [text.toLowerCase()] : [];
+  const named = words.some((w) => isOneOf(ADDRESS_WORDS, w));
+  const server = words.some((w) => isOneOf(SERVER_WORDS, w));
+  const person = namesPerson(name, words);
+  return text.split(",").filter((one) => one !== "" && (named
+    || (server && (HOST_RE.test(one) || NAMED_HOST_PORT_RE.test(one)))
+    || BARE_ADDRESS_RE.test(one)
+    || (USER_HOST_RE.test(one) && !(person && EMAIL_RE.test(one))))).map((one) => one.toLowerCase());
 }
 
 /**
  * Where a definition sends to, as texts to compare: the scheme, host and port of every address in any of its values; the
  * value of an argument, a variable or a key whose name says it is an address (`--host h`, `--host=h`, `API_HOST: h`), or names
  * a server and holds a host (`--server h:443`, `HTTPS_PROXY: h:3128`); and an IP address, a host and port or a login at a host
- * (`deploy@h.example`) anywhere, a word of a shell line included, but not an email in a variable named for a person
- * (`JIRA_USERNAME`). A masked value counts for none: it is the stored one.
+ * (`deploy@h.example`) anywhere, a word of a shell line included, but not an email in a value named for a person or a mail
+ * (`JIRA_USERNAME`, `--user`, `SMTP_FROM`). A list with commas is read item by item. A masked value counts for none: it is the
+ * stored one.
  */
 function addressesOf(value: unknown, name = ""): string[] {
   if (typeof value === "string") {
     const urls = value.match(TEXT_URL_RE) ?? [];
-    if (urls.length > 0) return urls.map((u) => origin(u) ?? u);
+    if (urls.length > 0) return urls.flatMap((u) => u.split(URL_LIST_RE)).map((u) => origin(u) ?? u);
     const text = value.trim();
     if (!/\s/.test(text)) return addressOfWord(text, name);
     // A value with spaces that is named for an address is one, whole; else each of its words is read on its own.
-    if (nameWords(name).some((w) => ADDRESS_WORDS.has(w))) return text.includes(EXT_MASK) ? [] : [text.toLowerCase()];
+    if (nameWords(name).some((w) => isOneOf(ADDRESS_WORDS, w))) return text.includes(EXT_MASK) ? [] : [text.toLowerCase()];
     return text.split(WORD_GAP_RE).flatMap((w) => addressOfWord(w, ""));
   }
   if (Array.isArray(value)) {
@@ -2090,12 +2494,14 @@ type VersionForm = "npm" | "pip" | "requirement" | "image";
 
 /**
  * A command that runs another program, named by its first argument that is no option: a package, a script, a module, an image
- * or a command. `sub`: words before it, which are not it (`docker run`, `uv tool run`); `value`: options whose value is the next
- * argument; `names`: options whose value is (part of) what runs (`npx --package p`, a folder: `uv --directory /p`), and of those,
- * `ends` stand for the whole program (`python -m mod`, `node -e code`); `line`: an option after which everything, itself
- * included, is the program (`sh -c`, `bash -lc`); `plus`: `+o` is an option too. `booleans`: the
- * options known to take no value. Any other option may take the next word or not, so both readings are part of the program:
- * a change of either is another program, at the cost of one more press when the next word was the program's own argument.
+ * or a command. `sub`: words before it, which are not it (`docker run`, `uv tool run`); `needsSub`: without one of them next it is
+ * another program of that name; `value`: options whose value is the next argument; `names`: options whose value is (part of) what
+ * runs (`npx --package p`, a folder: `uv --directory /p`); `extras`: options whose value is loaded beside it (`uv run --with p`);
+ * `runs`: options whose value is the word that runs (`python -m mod`); `ends`: options whose value is code or a line and stands
+ * for the whole program (`node -e code`); `line`: an option after which everything, itself included, is the program (`sh -c`,
+ * `bash -lc`); `plus`: `+o` is an option too. `booleans`: the options known to take no value. Any other option may take the next
+ * word or not, so both readings are part of the program: a change of either counts, at the cost of one more press when the next
+ * word was the program's own argument.
  * `command`: its arguments are a command line of its own after its own words, which `own` matches (`cmd /c`, `env A=1`). What
  * runs may be a launcher itself (`uv run python s.py`), and is read the same way. `form`: the word it runs is a package or an
  * image, which names its version so; `subForm`: a word of `sub` that says it does (`npm exec`, `uv tool`). `direct`: it hands its
@@ -2103,8 +2509,11 @@ type VersionForm = "npm" | "pip" | "requirement" | "image";
  */
 interface Launcher {
   sub?: readonly string[];
+  needsSub?: true;
   value?: readonly string[];
   names?: readonly string[];
+  extras?: readonly string[];
+  runs?: readonly string[];
   ends?: readonly string[];
   line?: RegExp;
   plus?: true;
@@ -2115,23 +2524,24 @@ interface Launcher {
   subForm?: Readonly<Record<string, VersionForm>>;
   direct?: true;
 }
-/** uv's options with a value, for `uv` and `uvx`, and those that say which folder, package or extra packages run. */
+/** uv's options with a value, for `uv` and `uvx`, those that say which folder or package runs, and those that add packages to it. */
 const UV_VALUE = [
   "-p", "--python", "--index", "-i", "--index-url", "--default-index", "--extra-index-url", "-f", "--find-links", "--cache-dir", "--config-file", "--env-file",
   "--color", "--python-preference", "--index-strategy", "--keyring-provider", "--resolution", "--prerelease", "--exclude-newer", "-P", "--upgrade-package",
   "--reinstall-package", "--refresh-package", "--no-binary-package", "--no-build-package", "-C", "--config-setting", "--link-mode", "--allow-insecure-host",
   "--extra", "--group", "--only-group", "--no-group", "--python-platform", "--torch-backend", "--fork-strategy", "-b", "--build-constraints",
 ];
-const UV_NAMES = ["--directory", "--project", "--package", "--from", "--with", "--with-editable", "--with-requirements"];
+const UV_NAMES = ["--directory", "--project", "--package", "--from"];
+const UV_EXTRAS = ["--with", "--with-editable", "--with-requirements"];
 const UV_BOOLEANS = new RegExp(`^(?:-[qvnU]+|--(?:${[
   "quiet", "verbose", "no-cache", "offline", "isolated", "no-sync", "frozen", "locked", "no-project", "no-config", "native-tls", "no-progress",
   "no-python-downloads", "managed-python", "no-managed-python", "preview", "no-preview", "all-extras", "no-dev", "dev", "only-dev", "no-default-groups",
   "all-groups", "all-packages", "no-editable", "exact", "active", "no-env-file", "refresh", "reinstall", "upgrade", "compile-bytecode", "no-build",
-  "no-binary", "no-build-isolation", "no-sources", "script", "gui-script", "module", "system",
+  "no-binary", "no-build-isolation", "no-sources", "script", "gui-script", "system",
 ].join("|")}))$`);
 const NPM_EXEC: Launcher = {
   value: ["--registry", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--node-options", "--shell", "--script-shell", "--before", "--location"],
-  names: ["-w", "--workspace", "--prefix", "-p", "--package", "-c", "--call"], ends: ["-c", "--call"],
+  names: ["-w", "--workspace", "--prefix", "-p", "--package"], ends: ["-c", "--call"],
   booleans: /^(?:-[yqsd]+|-ws|--(?:yes|no|quiet|silent|verbose|no-install|ignore-existing|prefer-offline|prefer-online|offline|no-audit|no-fund|legacy-peer-deps|force|workspaces|include-workspace-root|no-update-notifier|no-progress))$/,
   form: "npm",
 };
@@ -2160,6 +2570,17 @@ const SHELL: Launcher = {
   plus: true,
   booleans: /^(?:[-+][abefhikmnprstuvxBCEHPTl]+|--(?:login|norc|noprofile|posix|verbose|restricted|noediting|debugger|protected))$/,
 };
+const NODE: Launcher = {
+  value: ["-C", "--conditions", "--env-file", "--input-type", "--inspect-port", "--title"],
+  extras: ["-r", "--require", "--import", "--loader", "--experimental-loader"],
+  ends: ["-e", "--eval", "-p", "--print"],
+  booleans: new RegExp(`^(?:-i|--(?:${[
+    "inspect(?:-brk|-wait)?", "enable-source-maps", "no-warnings", "no-deprecation", "throw-deprecation", "pending-deprecation", "trace-[\\w-]+",
+    "experimental-[\\w-]+", "no-experimental-[\\w-]+", "harmony[\\w-]*", "expose-gc", "preserve-symlinks(?:-main)?", "watch", "watch-preserve-output", "test",
+    "abort-on-uncaught-exception", "frozen-intrinsics", "no-addons", "no-global-search-paths", "disable-proto", "use-openssl-ca", "use-bundled-ca",
+    "zero-fill-buffers", "insecure-http-parser",
+  ].join("|")}))$`),
+};
 /** PowerShell: an option may take the next word or all the rest (`-Command npx …`, `-ExecutionPolicy Bypass -File s.ps1`), so from the first one on all of it is the program. */
 const POWERSHELL: Launcher = { command: true, line: /^-/ };
 const LAUNCHERS: Readonly<Record<string, Launcher>> = {
@@ -2172,27 +2593,19 @@ const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   },
   yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"], booleans: /^(?:-q|--(?:quiet|silent|verbose|offline|prefer-offline|top-level))$/, subForm: { dlx: "npm" } },
   bunx: { names: ["-p", "--package"], booleans: /^(?:-b|--(?:bun|silent|verbose|no-install|force|no-cache))$/, form: "npm" },
-  pnpx: { ...NPM_EXEC, names: ["--prefix", "-p", "--package", "-c"], ends: ["-c"] },
-  uvx: { value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, form: "pip", direct: true },
-  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, subForm: { tool: "pip" }, direct: true },
+  pnpx: { ...NPM_EXEC, names: ["--prefix", "-p", "--package"], ends: ["-c"] },
+  uvx: { value: UV_VALUE, names: UV_NAMES, extras: UV_EXTRAS, booleans: UV_BOOLEANS, form: "pip", direct: true },
+  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, extras: UV_EXTRAS, runs: ["-m", "--module"], booleans: UV_BOOLEANS, subForm: { tool: "pip" }, direct: true },
   pipx: {
     sub: ["run"], value: ["--python", "--pip-args", "--index-url", "-i"], names: ["--spec"],
     booleans: /^(?:-[vq]+|--(?:verbose|quiet|no-cache|system-site-packages|pypackages|include-deps|force))$/, subForm: { run: "pip" }, direct: true,
   },
-  node: {
-    value: ["-C", "--conditions", "--env-file", "--input-type", "--inspect-port", "--title"],
-    names: ["-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader", "--experimental-loader"],
-    ends: ["-e", "--eval", "-p", "--print"],
-    booleans: new RegExp(`^(?:-i|--(?:${[
-      "inspect(?:-brk|-wait)?", "enable-source-maps", "no-warnings", "no-deprecation", "throw-deprecation", "pending-deprecation", "trace-[\\w-]+",
-      "experimental-[\\w-]+", "no-experimental-[\\w-]+", "harmony[\\w-]*", "expose-gc", "preserve-symlinks(?:-main)?", "watch", "watch-preserve-output", "test",
-      "abort-on-uncaught-exception", "frozen-intrinsics", "no-addons", "no-global-search-paths", "disable-proto", "use-openssl-ca", "use-bundled-ca",
-      "zero-fill-buffers", "insecure-http-parser",
-    ].join("|")}))$`),
-  },
-  python: { value: ["-W", "-X", "--check-hash-based-pycs"], names: ["-m", "-c"], ends: ["-m", "-c"], booleans: /^-[bBdEhiIOPqRsSuvVx]+$/ },
+  node: NODE,
+  tsx: { ...NODE, sub: ["watch"], value: [...NODE.value!, "--tsconfig"] },
+  "ts-node": { ...NODE, value: ["-P", "--project", "-O", "--compiler-options", "--compilerOptions", "--cwd"], booleans: /^(?:-[TFHs]+|--(?:esm|files|swc|pretty|transpile-only|transpileOnly|prefer-ts-exts))$/ },
+  python: { value: ["-W", "-X", "--check-hash-based-pycs"], runs: ["-m"], ends: ["-c"], booleans: /^-[bBdEhiIOPqRsSuvVx]+$/ },
   bun: {
-    sub: ["run", "x"], value: ["-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define", "-l", "--loader", "--port"], names: ["--cwd", "-r", "--preload"],
+    sub: ["run", "x"], value: ["-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define", "-l", "--loader", "--port"], names: ["--cwd"], extras: ["-r", "--preload"],
     booleans: /^(?:-b|--(?:bun|watch|hot|smol|silent|no-install|if-present|inspect(?:-brk|-wait)?|no-clear-screen|verbose|no-env-file|no-deprecation|throw-deprecation|prefer-offline|prefer-latest|no-macros|no-addons))$/,
     subForm: { x: "npm" },
   },
@@ -2209,21 +2622,27 @@ const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   env: {
     command: true, direct: true,
     own: /^(?:[A-Za-z_][\w.-]*=|-$|-[i0v]+$|--(?:ignore-environment|null|debug|list-signal-handling)$|--(?:block|default|ignore)-signal(?:=|$))/,
-    value: ["-u", "--unset"], names: ["-C", "--chdir", "-P", "-S", "--split-string"], ends: ["-S", "--split-string"],
+    value: ["-u", "--unset"], names: ["-C", "--chdir", "-P"], ends: ["-S", "--split-string"],
   },
   sh: SHELL,
   bash: SHELL,
   zsh: SHELL,
-  mcp: { sub: ["run", "dev"] },
-  fastmcp: { sub: ["run", "dev"] },
+  // Many a server's own file is called `mcp`.
+  mcp: { sub: ["run", "dev"], needsSub: true },
+  fastmcp: { sub: ["run", "dev"], needsSub: true },
 };
 
-/** The launcher a command is, by its own name: `/usr/bin/python3.12` is `python`, `npx.cmd` is `npx`; `@scope/mcp` is a package, not a path. */
-function launcherOf(command: string): Launcher | undefined {
+/**
+ * The launcher a command is, by its own name: `/usr/bin/python3.12` is `python`, `npx.cmd` is `npx`; `@scope/mcp` is a package, not
+ * a path. `next`: the word after it. `form`: how the word names its version, when it is a package or an image (`tsx@4`, `mcp[cli]`, `node:20`).
+ */
+function launcherOf(command: string, next: string | undefined, form?: VersionForm): Launcher | undefined {
   if (command.startsWith("@")) return undefined;
-  const base = command.slice(Math.max(command.lastIndexOf("/"), command.lastIndexOf("\\")) + 1).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+  const word = form === undefined ? command : unversioned(command, form).replace(/\[[\w.,-]*\]$/, "");
+  const base = word.slice(Math.max(word.lastIndexOf("/"), word.lastIndexOf("\\")) + 1).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
   const name = /^python\d*(?:\.\d+)?$/.test(base) ? "python" : base;
-  return Object.hasOwn(LAUNCHERS, name) ? LAUNCHERS[name] : undefined;
+  const l = Object.hasOwn(LAUNCHERS, name) ? LAUNCHERS[name] : undefined;
+  return l?.needsSub && !(next !== undefined && l.sub!.includes(next)) ? undefined : l;
 }
 
 /** An option as its flag and the value joined to it, if any: `--a=b`, `-eA=1`, `-mmod`, `-v/a:/b`. */
@@ -2243,33 +2662,49 @@ interface ProgramPart {
   form?: VersionForm;
   /** No word: the reading went on past where it was unsure (`commandWords`). */
   on?: true;
+  /**
+   * The program this word names for sure, without its version: only another one lets a sentence say "another program". Absent
+   * for a command line, code, an option's extra and every word that only an unsure reading takes for a program.
+   */
+  named?: string;
 }
 
 const isOption = (word: string | undefined, plus = false): boolean =>
   word !== undefined && word.length > 1 && (word.startsWith("-") || (plus && word.startsWith("+")));
 
-/**
- * Reads a launcher's own words from `i`, adding what is part of the program to `parts`. Returns where the program it runs is
- * named, or `list.length` when nothing more names it (an `ends` option, or a command line read whole), and the version form of
- * that word.
- */
-function launcherWords(l: Launcher, list: readonly string[], i: number, parts: ProgramPart[]): { at: number; form: VersionForm | undefined } {
+/** What a launcher's own words lead to: the `word` it runs, if one is named, its version form, and where the words after it begin. */
+interface LauncherRead {
+  word?: string;
+  form?: VersionForm;
+  at: number;
+  /** The word is a whole line or code. */
+  line?: true;
+  /** Every option before the word is one the launcher is known to have. */
+  sure: boolean;
+}
+
+/** Reads a launcher's own words from `i`, adding what is part of the program to `parts`. `sure`: whether it is known to be started at all. */
+function launcherWords(l: Launcher, list: readonly string[], i: number, parts: ProgramPart[], sure: boolean): LauncherRead {
   let form = l.form;
+  /** How an option that names a package names its version. */
+  const packages = l.form ?? Object.values(l.subForm ?? {})[0];
+  const all = (from: number): LauncherRead => {
+    for (const word of list.slice(from)) parts.push({ text: word });
+    return { at: list.length, sure: false };
+  };
+  const wordAt = (at: number): LauncherRead => ({ word: list[at], form, at: at + 1, sure });
   for (; i < list.length; i += 1) {
     const arg = list[i]!;
     if (l.own?.test(arg)) continue;
-    if (l.line?.test(arg)) {
-      for (const word of list.slice(i)) parts.push({ text: word });
-      return { at: list.length, form };
-    }
-    if (arg === "--") return { at: i + 1, form };
+    if (l.line?.test(arg)) return all(i);
+    if (arg === "--") return wordAt(i + 1);
     if (!isOption(arg, l.plus)) {
-      if (!l.sub?.includes(arg)) return { at: i, form };
+      if (!l.sub?.includes(arg)) return wordAt(i);
       if (l.subForm && Object.hasOwn(l.subForm, arg)) form = l.subForm[arg];
       continue;
     }
     const next = list[i + 1];
-    const listed = (f: string): boolean => l.value?.includes(f) === true || l.names?.includes(f) === true;
+    const listed = (f: string): boolean => [l.value, l.names, l.extras, l.runs, l.ends].some((known) => known?.includes(f) === true);
     const eq = arg.indexOf("=");
     // The flag as written first (`-it`, `--rm`, `-o`), and only then with a value joined to it (`-eA=1`, `-mmod`).
     const whole = eq < 0 ? arg : arg.slice(0, eq);
@@ -2281,14 +2716,12 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
     let value = option.value;
     if (!listed(flag)) {
       // A command line's own option it does not know: what follows may be its value or the command, so all of it is the program.
-      if (l.command) {
-        for (const word of list.slice(i)) parts.push({ text: word });
-        return { at: list.length, form };
-      }
+      if (l.command) return all(i);
       // `--flag=value` holds its own value.
       if (flag.startsWith("--") && value !== undefined) continue;
       // Any other option it does not know may take the next word or not. Both readings are kept: a change of either is another
       // program, at the cost of one more press when the next word was the program's own argument.
+      sure = false;
       parts.push({ text: arg });
       if (next !== undefined && !isOption(next, l.plus)) {
         parts.push({ text: next });
@@ -2297,10 +2730,14 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
       continue;
     }
     value ??= list[++i] ?? "";
-    if (l.names?.includes(flag)) parts.push({ text: flag }, { text: value });
-    if (l.ends?.includes(flag)) return { at: list.length, form };
+    if (l.names?.includes(flag)) parts.push({ text: flag }, { text: value, ...(sure ? { named: nameOfProgram(value, packages) } : {}) });
+    else if (l.extras?.includes(flag)) parts.push({ text: flag }, { text: value });
+    else if (l.runs?.includes(flag) || l.ends?.includes(flag)) {
+      parts.push({ text: flag });
+      return { word: value, at: i + 1, sure, ...(l.ends?.includes(flag) ? { line: true } : {}) };
+    }
   }
-  return { at: i, form };
+  return { at: list.length, sure };
 }
 
 /** A subcommand or a command's name: `run`, `serve`, `python`. A file, a package with a scope or version, or a host is not one. */
@@ -2325,17 +2762,22 @@ function firstWords(list: readonly string[]): { a: number[]; b: number[] } {
   return { a, b };
 }
 
-/** The command of a line of two words or more, after the variables it sets. */
-const COMMAND_LINE_RE = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?![A-Za-z_]\w*=)(\S+)\s+\S/;
+/** The command of a line of two words or more, after the variables it sets, and the word after it. */
+const COMMAND_LINE_RE = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?![A-Za-z_]\w*=)(\S+)\s+(\S+)/;
+/** A word that ends a command for the shell that `cmd` and `ssh` hand their words to: `&`, `&&`, `|`, `;`, `one;`. */
+const COMMAND_END_RE = /(?:^|[^\\])(?:&&?|\|\|?|;)$/;
+/** A file of code, by its name's end. */
+const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|py|rb|pl|php|lua|sh|bash|zsh|ps1|cmd|bat|exe|jar|go)$/i;
 
 /**
- * True for one word that holds a whole command line begun by a launcher: `npx good`, `A=1 npx good`, and in an option after its
- * first `=` (`--command=npx good`).
+ * True for one word that names something to start: a file of code (`x.js`), or a whole command line begun by a launcher
+ * (`npx good`, `A=1 npx good`); in an option after its first `=` (`--command=npx good`).
  */
-function holdsCommandLine(word: string): boolean {
-  const line = isOption(word) ? word.slice(word.indexOf("=") + 1 || word.length) : word;
-  const command = COMMAND_LINE_RE.exec(line)?.[1];
-  return command !== undefined && launcherOf(command) !== undefined;
+function holdsCommand(word: string): boolean {
+  const value = isOption(word) ? word.slice(word.indexOf("=") + 1 || word.length) : word;
+  if (!/\s/.test(value)) return CODE_FILE_RE.test(value);
+  const line = COMMAND_LINE_RE.exec(value);
+  return line !== null && launcherOf(line[1]!, line[2]) !== undefined;
 }
 
 /**
@@ -2346,8 +2788,11 @@ function holdsCommandLine(word: string): boolean {
  *
  * Where the readings differ, or the word is no subcommand, the rest may be the command's own or what it runs, so `sure` is false
  * from there on: the words are only looked through, to the end, for a launcher (`nix shell nixpkgs#nodejs -c npx p`,
- * `timeout 30 npx p`), for the command after `--` (`dotenv -e .env -- my-tool`), which is read as above again, and for a command
- * line in one word (`nix-shell --run "npx p"`), which is part of the program whole.
+ * `timeout 30 npx p`), for the command after `--` (`dotenv -e .env -- my-tool`) or after the sign that ends one command and begins
+ * the next (`cmd /c npx p & other`), which is read as above again, for the word after `run` or `exec`, and for a file of code or a
+ * command line in one word (`nix-shell --run "npx p"`), which is part of the program whole. What a launcher runs is read on from
+ * there (`sure` false from the start): its own options and folders are not looked at, what it may start is
+ * (`npx supergateway --stdio "npx p"`, `docker run node:20 npx p`).
  */
 function commandWords(
   list: readonly string[], i: number, parts: ProgramPart[], first: { a: number[]; b: number[] }, sure: boolean,
@@ -2358,10 +2803,10 @@ function commandWords(
     if (sure) {
       const a = first.a[i]!;
       const b = first.b[i]!;
-      for (; i < a; i += 1) if (holdsCommandLine(list[i]!)) parts.push(on, { text: list[i]! });
+      for (; i < a; i += 1) if (holdsCommand(list[i]!)) parts.push(on, { text: list[i]! });
       if (a >= end) break;
       const word = list[a]!;
-      if (a === b && launcherOf(word) !== undefined) return { at: a, sure };
+      if (a === b && launcherOf(word, list[a + 1]) !== undefined) return { at: a, sure };
       parts.push({ text: word });
       if (a !== b && b < end) parts.push({ text: list[b]! });
       sure = a === b && BARE_WORD_RE.test(word);
@@ -2370,17 +2815,22 @@ function commandWords(
       continue;
     }
     const word = list[i]!;
-    if (word === "--" && i + 1 < end && !isOption(list[i + 1])) {
-      parts.push(on);
-      sure = true;
-      i += 1;
-      continue;
+    const next = list[i + 1];
+    if (next !== undefined && !isOption(next)) {
+      if (word === "--" || COMMAND_END_RE.test(word)) {
+        parts.push(on);
+        sure = true;
+        i += 1;
+        continue;
+      }
+      // Only that word: what stands after it is looked through again.
+      if (word === "run" || word === "exec") parts.push(on, { text: next });
     }
-    if (!isOption(word) && launcherOf(word) !== undefined) {
+    if (!isOption(word) && launcherOf(word, next) !== undefined) {
       parts.push(on);
       return { at: i, sure };
     }
-    if (holdsCommandLine(word)) parts.push(on, { text: word });
+    if (holdsCommand(word)) parts.push(on, { text: word });
     i += 1;
   }
   return { at: end, sure };
@@ -2389,40 +2839,52 @@ function commandWords(
 /**
  * The program a definition runs, as its parts: its command and, under a launcher (`LAUNCHERS`), what the launcher runs
  * (`npx @scope/pkg`, `python -m mod`, `docker ghcr.io/o/img`, `uv --directory /p server.py`). Options and the program's own
- * arguments are not part of it. `commands`: a command outside the table, and what `cmd` or `env` runs when it is none, is read
- * by `commandWords`; without it, such a command is its name alone. A launcher that only an unsure reading found may be a value
- * of the command before it (`nix-shell -p python3 git --run "npx p"`), so the words after what it runs are looked through too.
+ * arguments are not part of it. `commands`: a command outside the table, what `cmd` or `env` runs when it is none, and what
+ * stands after the program any launcher runs are read by `commandWords`, one reader for all of them; without it, only the words
+ * launchers name for sure one after another are.
  */
 function programParts(command: string, args: unknown, commands: boolean): ProgramPart[] {
   const list = Array.isArray(args) ? args.map((a) => (typeof a === "string" ? a : canonicalMcpDefinition(a))) : [];
   const parts: ProgramPart[] = [{ text: command }];
   let first: ReturnType<typeof firstWords> | undefined;
-  let l = launcherOf(command);
-  let asCommand = commands && l === undefined;
+  let l = launcherOf(command, list[0]);
+  /** What `commandWords` is told, and whether launchers alone led here, so that a word one of them runs is a program for sure. */
   let sure = true;
+  let named = true;
   /** Whether every word so far hands the next ones on through no shell: a `.cmd` or `.bat` file runs in one. */
   let direct = true;
   const inShell = (word: string): boolean => /\.(?:cmd|bat)$/i.test(word);
   let i = 0;
   // A loop, not a call of its own: `cmd /c env uv run …` may be long.
-  while (i < list.length && (l !== undefined || asCommand || !sure)) {
-    let form: VersionForm | undefined;
-    direct &&= l?.direct === true && !inShell(parts[parts.length - 1]!.text);
-    if (l !== undefined) {
-      const read = launcherWords(l, list, i, parts);
-      i = read.at;
-      form = read.form === "pip" && direct ? "requirement" : read.form;
-    } else {
+  while (i < list.length) {
+    if (l === undefined) {
+      if (!commands) break;
       const read = commandWords(list, i, parts, (first ??= firstWords(list)), sure);
-      i = read.at;
-      sure = read.sure;
+      ({ at: i, sure } = read);
+      named = direct = false;
+      if (i >= list.length) break;
+      parts.push({ text: list[i]! });
+      l = launcherOf(list[i]!, list[i + 1]);
+      i += 1;
+      continue;
     }
-    if (i >= list.length) break;
-    const word = list[i]!;
-    parts.push({ text: word, form });
-    asCommand = commands && l?.command === true;
-    l = launcherOf(word);
-    i += 1;
+    direct &&= l.direct === true && !inShell(parts[parts.length - 1]!.text);
+    const read: LauncherRead = launcherWords(l, list, i, parts, named);
+    i = read.at;
+    if (read.word === undefined) break;
+    const word = read.word;
+    const form = read.form === "pip" && direct ? "requirement" : read.form;
+    // `cmd /c "npx p"`: one word, a whole line.
+    const line = read.line === true || (l.command === true && /\s/.test(word));
+    named = read.sure && !line;
+    parts.push({ text: word, form, ...(named ? { named: nameOfProgram(word, form) } : {}) });
+    sure = l.command === true && !line;
+    l = line ? undefined : launcherOf(word, list[i], form);
+    if (form === "image" && commands) {
+      // What stands after an image or a container is the command that runs in it, or an argument of the one it has.
+      if (i < list.length && !isOption(list[i])) parts.push({ text: list[i]! });
+      named = false;
+    }
   }
   return parts;
 }
@@ -2434,6 +2896,7 @@ const PIP_VERSIONED_RE = new RegExp(String.raw`^([A-Za-z0-9][\w.-]*(?:\[[\w.,-]*
 const SPECIFIER = String.raw`\s?(?:===?|~=|!=|<=?|>=?)\s?(\d[\w.*+!-]*)`;
 const REQUIREMENT_RE = new RegExp(String.raw`^([A-Za-z0-9][\w.-]*(?:\[[\w.,-]*\])?)((?:${SPECIFIER},)*${SPECIFIER})$`);
 const IMAGE_VERSIONED_RE = /^((?:[\w.-]+(?::\d{1,5})?\/)?[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)*)(?::(\w[\w.-]{0,127}))?(?:@sha256:[a-f0-9]{64})?$/;
+const PRE_RELEASE_RE = new RegExp(`^${PRE_RELEASE}$`, "i");
 
 /**
  * The package or image a launcher runs without its version or tag: `files-mcp` of `files-mcp@2`, `@scope/pkg` of
@@ -2447,19 +2910,33 @@ function unversioned(word: string, form: VersionForm): string {
   if (range) return [...range[2]!.matchAll(new RegExp(SPECIFIER, "g"))].some((v) => HOST_RE.test(v[1]!)) ? word : range[1]!;
   const m = (form === "npm" ? NPM_VERSIONED_RE : form === "image" ? IMAGE_VERSIONED_RE : PIP_VERSIONED_RE).exec(word);
   if (!m) return word;
-  if (m[2] !== undefined && HOST_RE.test(m[2])) return word;
+  // After an image's `:` stands a tag or a port, never a host (`img:22.04.lts`).
+  if (form !== "image" && m[2] !== undefined && HOST_RE.test(m[2]) && !PRE_RELEASE_RE.test(m[2])) return word;
   if (BARE_ADDRESS_RE.test(word) || USER_HOST_RE.test(word)) return word;
   return m[1]!;
 }
 
-/**
- * Whether two definitions run the same program (`programParts`, a command outside the table read by `commandWords`), whatever
- * version each names of the package or image a launcher runs. Unsure is part of the program.
- */
-function sameProgram(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  const key = (d: Record<string, unknown>): string | null =>
-    typeof d.command !== "string" ? null : JSON.stringify(programParts(d.command, d.args, true).map((p) => (p.on ? null : p.form ? unversioned(p.text, p.form) : p.text)));
-  return key(a) === key(b);
+/** A package from a Git address, and the branch, tag or commit it names: `git+https://h.example/o/p@v1`. */
+const GIT_SOURCE_RE = /^(git\+[a-z]+:\/\/[^\s#]+\/[^\s/@#]+)@[^\s@#]+(#\S*)?$/i;
+
+/** The program a word names, whatever version of it: for the words of a note alone. Another commit of one source is noted, and is no other program. */
+function nameOfProgram(word: string, form: VersionForm | undefined): string {
+  const git = GIT_SOURCE_RE.exec(word);
+  if (git) return git[1]! + (git[2] ?? "");
+  return form === undefined ? word : unversioned(word, form === "pip" ? "requirement" : form);
+}
+
+/** How two definitions' programs compare: the same one (whatever version of the package or image a launcher runs), another one for sure, or only that their command lines or arguments differ. Unsure is a difference. */
+function compareProgram(a: Record<string, unknown>, b: Record<string, unknown>): "same" | "program" | "arguments" {
+  const read = (d: Record<string, unknown>): ProgramPart[] | null => (typeof d.command !== "string" ? null : programParts(d.command, d.args, true));
+  const was = read(a);
+  const now = read(b);
+  const key = (parts: ProgramPart[] | null): string =>
+    JSON.stringify(parts?.map((p) => (p.on ? null : p.form ? unversioned(p.text, p.form) : p.text)) ?? null);
+  if (key(was) === key(now)) return "same";
+  const names = (parts: ProgramPart[] | null): string[] => parts?.flatMap((p) => p.named ?? []) ?? [];
+  const named = names(now);
+  return named.length > 0 && JSON.stringify(named) !== JSON.stringify(names(was)) ? "program" : "arguments";
 }
 
 /**
@@ -2476,13 +2953,13 @@ export function launchedProgram(definition: unknown): string | null {
 
 /**
  * True when `sent` goes somewhere else than `stored`: another kind, another address (scheme, host, port), another command or
- * another program under the same launcher (`sameProgram`), or an address it did not have anywhere else: among the arguments, in
+ * another program under it (`compareProgram`), or an address it did not have anywhere else: among the arguments, in
  * a variable, in `oauth`.
  */
 function goesElsewhere(stored: Record<string, unknown>, sent: Record<string, unknown>): boolean {
   const remote = (d: Record<string, unknown>): boolean => typeof d.url === "string";
   if (remote(stored) !== remote(sent)) return true;
-  if (remote(sent) ? origin(stored.url) !== origin(sent.url) : !sameProgram(stored, sent)) return true;
+  if (remote(sent) ? origin(stored.url) !== origin(sent.url) : compareProgram(stored, sent) !== "same") return true;
   return hasNewAddress(stored, sent);
 }
 
@@ -2526,7 +3003,20 @@ export function sameEndpoint(storedMasked: unknown, sent: Record<string, unknown
   const was = asRecord(storedMasked);
   if (!was) return false;
   return kindOf(was) === kindOf(sent) && typeof was.url === typeof sent.url && origin(was.url) === origin(sent.url)
-    && sameProgram(was, sent);
+    && compareProgram(was, sent) === "same";
+}
+
+/**
+ * What an edit that keeps secrets (`keptSecretsForNewAddress`) changed about where they go, for the words of the note, which
+ * claim nothing else: `setting`, another of its values names a new address, and the server goes where it went; `program`, its
+ * command starts another program, as a launcher's own words say; `arguments`, the same command with another command line or
+ * other arguments, which may start another program or not; `target`, another address, another command or another kind.
+ */
+export function whatMoved(storedMasked: unknown, sent: Record<string, unknown>): "setting" | "program" | "arguments" | "target" {
+  if (sameEndpoint(storedMasked, sent)) return "setting";
+  const was = asRecord(storedMasked);
+  if (was === null || typeof sent.url === "string" || typeof sent.command !== "string" || was.command !== sent.command) return "target";
+  return compareProgram(was, sent) === "program" ? "program" : "arguments";
 }
 
 /* ── Identity of a definition and of an address ─────────────────────────── */

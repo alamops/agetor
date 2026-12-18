@@ -15924,35 +15924,48 @@ async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; wi
   return true;
 }
 
+/** `notReady`: refused for another reason than Claude working. The session is starting, ending, waiting for the user or out of reach. */
+export type ClaudeRestartResult = { ok: true } | { ok: false; code: "ext-busy"; notReady?: true } | { ok: false; code: "ext-not-confirmed" | "not-found" };
+
 /**
  * "Restart session": ends a Claude task's process while nothing is open on it, so the next message resumes the conversation on a
  * new one, which reads every setting and server again. Refused (`ext-busy`) while a run is open, starting or stopping, a card
  * waits, Claude's background work goes on, or the host does not answer and so cannot tell. With no session there is nothing to
- * end, which is fine. A message sent meanwhile waits and starts the new session.
+ * end, which is fine. A message sent meanwhile waits and starts the new session. One that could not be confirmed can be asked
+ * for again, and one asked for while another is under way is that other one.
  */
-export async function restartClaudeSession(taskId: string): Promise<{ ok: true } | { ok: false; code: "ext-busy" | "ext-not-confirmed" | "not-found" }> {
+export async function restartClaudeSession(taskId: string): Promise<ClaudeRestartResult> {
   if (!(await isClaudeTask(taskId))) return { ok: false, code: "not-found" };
-  if (await backgroundAgentsHoldTask(taskId)) return { ok: false, code: "ext-busy" };
+  const heldBefore = await backgroundAgentsHoldTask(taskId);
   // Nothing may be awaited between this read and the claim.
   const snap = await readTaskSnapshot(taskId);
   if (!snap.task) return { ok: false, code: "not-found" };
+  const underWay = restartingSessions.get(taskId);
+  if (underWay) return await underWay;
   const hold = sdkHoldOf(taskId);
-  if (
-    anyRunOfTaskLiveFrom(taskId, snap)
+  const gate = sdkSendGate(taskId);
+  const working = heldBefore || anyRunOfTaskLiveFrom(taskId, snap) || legacy.busy(taskId) || (hold !== null && (hold.holding || hold.turnRunning));
+  const notReady = startingTaskIds.has(taskId)
     || taskHostStartingOrUnknown(taskId)
-    || sdkSendGate(taskId) !== "ok"
-    || (hold !== null && (hold.holding || hold.turnRunning || !hold.known))
+    || gate === "card"
+    || (hold !== null && !hold.known)
     || swapWindowTaskIds.has(taskId)
     || isTaskTearingDown(taskId)
-    || legacy.busy(taskId)
-    || launchesFrozenFlag
-  ) return { ok: false, code: "ext-busy" };
+    || launchesFrozenFlag;
+  // "stopping" alone refuses nothing: with nobody at work it is what a restart leaves that could not be confirmed.
+  if (working || notReady) return { ok: false, code: "ext-busy", ...(notReady || gate === "stopping" ? { notReady: true as const } : {}) };
   startingTaskIds.add(taskId);
-  restartingSessionTaskIds.add(taskId);
+  const restarted = endSessionForRestart(taskId);
+  restartingSessions.set(taskId, restarted);
+  return await restarted;
+}
+
+/** The claim is the caller's; it is given back here. */
+async function endSessionForRestart(taskId: string): Promise<ClaudeRestartResult> {
   try {
     await dropSession(taskId);
   } finally {
-    restartingSessionTaskIds.delete(taskId);
+    restartingSessions.delete(taskId);
     // A message sent meanwhile may have stopped at the gate of the ending session (`sdkSendGate`) before it was held behind the
     // claim: the queue is always looked at again.
     heldBehindClaim.add(taskId);
@@ -16330,8 +16343,8 @@ class ClaudeTrustWithdrawnError extends Error {
 const trustCards = new Map<string, string>();
 /** Tasks whose launch waits on such a card, and those of them with a message waiting for it (S48). */
 const trustWaitTaskIds = new Set<string>();
-/** Tasks whose Claude session is being ended by "Restart session" (`restartClaudeSession`). */
-const restartingSessionTaskIds = new Set<string>();
+/** Tasks whose Claude session is being ended by "Restart session" (`restartClaudeSession`), each with that restart's answer. */
+const restartingSessions = new Map<string, Promise<ClaudeRestartResult>>();
 /** Tasks with a message that waits for the start claim to be given back, behind either of the two above. */
 const heldBehindClaim = new Set<string>();
 
@@ -16665,7 +16678,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
     // S48: the start holding the claim waits for the user's answer about the folder, which has no timer: the message
     // waits in the queue with it, and goes once the claim is given back (`releaseStartingClaim`). One sent while the session
     // is being restarted waits the same way, and starts the new one.
-    if (trustWaitTaskIds.has(taskId) || restartingSessionTaskIds.has(taskId)) {
+    if (trustWaitTaskIds.has(taskId) || restartingSessions.has(taskId)) {
       heldBehindClaim.add(taskId);
       return "held";
     }

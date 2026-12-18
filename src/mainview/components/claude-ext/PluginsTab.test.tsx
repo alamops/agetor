@@ -686,6 +686,15 @@ describe("a change the session did not take", () => {
     expect(changeTold({ ...OK, note: "Sign in again\u202e." })).toEqual({ kind: "warning", description: "Sign in again\\u202e." });
   });
 
+  test("an account whose secret values stayed as they were is named with the reason, whether they were to be set or cleared", () => {
+    const left = (...labels: string[]) => labels.map((label) => ({ harnessId: label, label, message: "The change was not copied to this account" }));
+    expect(changeTold({ ...OK, notSaved: left("Backup") })).toEqual({
+      kind: "warning",
+      description: "The secret values were not changed on every account: “Backup” (The change was not copied to this account). To change them there too, save the options again.",
+    });
+    expect(changeTold({ ...OK, notSaved: left("Backup", "Third") }).description).toContain("“Backup” (The change was not copied to this account), “Third” (");
+  });
+
   test("a change the stack's other accounts did not all get says so once, in the core's words when it gave some", async () => {
     const note = "Backup did not get it: it kept its own plugin “notes@acme”.";
     const kept = [{ harnessId: "h2", label: "Backup", kind: "setting" as const, text: "enabledPlugins notes@acme" }];

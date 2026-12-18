@@ -37,7 +37,7 @@ import { makeRules, type Rules } from "./rules.ts";
 import { makeServers, type Servers } from "./servers.ts";
 import { changesUnderWay, makeSessions, type SessionsWork } from "./session.ts";
 import { makeSettingsEdit } from "./settings-edit.ts";
-import { loadBackup } from "./settings-files.ts";
+import { dropBackupsOfRemovedAccounts, loadBackup } from "./settings-files.ts";
 import { makeSkills, type Skills } from "./skills.ts";
 import { ExtError, type Approvals, type Census, type CliFolders, type DriverView, type ExtSessions, type LaunchHold, type SettingsEdit } from "./types.ts";
 
@@ -376,12 +376,18 @@ export function claudeExtAccountSwitchedOff(harnessId: string): void {
 
 /**
  * An account was removed: ends its helper sessions, a check for duplicate connectors included, and forgets what was kept for it,
- * the copies of its servers' entries an edit left included. Call it after the harness row is deleted, or a check that is still
+ * the copies of its servers' entries and of its settings file that edits left included. Call it after the harness row is deleted, or a check that is still
  * under way writes its record back. It waits for a request under way. Never rejects.
  */
 export async function claudeExtForgetHarness(harnessId: string): Promise<void> {
   // First: they hold secrets, and Agetor no longer runs that account, so nothing would put them back into its configuration.
   dropHarnessServerEdits(dataDir, harnessId);
+  try {
+    // Behind an edit of that account under way, which saves one more copy.
+    await withAccountConfigLock(harnessId, () => dropBackupsOfRemovedAccounts(dataDir));
+  } catch (e) {
+    console.warn(`[agetor:claude-ext] deleting the copies of a removed account's settings failed: ${e instanceof Error ? e.name : "unknown error"}`);
+  }
   try {
     await built?.sessions.closeForHarness(harnessId);
     await store.forgetHarness(harnessId);

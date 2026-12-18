@@ -37,6 +37,7 @@ import {
   redactHookConfig,
   redactMcpConfig,
   redactUrl,
+  whatMoved,
 } from "../../shared/claude-ext.ts";
 import { webLinkAddress } from "../../shared/tmux-choice-class.ts";
 import type {
@@ -539,7 +540,7 @@ const replacesOf = (err: unknown): ExtErrorExtras["ext-stack-replaces"] | null =
 
 /** A refusal as this command may repeat it: the core's "Nothing was changed" is about one request, and servers before it were added. */
 const ofThisOne = (run: Run, message: string): string =>
-  run.adding === undefined ? message : message.replace(/\bNothing was changed\b/g, () => `${run.adding} was not added`);
+  run.adding === undefined ? message : message.replace(/\bnothing was changed\b/gi, () => `${run.adding} was not added`);
 
 /** What the copy to a stack's other accounts would replace, account by account. */
 function replaceLines(run: Run, err: ApiError, list: StackReplacement[]): string[] {
@@ -555,7 +556,7 @@ function replaceLines(run: Run, err: ApiError, list: StackReplacement[]): string
       `  only ${c.bold(id(label))} has:`,
       ...items.map((r) => `    ${r.kind.padEnd(7)}  ${say(r.text)}`),
     ]),
-    "  The copy replaces them with what the stack's first account has.",
+    "  The change replaces these there.",
   ];
 }
 
@@ -627,15 +628,19 @@ function report<T extends ExtChangeResult>(run: Run, t: Target, result: T, done:
   for (const line of afterLines(t, result)) out(line);
 }
 
-/** `own`: the change was made in a backup account's own entries, which no copy reaches. */
+/**
+ * `own`: the change was made in a backup account's own entries, which no copy reaches. `changed` is about every account of the
+ * stack: when the first one had it already and another one got it now, that is a change. The first account's file was not
+ * written then, so it is not named, and there may be nothing to undo.
+ */
 async function reportSettings(run: Run, t: Target, result: ExtSettingsResult, done: string, own = false): Promise<void> {
   if (run.json) return emit(run, result);
-  if (result.changed) ok(`${done} ${c.dim(`(${id(result.path)})`)}`);
+  if (result.changed) ok(result.backupId === null ? done : `${done} ${c.dim(`(${id(result.path)})`)}`);
   else out(c.dim(`nothing to change: ${id(result.path)} already says so`));
   // A note or a list of what was kept says it already: the stack is read only to say it otherwise.
   const said = Boolean(result.note) || (result.kept?.length ?? 0) > 0;
   for (const line of afterLines(t, result, said ? null : await notCopiedNote(t, result, own))) out(line);
-  if (result.changed && result.backupId !== null) out(c.dim(`  undo: ${suggest(t, "undo", [result.backupId])}`));
+  if (result.backupId !== null) out(c.dim(`  undo: ${suggest(t, "undo", [result.backupId])}`));
 }
 
 /**
@@ -827,8 +832,8 @@ const MASK_RULE = `  A value shown as ${EXT_MASK} keeps what is stored there. A 
 /**
  * What an edited definition or hook takes what it keeps to: its address's host, or its program and what that one runs. Read
  * from the masked definition, and only one word of each: a value typed on stdin to stay out of view (a token in a shell line,
- * code after `node -e`) is never printed. `from`: the stored definition. Under the same command, only a launcher that runs
- * something else is said to start another program.
+ * code after `node -e`) is never printed. `from`: the stored definition. Under the same command, what changed is said
+ * (`whatMoved`), and a package or script is named only when it is what changed.
  */
 function destination(definition: Record<string, unknown>, from: unknown): string {
   const shown = redactMcpConfig(definition);
@@ -840,17 +845,17 @@ function destination(definition: Record<string, unknown>, from: unknown): string
   // A hook's command is a whole shell line: only its first word is the program. A server's command is the program's path.
   const program = shown.type === "command" ? shown.command.trim().split(/\s+/)[0] ?? "" : shown.command;
   if (program === "" || program.includes(EXT_MASK)) return "given to the new program";
+  const moved = shown.type === "command" ? "target" : whatMoved(from, definition);
   const runs = launchedProgram(shown);
-  const sameCommand = shown.type !== "command" && (from as { command?: unknown } | null)?.command === shown.command;
-  const otherArguments = ", which is now started with other arguments";
-  if (runs === null) return `given to the program ${id(program)}${sameCommand ? otherArguments : ""}`;
+  if (moved === "arguments") return `given to ${runs === null ? "the program " : ""}${id(program)}, whose command line or arguments changed`;
+  if (runs === null) return `given to the program ${id(program)}`;
   if (/^[^\s'"`$]+$/.test(runs) && !runs.includes(EXT_MASK)) return `given to ${id(program)} ${id(runs)}`;
-  return `given to ${id(program)}${sameCommand && runs === launchedProgram(from) ? otherArguments : ", which now starts another program"}`;
+  return `given to ${id(program)}${moved === "program" ? ", which now starts another program" : ""}`;
 }
 
 /**
- * The stored secrets an edit keeps (it sends their masks back) while they go to another address or program. The same launcher
- * running another package or script is another program.
+ * The stored secrets an edit keeps (it sends their masks back) while they go to another address or program
+ * (`keptSecretsForNewAddress`), each with where it goes.
  */
 const keptLines = (kept: string[], to: Record<string, unknown>, from: unknown): string[] =>
   kept.map((what) =>
@@ -1473,7 +1478,7 @@ async function pluginOptions(run: Run): Promise<void> {
   const what = [...(saved > 0 ? [`saved ${plural(saved, "option")}`] : []), ...(clear.length > 0 ? [`cleared ${clear.map(id).join(", ")}`] : [])];
   report(run, t, result, `${what.join(" and ")} of ${c.bold(id(plugin))}`);
   if (run.json) return;
-  for (const n of result.notSaved ?? []) warn(`${id(n.label)} did not take the secret values, so set them there too (${option("--harness", n.harnessId)}): ${say(n.message)}`);
+  for (const n of result.notSaved ?? []) warn(`${id(n.label)} did not take the secret values (${say(n.message)}). To change them there too, save the options again.`);
 }
 
 async function pluginDetails(run: Run): Promise<void> {

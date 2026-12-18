@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { ManagerSlashTarget } from "./claude-ext.ts";
-import { isValidMcpServerName, managerSlashTarget, parseClaudeMcpAddLine, parseMcpJsonPaste } from "./claude-ext-parse.ts";
+import { isValidMcpServerName, looksLikeMcpJson, managerSlashTarget, parseClaudeMcpAddLine, parseMcpJsonPaste } from "./claude-ext-parse.ts";
+
+/** Time this process has worked, not the time that passed: a busy machine makes nothing here look slow. */
+const cpuMs = (): number => process.cpuUsage().user / 1000;
 
 describe("managerSlashTarget", () => {
   const ROWS: [string, ManagerSlashTarget | null][] = [
@@ -152,10 +155,16 @@ describe("parseClaudeMcpAddLine", () => {
     ["\\\\srv\\apps\\claude.exe mcp add name -- \\\\wsl$\\Ubuntu\\x \\\\h\\s", server("name", { type: "stdio", command: "\\\\wsl$\\Ubuntu\\x", args: ["\\\\h\\s"] })],
     ["claude mcp add name -- \\\\srv\\a\\\\b\\(c\\$d\\ e", server("name", { type: "stdio", command: "\\\\srv\\a\\\\b\\(c\\$d\\", args: ["e"] })],
     ["claude mcp add name -- \\\\srv\\share\\x.exe\\\n  --flag", server("name", { type: "stdio", command: "\\\\srv\\share\\x.exe", args: ["--flag"] })],
-    // Any other word reads as before: an escaped path, one in quotes or with a quote in it, and two backslashes that begin no path.
+    // So does one inside a longer word, and in double quotes the two it begins with stay.
+    ["claude mcp add name -- cmd --dir=\\\\srv\\share\\x A,\\\\srv\\c$\\y", server("name", { type: "stdio", command: "cmd", args: ["--dir=\\\\srv\\share\\x", "A,\\\\srv\\c$\\y"] })],
+    ['claude mcp add name -- cmd "\\\\srv\\share" "--dir=\\\\srv\\a b\\x" --dir="\\\\srv\\share"', server("name", { type: "stdio", command: "cmd", args: ["\\\\srv\\share", "--dir=\\\\srv\\a b\\x", "--dir=\\\\srv\\share"] })],
+    ['claude mcp add name -e "P=C:\\x;\\\\srv\\share" -- cmd "run \\\\srv\\share\\x.cmd"', server("name", { type: "stdio", command: "cmd", args: ["run \\\\srv\\share\\x.cmd"], env: { P: "C:\\x;\\\\srv\\share" } })],
+    // Any other word reads as before: an escaped path, one with a quote in it, and two backslashes that begin no path.
     ["claude mcp add name -- \\\\\\\\srv\\\\share\\\\x", server("name", { type: "stdio", command: "\\\\srv\\share\\x" })],
-    ["claude mcp add name -- cmd '\\\\srv\\share' \"\\\\srv\\share\" \\\\srv\\a\\\"b", server("name", { type: "stdio", command: "cmd", args: ["\\\\srv\\share", "\\srv\\share", "\\srv\\a\"b"] })],
-    ["claude mcp add name -- cmd \\\\srv \\\\ \\\\.\\pipe\\x a\\\\srv\\share --dir=\\\\srv\\share", server("name", { type: "stdio", command: "cmd", args: ["\\srv", "\\", "\\.\\pipe\\x", "a\\srv\\share", "--dir=\\srv\\share"] })],
+    ["claude mcp add name -- cmd '\\\\srv\\share' \"\\\\\\\\srv\\\\share\" \"C:\\\\x\" \"a\\\\srv\\share\" \\\\srv\\a\\\"b", server("name", { type: "stdio", command: "cmd", args: ["\\\\srv\\share", "\\\\srv\\share", "C:\\x", "a\\srv\\share", "\\srv\\a\"b"] })],
+    ["claude mcp add name -- cmd \\\\srv \\\\ \\\\.\\pipe\\x a\\\\srv\\share --dir=\\\\srv --x=C:\\\\y", server("name", { type: "stdio", command: "cmd", args: ["\\srv", "\\", "\\.\\pipe\\x", "a\\srv\\share", "--dir=\\srv", "--x=C:\\y"] })],
+    // In double quotes two backslashes are one, as in a shell, when what follows is no host and share.
+    ['claude mcp add name -- cmd "\\\\d\\w+" "--re=\\\\s\\S" "\\\\ab\\c"', server("name", { type: "stdio", command: "cmd", args: ["\\d\\w+", "--re=\\s\\S", "\\\\ab\\c"] })],
     // An unquoted # at the start of a word starts a comment.
     ["claude mcp add -t http name https://h.example/mcp # the team's server", server("name", { type: "http", url: "https://h.example/mcp" })],
     ["claude mcp add name -- cmd #$HOME `x` & rm", server("name", { type: "stdio", command: "cmd" })],
@@ -201,6 +210,53 @@ describe("parseClaudeMcpAddLine", () => {
     });
   }
 
+  describe("typographic dashes and quotes", () => {
+    const argsOf = (text: string): unknown => {
+      const got = parseClaudeMcpAddLine(`claude mcp add name -- cmd ${text}`);
+      return got.ok ? (got.kind === "server" ? (got.definition as { args?: string[] }).args : null) : got.error;
+    };
+    const DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d";
+    const QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f";
+    for (const sign of DASHES) {
+      test(`U+${sign.charCodeAt(0).toString(16)} starts no word`, () => {
+        for (const text of [sign, `${sign}y pkg`, `${sign}${sign}port 1`, `a ${sign}`, `${sign}-port 1`, `a \\\n${sign}y`]) expect(argsOf(text)).toMatch(new RegExp(`starts with “${sign}”, which is an? `));
+        for (const [text, args] of [[`a${sign}b`, [`a${sign}b`]], [`--t=${sign}x`, [`--t=${sign}x`]], [`"${sign}y"`, [`${sign}y`]], [`'${sign} a'`, [`${sign} a`]], [`""${sign}`, [sign]], [`a # ${sign}y`, ["a"]]] as const) {
+          expect(argsOf(text)).toEqual(args);
+        }
+      });
+    }
+    for (const sign of QUOTES) {
+      test(`U+${sign.charCodeAt(0).toString(16)} stands at no edge of a word`, () => {
+        for (const text of [sign, `${sign}a`, `a${sign}`, `K=${sign}a${sign}`, `a${sign} b`, `${sign}a b${sign}`, `K=x${sign}\t`, `'a'${sign}`, `${sign}"a"`]) expect(argsOf(text)).toContain(`the curly quote ${sign} at its edge`);
+        for (const [text, args] of [[`it${sign}s`, [`it${sign}s`]], [`--t=${sign}x`, [`--t=${sign}x`]], [`"${sign}a b${sign}"`, [`${sign}a b${sign}`]], [`'K=${sign}'`, [`K=${sign}`]], [`a # ${sign}b`, ["a"]]] as const) {
+          expect(argsOf(text)).toEqual(args);
+        }
+      });
+    }
+    test("the two lines people paste", () => {
+      const error = (line: string): string => {
+        const got = parseClaudeMcpAddLine(line);
+        return got.ok ? "" : got.error;
+      };
+      expect(error("claude mcp add docs –transport http https://h.example/mcp")).toBe(
+        "A part of the line starts with “–”, which is an en dash and not the “-” of an option. Type “-” or “--” there, or put the text in quotes to keep it as it is.");
+      expect(error("claude mcp add docs —transport http https://h.example/mcp")).toContain("an em dash");
+      // The value itself is not repeated.
+      const curly = error("claude mcp add docs -e KEY=“hunter2value” -- cmd");
+      expect(curly).toBe("A part of the line has the curly quote ” at its edge, which is no quote to a shell. Type ' or \" there, or put the text in quotes to keep it as it is.");
+      expect(error("claude mcp add docs –hunter2value")).not.toContain("hunter2value");
+    });
+  });
+
+  test("a long line of network paths, dashes or quotes is read once", () => {
+    const fill = (s: string): string => s.repeat(Math.ceil(200_000 / s.length));
+    for (const t of [fill("=\\\\a\\b"), `${fill(",\\\\a\\b")}'`, fill("=\\\\a"), `"${fill("=\\\\a\\b")}"`, `"${fill("\\\\")}"`, `"${fill("=\\\\a")}"`, `"=\\\\${fill("a")}"`, fill("a–"), fill("a’"), fill("\\\\a\\b ")]) {
+      const started = cpuMs();
+      parseClaudeMcpAddLine(`claude mcp add a -- ${t}`);
+      expect({ t: t.slice(0, 12), slow: cpuMs() - started > 1000 }).toEqual({ t: t.slice(0, 12), slow: false });
+    }
+  });
+
   test("an error never repeats an option's value", () => {
     for (const line of [
       "claude mcp add -t http name https://h.example -H X-Api-Key: hunter2value",
@@ -233,7 +289,48 @@ describe("parseMcpJsonPaste", () => {
     const got = parseMcpJsonPaste('{"url":{"command":"c"},"type":{"command":"d"}}');
     expect(got.ok && got.servers.map((s) => s.name)).toEqual(["url", "type"]);
   });
+  test("a property copied without the braces around it", () => {
+    const want = { ok: true, servers: [{ name: "a", definition: { command: "c" } }] };
+    for (const text of ['"mcpServers": {"a": {"command": "c"}}', ' "mcpServers" : {"a": {"command": "c"}},\n', '"a": {"command": "c"}', '"servers": {"a": {"command": "c"}}']) expect(parseMcpJsonPaste(text) as unknown).toEqual(want);
+    expect(parseMcpJsonPaste('"a": {"command": "c"}, "b": {"command": "d"}')).toMatchObject({ servers: [{ name: "a" }, { name: "b" }] });
+    expect(parseMcpJsonPaste('"command": "c", "args": ["x"]') as unknown).toEqual({ ok: true, servers: [{ name: null, definition: { command: "c", args: ["x"] } }] });
+  });
+  test("VS Code's servers", () => {
+    const servers = { a: { type: "stdio", command: "c" }, b: { type: "http", url: "https://h.example" } };
+    const want = { ok: true, servers: [{ name: "a", definition: servers.a }, { name: "b", definition: servers.b }] };
+    expect(parseMcpJsonPaste(JSON.stringify({ servers })) as unknown).toEqual(want);
+    expect(parseMcpJsonPaste(JSON.stringify({ inputs: [{ type: "promptString", id: "k" }], servers })) as unknown).toEqual(want);
+    // A server that is called so, a definition with a key called so, and Claude's own form beside it, are read as before.
+    expect(parseMcpJsonPaste('{"servers":{"command":"c"}}') as unknown).toEqual({ ok: true, servers: [{ name: "servers", definition: { command: "c" } }] });
+    expect(parseMcpJsonPaste('{"command":"c","servers":{"a":{"command":"d"}}}') as unknown).toEqual({ ok: true, servers: [{ name: null, definition: { command: "c", servers: { a: { command: "d" } } } }] });
+    expect(parseMcpJsonPaste('{"mcpServers":{"x":{"command":"c"}},"servers":{"a":{"command":"d"}}}')).toMatchObject({ servers: [{ name: "x" }] });
+    for (const variable of ["${input:api-key}", "${workspaceFolder}", "${env:HOME}"]) {
+      expect(parseMcpJsonPaste(JSON.stringify({ servers: { a: { command: "c", env: { K: variable, L: "hunter2value" } } } }))).toEqual({ ok: false, error: `${variable} is filled in by VS Code only. Put the value itself there.` });
+    }
+  });
+  test("what looks like JSON, and what like a command line", () => {
+    for (const text of ['{"a":1}', "[1]", '"mcpServers": {', '"a" : {', "// my servers\n{}", "/* x */ {}", "  {"]) expect({ text, json: looksLikeMcpJson(text) }).toEqual({ text, json: true });
+    for (const text of ["", "claude mcp add a b", "/opt/bin/claude mcp add a b", "$ claude mcp add a b", '"C:\\x\\claude.exe" mcp add a b', "//srv/bin/claude mcp add a b", "# note"]) expect({ text, json: looksLikeMcpJson(text) }).toEqual({ text, json: false });
+  });
   const ERRORS: [string, RegExp][] = [
+    ['// hunter2value\n{"mcpServers": {"a": {"command": "c"}}}', /cannot have comments/],
+    ['{"a": {"command": "c"} /* hunter2value */}', /cannot have comments/],
+    ['{\n  "a": {"url": "https://h.example"}, // hunter2value\n}', /cannot have comments/],
+    ['{"a": {"url": "https://h.example",}}', /Check its quotes, commas and braces/],
+    // The first real cause is named: the quotes, also when a comment stands there too. The `//` of an address is no comment.
+    ["{\u201ca\u201d:{\u201curl\u201d:\u201chttps://h.example/hunter2value\u201d}}", /only straight double quotes/],
+    ["{'a':{'url':'https://h.example/hunter2value'}}", /only straight double quotes/],
+    ["{'a':{'url':'https://h.example'}} // hunter2value", /only straight double quotes/],
+    ['{"a":{"command": \'hunter2value\'}}', /only straight double quotes/],
+    ['{"a":{"url":https://h.example/hunter2value}}', /Check its quotes, commas and braces/],
+    ['{"a":{"url":wss://h.example//hunter2value}}', /Check its quotes, commas and braces/],
+    ['{"a":{"url":https://h.example}} // hunter2value', /cannot have comments/],
+    ['{"a":{"url":// hunter2value\n"https://h.example"}}', /cannot have comments/],
+    ['{"a":{"command":"c"} /* it\'s {\'hunter2value\'} \u201cx\u201d */}', /cannot have comments/],
+    ['"mcpServers": {"a": ', /Check its quotes, commas and braces/],
+    ['{"servers":{"a":{"command":"c"}},"b":{}}', /"servers" needs a "command" or a "url"/],
+    ['{"servers":{}}', /no server/],
+    ['{"mcpServers":null}', /"mcpServers" is not an object/],
     ['{"a": hunter2value}', /not valid JSON/],
     ["[]", /JSON object/],
     ["{}", /no server/],

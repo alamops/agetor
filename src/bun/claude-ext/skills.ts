@@ -1086,30 +1086,24 @@ export function makeSkills(deps: SkillsDeps): Skills {
   }
 
   /**
-   * What the copy after this install does to the skills of these names on the stack's other accounts. The copy goes file by file:
-   * a file of theirs at the same place with other bytes is replaced (`replaces`), and one the new skill does not have stays. A
-   * folder that is a link is not copied into: an account whose `skills` folder, or whose folder of the skill, is a link keeps
-   * its own (`kept`).
+   * The skills of these names on the stack's other accounts that the copy after this install replaces. The copy goes file by file:
+   * a file of theirs at the same place with other bytes is replaced, and one the new skill does not have stays. A folder that is a
+   * link is not copied into, and the copy says what that account kept or did not get (`CopyOutcome`).
    */
-  async function inStack(writeAccount: string, members: readonly string[], skills: readonly SkillToInstall[]) {
+  async function replacedInStack(writeAccount: string, members: readonly string[], skills: readonly SkillToInstall[]): Promise<StackReplacement[]> {
     const replaces: StackReplacement[] = [];
-    const kept: StackReplacement[] = [];
     for (const id of members) {
       if (id === writeAccount) continue;
       const harness = await deps.getHarness(id);
       if (!harness) continue;
-      const entry = (name: string): StackReplacement => ({ harnessId: id, label: harness.label, kind: "skill", text: name });
       const dir = path.join(claudeConfigDirFor(harness), "skills");
-      const folder = lstatSync(dir, { throwIfNoEntry: false });
-      if (folder?.isSymbolicLink()) kept.push(...skills.map((s) => entry(s.name)));
-      if (!folder?.isDirectory()) continue;
+      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
       for (const skill of skills) {
         const st = lstatSync(path.join(dir, skill.name), { throwIfNoEntry: false });
-        if (st?.isSymbolicLink()) kept.push(entry(skill.name));
-        else if (st?.isDirectory() && (await replacesAny(path.join(dir, skill.name), skill))) replaces.push(entry(skill.name));
+        if (st?.isDirectory() && (await replacesAny(path.join(dir, skill.name), skill))) replaces.push({ harnessId: id, label: harness.label, kind: "skill", text: skill.name });
       }
     }
-    return { replaces, kept };
+    return replaces;
   }
 
   async function replacesAny(folder: string, skill: SkillToInstall): Promise<boolean> {
@@ -1178,52 +1172,50 @@ export function makeSkills(deps: SkillsDeps): Skills {
 
   /**
    * A switch asked of a stack's backup account is stored on the first account, and the copy gives it to the backup. An entry the
-   * backup holds of its own, which no copy takes away, is removed from its own file when the skill is switched on. The answer
-   * then says what the backup's file holds: `mirrored` is true only when it holds the new state. `had`: the switch of its own it
-   * went by before the change, undefined for none or the first account's, which the undo's copy brings back by itself.
+   * backup holds of its own, which no copy takes away, is removed from its own file when the skill is switched on, so the copy's
+   * answer leaves that entry out (`clears`). The answer here says what the backup's file holds at the end: `mirrored` is true only
+   * when that is the new state. `had`: the switch of its own it went by before the change, undefined for none or the first
+   * account's (`stacks`), which the undo's copy brings back by itself.
    */
   async function onBackup(
-    at: SettingsPlace, op: Extract<SettingsEditOp, { kind: "skill-state" }>, first: ExtSettingsResult, had: unknown,
+    at: SettingsPlace, op: Extract<SettingsEditOp, { kind: "skill-state" }>, first: ExtSettingsResult, had: unknown, stacks: unknown,
   ): Promise<Partial<ExtSettingsResult>> {
     const own = { kind: "own", harnessId: at.context.harnessId } as const;
-    const holds = async (): Promise<unknown> => {
-      const { json } = await deps.settings.read(own);
-      if (json === null) throw new Error("unreadable");
-      return member(member(json, "skillOverrides"), op.name);
-    };
-    const wants = op.state === "on" ? undefined : op.state;
+    const label = at.context.harnessLabel;
+    const adding = (sentence: string) => ({ note: [first.note, sentence].filter(Boolean).join(" ") });
+    const { json, path: file } = await deps.settings.read(own).catch(() => ({ json: null, path: "" }));
+    if (json === null) return { mirrored: false, ...adding(`${label}’s settings could not be read, so Agetor cannot tell whether it has this switch.`) };
+    const entry = member(member(json, "skillOverrides"), op.name);
+    if (op.state !== "on" || entry === undefined) return { mirrored: first.mirrored && entry === (op.state === "on" ? undefined : op.state) };
+
+    let edited: Awaited<ReturnType<typeof deps.settings.edit>>;
     try {
-      let entry = await holds();
-      const out: Partial<ExtSettingsResult> = {};
-      if (entry !== wants && op.state === "on") {
-        const edited = await deps.settings.edit(own, op);
-        if (edited.changed && first.changed) {
-          // The undo of the stack's file is the one that changes what every account of it gets, so it is kept when both changed,
-          // and gives this account its own entry back.
-          if (had === undefined && first.note !== undefined) {
-            // The copy gave it back the entry the stack's switch had replaced, and said so; that one is out now too.
-            out.note = `${first.note} ${at.context.harnessLabel}’s own switch for this skill was then taken out, so the skill is on there.`;
-          } else if (had !== undefined && !(await linkUndo(first, { own: { harnessId: own.harnessId, name: op.name, value: had } }))) {
-            out.note = [first.note, `Undo will not give ${at.context.harnessLabel} its own switch for this skill back.`].filter(Boolean).join(" ");
-          }
-        } else if (edited.changed) {
-          Object.assign(out, { changed: true, backupId: edited.backupId, path: (await deps.settings.read(own)).path });
-          try {
-            Object.assign(out, await deps.afterChange(at.context.harnessId, { kind: "settings" }, liveSession(at.scope)));
-          } catch (e) {
-            console.warn("[agetor:claude-ext] a skill switch is stored, but running sessions were not told:", e instanceof Error ? e.name : "error");
-          }
-        }
-        entry = await holds();
-      }
-      // The asked account holds the new state now. Every other account has it only when the copy said so, or when what the copy
-      // left out was this account's own entry alone.
-      const othersHaveIt = first.mirrored || (first.kept !== undefined && first.kept.length > 0 && first.kept.every((k) => k.harnessId === at.context.harnessId));
-      return { ...out, mirrored: entry === wants && othersHaveIt };
-    } catch {
-      // Its file could not be read: nothing says it has the change.
-      return { mirrored: false };
+      edited = await deps.settings.edit(own, { kind: op.kind, name: op.name, state: op.state });
+    } catch (e) {
+      console.warn("[agetor:claude-ext] a backup account's own skill switch could not be taken out:", e instanceof Error ? e.name : "error");
+      return {
+        mirrored: false,
+        kept: [...(first.kept ?? []), { harnessId: own.harnessId, label, kind: "skill", text: op.name }],
+        ...adding(`${label}’s own switch for this skill could not be taken out, so it is still in force there.`),
+      };
     }
+    const out = { mirrored: first.mirrored };
+    if (!edited.changed) return out;
+    if (first.backupId !== null) {
+      // The undo of the stack's file is the one that changes what every account of it gets, so it is kept when both changed, and
+      // gives this account its own entry back.
+      if (had === undefined) {
+        // Another one than it went by: the copy gave it back the entry the stack's switch had replaced, and that is out now too.
+        return entry === stacks ? out : { ...out, ...adding(`${label}’s own switch for this skill was then taken out, so the skill is on there.`) };
+      }
+      const linked = await linkUndo(first, { own: { harnessId: own.harnessId, name: op.name, value: had } });
+      return linked ? out : { ...out, ...adding(`Undo will not give ${label} its own switch for this skill back.`) };
+    }
+    const told = await deps.afterChange(at.context.harnessId, { kind: "settings" }, liveSession(at.scope)).catch((e: unknown) => {
+      console.warn("[agetor:claude-ext] a skill switch is stored, but running sessions were not told:", e instanceof Error ? e.name : "error");
+      return {};
+    });
+    return { ...out, changed: true, backupId: edited.backupId, path: file, ...told };
   }
 
   /**
@@ -1234,7 +1226,7 @@ export function makeSkills(deps: SkillsDeps): Skills {
    */
   async function askOnce(at: SettingsPlace, skills: readonly SkillToInstall[]): Promise<void> {
     const stack = at.context.stack;
-    const theirs = stack ? (await inStack(stack.writeAccount, stack.members, skills)).replaces : [];
+    const theirs = stack ? await replacedInStack(stack.writeAccount, stack.members, skills) : [];
     const copy = copyOf(skills);
     try {
       assertReplacements(theirs, copy);
@@ -1248,35 +1240,14 @@ export function makeSkills(deps: SkillsDeps): Skills {
   /** What the copy after an install brings: these folders only. A backup's own CLAUDE.md or other skills are no part of it (R2-S1). */
   const copyOf = (skills: readonly SkillToInstall[]) => ({ touched: skills.map((s) => `skills/${s.name}`) });
 
-  /**
-   * Into the account's folder, then copied to the stack's other accounts. The answer's part about the copy (`mirrored`, `kept`,
-   * `note`, only on a stack): with what the copy itself says, an account that keeps its own skill of a name because its folder
-   * is a link, which no copy goes into.
-   */
-  async function installForStack(at: SettingsPlace, skills: readonly SkillToInstall[]) {
-    let linked: StackReplacement[] = [];
-    let savedOn = at.context.harnessId;
-    const done = await deps.accountWrite.withCopy(at.context.harnessId, async ({ writeAccount, members }) => {
+  /** Into the account's folder, then copied to the stack's other accounts. `copy`: what the answer says of that, nothing off a stack. */
+  async function installForStack(at: SettingsPlace, skills: readonly SkillToInstall[]): Promise<{ dir: string; copy: Partial<SkillCreateResponse> }> {
+    const { result: dir, stacked, copied, kept, note } = await deps.accountWrite.withCopy(at.context.harnessId, async ({ writeAccount, members }) => {
       // Again under the lock: a skill a backup made since is asked about, together with what was asked before.
-      const found = await inStack(writeAccount, members, skills);
-      assertReplacements(found.replaces);
-      linked = found.kept;
-      savedOn = writeAccount;
+      assertReplacements(await replacedInStack(writeAccount, members, skills));
       return installForAccount(writeAccount, skills);
     }, copyOf(skills));
-    return { dir: done.result, copy: await copyAnswer(done, linked, savedOn) };
-  }
-
-  /** What an answer says of the copy to the stack: nothing off a stack. */
-  async function copyAnswer(copy: CopyOutcome, linked: readonly StackReplacement[], savedOn: string): Promise<Partial<SkillCreateResponse>> {
-    if (!copy.stacked) return {};
-    const id = (r: StackReplacement) => `${r.harnessId}\0${r.kind}\0${r.text}`;
-    const known = new Set(copy.kept.map(id));
-    const more = linked.filter((r) => !known.has(id(r)));
-    const kept = [...copy.kept, ...more];
-    const label = (await deps.getHarness(savedOn))?.label ?? savedOn;
-    const note = [copy.note, more.length > 0 ? copyNote({ savedOn: label, notCopiedTo: [], kept: more }) : undefined].filter(Boolean).join(" ");
-    return { mirrored: copy.copied && more.length === 0, ...(kept.length > 0 ? { kept } : {}), ...(note ? { note } : {}) };
+    return { dir, copy: stacked ? { mirrored: copied, ...(kept.length > 0 ? { kept } : {}), ...(note === undefined ? {} : { note }) } : {} };
   }
 
   /** The folder the skills are in now, what is left to do in running sessions, and what the answer says of the stack's copy. */
@@ -1338,7 +1309,9 @@ export function makeSkills(deps: SkillsDeps): Skills {
 
       const { files } = await tab.read(at);
       const held = byPrecedence(files).filter((f) => overrideIn(f, name) !== undefined);
-      const op = { kind: "skill-state", name, state } as const;
+      const onABackup = to === "user" && at.context.harnessId !== at.writeAccount;
+      // The backup's own entry follows the stack's file: `onBackup` removes it for "on", and the copy replaces it otherwise.
+      const op = { kind: "skill-state", name, state, ...(onABackup && state === "on" ? { clears: at.context.harnessId } : {}) } as const;
       // Claude reads the working folder's own local file too, under the main checkout's: an entry there changes with the main
       // checkout's, or it decides once that one holds none. The main checkout's goes last, so that the answer's undo belongs to
       // the file that decides.
@@ -1347,8 +1320,6 @@ export function makeSkills(deps: SkillsDeps): Skills {
       let result = await editAll(at, targets, op);
       // The file Claude goes by now. An edited one holds the new state, or no entry when that is "on": then the next one decides.
       const edited = new Set<SettingsFileRead["source"]>(targets.map((t) => t.kind));
-      const onABackup = target.kind === "user" && at.context.harnessId !== at.writeAccount;
-      // The backup's own entry follows the stack's file: `onBackup` removes it for "on", and the copy replaces it otherwise.
       if (onABackup) edited.add("own");
       const decides = PRECEDENCE.find((source) => (edited.has(source) ? state !== "on" : held.some((f) => f.source === source)));
       const other = decides && !edited.has(decides) ? held.find((f) => f.source === decides) : undefined;
@@ -1359,7 +1330,8 @@ export function makeSkills(deps: SkillsDeps): Skills {
         // The stack copy's note, when there is one, is kept beside it.
         result = { ...result, note: result.note === undefined ? where : `${result.note} ${where}` };
       }
-      if (onABackup) return { ...result, ...(await onBackup(at, op, result, held.flatMap((f) => (f.source === "own" ? [overrideIn(f, name)] : []))[0])) };
+      const before = (source: "own" | "user") => held.flatMap((f) => (f.source === source ? [overrideIn(f, name)] : []))[0];
+      if (onABackup) return { ...result, ...(await onBackup(at, op, result, before("own"), before("user"))) };
       return result;
     },
 

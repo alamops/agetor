@@ -43,7 +43,7 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
   "src/bun/claude-ext/settings-files.ts": {
     why: "resolves only Claude accounts' own settings folders in-process (~/.claude, the config folders under the data directory); every task path goes through taskDirRealpath, which its dependencies name",
     sites: [
-      'import { chmodSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";',
+      'import { chmodSync, lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";',
       "return realpathSync.native(abs);",
       "realpath(p: string): Promise<string | null>;",
       "realpath: taskDirRealpath,",

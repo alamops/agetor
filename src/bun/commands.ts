@@ -2,9 +2,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { findAtTokens } from "../shared/at-refs.ts";
 import type { AgentKind, AvailableCommand, AvailableExtension, EntrySource } from "../shared/types.ts";
-import { lookupRepoRoots, resolveTrustKey } from "./claude-trust.ts";
+import { lookupRepoRoots, resolveRepoKey } from "./claude-trust.ts";
 import { currentGitHelperAuthority, withGitHelperAuthority } from "./core-spawn.ts";
-import { settingsLayers } from "./claude-ext/config-read.ts";
+import { makeConfigRead, settingsLayers } from "./claude-ext/config-read.ts";
 import { realSettingsFoldersDeps, settingsFoldersOf, settingsFoldersOfNewWorktree, type SettingsFolders } from "./claude-ext/settings-files.ts";
 import {
   discoveryFs,
@@ -516,6 +516,8 @@ interface DiscoveryData {
   /** claude-code: the folders whose skills and commands the session loads (`claudeSkillFolders`), and a tree of each. */
   claudeFolders: string[];
   claudeTrees: ProjectTree[];
+  /** claude-code: the `mcpServers` of each `.mcp.json` the session reads, the nearest first. */
+  mcpJsonServers: unknown[];
 }
 
 const REPO_KEY_TTL_MS = 60_000;
@@ -556,9 +558,10 @@ export function createRepoKeyCache<T = string>(
 
 /**
  * The folder Claude files a workdir's per-repository state under: the main
- * checkout's real path, for a linked worktree too. Null when git could not say.
+ * checkout's real path, for a linked worktree too, or the folder's own where it
+ * has no repository. Null when git could not say.
  */
-const claudeRepoKey = createRepoKeyCache(resolveTrustKey);
+const claudeRepoKey = createRepoKeyCache(resolveRepoKey);
 
 /**
  * Where Claude reads the settings of a session in a folder (`settingsFoldersOf`). Null when that could not be told: an
@@ -574,6 +577,32 @@ const claudeNewWorktreeSettings = createRepoKeyCache<SettingsFolders>(async (dir
   const folders = await settingsFoldersOfNewWorktree(dir, realSettingsFoldersDeps(lookupRepoRoots));
   return folders.local === null ? null : folders;
 });
+
+/** The `.mcp.json` of `folder` and of every folder above it. */
+function mcpJsonFiles(folder: string): string[] {
+  const parent = path.dirname(folder);
+  return [path.join(folder, ".mcp.json"), ...(parent === folder ? [] : mcpJsonFiles(parent))];
+}
+
+/**
+ * The `mcpServers` of every `.mcp.json` a live Claude session in `workdir` reads, its own folder's first: the same files the
+ * launch hold and the extensions manager read, through the same reader. With one that cannot be told the session starts with no
+ * MCP server, so none. `batch`: what `load` already read of them in a disclaimed child, which spares a child for each folder; it
+ * cannot tell a file that could not be read from one that is not there.
+ */
+async function liveMcpJsonServers(workdir: string, realFolder: string | null, batch: DiscoveryReader | null): Promise<unknown[]> {
+  const chain = await makeConfigRead({
+    taskDirRealpath: async () => realFolder,
+    ...(batch === null ? {} : {
+      readTaskDirFile: async (file: string, maxBytes: number) => {
+        const text = batch.text(file);
+        if (text === null) return { kind: "missing" as const };
+        return Buffer.byteLength(text) > maxBytes ? { kind: "error" as const, message: "too big" } : { kind: "ok" as const, text };
+      },
+    }),
+  }).readProjectMcpChain(workdir);
+  return chain === "unknown" ? [] : chain.map((f) => f.servers);
+}
 
 const PROJECT_SETTINGS = ".claude/settings.json";
 const LOCAL_SETTINGS = ".claude/settings.local.json";
@@ -672,7 +701,6 @@ function projectSelectors(agent: AgentKind, root: string, workdir: string): Disc
         skillsDir(at(".claude/skills")),
         singleFile(path.join(workdir, PROJECT_SETTINGS)),
         singleFile(path.join(workdir, LOCAL_SETTINGS)),
-        singleFile(at(".mcp.json")),
       ];
     case "codex":
       return [
@@ -734,18 +762,20 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   const workdir = opts.workdir || null;
   // Each git lookup of the caller-named folder runs under the caller's own authority, never the app's for someone else.
   const gitOpts = { gitHelper: opts.caller === "app" };
-  const [topLevel, repoKey, folders] = workdir
+  const [topLevel, repoKey, folders, realFolder] = workdir
     ? await Promise.all([
       repoRoot(workdir, gitOpts),
       isClaude ? claudeRepoKey(workdir, gitOpts) : null,
       isClaude ? (atRef ? claudeNewWorktreeSettings : claudeSettingsFolders)(workdir, gitOpts) : null,
+      isClaude && !atRef ? taskDirRealpath(workdir) : null,
     ])
-    : [null, null, null];
+    : [null, null, null, null];
   const root = topLevel ?? workdir;
   // Claude files a worktree's state under its source repository; the folder's
-  // own paths stay as keys, and are all there is when the lookup failed.
+  // own paths stay as keys (a link's and the real one, as the extensions
+  // manager has them), and are all there is when the lookup failed.
   // At a ref the session's worktree is not cut yet, so it has no key of its own.
-  const claudeKeys = isClaude ? [...new Set((atRef ? [repoKey ?? root] : [repoKey, root, workdir]).filter((k): k is string => !!k))] : [];
+  const claudeKeys = isClaude ? [...new Set((atRef ? [repoKey ?? root] : [repoKey, root, workdir, realFolder]).filter((k): k is string => !!k))] : [];
   const liveViaFs = dfs.disclaimed && root != null && !atRef;
   // Where a Claude session loads skills and commands from. At a ref, only the top level: `prepareWorkdir` starts the session
   // there, in the worktree cut from the ref, also for a project that is a sub-folder of its repository. Its settings are then
@@ -760,6 +790,7 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
     ...(mainLocal ? [singleFile(mainLocal)] : []),
     ...(liveViaFs ? projectSelectors(opts.agent, root!, workdir!) : []),
     ...(liveViaFs ? claudeFolders.flatMap(claudeFolderSelectors) : []),
+    ...(liveViaFs && realFolder !== null ? mcpJsonFiles(realFolder).map(singleFile) : []),
   ];
   const inSubFolder = isClaude && !atRef && !liveViaFs && workdir !== null && root !== null && path.resolve(workdir) !== path.resolve(root);
   /** A folder's settings, skills and commands from live disk: through the caller's loader when there is one. */
@@ -784,7 +815,11 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   const pluginReader = active.length > 0 ? await dfs.load(pluginSelectors(active)) : reader;
   const named = active.flatMap((p) => manifestServerFiles(p, pluginReader));
   const pluginServerReader = named.length > 0 ? await dfs.load(named.map(singleFile)) : pluginReader;
-  return { root, projectTree, reader, pluginReader, pluginServerReader, active, claudeJson, claudeKeys, claudeFolders, claudeTrees };
+  // At a ref the worktree is not there yet, and neither are the folders above it: what is committed at its top level.
+  const mcpJsonServers = !isClaude || !workdir ? []
+    : atRef ? [safeParseJson(projectTree?.read(".mcp.json") ?? null)?.mcpServers]
+    : await liveMcpJsonServers(workdir, realFolder, liveViaFs ? reader : null);
+  return { root, projectTree, reader, pluginReader, pluginServerReader, active, claudeJson, claudeKeys, claudeFolders, claudeTrees, mcpJsonServers };
 }
 
 /**
@@ -1406,19 +1441,19 @@ function separateSessionRoot(opts: DiscoveryOpts): string | null {
  * source repository, not a file the ref would carry).
  */
 function discoverMcpAndPluginExtensions(opts: DiscoveryOpts, data: DiscoveryData): AvailableExtension[] {
-  const { root, projectTree, reader, pluginReader, active, claudeJson, claudeKeys } = data;
+  const { root, projectTree, reader, pluginReader, active, claudeJson, claudeKeys, mcpJsonServers } = data;
   const all: AvailableExtension[] = [];
   if (opts.agent === "claude-code") {
     // MCP servers: user-scoped from the top-level mcpServers, project-scoped
     // from both the per-project block in .claude.json (already read and
-    // stat-cached by `prepareDiscovery`) and a committed .mcp.json. A server
+    // stat-cached by `prepareDiscovery`) and the .mcp.json files. A server
     // switched off for the repository (`disabledMcpServers`) is still listed.
     all.push(...mcpServersToExtensions(claudeJson?.mcpServers, "user"));
     if (root) {
       for (const key of claudeKeys) {
         all.push(...mcpServersToExtensions(claudeJson?.projects?.[key]?.mcpServers, "project"));
       }
-      all.push(...mcpServersToExtensions(safeParseJson(projectTree?.read(".mcp.json") ?? null)?.mcpServers, "project"));
+      for (const servers of mcpJsonServers) all.push(...mcpServersToExtensions(servers, "project"));
     }
 
     // Plugins (claude-code only): the `@plugin` rows plus the MCP servers each

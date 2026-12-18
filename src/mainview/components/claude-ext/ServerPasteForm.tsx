@@ -4,7 +4,7 @@ import { api } from "@/lib/api";
 import { allowedScopes } from "@/lib/claude-ext-view";
 import { mcpDefinitionNote, redactUrl, type ExtConfigScope, type McpServerDefinition, type ServerAddResponse } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
-import { parseClaudeMcpAddLine, parseMcpJsonPaste } from "../../../shared/claude-ext-parse.ts";
+import { looksLikeMcpJson, parseClaudeMcpAddLine, parseMcpJsonPaste } from "../../../shared/claude-ext-parse.ts";
 import { freeText, subjectText, type ChangeSubject } from "./common.tsx";
 import { ExtCodeField, ExtSecretField, ExtTextField } from "./fields.tsx";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
@@ -52,11 +52,11 @@ export function pastedSubject(pasted: Pasted, nameGiven: string): ChangeSubject 
   return { what: servers.length === 1 ? "The pasted server" : "The pasted servers", done: "added" };
 }
 
-/** Reads what was pasted: JSON when it begins with a brace, else a `claude mcp add` line. */
+/** Reads what was pasted: JSON when it looks like it (`looksLikeMcpJson`), else a `claude mcp add` line. */
 export function readPasted(text: string): Pasted {
   const value = text.trim();
   if (value === "") return { kind: "empty" };
-  if (/^[{[]/.test(value)) {
+  if (looksLikeMcpJson(value)) {
     const read = parseMcpJsonPaste(value);
     if (!read.ok) return { kind: "error", error: read.error };
     const only = read.servers.length === 1 ? read.servers[0]!.definition : null;

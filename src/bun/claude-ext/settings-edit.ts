@@ -11,13 +11,13 @@
 
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
-import type { HookEntry, RuleBehavior, SkillState } from "../../shared/claude-ext.ts";
+import type { HookEntry, RuleBehavior, SkillState, StackReplacement } from "../../shared/claude-ext.ts";
 import { checkPermissionRule } from "../../shared/claude-permissions.ts";
 import type { Harness } from "../../shared/types.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
-import { withAccountConfigLock, type ReplacedOriginal } from "../harness-mirror.ts";
+import { leftOutKey, withAccountConfigLock } from "../harness-mirror.ts";
 import { taskDirExists, taskDirLexists } from "../task-dir-fs.ts";
-import { withSettingsChange } from "./account-write.ts";
+import { savedOwn, withSettingsChange } from "./account-write.ts";
 import {
   amendBackup,
   dropBackup,
@@ -32,10 +32,11 @@ import {
   withSettingsPathLock,
   withSettingsPathLocks,
   type SettingsBackup,
+  type SettingsBackupLink,
   type SettingsFile,
   type SettingsFileIo,
 } from "./settings-files.ts";
-import { ExtError, type AccountWrite, type CliFolders, type SettingsEdit, type SettingsEditOp, type SettingsTarget } from "./types.ts";
+import { ExtError, type AccountWrite, type AccountWriteOptions, type CliFolders, type SettingsEdit, type SettingsEditOp, type SettingsTarget } from "./types.ts";
 
 export interface SettingsEditDeps {
   /** An edit or undo of `user` runs inside it, so it lands on the stack's first account and is mirrored. */
@@ -112,9 +113,11 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
     return lockAccount((await accountOf(harnessId)).id, work);
   }
 
-  /** Puts back what each backup holds: every file or, when one was changed since or cannot be written, none of them. */
-  async function restore(...backups: SettingsBackup[]): Promise<void> {
-    const files: { file: SettingsFile; before: string | null; wrote: string }[] = [];
+  type Saved = { file: SettingsFile; before: string | null; wrote: string };
+
+  /** The files of `backups`, where they are now. */
+  async function filesOf(backups: readonly SettingsBackup[]): Promise<Saved[]> {
+    const files: Saved[] = [];
     for (const { target, path: saved, before, wrote } of backups) {
       const file = await resolve(target);
       if (file.path !== saved) {
@@ -122,34 +125,57 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
       }
       files.push({ file, before, wrote });
     }
-    await withSettingsPathLocks(files.map(({ file }) => file.path), async () => {
-      const found: string[] = [];
-      for (const { file, wrote } of files) {
-        const now = await io.readForEdit(file);
-        if (now === null || textHash(now) !== wrote) {
-          throw new ExtError("ext-settings-conflict", `${file.path} was changed after that edit, so it was left as it is.`, { path: file.path });
-        }
-        found.push(now);
-      }
-      for (const [i, { file, before }] of files.entries()) {
+    return files;
+  }
+
+  /**
+   * The files that still hold what the change wrote, with that text. Refuses when one holds anything else. A file that is as it
+   * was before counts as put back already, but only beside one that is not: an undo of two files that was cut short between its
+   * two writes can be asked for again.
+   */
+  async function toPutBack(files: readonly Saved[]): Promise<(Saved & { now: string })[]> {
+    const conflict = ({ file }: Saved) =>
+      new ExtError("ext-settings-conflict", `${file.path} was changed after that edit, so it was left as it is.`, { path: file.path });
+    const held: (Saved & { now: string })[] = [];
+    for (const f of files) {
+      const now = await io.readForEdit(f.file);
+      if (now !== null && textHash(now) === f.wrote) held.push({ ...f, now });
+      else if (now !== f.before) throw conflict(f);
+    }
+    if (held.length === 0) throw conflict(files[0]!);
+    return held;
+  }
+
+  /**
+   * Puts back what each backup holds: every file or, when one was changed since or cannot be written, none of them. The answer is
+   * what the change had left in each file put back.
+   */
+  async function restore(...backups: SettingsBackup[]): Promise<string[]> {
+    const files = await filesOf(backups);
+    return withSettingsPathLocks(files.map(({ file }) => file.path), async () => {
+      const held = await toPutBack(files);
+      for (const [i, { file, before, now }] of held.entries()) {
+        // A change the first account had already wrote nothing there: its undo is about the stack's other accounts.
+        if (before === now) continue;
         try {
           if (before === null) await io.remove(file);
           else await io.write(file, before);
         } catch (e) {
-          await takeBack(files.slice(0, i), found, file);
+          await takeBack(held.slice(0, i), file);
           throw e;
         }
       }
+      return held.map(({ now }) => now);
     });
   }
 
   /** `failed` could not be put back, so those already put back get again what the edit wrote. Runs inside their locks. */
-  async function takeBack(done: readonly { file: SettingsFile; before: string | null }[], found: readonly string[], failed: SettingsFile): Promise<void> {
-    for (const [i, { file, before }] of done.entries()) {
+  async function takeBack(done: readonly (Saved & { now: string })[], failed: SettingsFile): Promise<void> {
+    for (const { file, before, now } of done) {
       try {
         // Saved by someone else in between: theirs stays.
         if ((await io.readForEdit(file)) !== before) throw new Error("changed meanwhile");
-        await io.write(file, found[i]!);
+        await io.write(file, now);
       } catch {
         throw new ExtError(
           "ext-settings-conflict",
@@ -205,22 +231,91 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
     }
   }
 
-  /** Keeps with the original what the copy of the change replaced on other accounts. The answer is why the undo will not give it back. */
-  async function noteReplaced(backupId: string | null, replaced: ReplacedOriginal[]): Promise<string | undefined> {
-    if (backupId === null) return undefined;
+  /**
+   * Keeps with the original what the change's copy did on the stack's other accounts: what it replaced there, and which of them
+   * have the change from it (not one that had set the same itself). The answer is why the undo will not give back what was replaced.
+   */
+  async function noteCopy(backupId: string, link: Pick<SettingsBackupLink, "replaced" | "reached" | "overwrote">): Promise<string | undefined> {
     try {
-      await amendBackup(deps.dataDir, backupId, { replaced });
+      await amendBackup(deps.dataDir, backupId, link);
       return undefined;
     } catch (e) {
-      console.warn(`[agetor:claude-ext] an undo will not give back what its change replaced: ${e instanceof Error ? e.name : "error"}`);
-      return "Undo will not give the stack’s other accounts back what this change replaced there; the stack’s Restore does.";
+      console.warn(`[agetor:claude-ext] an undo will not know what its change did on the other accounts of the stack: ${e instanceof Error ? e.name : "error"}`);
+      return link.replaced && "Undo will not give the stack’s other accounts their own entries back; the stack’s Restore does.";
     }
+  }
+
+  /** The way back of a change the first account had already: its file as it is. What the copy replaced goes with it (`noteCopy`). */
+  async function saveUnchanged(target: SettingsTarget): Promise<string | null> {
+    try {
+      const file = await resolve(target);
+      return await withSettingsPathLock(file.path, async () => {
+        const before = await io.readForEdit(file);
+        return before === null ? null : saveBackup(deps.dataDir, { target, path: file.path, before, wrote: textHash(before) });
+      });
+    } catch (e) {
+      console.warn(`[agetor:claude-ext] a change copied to the other accounts of a stack has no undo: ${e instanceof Error ? e.name : "error"}`);
+      return null;
+    }
+  }
+
+  /** The accounts among `harnessIds` that have a switch of their own for a skill, other than "on". One that cannot be read is left to what the copy says. */
+  async function stillSwitched(name: string, harnessIds: readonly string[]): Promise<StackReplacement[]> {
+    const found = await Promise.all(harnessIds.map(async (harnessId) => {
+      const at = await ownSwitch(harnessId, name).catch(() => undefined);
+      return at === undefined || at === "on" ? [] : [{ harnessId, label: (await labelOf(harnessId)) ?? harnessId, kind: "skill" as const, text: name }];
+    }));
+    return found.flat();
+  }
+
+  /** An account's name for a sentence; null for one that no longer exists. */
+  const labelOf = async (harnessId: string): Promise<string | null> => (await deps.getHarness(harnessId).catch(() => null))?.label ?? null;
+
+  async function labelsOf(harnessIds: readonly string[]): Promise<string[]> {
+    return (await Promise.all(harnessIds.map(labelOf))).filter((label) => label !== null);
+  }
+
+  /**
+   * For a removal after which the stack still has something under the key: the accounts whose own value of it the copy had replaced
+   * do not get that back, for the key is copied whole. Says so, and how to get it.
+   */
+  async function stillSaved(reached: readonly string[], key: "permissions" | "hooks", now: unknown): Promise<string | undefined> {
+    const ids = await savedOwn(reached, key, now).catch((e: unknown) => {
+      console.warn(`[agetor:claude-ext] could not look at what the stack's other accounts have saved: ${e instanceof Error ? e.name : "error"}`);
+      return [];
+    });
+    const labels = await labelsOf(ids);
+    if (labels.length === 0) return undefined;
+    return `${andList(labels)}’s own ${key} are saved, not back: the stack still has ${key}. Restore in the stack’s settings brings them back.`;
+  }
+
+  /**
+   * The accounts that have an undone change and that its undo did not go to: no longer in the first account's stack, or in one that
+   * copies no rules or hooks any more. `notBack`: those no longer in it whose own values the change's copy had replaced.
+   */
+  async function unreached(first: string, left: readonly string[], safe: readonly string[], notBack: readonly string[]): Promise<string[]> {
+    const [gone, kept, over] = [await labelsOf(left), await labelsOf(safe), await labelsOf(notBack)];
+    const on = `Undone on ${(await labelOf(first)) ?? first}.`;
+    const them = (labels: readonly string[]) => (labels.length === 1 ? "it" : "them");
+    return [
+      ...(gone.length > 0
+        ? [`${on} ${andList(gone)} got this change and ${gone.length === 1 ? "is" : "are"} no longer in its stack, so the undo did not reach ${them(gone)}: take the change out there by hand.`]
+        : []),
+      ...(kept.length > 0
+        ? [`${on} ${andList(kept)} got this change, and in safe mode the stack copies no rules, folders or hooks, so the undo did not reach ${them(kept)}: take the change out there by hand.`]
+        : []),
+      ...(over.length > 0
+        ? [`What the copy of this change had replaced of ${andList(over)}’s own was not put back: ${over.length === 1 ? "it is" : "they are"} no longer in the stack.`]
+        : []),
+    ];
   }
 
   return {
     async edit(target, op) {
       const checked = checkEdit(op);
       const make = (doc: Json, file: string): boolean => applyEdit(doc, checked, file);
+      const copiedKey = checked.kind.startsWith("hook-") ? "hooks" : "permissions";
+      const key = checked.kind === "skill-state" ? `skillOverrides.${checked.name}` : copiedKey;
       if (target.kind === "own") {
         if (op.kind === "rule-add" || op.kind === "folder-add" || op.kind === "hook-add") {
           throw new ExtError("invalid", "Nothing is added to one account of a stack alone: add it to the stack, and it is copied to every account.");
@@ -228,22 +323,71 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
         return { ...(await onOwnAccount(target.harnessId, () => editFile(target, make))), copied: true };
       }
       if (target.kind !== "user") return { ...(await during(folderOf(target), () => editFile(target, make))), copied: true };
+      // In a stack an emptied setting goes with its last entry: an empty one that stays would be copied over a backup's own.
+      const inStack = (doc: Json, file: string): boolean => {
+        const changed = applyEdit(doc, checked, file);
+        if (changed) dropEmptied(doc, checked);
+        return changed;
+      };
       // The gate judges the copy of the file as it will be once this edit is made.
       const change = (doc: Json): Json | null => {
         try {
-          return applyEdit(doc, checked, "settings.json") ? doc : null;
+          return inStack(doc, "settings.json") ? doc : null;
         } catch {
           return null;
         }
       };
       let copies = true;
-      const { result, copied, kept, note, replaced } = await withSettingsChange(change, () => deps.accountWrite.withCopy(target.harnessId, ({ writeAccount, mirrorsSettings }) => {
+      let first = target;
+      let changed = false;
+      let now: unknown;
+      const opts: AccountWriteOptions = {
+        refuses: async ({ writeAccount }) => {
+          const file = await resolve({ kind: "user", harnessId: writeAccount });
+          applyEdit(parseForRewrite(await io.readForEdit(file), file.path), checked, file.path);
+        },
+        unchanged: () => (changed ? false : "had"),
+        // Which key it is about also when the first account has it already, and nothing is seen to change.
+        touched: [leftOutKey("settings.json", key)],
+        ...(checked.kind === "skill-state" && checked.state === "on" && checked.clears !== undefined
+          ? { settled: [{ harnessId: checked.clears, kind: "skill" as const, text: checked.name }] }
+          : {}),
+      };
+      const { result, copied: everywhere, kept: keptThere, note, reached = [], replaced, wrote = [], overwrote = [] } = await withSettingsChange(change, () => deps.accountWrite.withCopy(target.harnessId, async ({ writeAccount, members, mirrorsSettings }) => {
         // Safe mode copies the skill switches, never rules, folders or hooks.
         copies = mirrorsSettings || checked.kind === "skill-state";
-        return editFile({ kind: "user", harnessId: writeAccount }, make);
-      }));
-      const notes = [note, replaced && (await noteReplaced(result.backupId, replaced))].filter((t) => t !== undefined).join(" ");
-      return { ...result, copied: copied && copies, ...(kept.length > 0 ? { kept } : {}), ...(notes === "" ? {} : { note: notes }) };
+        const stacked = members.some((id) => id !== writeAccount);
+        first = { kind: "user", harnessId: writeAccount };
+        const edited = await editFile(first, (doc, file) => {
+          const did = stacked ? inStack(doc, file) : make(doc, file);
+          now = own(doc, copiedKey);
+          return did;
+        });
+        changed = edited.changed;
+        return edited;
+      }, opts));
+      // Switched on is no entry at all, so the copy brings nothing an account with a switch of its own could be named for.
+      const off: StackReplacement[] = checked.kind === "skill-state" && checked.state === "on"
+        ? await stillSwitched(checked.name, reached.filter((id) => id !== checked.clears))
+        : [];
+      const has = copies ? reached : [];
+      const copied = everywhere && off.length === 0;
+      // One that the copy gave its own back did not keep it.
+      const kept = [...keptThere, ...off.filter((r) => !wrote.includes(r.harnessId))];
+      // `replaced` can name a value that was the same all along: with nothing written anywhere there is nothing to undo.
+      const wroteAny = wrote.length > 0 || overwrote.length > 0;
+      const backupId = result.backupId ?? (wroteAny && replaced ? await saveUnchanged(first) : null);
+      const gotIt = has.filter((id) => wrote.includes(id));
+      const notes = [
+        note,
+        off.length > 0 ? `${andList(off.map((o) => o.label))} still ${off.length === 1 ? "has its own switch" : "have their own switches"} for this skill, so it is not on there.` : undefined,
+        isRemoval(checked) ? await stillSaved(has, copiedKey, now) : undefined,
+        backupId !== null && (replaced || gotIt.length > 0) ? await noteCopy(backupId, { ...(replaced ? { replaced } : {}), ...(gotIt.length > 0 ? { reached: gotIt } : {}), ...(overwrote.length > 0 ? { overwrote } : {}) }) : undefined,
+      ].filter((t) => t !== undefined).join(" ");
+      return {
+        changed: changed || wroteAny, backupId, copied: copied && copies,
+        ...(kept.length > 0 ? { kept } : {}), ...(notes === "" ? {} : { note: notes }),
+      };
     },
 
     async undo(backupId) {
@@ -258,27 +402,46 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
       if (target.kind !== "user") {
         const all = await withOther(backup);
         // Every folder is kept while the undo writes, not only the first file's.
-        await all.reduceRight<() => Promise<void>>((inner, { target: t }) => () => during(folderOf(t), inner), () => restore(...all))();
+        await all.reduceRight<() => Promise<unknown>>((inner, { target: t }) => () => during(folderOf(t), inner), () => restore(...all))();
         return alone;
       }
       // The gate judges the copy of the file as the undo leaves it: what it held before the edit (no file: nothing).
       const was = backup.before === null ? {} : parseObject(backup.before);
       const mine = backup.own;
       let ownBefore: unknown;
+      let left: string[] = [];
+      let safe: string[] = [];
+      let notBack: string[] = [];
       const { copied, stacked, kept, note } = await withSettingsChange(() => (was === null ? null : structuredClone(was)), () =>
-        deps.accountWrite.withCopy(target.harnessId, async ({ writeAccount }) => {
-          // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
-          if (writeAccount !== target.harnessId) {
-            throw new ExtError("ext-changed", "This account now takes its settings from another one, so the change cannot be undone");
-          }
+        deps.accountWrite.withCopy(target.harnessId, async ({ members, mirrorsSettings }) => {
           if (mine) ownBefore = await ownSwitch(mine.harnessId, mine.name).catch(() => undefined);
-          await restore(backup);
-        }, { giveBack: backup.replaced }));
+          const undone = parseObject((await restore(backup))[0]!) ?? {};
+          // The account whose own switch is given back below gets that wherever it is.
+          const had = (backup.reached ?? []).filter((id) => id !== mine?.harnessId);
+          left = had.filter((id) => !members.includes(id));
+          notBack = (backup.overwrote ?? []).filter((id) => id !== mine?.harnessId && !members.includes(id));
+          // A key the undo takes away whole is named by the copy itself (`CopyOutcome.note`).
+          const rules = was !== null && ["permissions", "hooks"].some((key) => own(was, key) !== undefined && !isDeepStrictEqual(own(undone, key), own(was, key)));
+          safe = mirrorsSettings || !rules ? [] : had.filter((id) => members.includes(id));
+        }, {
+          giveBack: backup.replaced,
+          refuses: async ({ writeAccount }) => {
+            // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
+            if (writeAccount !== target.harnessId) {
+              throw new ExtError("ext-changed", "This account now takes its settings from another one, so the change cannot be undone");
+            }
+            await toPutBack(await filesOf([backup]));
+          },
+        }));
+      // The original of a change the first account had already is the file as it is, so it would fit again: another undo would then
+      // only copy the stack's list once more. While the copy did not reach every account, it is still needed.
+      if (copied && backup.before !== null && textHash(backup.before) === backup.wrote) dropBackup(deps.dataDir, backupId);
       // Once the first account's lock is let go and the copy has run: it takes the backup account's own, and brings the undone file.
       const switches = was === null ? undefined : own(was, "skillOverrides");
-      const left = mine && await giveBack(mine, ownBefore, isObject(switches) ? own(switches, mine.name) : undefined);
-      const notes = [note, left].filter((t) => t !== undefined).join(" ");
-      return { copied: copied && left === undefined, stacked, kept, ...(notes === "" ? {} : { note: notes }) };
+      const notGiven = mine && await giveBack(mine, ownBefore, isObject(switches) ? own(switches, mine.name) : undefined);
+      const missed = await unreached(target.harnessId, left, safe, notBack);
+      const notes = [note, ...missed, notGiven].filter((t) => t !== undefined).join(" ");
+      return { copied: copied && missed.length === 0 && notGiven === undefined, stacked: stacked || missed.length > 0, kept, ...(notes === "" ? {} : { note: notes }) };
     },
 
     /**
@@ -469,6 +632,28 @@ function checkEdit(op: SettingsEditOp): SettingsEditOp {
   }
 }
 
+const isRemoval = (op: SettingsEditOp): boolean => op.kind === "rule-remove" || op.kind === "folder-remove" || op.kind === "hook-remove";
+
+/**
+ * Takes away what the removal in `doc` emptied: the list, then the setting that held it when nothing else is in it. Claude reads an
+ * absent key and an empty one alike. An empty list the removal did not empty, and any other setting under the key, stays.
+ */
+function dropEmptied(doc: Json, op: SettingsEditOp): void {
+  const drop = (from: Json, key: string): void => {
+    const value = own(from, key);
+    if (Array.isArray(value) ? value.length === 0 : isObject(value) && Object.keys(value).length === 0) delete from[key];
+  };
+  const permissions = own(doc, "permissions");
+  if (op.kind === "rule-remove" || op.kind === "folder-remove") {
+    if (isObject(permissions)) drop(permissions, op.kind === "rule-remove" ? op.behavior : "additionalDirectories");
+    drop(doc, "permissions");
+  } else if (op.kind === "hook-remove") {
+    drop(doc, "hooks");
+  } else if (op.kind === "skill-state" && op.state === "on") {
+    drop(doc, "skillOverrides");
+  }
+}
+
 /** Makes the edit in `doc`; false when the file already says so. Throws `not-found` or `ext-changed` with nothing written. */
 function applyEdit(doc: Json, op: SettingsEditOp, file: string): boolean {
   switch (op.kind) {
@@ -495,6 +680,8 @@ function applyEdit(doc: Json, op: SettingsEditOp, file: string): boolean {
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+const andList = (names: readonly string[]): string => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** An own key only: a skill or event named like something on `Object.prototype` is an ordinary name. */
 function own(obj: Json, key: string): unknown {
@@ -532,7 +719,7 @@ function addTo(doc: Json, list: string, text: string, file: string): boolean {
   return true;
 }
 
-/** Every copy of it: one left behind would stay in force. The emptied list stays; only what was asked for is taken out. */
+/** Every copy of it: one left behind would stay in force. The emptied list stays, except in a stack (`dropEmptied`). */
 function removeFrom(doc: Json, list: string, text: string, file: string, what: string): boolean {
   const permissions = objectAt(doc, "permissions", file);
   const entries = listAt(permissions, list, file);
@@ -621,7 +808,8 @@ function updateHook(doc: Json, expect: HookEntry, next: HookEntry, file: string)
 
 /**
  * A group exists to hold hooks, so unlike an emptied rule list it goes with its last one (its matcher would be left over, and the
- * next hook added would silently join it), and the event's key with its last group. `hooks` itself stays.
+ * next hook added would silently join it), and the event's key with its last group. `hooks` itself stays,
+ * except in a stack (`dropEmptied`).
  */
 function removeHook(doc: Json, expect: HookEntry, file: string): void {
   const { groups, group, configs, index } = expectHook(doc, expect, file);

@@ -6,7 +6,7 @@
  * named fields. Claude's own words are passed on only where they are shown as Claude's: the details' text, a refusal's message,
  * and what `removeMarketplace` says Claude uninstalled with it (`note`). A list, the details and the options describe the account
  * that was asked about; a change runs on the account `AccountWrite` names, the first one of a stack. Sensitive options alone are
- * saved on every account of it.
+ * saved on every account of it that has the rest of the change, and over a value of its own only when that was agreed to.
  */
 
 import os from "node:os";
@@ -35,10 +35,14 @@ import {
   type PluginRow,
   type PluginScopeRequest,
   type PluginsResponse,
+  type StackReplacement,
 } from "../../shared/claude-ext.ts";
 import { cutTo, stripControls } from "../../shared/terminal-text.ts";
 import type { Harness, Task } from "../../shared/types.ts";
+import { isRepository } from "../claude-trust.ts";
+import { claudeConfigDirFor } from "../harness-config-root.ts";
 import { IS_WINDOWS } from "../platform.ts";
+import { assertReplacements, isAccepted } from "./account-write.ts";
 import { cliFolderFor } from "./claude-cli.ts";
 import {
   ExtError,
@@ -474,8 +478,9 @@ export function makePlugins(deps: PluginsDeps): Plugins {
   /** The repository a change in `scope` is recorded for, as `claude` may name its folder, the likeliest first; empty for the account. */
   async function foldersOf(place: Place, scope: ExtConfigScope): Promise<string[]> {
     if (scope === "user" || place.cwd === null) return [];
-    const roots = await deps.configRead.resolveRepoRoots(place.cwd).catch(() => null);
-    return [...new Set([...(roots === null ? [] : [roots.top]), place.cwd, ...(roots === null ? [] : [roots.main])])];
+    const repo = await deps.configRead.resolveRepoRoots(place.cwd, { known: true, taskId: place.task?.id });
+    // Where git cannot say, the folder alone: a change `claude` then records elsewhere is one the copy to the stack asks about.
+    return isRepository(repo) ? [...new Set([repo.top, place.cwd, repo.main])] : [place.cwd];
   }
 
   /** A command that changes something: one whose end nobody saw may have made its change (`OutcomeUnknown`). */
@@ -494,18 +499,19 @@ export function makePlugins(deps: PluginsDeps): Plugins {
 
   /**
    * One change on the write account, then every session that has to catch up, then the duplicate check of every account the
-   * change reaches: the mirror has copied it to the whole stack. `onOthers` gets the stack's other accounts in between, when
-   * they have the copy and no session has been told yet. It must not throw.
+   * change reaches: the mirror has copied it to the whole stack. `onOthers` gets the stack's other accounts in between, before any
+   * session is told, and which of them have the change. It must not throw.
    *
    * A command whose end nobody saw may have made the change: the mirror, the sessions and the duplicate check follow all the
    * same, and then the answer is the error that says so. `onOthers` is left out then: what the first account took is not known.
    * `leftOut` then gives what that error adds about the stack's other accounts, when there are any.
-   * `unchanged`: the command said it changed nothing, so nothing is copied and nobody has anything to catch up on.
+   * `unchanged`: the command said it changed nothing. Another account of the stack may lack it all the same, for an earlier copy
+   * can have failed, so the copy follows; when it changed none either, nobody has anything to catch up on.
    */
   async function change<T>(
     scope: ExtScope,
     fn: (harness: Harness, place: Place) => Promise<T>,
-    onOthers?: (others: string[], place: Place) => Promise<void>,
+    onOthers?: (others: string[], place: Place, reached: readonly string[]) => Promise<void>,
     unchanged?: (value: T) => boolean,
     leftOut?: (others: string[]) => Promise<string | undefined>,
     /** What the change writes on the account, for the stack gate and the copy. */
@@ -528,10 +534,12 @@ export function makePlugins(deps: PluginsDeps): Plugins {
         seen.unknown = e;
         return undefined as T;
       }
-    }, unchanged === undefined ? written : { ...written, unchanged: () => seen.same });
+    }, unchanged === undefined ? written : { ...written, unchanged: () => (seen.same ? "nothing-newer" : false) });
     const { unknown } = seen;
-    if (unknown === null && seen.same) return { value, result: { ok: true, waiting: 0, held: false, changed: false } };
-    if (unknown === null && others.length > 0) await onOthers?.(others, place);
+    if (unknown === null && seen.same && !copy.wrote && !copy.overwrote) return { value, result: { ok: true, waiting: 0, held: false, changed: false, ...copyPart(copy) } };
+    // Also an account that joined the stack while the change ran. One that left it is not in `reached`.
+    const asked = [...new Set([...others, ...(copy.reached ?? [])])];
+    if (unknown === null && asked.length > 0) await onOthers?.(asked, place, copy.reached ?? []);
     const acting = place.task === null ? undefined : deps.sessions.live().find((s) => s.taskId === place.task!.id);
     let after = { waiting: 0, held: false };
     try {
@@ -549,7 +557,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       ].filter((n): n is string => n !== undefined);
       throw notes.length === 0 ? unknown : new OutcomeUnknown(`${unknown.message} ${notes.join(" ")}`);
     }
-    return { value, result: { ok: true, waiting: after.waiting, held: after.held, ...copyPart(copy) } };
+    return { value, result: { ok: true, waiting: after.waiting, held: after.held, ...(seen.same ? { changed: true } : {}), ...copyPart(copy) } };
   }
 
   async function catalog(harness: Harness, cwd: string): Promise<{ installed: Obj[]; available: Obj[] }> {
@@ -569,12 +577,13 @@ export function makePlugins(deps: PluginsDeps): Plugins {
    * repository only: `claude` lists those too, and no action on them would work from here, but removing their marketplace takes
    * them along.
    */
-  async function installedHere(list: Obj[], cwd: string | null): Promise<{ here: Obj[]; elsewhere: Obj[] }> {
+  async function installedHere(list: Obj[], cwd: string | null, task: Place["task"]): Promise<{ here: Obj[]; elsewhere: Obj[] }> {
     const ofRepository = (r: Obj): boolean => r.scope === "local" || r.scope === "project";
     let isHere = (r: Obj): boolean => !ofRepository(r);
     if (cwd !== null && list.some(ofRepository)) {
-      const roots = await deps.configRead.resolveRepoRoots(cwd);
-      const folders = [cwd, ...(roots === null ? [] : [roots.top, roots.main])];
+      const repo = await deps.configRead.resolveRepoRoots(cwd, { known: true, taskId: task?.id });
+      // Where git cannot say, what is not under the folder the task was made with stays apart, with its own folder named.
+      const folders = isRepository(repo) ? [cwd, repo.top, repo.main] : [cwd, ...(repo === "unknown" && task ? [task.workdir] : [])];
       isHere = (r) => !ofRepository(r) || typeof r.projectPath !== "string" || folders.some((p) => samePath(p, r.projectPath as string));
     }
     return { here: list.filter(isHere), elsewhere: list.filter((r) => !isHere(r)) };
@@ -605,6 +614,23 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     throw failure(res);
   }
 
+  /**
+   * The accounts of `ids` that keep their secrets apart from `first` and from each other: accounts with one configuration folder
+   * share its secure storage, so one is asked and written for all of them. `harness` is null for one that no longer exists.
+   */
+  async function apart(ids: readonly string[], first: Harness): Promise<{ harnessId: string; harness: Harness | null }[]> {
+    const folders = new Set([claudeConfigDirFor(first)]);
+    const out: { harnessId: string; harness: Harness | null }[] = [];
+    for (const harnessId of new Set(ids)) {
+      const harness = harnessId === first.id ? first : ((await deps.getHarness(harnessId).catch(() => null)) ?? null);
+      const folder = harness && claudeConfigDirFor(harness);
+      if (folder !== null && folders.has(folder)) continue;
+      if (folder !== null) folders.add(folder);
+      out.push({ harnessId, harness });
+    }
+    return out;
+  }
+
   /** Update, enable, disable or uninstall, in the scope the plugin is installed in. */
   async function act(command: "update" | "enable" | "disable" | "uninstall", scope: ExtScope, plugin: string, body: PluginScopeRequest): Promise<ExtChangeResult> {
     const id = argument(plugin, "The plugin");
@@ -632,7 +658,11 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       // `claude` 2.1.352 says `already_up_to_date`; a stub of an older one says `up_to_date`.
       (res) => command === "update" && (outcome(res) === "already_up_to_date" || outcome(res) === "up_to_date"),
       undefined,
-      async (place) => pluginWrites(at, id, predict(await foldersOf(place, at)), files, command !== "update"),
+      async (place) => {
+        // Here too: a change that is refused is refused before anybody is asked about the stack's other accounts.
+        await changeFolder(place, at);
+        return pluginWrites(at, id, predict(await foldersOf(place, at)), files, command !== "update");
+      },
     );
     return command === "update" && outcome(value) === "updated" ? { ...result, changed: true } : result;
   }
@@ -642,7 +672,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const place = await placeOf(scope);
       const cwd = await readFolder(place);
       const [plugins, markets] = await Promise.all([catalog(place.harness, cwd), marketplaces(place.harness, cwd)]);
-      const { here, elsewhere } = await installedHere(plugins.installed, cwd === place.cwd ? cwd : null);
+      const { here, elsewhere } = await installedHere(plugins.installed, cwd === place.cwd ? cwd : null, place.task);
       return {
         context: { ...place.context, answeredBy: "files" },
         installed: here.flatMap((r) => (str(r.id) === undefined ? [] : [pluginRow(r, r.id as string)])),
@@ -702,11 +732,14 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           () => true,
         );
         return { id, needsOptions };
-      }, undefined, undefined, undefined, async (place) => pluginWrites(
-        // An install switches the plugin on in its scope, and writes its install record and files on the account.
-        at, plugin, together(pluginSwitch(at, plugin, true), installRecord(at, plugin, await foldersOf(place, at))),
-        [...PLUGIN_FILES, ...(marketplaceOf(plugin) === null ? [] : [keyIn(INSTALLED, `plugins.${plugin}`)])], true,
-      ));
+      }, undefined, undefined, undefined, async (place) => {
+        await changeFolder(place, at);
+        return pluginWrites(
+          // An install switches the plugin on in its scope, and writes its install record and files on the account.
+          at, plugin, together(pluginSwitch(at, plugin, true), installRecord(at, plugin, await foldersOf(place, at))),
+          [...PLUGIN_FILES, ...(marketplaceOf(plugin) === null ? [] : [keyIn(INSTALLED, `plugins.${plugin}`)])], true,
+        );
+      });
       return { ...result, ...value };
     },
 
@@ -740,33 +773,91 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       let secrets: string[] = [];
       let notSaved: NonNullable<PluginOptionsSaveResponse["notSaved"]> = [];
       let stillNeeded: string[] = [];
+      let first: Harness | undefined;
       const onFirst = async (harness: Harness, place: Place): Promise<void> => {
+        first = harness;
+        await saveOptions(harness, id, await readFolder(place), values, secrets);
+      };
+      /** The secret values an account has (`options`) that this save replaces or deletes there, as the question names them. Never with a value. */
+      const ownSecrets = (harness: Harness, options: PluginOption[]): { label: string; row: StackReplacement }[] =>
+        options.flatMap((o) => {
+          const sent = o.sensitive && o.configured ? sensitive.find(([key]) => key === o.key) : undefined;
+          if (!sent) return [];
+          const text = `${o.label} of ${id}: a secret value is set there, and this ${sent[1] === "" ? "deletes" : "replaces"} it. Agetor cannot bring it back.`;
+          return [{ label: o.label, row: { harnessId: harness.id, label: harness.label, kind: "setting", text } }];
+        });
+      /** Looks at the options and asks, before anything changes: an option there is not, and a secret another account has of its own. */
+      const writes = async (place: Place): Promise<AccountWriteOptions> => {
+        const { stack } = place.context;
+        const source = stack && stack.writeAccount !== place.harness.id ? await account(stack.writeAccount) : place.harness;
         const cwd = await readFolder(place);
-        const options = await readOptions(harness, id, cwd);
+        const options = await readOptions(source, id, cwd);
         const unknown = values.map(([key]) => key).filter((key) => !options.some((o) => o.key === key));
         if (unknown.length > 0) throw invalid(`${id} has no option ${unknown.map(keyText).join(", ")}.`);
         sensitive = values.filter(([key]) => options.some((o) => o.key === key && o.sensitive));
         secrets = sensitive.map(([, value]) => value).filter((value) => value !== "");
+        // The secrets of the other accounts were looked at, and asked about, for this first account. Another one has its own.
+        const copy: AccountWriteOptions = {
+          touched: ["settings.json"],
+          refuses: async ({ writeAccount }) => {
+            if (writeAccount !== source.id) throw new ExtError("ext-changed", "The stack’s first account is another one now. Nothing was saved; look at the options again.");
+          },
+        };
         stillNeeded = options.filter((o) => o.required && clear.includes(o.key)).map((o) => o.label);
-        await saveOptions(harness, id, cwd, values, secrets);
+        if (!stack || sensitive.length === 0) return copy;
+        // One that cannot be looked at now is looked at again before anything is saved on it, and the answer then says so.
+        const theirs = (await Promise.all((await apart(stack.members, source)).map(async ({ harness }) => (harness ? readOptions(harness, id, cwd).then((o) => ownSecrets(harness, o), () => []) : []))))
+          .flat().map(({ row }) => row);
+        if (theirs.length === 0) return copy;
+        // One question with what the copy replaces there (`account-write.ts`): the first call only names these rows to it.
+        try {
+          assertReplacements(theirs, copy);
+        } catch (e) {
+          if (!(e instanceof ExtError) || e.code !== "ext-stack-replaces") throw e;
+        }
+        await deps.accountWrite.check(place.harness.id, copy);
+        assertReplacements(theirs, copy);
+        return copy;
       };
       // Claude keeps a sensitive value in the account's own secure storage, which the mirror never copies: a cleared one too.
-      const onOthers = async (others: string[], place: Place): Promise<void> => {
+      const onOthers = async (others: string[], place: Place, reached: readonly string[]): Promise<void> => {
         if (sensitive.length === 0) return;
-        const answers = await Promise.all(
-          others.map(async (harnessId) => {
-            let label = harnessId;
-            try {
-              const harness = await account(harnessId);
-              label = harness.label;
-              const cwd = await readFolder(place);
-              await deps.lockAccount(harnessId, () => saveOptions(harness, id, cwd, sensitive, secrets));
-              return [];
-            } catch (err) {
-              return [{ harnessId, label, message: err instanceof ExtError ? err.message : "Agetor could not save the values on this account." }];
-            }
-          }),
-        );
+        const cwd = await readFolder(place).catch(() => null);
+        const save = async (harness: Harness): Promise<string | null> => {
+          if (cwd === null) return "Agetor could not save the values on this account.";
+          let options: PluginOption[];
+          try {
+            options = await readOptions(harness, id, cwd);
+          } catch (err) {
+            const said = err instanceof ExtError ? err.message : "";
+            return ["Agetor could not tell whether this account has secret values of its own for this plugin, so it saved nothing on it.", said && (said.startsWith("Claude Code ") ? said : `Claude Code said: ${said}`)]
+              .filter(Boolean).join(" ");
+          }
+          // Set there since the question, or never asked about.
+          const kept = ownSecrets(harness, options).filter(({ row }) => !isAccepted(row)).map(({ label }) => label);
+          if (kept.length > 0) return `This account has a secret value of its own for ${kept.join(", ")}, and nobody agreed to replace it. Nothing was saved on it.`;
+          // Another version of the plugin can have the option as a plain one, which Claude writes into `settings.json`.
+          const plain = options.filter((o) => !o.sensitive && sensitive.some(([key]) => key === o.key));
+          const here = sensitive.filter(([key]) => !plain.some((o) => o.key === key));
+          // It can have left the stack while it waited for its turn and its options were read.
+          const still = await deps.context({ harness: first!.id }).then(({ stack }) => stack?.writeAccount === first!.id && stack.members.includes(harness.id), () => false);
+          if (!still) return "This account was not seen in the stack any more, so its secret values were left as they are.";
+          if (here.length > 0) await saveOptions(harness, id, cwd, here, secrets);
+          return plain.length === 0 ? null
+            : `This account’s version of the plugin keeps ${plain.map((o) => o.label).join(", ")} in plain text in its settings file, so Agetor did not change ${plain.length === 1 ? "it" : "them"} there.`;
+        };
+        const answers = await Promise.all((await apart(others, first!)).map(async ({ harnessId, harness }) => {
+          const label = harness?.label ?? harnessId;
+          let message: string | null;
+          try {
+            message = !harness ? "That account no longer exists."
+              : !reached.includes(harnessId) ? "The change was not copied to this account, so its secret values were left as they are."
+              : await deps.lockAccount(harnessId, () => save(harness));
+          } catch (err) {
+            message = err instanceof ExtError ? err.message : "Agetor could not save the values on this account.";
+          }
+          return message === null ? [] : [{ harnessId, label, message }];
+        }));
         notSaved = answers.flat();
       };
       // Not seen to end, the save is not made on the other accounts: they would then hold values the first may not have.
@@ -779,7 +870,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           : `${named} still have the secret values you cleared. Clear them again to clear them there too.`;
       };
       // The values that are not secret go in the account's `settings.json` (`pluginConfigs`).
-      const { result } = await change(scope, onFirst, onOthers, undefined, leftOut, { touched: ["settings.json"] });
+      const { result } = await change(scope, onFirst, onOthers, undefined, leftOut, writes);
       const note = stillNeeded.length === 0
         ? undefined
         : `${id} needs ${stillNeeded.map((l) => `"${l}"`).join(", ")} to work. Set ${stillNeeded.length === 1 ? "it" : "them"} again before you use it.`;
@@ -794,7 +885,10 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const { value, result } = await change(scope, async (harness, place) => {
         const { json } = await must(harness, { args: ["plugin", "marketplace", "add", source, "--scope", at, "--json"], cwd: await changeFolder(place, at) });
         return (isObj(json) ? str(json.marketplace) : undefined) ?? null;
-      }, undefined, undefined, undefined, { touched: [...MARKETPLACE_FILES, ...(at === "user" ? ["settings.json"] : [])] });
+      }, undefined, undefined, undefined, async (place) => {
+        await changeFolder(place, at);
+        return { touched: [...MARKETPLACE_FILES, ...(at === "user" ? ["settings.json"] : [])] };
+      });
       return { ...result, name: value };
     },
 

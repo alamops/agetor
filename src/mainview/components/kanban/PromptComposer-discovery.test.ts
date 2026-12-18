@@ -132,6 +132,91 @@ describe("the task of a Claude session with several repositories", () => {
   });
 });
 
+describe("a launch with several repositories, before there is a task", () => {
+  test("every request of the discovery says so, with one repository left too; a launch with one project does not", async () => {
+    const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => caps("x")) as typeof api.listAgentCapabilities);
+    spies.push(spy);
+    await discoverAgentCapabilities("claude-code", dirs(2), { multiRepo: true });
+    await discoverAgentCapabilities("claude-code", dirs(1), { multiRepo: true });
+    expect(spy.mock.calls.map(([o]) => o.multiRepo)).toEqual([true, true, true]);
+    spy.mockClear();
+    await discoverAgentCapabilities("claude-code", dirs(1), { multiRepo: false });
+    await discoverAgentCapabilities("claude-code", dirs(1));
+    for (const [o] of spy.mock.calls) expect(o).not.toHaveProperty("multiRepo");
+  });
+
+  test("the request carries it as `multiRepo=1`, beside the folder and the ref", async () => {
+    const real = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = (async (input: string) => {
+      asked.push(new URL(String(input)).search);
+      return new Response('{"commands":[],"extensions":[]}', { headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    try {
+      await api.listAgentCapabilities({ agent: "claude-code", workdir: "/t/one", branch: "main", multiRepo: true });
+      await api.listAgentCapabilities({ agent: "claude-code", workdir: "/t/one", multiRepo: false });
+    } finally {
+      globalThis.fetch = real;
+    }
+    expect(asked).toEqual(["?agent=claude-code&workdir=%2Ft%2Fone&branch=main&multiRepo=1", "?agent=claude-code&workdir=%2Ft%2Fone"]);
+  });
+
+  test("changing between one project and several reads again, and never shows the other one's lists", async () => {
+    const stub = manualStub();
+    __forTest.reset();
+    const seen: string[] = [];
+    const Probe = ({ multiRepo }: { multiRepo: boolean }) => {
+      const { commands } = useAgentCapabilities("claude-code", { dir: "/t/one" }, { multiRepo });
+      seen.push(`${multiRepo ? "several" : "one"}: ${commands.map((c) => c.name).join()}`);
+      return null;
+    };
+    const land = async (name: string): Promise<void> => {
+      await until("the read", () => stub.pending.length > 0);
+      stub.pending.shift()!.resolve(caps(name));
+    };
+    const screen = await mount(createElement(Probe, { multiRepo: false }));
+    try {
+      await land("/of-one");
+      await until("its lists", () => seen.at(-1) === "one: /of-one");
+      await screen.render(createElement(Probe, { multiRepo: true }));
+      await land("/of-several");
+      await until("the others", () => seen.at(-1) === "several: /of-several");
+      await screen.render(createElement(Probe, { multiRepo: false }));
+      await land("/of-one");
+      await until("back", () => seen.at(-1) === "one: /of-one");
+      expect(stub.spy).toHaveBeenCalledTimes(3);
+      expect([...new Set(seen)].sort()).toEqual(["one: ", "one: /of-one", "several: ", "several: /of-several"]);
+    } finally {
+      await screen.unmount();
+      __forTest.reset();
+    }
+  });
+});
+
+describe("a read that is given up", () => {
+  test("is ended: its request has the signal, and gives its connection back", async () => {
+    const real = globalThis.fetch;
+    let ended = false;
+    globalThis.fetch = ((_: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        ended = true;
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    })) as unknown as typeof fetch;
+    try {
+      const late = new AbortController();
+      const read = discoverAgentCapabilities("claude-code", dirs(1), { signal: late.signal });
+      await flush();
+      late.abort();
+      await flush();
+      expect(ended).toBe(true);
+      expect(await read).toBeNull();
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+});
+
 describe("a refresh of lists that are shown", () => {
   test("a discovery that could read nothing says so", async () => {
     const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => { throw new Error("offline"); }) as typeof api.listAgentCapabilities);

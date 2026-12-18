@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AppEvent } from "../../shared/types.ts";
 import { setupClaudeSdkSuite } from "../claude-sdk-driver-test-util.ts";
@@ -186,6 +186,90 @@ describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
       close.mockRestore();
     }
   }, 60_000);
+
+  describe("the copies of settings files a removed account leaves", () => {
+    const backups = path.join(DATA, "claude-ext-backups");
+    const saved = (): string[] => readdirSync(backups, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(path.join(e.parentPath, e.name), "utf8"));
+    const holding = (secret: string) => saved().filter((t) => t.includes(secret)).length;
+    const ruleAdd = (id: string, rule: string) => ext.settings.edit({ kind: "user", harnessId: id }, { kind: "rule-add", behavior: "allow", rule });
+    const remove = async (id: string) => {
+      db.run("DELETE FROM harnesses WHERE id = ?", [id]);
+      await claudeExtForgetHarness(id);
+    };
+
+    test("the copies of its own file are deleted, and those of another account's and of a project's stay", async () => {
+      const [gone, stays] = [account("ext-copies-gone"), account("ext-copies-stay")];
+      const project = workdir("copies");
+      for (const [home, token] of [[gone.home, "tok-gone-1"], [stays.home, "tok-stays-1"], [path.join(project, ".claude"), "tok-project-1"]] as const) {
+        mkdirSync(home, { recursive: true });
+        writeFileSync(path.join(home, "settings.json"), JSON.stringify({ env: { SERVICE_TOKEN: token } }));
+      }
+      const { backupId } = await ruleAdd("ext-copies-gone", "Read");
+      await ruleAdd("ext-copies-gone", "Grep");
+      await ext.settings.edit({ kind: "own", harnessId: "ext-copies-gone" }, { kind: "rule-remove", behavior: "allow", rule: "Grep" });
+      await ruleAdd("ext-copies-stay", "Read");
+      await ext.settings.edit({ kind: "project", folder: project }, { kind: "rule-add", behavior: "allow", rule: "Read" });
+      expect([holding("tok-gone-1"), holding("tok-stays-1"), holding("tok-project-1")]).toEqual([3, 1, 1]);
+      await remove("ext-copies-gone");
+      expect([holding("tok-gone-1"), holding("tok-stays-1"), holding("tok-project-1")]).toEqual([0, 1, 1]);
+      expect(await ext.settings.undo(backupId!).then(() => "undone", (err: unknown) => err)).toMatchObject({ code: "not-found" });
+      // The account's own file is the person's.
+      expect(existsSync(path.join(gone.home, "settings.json"))).toBe(true);
+    }, 60_000);
+
+    test("they stay while another account keeps its settings in the same folder, and its undo works", async () => {
+      const { home } = account("ext-copies-one");
+      harnesses.insert({ id: "ext-copies-same", kind: "claude-code", label: "Same folder", home, env: {} });
+      accounts.push("ext-copies-same");
+      writeFileSync(path.join(home, "settings.json"), JSON.stringify({ env: { SERVICE_TOKEN: "tok-shared-1" } }));
+      await ruleAdd("ext-copies-one", "Read");
+      const { backupId } = await ruleAdd("ext-copies-same", "Grep");
+      await remove("ext-copies-one");
+      expect(holding("tok-shared-1")).toBe(2);
+      await ext.settings.undo(backupId!);
+      expect(JSON.parse(readFileSync(path.join(home, "settings.json"), "utf8")).permissions.allow).toEqual(["Read"]);
+      await remove("ext-copies-same");
+      expect(holding("tok-shared-1")).toBe(0);
+    }, 60_000);
+
+    test("they stay for a folder another account keeps its settings in, though it saved none there, and for an account that moved to another folder", async () => {
+      const { home } = account("ext-copies-had");
+      harnesses.insert({ id: "ext-copies-here", kind: "claude-code", label: "Same folder", home, env: {} });
+      const moved = account("ext-copies-moved");
+      accounts.push("ext-copies-here");
+      for (const [dir, token] of [[home, "tok-had-1"], [moved.home, "tok-moved-1"]] as const) writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ env: { SERVICE_TOKEN: token } }));
+      await ruleAdd("ext-copies-had", "Read");
+      await ruleAdd("ext-copies-moved", "Read");
+      db.run("UPDATE harnesses SET home = ? WHERE id = 'ext-copies-moved'", [path.join(ROOT, "moved-to")]);
+      await remove("ext-copies-had");
+      expect([holding("tok-had-1"), holding("tok-moved-1")]).toEqual([1, 1]);
+      await remove("ext-copies-moved");
+      expect([holding("tok-had-1"), holding("tok-moved-1")]).toEqual([1, 0]);
+    }, 60_000);
+
+    test("one that cannot be read as a copy goes with the others of that file, and a folder that cannot be emptied keeps nothing from ending", async () => {
+      const { home } = account("ext-copies-stuck");
+      writeFileSync(path.join(home, "settings.json"), JSON.stringify({ env: { SERVICE_TOKEN: "tok-stuck-1" } }));
+      const { backupId } = await ruleAdd("ext-copies-stuck", "Read");
+      const dir = path.join(backups, backupId!.slice(0, 32));
+      writeFileSync(path.join(dir, "1600000000000.json"), '{"cut short": "tok-stuck-1');
+      chmodSync(dir, 0o500);
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await remove("ext-copies-stuck");
+        expect(holding("tok-stuck-1")).toBe(2);
+        expect(warn.mock.calls.length).toBeGreaterThan(0);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("tok-stuck-1");
+        chmodSync(dir, 0o700);
+        await claudeExtForgetHarness("ext-copies-stuck");
+        expect(holding("tok-stuck-1")).toBe(0);
+        expect(existsSync(dir)).toBe(false);
+      } finally {
+        warn.mockRestore();
+        if (existsSync(dir)) chmodSync(dir, 0o700);
+      }
+    }, 60_000);
+  });
 
   test("accountsOf names the whole stack and reads no file; accountsOfBackup names the accounts an undo writes to; switching one off ends its helper session", async () => {
     const { home, claudePids } = account("ext-s1");

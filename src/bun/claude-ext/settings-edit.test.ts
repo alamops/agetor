@@ -40,11 +40,11 @@ for (const [k, v] of Object.entries(PINNED)) {
 
 const { disclaimEnabled, getDisclaimSwitch, setDisclaimSwitch } = await import("../disclaim.ts");
 const { makeSettingsEdit } = await import("./settings-edit.ts");
-const { amendBackup, settingsFileIo, withSettingsPathLock, withSettingsPathLocks } = await import("./settings-files.ts");
+const { amendBackup, loadBackup, settingsFileIo, withSettingsPathLock, withSettingsPathLocks } = await import("./settings-files.ts");
 const { rmTestRoot } = await import("../test-data-dir.ts");
 const { ExtError } = await import("./types.ts");
 import type { SettingsFileIo } from "./settings-files.ts";
-import type { AccountWrite, SettingsEditOp, SettingsTarget } from "./types.ts";
+import type { AccountWrite, AccountWriteOptions, SettingsEditOp, SettingsTarget } from "./types.ts";
 import type { Harness } from "../../shared/types.ts";
 
 const WIN = process.platform === "win32";
@@ -104,10 +104,11 @@ beforeEach(() => {
   mirrorsSettings = true;
 });
 
-async function locked<T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> {
+async function locked<T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>, opts?: AccountWriteOptions): Promise<T> {
   const writeAccount = writeAccountOf[harnessId] ?? harnessId;
   accountLog.push(`lock ${writeAccount}`);
   try {
+    await opts?.refuses?.({ writeAccount, members: [], mirrorsSettings });
     return await fn({ writeAccount, members: [], mirrorsSettings });
   } finally {
     accountLog.push(`mirror ${writeAccount}`);
@@ -117,8 +118,8 @@ const accountWrite: AccountWrite = Object.assign(
   <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) => locked(harnessId, fn),
   {
     check: async () => {},
-    withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
-      ({ result: await locked(harnessId, fn), copied: copyMade, stacked: true, kept: [] }),
+    withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>, opts?: AccountWriteOptions) =>
+      ({ result: await locked(harnessId, fn, opts), copied: copyMade, stacked: true, kept: [] }),
   },
 );
 
@@ -710,7 +711,7 @@ describe.skipIf(WIN)("hooks", () => {
 });
 
 describe.skipIf(WIN)("a change made meanwhile", () => {
-  /** Changes the file right after the first `times` reads of an edit's first half. */
+  /** Changes the file right after the first `times` reads of an edit's first half. The very first read is the look before the question. */
   function meddler(times: number): SettingsFileIo & { reads: number } {
     let left = times;
     const io = {
@@ -718,7 +719,7 @@ describe.skipIf(WIN)("a change made meanwhile", () => {
       reads: 0,
       async readForEdit(file: Parameters<SettingsFileIo["read"]>[0]) {
         const got = await settingsFileIo.readForEdit(file);
-        if (io.reads++ % 2 === 0 && left > 0) {
+        if (io.reads++ % 2 === 1 && left > 0) {
           left--;
           seed(file.path, { other: left });
         }
@@ -733,7 +734,7 @@ describe.skipIf(WIN)("a change made meanwhile", () => {
     const io = meddler(1);
     await editor(io).edit(USER, ALLOW("Bash"));
     expect(json(userFile())).toEqual({ other: 0, permissions: { allow: ["Bash"] } });
-    expect(io.reads).toBe(4);
+    expect(io.reads).toBe(5);
   });
 
   test("twice: ext-settings-conflict, the other writer's text stays and nothing is saved", async () => {
@@ -920,11 +921,30 @@ describe.skipIf(WIN)("originals and undo", () => {
     const replaced = [{ harnessId: "first", file: "settings.json", key: "permissions", original: "x" }];
     const account = await e.edit(USER, ALLOW("Read"));
     const local = await e.edit(target("local"), ALLOW("Bash"));
-    const now = [text(userFile()), text(localFile())];
     await amendBackup(dataDir, local.backupId!, { replaced });
     await amendBackup(dataDir, account.backupId!, { replaced: [...replaced, null] as never });
     for (const { backupId } of [local, account]) expect((await refusal(e.undo(backupId!))).code).toBe("not-found");
-    expect([text(userFile()), text(localFile())]).toEqual(now);
+    // The accounts a change reached are read the same way.
+    const [account2, local2] = [await e.edit(USER, ALLOW("Grep")), await e.edit(target("local"), ALLOW("Glob"))];
+    await amendBackup(dataDir, account2.backupId!, { reached: ["second", null] as never });
+    await amendBackup(dataDir, local2.backupId!, { reached: ["second"] });
+    for (const { backupId } of [local2, account2]) expect((await refusal(e.undo(backupId!))).code).toBe("not-found");
+    expect([json(userFile()), json(localFile())]).toEqual([{ permissions: { allow: ["Read", "Grep"] } }, { permissions: { allow: ["Bash", "Glob"] } }]);
+  });
+
+  test("the parts an undo gives back are kept with the original as they were; an earlier build's list has none, and parts that are not names are not used", async () => {
+    const e = editor();
+    const one = { harnessId: "second", file: "settings.json", key: "autoMode", original: "x" };
+    const replaced = [{ ...one, parts: [["allow"], ["options", "a.b"]] }, one];
+    const good = await e.edit(USER, ALLOW("Read"));
+    await amendBackup(dataDir, good.backupId!, { replaced });
+    expect(loadBackup(dataDir, good.backupId!).replaced).toEqual(replaced);
+    // Taken for "no parts", they would give back the whole entry.
+    for (const parts of [null, "allow", ["allow"], [["allow", 1]]]) {
+      const { backupId } = await e.edit(USER, ALLOW(`Bash(${JSON.stringify(parts).length})`));
+      await amendBackup(dataDir, backupId!, { replaced: [{ ...one, parts }] as never });
+      expect((await refusal(e.undo(backupId!))).code).toBe("not-found");
+    }
   });
 
   test("undo is refused when the account now takes its settings from another one", async () => {

@@ -97,3 +97,47 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a task with several repositories: the root ses
   // An id no task has is ignored: the answer is the one without it.
   expect(await servers({ workdir: a, task: "no-such-task" })).toEqual(["a-srv"]);
 });
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-S27c: multiRepo=1 gives, before there is a task, what a task with several repositories gets", async () => {
+  const [c, d] = [await repoWithServer("c"), await repoWithServer("d")];
+  for (const repo of [c, d]) {
+    for (const [file, text] of [["commands/ship.md", "Ship it"], ["skills/lint/SKILL.md", "---\nname: lint\ndescription: Lint it\n---\n"]] as const) {
+      mkdirSync(path.dirname(path.join(repo, ".claude", file)), { recursive: true });
+      writeFileSync(path.join(repo, ".claude", file), text);
+    }
+    await git(["add", ".claude"], repo);
+    await git(["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "more"], repo);
+  }
+  const answer = async (agent: string, query: Record<string, string>): Promise<{ commands: { name: string }[]; extensions: { kind: string; name: string }[] }> =>
+    await (await call(`/agent-discovery?${new URLSearchParams({ agent, workdir: c, ...query }).toString()}`)).json() as never;
+  // A folder above every workspace root: its servers belong to the session there.
+  // The core's own, which an earlier file of the same test process may have set.
+  const { dataDir } = await import("./db-path.ts");
+  writeFileSync(path.join(dataDir, ".mcp.json"), JSON.stringify({ mcpServers: { "above-srv": { command: "z" } } }));
+  try {
+    // Asked first: no task has made the folder of the workspace roots yet, or it may be there already.
+    const before = { live: await answer("claude-code", { multiRepo: "1" }), atRef: await answer("claude-code", { multiRepo: "1", branch: "main" }) };
+    const multi = await createTask({ workdir: c, repositories: [{ path: c }, { path: d }] });
+    mkdirSync(multi.worktreePath ?? multi.workdir, { recursive: true });
+    expect(before.live).toEqual(await answer("claude-code", { task: multi.id }));
+    expect(before.atRef).toEqual(await answer("claude-code", { task: multi.id, branch: "main" }));
+    expect(before.atRef).toEqual(before.live);
+    const names = (a: typeof before.live) => [a.commands.map((e) => e.name).filter((n) => n === "/ship" || n === "/lint"), a.extensions.filter((e) => e.kind === "mcp").map((e) => e.name)];
+    expect(names(before.live)).toEqual([["/lint"], ["above-srv"]]);
+    expect(names(await answer("claude-code", {}))).toEqual([["/lint", "/ship"], ["c-srv"]]);
+
+    // The same for a command-line caller, whose folders the core does not read itself.
+    const { CLI_TOKEN } = await import("./api-config.ts");
+    const fromCli = await call(`/agent-discovery?${new URLSearchParams({ agent: "claude-code", workdir: c, multiRepo: "1" }).toString()}`, { headers: { authorization: `Bearer ${CLI_TOKEN}` } });
+    expect(await fromCli.json()).toEqual(before.live);
+
+    // The task's own row comes first, and another kind's agent is not told apart.
+    const single = await createTask({ workdir: c, isolation: "none" });
+    expect(await answer("claude-code", { task: single.id, multiRepo: "1" })).toEqual(await answer("claude-code", {}));
+    expect(await answer("codex", { multiRepo: "1" })).toEqual(await answer("codex", { task: multi.id }));
+    // Nor does any other value say it.
+    expect(await answer("claude-code", { multiRepo: "0" })).toEqual(await answer("claude-code", {}));
+  } finally {
+    rmSync(path.join(dataDir, ".mcp.json"));
+  }
+});

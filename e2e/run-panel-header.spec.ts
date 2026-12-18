@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import type { Overview, ServersResponse } from "../src/shared/claude-ext.ts";
+import { OVERVIEW, PENDING, answerManagerRoutes, createIdleTask as createTask, type ManagerAnswers } from "./claude-ext-helpers";
 import { gotoApp } from "./helpers";
 
 /**
@@ -203,54 +203,7 @@ test.describe("task details header", () => {
   });
 });
 
-/**
- * The entry points to the Claude extensions manager (docs/plans/claude-mcp-plugins-parity.md §3.15). The manager's own routes
- * are answered here: these tests are about the run panel, and the core must not look into this machine's Claude folders for
- * them. What the routes really answer is covered by the `claude-ext-*.spec.ts` files.
- */
-const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
-
-const OVERVIEW: Overview = {
-  session: "none", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null,
-};
-const PENDING: Overview["pending"][number] = { name: "shop-db", folder: "/repos/shop", entry: { command: "node" }, fingerprint: "f1", state: "new", liveConnect: true };
-const SERVERS: ServersResponse = {
-  context: {
-    harnessId: "claude-code", harnessLabel: "Claude Code", email: null, taskId: null, answeredBy: "files", project: "account", scopes: ["user"],
-    turnOpen: false, hasConversation: false, claudeVersion: null, stack: null,
-  },
-  servers: [], strict: null, holdOff: false, censusAt: null,
-};
-
-/** `answers.overview` can be replaced while the page is open; `answers.reconnect` holds the answer to "Reconnect" back. */
-interface ManagerAnswers { overview: Overview; reconnect?: Promise<void> }
-
-async function answerManagerRoutes(page: Page, backend: E2EBackend, answers: ManagerAnswers = { overview: OVERVIEW }): Promise<void> {
-  // Only the backend's own: Vite serves the source files of `components/claude-ext/` to the same page.
-  const isManagerRoute = (url: URL) => url.port === new URL(backend.apiBase).port && url.pathname.includes("/claude-ext/");
-  await page.route(isManagerRoute, async (route) => {
-    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
-    const { pathname } = new URL(route.request().url());
-    if (pathname.endsWith("/reconnect")) await answers.reconnect;
-    if (pathname.endsWith("/session/apply")) answers.overview = { ...answers.overview, waitingChanges: 0 };
-    const body = pathname.endsWith("/claude-ext/overview") ? answers.overview
-      : pathname.endsWith("/reconnect") ? { ok: true, status: "connected" }
-      : pathname.endsWith("/session/apply") ? { ok: true, waiting: 0, held: false }
-      : SERVERS;
-    await route.fulfill({ status: 200, contentType: "application/json", headers: CORS, body: JSON.stringify(body) });
-  });
-}
-
-async function createTask(request: APIRequestContext, backend: E2EBackend, agent: string): Promise<TaskRow> {
-  const title = `manager-e2e ${randomUUID()}`;
-  const res = await request.post(`${backend.apiBase}/tasks`, {
-    headers: { authorization: `Bearer ${backend.apiToken}` },
-    data: { title, prompt: "never started", agent, isolation: "none", workdir: tmpdir() },
-  });
-  expect(res.ok(), `POST /tasks -> ${res.status()}: ${await res.text()}`).toBeTruthy();
-  return (await res.json()) as TaskRow;
-}
-
+/** The entry points to the Claude extensions manager (docs/plans/claude-mcp-plugins-parity.md §3.15), its routes answered here. */
 test.describe("extensions manager entry points", () => {
   test("/mcp on a Claude task that never ran opens the manager, sends nothing and saves nothing", async ({ page, request, backend }) => {
     await answerManagerRoutes(page, backend);

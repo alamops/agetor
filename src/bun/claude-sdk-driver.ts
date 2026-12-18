@@ -685,6 +685,8 @@ export class SdkSession {
           else if (this.replayFinished) {
             this.kick();
             this.noteTurn(true);
+            // With the connection down nobody could be asked to end (`releaseIfIdle`).
+            if (this.isIdle()) void reviewIdleSessions();
           }
         });
       }),
@@ -733,7 +735,7 @@ export class SdkSession {
     this.noteHold(true);
   }
 
-  /** Since when the session has been idle (`isIdle`), or null while it is not; it names the idle release's `stop` command. */
+  /** Since when the session has been idle (`isIdle`), or null while it is not: how `refreshIdle` tells that it just went idle. */
   idleSince: number | null = null;
 
   /**
@@ -2394,8 +2396,10 @@ export function liveSdkSessionsView(): SdkSessionView[] {
 export async function sdkExtRequest(taskId: string, op: ClaudeExtOp, args: unknown, opts: { timeoutMs: number }): Promise<unknown> {
   const s = liveSdkSession(taskId);
   if (!s || s.stopping) throw new HostRequestLostError();
-  // Not idle while it is out: a release now would end the session under the request. Counted down however it ends.
+  // Not idle while it is out: a release now would end the session under the request. Counted down however it ends. Noted at once:
+  // one on its way is refused by the host, and only a session seen to go idle again is asked again.
   s.extRequests += 1;
+  s.refreshIdle();
   try {
     return await s.client.request(op, args, opts);
   } finally {
@@ -2412,6 +2416,7 @@ export function useSdkSessionForExt(taskId: string): () => void {
   const s = sessions.get(taskId);
   if (!s) return () => {};
   s.extUses += 1;
+  s.refreshIdle(); // as in `sdkExtRequest`
   let done = false;
   return () => {
     if (done) return;

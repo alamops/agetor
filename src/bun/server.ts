@@ -5250,9 +5250,10 @@ export function startApiServer(
             // can be thousands of files). Keep the request alive so a slow
             // volume cannot trip Bun's 255 s idle cap after the stack is saved.
             server.timeout(req, 0);
-            const mirror = await mirrorStack(stack, {});
+            // Nothing else of the result leaves the core: `replaced` holds hashes of the accounts' own values.
+            const { copied, warnings } = await mirrorStack(stack, {});
             return json(
-              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror },
+              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror: { copied, warnings } },
               { status: 201, headers: corsHeaders(req) },
             );
           } catch (err) {
@@ -5375,11 +5376,12 @@ export function startApiServer(
               || body.input.kind !== undefined
               || body.input.mirrorMode !== undefined;
             if (mirrorRelevant) server.timeout(req, 0);
-            const mirror = mirrorRelevant
+            // Only these two leave the core, as after POST.
+            const { copied, warnings } = mirrorRelevant
               ? await mirrorStack(stack, {})
               : { copied: [], warnings: [] };
             return json(
-              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror },
+              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror: { copied, warnings } },
               { headers: corsHeaders(req) },
             );
           } catch (err) {
@@ -6687,8 +6689,12 @@ export function startApiServer(
           // repository's own servers, plugins or commands (docs/architecture/multi-repo-tasks.md). The folder comes from the
           // task's own row, never from the caller: `task` is an id, not a path. An unknown id is ignored, so the answer is
           // what it would be without it.
+          // `multiRepo=1` says the same before there is a task (the New Task form). Its root is not there yet: the data folder
+          // stands for it, which has nothing of a project in it either, and above it the same folders.
           const sessionTask = taskId === null ? null : await tasks.get(taskId);
-          const sessionRoot = sessionTask && isMultiRepoTask(sessionTask) ? (sessionTask.worktreePath ?? sessionTask.workdir) : null;
+          const sessionRoot = sessionTask
+            ? (isMultiRepoTask(sessionTask) ? (sessionTask.worktreePath ?? sessionTask.workdir) : null)
+            : url.searchParams.get("multiRepo") === "1" ? dataDir : null;
           return json(
             await listAgentCapabilities({
               agent: harness.kind,

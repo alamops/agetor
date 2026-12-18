@@ -128,6 +128,13 @@ describe.skipIf(WIN)("settingsFoldersOf", () => {
     const main = repo();
     expect(await at(main, false, { realpath: async () => null })).toEqual({ project: main, local: null, ownLocal: null, localInWorktree: false });
   });
+
+  test("where git could not say, also the place of a folder that is no worktree is unknown: it may be a sub-folder or a worktree of its own", async () => {
+    const main = repo();
+    for (const worktree of [false, true]) {
+      expect(await at(main, worktree, { resolveRepoRoots: async () => "unknown" })).toEqual({ project: main, local: null, ownLocal: null, localInWorktree: false });
+    }
+  });
 });
 
 describe.skipIf(WIN)("a folder whose .claude is where an account keeps its settings", () => {

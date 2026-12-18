@@ -34,6 +34,7 @@ const { API_TOKEN, CLI_TOKEN } = await import("../api-config.ts");
 const { claudeExtCensusKey } = await import("../db-core/ops/claude-ext.ts");
 const { HostRequestLostError, HostRequestTimeoutError, HostUnsupportedError } = await import("../host/client.ts");
 const { ExtOpError } = await import("../host/mode.ts");
+const { currentGitHelperAuthority, withGitHelperAuthority } = await import("../core-spawn.ts");
 const { getClaudeExt } = await import("./index.ts");
 const { makeClaudeExtRoutes } = await import("./routes.ts");
 const { makeSessions } = await import("./session.ts");
@@ -308,6 +309,19 @@ describe("the session routes", () => {
       expect([res.status, res.body.code]).toEqual([status, code]);
     }
   });
+
+  test("R4-S23: only a restart refused because Claude works says that it does", async () => {
+    const said = async (notReady: boolean) => {
+      const r = rig({}, { restartSession: async () => ({ ok: false, code: "ext-busy", ...(notReady ? { notReady: true as const } : {}) }) });
+      const res = await r.ask("POST /claude-ext/session/restart", { query: "task=t1" });
+      expect([res.status, res.body.code]).toEqual([409, "ext-busy"]);
+      return res.body.error as string;
+    };
+    expect(await said(false)).toBe("Claude is still working on this task. Restart the session when it is done.");
+    const other = await said(true);
+    expect(other).not.toContain("working");
+    expect(other).toContain("Try again in a moment");
+  });
 });
 
 describe("the response budget", () => {
@@ -474,6 +488,24 @@ describe("shared reads", () => {
     expect((await again).body.n).toBe(2);
   });
 
+  test("a read that may use the app's Git permission and one that may not never share an answer", async () => {
+    // The plugin list, details and options ask Git about the task's folder, and a CLI caller must not hear what only the app may see.
+    for (const [route, service] of [
+      ["GET /claude-ext/plugins", "plugins.list"], ["GET /claude-ext/plugins/:id", "plugins.details"], ["GET /claude-ext/plugins/:id/options", "plugins.options"],
+    ] as [ClaudeExtRoute, string][]) {
+      const waiting: (() => void)[] = [];
+      const r = rig({ [service]: () => {
+        const seen = currentGitHelperAuthority() ? "the app's" : "a CLI caller's";
+        return new Promise((resolve) => waiting.push(() => resolve({ installed: [], options: [], seen })));
+      } });
+      const asked = [true, false, true].map((app) => withGitHelperAuthority(app, () => r.ask(route)));
+      await until(async () => waiting.length === 2, 5_000, "one read for each permission");
+      for (const answer of waiting) answer();
+      expect((await Promise.all(asked)).map((a) => a.body.seen)).toEqual(["the app's", "a CLI caller's", "the app's"]);
+      expect(waiting).toHaveLength(2);
+    }
+  });
+
   test("a read after a change never joins one from before it, and a failed read is shared as a failure and then forgotten", async () => {
     const waiting: PromiseWithResolvers<unknown>[] = [];
     const r = rig({ "plugins.list": () => (waiting.push(Promise.withResolvers()), waiting.at(-1)!.promise) });
@@ -552,7 +584,7 @@ describe("errors", () => {
       const sessions = makeSessions({
         driver: { view: () => [row], request: () => Promise.reject(failure), setBusy: () => {} },
         launchHold: async () => ({ settings: {}, strict: false, pending: [] }),
-        config: { resolveRepoRoots: async () => null } as never,
+        config: { resolveRepoRoots: async () => "outside" as const } as never,
         getTask: async () => ({ id: "t1", agent: "a" }) as Task,
         getHarness: async () => harness,
         isTrusted: async () => true,

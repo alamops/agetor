@@ -9,11 +9,11 @@
  * (`withAcceptedReplacements`). What the mirror wrote there itself is not the account's own, and the first account loses nothing:
  * it is the source. A change that a `claude` command makes is judged on the files as it will leave them (`AccountWriteOptions`
  * `predict`); after any change, still under the first account's lock, the gate runs again on the files as they are now, and an
- * entry nobody accepted holds the copy for the whole stack (`CopyOutcome`). The copy brings only what the change touched, with the
- * records and files of the plugins and marketplaces that switches on, and the gate asks only about that.
+ * account with an entry nobody accepted is left out of the copy (`CopyOutcome`); the others get it. The copy brings only what the
+ * change touched, with the records and files of the plugins and marketplaces that switches on, and the gate asks only about that.
  *
  * A key the change took away goes from the other accounts too: one whose own entry the copy had replaced gets that back, one that
- * changed it since keeps it, and the answer names both. An undo gets back what the change's copy replaced also where the first
+ * changed it since, or had set the same itself, keeps it, and the answer names both. An undo gets back what the change's copy replaced also where the first
  * account keeps a value (`CopyOutcome.replaced`, `AccountWriteOptions.giveBack`).
  *
  * The change is stored whatever becomes of its copy. What a copy did not bring is in the answer, and stays missing until a copy
@@ -22,9 +22,15 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { redactHookConfig, type ExtStackView, type StackReplacement } from "../../shared/claude-ext.ts";
+import { SAFE_MODE_EXCLUDED_SETTINGS_KEYS } from "../../shared/harness-mirror.ts";
 import type { Harness, HarnessStack } from "../../shared/types.ts";
 import { harnesses } from "../db-async.ts";
+import { claudeConfigDirFor, claudeJsonDirFor } from "../harness-config-root.ts";
+import { readKeyBackups } from "../harness-mirror-backup.ts";
+import { isUnownedRow, mirrorProvenance } from "../harness-mirror-provenance.ts";
 import {
   changedGateKeys,
   changedMergedKeys,
@@ -39,10 +45,15 @@ import {
   type ReplacedOriginal,
 } from "../harness-mirror.ts";
 import { harnessStacks } from "../harness-stacks.ts";
+import { readAccountFileText } from "../no-follow.ts";
+import { taskDirLexists } from "../task-dir-fs.ts";
 import { hookText } from "./hooks.ts";
 import { ExtError, type AccountWrite, type AccountWriteOptions, type CopyOutcome, type PredictedChange } from "./types.ts";
 
 type Json = Record<string, unknown>;
+/** As config-read.ts: `.claude.json` is the one file of an account that grows this much. */
+const CLAUDE_JSON_MAX_BYTES = 64 * 1024 * 1024;
+
 type Ctx = { writeAccount: string; members: string[]; mirrorsSettings: boolean };
 
 export interface AccountWriteDeps {
@@ -53,13 +64,19 @@ export interface AccountWriteDeps {
   /** The queue of one account that every mirror write and Restore of it also runs in. It cannot be re-entered. */
   withLock: typeof withAccountConfigLock;
   /**
-   * Copies the first account over every other one; `only` what a change touched, `giveBack` what an undo returns
-   * (`MirrorOptions`). Takes the lock of each account it writes.
+   * Copies the first account over every other one, or over `targetHarnessId` alone; `only` what a change touched, `giveBack` what
+   * an undo returns (`MirrorOptions`). Takes the lock of each account it writes.
    */
-  mirror(stack: HarnessStack, opts?: { only?: readonly string[]; giveBack?: readonly ReplacedOriginal[] }): Promise<MirrorResult>;
+  mirror(stack: HarnessStack, opts?: CopyRun): Promise<MirrorResult>;
   /** What that copy would replace that the other accounts have of their own (`mirrorReplacements`). Reads only, takes no lock. */
   replacements(stack: HarnessStack, gate?: GateRun): Promise<MirrorReplacement[]>;
+  /** Whether something is at a path, without following it; null when that cannot be told. An account's folder can lead through a link. */
+  lexists(p: string): Promise<boolean | null>;
+  /** The text of an account's file. Throws as `readFileSync` does. */
+  readText(p: string): string;
 }
+
+type CopyRun = { only?: readonly string[]; giveBack?: readonly ReplacedOriginal[]; targetHarnessId?: string };
 
 /** The files a prediction may name (`PredictedChange`). */
 const PREDICTED_FILES = ["settings.json", ".claude.json", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"] as const;
@@ -76,6 +93,8 @@ export interface GateRun {
   before?: ReadonlyMap<string, Record<string, unknown>>;
   /** Filled with what a backup keeps of its own of a key the change took away (`MirrorGate.kept`). */
   kept?: MirrorReplacement[];
+  /** What the copy gives back: it is the account's own again, so nobody is asked about it. */
+  giveBack?: readonly ReplacedOriginal[];
 }
 
 /** A change of the first account's `settings.json` about to be made, applied to a copy of the document; null for no change. */
@@ -141,6 +160,8 @@ const realDeps: AccountWriteDeps = {
   withLock: withAccountConfigLock,
   mirror: (stack, opts = {}) => mirrorStack(stack, opts),
   replacements: (stack, gate = {}) => mirrorReplacements(stack, gate),
+  lexists: taskDirLexists,
+  readText: (p) => readAccountFileText(p, CLAUDE_JSON_MAX_BYTES),
 };
 
 function viewOf(stack: HarnessStack | null): ExtStackView | null {
@@ -261,6 +282,10 @@ export function withAcceptedReplacements<T>(accept: string | null, work: () => P
   });
 }
 
+/** Whether the request under way accepted exactly this entry. */
+export function isAccepted(r: StackReplacement): boolean {
+  return request()?.accepted.has(idOf(r)) === true;
+}
 
 function replacesError(list: StackReplacement[]): ExtError {
   const byAccount = new Map<string, { label: string; n: number }>();
@@ -525,9 +550,15 @@ export interface CopyLeft {
   unreadable: StackReplacement[];
   /** Still what an earlier copy wrote there, as in safe mode; `restorable` when Restore brings the account's own back. */
   stacks: (StackReplacement & { restorable?: boolean })[];
+  /** Only the account's own part of the entry is still there: the stack's went. It counts as kept. */
+  partly: StackReplacement[];
+  /** As it was, and what of it is the account's own is not known (edited since a release that did not note the parts). */
+  unsure: StackReplacement[];
+  /** What the account had added to the stack's entry went with that: it is saved, and comes back with the stack's next one. */
+  saved: StackReplacement[];
 }
 
-const emptyLeft = (): CopyLeft => ({ absent: [], givenBack: [], filesGone: [], unreadable: [], stacks: [] });
+const emptyLeft = (): CopyLeft => ({ absent: [], givenBack: [], filesGone: [], unreadable: [], stacks: [], partly: [], unsure: [], saved: [] });
 
 /** {@link CopyLeft} as sentences. */
 function leftSentences(left: CopyLeft): string[] {
@@ -535,22 +566,24 @@ function leftSentences(left: CopyLeft): string[] {
   const say = (list: readonly StackReplacement[], clause: (label: string, entries: string) => string, then = "") =>
     (list.length === 0 ? [] : [`${perAccount(list, clause)}.${then}`]);
   return [
+    ...say(left.partly, (label, entries) => `${label} kept only its own part of ${entries}`),
     ...say(left.absent, (label, entries) => `${label} did not get ${entries}`),
     ...say(left.givenBack, (label, entries) => `${label} has its own ${entries} back`),
     ...say(left.filesGone, (label, entries) => `${label} did not get its own ${entries} back, because the files are gone`),
     ...say(left.unreadable, (label, entries) => `${label} did not get its own ${entries} back, because the saved copy cannot be read`),
+    ...say(left.saved, (label, entries) => `What ${label} had added to ${entries} means nothing alone: it is saved, and comes back with the stack’s next one`),
+    ...say(left.unsure, (label, entries) => `${label} still has ${entries} as before, because Agetor cannot tell what of that is its own`),
     ...say(restorable, (label, entries) => `${label} still has the stack’s ${entries}`, " Restore brings its own back."),
     ...say(left.stacks.filter((r) => r.restorable !== true), (label, entries) => `${label} still has the stack’s ${entries}`),
   ];
 }
 
-/**
- * The sentence for a change the stack's other accounts did not all get, as the rules and hooks note says it in the window: where
- * it was saved, who did not get it, and what each kept. One helper for every change made through `AccountWrite`.
- */
-export function copyNote(o: {
+/** What a change's copy did, for its sentences. */
+export interface CopyNote {
   /** The first account's name, where the change was saved. */
   savedOn: string;
+  /** The first account had the change already, and the copy brought it to these accounts now. */
+  had?: { copiedTo: readonly string[]; /** These got something else only, over a value of their own. */ elseTo?: readonly string[] };
   /** The names of the accounts that did not get the change; empty: the stack's other accounts. */
   notCopiedTo: readonly string[];
   why?: "held" | "unknown" | "no-longer-first";
@@ -559,7 +592,31 @@ export function copyNote(o: {
   unasked?: readonly StackReplacement[];
   /** What else the copy left there. */
   left?: CopyLeft;
-}): string {
+}
+
+const beginning = (o: CopyNote): string => {
+  if (!o.had) return `Saved on ${o.savedOn}.`;
+  const { copiedTo, elseTo = [] } = o.had;
+  return [
+    `${o.savedOn} had this already.`,
+    ...(copiedTo.length > 0 ? [`It was copied to ${listOf(copiedTo)} now.`] : []),
+    ...(elseTo.length > 0 ? [`Other settings were copied to ${listOf(elseTo)} now, over ${elseTo.length === 1 ? "its" : "their"} own.`] : []),
+  ].join(" ");
+};
+
+/** What the copy kept and left on the accounts it went to. */
+const keptSentences = (kept: readonly StackReplacement[], left: CopyLeft): string[] => [
+  ...(kept.length > 0
+    ? [`${byAccount(kept, "kept")}: the copy left ${kept.length === 1 ? "it" : "them"} as ${kept.length === 1 ? "it was" : "they were"}.`]
+    : []),
+  ...leftSentences(left),
+];
+
+/**
+ * The sentence for a change the stack's other accounts did not all get, as the rules and hooks note says it in the window: where
+ * it was saved, who did not get it, and what each kept. One helper for every change made through `AccountWrite`.
+ */
+export function copyNote(o: CopyNote): string {
   const to = o.notCopiedTo.length > 0 ? listOf([...o.notCopiedTo]) : "the stack’s other accounts";
   const kept = o.kept ?? [];
   const unasked = o.unasked ?? [];
@@ -570,34 +627,83 @@ export function copyNote(o: {
         ...(kept.length > 0 ? [`${byAccount(kept, "has")} and nobody agreed to replace ${them(kept)}`] : []),
         ...(unasked.length > 0 ? [`${byAccount(unasked, "has")}, which Agetor could only see once the change was made, so nobody was asked`] : []),
       ];
-      return `Saved on ${o.savedOn}. It was not copied to ${to}, because ${why.join(", and ")}.`;
+      return `${beginning(o)} It was not copied to ${to}, because ${why.join(", and ")}.`;
     }
     case "unknown":
-      return `Saved on ${o.savedOn}. It was not copied to ${to}, because Agetor could not tell what the copy would replace there.`;
+      return `${beginning(o)} It was not copied to ${to}, because Agetor could not tell what the copy would replace there.`;
     case "no-longer-first":
       return `Saved on ${o.savedOn}, which is no longer the stack’s first account: the next copy to it may undo this change.`;
     default: {
-      const left = leftSentences(o.left ?? emptyLeft());
-      return [
-        `Saved on ${o.savedOn}.`,
-        // Somebody who got nothing at all is said to have, whatever else the copy did.
-        ...(o.notCopiedTo.length > 0 || (kept.length === 0 && left.length === 0) ? [`It was not copied to ${to}.`] : []),
-        ...(kept.length > 0
-          ? [`${byAccount(kept, "kept")}: the copy left ${kept.length === 1 ? "it" : "them"} as ${kept.length === 1 ? "it was" : "they were"}.`]
-          : []),
-        ...left,
-      ].join(" ");
+      const rest = keptSentences(kept, o.left ?? emptyLeft());
+      // Somebody who got nothing at all is said to have, whatever else the copy did.
+      const nobodyNamed = o.notCopiedTo.length === 0 && rest.length === 0 && !(o.had && o.had.copiedTo.length + (o.had.elseTo ?? []).length > 0);
+      return [beginning(o), ...(o.notCopiedTo.length > 0 || nobodyNamed ? [`It was not copied to ${to}.`] : []), ...rest].join(" ");
     }
   }
 }
 
-/** What a backup keeps of a key the change took away, which the copy leaves as it is: its own, or still what an earlier copy wrote. */
 interface AfterGate {
+  /** What the copy would replace that this request did not accept: its accounts are left out of the copy. */
+  asked: StackReplacement[];
+  /** As `asked`, and nobody could have been asked about it before the change. */
+  unasked: StackReplacement[];
+  /** What an account keeps of its own because there was nothing new to put in its place (`unchanged`): it is left out too. */
+  spared: StackReplacement[];
+  /** What a backup keeps of a key the change took away, which the copy leaves as it is: its own, or still what an earlier copy wrote. */
   kept: StackReplacement[];
   stacks: CopyLeft["stacks"];
+  /** The merged keys the change touched, for each other account, with the parts the first account has no more and what they held. */
+  took: { harnessId: string; file: string; key: string; parts: Map<string, string> }[];
+  /** The first account's merged files after the change, as the gate reads them for each other account. */
+  now: MirrorGateDocs;
 }
 
-const nothingKept: AfterGate = { kept: [], stacks: [] };
+const nothingFound: AfterGate = { asked: [], unasked: [], spared: [], kept: [], stacks: [], took: [], now: new Map() };
+
+/** The value of a merged key (`permissions`, `env.X`) in a document. A name can have dots; a name in a list is there or not. */
+function valueAt(at: unknown, key: string): unknown {
+  if (Array.isArray(at)) return at.includes(key) ? true : undefined;
+  if (!isObj(at)) return undefined;
+  if (Object.hasOwn(at, key)) return at[key];
+  for (const name of Object.keys(at)) {
+    const value = key.startsWith(`${name}.`) ? valueAt(at[name], key.slice(name.length + 1)) : undefined;
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+/** What each part of a value holds, by its names; a list is one part. Empty for no value. */
+function partsOf(value: unknown, at: readonly string[] = [], out = new Map<string, string>()): Map<string, string> {
+  if (isObj(value) && Object.keys(value).length > 0) for (const name of Object.keys(value)) partsOf(value[name], [...at, name], out);
+  else if (value !== undefined) out.set(JSON.stringify(at), canonical(value));
+  return out;
+}
+
+/**
+ * What a copy did to what an account has of its own under a key, from its value before and after the copy and the first account's
+ * (`stacks`): `back`, some of it was not there before; `same`, nothing changed; `less`, only the stack's part went; `none`, it has
+ * nothing the stack does not have. Null when it has no value now, or when that is not known.
+ */
+function ownAfterCopy(before: unknown, after: unknown, stacks: unknown): "back" | "same" | "less" | "none" | null {
+  if (after === undefined) return null;
+  const [was, is, theirs] = [partsOf(before), partsOf(after), partsOf(stacks)];
+  const mine = [...is].filter(([part, value]) => theirs.get(part) !== value);
+  if (mine.length === 0) return "none";
+  if (mine.some(([part, value]) => was.get(part) !== value)) return "back";
+  return canonical(before) === canonical(after) ? "same" : "less";
+}
+
+/** `AfterGate.took`, from the first account's files before and after the change. */
+function takenAway(before: MirrorGateDocs, now: MirrorGateDocs): AfterGate["took"] {
+  return [...now].flatMap(([id, after]) => {
+    const doc = before.get(id) ?? {};
+    const [harnessId, file] = id.split("\0") as [string, string];
+    return changedMergedKeys(file, doc, after).map((key) => {
+      const has = partsOf(valueAt(after, key));
+      return { harnessId, file, key, parts: new Map([...partsOf(valueAt(doc, key))].filter(([part]) => !has.has(part))) };
+    });
+  });
+}
 
 /** A part of a merged file, an entry or a folder the copy left out (`MirrorResult.leftOut`), as the person reads it. */
 function leftOutEntry(rel: string): Omit<StackReplacement, "harnessId" | "label"> {
@@ -605,6 +711,22 @@ function leftOutEntry(rel: string): Omit<StackReplacement, "harnessId" | "label"
   if (colon > 0) return describeKey(rel.slice(0, colon), rel.slice(colon + 1));
   if (rel.startsWith("skills/")) return { kind: "skill", text: rel.slice("skills/".length) };
   return { kind: "setting", text: rel.startsWith("plugins/") ? "the plugins’ files" : rel };
+}
+
+/**
+ * The accounts among `harnessIds` that have an own `permissions` or `hooks` saved away since the copy replaced it, with an entry
+ * in it the stack does not have (`now`, the first account's value). They are not in force there, and only Restore, or the stack
+ * having nothing under the key, brings them back.
+ */
+export async function savedOwn(harnessIds: readonly string[], key: "permissions" | "hooks", now: unknown): Promise<string[]> {
+  const out: string[] = [];
+  for (const harnessId of harnessIds) {
+    const row = await mirrorProvenance.get(harnessId, "settings.json", key);
+    if (!row?.preexisted || !row.backupRef || isUnownedRow(row)) continue;
+    const saved = await readKeyBackups(harnessId, "settings.json");
+    if (Object.hasOwn(saved, key) && entriesOf({ harnessId, label: "", file: "settings.json", key, own: saved[key], next: now, before: null }).length > 0) out.push(harnessId);
+  }
+  return out;
 }
 
 /* ── The account write ──────────────────────────────────────────────────── */
@@ -621,84 +743,231 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
   /** An account's name for a sentence, or its id when it cannot be read. */
   const nameOf = async (harnessId: string): Promise<string> => (await deps.getHarness(harnessId).catch(() => null))?.label ?? harnessId;
 
-  /**
-   * The copy to `writeAccount`'s stack, of `only` (everything when undefined). `counted`: what the copy may leave out that says
-   * the change did not reach an account (a file the change wrote, a key of one it changed: `leftOutKey`); null counts everything.
-   * A backup's own skill folder, or a key a backup edited that the first account dropped long ago, is left out at every copy and
-   * says nothing about this change. A whole account left out always counts, and so does a plugin or marketplace switched on by
-   * the copied settings that a backup could not be given. `after`: what the gate after the change found a backup keeps of a key
-   * the change took away. `stacked`: the account was a stack's first when the change was made, for a stack that cannot be read
-   * now. Never throws.
-   */
-  async function copyToStack(
-    writeAccount: string, only: readonly string[] | undefined, counted: ReadonlySet<string> | null, after: AfterGate, stacked: boolean,
-    giveBack: readonly ReplacedOriginal[] | undefined,
-  ): Promise<CopyOutcome> {
-    let stack: HarnessStack | null = null;
-    const savedOn = (s: HarnessStack) => labelIn(s, writeAccount);
-    const others = (s: HarnessStack) => s.members.filter((m) => m.harnessId !== writeAccount).map((m) => m.label);
+  /** Whether the account has anything at `rel` (an entry or file the copy left out); not when Agetor cannot tell. */
+  async function holds(harnessId: string, rel: string): Promise<boolean> {
+    const harness = await deps.getHarness(harnessId).catch(() => null);
+    if (!harness) return false;
+    const base = rel === ".claude.json" ? claudeJsonDirFor(harness) : claudeConfigDirFor(harness);
+    return (await deps.lexists(path.join(base, ...rel.split("/")))) === true;
+  }
+
+  /** An account's merged files as they are (none: `{}`), by name; null for one that cannot be read. */
+  async function docsOf(harnessId: string, files: Iterable<string>): Promise<Map<string, Json | null>> {
+    const harness = await deps.getHarness(harnessId).catch(() => null);
+    return new Map([...files].map((file): [string, Json | null] => {
+      if (!harness) return [file, null];
+      try {
+        const doc: unknown = JSON.parse(deps.readText(path.join(file === ".claude.json" ? claudeJsonDirFor(harness) : claudeConfigDirFor(harness), file)));
+        return [file, isObj(doc) ? doc : null];
+      } catch (e) {
+        return [file, (e as NodeJS.ErrnoException).code === "ENOENT" ? {} : null];
+      }
+    }));
+  }
+
+  /** The copy to all of `others`, or to those of `to` one by one when somebody is left out. An account it fails for is left out whole. */
+  async function mirrorTo(stack: HarnessStack, others: readonly string[], to: readonly string[], opts: CopyRun): Promise<MirrorResult & Required<Pick<MirrorResult, "leftOut">>> {
+    const runs = to.length === others.length ? [{ of: others, opts }] : to.map((id) => ({ of: [id], opts: { ...opts, targetHarnessId: id } }));
+    const all: Required<MirrorResult> = { copied: [], warnings: [], leftOut: [], fates: [], replaced: [] };
+    for (const run of runs) {
+      const none = run.of.map((harnessId) => ({ harnessId, rel: null }));
+      try {
+        const one = await deps.mirror(stack, run.opts);
+        all.copied.push(...one.copied);
+        all.warnings.push(...one.warnings);
+        // A mirror that does not say what it left out: its warnings then count.
+        all.leftOut.push(...(one.leftOut ?? (one.warnings.length > 0 ? none : [])));
+        all.fates.push(...(one.fates ?? []));
+        all.replaced.push(...(one.replaced ?? []));
+      } catch (e) {
+        // The change is stored, so a copy that fails never turns into "your change failed". Nothing repeats it by itself: the next
+        // copy of the same files makes it good (another change of them, the stack's Save, a swap), and the answer says who lacks it.
+        all.warnings.push(`the copy failed: ${e instanceof Error ? e.message : String(e)}`);
+        all.leftOut.push(...none);
+      }
+    }
+    return all;
+  }
+
+  /** What the copy after a change goes by. */
+  interface Copy {
+    writeAccount: string;
+    /** What it brings; everything when undefined. */
+    only: readonly string[] | undefined;
+    /**
+     * What the copy may leave out that says the change did not reach an account (a file the change wrote, a key of one it
+     * changed: `leftOutKey`); null counts everything. A backup's own skill folder, or a key a backup edited that the first
+     * account dropped long ago, is left out at every copy and says nothing about this change. A whole account left out always
+     * counts, and so does a plugin or marketplace switched on by the copied settings that a backup could not be given.
+     */
+    counted: ReadonlySet<string> | null;
+    /** What the gate after the change found. */
+    after: AfterGate;
+    /** The account was a stack's first when the change was made, for a stack that cannot be read now. */
+    stacked: boolean;
+    /** The first account had the change already. */
+    had: boolean;
+    giveBack: readonly ReplacedOriginal[] | undefined;
+    settled: AccountWriteOptions["settled"];
+  }
+
+  /** The copy to `writeAccount`'s stack. Never throws. */
+  async function copyToStack({ writeAccount, only, counted, after, stacked, had, giveBack, settled }: Copy): Promise<CopyOutcome> {
+    let stack: HarnessStack | null;
     try {
       // Read again: the stack can have been edited or removed while the change ran, and its mode says what may be copied.
       stack = await deps.stackOf(writeAccount);
-      if (!stack || stack.members.length < 2) return { copied: true, stacked: false, kept: [] };
-      // The account is a backup now: the next copy replaces what was just changed on it.
-      if (stack.members[0]?.harnessId !== writeAccount) {
-        return { copied: false, stacked: true, kept: [], note: copyNote({ savedOn: savedOn(stack), notCopiedTo: [], why: "no-longer-first" }) };
-      }
-      const { warnings, leftOut, fates, replaced } = await deps.mirror(stack, {
-        ...(only ? { only } : {}), ...(giveBack && giveBack.length > 0 ? { giveBack } : {}),
-      });
-      if (warnings.length > 0) console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack: ${warnings.join("; ")}`);
-      const notCopied = (): CopyOutcome => ({ copied: false, stacked: true, kept: [], note: copyNote({ savedOn: savedOn(stack!), notCopiedTo: others(stack!) }) });
-      // A mirror from before `leftOut` existed says nothing: its warnings then count.
-      if (!leftOut && warnings.length > 0) return notCopied();
-      const fateOf = new Map((fates ?? []).map((f) => [`${f.harnessId}\0${f.rel}`, f.fate]));
-      const fate = (m: { harnessId: string; rel: string }): MirrorFate | undefined => fateOf.get(`${m.harnessId}\0${m.rel}`);
-      const counts = (rel: string) => counted === null || counted.has(rel);
-      const whole = new Set<string>();
-      const kept = new Map<string, StackReplacement>();
-      const left = emptyLeft();
-      const add = (list: StackReplacement[], r: StackReplacement) => {
-        if (!list.some((x) => rowOf(x) === rowOf(r))) list.push(r);
-      };
-      const entry = (m: { harnessId: string; rel: string }): StackReplacement => ({ harnessId: m.harnessId, label: labelIn(stack!, m.harnessId), ...leftOutEntry(m.rel) });
-      for (const { harnessId, rel } of leftOut ?? []) {
-        if (rel === null) {
-          whole.add(labelIn(stack, harnessId));
-          continue;
-        }
-        const became = fate({ harnessId, rel });
-        // A key with a fate is a switch or a declaration the copied settings have and that account did not get.
-        if (!counts(rel) && !(became !== undefined && rel.includes(":"))) continue;
-        const r = entry({ harnessId, rel });
-        if (became === "absent") add(left.absent, r);
-        else kept.set(rowOf(r), r);
-      }
-      // What this copy gave back, or could not, is said whoever took the key away: it happens once.
-      for (const f of fates ?? []) {
-        if (f.fate === "given-back") add(left.givenBack, entry(f));
-        else if (f.fate === "files-gone") add(left.filesGone, entry(f));
-        else if (f.fate === "unreadable") add(left.unreadable, entry(f));
-      }
-      for (const r of after.kept) kept.set(rowOf(r), r);
-      for (const r of after.stacks) add(left.stacks, r);
-      const copied = whole.size === 0 && kept.size === 0 && left.absent.length === 0 && left.stacks.length === 0;
-      const said = !copied || leftSentences(left).length > 0;
-      return {
-        copied, stacked: true, kept: [...kept.values()],
-        ...(said ? { note: copyNote({ savedOn: savedOn(stack), notCopiedTo: [...whole], kept: [...kept.values()], left }) } : {}),
-        ...(replaced && replaced.length > 0 ? { replaced } : {}),
-      };
     } catch (e) {
-      // The change is stored, so a copy that fails never turns into "your change failed". Nothing repeats it by itself: the next
-      // copy of the same files makes it good (another change of them, the stack's Save, a swap), and the answer says who lacks it.
       console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack failed: ${e instanceof Error ? e.message : String(e)}`);
-      if (stack && stack.members.length > 1) return { copied: false, stacked: true, kept: [], note: copyNote({ savedOn: savedOn(stack), notCopiedTo: others(stack) }) };
       // The stack could not be read: whether anything was copied is not known, and the answer says so.
       return stacked
         ? { copied: false, stacked: true, kept: [], note: copyNote({ savedOn: await nameOf(writeAccount), notCopiedTo: [], why: "unknown" }) }
         : { copied: false, stacked: false, kept: [] };
     }
+    // Nobody to copy to: also when the stack was deleted while the change ran, and then nobody is in `reached`.
+    if (!stack || stack.members.length < 2) return { copied: true, stacked: false, kept: [] };
+    const here = stack;
+    const savedOn = labelIn(here, writeAccount);
+    // The account is a backup now: the next copy replaces what was just changed on it.
+    if (here.members[0]?.harnessId !== writeAccount) {
+      return { copied: false, stacked: true, kept: [], note: copyNote({ savedOn, notCopiedTo: [], why: "no-longer-first" }) };
+    }
+    const others = here.members.map((m) => m.harnessId).filter((id) => id !== writeAccount);
+    const unaccepted = [...after.asked, ...after.unasked];
+    const among = (list: readonly StackReplacement[]) => others.filter((id) => list.some((r) => r.harnessId === id));
+    const held = among(unaccepted);
+    const out = new Set([...held, ...among(after.spared)]);
+    // The mirror says that an account has its own entry again also when it never lost it, and does not name one that was the same
+    // as the stack's all along. The accounts' files, before and after the copy, tell which it was.
+    const keyed = [...(counted ?? [])].filter((rel) => rel.includes(":")).map((rel) => ({ file: rel.slice(0, rel.indexOf(":")), key: rel.slice(rel.indexOf(":") + 1) }));
+    const files = new Set([...keyed, ...(giveBack ?? [])].map((t) => t.file));
+    const filesOf = async () => new Map(await Promise.all(others.filter((id) => !out.has(id)).map(async (id) => [id, await docsOf(id, files)] as const)));
+    const filesBefore = await filesOf();
+    const { copied: brought, warnings, leftOut, fates = [], replaced = [] } = await mirrorTo(here, others, others.filter((id) => !out.has(id)), {
+      ...(only ? { only } : {}), ...(giveBack && giveBack.length > 0 ? { giveBack } : {}),
+    });
+    const filesAfter = await filesOf();
+    const ownOf = (harnessId: string, file: string, key: string) => {
+      const [before, then, stacks] = [filesBefore.get(harnessId)?.get(file), filesAfter.get(harnessId)?.get(file), after.now.get(`${harnessId}\0${file}`)];
+      return before && then && stacks ? ownAfterCopy(valueAt(before, key), valueAt(then, key), valueAt(stacks, key)) : null;
+    };
+    if (warnings.length > 0) console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack: ${warnings.join("; ")}`);
+    const fateOf = new Map(fates.map((f) => [`${f.harnessId}\0${f.rel}`, f.fate]));
+    const whole = new Set<string>();
+    const kept = new Map<string, StackReplacement>();
+    const left = emptyLeft();
+    /** Who did not get the change. Not an account that only lacks a switch of something else the copied settings have. */
+    const without = new Set<string>(out);
+    const caller = new Set((settled ?? []).map((r) => rowOf(r as StackReplacement)));
+    const keep = (r: StackReplacement) => void (caller.has(rowOf(r)) || kept.set(rowOf(r), r));
+    const add = (list: StackReplacement[], r: StackReplacement) => {
+      if (!caller.has(rowOf(r)) && !list.some((x) => rowOf(x) === rowOf(r))) list.push(r);
+    };
+    const entry = (m: { harnessId: string; rel: string }): StackReplacement => ({ harnessId: m.harnessId, label: labelIn(here, m.harnessId), ...leftOutEntry(m.rel) });
+    /** A key the account has something of its own under, or may have (`unsure`). */
+    const leave = (r: StackReplacement, rel: string, unsure = false) => {
+      const colon = rel.indexOf(":");
+      const own = ownOf(r.harnessId, rel.slice(0, colon), rel.slice(colon + 1));
+      if (own === "back") return add(left.givenBack, r);
+      if (!caller.has(rowOf(r))) without.add(r.harnessId);
+      if (own === "less") add(left.partly, r);
+      else if (unsure) add(left.unsure, r);
+      else keep(r);
+    };
+    for (const { harnessId, rel } of leftOut) {
+      if (rel === null) {
+        whole.add(harnessId);
+        without.add(harnessId);
+        continue;
+      }
+      const became = fateOf.get(`${harnessId}\0${rel}`);
+      const counts = counted === null || counted.has(rel);
+      // A key with a fate is a switch or a declaration the copied settings have and that account did not get.
+      if (!counts && !(became !== undefined && rel.includes(":"))) continue;
+      const r = entry({ harnessId, rel });
+      if (became === undefined && rel.includes(":")) {
+        leave(r, rel, after.stacks.some((x) => rowOf(x) === rowOf(r)));
+        continue;
+      }
+      if (counts && !caller.has(rowOf(r))) without.add(harnessId);
+      // The mirror says nothing of an entry or file it could not bring. Only what is there can have been kept.
+      if (became === "absent" || (became === undefined && !(await holds(harnessId, rel)))) add(left.absent, r);
+      else keep(r);
+    }
+    // What this copy gave back, or could not, is said whoever took the key away: it happens once.
+    for (const f of fates) {
+      if (f.fate === "given-back") {
+        const colon = f.rel.indexOf(":");
+        const own = ownOf(f.harnessId, f.rel.slice(0, colon), f.rel.slice(colon + 1));
+        // Its own is what the stack has too: there is nothing to tell it from.
+        if (own === "none") continue;
+        if (own === null) add(left.givenBack, entry(f));
+        else leave(entry(f), f.rel);
+      } else if (f.fate === "saved") add(left.saved, entry(f));
+      else if (f.fate === "files-gone") add(left.filesGone, entry(f));
+      else if (f.fate === "unreadable") add(left.unreadable, entry(f));
+    }
+    // What the copy did is said of an entry before what the gate expected of it.
+    const said = (r: StackReplacement) =>
+      [...kept.values(), ...left.givenBack, ...left.filesGone, ...left.unreadable, ...left.saved, ...left.partly, ...left.unsure].some((x) => rowOf(x) === rowOf(r));
+    for (const r of after.spared) keep(r);
+    for (const [list, put] of [[after.kept, keep], [after.stacks, (r: StackReplacement) => add(left.stacks, r)]] as const) {
+      for (const r of list) {
+        if (said(r)) continue;
+        put(r);
+        if (!caller.has(rowOf(r))) without.add(r.harnessId);
+      }
+    }
+    // A part the change took away that an account still has, and nobody named: it had set the same itself.
+    for (const { harnessId, file, key, parts } of after.took) {
+      // Safe mode leaves these alone, so a part of one can just as well be what an earlier copy wrote.
+      if (here.mirrorMode === "safe" && SAFE_MODE_EXCLUDED_SETTINGS_KEYS.includes(key) && valueAt(after.now.get(`${harnessId}\0${file}`), key) !== undefined) continue;
+      const rel = leftOutKey(file, key);
+      const r = entry({ harnessId, rel });
+      if (whole.has(harnessId) || said(r) || left.stacks.some((x) => rowOf(x) === rowOf(r))) continue;
+      const has = partsOf(valueAt(filesAfter.get(harnessId)?.get(file), key));
+      if ([...parts].some(([part, value]) => has.get(part) === value)) leave(r, rel);
+    }
+
+    /** Whether the copy changed on an account what the change is about: of a file with keys of it only those count. */
+    const gotNow = (id: string): boolean => brought.some((item) => {
+      if (!item.startsWith(`${id}:`)) return false;
+      const file = item.slice(id.length + 1);
+      const mine = keyed.filter((k) => k.file === file);
+      const [before, then] = [filesBefore.get(id)?.get(file), filesAfter.get(id)?.get(file)];
+      return mine.length === 0 || !before || !then || mine.some(({ key }) => !isDeepStrictEqual(valueAt(before, key), valueAt(then, key)));
+    });
+    const wrote = others.filter(gotNow);
+    const copied = held.length === 0 && whole.size === 0 && kept.size === 0
+      && [left.absent, left.stacks, left.partly, left.unsure].every((list) => list.length === 0);
+    // `replaced` also names a value that was the same all along: the files tell which were really replaced.
+    const overwrote = others.filter((id) => replaced.some((r) => {
+      if (r.harnessId !== id) return false;
+      const [before, then] = [filesBefore.get(id)?.get(r.file), filesAfter.get(id)?.get(r.file)];
+      return before && then ? !isDeepStrictEqual(valueAt(before, r.key), valueAt(then, r.key)) : brought.includes(`${id}:${r.file}`);
+    }));
+    const told = leftSentences(left).length > 0 || (had && wrote.length + overwrote.length > 0);
+    const reached = others.filter((id) => !without.has(id));
+    // Every account had it already: nothing was changed, and there is nothing to say of a copy.
+    if (had && copied && !told) return { copied: true, stacked: false, kept: [], reached };
+    const labels = (ids: Iterable<string>) => [...ids].map((id) => labelIn(here, id));
+    const start = { savedOn, ...(had ? { had: { copiedTo: labels(wrote), elseTo: labels(overwrote.filter((id) => !wrote.includes(id))) } } : {}) };
+    const rest = { notCopiedTo: labels(whole), kept: [...kept.values()], left };
+    const note = held.length === 0
+      ? copyNote({ ...start, ...rest })
+      : [
+        copyNote({ ...start, notCopiedTo: labels(held), why: "held", kept: after.asked, unasked: after.unasked }),
+        ...(whole.size > 0 ? [`It was not copied to ${listOf(rest.notCopiedTo)} either.`] : []),
+        ...keptSentences(rest.kept, left),
+      ].join(" ");
+    return {
+      copied, stacked: true, kept: [...unaccepted, ...kept.values(), ...left.partly],
+      ...(copied && !told ? {} : { note }),
+      ...(reached.length === 0 ? {} : { reached }),
+      ...(wrote.length > 0 ? { wrote } : {}),
+      ...(overwrote.length > 0 ? { overwrote } : {}),
+      ...(replaced.length > 0 ? { replaced } : {}),
+    };
   }
 
   /** The key a gate's answer is kept under in a request (`Asking.checked`). */
@@ -713,6 +982,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
    */
   async function gate(
     harnessId: string, edit: PredictedChange | undefined, keys: Set<string>, only: readonly string[] | undefined, identity: string, record: boolean,
+    giveBack?: readonly ReplacedOriginal[],
   ): Promise<MirrorGateDocs | null> {
     const stack = await deps.stackOf(harnessId);
     if (!stack || stack.members.length < 2) return null;
@@ -727,7 +997,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
     const seen: MirrorGateDocs = new Map();
     let found: MirrorReplacement[];
     try {
-      found = await deps.replacements(stack, { ...(edit ? { edit: notingKeys(edit, keys) } : {}), ...(only ? { only } : {}), seen });
+      found = await deps.replacements(stack, { ...(edit ? { edit: notingKeys(edit, keys) } : {}), ...(only ? { only } : {}), ...(giveBack ? { giveBack } : {}), seen });
     } catch (e) {
       // Unknown is never "nothing would be lost".
       console.warn(`[agetor:claude-ext] could not work out what copying a change would replace: ${e instanceof Error ? e.message : String(e)}`);
@@ -739,43 +1009,44 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
   }
 
   /**
-   * The gate again, after the change, on the first account's files as they are now and under its lock: an entry the change
-   * replaces that this request did not accept (a prediction that missed, or a key nobody predicted) holds the copy for the whole
-   * stack, and is named. It asks nothing: the change is made. A gate that cannot tell holds the copy too. `held` null: copy.
-   * Adds to `keys` the keys the change touched, as the two runs read them.
+   * The gate again, after the change, on the first account's files as they are now and under its lock: an account with an entry
+   * the copy would replace that this request did not accept (a prediction that missed, or a key nobody predicted) is left out of
+   * the copy, and the entry is named. It asks nothing: the change is made. A gate that cannot tell stops the copy for every
+   * account (`stopped`). Adds to `keys` the keys the change touched, as the two runs read them. `spare`: there was nothing newer.
    */
-  async function afterGate(writeAccount: string, before: MirrorGateDocs, only: readonly string[] | undefined, keys: Set<string>)
-    : Promise<{ held: CopyOutcome | null } & AfterGate> {
+  async function afterGate(writeAccount: string, before: MirrorGateDocs, only: readonly string[] | undefined, keys: Set<string>, spare: boolean, giveBack?: readonly ReplacedOriginal[])
+    : Promise<AfterGate & { stopped?: CopyOutcome }> {
     let stack: HarnessStack | null = null;
     try {
       stack = await deps.stackOf(writeAccount);
       // No copy follows, or it is refused for another reason (`copyToStack`).
-      if (!stack || stack.members.length < 2 || stack.members[0]?.harnessId !== writeAccount) return { held: null, ...nothingKept };
+      if (!stack || stack.members.length < 2 || stack.members[0]?.harnessId !== writeAccount) return nothingFound;
       const now: MirrorGateDocs = new Map();
       const keptFound: MirrorReplacement[] = [];
-      const found = await deps.replacements(stack, { ...(only ? { only } : {}), before, seen: now, kept: keptFound });
+      const found = await deps.replacements(stack, { ...(only ? { only } : {}), ...(giveBack ? { giveBack } : {}), before, seen: now, kept: keptFound });
       for (const k of changedGateKeys(before, now)) keys.add(k);
       const at = request();
       const named = [...(at?.named.values() ?? [])];
-      const left = describeReplacements(found).filter((r) => !coveredBy(r, named, at?.accepted ?? new Set()));
-      if (left.length === 0) {
-        const stacks = [true, false].flatMap((restorable) =>
-          keptRows(keptFound.filter((k) => k.stacks?.restorable === restorable)).map((r) => ({ ...r, restorable })));
-        return { held: null, kept: keptRows(keptFound.filter((k) => k.stacks === undefined)), stacks };
-      }
-      // Nothing is copied to any of the stack's other accounts.
-      const notCopiedTo = stack.members.filter((m) => m.harnessId !== writeAccount).map((m) => m.label);
-      const asked = left.filter((r) => coveredBy(r, named));
-      const unasked = left.filter((r) => !coveredBy(r, named));
+      const lost = describeReplacements(found);
+      const left = spare ? lost : lost.filter((r) => !coveredBy(r, named, at?.accepted ?? new Set()));
+      const stacks = [true, false].flatMap((restorable) =>
+        keptRows(keptFound.filter((k) => k.stacks?.restorable === restorable)).map((r) => ({ ...r, restorable })));
+      // An account that is left out keeps everything: only why is said of it.
+      const goes = (r: StackReplacement) => !left.some((l) => l.harnessId === r.harnessId);
       return {
-        held: { copied: false, stacked: true, kept: left, note: copyNote({ savedOn: labelIn(stack, writeAccount), notCopiedTo, why: "held", kept: asked, unasked }) },
-        ...nothingKept,
+        asked: spare ? [] : left.filter((r) => coveredBy(r, named)),
+        unasked: spare ? [] : left.filter((r) => !coveredBy(r, named)),
+        spared: spare ? left : [],
+        kept: keptRows(keptFound.filter((k) => k.stacks === undefined)).filter(goes),
+        stacks: stacks.filter(goes),
+        took: takenAway(before, now),
+        now,
       };
     } catch (e) {
       console.warn(`[agetor:claude-ext] could not work out what copying a change would replace: ${e instanceof Error ? e.message : String(e)}`);
       const notCopiedTo = stack ? stack.members.filter((m) => m.harnessId !== writeAccount).map((m) => m.label) : [];
       const savedOn = stack ? labelIn(stack, writeAccount) : await nameOf(writeAccount);
-      return { held: { copied: false, stacked: true, kept: [], note: copyNote({ savedOn, notCopiedTo, why: "unknown" }) }, ...nothingKept };
+      return { ...nothingFound, stopped: { copied: false, stacked: true, kept: [], note: copyNote({ savedOn, notCopiedTo, why: "unknown" }) } };
     }
   }
 
@@ -804,18 +1075,24 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
         here = await place();
         if (here.writeAccount !== writeAccount) return null;
         // Nothing of the account's changes: there is nothing to ask about, and nothing to copy.
-        if (only?.length === 0) return { result: await fn(here), before: null, after: { held: null, ...nothingKept } };
+        if (only?.length === 0) return { result: await fn(here), before: null, after: nothingFound };
+        await opts.refuses?.(here);
         keys.clear();
-        const before = await gate(writeAccount, edits, keys, only, identity, !edits);
+        const before = await gate(writeAccount, edits, keys, only, identity, !edits, opts.giveBack);
         const result = await fn(here);
-        if (opts.unchanged?.() === true) return { result, before: null, after: { held: null, ...nothingKept }, unchanged: true };
-        return { result, before, after: before ? await afterGate(writeAccount, before, only, keys) : { held: null, ...nothingKept } };
+        if (!before) return { result, before, after: nothingFound };
+        const { stopped, ...after } = await afterGate(writeAccount, before, only, keys, opts.unchanged?.() === "nothing-newer", opts.giveBack);
+        return { result, before, after, stopped };
       });
       if (!done) continue;
-      if (only?.length === 0 || "unchanged" in done) return { result: done.result, copied: true, stacked: false, kept: [] };
-      if (done.after.held) return { result: done.result, ...done.after.held };
-      const counted = only ? new Set([...only, ...keys, ...(opts.touched ?? [])]) : null;
-      return { result: done.result, ...(await copyToStack(writeAccount, only, counted, done.after, done.before !== null, opts.giveBack)) };
+      if (only?.length === 0) return { result: done.result, copied: true, stacked: false, kept: [] };
+      if (done.stopped) return { result: done.result, ...done.stopped };
+      const copy = await copyToStack({
+        writeAccount, only, after: done.after, stacked: done.before !== null, had: (opts.unchanged?.() ?? false) !== false,
+        counted: only ? new Set([...only, ...keys, ...(opts.touched ?? [])]) : null,
+        giveBack: opts.giveBack, settled: opts.settled,
+      });
+      return { result: done.result, ...copy };
     }
   }
 

@@ -31,9 +31,12 @@ const DRAIN_MS = 2_000;
 const FOLDER_WAIT_MS = 10_000;
 /** The end of an exit's wait (`settle`), kept for ending what still runs: half of it after the first signal, the rest after the second. */
 const SETTLE_END_MS = 1_000;
-/** Between two reads of a command's identity, and how often it is read at most. */
+/** Between two reads of a command's identity, and how often it is read at most before the command is waited for. */
 const ID_AGAIN_MS = 30;
 const ID_READS = 12;
+/** After that, between two looks at whether its command line has changed: the first pause, and the longest, each twice the one before. */
+const ID_WATCH_MS = 250;
+const ID_WATCH_MAX_MS = 5_000;
 const MESSAGE_MAX_CHARS = 2_000;
 const TEXT_MAX_CHARS = 64 * 1024;
 
@@ -65,12 +68,14 @@ export interface SpawnedCommand {
  * unnoted, for an entry left out is worse than a command the next start does not know of. `onSpawn` is told of the child right after it starts, with its pid,
  * and again once its identity is read, each time before the command is waited for: the journal writes it into the edit's file,
  * so the next core's recovery knows a command its writer started may still run. When it throws, the child is ended and the
- * answer is `unknown`: it may have made its change. Again not for one that puts an entry back, which runs on.
+ * answer is `unknown`: it may have made its change. Again not for one that puts an entry back, which runs on. While the command
+ * runs, `onSpawn` is told again when its command line has changed (a launcher that replaced itself late), and `onExit` once
+ * when it has ended, however it did.
  */
 export interface WatchedCli {
   run(
     harness: Harness,
-    a: Parameters<ClaudeCli["run"]>[1] & { beforeSpawn?: () => Promise<void>; onSpawn?: (id: SpawnedCommand) => Promise<void> },
+    a: Parameters<ClaudeCli["run"]>[1] & { beforeSpawn?: () => Promise<void>; onSpawn?: (id: SpawnedCommand) => Promise<void>; onExit?: (pid: number) => void },
   ): ReturnType<ClaudeCli["run"]>;
 }
 
@@ -86,18 +91,39 @@ function isDisclaimHelper(cmd: string): boolean {
 /**
  * The identity a command keeps, once two reads in a row agree and do not show the disclaim helper: a script that replaces itself
  * by the real `claude` (`#!/usr/bin/env node`, a shell shim) has another command line for a moment, by which the process could
- * never be found again. Null when the process has gone, or no two reads agreed: then it is known by its pid only.
+ * never be found again. Null when the process has gone, or no two reads agreed: then it is known by its pid only. `over`: the
+ * command has ended, and the answer is not waited for any more: a slow `ps` must not hold back what the command said.
  */
-async function settledProcId(pid: number, readId: typeof readProcIdRetry): Promise<ProcId | null> {
+async function settledProcId(pid: number, readId: typeof readProcIdRetry, over: () => boolean): Promise<ProcId | null> {
   let before: ProcId | null | "lookup-failed" = null;
   for (let i = 0; i < ID_READS; i += 1) {
     if (i > 0) await Bun.sleep(ID_AGAIN_MS);
+    if (over()) return null;
     const id = await readId(pid);
     if (id === null) return null;
     if (id !== "lookup-failed" && !isDisclaimHelper(id.cmd) && before !== null && before !== "lookup-failed" && before.start === id.start && before.cmd === id.cmd) return id;
     before = id;
   }
   return null;
+}
+
+/**
+ * Looks at a command's line again while it runs, with growing pauses, and tells `changed` of another one: a launcher that takes a
+ * second before it replaces itself by the real `claude` was noted under its own line, by which nobody could find the command later.
+ */
+async function watchProcId(pid: number, first: ProcId | null, readId: typeof readProcIdRetry, exited: Promise<unknown>, over: () => boolean, changed: (id: ProcId) => Promise<void>): Promise<void> {
+  let known = first;
+  for (let pause = ID_WATCH_MS; ; pause = Math.min(ID_WATCH_MAX_MS, 2 * pause)) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, pause)))]);
+    clearTimeout(timer);
+    if (over()) return;
+    const id = await readId(pid);
+    if (over() || id === null) return;
+    if (id === "lookup-failed" || isDisclaimHelper(id.cmd) || (known !== null && (known.start !== id.start || known.cmd === id.cmd))) continue;
+    await changed(id);
+    known = id;
+  }
 }
 
 /** A folder commands run in, kept while there is work in it or it is being closed. */
@@ -443,11 +469,20 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): WatchedCli & ClaudeCli 
     // An edit's command: ended with the edit's others when an exit's wait runs out.
     const mine: EditChild | null = inEdit.getStore()?.open === true ? { proc, stopped: false } : null;
     if (mine) editChildren.add(mine);
+    let gone = false;
+    const exited = proc.exited.then(() => {
+      gone = true;
+      a.onExit?.(proc.pid);
+    });
     if (a.onSpawn) {
+      const { onSpawn } = a;
+      const over = (): boolean => gone;
       try {
-        await a.onSpawn({ pid: proc.pid, start: null, cmd: null });
-        const id = await settledProcId(proc.pid, readId);
-        if (id) await a.onSpawn(id);
+        await onSpawn({ pid: proc.pid, start: null, cmd: null });
+        const id = await Promise.race([settledProcId(proc.pid, readId, over), exited.then(() => null)]);
+        if (id) await onSpawn(id);
+        // A note that fails now leaves the one before it, and the command's end is near.
+        void watchProcId(proc.pid, id, readId, exited, over, onSpawn).catch(() => undefined);
       } catch {
         if (!a.restores) {
           // Not written down: a core that stopped now would leave a command its next start knows nothing of.

@@ -309,7 +309,7 @@ export class AgetorClient {
    */
   readonly claudeExt = {
     overview: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/overview"> =>
-      this.req("GET", `/claude-ext/overview${extQuery(scope)}`),
+      this.req("GET", `/claude-ext/overview${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
 
     servers: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/servers"> =>
       this.req("GET", `/claude-ext/servers${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),

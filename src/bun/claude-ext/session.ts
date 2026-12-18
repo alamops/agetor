@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EXT_MIN_CLAUDE, type ClaudeExtOp, type ExtScope } from "../../shared/claude-ext.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import type { SdkSessionView } from "../claude-sdk-driver.ts";
+import { isRepository } from "../claude-trust.ts";
 import { coreSpawn, currentGitHelperAuthority } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { extProbeCwd } from "../discovery/probe-cwd.ts";
@@ -231,15 +232,21 @@ interface RepoLook {
  */
 class RepoKey {
   value: string | null = null;
+  /** git could not say it, and nothing Agetor keeps does. A folder that certainly has no repository is not `unknown`. */
+  unknown = false;
+  /** An answer came, whichever caller it was for: a later failure takes nothing back. */
+  private told = false;
   private readonly looks = { app: { running: null, at: -Infinity } as RepoLook, direct: { running: null, at: -Infinity } as RepoLook };
-  constructor(private readonly cwd: string | null, private readonly lookup: Lookup, private readonly now: () => number) {}
+  constructor(private readonly cwd: string | null, private readonly taskId: string | undefined, private readonly lookup: Lookup, private readonly now: () => number) {}
   async ready(): Promise<void> {
     const look = this.looks[currentGitHelperAuthority() ? "app" : "direct"];
     if (this.cwd === null || this.value !== null || (look.running === null && this.now() - look.at < REPO_RETRY_MS)) return;
     const { cwd } = this;
     look.running ??= (async () => {
-      const found = (await this.lookup(cwd).catch(() => null))?.main ?? null;
-      this.value ??= found;
+      const found = await this.lookup(cwd, { known: true, taskId: this.taskId }).catch(() => "unknown" as const);
+      if (isRepository(found)) this.value ??= found.main;
+      this.told ||= found !== "unknown";
+      this.unknown = !this.told;
       look.at = this.now();
       look.running = null;
     })();
@@ -542,6 +549,9 @@ class ChildView implements ExtSession {
   get repoKey(): string | null {
     return this.child.repo.value;
   }
+  get repoUnknown(): boolean {
+    return this.child.repo.unknown;
+  }
   async call<T = unknown>(op: ClaudeExtOp, args?: unknown, opts?: { timeoutMs?: number }): Promise<T> {
     return (await this.request(this, op, args, opts?.timeoutMs ?? defaultTimeout(op))) as T;
   }
@@ -575,6 +585,9 @@ class LiveView implements ExtSession {
   }
   get repoKey(): string | null {
     return this.live.repo.value;
+  }
+  get repoUnknown(): boolean {
+    return this.live.repo.unknown;
   }
   async call<T = unknown>(op: ClaudeExtOp, args?: unknown, opts?: { timeoutMs?: number }): Promise<T> {
     return (await this.request(this.live, op, args, opts?.timeoutMs ?? defaultTimeout(op))) as T;
@@ -662,19 +675,19 @@ export function makeSessions(deps: SessionsDeps): ExtSessions & SessionsWork {
   };
 
   function startChild(harness: Harness, cwd: string, purpose: "manager" | "census", taskId: string | null): Child {
-    const repo = new RepoKey(cwd === extProbeCwd() ? null : cwd, deps.config.resolveRepoRoots, now);
+    const repo = new RepoKey(cwd === extProbeCwd() ? null : cwd, taskId ?? undefined, deps.config.resolveRepoRoots, now);
     const child = new Child(harness, cwd, purpose, repo, host, async (self) => {
-      const [hold] = await Promise.all([
-        deps.launchHold({
-          harness,
-          cwd,
-          claudeVersion: deps.claudeVersion(harness),
-          ...(taskId === null ? {} : { taskId }),
-          // "stored" never starts a check, so a child cannot wait for the one it is started for.
-          census: purpose === "census" ? "none" : "stored",
-        }),
-        repo.ready(),
-      ]);
+      // Every wait comes before the hold: it says what the project's files ask for at the moment it is asked, and Claude reads
+      // them when it starts. What is left after it is the start itself, as for a task (`agents.ts` is loaded by then).
+      await repo.ready();
+      const hold = await deps.launchHold({
+        harness,
+        cwd,
+        claudeVersion: deps.claudeVersion(harness),
+        ...(taskId === null ? {} : { taskId }),
+        // "stored" never starts a check, so a child cannot wait for the one it is started for.
+        census: purpose === "census" ? "none" : "stored",
+      });
       // Closed meanwhile, as every child is whose last task is being closed: its folder may be going.
       if (self.closing) return null;
       const { bin, process } = await startProcess(harness);
@@ -809,7 +822,7 @@ export function makeSessions(deps: SessionsDeps): ExtSessions & SessionsWork {
       let live = lives.get(row.hostId);
       if (!live) {
         const { hostId, taskId, harnessId, cwd } = row;
-        const fresh = { hostId, taskId, harnessId, cwd, repo: new RepoKey(cwd, deps.config.resolveRepoRoots, now), holds: new Holds(), cancelHold: null, over: false } as Live;
+        const fresh = { hostId, taskId, harnessId, cwd, repo: new RepoKey(cwd, taskId, deps.config.resolveRepoRoots, now), holds: new Holds(), cancelHold: null, over: false } as Live;
         fresh.listed = new LiveView(fresh, askListed);
         fresh.asked = new LiveView(fresh, askAsked);
         lives.set(hostId, (live = fresh));

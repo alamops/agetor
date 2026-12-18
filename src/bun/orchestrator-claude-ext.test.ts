@@ -6,7 +6,7 @@ const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { LaunchHold } from "./claude-ext/types.ts";
 import { setupClaudeSdkSuite } from "./claude-sdk-driver-test-util.ts";
@@ -24,6 +24,7 @@ const { snapshotHarnessState } = await import("./test-harness-state.ts");
 const { snapshotTestTasks } = await import("./test-data-dir.ts");
 const { harnessStacks } = await import("./harness-stacks.ts");
 const { getClaudeExt } = await import("./claude-ext/index.ts");
+const { hostPaths } = await import("./host/paths.ts");
 const ext = getClaudeExt();
 
 const restoreHarnesses = snapshotHarnessState();
@@ -543,6 +544,126 @@ describe.skipIf(WINDOWS_SKIP)("restartClaudeSession", () => {
     expect(await hostIdOf(next)).not.toBe(t.hostId);
     expect(launchesIn(folder)).toMatchObject([{ resume: false }, { resume: true }]);
     expect(stubIn(readStubLog(STUB_LOG)).filter((m) => m.type === "user" && JSON.stringify(m).includes("sent during the restart"))).toHaveLength(1);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  /** Its host can be neither asked nor checked: it hears nothing, and its state file cannot be read. It goes on as it is. */
+  async function outOfReach(t: { id: string; hostId: string }): Promise<() => void> {
+    const file = hostPaths(DATA, t.hostId).state;
+    const saved = readFileSync(file, "utf8");
+    writeFileSync(file, "not json", { mode: 0o600 });
+    const client = driver.__sdkSessionForTest(t.id)!.client as unknown as { send: (cmd: unknown) => Promise<void> };
+    const real = client.send;
+    client.send = () => new Promise<void>(() => {});
+    return () => {
+      writeFileSync(file, saved, { mode: 0o600 });
+      client.send = real;
+    };
+  }
+  const BUSY = { ok: false, code: "ext-busy" } as const;
+  const UNCONFIRMED = { ok: false, code: "ext-not-confirmed" } as const;
+
+  test("R4-S23: a restart that could not be confirmed can be tried again, and a message waits for the one that is", async () => {
+    const t = await idleTask("restart-again");
+    const pid = await hostPidOf(t.hostId);
+    const folder = (await tasks.get(t.id))!.workdir;
+    const reachable = await outOfReach(t);
+    try {
+      expect(await orchestrator.restartClaudeSession(t.id)).toEqual(UNCONFIRMED);
+      expect(await orchestrator.sendInput(t.runId, "after the first try")).not.toHaveProperty("reason");
+      // Nobody works here: it is asked again, and the answer is again that it could not be checked.
+      expect(await orchestrator.restartClaudeSession(t.id)).toEqual(UNCONFIRMED);
+      expect([pidAlive(pid), (await runsOf(t.id)).length]).toEqual([true, 1]);
+    } finally {
+      reachable();
+    }
+    expect(await orchestrator.restartClaudeSession(t.id)).toEqual({ ok: true });
+    expect(pidAlive(pid)).toBe(false);
+    await until(async () => (await runsOf(t.id)).length === 2, 20_000, "the run of the message");
+    await waitColumn(t.id, "review");
+    expect(launchesIn(folder)).toMatchObject([{ resume: false }, { resume: true }]);
+    expect(stubIn(readStubLog(STUB_LOG)).filter((m) => m.type === "user" && JSON.stringify(m).includes("after the first try"))).toHaveLength(1);
+    await orchestrator.deleteTask(t.id);
+  }, 90_000);
+
+  test("R4-S23: two restarts at once are one: both get its answer", async () => {
+    const t = await idleTask("restart-twice");
+    const stop = spyOn(driver.__sdkSessionForTest(t.id)!, "stopAndConfirm");
+    expect(await Promise.all([orchestrator.restartClaudeSession(t.id), orchestrator.restartClaudeSession(t.id)])).toEqual([{ ok: true }, { ok: true }]);
+    expect(stop).toHaveBeenCalledTimes(1);
+    const late = orchestrator.restartClaudeSession(t.id);
+    expect(await late).toEqual({ ok: true }); // nothing is left to end
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  test("R4-S23: a restart is refused as not ready, and not as Claude working, while the session is stopping with its run open, out of reach, starting, or the task is going", async () => {
+    const id = await newTask("busy-why", "hang __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const pid = await hostPidOf(await hostIdOf(runId));
+    expect(await orchestrator.restartClaudeSession(id)).toEqual(BUSY); // a turn is open: Claude is working
+    const reachable = await outOfReach({ id, hostId: await hostIdOf(runId) });
+    const ending = driver.__sdkSessionForTest(id)!.stopAndConfirm(50); // as a Stop of the user's that the host does not hear
+    await until(async () => driver.sdkSendGate(id) === "stopping", 5_000, "the stop");
+    expect(await orchestrator.restartClaudeSession(id)).toEqual({ ...BUSY, notReady: true });
+    expect(await ending).toBe(false);
+    expect(await orchestrator.restartClaudeSession(id)).toEqual({ ...BUSY, notReady: true }); // its run is still open: never ended from here
+    expect([pidAlive(pid), (await runs.get(runId))?.status]).toEqual([true, "running"]);
+    reachable();
+    await orchestrator.cancelRun(runId);
+    await until(async () => (await runs.get(runId))?.status === "cancelled", 30_000, "the stop to reach the host");
+
+    const t = await idleTask("busy-reach");
+    const client = driver.__sdkSessionForTest(t.id)!.client;
+    Object.defineProperty(client, "connected", { configurable: true, get: () => false });
+    expect(await orchestrator.restartClaudeSession(t.id)).toEqual({ ...BUSY, notReady: true });
+    delete (client as { connected?: boolean }).connected;
+    expect(client.connected).toBe(true);
+
+    let go!: () => void;
+    const held = orchestrator.__enqueueTeardownForTest(t.id, "restart-test", () => new Promise<void>((resolve) => (go = resolve)));
+    expect(await orchestrator.restartClaudeSession(t.id)).toEqual({ ...BUSY, notReady: true });
+    go();
+    await held;
+    expect(pidAlive(await hostPidOf(t.hostId))).toBe(true);
+    for (const task of [id, t.id]) await orchestrator.deleteTask(task);
+
+    const fresh = await taskIn(askingFolder("busy-trust", false), "never read"); // the question about the folder is open
+    const starting = orchestrator.startTask(fresh).catch(() => null); // the delete below takes its task away
+    await until(async () => orchestrator.liveRunTaskIds().includes(fresh), 10_000, "the start");
+    expect(await orchestrator.restartClaudeSession(fresh)).toEqual({ ...BUSY, notReady: true });
+    await orchestrator.deleteTask(fresh);
+    await starting;
+  }, 120_000);
+
+  test("R4-S23: a restart is refused as not ready while a server's form waits on a card its run left behind", async () => {
+    const file = path.join(ROOT, "restart-form.json");
+    process.env.CLAUDE_STUB_EXT_ELICIT_FILE = file;
+    const t = await idleTask("busy-card").finally(() => delete process.env.CLAUDE_STUB_EXT_ELICIT_FILE);
+    const pid = await hostPidOf(t.hostId);
+    writeFileSync(`${file}.tmp`, JSON.stringify({ mcp_server_name: "api", message: "Which project?", mode: "form", requested_schema: { type: "object", properties: { project: { type: "string" } } } }));
+    renameSync(`${file}.tmp`, file);
+    await until(async () => driver.parkedAsksOf(t.id).length === 1, 20_000, "the form, with no run to own a card");
+    const [form] = driver.parkedAsksOf(t.id);
+    // The next message's run gets the card, and its turn ends with the form still open: from here only the card says so.
+    await orchestrator.sendInput(t.runId, "say hello again");
+    await until(async () => (await runsOf(t.id)).filter((r) => r.status === "succeeded").length === 2, 20_000, "the second turn");
+    await until(async () => !orchestrator.liveRunTaskIds().includes(t.id), 10_000, "the second run to be over");
+    expect(driver.sdkSendGate(t.id)).toBe("card");
+    expect(await orchestrator.restartClaudeSession(t.id)).toEqual({ ...BUSY, notReady: true });
+    expect(pidAlive(pid)).toBe(true);
+    await driver.answerParkedAsk(t.id, form!.id, { action: "decline" });
+    await until(async () => driver.sdkSendGate(t.id) === "ok", 10_000, "the card to go");
+    expect(await orchestrator.restartClaudeSession(t.id)).toEqual({ ok: true });
+    expect(pidAlive(pid)).toBe(false);
+    await orchestrator.deleteTask(t.id);
+  }, 90_000);
+
+  test("R4-S23: a host that died by itself is no reason to refuse", async () => {
+    const t = await idleTask("restart-dead");
+    process.kill(await hostPidOf(t.hostId), "SIGKILL");
+    await until(async () => driver.__sdkSessionForTest(t.id)?.ended !== false, 20_000, "the end of the host");
+    expect(await orchestrator.restartClaudeSession(t.id)).toEqual({ ok: true });
     await orchestrator.deleteTask(t.id);
   }, 60_000);
 });

@@ -96,7 +96,7 @@ export function ReplaceQuestionBody({ question, titleId, descriptionId, cancelRe
     <div data-testid="claude-ext-replace-question" className="space-y-3">
       <h2 id={titleId} className="break-words text-sm font-semibold">This also replaces settings on {accountsText(groups.map((g) => g.label))}</h2>
       <div id={descriptionId} className="space-y-2 text-xs text-muted-foreground">
-        <p>This change is copied to every account of the stack. The copy replaces what these accounts have of their own:</p>
+        <p>This change is made on every account of the stack. It replaces what these accounts have of their own:</p>
         <div className="max-h-64 space-y-2 overflow-y-auto">
           {groups.map((g) => (
             <section key={g.harnessId} aria-label={escapeControlChars(g.label)} data-testid="claude-ext-replace-account">

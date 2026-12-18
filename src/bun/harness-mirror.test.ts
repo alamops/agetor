@@ -1777,7 +1777,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round: provenance, propagation, backup
     expect(result.warnings.some((w) => w.includes("CLAUDE.md") && w.includes("symlink"))).toBe(true);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("safe mode un-owns hooks without deleting them from the backup", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("safe mode un-owns hooks without deleting them from the backup, and Restore still knows them for the stack's", async () => {
     const { primary, backup, b, stack } = await claudePair("t3-safe-unown", "full");
     write(path.join(primary, "settings.json"), JSON.stringify({ hooks: { Stop: [] }, model: "opus" }));
     await mirror.mirrorStack(stack, {});
@@ -1785,8 +1785,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round: provenance, propagation, backup
     expect(await mirrorProvenance.get(b, "settings.json", "hooks")).not.toBeNull();
     const safeStack = { ...stack, mirrorMode: "safe" as const };
     await mirror.mirrorStack(safeStack, {});
-    expect(await mirrorProvenance.get(b, "settings.json", "hooks")).toBeNull();
-    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).hooks).toEqual({ Stop: [] });
+    const unowned = (await mirrorProvenance.get(b, "settings.json", "hooks"))!;
+    expect([unowned.srcMtimeMs, unowned.srcSize, unowned.preexisted]).toEqual([-1, -1, false]);
+    const settings = () => JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8"));
+    expect(settings().hooks).toEqual({ Stop: [] });
+    await mirror.mirrorStack(safeStack, {});
+    expect(await mirrorProvenance.get(b, "settings.json", "hooks")).toEqual(unowned);
+    expect(settings().hooks).toEqual({ Stop: [] });
+    writeFileSync(path.join(backup, "settings.json"), JSON.stringify({ ...settings(), theme: "own" }));
+    await mirror.restoreMirror(b);
+    expect(settings()).toEqual({ theme: "own" });
   });
 });
 
@@ -2187,10 +2195,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: finding 13 (TOML block handling)", (
     expect(text).toContain("# keep this comment");
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("an unmergeable mix of dotted and table forms is refused: the backup stays byte-identical and a warning names config.toml", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a backup's file that Codex would not read is left alone: it stays byte-identical and a warning names config.toml", async () => {
     const { pRoot, bRoot, stack } = await codexPair("ttc-backstop");
     write(path.join(pRoot, "config.toml"), '[mcp_servers.foo]\ncommand = "x"\n[mcp_servers.foo.env]\nA = "2"\n');
-    const original = 'mcp_servers.foo.command = "own"\n';
+    const original = 'features.one = true\n\n[features]\ntwo = true\n';
     write(path.join(bRoot, "config.toml"), original);
     const result = await mirror.mirrorStack(stack, {});
     expect(readFileSync(path.join(bRoot, "config.toml"), "utf8")).toBe(original);
@@ -2684,7 +2692,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: backups and Restore", () => {
     expect(second.leftOut).toEqual([]);
     expect(second.fates).toEqual([{ harnessId: b, rel: "settings.json:model", fate: "given-back" }]);
     expect(await (await provs()).get(b, "settings.json", "model")).toBeNull();
-    expect(await (await import("./harness-mirror-backup.ts")).readKeyBackup(b, "settings.json", "model")).toEqual({ found: false });
+    expect(await (await import("./harness-mirror-backup.ts")).readKeyBackups(b, "settings.json")).toEqual({});
     // The account's own from here on: no later run or Restore touches it.
     await mirror.mirrorStack(stack, {});
     expect((await mirror.restoreMirror(b)).warnings).toEqual([]);
@@ -4536,7 +4544,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     const two = await claudePair("skills-legacy-own");
     write(path.join(two.primary, "settings.json"), JSON.stringify({ skillOverrides: { shared: "off" } }));
     write(path.join(two.backup, "settings.json"), JSON.stringify({ skillOverrides: { gone: "off", own: "off", shared: "off" } }));
-    const ref = await backups.backupKeyOriginal(two.b, "settings.json", "skillOverrides", { own: "off", shared: "name-only" });
+    const ref = await backups.writeKeyBackups(two.b, "settings.json", { skillOverrides: { own: "off", shared: "name-only" } });
     await p.upsert({ ...wholeRow, harnessId: two.b, stackId: two.stack.id, valueHash: hashOf('{"gone":"off","own":"off","shared":"off"}'), preexisted: true, backupRef: ref });
     await mirror.mirrorStack(two.stack, {});
     expect(readJson(two.backup, "settings.json").skillOverrides).toEqual({ gone: "off", own: "off", shared: "off" });
@@ -4561,11 +4569,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     const five = await claudePair("skills-legacy-changed");
     write(path.join(five.primary, "settings.json"), JSON.stringify({ skillOverrides: {} }));
     write(path.join(five.backup, "settings.json"), JSON.stringify({ skillOverrides: { own: "off" } }));
-    const saved = await backups.backupKeyOriginal(five.b, "settings.json", "skillOverrides", { own: "name-only" });
+    const saved = await backups.writeKeyBackups(five.b, "settings.json", { skillOverrides: { own: "name-only" } });
     await p.upsert({ ...wholeRow, harnessId: five.b, stackId: five.stack.id, valueHash: hashOf('{"own":"off"}'), preexisted: true, backupRef: saved });
     for (let i = 0; i < 2; i++) expect((await mirror.mirrorStack(five.stack, {})).warnings).toEqual([]);
     expect(readJson(five.backup, "settings.json").skillOverrides).toEqual({ own: "off" });
-    expect(await backups.readKeyBackup(five.b, "settings.json", "skillOverrides.own")).toEqual({ found: true, value: "name-only" });
+    expect((await backups.readKeyBackups(five.b, "settings.json"))["skillOverrides.own"]).toBe("name-only");
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("on/off lists merge per entry: added, removed only when the mirror added it, backup-only and other fields kept", async () => {
@@ -4591,7 +4599,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     });
     const p = await provs();
     expect((await p.listForPath(b, ".claude.json")).filter((r) => r.scope === "key").map((r) => r.key).sort()).toEqual([
-      keyOf("disabledMcpServers", "claude.ai Notes"), keyOf("disabledMcpServers", "plugin:p:srv"), keyOf("enabledMcpServers", "builtin"),
+      keyOf("disabledMcpServers", "claude.ai Notes"), keyOf("disabledMcpServers", "plugin:p:srv"), keyOf("disabledMcpServers", "shared"), keyOf("enabledMcpServers", "builtin"),
     ]);
 
     // Nothing to do: nothing planned, nothing rewritten.
@@ -4704,7 +4712,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
       if (claimed) await mirror.claimServerSwitch(b, repo, "srv");
       expect(readFileSync(path.join(backup, ".claude.json"), "utf8")).toBe(text);
       await mirror.mirrorStack(stack, {});
-      expect((await p.get(b, ".claude.json", key))?.preexisted).toBe(claimed ? false : undefined);
+      expect((await p.get(b, ".claude.json", key))?.preexisted).toBe(!claimed);
       expect(await p.get(b, ".claude.json", keyOf("disabledMcpServers", "mine"))).toBeNull();
       // On again from the primary.
       setToggles(primary, { disabledMcpServers: [] });
@@ -4724,8 +4732,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     for (const root of [backup, primary]) setToggles(root, { disabledMcpServers: ["srv"], enabledMcpServers: [] });
     await mirror.claimServerSwitch(b, repo, "srv");
     expect(await p.get(b, ".claude.json", key)).toMatchObject({ preexisted: false, backupRef: null, stackId: stack.id });
-    const { readKeyBackup } = await import("./harness-mirror-backup.ts");
-    expect(await readKeyBackup(b, ".claude.json", key)).toEqual({ found: false });
+    const { readKeyBackups } = await import("./harness-mirror-backup.ts");
+    expect(await readKeyBackups(b, ".claude.json")).toEqual({});
     await mirror.mirrorStack(stack, {});
     const restored = await mirror.restoreMirror(b);
     expect(restored.removed).toEqual([`.claude.json:${key}`]);

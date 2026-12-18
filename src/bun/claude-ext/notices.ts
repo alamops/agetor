@@ -11,7 +11,7 @@ import { PIPELINE_MCP_SERVER_NAME } from "../../shared/pipeline.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import type { ClaudeSeenServer } from "../db-core/ops/claude-ext.ts";
 import { broadcastAppEvent } from "../quit-guard.ts";
-import { connectsLive, pendingServers } from "./approvals.ts";
+import { connectsLive, pendingServers, unjudged } from "./approvals.ts";
 import { strictReasonOf } from "./launch-hold.ts";
 import { ExtError, type Approvals, type Census, type ClassifiedEntry, type DriverView, type ExtSession, type ExtSessions, type Notices } from "./types.ts";
 
@@ -69,8 +69,8 @@ interface SessionFacts {
   rows: StatusRow[] | null;
   /** It was read before the servers had their time to connect. */
   early: boolean;
-  /** Where `rows` come from: the source repository, "" outside one. */
-  scopeKey: string;
+  /** Where `rows` come from: the source repository, "" outside one; null while git could not say. */
+  scopeKey: string | null;
   /** Last answer of the host, for when it does not answer. */
   caps: CapabilitiesResult | null;
   /** The folder of the last live session. */
@@ -100,6 +100,9 @@ const defaultSchedule = (fn: () => void, ms: number): (() => void) => {
 
 const describe = (e: unknown): string => (e instanceof ExtError ? e.code : e instanceof Error ? e.name : "unknown error");
 const warn = (what: string, e: unknown): void => console.warn(`[agetor:claude-ext] ${what}: ${describe(e)}`);
+
+/** A server that belongs to one repository: its name means another one elsewhere. */
+const ofRepository = (r: Pick<StatusRow, "scope">): boolean => r.scope === "project" || r.scope === "local" || r.scope === "dynamic";
 
 /** Starts or has started: a switched-off or failed server does not run. */
 const runs = (r: StatusRow): boolean => r.status === "connected" || r.status === "pending";
@@ -136,11 +139,12 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
   }
 
   /** The folder's project servers with their answers; null when it cannot be told now. */
-  async function chainOf(cwd: string, harnessId: string): Promise<ClassifiedEntry[] | null> {
+  async function chainOf(cwd: string, harnessId: string, taskId: string): Promise<ClassifiedEntry[] | null> {
     try {
       const harness = await deps.getHarness(harnessId);
-      const chain = harness ? await deps.approvals.chainFor(cwd, harness, { recentMs: RECENT_CHAIN_MS }) : "unknown";
-      return chain === "unknown" ? null : chain;
+      const chain = harness ? await deps.approvals.chainFor(cwd, harness, { recentMs: RECENT_CHAIN_MS, taskId }) : "unknown";
+      // Whose servers they are is not known now, so neither is which of them still wait for an answer.
+      return chain === "unknown" || unjudged(chain) ? null : chain;
     } catch (e) {
       warn("could not read a task's project servers", e);
       return null;
@@ -148,12 +152,11 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
   }
 
   /** Whether each server has connected before on the account. A server that belongs to one repository counts there only. */
-  async function connectedBefore(harnessId: string, scopeKey: string): Promise<(r: StatusRow) => boolean> {
+  async function connectedBefore(harnessId: string, scopeKey: string | null): Promise<(r: StatusRow) => boolean> {
     try {
       const seen = await deps.seen.seen(harnessId);
       return (r) => {
-        const ofRepository = r.scope === "project" || r.scope === "local" || r.scope === "dynamic";
-        return seen.some((x) => x.serverName === r.name && (!ofRepository || x.scopeKey === scopeKey));
+        return seen.some((x) => x.serverName === r.name && (!ofRepository(r) || x.scopeKey === scopeKey));
       };
     } catch (e) {
       // Not known is never an alarm: it counts as quiet.
@@ -246,7 +249,7 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     // None when the account's own arguments asked for it: Agetor has nothing to explain there.
     const strict = caps ? strictReasonOf(caps.launch) : null;
     // With no session since this core started there is nothing to show, and nothing is started to find out.
-    const chain = f.cwd === null || holdOff ? null : await chainOf(f.cwd, harnessId);
+    const chain = f.cwd === null || holdOff ? null : await chainOf(f.cwd, harnessId, taskId);
     // A folder that cannot be read for a moment does not take a notice away.
     if (chain) f.pending = pendingServers(chain);
     if (live) for (const p of f.pending) f.shown.add(p.name);
@@ -320,7 +323,8 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
   // -- what a status read says ----------------------------------------------------------
 
   async function recordSeen(s: ExtSession, rows: McpStatusRow[]): Promise<void> {
-    const names = rows.filter((r) => r.status === "connected").map((r) => r.name).sort();
+    // While git cannot say whose repository it is, only the servers that belong to none: the others would count for no folder.
+    const names = rows.filter((r) => r.status === "connected" && !(s.repoUnknown === true && ofRepository(r))).map((r) => r.name).sort();
     if (names.length === 0) return;
     const scopeKey = s.repoKey ?? "";
     const list = JSON.stringify(names);
@@ -348,7 +352,7 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     if (f && (s.kind === "live" || liveOf(s.taskId!) === undefined)) {
       f.rows = read = rows.map(({ name, status, scope }) => ({ name, status, scope }));
       f.early = f.launchedAt !== null && now() - f.launchedAt < FIRST_LOOK_MS;
-      f.scopeKey = s.repoKey ?? "";
+      f.scopeKey = s.repoKey ?? (s.repoUnknown === true ? null : "");
     }
     if (f && s.kind === "live") {
       parts.push(["looking for held servers that started", findViolations(s, f, rows)]);

@@ -24,6 +24,7 @@ import {
   type StackReplacement,
 } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
+import type { RepoLookup } from "../claude-trust.ts";
 import type { ReplacedOriginal } from "../harness-mirror.ts";
 
 export type { CensusRecord, ClaudeExtOp, ExtErrorCode, ExtScope, McpStatusRow, Overview, ParkedAsk, PendingServer };
@@ -60,8 +61,13 @@ export interface ExtSession {
   harnessId: string;
   taskId?: string;
   cwd: string;
-  /** The source repository's real path, under which Claude stores on/off; null in the neutral folder or outside a repository. */
+  /**
+   * The source repository's real path, under which Claude stores on/off; null in the neutral folder, outside a repository, and
+   * while it is not known (`repoUnknown`).
+   */
   repoKey: string | null;
+  /** git could not say which repository the folder belongs to: `repoKey` null does not mean that there is none. */
+  repoUnknown?: boolean;
   /** Throws `ExtError`. Arguments and results per op: `ClaudeExtOpMap`. */
   call<T = unknown>(op: ClaudeExtOp, args?: unknown, opts?: { timeoutMs?: number }): Promise<T>;
 }
@@ -115,12 +121,20 @@ export interface ClassifiedEntry {
   state: "approved" | "rejected" | "pending-new" | "pending-changed";
 }
 
+/** What git answered about a folder, for one decision that reads the files more than once (`chainFor`). Begins empty. */
+export interface AskedRepo {
+  repo?: RepoLookup;
+  at?: number;
+}
+
 export interface Approvals {
   /**
    * Always read anew, except with `recentMs`: then a read that ended less than that ago, or one under way, may answer. Only for
-   * showing something, never for deciding what may start.
+   * showing something, never for deciding what may start. `taskId`: the task whose folder it is, by which its repository is known
+   * also where git cannot say it now (`ConfigRead.resolveRepoRoots`). `asked`: the same object at each read of one decision, so git
+   * is not asked again about the folder for some seconds. The files and the answers are read anew each time.
    */
-  chainFor(cwd: string, harness: Harness, o?: { recentMs?: number }): Promise<ClassifiedEntry[] | "unknown">;
+  chainFor(cwd: string, harness: Harness, o?: { recentMs?: number; taskId?: string; asked?: AskedRepo }): Promise<ClassifiedEntry[] | "unknown">;
   approve(scope: ExtScope, a: { name: string; folder: string; fingerprint: string }): Promise<void>;
   reject(scope: ExtScope, a: { name: string; folder: string; fingerprint: string }): Promise<void>;
   /** `waiting`: one key per approved definition that would change a cached conversation's tools. */
@@ -157,15 +171,24 @@ export interface ConfigRead {
   /** Every `.mcp.json` from `cwd` up to `/`. `unknown` when one of them could not be read. */
   readProjectMcpChain(cwd: string): Promise<{ folder: string; servers: Record<string, unknown> }[] | "unknown">;
   /**
-   * The worktree's root and the main checkout; null outside a repository or on a git error. `bare`: `main` is a bare
-   * repository. It stays the key of trust and approvals, but it has no checkout, so the folder of the `local` settings
-   * target is `top` then, never `main`.
+   * The repository of a folder, why it certainly has none, or `unknown`: git could not say (`RepoLookup` in `claude-trust.ts`).
+   * With `bare`, `main` is a bare repository. It stays the key of trust and approvals, but it has no checkout, so the folder of
+   * the `local` settings target is `top` then, never `main`.
+   *
+   * `known`: where git cannot say it now, what it said before about this folder, or about the one `taskId`'s worktree was cut
+   * from (`known-repos.ts`), with `recalled`. For whoever looks up what is already stored for the repository. It proves nothing
+   * about the folder there now, so nothing may be granted by a name alone on it. `evenBroken`: also where the folder's `.git`
+   * names nothing now. Only for approvals; every other place goes by what git says then.
    */
-  resolveRepoRoots(cwd: string): Promise<{ top: string; main: string; bare: boolean } | null>;
+  resolveRepoRoots(cwd: string, o?: { known?: boolean; evenBroken?: boolean; taskId?: string }): Promise<RepoLookup>;
   readClaudeOwnApprovals(harness: Harness, roots: { main: string | null; cwd: string }): Promise<{ approved: Set<string>; rejected: Set<string> }>;
-  readPluginServersOnDisk(harness: Harness, cwd?: string): Promise<{ plugin: string; server: string; url?: string }[]>;
-  /** The stored entry with its secrets, for the merge of an edit only. Never sent or logged. */
-  readStoredServer(harness: Harness, scope: string, name: string, cwd?: string): Promise<unknown | null>;
+  readPluginServersOnDisk(harness: Harness, cwd?: string, taskId?: string): Promise<{ plugin: string; server: string; url?: string }[]>;
+  /**
+   * The stored entry with its secrets, for the merge of an edit only. Never sent or logged. Null: there is none. Throws when that
+   * could not be told. `repo`: for `local`, the key Claude files the folder's servers under, where the caller knows it: the main
+   * checkout of its repository, or the folder itself outside one. Without it git is asked.
+   */
+  readStoredServer(harness: Harness, scope: string, name: string, cwd?: string, repo?: string): Promise<unknown | null>;
 }
 
 export interface ClaudeCli {
@@ -206,7 +229,8 @@ export type SettingsTarget =
 export type SettingsEditOp =
   | { kind: "rule-add" | "rule-remove"; behavior: RuleBehavior; rule: string }
   | { kind: "folder-add" | "folder-remove"; folder: string }
-  | { kind: "skill-state"; name: string; state: SkillState }
+  /** `clears`: the stack's backup account whose own switch of this skill the caller takes out right after (`AccountWriteOptions.settled`). */
+  | { kind: "skill-state"; name: string; state: SkillState; clears?: string }
   | { kind: "hook-add"; entry: HookEntry }
   | { kind: "hook-update"; expect: HookEntry; next: HookEntry }
   | { kind: "hook-remove"; expect: HookEntry };
@@ -293,13 +317,26 @@ export interface AccountWriteOptions {
    */
   touched?: string[];
   /**
-   * The undo of a change: that change's `CopyOutcome.replaced`. Each of these entries goes back to the backup's own value, also
-   * when the first account has a value for it, while the backup still holds exactly what the copy wrote there. It is the
-   * backup's own afterwards: the next change that would replace it asks. An entry of a file the copy does not bring is left out.
+   * The undo of a change: that change's `CopyOutcome.replaced`. Each of these entries goes back to the backup's own value, or of
+   * one with `parts` only those, also when the first account has a value for it, while the backup still holds exactly what the
+   * copy wrote there. Nobody is asked about it; it is the backup's own afterwards, so the next change that would replace it asks.
+   * An entry of a file the copy does not bring is left out.
    */
   giveBack?: readonly ReplacedOriginal[];
-  /** Asked once the change has run: true says that it changed nothing on the account, and nothing is judged or copied then. */
-  unchanged?(): boolean;
+  /**
+   * Asked once the change has run: "had" or "nothing-newer" says that the write account had it already. The copy still follows,
+   * for another account may lack it, and the answer then says who had it and who got it (`CopyOutcome.wrote`). "nothing-newer" is
+   * an update that found nothing: what the person agreed to was a newer version in place of another account's own entry, and
+   * there is none, so an account that would lose something of its own keeps it and is named.
+   */
+  unchanged?(): false | "had" | "nothing-newer";
+  /**
+   * Runs under the write account's lock before the question about the other accounts, and throws when the change is certain to be
+   * refused: nobody is asked to agree to a change that cannot be made.
+   */
+  refuses?(ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }): Promise<void>;
+  /** Entries of another account the caller takes out itself right after this change: the answer does not call them kept or back. */
+  settled?: readonly Pick<StackReplacement, "harnessId" | "kind" | "text">[];
 }
 
 export type { ReplacedOriginal };
@@ -312,18 +349,28 @@ export interface CopyOutcome {
   stacked: boolean;
   /**
    * Entries another account kept of its own: left out by the copy, kept because the change took away a key that account has of
-   * its own, or held because nobody accepted their replacement (or it could only be seen once the change was made). What an
-   * account did not get although it has nothing of its own there is only in `note`.
+   * its own (also one it had set to the stack's value itself), or held because nobody accepted their replacement (or it could
+   * only be seen once the change was made). What an account did not get although it has nothing of its own there is only in `note`.
    */
   kept: StackReplacement[];
   /**
    * What the person should know about the other accounts, in sentences: which did not get the change and what each kept or
-   * lacks. Also when `copied` is true, for what an account got back of its own, or could not get back.
+   * lacks. Also when `copied` is true, for what an account got back of its own, could not get back, or has saved for later.
    */
   note?: string;
   /**
-   * The backups' own entries this change's copy saved and replaced; absent when there are none. Names and hashes, no values, as
-   * JSON: what keeps the way back of a change stores it, and gives it to the undo (`AccountWriteOptions.giveBack`). Not part of
+   * The stack's other accounts that have the change (harness ids), as the stack was when it was copied; absent for none. `copied`
+   * names nobody: an account can have left the stack, or the stack can be gone, since the change was asked for.
+   */
+  reached?: string[];
+  /** The ones of them in which the copy changed what the change is about; absent for none. One not in it had the same before. */
+  wrote?: string[];
+  /** The accounts in which the copy put the stack's value over one of their own, also of something else than the change; absent for none. */
+  overwrote?: string[];
+  /**
+   * The backups' own entries this change's copy saved and replaced, and those where the backup had set the very value the change
+   * brought, so that an undo leaves it there; absent when there are none. It does not say that a file was written (`wrote`, `overwrote`).
+   * Names and hashes, no values, as JSON: what keeps the way back of a change stores it, and gives it to the undo (`AccountWriteOptions.giveBack`). Not part of
    * an answer.
    */
   replaced?: ReplacedOriginal[];

@@ -8,9 +8,10 @@ import {
   SERVER_SWITCH_NOTE,
   allowedScopes,
   intentConfirm,
-  managerBadge,
-  managerButtonTitle,
+  RESTART_TO_MANAGE,
+  managerSigns,
   serverStatusView,
+  type ManagerSigns,
   type ExtTone,
 } from "./claude-ext-view.ts";
 
@@ -57,38 +58,75 @@ describe("serverStatusView", () => {
   });
 });
 
-describe("the manager's button", () => {
-  const overview = (patch: Partial<Overview>): Overview => ({
+describe("the signs of what waits for the user", () => {
+  const overview = (patch: Partial<Overview> = {}): Overview => ({
     session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null,
     strict: null, holdOff: false, violations: [], stack: null, ...patch,
   });
   const pending = { name: "a", folder: "/r", entry: {}, fingerprint: "f", state: "new", liveConnect: true } as const;
+  const TITLE = "MCP servers, plugins and skills";
 
-  test("counts what waits for the user, each kind, as a warning", () => {
-    expect(managerBadge(overview({ attention: [{ name: "a", status: "failed" }] }))).toEqual({ count: 1, tone: "warning" });
-    expect(managerBadge(overview({ pending: [pending] }))).toEqual({ count: 1, tone: "warning" });
-    expect(managerBadge(overview({ asks: [{ id: "1", server: "a" }] }))).toEqual({ count: 1, tone: "warning" });
-    expect(managerBadge(overview({ waitingChanges: 2 }))).toEqual({ count: 2, tone: "warning" });
-    const all = overview({ attention: [{ name: "a", status: "failed" }], pending: [pending], asks: [{ id: "1", server: "a" }], waitingChanges: 2, quiet: 9 });
-    expect(managerBadge(all)).toEqual({ count: 5, tone: "warning" });
-    expect(managerButtonTitle(all)).toEndWith("5 things need you");
+  /**
+   * What each field of the overview adds to the notice, the dot and the count. A field the core adds to `Overview` fails here
+   * until somebody decides what it shows: the type asks for its row, and so does the first test.
+   */
+  const ROWS: Record<keyof Overview, { patch: Partial<Overview>; waiting: number; badge: ManagerSigns["badge"]; title: string }[]> = {
+    pending: [{ patch: { pending: [pending, { ...pending, name: "b", state: "changed" }] }, waiting: 2, badge: { count: 2, tone: "warning" }, title: `${TITLE}: 2 things need you` }],
+    attention: [{ patch: { attention: [{ name: "a", status: "failed" }] }, waiting: 1, badge: { count: 1, tone: "warning" }, title: `${TITLE}: 1 thing needs you` }],
+    asks: [{ patch: { asks: [{ id: "1", server: "a" }] }, waiting: 1, badge: { count: 1, tone: "warning" }, title: `${TITLE}: 1 thing needs you` }],
+    waitingChanges: [{ patch: { waitingChanges: 2 }, waiting: 2, badge: { count: 2, tone: "warning" }, title: `${TITLE}: 2 things need you` }],
+    violations: [{ patch: { violations: ["a", "b"] }, waiting: 2, badge: { count: 2, tone: "warning" }, title: `${TITLE}: 2 things need you` }],
+    // Why a session has no MCP servers is said of one that is gone too.
+    strict: [
+      { patch: { strict: "unreadable" }, waiting: 1, badge: { count: 1, tone: "warning" }, title: `${TITLE}: 1 thing needs you` },
+      { patch: { strict: "error", session: "none" }, waiting: 1, badge: { count: 1, tone: "warning" }, title: `${TITLE}: 1 thing needs you` },
+    ],
+    restart: (["stale-server", "load-approved", "duplicate-found", "signed-in"] as const).map((restart) => (
+      { patch: { restart }, waiting: 1, badge: { count: 1, tone: "warning" }, title: `${TITLE}: 1 thing needs you` }
+    )),
+    // A session that is gone has nothing to restart.
+    session: [
+      { patch: { session: "none" }, waiting: 0, badge: null, title: TITLE },
+      { patch: { session: "none", restart: "load-approved" }, waiting: 0, badge: null, title: TITLE },
+    ],
+    // Worth knowing, not waiting: muted, and only alone.
+    quiet: [
+      { patch: { quiet: 1 }, waiting: 0, badge: { count: 1, tone: "muted" }, title: `${TITLE}: 1 server is not connected` },
+      { patch: { quiet: 3 }, waiting: 0, badge: { count: 3, tone: "muted" }, title: `${TITLE}: 3 servers are not connected` },
+      { patch: { quiet: 9, violations: ["a"] }, waiting: 1, badge: { count: 1, tone: "warning" }, title: `${TITLE}: 1 thing needs you` },
+    ],
+    // A host from an older build cannot answer, but what its servers asked for is known: that still waits.
+    supported: [
+      { patch: { supported: false, quiet: 2 }, waiting: 0, badge: null, title: RESTART_TO_MANAGE },
+      { patch: { supported: false, asks: [{ id: "1", server: "a" }] }, waiting: 1, badge: { count: 1, tone: "warning" }, title: RESTART_TO_MANAGE },
+    ],
+    // Said in the manager alone: neither asks the user for anything.
+    holdOff: [{ patch: { holdOff: true }, waiting: 0, badge: null, title: TITLE }],
+    stack: [{ patch: { stack: { position: 1, label: "Work" } as never }, waiting: 0, badge: null, title: TITLE }],
+  };
+
+  test("there is a row for every field of the overview", () => {
+    expect(Object.keys(ROWS).sort()).toEqual(Object.keys(overview()).sort());
   });
 
-  test("the quiet count is muted and shown only alone", () => {
-    expect(managerBadge(overview({ quiet: 3 }))).toEqual({ count: 3, tone: "muted" });
-    expect(managerButtonTitle(overview({ quiet: 1 }))).toEndWith("1 server is not connected");
+  for (const [field, rows] of Object.entries(ROWS)) {
+    test(`${field}: the count, the dot, the notice and the tooltip agree`, () => {
+      expect(rows.length).toBeGreaterThan(0);
+      for (const { patch, ...want } of rows) expect(managerSigns(overview(patch)), JSON.stringify(patch)).toEqual(want);
+    });
+  }
+
+  test("everything that waits is counted, once each; what one box of the notice says is one thing", () => {
+    const box = (patch: Partial<Overview>) => managerSigns(overview(patch)).waiting;
+    expect([box({ violations: ["a", "b"], restart: "stale-server" }), box({ strict: "error", restart: "signed-in" })]).toEqual([2, 1]);
+    const all = overview({
+      attention: [{ name: "a", status: "failed" }], pending: [pending], asks: [{ id: "1", server: "a" }], waitingChanges: 2, violations: ["v", "w"], strict: "error", restart: "stale-server", quiet: 9,
+    });
+    expect(managerSigns(all)).toEqual({ waiting: 7, badge: { count: 7, tone: "warning" }, title: `${TITLE}: 7 things need you` });
   });
 
-  test("nothing to say: no badge", () => {
-    const plain = managerButtonTitle(null);
-    expect(managerBadge(null)).toBeNull();
-    expect(managerBadge(overview({}))).toBeNull();
-    expect(managerButtonTitle(overview({}))).toBe(plain);
-  });
-
-  test("a host from an older build counts nothing and says what to do", () => {
-    expect(managerBadge(overview({ supported: false, quiet: 2 }))).toBeNull();
-    expect(managerButtonTitle(overview({ supported: false }))).toBe("Restart session to manage");
+  test("nothing read yet, or nothing to say: no sign", () => {
+    for (const o of [null, overview()]) expect(managerSigns(o)).toEqual({ waiting: 0, badge: null, title: TITLE });
   });
 });
 

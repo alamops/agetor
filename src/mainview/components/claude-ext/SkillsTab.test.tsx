@@ -406,15 +406,19 @@ describe("switching a skill", () => {
     t.app.unmount();
   });
 
-  test("a change that leaves something to do says what", async () => {
-    setState.mockImplementation(async () => stored({ note: "Another file decides" }));
-    const t = mount(skill());
-    const done = t.choose("off");
-    await until(() => t.reads.length === 1);
-    t.reads[0]!();
-    await done;
-    expect(toasts.warning.mock.calls[0]?.[1]).toMatchObject({ description: "Another file decides" });
-    t.app.unmount();
+  test("a switch with something to know says that it is saved, and what to know, never that something is left to do", async () => {
+    // The core's note may name another file that decides, or tell only what happened: the title is true of both.
+    for (const note of ["The change is stored, but Claude goes by another file. Change it there too", "First had this already. It was copied to Backup now."]) {
+      toasts.warning.mockClear();
+      setState.mockImplementation(async () => stored({ note }));
+      const t = mount(skill());
+      const done = t.choose("off");
+      await until(() => t.reads.length === 1);
+      t.reads[0]!();
+      await done;
+      expect(toasts.warning.mock.calls).toEqual([["notes: the switch is saved", { description: note }]] as never);
+      t.app.unmount();
+    }
   });
 });
 

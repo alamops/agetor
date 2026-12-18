@@ -111,7 +111,8 @@ export function changeTold(result: ExtChangeResult & Pick<PluginOptionsSaveRespo
   const told = changeToast(result);
   const parts = [told.description].filter((p) => p !== undefined);
   if (result.notSaved?.length) {
-    parts.push(`The secret values were not saved on ${result.notSaved.map((a) => `${named(a.label)} (${freeText(a.message)})`).join(", ")}. Save them again from that account.`);
+    const left = result.notSaved.map((a) => `${named(a.label)} (${freeText(a.message)})`).join(", ");
+    parts.push(`The secret values were not changed on every account: ${left}. To change them there too, save the options again.`);
   }
   return { kind: told.kind === "warning" || result.notSaved?.length ? "warning" : "success", ...(parts.length === 0 ? {} : { description: parts.join("\n") }) };
 }

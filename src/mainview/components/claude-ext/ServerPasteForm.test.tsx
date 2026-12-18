@@ -20,6 +20,13 @@ describe("readPasted", () => {
     expect(readPasted("npm install")).toMatchObject({ kind: "error" });
     expect(readPasted("[1]")).toMatchObject({ kind: "error" });
   });
+  test("JSON copied out of the middle of a file, and VS Code's", () => {
+    const want = { kind: "servers", source: "json", servers: [{ name: "a", target: "npx" }] };
+    expect(readPasted('"mcpServers": {"a": {"command": "npx"}},')).toMatchObject(want);
+    expect(readPasted('{"servers": {"a": {"command": "npx"}}, "inputs": []}')).toMatchObject(want);
+    const commented = readPasted('// The team\'s servers\n{"mcpServers": {"a": {"command": "npx"}}}');
+    expect(commented.kind === "error" && commented.error).toContain("JSON cannot have comments");
+  });
   test("a secret in the pasted text is not in what is shown", () => {
     const shown = JSON.stringify([
       readPasted('{"a": {"url": "https://user:pw1@a.example/mcp?api_key=pw2", "headers": {"Authorization": "pw3"}}}'),

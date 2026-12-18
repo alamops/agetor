@@ -26,14 +26,15 @@ interface DialogProps {
   closeOnBackdrop?: boolean;
   /**
    * When this value changes while the dialog is open and another dialog was opened over it, this one comes to the front again:
-   * it is moved to the end of `document.body` (only a dialog portaled there can be) and takes the keyboard. A dialog asked
-   * for again (the quit question, the manager opened for another account) must not stay hidden under what came after it. The
-   * dialogs open in it (its React children, also portaled ones) come along and stay above it.
+   * it paints above the others and takes the keyboard, where the user left it. It stays where it is in the page, so what the
+   * user had in it (its scroll, the caret, a typed text) is kept. A dialog asked for again (the quit question, the manager
+   * opened for another account) must not stay hidden under what came after it. The dialogs open in it (its React children,
+   * also portaled ones) come along and stay above it.
    */
   frontKey?: unknown;
   /**
    * Asks the user something before anything else goes on (the confirmations, a stack's replace question): while it is open, a
-   * dialog that opens, or is asked for again, goes beneath it, in the keyboard's order and in the page, and does not take the
+   * dialog that opens, or is asked for again, goes beneath it, for the keyboard and on the screen, and does not take the
    * focus from it. Of two questions the one asked last is on top; one that asks something new in the open dialog passes a new
    * `frontKey`.
    */
@@ -113,14 +114,35 @@ function moveFocus(el: HTMLElement): void {
 }
 
 /**
- * Where the focus goes when a dialog closes: back to what opened it when that is still there and no dialog the user did not
- * close is on top of it; else to the dialog that is on top now, if any. Null leaves it where it is. `triggerInTop` false: what
- * opened it is beneath the dialog now on top (one that opened beneath a top layer while it was shown), which gets the focus.
+ * Where the focus may go when a dialog closes, the first that takes it: to the first of its `openers` that is still there, and
+ * in the dialog now on top (`reachable`); else to that dialog itself, if any. None leaves it where it is: another dialog was
+ * over the one that closed.
  */
-export function focusAfterClose<T>(a: { wasTop: boolean; trigger: T | null; triggerConnected: boolean; top: T | null; triggerInTop?: boolean }): T | null {
-  if (!a.wasTop) return null;
-  if (a.trigger !== null && a.triggerConnected && (a.top === null || a.triggerInTop !== false)) return a.trigger;
-  return a.top;
+export function focusAfterClose<T>(a: { wasTop: boolean; openers: readonly T[]; reachable: (opener: T) => boolean; top: T | null }): T[] {
+  if (!a.wasTop) return [];
+  return [...a.openers.filter(a.reachable), ...(a.top === null ? [] : [a.top])];
+}
+
+/**
+ * The openers of a dialog (`theirs`) once the dialog in `closing` is gone, whose own were `closed`: what it held is replaced by
+ * what opened it, and those come last too, so the last dialog to close still knows what the first one was opened from.
+ */
+export function handOpeners<T>(theirs: readonly T[], closed: readonly T[], inClosing: (o: T) => boolean, inTheirs: (o: T) => boolean): T[] {
+  return [...new Set([...theirs.flatMap((o) => (inClosing(o) ? closed : [o])), ...closed])].filter((o) => !inTheirs(o));
+}
+
+/**
+ * The `z-index` of each open dialog, given them from the bottom to the top: 50 (the overlay's own class), and one less for each
+ * time one is before another in the page that it is to be beneath. The ones beneath go down rather than the front one up: the
+ * menus and the panels that are portaled to the body at 50 have to stay above the dialog they were opened from. Never as low as
+ * the task panel (40).
+ */
+export function dialogLayers<T>(stack: readonly T[], isAfter: (a: T, b: T) => boolean): number[] {
+  const z: number[] = [];
+  for (let i = stack.length - 1; i >= 0; i--) {
+    z[i] = Math.max(41, stack.slice(i + 1).reduce((least, over, k) => Math.min(least, z[i + 1 + k]! - (isAfter(stack[i]!, over) ? 1 : 0)), 50));
+  }
+  return z;
 }
 
 /**
@@ -181,8 +203,13 @@ function isInDialog(p: HTMLElement, panel: HTMLElement): boolean {
 }
 /** For the dialogs drawn in a dialog: its panel and its level, which theirs is not beneath. */
 const ParentDialog = React.createContext<{ panel: React.RefObject<HTMLDivElement | null>; level: number } | null>(null);
-/** What each open dialog gives the focus back to when it closes (its `triggerRef`), so a dialog that closes can hand its own on. */
-const dialogTriggers = new WeakMap<HTMLElement, { current: HTMLElement | null }>();
+/** What had the focus when each open dialog was opened, or brought to the front, the last one first: the focus goes back there. */
+const dialogOpeners = new WeakMap<HTMLElement, readonly HTMLElement[]>();
+/** What has the focus now, as an opener. The page's body is what has it when nothing does. */
+const focusedNow = (): HTMLElement[] => {
+  const el = document.activeElement as HTMLElement | null;
+  return el && el !== document.body ? [el] : [];
+};
 /** Where each open dialog puts the focus when it gets the keyboard: its `initialFocusRef`, or the panel. */
 const dialogHomes = new WeakMap<HTMLElement, () => HTMLElement>();
 
@@ -193,15 +220,13 @@ export function hasDialogKeyboard(el: HTMLElement): boolean {
 }
 
 /**
- * Brings the overlay of `panel` to where it is in the stack in the page too: last, or before the first one above it. Only
- * a dialog portaled to `document.body` can be moved.
+ * Makes the open dialogs paint in the order of the stack. No element is moved in the page: one that is taken out of it and put
+ * back loses its scroll, and a frame in it is loaded again.
  */
-function placeOverlay(panel: HTMLElement): void {
-  const overlay = panel.parentElement;
-  if (!overlay || overlay.parentElement !== document.body) return;
-  const above = openDialogStack.slice(openDialogStack.indexOf(panel) + 1).map((p) => p.parentElement).find((o) => o?.parentElement === document.body);
-  if (above) document.body.insertBefore(overlay, above);
-  else document.body.appendChild(overlay);
+function paintInOrder(): void {
+  const overlays = openDialogStack.flatMap((panel) => panel.parentElement ?? []);
+  const layers = dialogLayers(overlays, (a, b) => !!(b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING));
+  overlays.forEach((overlay, i) => void (overlay.style.zIndex = layers[i] === 50 ? "" : String(layers[i])));
 }
 
 /**
@@ -213,7 +238,8 @@ function placeOverlay(panel: HTMLElement): void {
  *  - Escape and backdrop click invoke `onClose`. `onClose` is captured into a
  *    ref so a churning identity on the parent doesn't re-arm the keydown
  *    listener / body-scroll lock every render.
- *  - On close, focus is returned to whatever element triggered the open.
+ *  - On close, focus is returned to whatever element triggered the open, or, when that is gone, to what the dialogs it was
+ *    opened from were opened from.
  *
  *  We label the dialog via `aria-labelledby` / `aria-describedby`, pointed at
  *  consumer-rendered ids — so screen readers announce the title and body
@@ -233,8 +259,6 @@ export function Dialog({
   topLayer = false,
 }: DialogProps) {
   const panelRef = React.useRef<HTMLDivElement>(null);
-  /** What has the focus back when this dialog closes. */
-  const triggerRef = React.useRef<HTMLElement | null>(null);
   const parent = React.useContext(ParentDialog);
   const level = Math.max(topLayer ? 2 : question ? 1 : 0, parent?.level ?? 0);
   const asParent = React.useMemo(() => ({ panel: panelRef, level }), [level]);
@@ -250,7 +274,6 @@ export function Dialog({
   // refocuses without tearing down the listener.
   React.useEffect(() => {
     if (!open) return;
-    triggerRef.current = document.activeElement as HTMLElement | null;
     if (scrollLock.held++ === 0) scrollLock.before = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
@@ -261,11 +284,11 @@ export function Dialog({
     if (panel) {
       dialogLevels.set(panel, level);
       if (parent?.panel.current) dialogParents.set(panel, parent.panel.current);
-      dialogTriggers.set(panel, triggerRef);
+      dialogOpeners.set(panel, focusedNow());
       dialogHomes.set(panel, () => initialFocusRefRef.current?.current ?? panel);
       placeInStack(openDialogStack, panel, levelOf);
-      // Opened while a question is shown: beneath it in the page too. A dialog that opens last is already last.
-      if (openDialogStack[openDialogStack.length - 1] !== panel) placeOverlay(panel);
+      // Alone, it is at 50 already.
+      if (openDialogStack.length > 1) paintInOrder();
     }
 
     const onKey = (e: KeyboardEvent) => {
@@ -381,36 +404,30 @@ export function Dialog({
       // order (e.g. an inner dialog can close first), so don't assume this
       // panel is last in the stack.
       const wasTop = !panel || openDialogStack[openDialogStack.length - 1] === panel;
-      const trigger = triggerRef.current;
+      const openers = (panel && dialogOpeners.get(panel)) ?? [];
       if (panel) {
         const idx = openDialogStack.indexOf(panel);
         if (idx !== -1) openDialogStack.splice(idx, 1);
         dialogLevels.delete(panel);
         dialogParents.delete(panel);
-        dialogTriggers.delete(panel);
+        dialogOpeners.delete(panel);
         dialogHomes.delete(panel);
-        // A dialog opened from this one hands the focus back to what opened this one, when it closes: in the same commit
-        // (the manager and its question), this one's cleanup may run first, and what opened that one is gone with this panel.
-        if (trigger) {
-          for (const other of openDialogStack) {
-            const theirs = dialogTriggers.get(other);
-            if (theirs?.current && panel.contains(theirs.current)) theirs.current = trigger;
-          }
+        // What opened this one is kept by the ones still open: one opened from here (the manager's question, or the manager while
+        // Settings was asked for again) loses its own opener with this panel, and the last to close knows no other.
+        for (const other of openDialogStack) {
+          dialogOpeners.set(other, handOpeners(dialogOpeners.get(other) ?? [], openers, (o) => panel.contains(o), (o) => other.contains(o)));
         }
       }
-      // Back to whatever opened us, unless another dialog is open over this one: the focus is the top one's. A trigger that is
-      // gone (a toast's button, a row) leaves the focus with the dialog beneath, if any, where that one starts. The panel
-      // beneath can be the trigger itself (WebKit gives a pressed button no focus, its panel gets it): then the focus goes
-      // there, not to that dialog's first field.
+      // Back to whatever opened us, unless another dialog is open over this one: the focus is the top one's. An opener that is
+      // gone (a toast's button, a row) or takes no focus now (a button switched off) is passed over, and the dialog beneath, if
+      // any, gets it where that one starts. The panel beneath can be the opener itself (WebKit gives a pressed button no focus,
+      // its panel gets it): then the focus goes there, not to that dialog's first field.
       const top = openDialogStack[openDialogStack.length - 1] ?? null;
-      const to = focusAfterClose({
-        wasTop,
-        trigger,
-        triggerConnected: !!trigger && document.contains(trigger),
-        top,
-        triggerInTop: !top || !trigger || top.contains(trigger),
-      });
-      if (to !== null) (to === trigger ? to : (dialogHomes.get(to)?.() ?? to)).focus();
+      for (const to of focusAfterClose({ wasTop, openers, reachable: (o) => document.contains(o) && (!top || top.contains(o)), top })) {
+        const el = openers.includes(to) ? to : (dialogHomes.get(to)?.() ?? to);
+        moveFocus(el);
+        if (document.activeElement === el) break;
+      }
     };
   }, [open]);
 
@@ -422,14 +439,18 @@ export function Dialog({
     const panel = panelRef.current;
     if (!open || !changed || !panel) return;
     const inside = (p: HTMLElement): boolean => isInDialog(p, panel);
+    const was = [...openDialogStack];
     if (!raiseInStack(openDialogStack, panel, levelOf, inside)) return;
-    // The topmost first: each is placed before the one above it.
-    for (const p of [...openDialogStack].reverse()) if (p === panel || inside(p)) placeOverlay(p);
+    paintInOrder();
     // Beneath a question it is in front of the others again, but the keyboard and the focus stay with the question.
     const top = openDialogStack[openDialogStack.length - 1]!;
     if (top !== panel && !inside(top)) return;
-    triggerRef.current = document.activeElement as HTMLElement | null;
-    (dialogHomes.get(top)?.() ?? top).focus();
+    dialogOpeners.set(panel, [...new Set([...focusedNow(), ...(dialogOpeners.get(panel) ?? [])])]);
+    // To where the user left it: what the dialog then opened over it was opened from. A question starts anew.
+    const left = levelOf(top) > 0 ? undefined : was.slice(was.indexOf(top) + 1).flatMap((p) => dialogOpeners.get(p) ?? []).find((o) => top.contains(o));
+    // Its scroll is the user's too: the focus does not bring its element into view.
+    left?.focus({ preventScroll: true });
+    if (!left || document.activeElement !== left) (dialogHomes.get(top)?.() ?? top).focus({ preventScroll: true });
   }, [open, frontKey]);
 
   // Apply (and re-apply) initial focus. Splitting this out lets confirm.tsx

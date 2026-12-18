@@ -3,13 +3,13 @@
  * a part it adds to a value of the stack's, an entry Claude refreshes there, a value set again by hand, a shared plugin folder.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 // POSIX-only, as harness-mirror.test.ts (symlinks, POSIX paths).
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
-process.env.AGETOR_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "agetor-mirror-own-"));
+process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-mirror-own-"));
 
 type Json = Record<string, unknown>;
 type Stack = Awaited<ReturnType<typeof import("./harness-stacks.ts").harnessStacks.create>>;
@@ -39,6 +39,14 @@ const put = (file: string, text: string) => {
 };
 const put$ = (root: string, rel: string, doc: unknown) => put(path.join(root, rel), JSON.stringify(doc));
 const get$ = (root: string, rel = SETTINGS): Json => (existsSync(path.join(root, rel)) ? (JSON.parse(readFileSync(path.join(root, rel), "utf8")) as Json) : {});
+
+/** Saves `value` as the original of `key`, as an earlier copy did; returns the store's name in a record. */
+async function saveOriginal(id: string, rel: string, key: string, value: unknown): Promise<string> {
+  const { readKeyBackups, writeKeyBackups } = await import("./harness-mirror-backup.ts");
+  return writeKeyBackups(id, rel, { ...(await readKeyBackups(id, rel)), [key]: value });
+}
+const savedOf = async (id: string, rel: string, key: string): Promise<unknown> =>
+  (await (await import("./harness-mirror-backup.ts")).readKeyBackups(id, rel))[key];
 
 let seq = 0;
 async function pair(kind: "claude-code" | "codex" = "claude-code") {
@@ -89,6 +97,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
     /** The value while the first account has `theirs`, and once it has none. */
     both: (p: Pair) => unknown;
     alone: (p: Pair) => unknown;
+    /** What it had added means nothing alone, so it is saved and not in the file, and Restore says so. */
+    saved?: Json;
   }
   const project = (p: Pair) => ({ ...install(p.backup, "notes"), scope: "project", projectPath: "/own/project" });
   const cases: Case[] = [
@@ -119,13 +129,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
       alone: () => ({ network: { allowedDomains: ["own"] } }),
     },
     {
-      // A status line without its command would not load, so all of it is the backup's then.
+      // Claude refuses a settings file with a status line that has no command, so the addition alone is never in it.
       what: "a member of a value that only means something whole", rel: SETTINGS,
       theirs: () => ({ statusLine: { type: "command", command: "s" } }), changed: () => ({ statusLine: { type: "command", command: "t" } }),
       add: (d) => { d.statusLine.padding = 2; },
       at: (d) => d.statusLine,
       both: () => ({ type: "command", command: "s", padding: 2 }),
-      alone: () => ({ type: "command", command: "s", padding: 2 }),
+      alone: () => undefined,
+      saved: { padding: 2 },
     },
     {
       what: "an install for a repository of its own", rel: INSTALLED,
@@ -159,8 +170,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
             expect(done.replaced).toBeUndefined();
           }
           put$(p.first, c.rel, without(theirs, c));
-          await copy(p.stack, p.id, c.rel);
+          const dropped = await copy(p.stack, p.id, c.rel);
           expect(c.at(get$(p.backup, c.rel))).toEqual(c.alone(p));
+          if (!c.saved) return;
+          expect(await savedOf(p.id, c.rel, "statusLine")).toEqual(c.saved);
+          expect(dropped.fates).toEqual([{ harnessId: p.id, rel: "settings.json:statusLine", fate: "saved" }]);
         });
       }
     }
@@ -195,8 +209,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
       put$(p.backup, c.rel, doc);
       await mirror.mirrorStack(p.stack, { only: [c.rel] });
       await mirror.mirrorStack(p.stack, { only: [c.rel] });
-      expect((await mirror.restoreMirror(p.id)).warnings).toEqual([]);
-      expect(c.at(get$(p.backup, c.rel))).toEqual(c.alone(p));
+      expect((await mirror.restoreMirror(p.id)).warnings.map((w) => w.includes("it is still saved"))).toEqual(c.saved ? [true] : []);
+      expect([c.at(get$(p.backup, c.rel)), await savedOf(p.id, c.rel, "statusLine")]).toEqual([c.alone(p), c.saved]);
     });
   }
 
@@ -213,9 +227,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
     for (let i = 0; i < 2; i++) await mirror.mirrorStack(p.stack, {});
     expect(get$(p.backup)).toEqual(theirs);
     // Nor is it kept anywhere.
-    const { readKeyBackup } = await import("./harness-mirror-backup.ts");
     expect((await rows.get(p.id, SETTINGS, "pluginConfigs"))?.preexisted).toBe(false);
-    expect((await readKeyBackup(p.id, SETTINGS, "pluginConfigs")).found).toBe(false);
+    expect(await savedOf(p.id, SETTINGS, "pluginConfigs")).toBeUndefined();
     put$(p.first, SETTINGS, {});
     expect((await mirror.mirrorStack(p.stack, {})).warnings).toEqual([]);
     expect(get$(p.backup)).toEqual({});
@@ -236,7 +249,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
     put$(p.first, INSTALLED, { version: 2, plugins: {} });
     expect((await mirror.mirrorStack(p.stack, {})).warnings).toEqual([]);
     expect([get$(p.backup), get$(p.backup, INSTALLED)]).toEqual([{}, { version: 2, plugins: {} }]);
-    expect((await rows.list(p.id)).filter((r) => r.scope === "key")).toEqual([]);
+    // What is left is the registry's version, which both accounts have of their own.
+    expect((await rows.list(p.id)).filter((r) => r.scope === "key").map((r) => [r.key, r.preexisted])).toEqual([["version", true]]);
   });
 
   test("the backup's own install of the same scope comes back beside a project of its own it added later", async () => {
@@ -267,7 +281,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
     expect(get$(p.backup)).toEqual({});
   });
 
-  test("what the backup added stays when its saved original cannot be read any more", async () => {
+  test("a saved original that is gone is said to be, once, and what the backup added stays", async () => {
     const p = await pair();
     const stack = { "x@m": { options: { k: 1 } } };
     put$(p.backup, SETTINGS, { pluginConfigs: { "x@m": { options: { k: "own" } } } });
@@ -275,12 +289,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a part the backup adds to a value of the s
     await mirror.mirrorStack(p.stack, {});
     const { removeBackupEntry } = await import("./harness-mirror-backup.ts");
     await removeBackupEntry(p.id, "key", SETTINGS, "pluginConfigs");
-    const now = { pluginConfigs: { ...stack, "mine@m": { options: { token: "own" } } } };
-    put$(p.backup, SETTINGS, now);
-    for (let i = 0; i < 2; i++) await mirror.mirrorStack(p.stack, {});
+    const mine = { "mine@m": { options: { token: "own" } } };
+    put$(p.backup, SETTINGS, { pluginConfigs: { ...stack, ...mine } });
+    for (const said of [true, false]) {
+      expect((await mirror.mirrorStack(p.stack, {})).warnings.map((w) => w.includes("what was saved of this account's own before is gone"))).toEqual(said ? [true] : []);
+      expect(get$(p.backup)).toEqual({ pluginConfigs: { ...stack, ...mine } });
+    }
     put$(p.first, SETTINGS, {});
     await mirror.mirrorStack(p.stack, {});
-    expect(get$(p.backup)).toEqual(now);
+    // What is left of the stack's is not the backup's own.
+    expect(get$(p.backup)).toEqual({ pluginConfigs: mine });
   });
 
   test("a part of the stack's that the backup changed is asked about; given back, it stands beside the stack's other parts", async () => {
@@ -680,16 +698,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a plugin's switch, where the backup's regi
     }
   });
 
-  test("a plugins folder linked elsewhere cannot be read, so it does not say that the plugin is missing", async () => {
-    const p = await pair();
-    theirs(p);
-    symlinkSync(mkdtempSync(path.join(tmpdir(), "agetor-own-elsewhere-")), path.join(p.backup, "plugins"));
-    const done = await mirror.mirrorStack(p.stack, {});
-    expect(get$(p.backup)).toEqual({ enabledPlugins: { "notes@m": true } });
-    expect(done.leftOut?.map((l) => l.rel).sort()).toEqual([INSTALLED, KNOWN, "plugins/cache", "plugins/marketplaces"].sort());
-    // A change of the settings alone does not try to write there.
-    const limited = await mirror.mirrorStack(p.stack, { only: [SETTINGS] });
-    expect([limited.leftOut, limited.warnings]).toEqual([[], []]);
+  test("a plugins folder linked elsewhere cannot be read: the switch goes only where the files are, and the plugin is not said to have arrived", async () => {
+    for (const there of [false, true]) {
+      const p = await pair();
+      theirs(p);
+      const elsewhere = mkdtempSync(path.join(tmpdir(), "agetor-own-elsewhere-"));
+      if (there) cpSync(path.join(p.first, "plugins"), elsewhere, { recursive: true });
+      symlinkSync(elsewhere, path.join(p.backup, "plugins"));
+      const done = await mirror.mirrorStack(p.stack, {});
+      const named = there ? [`${INSTALLED}:plugins.notes@m`, `${KNOWN}:m`] : ["settings.json:enabledPlugins.notes@m"];
+      expect([there, get$(p.backup)]).toEqual([there, there ? { enabledPlugins: { "notes@m": true } } : {}]);
+      expect(done.leftOut?.map((l) => l.rel).sort()).toEqual([INSTALLED, KNOWN, "plugins/cache", "plugins/marketplaces", ...named].sort());
+      // A change of the settings alone does not try to write there.
+      const limited = await mirror.mirrorStack(p.stack, { only: [SETTINGS] });
+      expect([there, limited.leftOut?.map((l) => l.rel).sort()]).toEqual([there, there ? [] : named]);
+    }
   });
 
   test("the backup's own switch comes back when the first account drops its own, also with a linked plugins folder", async () => {
@@ -753,9 +776,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
    * saved at its first copy. It knew nothing of what else this version keeps beside the originals.
    */
   async function earlier(p: Pair, rel: string, key: string, saved?: unknown) {
-    const { backupKeyOriginal } = await import("./harness-mirror-backup.ts");
     const { createHash } = await import("node:crypto");
-    const backupRef = saved === undefined ? null : await backupKeyOriginal(p.id, rel, key, saved);
+    const backupRef = saved === undefined ? null : await saveOriginal(p.id, rel, key, saved);
     const value = at(get$(p.backup, rel), key);
     await rows.upsert({
       harnessId: p.id, stackId: p.stack.id, scope: "key", path: rel, key,
@@ -805,7 +827,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     expect(get$(p.backup).pluginConfigs).toEqual(options({ "own0@m": { z: "own0" }, "x@m": { k: "own" }, "mine@m": { token: "own" } }));
   });
 
-  test("an own part it had changed since stays as it is, also before Restore, which puts the saved one back", async () => {
+  test("an own part it had changed since stays as it is, also after Restore, which puts back what the stack replaced", async () => {
     const p = await pair();
     const now = options({ "own0@m": { z: "changed" }, "x@m": { k: 1 } });
     put$(p.first, SETTINGS, { pluginConfigs: options({ "x@m": { k: 1 } }) });
@@ -816,7 +838,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
       expect([i, get$(p.backup).pluginConfigs]).toEqual([i, now]);
     }
     await mirror.restoreMirror(p.id);
-    expect(get$(p.backup).pluginConfigs).toEqual(options({ "own0@m": { z: "own0" }, "x@m": { k: "own" } }));
+    expect(get$(p.backup).pluginConfigs).toEqual(options({ "own0@m": { z: "changed" }, "x@m": { k: "own" } }));
   });
 
   test("a part, or the whole, that the first account dropped before the first copy stays, and the whole is said to", async () => {
@@ -839,22 +861,30 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     }
   });
 
-  test("a whole value dropped before the first copy keeps its saved original for Restore", async () => {
-    for (const key of ["pluginConfigs", "statusLine"]) {
-      const p = await pair();
-      const [now, saved] = key === "pluginConfigs"
-        ? [options({ "x@m": { k: 1 } }), options({ "x@m": { k: "own" } })]
-        : [{ type: "command", command: "s", padding: 2 }, { type: "command", command: "own" }];
-      put$(p.first, SETTINGS, {});
-      put$(p.backup, SETTINGS, { [key]: now });
-      await earlier(p, SETTINGS, key, saved);
-      for (let i = 0; i < 2; i++) expect([i, (await mirror.mirrorStack(p.stack, {})).warnings.length]).toEqual([i, i === 0 ? 1 : 0]);
-      expect(get$(p.backup)).toEqual({ [key]: now });
-      const back = await mirror.restoreMirror(p.id);
-      if (key === "pluginConfigs") expect([get$(p.backup), back.warnings]).toEqual([{ [key]: saved }, []]);
-      // A status line is one thing: what was added to it may be the account's own.
-      else expect([get$(p.backup), back.kept]).toEqual([{ [key]: now }, ["settings.json:statusLine"]]);
-    }
+  test("a value dropped before the first copy stays as the backup's own, and its saved original stays saved beside it", async () => {
+    const p = await pair();
+    const [now, saved] = [options({ "x@m": { k: 1 } }), options({ "x@m": { k: "own" } })];
+    put$(p.backup, SETTINGS, { pluginConfigs: now });
+    await earlier(p, SETTINGS, "pluginConfigs", saved);
+    for (let i = 0; i < 2; i++) expect([i, (await mirror.mirrorStack(p.stack, {})).warnings.length]).toEqual([i, i === 0 ? 1 : 0]);
+    expect(get$(p.backup)).toEqual({ pluginConfigs: now });
+    // Either may be the backup's own: Restore leaves the one in place and says so, and puts the saved one back once that is gone.
+    expect((await mirror.restoreMirror(p.id)).kept).toEqual(["settings.json:pluginConfigs"]);
+    expect([get$(p.backup), await savedOf(p.id, SETTINGS, "pluginConfigs")]).toEqual([{ pluginConfigs: now }, saved]);
+    put$(p.backup, SETTINGS, {});
+    expect((await mirror.restoreMirror(p.id)).restored).toEqual(["settings.json:pluginConfigs"]);
+    expect(get$(p.backup)).toEqual({ pluginConfigs: saved });
+  });
+
+  test("a status line dropped before the first copy: the command can only be the stack's, what was added to it stays", async () => {
+    const p = await pair();
+    put$(p.first, SETTINGS, {});
+    put$(p.backup, SETTINGS, { statusLine: { type: "command", command: "s", padding: 2 } });
+    await earlier(p, SETTINGS, "statusLine", { type: "command", command: "own" });
+    for (let i = 0; i < 2; i++) expect([i, (await mirror.mirrorStack(p.stack, {})).warnings.length]).toEqual([i, i === 0 ? 1 : 0]);
+    expect(get$(p.backup)).toEqual({ statusLine: { type: "command", command: "own", padding: 2 } });
+    expect((await mirror.restoreMirror(p.id)).warnings).toEqual([]);
+    expect(get$(p.backup)).toEqual({ statusLine: { type: "command", command: "own", padding: 2 } });
   });
 
   for (const copied of [false, true]) {
@@ -888,7 +918,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     });
   }
 
-  test("a plugin with one install, and a marketplace, can only be the stack's: removed there, they go", async () => {
+  test("a plugin with one install, and a marketplace's address, can only be the stack's: removed there, they go", async () => {
     const p = await pair();
     put$(p.first, INSTALLED, installs());
     put$(p.first, KNOWN, {});
@@ -896,9 +926,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     put$(p.backup, KNOWN, { ...market(p.backup, "05"), mine: { ...market(p.backup, "05").m, autoUpdate: true } });
     await earlier(p, INSTALLED, "plugins.notes@m");
     for (const key of ["m", "mine"]) await earlier(p, KNOWN, key);
-    await mirror.mirrorStack(p.stack, {});
-    expect(get$(p.backup, INSTALLED)).toEqual(installs());
-    expect(Object.keys(get$(p.backup, KNOWN))).toEqual(["mine"]);
+    const done = await mirror.mirrorStack(p.stack, {});
+    expect([get$(p.backup, INSTALLED), get$(p.backup, KNOWN)]).toEqual([installs(), {}]);
+    // Its updates may have been switched on there: that says nothing without an address, so it is saved, and said to be.
+    expect(done.fates).toEqual([{ harnessId: p.id, rel: `${KNOWN}:mine`, fate: "saved" }]);
+    expect(await savedOf(p.id, KNOWN, "mine")).toEqual({ autoUpdate: true });
   });
 
   test("what the first account changed before the first copy is asked about only where it can be the backup's own", async () => {
@@ -911,7 +943,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     await earlier(p, INSTALLED, "plugins.notes@m");
     expect((await mirror.mirrorReplacements(p.stack)).map((r) => [r.key, r.own])).toEqual([["pluginConfigs", options({ "mine@m": { token: "own" } })]]);
     const done = await mirror.mirrorStack(p.stack, {});
-    expect(done.replaced?.map((r) => r.key)).toEqual(["pluginConfigs"]);
+    expect(done.replaced?.map((r) => r.key)).toEqual(["version", "pluginConfigs"]);
     expect(get$(p.backup, INSTALLED)).toEqual(installs(user(p.backup, "2.0.0"), project(p.backup)));
     put$(p.first, SETTINGS, {});
     put$(p.first, INSTALLED, installs());
@@ -920,7 +952,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     expect(get$(p.backup, INSTALLED)).toEqual(installs(project(p.backup)));
   });
 
-  test("an addition to a value that only means something whole makes it the backup's", async () => {
+  test("an addition to a value that only means something whole is the backup's, and the rest is not", async () => {
     const p = await pair();
     const now = { statusLine: { type: "command", command: "s", padding: 2 } };
     put$(p.first, SETTINGS, { statusLine: { type: "command", command: "s" } });
@@ -928,9 +960,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     await earlier(p, SETTINGS, "statusLine");
     expect(await mirror.mirrorReplacements(p.stack)).toEqual([]);
     for (let i = 0; i < 2; i++) await mirror.mirrorStack(p.stack, {});
-    put$(p.first, SETTINGS, {});
-    await mirror.mirrorStack(p.stack, {});
     expect(get$(p.backup)).toEqual(now);
+    put$(p.first, SETTINGS, {});
+    expect((await mirror.mirrorStack(p.stack, {})).warnings.map((w) => w.includes("means nothing without a command; it is saved"))).toEqual([true]);
+    expect([get$(p.backup), await savedOf(p.id, SETTINGS, "statusLine")]).toEqual([{}, { padding: 2 }]);
   });
 
   test("what the backup changed since the earlier version's copy is its own, also where the first account has the part", async () => {
@@ -953,6 +986,39 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     expect([get$(p.backup), get$(p.backup, INSTALLED)]).toEqual([value("mine", "mine"), installs(project(p.backup))]);
   });
 
+  test("safe mode leaves the saved original where the value in the file may be the stack's", async () => {
+    const p = await pair();
+    const line = (command: string, padding: number) => ({ type: "command", command, padding });
+    put$(p.first, SETTINGS, { statusLine: { type: "command", command: "stack.sh" } });
+    put$(p.backup, SETTINGS, { statusLine: line("stack.sh", 2) });
+    await earlier(p, SETTINGS, "statusLine", line("own.sh", 1));
+    for (let i = 0; i < 2; i++) await mirror.mirrorStack({ ...p.stack, mirrorMode: "safe" }, {});
+    expect([get$(p.backup).statusLine, await savedOf(p.id, SETTINGS, "statusLine")]).toEqual([line("stack.sh", 2), line("own.sh", 1)]);
+  });
+
+  test("a first copy that could not write the file knows no more of it than before", async () => {
+    const p = await pair();
+    put$(p.backup, SETTINGS, { attribution: { commit: "one", pr: "added" } });
+    await earlier(p, SETTINGS, "attribution", { commit: "own" });
+    put$(p.first, SETTINGS, { attribution: { commit: "two" } });
+    chmodSync(p.backup, 0o555);
+    await mirror.mirrorStack(p.stack, {});
+    chmodSync(p.backup, 0o755);
+    expect(await mirror.mirrorReplacements(p.stack)).toEqual([]);
+    await mirror.mirrorStack(p.stack, {});
+    expect(await savedOf(p.id, SETTINGS, "attribution")).toEqual({ commit: "own", pr: "added" });
+  });
+
+  test("an object the backup has now where the stack's text was: what was in its own before is still saved", async () => {
+    const p = await pair();
+    put$(p.first, SETTINGS, { attribution: "stack" });
+    put$(p.backup, SETTINGS, { attribution: "stack" });
+    await earlier(p, SETTINGS, "attribution", { commit: "own" });
+    put$(p.backup, SETTINGS, { attribution: { pr: "later" } });
+    await mirror.mirrorStack(p.stack, {});
+    expect(await savedOf(p.id, SETTINGS, "attribution")).toEqual({ commit: "own", pr: "later" });
+  });
+
   test("an install the backup has of its own in place of the stack's stays when the first account removes the plugin at once", async () => {
     const p = await pair();
     put$(p.first, INSTALLED, installs());
@@ -963,7 +1029,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     expect(get$(p.backup, INSTALLED)).toEqual(installs(project(p.backup)));
   });
 
-  test("a value with nothing of the backup's own is taken away by Restore, although the saved original was gone", async () => {
+  test("Restore says that the saved original is gone and leaves the value, as of any other entry", async () => {
     const p = await pair();
     const stack = { pluginConfigs: options({ "x@m": { k: 1 }, "y@m": { k: 1 } }) };
     put$(p.first, SETTINGS, stack);
@@ -971,8 +1037,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     await earlier(p, SETTINGS, "pluginConfigs", {});
     await (await import("./harness-mirror-backup.ts")).removeBackupEntry(p.id, "key", SETTINGS, "pluginConfigs");
     await mirror.mirrorStack(p.stack, {});
-    expect((await mirror.restoreMirror(p.id)).warnings).toEqual([]);
-    expect(get$(p.backup)).toEqual({});
+    expect((await mirror.restoreMirror(p.id)).warnings).toEqual(["settings.json:pluginConfigs: the saved original is missing — left alone"]);
+    expect(get$(p.backup)).toEqual(stack);
   });
 
   test("what the backup added stays when the saved original is gone", async () => {
@@ -1002,7 +1068,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     expect(get$(p.backup, INSTALLED)).toEqual(installs(project(p.backup)));
   });
 
-  test("Restore before any copy puts the saved original back whole, beside what the backup added", async () => {
+  test("Restore before any copy puts back what the stack replaced, beside what the backup added, and not what it took out", async () => {
     const p = await pair();
     put$(p.first, SETTINGS, { sandbox: { b: 1 }, statusLine: { type: "command", command: "s" } });
     put$(p.first, INSTALLED, installs(user(p.first)));
@@ -1012,9 +1078,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a record an earlier version wrote does not
     await earlier(p, SETTINGS, "statusLine", { type: "command", command: "own" });
     await earlier(p, INSTALLED, "plugins.notes@m", [project(p.backup)]);
     const done = await mirror.restoreMirror(p.id);
-    // A status line only means something whole, and one with an addition is the account's.
-    expect(get$(p.backup)).toEqual({ sandbox: { a: "own", b: "own", mine: 1 }, statusLine: { type: "command", command: "s", padding: 2 } });
-    expect(get$(p.backup, INSTALLED)).toEqual(installs(project(p.backup)));
+    // The first account has no `a`, and no project install, so it did not take them out: the backup did.
+    expect(get$(p.backup)).toEqual({ sandbox: { b: "own", mine: 1 }, statusLine: { type: "command", command: "own", padding: 2 } });
+    expect(get$(p.backup, INSTALLED)).toEqual(installs());
     expect(done.kept.sort()).toEqual(["settings.json:sandbox", "settings.json:statusLine"]);
   });
 
@@ -1102,6 +1168,27 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an undo and a removal leave the backup onl
     }
   });
 
+  const settings: [key: string, before: unknown, after: unknown][] = [
+    ["permissions", { allow: ["Grep"] }, { allow: ["Grep"], deny: ["Read"] }],
+    ["hooks", { Stop: [1] }, { Stop: [1, 2] }],
+    ["skillOverrides", { notes: "name-only" }, { notes: "off" }],
+    ["attribution", { commit: "before" }, { commit: "after" }],
+  ];
+  for (const [key, before, after] of settings) {
+    test(`a change that gives the first account the very ${key} the backup had set itself names it, and its undo leaves the backup's`, async () => {
+      const p = await pair();
+      put$(p.first, SETTINGS, { [key]: after });
+      put$(p.backup, SETTINGS, { [key]: after });
+      const done = await mirror.mirrorStack(p.stack, {});
+      expect(done.replaced?.map((r) => r.key)).toEqual([key === "skillOverrides" ? "skillOverrides.notes" : key]);
+      expect((await mirror.mirrorStack(p.stack, {})).replaced).toBeUndefined();
+      put$(p.first, SETTINGS, { [key]: before });
+      expect(await mirror.mirrorReplacements(p.stack, { giveBack: done.replaced })).toEqual([]);
+      await mirror.mirrorStack(p.stack, { giveBack: done.replaced });
+      expect(get$(p.backup)).toEqual({ [key]: after });
+    });
+  }
+
   for (const how of ["drops everything", "drops its part, then the rest", "is restored from", "changes its part"] as const) {
     test(`after an undo gave back a part, the first account's other parts are still its own: it ${how}`, async () => {
       const p = await pair();
@@ -1158,7 +1245,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an undo and a removal leave the backup onl
     const own = { pluginConfigs: options({ "x@m": { k: "own" } }) };
     put$(p.backup, SETTINGS, { pluginConfigs: { ...own.pluginConfigs, ...options({ "y@m": { k: 1 } }) } });
     put$(p.first, SETTINGS, {});
-    expect((await mirror.mirrorStack(p.stack, {})).warnings.map((w) => w.includes("was edited on this account"))).toEqual([true]);
+    // Kept as it is now, and what was saved before is no more: both are said.
+    const { warnings } = await mirror.mirrorStack(p.stack, {});
+    expect(warnings.map((w) => /was edited on this account|in place of what was saved/.exec(w)?.[0])).toEqual(["was edited on this account", "in place of what was saved"]);
     expect([get$(p.backup), await rows.listForPath(p.id, SETTINGS)]).toEqual([own, []]);
     expect((await mirror.restoreMirror(p.id)).warnings).toEqual([]);
     expect(get$(p.backup)).toEqual(own);
@@ -1175,14 +1264,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an undo and a removal leave the backup onl
     } finally {
       chmodSync(p.backup, 0o700);
     }
-    expect((await rows.get(p.id, SETTINGS, "pluginConfigs"))?.preexisted).toBe(true);
+    expect(await savedOf(p.id, SETTINGS, "pluginConfigs")).toEqual(options({ "x@m": { k: "own" } }));
     put$(p.first, SETTINGS, { pluginConfigs: options({ "y@m": { k: 1 } }) });
     await mirror.mirrorStack(p.stack, { only: [SETTINGS] });
     expect(get$(p.backup)).toEqual({ pluginConfigs: options({ "x@m": { k: "own" }, "y@m": { k: 1 } }) });
   });
 
   test("anything else in its place tells nothing: the backup keeps what cannot be told apart", async () => {
-    const { backupKeyOriginal } = await import("./harness-mirror-backup.ts");
     const name = "(the parts the mirror wrote)";
     for (const planted of [null, [], "x", { pluginConfigs: 5 }, { pluginConfigs: { hash: "HASH", parts: { "x@m": { hash: 1, parts: {} } } } }, { pluginConfigs: { hash: "0", parts: {} } }]) {
       const p = await pair();
@@ -1190,22 +1278,24 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an undo and a removal leave the backup onl
       put$(p.first, SETTINGS, { pluginConfigs: { ...x, ...y } });
       await mirror.mirrorStack(p.stack, {});
       const hash = (await rows.get(p.id, SETTINGS, "pluginConfigs"))!.valueHash!;
-      await backupKeyOriginal(p.id, SETTINGS, name, JSON.parse(JSON.stringify(planted).replace("HASH", hash)), { force: true });
+      await saveOriginal(p.id, SETTINGS, name, JSON.parse(JSON.stringify(planted).replace("HASH", hash)));
       put$(p.first, SETTINGS, { pluginConfigs: y });
       expect((await mirror.mirrorStack(p.stack, {})).warnings).toEqual([]);
       expect([planted, get$(p.backup)]).toEqual([planted, { pluginConfigs: { ...x, ...y } }]);
     }
   });
 
-  test("a setting of that name is never taken for it, nor given back as it", async () => {
-    const name = "(the parts the mirror wrote)";
-    const p = await pair();
-    put$(p.first, SETTINGS, { [name]: "stack", pluginConfigs: options({ "x@m": { k: 1 } }) });
-    put$(p.backup, SETTINGS, { [name]: "own" });
-    for (let i = 0; i < 2; i++) await mirror.mirrorStack(p.stack, {});
-    expect((await rows.listForPath(p.id, SETTINGS)).map((r) => r.key)).toEqual(["pluginConfigs"]);
-    await mirror.restoreMirror(p.id);
-    expect(get$(p.backup)).toEqual({ [name]: "stack" });
+  test("a setting named as one of its own is never copied, and is said to be left out", async () => {
+    for (const name of ["(the parts the mirror wrote)", "(what the mirror is writing)", "(created by the mirror)"]) {
+      const p = await pair();
+      put$(p.first, SETTINGS, { [name]: "stack", pluginConfigs: options({ "x@m": { k: 1 } }) });
+      put$(p.backup, SETTINGS, { [name]: "own" });
+      expect(await mirror.mirrorReplacements(p.stack)).toEqual([]);
+      for (let i = 0; i < 2; i++) expect((await mirror.mirrorStack(p.stack, {})).leftOut).toEqual([{ harnessId: p.id, rel: `settings.json:${name}` }]);
+      expect((await rows.listForPath(p.id, SETTINGS)).map((r) => r.key)).toEqual(["pluginConfigs"]);
+      await mirror.restoreMirror(p.id);
+      expect([name, get$(p.backup)]).toEqual([name, { [name]: "own" }]);
+    }
   });
 
   test("what is kept to tell the parts apart holds no value, and goes with the record", async () => {

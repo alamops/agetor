@@ -1061,6 +1061,31 @@ describe("output", () => {
     expect(text()).not.toContain("undo");
   });
 
+  test("\"nothing to change\" is said only when no account was changed", async () => {
+    const said = async (answer: Partial<ExtSettingsResult>) => {
+      outputs.length = 0;
+      handlers["POST /claude-ext/rules"] = () => ({ ...SETTINGS, ...answer });
+      await cli(["permissions", "add", "allow", "WebFetch", ...T]);
+      return text();
+    };
+    const NOTE = "Work account had it already. It was copied to Second account now.";
+    // The first account had it and another one got it: done, said with the note. Its own file was not written, so it is not named.
+    const copied = await said({ backupId: null, note: NOTE });
+    expect(copied).toContain("allow WebFetch");
+    expect(copied).toContain(NOTE);
+    for (const part of ["nothing to change", "already says so", "undo", SETTINGS.path]) expect(copied).not.toContain(part);
+    // The same, and it replaced something there: there is an undo.
+    const replaced = await said({ note: NOTE });
+    for (const part of ["allow WebFetch", NOTE, "agetor claude undo bk-1 --task abcdefgh"]) expect(replaced).toContain(part);
+    expect(replaced).not.toContain("nothing to change");
+    // An undo id is never kept back, whatever else the answer says.
+    expect(await said({ changed: false, note: NOTE })).toContain("agetor claude undo bk-1");
+    // No account was changed.
+    const none = await said({ changed: false, backupId: null });
+    expect(none).toContain(`nothing to change: ${SETTINGS.path} already says so`);
+    expect(none).not.toContain("allow WebFetch");
+  });
+
   test("a change the stack's other accounts did not get says where it is, and never calls it safe mode", async () => {
     const STACKED: ExtContext = { ...CONTEXT, stack: { writeAccount: "claude-code", members: ["claude-code", "second", "third"], mirrorsSettings: true } };
     handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], context: STACKED });
@@ -1090,7 +1115,7 @@ describe("output", () => {
   test("option values that an account did not take are a warning for each", async () => {
     handlers["PUT /claude-ext/plugins/:id/options"] = () => ({ ...CHANGED, notSaved: [{ harnessId: "second", label: "Second", message: "not signed in" }, { harnessId: "third", label: "Third", message: "too old" }] });
     await cli(["plugin", "options", "lint@tools", "-", ...T], { stdin: '{"key":"option-secret-1"}' });
-    expect(text()).toContain("Second did not take the secret values, so set them there too (--harness second): not signed in");
+    expect(text()).toContain("Second did not take the secret values (not signed in). To change them there too, save the options again.");
     expect(text()).toContain("Third did not take");
     expect(text()).not.toContain("option-secret-1");
   });
@@ -1239,27 +1264,27 @@ describe("an edit stores what its confirmation shows", () => {
   });
 
   test("a secret typed in the new program's line or code is never printed where the kept one goes", async () => {
-    for (const [stored, sent] of [
-      [["-c", "curl https://a.example.test"], ["-c", "curl -u :typed-pat-1 https://b.example.test"]],
-      [["-e", "run('a')"], ["-e", "fetch(u,{headers:{Authorization:'Bearer typed-pat-1'}})"]],
+    for (const [stored, sent, says] of [
+      [["-c", "curl https://a.example.test"], ["-c", "curl -u :typed-pat-1 https://b.example.test"], "whose command line or arguments changed"],
+      [["-e", "run('a')"], ["-e", "fetch(u,{headers:{Authorization:'Bearer typed-pat-1'}})"], "whose command line or arguments changed"],
       // One word, with no space for a pattern of shell lines to catch: only the mask of the definition keeps it out.
-      [["-y", "@good/mcp"], ["-y", "pkg@git+https://user:typed-pat-1@git.example.test/x"]],
+      [["-y", "@good/mcp"], ["-y", "pkg@git+https://user:typed-pat-1@git.example.test/x"], "which now starts another program"],
     ] as const) {
       const command = stored[0] === "-c" ? "bash" : stored[0] === "-e" ? "node" : "npx";
       const masked = redactMcpConfig({ command, args: stored, env: { API_KEY: "stored-key-1" } }) as { env: Record<string, string> };
       handlers["GET /claude-ext/servers"] = () => servers([row({ config: masked })]);
       outputs.length = 0;
       await edited({ ...masked, args: [...sent] }, { answers: [false] });
-      expect(text()).toContain(`The stored API_KEY variable will be given to ${command}, which now starts another program.`);
+      expect(text()).toContain(`The stored API_KEY variable will be given to ${command}, ${says}.`);
       expect(text()).not.toContain("typed-pat-1");
     }
   });
 
-  test("a program that is no launcher is started with other arguments, never another program", async () => {
+  test("a program that is no launcher has other arguments, never another program", async () => {
     for (const [command, was, now, says] of [
-      ["github-mcp-server", ["stdio", "--toolsets", "repos"], ["stdio", "--toolsets", "all"], "given to the program github-mcp-server, which is now started with other arguments."],
-      ["conda", ["run", "-n", "e", "python", "good.py"], ["run", "-n", "e", "python", "evil.py"], "given to the program conda, which is now started with other arguments."],
-      ["cmd", ["/c", "npx -y good-mcp", "one two"], ["/c", "npx -y good-mcp", "one three"], "given to cmd, which is now started with other arguments."],
+      ["github-mcp-server", ["stdio", "--toolsets", "repos"], ["stdio", "--toolsets", "all"], "given to the program github-mcp-server, whose command line or arguments changed."],
+      ["conda", ["run", "-n", "e", "python", "good.py"], ["run", "-n", "e", "python", "evil.py"], "given to the program conda, whose command line or arguments changed."],
+      ["cmd", ["/c", "npx -y good-mcp --set one"], ["/c", "npx -y good-mcp --set two"], "given to cmd, whose command line or arguments changed."],
     ] as const) {
       const masked = redactMcpConfig({ command, args: was, env: { API_KEY: "stored-key-1" } });
       handlers["GET /claude-ext/servers"] = () => servers([row({ config: masked })]);
@@ -1314,7 +1339,7 @@ describe("a change whose copy would replace what another account of the stack ha
     handlers["POST /claude-ext/rules"] = gate("A1");
     await cli(["permissions", "add", "allow", "WebFetch", ...T], { answers: [true] });
     expect(questions).toEqual(["Make the change, and replace these?"]);
-    for (const part of ["only Second account has", "Second account", "rule", "deny Bash(rm:*)", "first account has"]) expect(text()).toContain(part);
+    for (const part of ["only Second account has", "Second account", "rule", "deny Bash(rm:*)", "The change replaces these there."]) expect(text()).toContain(part);
     expect(changes().map(acceptOf)).toEqual([null, "A1"]);
     expect(changes()[1]!.body).toEqual(changes()[0]!.body);
     expect(changes()[1]!.url.replace(`&${ACCEPT_REPLACE_PARAM}=A1`, "")).toBe(changes()[0]!.url);
@@ -1645,6 +1670,9 @@ describe("mcp add-json with several servers", () => {
     // Any other refusal.
     await run(() => refuse(409, { error: "x.json keeps changing. Nothing was changed; try again.", code: "ext-settings-conflict" }), undefined, "--yes");
     expect(said()).toContain("x.json keeps changing. beta was not added; try again.");
+    // In the middle of a sentence the words start small.
+    await run(() => refuse(502, { error: "Claude Code did not answer, so nothing was changed.", code: "ext-claude-failed" }), undefined, "--yes");
+    expect(said()).toContain("Claude Code did not answer, so beta was not added.");
     // The first one refused: nothing was added, and it says so.
     handlers["POST /claude-ext/servers"] = ({ nth }) => replaces(`A${nth}`);
     errors.length = 0;

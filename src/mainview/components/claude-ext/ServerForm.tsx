@@ -11,10 +11,9 @@ import { allowedScopes } from "@/lib/claude-ext-view";
 import {
   canonicalMcpDefinition,
   keptSecretsForNewAddress,
-  launchedProgram,
-  sameEndpoint,
   mcpDefinitionNote,
   redactUrl,
+  whatMoved,
   type ExtChangeResult,
   type ExtConfigScope,
   type ExtContext,
@@ -282,15 +281,12 @@ const enumerate = (items: readonly string[]): string =>
  */
 export function movedSecretsNote(kept: readonly string[], definition: McpServerDefinition, stored?: unknown): string {
   const what = `The stored ${escapeControlChars(enumerate(kept))}`;
-  if (stored !== undefined && sameEndpoint(stored, definition)) return `${what} will be kept while this server’s settings name a new address.`;
+  const moved = stored === undefined ? "target" : whatMoved(stored, definition);
+  if (moved === "setting") return `${what} will be kept while this server’s settings name a new address.`;
   const { url, command } = definition as { url?: unknown; command?: unknown };
-  // The same command: its name alone is the one that did not change. A launcher (`npx`, `uvx`, `docker`, …) may start another
-  // program; of any other command, and of a launcher that runs the same one, only the arguments are known to have changed.
-  const sameCommand = typeof stored === "object" && stored !== null && (stored as { command?: unknown }).command === command;
-  if (typeof url !== "string" && sameCommand) {
-    const runs = launchedProgram(definition);
-    const now = runs !== null && runs !== launchedProgram(stored) ? "now starts another program" : "is now started with other arguments";
-    return `${what} will be passed to “${escapeControlChars(String(command))}”, which ${now}.`;
+  // The same command: its name alone is the one thing that did not change, so what did is said.
+  if (moved !== "target") {
+    return `${what} will be passed to “${escapeControlChars(String(command))}”, ${moved === "program" ? "which now starts another program" : "whose command line or arguments changed"}.`;
   }
   if (typeof url !== "string") return `${what} will be passed to the program “${escapeControlChars(String(command))}”.`;
   const host = URL.canParse(url) ? new URL(url).host : "";

@@ -2,7 +2,7 @@
 // dialog closes, and which dialog the keyboard belongs to after one is asked for again. Escape and the popover marker are in
 // e2e (prompt-composer and the dialogs' specs).
 import { describe, expect, test } from "bun:test";
-import { focusAfterClose, nextTabStop, placeInStack, raiseInStack } from "./dialog.tsx";
+import { dialogLayers, focusAfterClose, handOpeners, nextTabStop, placeInStack, raiseInStack } from "./dialog.tsx";
 
 describe("Tab with a toast that offers an action", () => {
   const panel = ["first", "middle", "last"];
@@ -56,24 +56,50 @@ describe("Tab with a toast that offers an action", () => {
 });
 
 describe("the focus when a dialog closes", () => {
+  const all = (): boolean => true;
+  const only = (...there: string[]) => (o: string): boolean => there.includes(o);
+
   test("goes back to what opened it, when that is still there", () => {
-    expect(focusAfterClose({ wasTop: true, trigger: "row", triggerConnected: true, top: "manager" })).toBe("row");
+    expect(focusAfterClose({ wasTop: true, openers: ["row"], reachable: all, top: "manager" })).toEqual(["row", "manager"]);
+    expect(focusAfterClose({ wasTop: true, openers: ["row"], reachable: all, top: null })).toEqual(["row"]);
   });
 
-  test("goes to the dialog beneath when what opened it is gone, a toast's button for one", () => {
-    expect(focusAfterClose({ wasTop: true, trigger: "toast button", triggerConnected: false, top: "manager" })).toBe("manager");
-    expect(focusAfterClose({ wasTop: true, trigger: null, triggerConnected: false, top: null })).toBeNull();
-  });
-
-  test("goes to the dialog now on top when what opened it is beneath that dialog", () => {
-    // The quit question closes; the replace question that opened beneath it while it was shown is on top now.
-    expect(focusAfterClose({ wasTop: true, trigger: "manager row", triggerConnected: true, top: "question", triggerInTop: false })).toBe("question");
-    expect(focusAfterClose({ wasTop: true, trigger: "row", triggerConnected: true, top: "manager", triggerInTop: true })).toBe("row");
-    expect(focusAfterClose({ wasTop: true, trigger: "row", triggerConnected: true, top: null, triggerInTop: false })).toBe("row");
+  test("goes to the first opener still there, then to the dialog beneath: a toast's button that opened it is gone", () => {
+    expect(focusAfterClose({ wasTop: true, openers: ["toast button", "gear"], reachable: only("gear"), top: null })).toEqual(["gear"]);
+    expect(focusAfterClose({ wasTop: true, openers: ["toast button"], reachable: only(), top: "manager" })).toEqual(["manager"]);
+    expect(focusAfterClose({ wasTop: true, openers: [], reachable: all, top: null })).toEqual([]);
   });
 
   test("stays with the dialog on top when one beneath it closes", () => {
-    expect(focusAfterClose({ wasTop: false, trigger: "row", triggerConnected: true, top: "quit" })).toBeNull();
+    expect(focusAfterClose({ wasTop: false, openers: ["row"], reachable: all, top: "quit" })).toEqual([]);
+  });
+
+  test("what opened a dialog that closes is kept by the ones still open, in the place of what it held, and once", () => {
+    const hand = (theirs: string[], closed: string[], closing: string[], own: string[] = []) =>
+      handOpeners(theirs, closed, (o) => closing.includes(o), (o) => own.includes(o));
+    // Settings, opened with the gear, closes over or under the manager that was opened from one of its rows.
+    expect(hand(["row"], ["gear"], ["row"])).toEqual(["gear"]);
+    expect(hand(["row"], ["name", "gear"], ["row"], ["name"])).toEqual(["gear"]);
+    // An opener that was not in the closing one comes first; what opened that one is the way back when it is gone.
+    expect(hand(["toast button"], ["gear"], ["row"])).toEqual(["toast button", "gear"]);
+    expect(hand(["gear"], ["gear"], [])).toEqual(["gear"]);
+  });
+});
+
+describe("how high the open dialogs paint", () => {
+  /** The stack from the bottom up; the page has them in the order of the alphabet. */
+  const z = (stack: string): number[] => dialogLayers([...stack], (a, b) => a > b);
+
+  test("in the page's order they share one height; each one brought over a later one puts that one a step down", () => {
+    expect(z("abc")).toEqual([50, 50, 50]);
+    expect(z("ba")).toEqual([49, 50]);
+    expect(z("bca")).toEqual([49, 49, 50]);
+    expect(z("cba")).toEqual([48, 49, 50]);
+    expect(z("acb")).toEqual([49, 49, 50]);
+  });
+
+  test("never as low as the task panel", () => {
+    expect(Math.min(...z("zyxwvutsrqponmlkjihgfedcba"))).toBeGreaterThan(40);
   });
 });
 

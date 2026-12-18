@@ -18,7 +18,7 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
-const { dropHarnessServerEdits, dropServerEdits, FILE_MAX_BYTES, journalFileOk, leftoverServerEdits, openServerCommand, openServerEdit, serverEditsRunning, recoverServerEdits, SERVER_EDITS_DIR, ServerEditTooBig } = await import("./server-edit-journal.ts");
+const { dropHarnessServerEdits, dropServerEdits, FILE_MAX_BYTES, journalFileOk, leftoverServerEdits, openServerCommand, openServerEdit, serverEditsRunning, settleServerEdits, recoverServerEdits, SERVER_EDITS_DIR, ServerEditTooBig, UnreadServerEdits } = await import("./server-edit-journal.ts");
 afterAll(() => {
   restoreEnv();
   rmTestRoot(ROOT, DATA_DIR);
@@ -70,7 +70,7 @@ function deps(over: Partial<RecoverDeps> = {}): RecoverDeps {
     cli: {
       during: async (_folder, work) => work(),
       closeFolder: async () => {},
-      run: async (_h, { beforeSpawn: _before, onSpawn: _on, ...a }) => {
+      run: async (_h, { beforeSpawn: _before, onSpawn: _on, onExit: _exit, ...a }) => {
         runs.push(a);
         if (locked.at(-1) !== "held") throw new Error("a put back ran outside the account's lock");
         const res = answer();
@@ -919,7 +919,9 @@ describe("whose copy it is, with two copies left", () => {
     edit.left();
     expect((JSON.parse(readFileSync(edit.file, "utf8")) as { repo: unknown }).repo).toBeNull();
     expect(leftoverServerEdits(dataDir, ["a"], [W1], [REPO]).map((l) => l.name)).toEqual(["acme"]);
-    expect(leftoverServerEdits(dataDir, ["a"], [W2], [REPO])).toEqual([]);
+    // It may be the server of any repository, so every list of the account's shows it, with the folder it ran in.
+    expect(leftoverServerEdits(dataDir, ["a"], [W2], [REPO]).map((l) => [l.name, l.ranIn])).toEqual([["acme", W1]]);
+    expect(leftoverServerEdits(dataDir, ["b"], [W2], [REPO])).toEqual([]);
     const config = { ...deps().config!, resolveRepoRoots: async () => ({ top: W1, main: REPO, bare: false }) };
     await recoverServerEdits(deps({ config, folderExists: async (f) => f !== W1 }));
     expect([files().length, runs]).toEqual([1, []]);
@@ -947,9 +949,286 @@ describe("whose copy it is, with two copies left", () => {
     edit.left();
     const { repo: _repo, commands: _commands, ...older } = JSON.parse(readFileSync(edit.file, "utf8")) as Record<string, unknown>;
     writeFileSync(edit.file, JSON.stringify({ ...older, version: 1 }));
-    const config = { ...deps().config!, resolveRepoRoots: async (cwd: string) => (cwd === W1 ? { top: W1, main: REPO, bare: false } : null) };
+    const config = { ...deps().config!, resolveRepoRoots: async (cwd: string) => (cwd === W1 ? { top: W1, main: REPO, bare: false } : ("outside" as const)) };
     await recoverServerEdits(deps({ config }));
     expect(runs.map((r) => [r.args.slice(0, 3).join(" "), r.cwd])).toEqual([["mcp add-json acme", W1]]);
     expect(files()).toEqual([]);
+  });
+});
+
+/** A file as another core left it: this process knows nothing of its change. */
+function leftByAnotherCore(record: Record<string, unknown>, n: number): string {
+  const file = path.join(dataDir, SERVER_EDITS_DIR, `${String(n).repeat(8)}-0000-4000-8000-000000000000.json`);
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+  return file;
+}
+const recordIn = (file: string): Record<string, unknown> => JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+const ACME = { harnessId: "a", scope: "user", cwd: undefined, name: "acme" } as const;
+/** The process table of a system where one command's lookup does `first`, once, and then finds no process. */
+const goneAfter = (pid: number, first: () => void): ProcessTable => {
+  let asked = false;
+  return {
+    ...nobody(),
+    read: async (p) => {
+      if (p === pid && !asked) {
+        asked = true;
+        first();
+      }
+      return null;
+    },
+  };
+};
+
+describe("what an earlier change left", () => {
+  const PID = 4242;
+
+  test("an account that was removed leaves a repository's own server to the next start, which puts it back with another account", async () => {
+    (await open({ harnessId: "gone", scope: "project", cwd: "/work/repo" })).left();
+    dropHarnessServerEdits(dataDir, "gone", { table: nobody() });
+    await Bun.sleep(20);
+    expect(files()).toHaveLength(1);
+    await recoverServerEdits(deps({ getHarness: async (id) => (id === "claude-code" ? harness : null) }));
+    expect([files(), runs.map((r) => r.args.slice(0, 3).join(" "))]).toEqual([[], ["mcp add-json acme"]]);
+  });
+
+  test("the list shows an edit that stopped half way also beside the newer trace of a Remove", async () => {
+    (await open({ at: 1000 })).left();
+    const trace = await openServerCommand({ dataDir, table: table("lookup-failed"), now: () => 2000 }, ACME);
+    await trace.noteCommand({ pid: PID, start: null, cmd: null });
+    await trace.done();
+    expect(leftoverServerEdits(dataDir, ["a"], []).map((l) => l.kind).sort()).toEqual(["command", "edit"]);
+  });
+
+  test("a note from before the clock was set back is handed on as of now, so nobody waits for it again and again", async () => {
+    const edit = await open();
+    edit.left();
+    leftByAnotherCore({ ...recordIn(edit.file), spawning: Date.now() + 3_600_000 }, 1);
+    const { spawning } = await serverEditsRunning({ dataDir, table: nobody() }, ACME);
+    expect(spawning).not.toBeNull();
+    expect(spawning!).toBeLessThanOrEqual(Date.now());
+  });
+
+  test("a command that was seen to end leaves nothing to ask about, though the system cannot be asked", async () => {
+    const trace = await openServerCommand({ dataDir, table: table("lookup-failed") }, ACME);
+    await trace.noteSpawning();
+    await trace.noteCommand({ pid: PID, start: null, cmd: null });
+    trace.noteExit(PID);
+    await trace.done();
+    expect(files()).toEqual([]);
+  });
+
+  test("an edit takes over no more commands than the next start reads back", async () => {
+    const edit = await open();
+    edit.left();
+    const commands = (n: number) => Array.from({ length: n }, (_, i) => ({ pid: PID + i, start: null, cmd: null, at: Date.now() }));
+    const older = leftByAnotherCore({ ...recordIn(edit.file), commands: commands(14) }, 1);
+    const again = () => openServerEdit({ dataDir, table: table("lookup-failed") }, { ...ACME, old: OLD });
+    await expect(again()).rejects.toThrow("too many commands");
+    expect(files()).toContain(path.basename(older));
+    writeFileSync(older, JSON.stringify({ ...recordIn(older), commands: commands(13) }), { mode: 0o600 });
+    const next = await again();
+    for (let i = 0; i < 3; i += 1) await next.noteCommand({ pid: PID + 100 + i, start: null, cmd: null });
+    next.left();
+    expect(leftoverServerEdits(dataDir, ["a"], []).map((l) => l.file)).toEqual([next.file]);
+  });
+
+  test("a command about to start in another core is still waited for after an edit here took it over and ended", async () => {
+    const edit = await open();
+    edit.left();
+    leftByAnotherCore({ ...recordIn(edit.file), spawning: Date.now() }, 1);
+    const next = await openServerEdit({ dataDir, table: nobody() }, { ...ACME, old: OLD });
+    await next.noteSpawning();
+    await next.noteCommand({ pid: PID, start: null, cmd: null });
+    next.left();
+    expect((await serverEditsRunning({ dataDir, table: nobody() }, ACME)).spawning).toEqual(expect.any(Number));
+    // One that took nothing over has no command about to start once it ended, whatever its file says.
+    dropServerEdits(dataDir, ACME);
+    const own = await open();
+    await own.noteSpawning();
+    own.left();
+    expect((await serverEditsRunning({ dataDir, table: nobody() }, ACME)).spawning).toBeNull();
+  });
+
+  test("a file of the first version without an entry, or one that ended in a way no version writes, is not one of Agetor's", async () => {
+    const edit = await open();
+    edit.left();
+    const record = recordIn(edit.file);
+    unlinkSync(edit.file);
+    leftByAnotherCore({ ...record, version: 1, old: null }, 1);
+    leftByAnotherCore({ ...record, ended: "yes" }, 2);
+    await recoverServerEdits(deps());
+    expect([files().length, runs, logged.filter((l) => l.includes("left alone")).length]).toEqual([2, [], 2]);
+  });
+
+  test("a file that became another while a removed account's command was waited for stays", async () => {
+    const edit = await open({ harnessId: "gone" });
+    await edit.noteCommand({ pid: PID, start: null, cmd: null });
+    edit.left();
+    const another = { ...recordIn(edit.file), name: "another", harnessId: "a", commands: [] };
+    let asked = false;
+    const swap = goneAfter(PID, () => {
+      asked = true;
+      writeFileSync(edit.file, JSON.stringify(another), { mode: 0o600 });
+    });
+    dropHarnessServerEdits(dataDir, "gone", { table: swap, commandWaitMs: 30, pollMs: 5 });
+    await Bun.sleep(80);
+    expect([asked, files()]).toEqual([true, [path.basename(edit.file)]]);
+  });
+
+  test("a trace that became another file while a start waited for its command stays", async () => {
+    const edit = await open({ name: "beta" });
+    edit.left();
+    const beta = recordIn(edit.file);
+    unlinkSync(edit.file);
+    const trace = await openServerCommand({ dataDir, table: table("lookup-failed") }, ACME);
+    await trace.noteCommand({ pid: PID, start: null, cmd: null });
+    await trace.done();
+    await recoverServerEdits(deps({ table: goneAfter(PID, () => writeFileSync(trace.file, JSON.stringify(beta), { mode: 0o600 })), commandWaitMs: 30, pollMs: 5 }));
+    expect([files(), runs]).toEqual([[path.basename(trace.file)], []]);
+  });
+
+  test("the time a command gets counts from its own start, not from when somebody looks", async () => {
+    const CHILD = { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove acme --scope user" };
+    for (const [what, of] of [["a start", "recover"], ["a Remove", "settle"], ["a removed account", "account"]] as const) {
+      const edit = await open();
+      edit.left();
+      leftByAnotherCore({ ...recordIn(edit.file), commands: [{ pid: PID, ...CHILD, at: Date.now() - 60_000 }] }, 1);
+      unlinkSync(edit.file);
+      let alive = true;
+      const runs_: ProcessTable = {
+        ...nobody(),
+        read: async (pid) => (pid === PID && alive ? { pid, ppid: 1, ...CHILD } : null),
+        list: async () => (alive ? [{ pid: PID, ppid: 1, ...CHILD }] : []),
+        signal: () => void (alive = false),
+      };
+      const waits = { table: runs_, commandWaitMs: 30_000, pollMs: 5 };
+      const work = of === "recover" ? recoverServerEdits(deps(waits)) : of === "settle" ? settleServerEdits({ dataDir, ...waits }, ACME) : dropHarnessServerEdits(dataDir, "a", waits);
+      for (let i = 0; alive && i < 200; i += 1) await Bun.sleep(10);
+      expect([what, alive]).toEqual([what, false]);
+      await work;
+      for (const f of files()) unlinkSync(path.join(dataDir, SERVER_EDITS_DIR, f));
+      stored.clear();
+    }
+  });
+
+  test("a put back or an edit that was under way when its account was removed leaves no file behind", async () => {
+    const edit = await open();
+    edit.left();
+    const record = recordIn(edit.file);
+    const busy = busyLock();
+    dropHarnessServerEdits(dataDir, "a", { table: nobody(), lockAccount: busy.lockAccount });
+    expect(files()).toEqual([]);
+    // What holds the account's lock notes its next command, and with it writes its file again.
+    writeFileSync(edit.file, JSON.stringify(record), { mode: 0o600 });
+    busy.release();
+    for (let i = 0; files().length > 0 && i < 100; i += 1) await Bun.sleep(10);
+    expect(files()).toEqual([]);
+  });
+});
+
+describe("a file that is there and cannot be read", () => {
+  const lock = (file: string) => chmodSync(file, 0o000);
+  const unlock = (file: string) => chmodSync(file, 0o600);
+
+  test("it is not taken for no file: no change starts and nothing is dropped, and once it can be read it counts again", async () => {
+    const edit = await open();
+    edit.left();
+    const file = leftByAnotherCore(recordIn(edit.file), 1);
+    unlinkSync(edit.file);
+    lock(file);
+    expect(leftoverServerEdits(dataDir, ["a"], [])).toEqual([]);
+    expect(() => dropServerEdits(dataDir, ACME)).toThrow(expect.objectContaining({ name: "UnreadServerEdits", path: file }));
+    expect(() => dropServerEdits(dataDir, ACME)).toThrow(UnreadServerEdits);
+    await expect(serverEditsRunning({ dataDir, table: nobody() }, ACME)).rejects.toBeInstanceOf(UnreadServerEdits);
+    await expect(openServerEdit({ dataDir, table: nobody() }, { ...ACME, old: OLD })).rejects.toBeInstanceOf(UnreadServerEdits);
+    expect((await settleServerEdits({ dataDir, table: nobody() }, ACME)).size).toBe(0);
+    expect(files()).toHaveLength(1);
+    unlock(file);
+    expect(leftoverServerEdits(dataDir, ["a"], []).map((l) => l.name)).toEqual(["acme"]);
+    expect(dropServerEdits(dataDir, ACME)).toBe(1);
+    expect(files()).toEqual([]);
+  });
+
+  test("a folder that cannot be listed is no empty one", async () => {
+    (await open()).left();
+    const dir = path.join(dataDir, SERVER_EDITS_DIR);
+    lock(dir);
+    try {
+      expect(() => dropServerEdits(dataDir, ACME)).toThrow(expect.objectContaining({ name: "UnreadServerEdits", path: dir }));
+      expect(() => dropServerEdits(dataDir, ACME)).toThrow(UnreadServerEdits);
+      expect(leftoverServerEdits(dataDir, ["a"], [])).toEqual([]);
+      dropHarnessServerEdits(dataDir, "a", { table: nobody() });
+      await recoverServerEdits(deps());
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect([files().length, runs]).toEqual([1, []]);
+  });
+
+  test("a start puts back nothing that a newer file it could not read may have made out of date", async () => {
+    const older = await open({ at: 100, old: { url: "https://older.example.invalid" } });
+    older.left();
+    const bytes = readFileSync(older.file);
+    const newer = await open({ at: 200, old: { url: "https://newer.example.invalid" } });
+    newer.left();
+    writeFileSync(older.file, bytes, { mode: 0o600 });
+    utimesSync(older.file, new Date(1_000), new Date(1_000));
+    lock(newer.file);
+    await recoverServerEdits(deps());
+    expect([files().length, runs]).toEqual([2, []]);
+    expect(logged.join("\n")).toContain("could not be read");
+    unlock(newer.file);
+    await recoverServerEdits(deps());
+    expect([files(), runs.map((r) => JSON.parse(r.stdin!))]).toEqual([[], [{ url: "https://newer.example.invalid" }]]);
+  });
+});
+
+describe("a copy whose repository was never known", () => {
+  const unknown = (over: OpenOver = {}) =>
+    openServerEdit({ dataDir, table: self() }, { harnessId: over.harnessId ?? "a", scope: "local", cwd: over.cwd ?? "/work/one", repo: null, name: over.name ?? "acme", old: OLD });
+
+  test("a Remove from another folder drops it only when asked to, and only the account's of that name", async () => {
+    const mine = await unknown();
+    mine.left();
+    (await unknown({ name: "beta" })).left();
+    (await unknown({ harnessId: "b" })).left();
+    const a = { harnessId: "a", scope: "local", cwd: "/work/two", repo: "/work/two", name: "acme" } as const;
+    expect(dropServerEdits(dataDir, a)).toBe(0);
+    expect(files()).toHaveLength(3);
+    expect(dropServerEdits(dataDir, a, { repoUnknown: true })).toBe(1);
+    expect(files()).toHaveLength(2);
+    expect(files()).not.toContain(path.basename(mine.file));
+  });
+
+  test("it goes with its account", async () => {
+    (await unknown()).left();
+    dropHarnessServerEdits(dataDir, "a", { table: nobody() });
+    expect(files()).toEqual([]);
+  });
+});
+
+describe("an account's folder", () => {
+  const on = (harnessId: string, home: string, at: number) =>
+    openServerEdit({ dataDir, table: self(), now: () => at }, { ...ACME, harnessId, home, old: { url: `https://${harnessId}.example.invalid` } });
+
+  test("changed since the edit: nothing is put into the folder the account has now", async () => {
+    const edit = await on("a", "/was/here", 100);
+    edit.left();
+    await recoverServerEdits(deps());
+    expect([files().length, runs]).toEqual([1, []]);
+    expect(logged.join("\n")).toContain("another folder now");
+    // The account keeps its copy, for a Remove and for the list.
+    expect(leftoverServerEdits(dataDir, ["a"], [])).toMatchObject([{ name: "acme", home: "/was/here" }]);
+    expect(dropServerEdits(dataDir, { ...ACME, home: "/nowhere" })).toBe(1);
+  });
+
+  test("two accounts in one folder have one set of servers: the newest edit counts, and a change on either drops what the other left", async () => {
+    (await on("a", "/nowhere", 100)).left();
+    const second = await on("b", "/nowhere", 200);
+    expect(files()).toEqual([path.basename(second.file)]);
+    second.left();
+    expect(dropServerEdits(dataDir, { ...ACME, harnessId: "c", home: "/elsewhere" })).toBe(0);
+    expect(dropServerEdits(dataDir, { ...ACME, home: "/nowhere" })).toBe(1);
   });
 });

@@ -245,16 +245,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveRepoRoots", () => {
     expect(await read.resolveRepoRoots(main)).toEqual({ top: main, main, bare: false });
   });
 
-  test("null outside a repository, for a missing folder, for a folder that only points at a repository, and when git fails", async () => {
+  test("outside a repository and for a folder that only points at one it says so; for a missing folder, and when git cannot start, it could not tell", async () => {
     const main = repo();
-    expect(await read.resolveRepoRoots(fresh("plain"))).toBeNull();
-    expect(await read.resolveRepoRoots(path.join(ROOT, "not-there"))).toBeNull();
+    expect(await read.resolveRepoRoots(fresh("plain"))).toBe("outside");
+    expect(await read.resolveRepoRoots(path.join(ROOT, "not-there"))).toBe("unknown");
     const pretender = fresh("pretender");
     put(path.join(pretender, ".git"), `gitdir: ${path.join(main, ".git")}\n`);
-    expect(await read.resolveRepoRoots(pretender)).toBeNull();
-    expect(await read.resolveRepoRoots(main)).not.toBeNull();
+    expect(await read.resolveRepoRoots(pretender)).toBe("elsewhere");
+    expect(await read.resolveRepoRoots(main)).toMatchObject({ main });
     disclaimWith(true);
-    expect(await read.resolveRepoRoots(main)).toBeNull();
+    expect(await read.resolveRepoRoots(main)).toBe("unknown");
   });
 });
 

@@ -19,12 +19,12 @@ import {
   type PendingServer,
 } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
-import { lookupChild, parseWorktreeList } from "../claude-trust.ts";
+import { isRepository, type RepoLookup } from "../claude-trust.ts";
 import { currentGitHelperAuthority } from "../core-spawn.ts";
 import type { ClaudeMcpApproval, ClaudeTerminalApproval } from "../db-core/ops/claude-ext.ts";
-import { taskDirLexists, taskDirRealpath } from "../task-dir-fs.ts";
+import { taskDirRealpath } from "../task-dir-fs.ts";
 import { strictReasonOf } from "./launch-hold.ts";
-import { ExtError, type Approvals, type ClassifiedEntry, type ConfigRead, type ExtScope, type ExtSession, type ExtSessions } from "./types.ts";
+import { ExtError, type Approvals, type AskedRepo, type ClassifiedEntry, type ConfigRead, type ExtScope, type ExtSession, type ExtSessions } from "./types.ts";
 
 /** Claude answers `setMcpServers` only when the server connected or 30 s have passed (F29). */
 const CONNECT_TIMEOUT_MS = 45_000;
@@ -34,14 +34,14 @@ const NAME_MAX_CHARS = 4096;
 const MAX_ASKS = 200;
 /** Folders whose last read is kept for `recentMs`. */
 const MAX_RECENT_READS = 64;
+/** How long what git answered about a folder serves the further reads of one decision (`AskedRepo`). */
+const ASKED_MS = 5_000;
 /** The server-managed preference holding them. */
 const ASKS_KEY = "claudeExt:asks";
-/** git that failed faster than this refused at once; a slower failure waited on something, and may answer next time. */
-const QUICK_ERROR_MS = 2_000;
 /**
- * Before the real path of a folder git refuses to read (a broken `.git`). No other key starts so: a repository's key and a
- * plain folder's are absolute paths. An answer given while git refuses is never taken for one about the repository, and the
- * other way round.
+ * Before the real path of a folder whose `.git` is broken. No other key starts so: a repository's key and a plain folder's are
+ * absolute paths. An answer given while it is broken is never taken for one about the repository, and the other way round.
+ * Never for a git that could not say (`RepoLookup`): the answer would be kept under a key nothing looks under again.
  */
 const OWN_FOLDER_KEY = "folder:";
 
@@ -72,16 +72,24 @@ export interface ApprovalsDeps {
 
 interface FolderIo {
   taskDirRealpath: typeof taskDirRealpath;
-  taskDirLexists: typeof taskDirLexists;
-  lookupChild: typeof lookupChild;
 }
 
 /**
  * An entry with the fingerprints of its file's server the user rejected, whichever definition the file holds now: another
- * worktree of the repository may run one of them.
+ * worktree of the repository may run one of them. `also`: the second key of its file (`FileKey`).
  */
-type Judged = ClassifiedEntry & { refused: readonly string[] };
+type Judged = ClassifiedEntry & { refused: readonly string[]; also?: string };
 type Chain = Judged[] | "unknown";
+
+/**
+ * What a folder's file is named in the approvals. `also`: for a folder whose `.git` names nothing now, the key it had while git
+ * named its repository. Answers are looked up under both. An approval is written under `key` alone, for the folder may have been
+ * replaced; a rejection under both, or the server would start again on an older approval once git names the repository.
+ */
+interface FileKey {
+  key: string;
+  also?: string;
+}
 
 /* ── Pure rules ─────────────────────────────────────────────────────────── */
 
@@ -144,7 +152,8 @@ const sameNames = (a: readonly string[], b: readonly string[]): boolean => {
  */
 function runsAnother(row: McpStatusRow, entry: unknown): boolean {
   if (!row.config) return false;
-  const [runs, file] = [row.config, redactMcpConfig(entry)];
+  // The host masked its own with the rules of the build it was started by, so both are masked with today's.
+  const [runs, file] = [redactMcpConfig(row.config), redactMcpConfig(entry)];
   const part = (c: Record<string, unknown>, key: string): string => canonicalMcpDefinition(c[key] ?? (key === "args" ? [] : null));
   return ["command", "args", "url"].some((key) => part(runs, key) !== part(file, key));
 }
@@ -155,6 +164,13 @@ function withParents(folder: string): string[] {
   return out;
 }
 
+/**
+ * Its file's key is not known, so neither is any answer: git could not say which repository the folder belongs to, or the file
+ * was written while it was asked about the others.
+ */
+export const unjudged = (chain: readonly ClassifiedEntry[]): boolean => chain.some((e) => e.fileKey === null);
+
+export const NO_REPOSITORY = "git could not say which repository this folder belongs to, so Agetor cannot tell which of its servers you approved.";
 const UNREADABLE = "A .mcp.json in this folder or one above it could not be read, so Agetor cannot tell which of its servers you approved.";
 
 /* ── The module ─────────────────────────────────────────────────────────── */
@@ -171,7 +187,7 @@ interface Ask {
 }
 
 export function makeApprovals(deps: ApprovalsDeps): Approvals {
-  const io: FolderIo = { taskDirRealpath, taskDirLexists, lookupChild, ...deps.io };
+  const io: FolderIo = { taskDirRealpath, ...deps.io };
   const now = deps.now ?? Date.now;
 
   /* ── one at a time ── */
@@ -190,84 +206,82 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
 
   /* ── the chain ── */
 
-  /**
-   * What git says of a folder with a `.git` that `resolveRepoRoots` named no repository for, asked again. `elsewhere`: the
-   * `.git` points at a repository the folder is no worktree of (a submodule, a `gitdir:` line). `refuses`: git failed on it at
-   * once, twice in a row, as it does on a broken `.git`. Null: what may be otherwise next time (a slow failure, one answer of
-   * the two, or a repository after all), so no answer may be kept under a key worked out from it.
-   */
-  async function askGit(cwd: string): Promise<"elsewhere" | "refuses" | null> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const startedAt = now();
-      const [listed, shown] = await Promise.all([
-        io.lookupChild(["git", "worktree", "list", "--porcelain", "-z"], cwd),
-        io.lookupChild(["git", "rev-parse", "--show-toplevel"], cwd),
-      ]);
-      if (listed !== null && shown !== null) {
-        const worktrees = parseWorktreeList(listed);
-        const top = path.resolve(shown.endsWith("\n") ? shown.slice(0, -1) : shown);
-        return worktrees !== null && !worktrees.includes(top) ? "elsewhere" : null;
-      }
-      if (listed !== null || shown !== null || now() - startedAt >= QUICK_ERROR_MS) return null;
-    }
-    return "refuses";
+  /** `fresh`: git was asked just now. An answer used again is about the folder as it was then. */
+  async function repositoryOf(cwd: string, taskId: string | undefined, asked: AskedRepo): Promise<{ repo: RepoLookup; fresh: boolean }> {
+    const age = asked.at === undefined ? -1 : now() - asked.at;
+    if (asked.repo !== undefined && age >= 0 && age < ASKED_MS) return { repo: asked.repo, fresh: false };
+    asked.repo = await deps.config.resolveRepoRoots(cwd, { known: true, evenBroken: true, taskId });
+    asked.at = now();
+    return { repo: asked.repo, fresh: true };
   }
 
   /**
    * The key of each folder's file. A folder of the repository is named after its main checkout, so an answer follows the
-   * repository into every task; any other goes by its real path, and one git refuses to read by `OWN_FOLDER_KEY` and its real
+   * repository into every task; any other goes by its real path, and one whose `.git` is broken by `OWN_FOLDER_KEY` and its real
    * path. Null: not known, so nothing can be decided on. `named`: Claude's own record, which holds names only, may be believed.
    */
-  async function fileKeys(cwd: string, folders: readonly string[]): Promise<{ keys: Map<string, string | null>; main: string | null; named: boolean }> {
-    const roots = await deps.config.resolveRepoRoots(cwd);
-    let named = true;
-    let prefix = "";
-    if (roots === null) {
-      // "Not in a repository" and "git could not say" look the same. A failure taken for the first would lose the user's
-      // rejections and bind their approvals to the wrong file.
-      const real = await io.taskDirRealpath(cwd);
-      const marks = real === null ? [null] : await Promise.all(withParents(real).map((dir) => io.taskDirLexists(path.join(dir, ".git"))));
-      if (!marks.every((m) => m === false)) {
-        const git = await askGit(cwd);
-        // Claude's record cannot say for which repository it holds a name, so it is not believed in either case.
-        if (git === "elsewhere") named = false;
-        else if (git === "refuses" && !marks.includes(null)) [named, prefix] = [false, OWN_FOLDER_KEY];
-        else return { keys: new Map(folders.map((f) => [f, null])), main: null, named: false };
-      }
-    }
+  async function fileKeys(cwd: string, folders: readonly string[], taskId: string | undefined, asked: AskedRepo): Promise<{ keys: Map<string, FileKey | null>; main: string | null; named: boolean }> {
+    const { repo, fresh } = await repositoryOf(cwd, taskId, asked);
+    // Taken for "not in a repository", a failure of git would lose the user's rejections and bind their approvals to the wrong file.
+    if (repo === "unknown") return { keys: new Map(folders.map((f) => [f, null])), main: null, named: false };
+    const roots = isRepository(repo) ? repo : null;
+    // Of a `.git` that names no repository this folder is a checkout of, Claude's record cannot say for which repository it
+    // holds a name, so it is not believed. Nor of a repository git named before and not now, be it seconds ago in this decision:
+    // the folder may have been replaced, and a name approved for the one is then another server in the other. An answer about
+    // the exact definition still counts, and what the first read of a decision took over is one.
+    const named = fresh && (roots === null ? repo === "outside" : roots.recalled === undefined);
+    const broken = repo === "broken" || roots?.recalled === "broken";
     const keys = await Promise.all(
-      folders.map(async (folder): Promise<[string, string | null]> => {
-        if (roots) {
-          const below = path.relative(roots.top, folder);
-          if (below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below)) return [folder, path.join(roots.main, below)];
-        }
+      folders.map(async (folder): Promise<[string, FileKey | null]> => {
+        const below = roots ? path.relative(roots.top, folder) : "..";
+        const inRepo = roots && below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below) ? path.join(roots.main, below) : null;
+        if (inRepo !== null && !broken) return [folder, { key: inRepo }];
         const real = await io.taskDirRealpath(folder);
-        return [folder, real === null ? null : prefix + real];
+        if (real === null) return [folder, null];
+        return [folder, broken ? { key: OWN_FOLDER_KEY + real, ...(roots ? { also: inRepo ?? real } : {}) } : { key: real }];
       }),
     );
     return { keys: new Map(keys), main: roots?.main ?? null, named };
   }
 
-  async function judge(cwd: string, harness: Harness): Promise<Chain> {
+  /** The servers of the folder's files, as they are now. */
+  async function readEntries(cwd: string): Promise<Pick<Judged, "folder" | "name" | "entry" | "fingerprint">[] | "unknown"> {
     const files = await deps.config.readProjectMcpChain(cwd);
     if (files === "unknown") return "unknown";
     const found = files.flatMap((f) => Object.entries(f.servers).map(([name, entry]) => ({ folder: f.folder, name, entry, fingerprint: mcpFingerprint(entry) })));
-    if (found.length === 0) return [];
     // It can be neither held by name nor answered about, so its file counts as one Agetor cannot read.
-    if (found.some((e) => !usableName(e.name))) return "unknown";
+    return found.some((e) => !usableName(e.name)) ? "unknown" : found;
+  }
 
-    const { keys, main, named } = await fileKeys(cwd, [...new Set(found.map((e) => e.folder))]);
+  /**
+   * The files are read twice. The first read says what git and the records are asked about, which takes a while; what is decided
+   * on is the second, after every wait, or a server written into a file meanwhile would start with nobody having seen it. What
+   * only the second read finds was asked about nowhere, so it is never approved here.
+   */
+  async function judge(cwd: string, harness: Harness, taskId?: string, asked: AskedRepo = {}): Promise<Chain> {
+    const found = await readEntries(cwd);
+    if (found === "unknown") return "unknown";
+    if (found.length === 0) return [];
+
+    const { keys, main, named } = await fileKeys(cwd, [...new Set(found.map((e) => e.folder))], taskId, asked);
     const rowKey = (fileKey: string, name: string): string => JSON.stringify([fileKey, name]);
-    const known = [...new Set([...keys.values()].filter((k): k is string => k !== null))];
-    /** Every answer of a file and name, one per definition answered about. */
+    const known = [...new Set([...keys.values()].flatMap((k) => (k === null ? [] : k.also === undefined ? [k.key] : [k.key, k.also])))];
+    /** Every answer of a key and name, one per definition answered about. */
     const rows = new Map<string, ClaudeMcpApproval[]>();
     for (const r of known.length > 0 ? await deps.store.approvalsFor(known) : []) {
       const key = rowKey(r.fileKey, r.serverName);
       rows.set(key, [...(rows.get(key) ?? []), r]);
     }
+    /** The same for a file. Of two about one definition, under its two keys, the last one given counts, and a rejection before an approval. */
     const rowsOf = (e: { folder: string; name: string }): ClaudeMcpApproval[] => {
-      const key = keys.get(e.folder);
-      return key ? (rows.get(rowKey(key, e.name)) ?? []) : [];
+      const of = keys.get(e.folder);
+      const under = (key: string | undefined) => (key === undefined ? [] : (rows.get(rowKey(key, e.name)) ?? []));
+      const last = new Map<string, ClaudeMcpApproval>();
+      for (const r of [...under(of?.key), ...under(of?.also)]) {
+        const other = last.get(r.fingerprint);
+        if (!other || r.decidedAt > other.decidedAt || (r.decidedAt === other.decidedAt && r.decision === "rejected")) last.set(r.fingerprint, r);
+      }
+      return [...last.values()];
     };
     // Claude's record is asked for only where Agetor has no answer. `enableAllProjectMcpServers` in the user's own settings is
     // left out on purpose: it approves servers nobody has looked at, so those are asked about once.
@@ -276,24 +290,22 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       : { approved: new Set<string>(), rejected: new Set<string>() };
     const ownDecision = (name: string): Decision | null => (own.rejected.has(name) ? "rejected" : named && own.approved.has(name) ? "approved" : null);
 
-    const out: Judged[] = [];
     for (const e of found) {
-      const fileKey = keys.get(e.folder) ?? null;
-      if (fileKey === null) {
-        out.push({ ...e, fileKey, state: "pending-new", refused: [] });
-        continue;
-      }
-      let answers = rowsOf(e);
-      let state = classify(answers, e.fingerprint, ownDecision(e.name));
-      if (state === "adopt") {
-        // What stands may be another caller's answer, about this definition or another.
-        answers = await deps.store.adoptTerminalApproval({ fileKey, serverName: e.name, fingerprint: e.fingerprint, decidedAt: now() }).finally(dropReads);
-        rows.set(rowKey(fileKey, e.name), answers);
-        state = classify(answers, e.fingerprint, null) as State;
-      }
-      out.push({ ...e, fileKey, state, refused: answers.filter((r) => r.decision === "rejected").map((r) => r.fingerprint) });
+      const fileKey = keys.get(e.folder)?.key;
+      if (fileKey === undefined || classify(rowsOf(e), e.fingerprint, ownDecision(e.name)) !== "adopt") continue;
+      // What stands may be another caller's answer, about this definition or another.
+      rows.set(rowKey(fileKey, e.name), await deps.store.adoptTerminalApproval({ fileKey, serverName: e.name, fingerprint: e.fingerprint, decidedAt: now() }).finally(dropReads));
     }
-    return out;
+
+    const last = await readEntries(cwd);
+    if (last === "unknown") return "unknown";
+    // Nothing below waits.
+    return last.map((e): Judged => {
+      const answers = rowsOf(e);
+      const state = classify(answers, e.fingerprint, ownDecision(e.name));
+      const of = keys.get(e.folder);
+      return { ...e, fileKey: of?.key ?? null, also: of?.also, state: state === "adopt" ? "pending-new" : state, refused: answers.filter((r) => r.decision === "rejected").map((r) => r.fingerprint) };
+    });
   }
 
   interface Read {
@@ -307,10 +319,10 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
   /** After an answer was written: a read that began before it does not know it. */
   const dropReads = (): void => reads.clear();
 
-  /** Reads the chain now, and keeps the result for a caller that takes a recent one. A failure or an unreadable file is not kept. */
-  async function readChain(cwd: string, harness: Harness): Promise<Chain> {
+  /** Reads the chain now, and keeps the result for a caller that takes a recent one. Nothing is kept of one that could not tell. */
+  async function readChain(cwd: string, harness: Harness, taskId?: string, asked?: AskedRepo): Promise<Chain> {
     const key = readKey(cwd, harness);
-    const read: Read = { chain: judge(cwd, harness), endedAt: null };
+    const read: Read = { chain: judge(cwd, harness, taskId, asked), endedAt: null };
     reads.delete(key);
     reads.set(key, read);
     if (reads.size > MAX_RECENT_READS) reads.delete(reads.keys().next().value!);
@@ -319,20 +331,20 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       return (chain = await read.chain);
     } finally {
       read.endedAt = now();
-      if (chain === "unknown" && reads.get(key) === read) reads.delete(key);
+      if ((chain === "unknown" || unjudged(chain)) && reads.get(key) === read) reads.delete(key);
     }
   }
 
-  function recentChain(cwd: string, harness: Harness, recentMs: number): Promise<Chain> {
+  function recentChain(cwd: string, harness: Harness, recentMs: number, taskId?: string): Promise<Chain> {
     const read = reads.get(readKey(cwd, harness));
     const age = read === undefined ? Infinity : read.endedAt === null ? 0 : now() - read.endedAt;
-    return read !== undefined && age >= 0 && age < recentMs ? read.chain : readChain(cwd, harness);
+    return read !== undefined && age >= 0 && age < recentMs ? read.chain : readChain(cwd, harness, taskId);
   }
 
   async function chainOf(s: ExtSession): Promise<Chain> {
     const harness = await deps.getHarness(s.harnessId);
     if (!harness) throw new ExtError("not-found", "That account no longer exists");
-    return readChain(s.cwd, harness);
+    return readChain(s.cwd, harness, s.taskId);
   }
 
   /* ── approvals a live session still has to catch up with ── */
@@ -360,28 +372,38 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
   /** What a running session must hold. Each call replaces Claude's list, so it is always the whole of it: the live copies too, or a reload would start the file's. */
   const holdList = (chain: Judged[], dynamic: Iterable<string>): string[] => [...new Set([...heldNames(chain), ...dynamic])];
 
+  /** What a running session holds now. */
+  const holdOf = (caps: CapabilitiesResult): string[] => caps.hold ?? caps.launch.disabledMcpjsonServers;
+
+  /** What the session says of itself. Asked before the files are read (`chainOf`): they may change while it answers. */
+  const askSession = (s: ExtSession) => Promise.all([s.call<CapabilitiesResult>("capabilities"), s.call<ClaudeExtOpResult<"status">>("status")]);
+
   /**
    * Sends the hold when the session has another one. Needed before anything is started by name: a name still held from before
    * its approval answers "Server not found", and one that is not held yet would start the file's unapproved copy.
    */
   async function ensureHold(s: ExtSession, caps: CapabilitiesResult, list: string[]): Promise<void> {
-    if (deps.holdSwitchedOff() || sameNames(list, caps.hold ?? caps.launch.disabledMcpjsonServers)) return;
+    if (deps.holdSwitchedOff() || sameNames(list, holdOf(caps))) return;
     await s.call("hold", { disabledMcpjsonServers: list });
   }
 
   /** Whether `name` may be started in this session now, after sending the hold that goes with it. */
   async function mayStart(s: ExtSession, name: string): Promise<true | string> {
+    const [caps, rows] = await askSession(s);
     const chain = await chainOf(s);
     // Not even for a server that is the user's own: which definition the name gives cannot be told.
     if (chain === "unknown") return UNREADABLE;
-    const caps = await s.call<CapabilitiesResult>("capabilities");
+    const noKeys = unjudged(chain);
     if (chain.some((e) => e.name === name && e.state !== "approved")) {
       // The user's own server of that name runs while the project's is held, and the hold keeps it that way.
-      const row = (await s.call<ClaudeExtOpResult<"status">>("status")).find((r) => r.name === name);
+      const row = rows.find((r) => r.name === name);
       const usersOwn = row?.scope === "user" || row?.scope === "local";
-      if (!usersOwn || deps.holdSwitchedOff()) return `The definition of "${name}" in this repository's .mcp.json is not approved. Look at it and approve it first.`;
+      const held = !deps.holdSwitchedOff() && (!noKeys || holdOf(caps).includes(name));
+      if (!usersOwn || !held) return noKeys ? `${NO_REPOSITORY} Try again.` : `The definition of "${name}" in this repository's .mcp.json is not approved. Look at it and approve it first.`;
     }
-    await ensureHold(s, caps, holdList(chain, caps.dynamic.map((d) => d.name)));
+    // Which of the files' servers are approved is not known then, and a hold that names them all would switch those off. What the
+    // session holds already stays held, and the name is in none of the files or among those.
+    if (!noKeys) await ensureHold(s, caps, holdList(chain, caps.dynamic.map((d) => d.name)));
     return true;
   }
 
@@ -396,11 +418,13 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
   async function reconcile(s: ExtSession, userAsked: boolean, only?: Ask): Promise<{ waiting: string[] }> {
     const sessions = deps.sessions();
     if (sessions.turnOpen(s)) return { waiting: [] };
-    const [caps, rows, chain] = await Promise.all([s.call<CapabilitiesResult>("capabilities"), s.call<ClaudeExtOpResult<"status">>("status"), chainOf(s)]);
-    // A file that cannot be read says nothing about what runs already.
-    if (chain === "unknown") return { waiting: [] };
     const live = s.kind === "live" && s.taskId !== undefined;
     const stored = live ? (await readAsks()).filter((a) => a.task === s.taskId) : [];
+    const [caps, rows] = await askSession(s);
+    const chain = await chainOf(s);
+    // A file that cannot be read, or one of a repository git could not name, says nothing about what runs already, and every
+    // answer still to be carried out is kept for the next time.
+    if (chain === "unknown" || unjudged(chain)) return { waiting: [] };
     const asks = only === undefined ? stored : live ? stored.filter((a) => a.name === only.name) : [only];
     const ours = (name: string): boolean => only === undefined || name === only.name;
     const askOf = (e: Judged): Ask | undefined => asks.find((a) => a.rejected !== true && a.name === e.name && a.fingerprint === e.fingerprint);
@@ -504,7 +528,11 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       // Before the answer, so a core that ends in between still knows which session to carry it out in.
       await editAsks((list) => [...list.filter((x) => x.task !== task || x.name !== a.name), ask]);
     }
-    await deps.store.setApproval({ fileKey: entry.fileKey, serverName: a.name, fingerprint: a.fingerprint, decision, source: "agetor", decidedAt: now() }).finally(dropReads);
+    const row = { serverName: a.name, fingerprint: a.fingerprint, decision, source: "agetor" as const, decidedAt: now() };
+    // The repository's first: it counts for the folder too, so a core that ends in between has lost nothing.
+    for (const fileKey of decision === "rejected" && entry.also !== undefined ? [entry.also, entry.fileKey] : [entry.fileKey]) {
+      await deps.store.setApproval({ ...row, fileKey }).finally(dropReads);
+    }
     try {
       await inTurn(keyOf(s), () => reconcile(s, true, ask));
     } catch (err) {
@@ -518,8 +546,8 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     forgetRecent: dropReads,
 
     async chainFor(cwd, harness, o) {
-      const chain = await (o?.recentMs === undefined ? readChain(cwd, harness) : recentChain(cwd, harness, o.recentMs));
-      return chain === "unknown" ? chain : chain.map(({ refused: _refused, ...e }) => e);
+      const chain = await (o?.recentMs === undefined ? readChain(cwd, harness, o?.taskId, o?.asked) : recentChain(cwd, harness, o.recentMs, o.taskId));
+      return chain === "unknown" ? chain : chain.map(({ refused: _refused, also: _also, ...e }) => e);
     },
     approve: (scope, a) => answer(scope, a, "approved"),
     reject: (scope, a) => answer(scope, a, "rejected"),
@@ -527,8 +555,10 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
 
     guardSession: (s) => inTurn(keyOf(s), async () => {
       if (deps.holdSwitchedOff()) return;
-      const [caps, chain] = await Promise.all([s.call<CapabilitiesResult>("capabilities"), chainOf(s)]);
+      const caps = await s.call<CapabilitiesResult>("capabilities");
+      const chain = await chainOf(s);
       if (chain === "unknown") throw new ExtError("ext-not-trusted", `${UNREADABLE} Nothing was reloaded.`);
+      if (unjudged(chain)) throw new ExtError("ext-not-trusted", `${NO_REPOSITORY} Nothing was reloaded; try again.`);
       if (caps.launch.strict) {
         throw new ExtError("ext-not-trusted", strictReasonOf(caps.launch) === null
           // Nothing Agetor did, and a restart would start it the same way.

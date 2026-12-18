@@ -88,13 +88,13 @@ interface Bare {
   run(runId: string, msgId: string | null, extra?: { continuation?: boolean; msgIds?: string[] }): { agent: ReturnType<Session["addRun"]>["agent"]; entry: ReturnType<Session["addRun"]>["entry"]; chunks: Array<{ stream: string; data: string; uuid?: string }>; settled: () => boolean; code: () => number | undefined };
 }
 
-function bare(replay: boolean, taskId?: string): Bare {
+function bare(replay: boolean, taskId?: string, hostId = "0123456789ab"): Bare {
   const cwd = realpathSync(mkdtempSync(path.join(ROOT, "w-")));
   const sessionId = crypto.randomUUID();
   const file = jsonlPathFor(cwd, sessionId, CONFIG);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, "");
-  const session = new driver.SdkSession({ taskId: taskId ?? `bare-${sessionId}`, hostId: "0123456789ab", harnessId: "claude-code", cwd, sessionId, readConfigDir: CONFIG, replay, parkAt: 0, seen: new Set() });
+  const session = new driver.SdkSession({ taskId: taskId ?? `bare-${sessionId}`, hostId, harnessId: "claude-code", cwd, sessionId, readConfigDir: CONFIG, replay, parkAt: 0, seen: new Set() });
   opened.push(session);
   return {
     session,
@@ -911,7 +911,9 @@ describe.skipIf(WINDOWS_SKIP)("M19: a restart while a swap's held message still 
 
 // S53: a Stop settles a run only once the agent is verified gone. `released` and a dead host prove neither.
 describe.skipIf(WINDOWS_SKIP)("S53: a Stop is not over while the agent is not verified gone", () => {
-  const HOST = "0123456789ab"; // the bare session's host
+  // A host of its own for each test: a session removes the files of its gone host later, when the next test has written its own.
+  let HOST = "";
+  beforeEach(() => void (HOST = crypto.randomUUID().replaceAll("-", "").slice(0, 12)));
   const hostFile = (ext: "log" | "json") => path.join(DATA, "hosts", `${HOST}.${ext}`);
   const mine: Array<ReturnType<typeof Bun.spawn>> = [];
   afterEach(() => {
@@ -942,7 +944,7 @@ describe.skipIf(WINDOWS_SKIP)("S53: a Stop is not over while the agent is not ve
     driver.__setLeftoverWaitForTest({ unverifiedWaitMs: 100, retryMs: 100 });
     const agent = await sleeper();
     logAgent(agent);
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     const r = b.run("run-s53-dead", id());
     r.entry.stopRequested = true;
     const gone = (b.session as unknown as { onGone(): Promise<void> }).onGone();
@@ -964,7 +966,7 @@ describe.skipIf(WINDOWS_SKIP)("S53: a Stop is not over while the agent is not ve
       taskId: "t", runId: "run-s53-rel", host: { pid: host.pid, start: host.start, cmd: host.cmd },
       agent: { pid: agent.pid, start: agent.start, cmd: "claude --recorded" }, driver: { v: 1 },
     }), { mode: 0o600 });
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     const r = b.run("run-s53-rel", id());
     await b.session.stopRun(r.entry);
     expect({ settled: r.settled(), said: statuses(r.chunks).join("\n").includes("may still be working") }).toEqual({ settled: false, said: true });

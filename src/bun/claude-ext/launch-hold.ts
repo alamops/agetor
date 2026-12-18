@@ -7,16 +7,14 @@
 import { EXT_MIN_CLAUDE, type CapabilitiesResult, type StrictReason } from "../../shared/claude-ext.ts";
 import { cliVersionSatisfies, parseCliVersion } from "../../shared/cli-version.ts";
 import type { Harness } from "../../shared/types.ts";
-import { heldNames, pendingServers } from "./approvals.ts";
+import { heldNames, pendingServers, unjudged } from "./approvals.ts";
 import { stillDuplicate } from "./census.ts";
-import type { Approvals, Census, ConfigRead, LaunchHold } from "./types.ts";
+import type { Approvals, AskedRepo, Census, ConfigRead, LaunchHold } from "./types.ts";
 
 /** How long a first launch waits for the duplicate-connector check. */
 const CENSUS_WAIT_MS = 8_000;
 /** How long a launch waits for the version of the `claude` it starts, asked only when something would be held. */
 const VERSION_WAIT_MS = 5_000;
-/** A wait longer than this makes the files read before it old. */
-const OLD_AFTER_MS = 100;
 
 const OFF_VALUES = new Set(["0", "false", "off", "no"]);
 
@@ -59,8 +57,6 @@ export interface LaunchHoldDeps {
   askVersion(harness: Harness): Promise<string | null>;
   censusWaitMs?: number;
   versionWaitMs?: number;
-  /** Milliseconds that only go forward. */
-  clock?: () => number;
   log?: (line: string) => void;
 }
 
@@ -84,7 +80,6 @@ function whereFrom(err: unknown): string {
 
 export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Promise<LaunchHold> {
   const log = deps.log ?? ((line) => console.warn(line));
-  const clock = deps.clock ?? (() => performance.now());
   let offLogged = false;
 
   /**
@@ -101,7 +96,6 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
 
   /** The connectors to hide. Missing one costs a duplicate, so a check that fails or is late never holds a launch up. */
   async function deniedConnectors(a: LaunchHoldInput): Promise<string[]> {
-    if (a.census === "none") return [];
     let record = await deps.census.stored(a.harness.id);
     // `checkedAt` 0: found on a live session, and no check has run yet.
     if (a.census === "run" && !record?.checkedAt) {
@@ -113,7 +107,7 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
     if (!record || record.hidden.length === 0) return [];
     // Only for a plugin this session loads: one enabled in another repository, or removed from a terminal since the check,
     // would leave the session with neither copy. Nor for a plugin whose server has moved to another address since.
-    const here = await deps.config.readPluginServersOnDisk(a.harness, a.cwd);
+    const here = await deps.config.readPluginServersOnDisk(a.harness, a.cwd, a.taskId);
     return [...new Set(record.hidden.filter((h) => here.some((p) => stillDuplicate(h, p))).map((h) => h.connector))];
   }
 
@@ -124,18 +118,22 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
       return { settings: {}, strict: false, pending: [], reason: "switched-off" };
     }
     let holds: "yes" | "too-old" | "unknown" | undefined;
-    let denied: string[] | undefined;
-    // What is returned comes from files read after the last wait: a server added to one meanwhile would start unapproved.
-    // Each round that starts over has settled one of the two questions above, so there are three at most.
+    let denied: string[] | undefined = a.census === "none" ? [] : undefined;
+    // What is returned comes from files read after the last wait, however short that was: a server added to one meanwhile would
+    // start unapproved. Each round that starts over has settled one of the two questions above, so there are three at most.
+    const asked: AskedRepo = {};
     for (;;) {
-      const chain = await deps.approvals.chainFor(a.cwd, a.harness);
-      const readAt = clock();
+      const chain = await deps.approvals.chainFor(a.cwd, a.harness, { taskId: a.taskId, asked });
+      let waited = false;
       if (chain === "unknown") return { settings: {}, strict: true, pending: [], reason: "unreadable" };
+      // git could not say whose servers these are, and nothing Agetor keeps says it. Held by name, the ones the user approved
+      // would be off with nobody told; `error` is the reason the task shows, and a restart from the app asks again.
+      if (unjudged(chain)) return { settings: {}, strict: true, pending: [], reason: "error" };
       const held = heldNames(chain);
       if (held.length > 0) {
         if (holds === undefined) {
           holds = await canHold(a.harness);
-          if (clock() - readAt > OLD_AFTER_MS) continue;
+          waited = true;
         }
         if (holds !== "yes") {
           // `error` is the reason of a check that could not be made: Agetor could not tell which servers may start.
@@ -144,8 +142,9 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
       }
       if (denied === undefined) {
         denied = await deniedConnectors(a);
-        if (clock() - readAt > OLD_AFTER_MS) continue;
+        waited = true;
       }
+      if (waited) continue;
       const settings: LaunchHold["settings"] = {};
       if (held.length > 0) settings.disabledMcpjsonServers = held;
       if (denied.length > 0) settings.deniedMcpServers = denied.map((serverName) => ({ serverName }));

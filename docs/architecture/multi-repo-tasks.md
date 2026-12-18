@@ -685,7 +685,9 @@ subdirectory selections under one root are not serialized against each other.)
   task's row, never from the caller (`sessionRoot`), and answers with what the
   session loads there (the account's and the root folder's own) plus the
   repository's project skills, which Claude finds as it works in that folder;
-  a repository's own commands, servers and plugins are not listed. For a
+  a repository's own commands, servers and plugins are not listed. Before
+  there is a task, New Task and the issue dialog send `multiRepo=1` instead and
+  get the same kind of answer, with the data folder standing in for the root. For a
   CLI-token caller the root is read through the caller's loader too (D24).
   For Claude, what its own files keep per repository (local MCP servers,
   `local` and `project` plugins) is looked up under the source repository for

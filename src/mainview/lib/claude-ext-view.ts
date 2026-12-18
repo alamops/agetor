@@ -77,33 +77,40 @@ export function serverStatusView(row: Pick<ServerRow, "status" | "project" | "vi
   return STATUS_VIEW[row.status];
 }
 
-/* ── The manager's button ───────────────────────────────────────────────── */
+/* ── The signs of what waits for the user ───────────────────────────────── */
 
-export interface ManagerBadge {
-  count: number;
-  tone: "warning" | "muted";
+/** On the manager's button, for a session of an older host. */
+export const RESTART_TO_MANAGE = "Restart session to manage";
+
+export interface ManagerSigns {
+  /** How many things need the user. Above 0: the notice shows, and so does the dot on the Conversation tab seen from another one. */
+  waiting: number;
+  /** On the manager's button: what waits, as a warning; else the servers that are just not connected, muted; else none. The two are never added up. */
+  badge: { count: number; tone: "warning" | "muted" } | null;
+  /** The button's tooltip. Its accessible name is fixed text, not this. */
+  title: string;
 }
 
 /**
- * The count on the run panel's button: what waits for the user, as a warning; else the servers that are just not connected,
- * muted; else none. The two are never added up.
+ * Everything that tells the user something waits in the extensions, from one reading of the overview: the notice on the
+ * Conversation tab, the dot on that tab, and the count and the tooltip of the button. They are decided together so that none of
+ * them can be quiet about what another one shows.
  */
-export function managerBadge(overview: Overview | null): ManagerBadge | null {
-  if (!overview || !overview.supported) return null;
-  const waiting = overview.attention.length + overview.pending.length + overview.asks.length + overview.waitingChanges;
-  if (waiting > 0) return { count: waiting, tone: "warning" };
-  return overview.quiet > 0 ? { count: overview.quiet, tone: "muted" } : null;
+export function managerSigns(o: Overview | null): ManagerSigns {
+  const title = o && !o.supported ? RESTART_TO_MANAGE : "MCP servers, plugins and skills";
+  if (!o) return { waiting: 0, badge: null, title };
+  // Servers that run without approval, a session without servers and a useful restart are one box of the notice: often one is why the other is there.
+  const trouble = Math.max(o.violations.length, o.strict !== null || (o.restart !== null && o.session === "live") ? 1 : 0);
+  const waiting = trouble + o.attention.length + o.pending.length + o.asks.length + o.waitingChanges;
+  const quiet = o.supported ? o.quiet : 0;
+  const badge = waiting > 0 ? { count: waiting, tone: "warning" as const } : quiet > 0 ? { count: quiet, tone: "muted" as const } : null;
+  if (!o.supported || !badge) return { waiting, badge, title };
+  return { waiting, badge, title: `${title}: ${badge.count} ${
+    waiting > 0 ? (waiting === 1 ? "thing needs you" : "things need you") : quiet === 1 ? "server is not connected" : "servers are not connected"
+  }` };
 }
 
-/** The button's tooltip. Its accessible name is fixed text, not this. */
-export function managerButtonTitle(overview: Overview | null): string {
-  if (overview && !overview.supported) return "Restart session to manage";
-  const title = "MCP servers, plugins and skills";
-  const badge = managerBadge(overview);
-  if (!badge) return title;
-  if (badge.tone === "warning") return `${title}: ${badge.count} ${badge.count === 1 ? "thing needs" : "things need"} you`;
-  return `${title}: ${badge.count} ${badge.count === 1 ? "server is" : "servers are"} not connected`;
-}
+export const managerButtonTitle = (overview: Overview | null): string => managerSigns(overview).title;
 
 /* ── Where a change can be kept ─────────────────────────────────────────── */
 

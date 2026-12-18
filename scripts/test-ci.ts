@@ -40,6 +40,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/opencode-server-adopt.test.ts": 70,
   "src/bun/opencode-server-restart.test.ts": 70,
   "src/bun/opencode-server-direct.test.ts": 29,
+  "src/shared/claude-ext.test.ts": 29,
   "src/bun/remote/it/revoke.it.test.ts": 29,
   "src/cli/tui/Dashboard.test.tsx": 29,
   "src/bun/server-remote-access.test.ts": 25,
@@ -98,7 +99,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   // The extensions manager. Real helper sessions and hosts on the Claude stub first, then the files that only run `claude` subcommands
   // of the stub, git or the disclaimed tools.
   // The integration files were timed several times: the slowest run counts.
-  "src/bun/claude-ext/it-launch.test.ts": 55,
+  "src/bun/claude-ext/it-launch.test.ts": 65,
   "src/bun/claude-ext/it-live-session.test.ts": 50,
   "src/bun/claude-ext/it-account.test.ts": 49,
   "src/bun/claude-ext/it-propagate.test.ts": 32,
@@ -111,7 +112,13 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/claude-ext/session.test.ts": 6,
   "src/bun/claude-ext/skills.test.ts": 15,
   "src/bun/claude-ext/config-read.test.ts": 10,
-  "src/bun/claude-ext/claude-cli.test.ts": 10,
+  "src/bun/claude-ext/claude-cli.test.ts": 17,
+  "src/bun/claude-ext/server-edit-orphans.test.ts": 15,
+  "src/bun/claude-ext/git-unknown.test.ts": 14,
+  "src/bun/claude-trust.git.test.ts": 8,
+  "src/bun/claude-ext/servers.test.ts": 5,
+  "src/bun/claude-ext/server-edit-journal.test.ts": 3,
+  "src/bun/claude-ext/approvals.test.ts": 3,
   "src/bun/claude-ext/rules.test.ts": 8,
   "src/bun/claude-ext/plugins.test.ts": 6,
   "src/bun/claude-ext/settings-edit.test.ts": 5,
