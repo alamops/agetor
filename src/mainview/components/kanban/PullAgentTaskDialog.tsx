@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertCircle, Info, Loader2, MessageSquareReply, ScanSearch } from "lucide-react";
+import { AlertCircle, Info, Loader2, MessageSquareReply, MessagesSquare, ScanSearch, Wrench } from "lucide-react";
 import { Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
@@ -7,11 +7,14 @@ import { Field, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { useConfirm } from "@/components/ui/confirm";
 import {
   buildPullAgentPrompt,
+  canAgentAct,
   canAgentPost,
+  purposeChangesCode,
   pullAgentBaseRef,
   pullAgentTaskTitle,
   pullRef,
   type PullAgentComment,
+  type PullAgentFailedCheck,
   type PullAgentPull,
   type PullAgentPurpose,
 } from "@/lib/pull-agent-prompt";
@@ -34,6 +37,10 @@ export interface PullAgentTaskContext {
   pull: PullAgentPull;
   /** The comment to answer (`reply` only). */
   comment?: PullAgentComment | null;
+  /** The checks that failed (`fix-checks` only). */
+  failedChecks?: PullAgentFailedCheck[] | null;
+  /** The open review threads (`address-reviews` only). */
+  threads?: PullAgentComment[] | null;
 }
 
 interface Props {
@@ -56,7 +63,16 @@ export function isMissingBaseRef(error: unknown, ref: string): boolean {
 /** The identity of a launch: a new value re-seeds the prompt and resets the draft. */
 function contextKey(c: PullAgentTaskContext | null): string {
   if (!c) return "";
-  return [c.purpose, c.path, c.pull.repo, c.pull.number, c.comment?.kind ?? "", c.comment?.id ?? ""].join("\u0000");
+  return [
+    c.purpose,
+    c.path,
+    c.pull.repo,
+    c.pull.number,
+    c.comment?.kind ?? "",
+    c.comment?.id ?? "",
+    (c.failedChecks ?? []).map((f) => f.name).join(","),
+    (c.threads ?? []).map((t) => t.id).join(","),
+  ].join("\u0000");
 }
 
 /**
@@ -72,6 +88,20 @@ function contextKey(c: PullAgentTaskContext | null): string {
  * worktree, and `existingBranch` refuses a branch another task holds. A fork
  * PR starts on the base branch and the prompt tells the agent how to fetch it.
  */
+const PURPOSE_HEADINGS: Record<PullAgentPurpose, string> = {
+  review: "Review with Agetor",
+  reply: "Reply with Agetor",
+  "fix-checks": "Fix checks with Agetor",
+  "address-reviews": "Address comments with Agetor",
+};
+
+const PURPOSE_ICONS: Record<PullAgentPurpose, typeof ScanSearch> = {
+  review: ScanSearch,
+  reply: MessageSquareReply,
+  "fix-checks": Wrench,
+  "address-reviews": MessagesSquare,
+};
+
 export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManagePipelines, onManageAgents }: Props) {
   const launch = useTaskLaunch(open, { withPipelines: true });
   const confirm = useConfirm();
@@ -90,7 +120,8 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
 
   const key = contextKey(context);
   const purpose = context?.purpose ?? "review";
-  const postable = !!context && canAgentPost(context.pull.provider);
+  const changesCode = purposeChangesCode(purpose);
+  const postable = !!context && canAgentAct(purpose, context.pull);
   const startRef = context ? pullAgentBaseRef(context.pull) : "";
 
   // `@` file references list the PR's head (the base branch for a fork, which
@@ -123,7 +154,14 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
   // Seed (and re-seed when the post switch flips) while the user hasn't edited it.
   useEffect(() => {
     if (!open || !context || promptDirty) return;
-    setPrompt(buildPullAgentPrompt({ purpose: context.purpose, pull: context.pull, comment: context.comment, post }));
+    setPrompt(buildPullAgentPrompt({
+      purpose: context.purpose,
+      pull: context.pull,
+      comment: context.comment,
+      failedChecks: context.failedChecks,
+      threads: context.threads,
+      post,
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, key, post, promptDirty]);
 
@@ -222,10 +260,28 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
   useSubmitShortcut(contentRef, () => void submit(), canSubmit);
 
   const abbrev = context?.pull.provider === "gitlab" ? "MR" : "PR";
-  const heading = purpose === "review" ? "Review with Agetor" : "Reply with Agetor";
-  const HeadingIcon = purpose === "review" ? ScanSearch : MessageSquareReply;
+  const heading = PURPOSE_HEADINGS[purpose];
+  const HeadingIcon = PURPOSE_ICONS[purpose];
   const postId = `${uid}-post`;
-  const postLabel = purpose === "review" ? `Post the review on the ${abbrev}` : `Post the reply on the ${abbrev}`;
+  const postLabel =
+    purpose === "review"
+      ? `Post the review on the ${abbrev}`
+      : purpose === "reply"
+        ? `Post the reply on the ${abbrev}`
+        : `Push the commits to the ${abbrev}'s branch`;
+  const postHint = !context
+    ? ""
+    : !postable
+      ? changesCode
+        ? `The ${abbrev} comes from a fork, so the agent commits and leaves the push to you.`
+        : `The agent can't post on ${context.pull.provider === "gitlab" ? "GitLab" : "Bitbucket"}: it ends with the text for you to post.`
+      : changesCode
+        ? post
+          ? `The agent pushes to ${context.pull.headRef} (never a force-push)${purpose === "address-reviews" && canAgentPost(context.pull.provider) ? " and answers each thread as you with the GitHub CLI (gh)" : ""}.`
+          : "The agent commits in its worktree and ends with how to push."
+        : post
+          ? `The agent posts it as you with the GitHub CLI (gh)${purpose === "review" ? ", as a comment, never an approval" : ""}.`
+          : "The agent ends with the text for you to read and post.";
 
   return (
     <Dialog
@@ -279,6 +335,12 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
                       <span className="font-mono">origin/{context.pull.baseRef}</span> and the agent fetches the {abbrev}'s
                       head itself.
                     </>
+                  ) : changesCode ? (
+                    <>
+                      Runs in its own worktree at the {abbrev}'s head (
+                      <span className="font-mono">origin/{context.pull.headRef}</span>). The agent changes code and
+                      commits; it pushes only when you turn that on below.
+                    </>
                   ) : (
                     <>
                       Runs in its own worktree at the {abbrev}'s head (
@@ -287,6 +349,36 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
                     </>
                   )}
                 </Notice>
+
+                {purpose === "fix-checks" && context.failedChecks && context.failedChecks.length > 0 && (
+                  <div data-testid="pull-agent-failed-checks" className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-xs">
+                    <div className="mb-1 font-medium text-danger">
+                      {context.failedChecks.length} failing check{context.failedChecks.length === 1 ? "" : "s"}
+                    </div>
+                    <ul className="space-y-0.5 text-foreground">
+                      {context.failedChecks.map((c) => <li key={c.name} className="truncate font-mono">{c.name}</li>)}
+                    </ul>
+                  </div>
+                )}
+
+                {purpose === "address-reviews" && context.threads && (
+                  <div data-testid="pull-agent-threads" className="rounded-md border border-border/60 bg-card px-3 py-2 text-xs">
+                    <div className="mb-1 font-medium">
+                      {context.threads.length} open review thread{context.threads.length === 1 ? "" : "s"}
+                    </div>
+                    <ul className="space-y-1">
+                      {context.threads.slice(0, 6).map((t) => (
+                        <li key={t.id} className="truncate text-muted-foreground">
+                          <span className="font-medium text-foreground">{t.author ?? "unknown"}</span>
+                          {t.path && <span className="font-mono"> {t.path}{t.lineLabel ? `:${t.lineLabel}` : ""}</span>}
+                          {" — "}
+                          {t.body.split("\n")[0]}
+                        </li>
+                      ))}
+                      {context.threads.length > 6 && <li className="text-muted-foreground">and {context.threads.length - 6} more</li>}
+                    </ul>
+                  </div>
+                )}
 
                 {purpose === "reply" && context.comment && (
                   <div data-testid="pull-agent-comment" className="rounded-md border border-border/60 bg-card px-3 py-2 text-xs">
@@ -338,11 +430,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
                     />
                   </div>
                   <p id={fieldDescriptionId(postId)} className="text-2xs text-muted-foreground">
-                    {!postable
-                      ? `The agent can't post on ${context.pull.provider === "gitlab" ? "GitLab" : "Bitbucket"}: it ends with the text for you to post.`
-                      : post
-                        ? `The agent posts it as you with the GitHub CLI (gh)${purpose === "review" ? ", as a comment, never an approval" : ""}.`
-                        : "The agent ends with the text for you to read and post."}
+                    {postHint}
                     {promptDirty && " The prompt was edited, so this switch no longer changes it."}
                   </p>
                 </Field>
