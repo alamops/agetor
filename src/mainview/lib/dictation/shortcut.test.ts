@@ -1576,6 +1576,10 @@ describe("Space toggles voice mode in an empty dictation field", () => {
     const rig = install(f);
     rig.win.fire("keydown", space());
     expect(rig.win.fire("keydown", space({ repeat: true })).prevented).toBe(true);
+    // A modifier pressed and released meanwhile does not let the next repeats through.
+    rig.win.fire("keydown", keyEv({ key: "Shift", metaKey: false, shiftKey: true }));
+    rig.win.fire("keyup", keyEv({ key: "Shift", metaKey: false }));
+    expect(rig.win.fire("keydown", space({ repeat: true })).prevented).toBe(true);
     rig.win.fire("keyup", space());
     // A plain repeat with nothing acted on is a space like any other (here: the field is not empty).
     f.value = "x";

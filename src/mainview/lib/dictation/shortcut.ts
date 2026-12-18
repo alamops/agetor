@@ -136,6 +136,8 @@ function isSpaceToggle(e: KeyboardEvent): boolean {
   return e.key === " " && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeKey(e);
 }
 
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn"]);
+
 const KINDS: readonly DictationFieldKind[] = ["prose", "title", "search"];
 
 /** The kind T7 marked on a field with `data-dictation-kind`, or null for an unmarked element. */
@@ -179,7 +181,8 @@ export function installDictationShortcut(
     // A fresh press of any key means D is not what the user is holding any more (WebKit sends no keyup for D while Cmd is down).
     if (!e.repeat) {
       dHeld = false;
-      spaceHeld = false;
+      // A modifier pressed while Space is held does not stop its repeats, so only another real key ends `spaceHeld`.
+      if (!MODIFIER_KEYS.has(e.key)) spaceHeld = false;
     }
     if (e.repeat && spaceHeld && e.key === " ") {
       e.preventDefault();
