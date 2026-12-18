@@ -39,6 +39,7 @@ import type { DictationFieldKind } from "../../../shared/dictation.ts";
 import { isMacPlatform, type PlatformNavigator } from "../platform.ts";
 import {
   cancelDictation,
+  finishDictationForSubmit,
   isDictationActive,
   isDictationCancellable,
   notifyWindowBlur,
@@ -50,6 +51,7 @@ import {
 import { trackComposition } from "./composition.ts";
 import { dictationOwnsEscape, yieldEscapeToLayerAbove } from "./escape-layer.ts";
 import { getDictationSnapshot, isDictationEnabled } from "./store.ts";
+import { isImeKey } from "../ime-key.ts";
 
 /** The slice of a KeyboardEvent the predicate reads. */
 export interface DictationShortcutEvent {
@@ -91,6 +93,28 @@ export function dictationShortcutAction(
     if (e.key === (mac ? "Meta" : "Control")) return "up";
   }
   return null;
+}
+
+/**
+ * Press Enter again in `field` once the dictated words are in it: after React has committed them (a macrotask later), and
+ * only if the field still has focus and takes input. The page's own Enter handlers run first; if none of them took the key,
+ * the browser's default is done by hand, since a dispatched event has none: a new line in a text area, the form's submit
+ * for an input.
+ */
+function replayEnter(field: HTMLTextAreaElement | HTMLInputElement, init: KeyboardEventInit, doc: Document, win: Window): void {
+  win.setTimeout(() => {
+    if (!field.isConnected || doc.activeElement !== field || field.disabled || field.readOnly) return;
+    const Ctor = ((doc.defaultView ?? win) as Window & typeof globalThis).KeyboardEvent;
+    const ev = new Ctor("keydown", { ...init, bubbles: true, cancelable: true });
+    field.dispatchEvent(ev);
+    if (ev.defaultPrevented || init.metaKey || init.ctrlKey || init.altKey) return;
+    if (field.tagName === "TEXTAREA") {
+      try { doc.execCommand("insertText", false, "\n"); } catch { /* refused: the Enter was still delivered */ }
+    } else {
+      const form = (field as HTMLInputElement).form;
+      try { form?.requestSubmit(); } catch { /* no submit button the form accepts */ }
+    }
+  }, 0);
 }
 
 /** The chord's keys, ignoring the repeat flag (a repeat is not a press, but it must not leak). */
@@ -151,6 +175,21 @@ export function installDictationShortcut(
         yieldEscapeToLayerAbove(doc);
       }
       return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.repeat && !isImeKey(e)) {
+      // Enter in the field being dictated into: the words spoken so far go in first, then the Enter does what it does
+      // (sends the message) and dictation is over. Shift+Enter is a new line, as ever.
+      const field = (e.target ?? null) as Element | null;
+      const done = finishDictationForSubmit(field);
+      if (done && field) {
+        e.preventDefault();
+        e.stopPropagation();
+        const init: KeyboardEventInit = { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey };
+        void done.then((ok) => {
+          if (ok) replayEnter(field as HTMLTextAreaElement | HTMLInputElement, init, doc, win);
+        });
+        return;
+      }
     }
     if (e.repeat && dHeld && isLetterD(e)) {
       // The chord was acted on and D is still down: whatever the modifiers now are, this repeat is not a letter to type.
