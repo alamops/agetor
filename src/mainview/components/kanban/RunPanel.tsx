@@ -2123,9 +2123,11 @@ function RunPanelBody({
           const next = [...mapped, ...eventsRef.current];
           eventsRef.current = next;
           setEvents(next);
-          // A JSONL snapshot stands in for every main row of its runs, so it
-          // would hide the older rows just fetched: show the stored rows instead.
-          if (rebuiltMaskRef.current && mapped.some((ev) => !ev.subagentId && rebuiltMaskRef.current!.runIds.has(ev.runId))) {
+          // A JSONL snapshot stands in for every main row of its runs but
+          // `status` (kept beside it), so it would hide the older rows just
+          // fetched: show the stored rows instead. A page of status rows only
+          // keeps the snapshot.
+          if (rebuiltMaskRef.current && mapped.some((ev) => !ev.subagentId && ev.stream !== "status" && rebuiltMaskRef.current!.runIds.has(ev.runId))) {
             clearRebuilt();
             setRebuildNote(null);
           }
