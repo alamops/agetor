@@ -253,7 +253,7 @@ test.describe("edit task details in the backlog", () => {
       const panel = page.locator("aside").last();
       await expect(panel.locator("textarea").first()).toBeVisible();
       // The Task details disclosure is collapsed by default; open it.
-      await panel.getByText("Task details", { exact: true }).click();
+      await panel.getByRole("tab", { name: "Details" }).click();
       const editButton = panel.locator('[data-testid="task-details-edit"]');
       await expect(editButton).toBeVisible();
       await editButton.click();

@@ -94,6 +94,13 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
     why: "compares Claude config directories (account folders) with a harness's",
     sites: ['import { closeSync, createReadStream, readSync, realpathSync } from "node:fs";', "try { return realpathSync(p); } catch { return path.resolve(p); }"],
   },
+  "src/bun/git-helper.ts": {
+    why: "compares Apple's trusted /usr/bin/git canonical path to reject a planted git, never a task's directory",
+    sites: [
+      'import { existsSync, realpathSync } from "node:fs";',
+      "return realpathSync(resolvedPath) === realpathSync(TRUSTED_MACOS_GIT_BIN);",
+    ],
+  },
   "src/bun/agent-status.ts": {
     why: "resolves the agent's own binary path",
     sites: ['import { existsSync, realpathSync, statSync } from "node:fs";', "real = realpathSync(binPath);"],

@@ -1,0 +1,156 @@
+# Publishes the Linux assets for package.json's version from Linux runners.
+#
+#   Actions → Release Linux → Run workflow
+#
+# or, when only git-push credentials are available, push a throwaway tag
+# (`bun run release` does this for you from macOS):
+#
+#   git tag linux-build-1.2.4 && git push origin linux-build-1.2.4
+#
+# The release tag is `v<package.json version>`. One job per CPU (x64 on
+# ubuntu-latest, arm64 on ubuntu-24.04-arm) builds the desktop app (installer,
+# updater bundle and manifest) and the standalone CLI, checks the app layout
+# (`scripts/verify-release.ts --linux-bundle`) and the CLI checksum, and starts
+# the packaged app under a virtual display to prove it boots and serves its
+# API. A single publish job then adds every Linux asset to that release.
+# upload-release.ts replaces only the asset names this build produces, so the
+# macOS and Windows assets on the same release are preserved.
+#
+# The build is unsigned; Linux has no notarization. docs/architecture/linux.md.
+name: Release Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag to build (must match package.json version)
+        required: true
+        default: main
+        type: string
+  push:
+    tags:
+      - "linux-build-*"
+
+permissions:
+  contents: read
+
+env:
+  REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
+
+jobs:
+  # Resolve the requested branch or tag once, so both builds and the publish job use the same commit (and so the
+  # version upload-release.ts reads from package.json is the version that was built), even if the branch moves.
+  resolve:
+    name: resolve ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.arch }})
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck and lint
+        if: matrix.arch == 'x64'
+        run: |
+          bun run typecheck
+          bun run lint:async
+
+      - name: Build the Linux app, updater and CLI
+        run: |
+          bun run build:linux
+          bun run build:cli
+
+      - name: Verify the Linux app layout
+        run: bun scripts/verify-release.ts --linux-bundle artifacts-linux/stable-linux-${{ matrix.arch }}-Agetor.tar.zst --channel stable
+
+      - name: Verify the CLI checksum
+        working-directory: artifacts-linux
+        run: |
+          sha256sum -c agetor-linux-${{ matrix.arch }}.sha256
+          sha256sum -c core-worker.js.sha256
+
+      # The app needs WebKitGTK 4.1 (and the tray its AppIndicator library), which every
+      # supported desktop ships; the runner does not, so the smoke test installs them.
+      - name: Start the packaged app (smoke test)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-0 libayatana-appindicator3-1 xvfb zstd
+          bun scripts/linux-smoke.ts artifacts-linux/stable-linux-${{ matrix.arch }}-Agetor.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: artifacts-linux/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Shared with Release Windows: the two publishers replace the same shared assets (core-worker.js, install.sh),
+    # so they take turns rather than race. Never cancelled, so a queued publish still runs.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      # Both builds write core-worker.js, install.sh and their checksums from the same commit, so the copies are identical.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          path: artifacts-linux/
+          merge-multiple: true
+
+      - name: Publish release assets
+        run: |
+          ls -la artifacts-linux
+          bun scripts/upload-release.ts

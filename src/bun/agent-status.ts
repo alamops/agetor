@@ -16,23 +16,36 @@ import { childEnv, coreSpawn } from "./core-spawn.ts";
 const VERSION_PROBE_TIMEOUT_MS = 2000;
 
 /**
- * Per-kind install command. Surfaced on an unavailable harness's status
- * (`installHint`), and the fallback of `upgradeHintFor` below (for the npm /
- * curl installers the install command also upgrades an installed CLI).
+ * Per-kind install command for a platform. Surfaced on an unavailable
+ * harness's status (`installHint`), and the fallback of `upgradeHintFor` below
+ * (for the npm / curl installers the install command also upgrades an
+ * installed CLI). On Linux, the kinds macOS installs from Homebrew use their
+ * own installers instead (few Linux machines have Homebrew); Antigravity has
+ * no other published installer, so it keeps its Homebrew command.
  */
-export const INSTALL_HINTS: Record<AgentKind, string> = {
-  "claude-code": "npm i -g @anthropic-ai/claude-code",
-  "codex": "npm i -g @openai/codex",
-  "cursor": "curl https://cursor.com/install -fsS | bash",
-  "gemini": "npm i -g @google/gemini-cli",
-  "fx": "curl -fsSL https://fx.sh/setup.sh | bash",
-  "antigravity": "brew install --cask antigravity-cli",
-  "opencode": "brew install opencode",
-  // GitHub's CLI is the Homebrew CASK `copilot-cli`; the same-named
-  // *formula* (aws/tap) is AWS Copilot, a different program that also
-  // installs a binary called `copilot`.
-  "copilot": "brew install --cask copilot-cli",
-};
+export function installHintsFor(platform: NodeJS.Platform): Record<AgentKind, string> {
+  const hints: Record<AgentKind, string> = {
+    "claude-code": "npm i -g @anthropic-ai/claude-code",
+    "codex": "npm i -g @openai/codex",
+    "cursor": "curl https://cursor.com/install -fsS | bash",
+    "gemini": "npm i -g @google/gemini-cli",
+    "fx": "curl -fsSL https://fx.sh/setup.sh | bash",
+    "antigravity": "brew install --cask antigravity-cli",
+    "opencode": "brew install opencode",
+    // GitHub's CLI is the Homebrew CASK `copilot-cli`; the same-named
+    // *formula* (aws/tap) is AWS Copilot, a different program that also
+    // installs a binary called `copilot`.
+    "copilot": "brew install --cask copilot-cli",
+  };
+  if (platform === "linux") {
+    hints.opencode = "curl -fsSL https://opencode.ai/install | bash";
+    hints.copilot = "npm i -g @github/copilot";
+  }
+  return hints;
+}
+
+/** The install commands for this host (`installHintsFor`). */
+export const INSTALL_HINTS: Record<AgentKind, string> = installHintsFor(process.platform);
 
 /**
  * Homebrew formula/cask name per kind, for `upgradeHintFor`. Only kinds that

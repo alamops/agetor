@@ -31,6 +31,9 @@ import type { AgentKind, DiffFile, Harness, Run, Task, TaskDiff } from "../../..
 interface Props {
   open: boolean;
   task: Task | null;
+  /** The repository tab to open on, for a multi-repository task; validated
+   *  like any selection, so a name the task no longer has falls back. */
+  initialRepo?: string | null;
   onClose: () => void;
 }
 
@@ -92,7 +95,7 @@ function lastSelectableIndex(rows: DiffRow[]): number {
  * (or nothing changed) the server returns a friendly `note` which we show in
  * place of the file list.
  */
-export function DiffDialog({ open, task, onClose }: Props) {
+export function DiffDialog({ open, task, initialRepo = null, onClose }: Props) {
   const taskId = task?.id ?? null;
   // The fetched diff is stamped with both the task and the repository it
   // belongs to, so neither a tab switch nor opening another task can paint the
@@ -106,7 +109,7 @@ export function DiffDialog({ open, task, onClose }: Props) {
     { taskId: string; repo: string | null; data: TaskDiff } | null
   >(null);
   // Selected repository tab for a multi-repository task (issue #291).
-  const [repo, setRepo] = useState<string | null>(null);
+  const [repo, setRepo] = useState<string | null>(initialRepo);
   const diff = diffState && diffState.taskId === taskId && diffState.repo === repo ? diffState.data : null;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);

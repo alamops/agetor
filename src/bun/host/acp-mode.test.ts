@@ -1,7 +1,7 @@
 // `acp` mode: what is recorded, what is never recorded, automatic permission replies and rule 6
 // (docs/plans/agent-host-claude-sdk.md §3.1 rules 4 and 6, P7).
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { snapshotDisclaimSwitch } from "../test-disclaim-restore.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,6 +33,11 @@ afterAll(() => {
 });
 
 const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 400, pipeDrainMs: 300, exitFlushMs: 300 };
+
+// Starting this in-process host and its agent can exceed Bun's 5 s default on
+// Windows and loaded CI runners.
+setDefaultTimeout(30_000);
+
 type Rec = { k: string; line?: string; rpc?: unknown; method?: string; session?: string; outcome?: string; msg?: string; message?: string };
 
 async function acpHost(over: Parameters<typeof makeLaunch>[1], agentArgs: string[] = [], cfg: Record<string, unknown> = {}) {
@@ -53,6 +58,8 @@ async function acpHost(over: Parameters<typeof makeLaunch>[1], agentArgs: string
 const rpc = (o: Record<string, unknown>) => JSON.stringify({ jsonrpc: "2.0", ...o });
 
 describe("acp mode records", () => {
+  // The file's first test pays for the first start of the fake agent: about 4 s on a Windows runner (the next test's
+  // start takes about 1.3 s), so bun's default 5 s limit fails it on a slow run. Same limit as the slow test below.
   test("every inbound line is recorded in full; lines sent hold only id, method, session and outcome, never bodies", async () => {
     const { dd, id, launch, host } = await acpHost({});
     const c = await TestClient.connect(host.endpoint!);
@@ -81,7 +88,7 @@ describe("acp mode records", () => {
     c.close();
     await host.requestStop();
     await host.done;
-  });
+  }, 30_000);
 
   test("every launch.acp.redact string is replaced before an inbound line is written, plain and JSON-escaped", async () => {
     const { dd, id, launch, host } = await acpHost({ acp: { autoReply: { kind: "none" }, redact: ["SECRET123", 'qu"ote'] } });

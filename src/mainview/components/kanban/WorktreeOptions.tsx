@@ -265,7 +265,7 @@ type Props =
        *  the task is isolated. */
       renderBranchName?: (node: ReactNode) => ReactNode;
     }
-  | { locked: { branch: string; projectPath?: string } };
+  | { locked: { branch: string; projectPath?: string; description?: string } };
 
 /**
  * Renders the worktree block. Live variant (`{ state, repos, … }`): the Projects
@@ -283,7 +283,7 @@ export function WorktreeOptions(props: Props) {
 
 /** The PR-conflicts variant (see {@link WorktreeOptions}). Ids are per instance: the
  *  New Task panel is always mounted next to an open dialog, so a fixed id would collide. */
-function LockedWorktreeOptions({ branch, projectPath }: { branch: string; projectPath?: string }) {
+function LockedWorktreeOptions({ branch, projectPath, description }: { branch: string; projectPath?: string; description?: string }) {
   const uid = useId();
   return (
     <div data-testid="worktree-options-locked" className="space-y-3">
@@ -307,7 +307,7 @@ function LockedWorktreeOptions({ branch, projectPath }: { branch: string; projec
           aria-describedby={fieldDescriptionId(`${uid}-branch`)}
           className="font-mono text-xs"
         />
-        <FieldDescription>PR head branch — checked out as-is.</FieldDescription>
+        <FieldDescription>{description ?? "PR head branch — checked out as-is."}</FieldDescription>
       </Field>
 
       <IsolateRow

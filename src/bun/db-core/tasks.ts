@@ -4,6 +4,7 @@ import { mergeSentFiles as mergeSentFilesShared } from "../../shared/sent-files.
 import { parseTaskFxRecovery } from "../../shared/fx-recovery.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 import { appendTaskPr, firstPrUrl, legacyTaskPrs, parseTaskPrs } from "../../shared/task-prs.ts";
+import { createHash } from "node:crypto";
 import { foldPipelineStepCounts } from "./task-decoration.ts";
 import { ImportedClaudeSessionTaken, ImportedOpencodeSessionTaken, isUniqueConstraintError } from "./errors.ts";
 import { OPENABLE_STATUSES_SQL, type TaskCounts, type TaskRow, derivedRepositories, parseAgentProfileSnapshot, parseBacklog, parseDraft, parseImportedClaude, parseImportedOpencode, parsePipelineRunState, parsePlans, parseRefs, parseSentFiles, parseTaskRepositories, parseTodoProgress, readOpencodeServer, serializeRepositories, speedFields } from "./task-parsers.ts";
@@ -18,6 +19,18 @@ export interface TaskDecorationDeps {
   countTerminals(taskId: string): number;
   pendingCountsByTask(): Map<string, number>;
   terminalCountsByTask(): Map<string, number>;
+}
+
+
+/**
+ * `tasks.prompt_typed` (migration 104) holds this mark of the prompt and its references (`refs` as stored), never a bare
+ * flag: a write that changes either without knowing the column (an older build on the same database) leaves a mark that
+ * no longer matches, so the prompt is no longer taken for the person's. 0 is "not typed", so the mark is never 0; a
+ * row marked with the earlier `1` reads as not typed (fail closed). 48 bits, exact as a SQLite INTEGER and a JS number.
+ */
+export function promptTypedMark(prompt: string, refsJson: string): number {
+  const n = createHash("sha256").update(prompt).update("\u0000").update(refsJson).digest().readUIntBE(0, 6);
+  return n === 0 ? 1 : n;
 }
 
 export const NO_TASK_DECORATIONS: TaskDecorationDeps = {
@@ -319,7 +332,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           null, null,
           t.runId, t.createdAt, t.updatedAt, t.archivedAt ?? null,
           opts.createdByCli === true ? 1 : 0,
-          opts.typedPrompt !== undefined && opts.typedPrompt === t.prompt ? 1 : 0,
+          opts.typedPrompt !== undefined && opts.typedPrompt === t.prompt ? promptTypedMark(t.prompt, JSON.stringify(t.references ?? [])) : 0,
         ],
       );
       // Round-trip via `get` so the returned shape carries the computed
@@ -406,7 +419,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
          title=?, prompt=?, "column"=?, agent=?, workdir=?, isolation=?, task_type=?,
          branch=?, branch_source=?, worktree_path=?, base_ref=?, issue_url=?, mode=?, model=?, effort=?, speed=?, max_mode=?, opencode_server=?, refs=?, backlog=?, draft=?, plans=?, todo_progress=?,
          run_id=?, updated_at=?, archived_at=?,
-         prompt_typed = CASE WHEN ? = 1 OR (prompt IS ? AND refs IS ?) THEN prompt_typed ELSE 0 END
+         prompt_typed = CASE WHEN ? = 1 AND prompt_typed <> 0 THEN ? WHEN prompt IS ? AND refs IS ? THEN prompt_typed ELSE 0 END
        WHERE id=?`,
         [
           next.title, next.prompt, next.column, next.agent, next.workdir, next.isolation,
@@ -420,11 +433,12 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           next.todoProgress ? JSON.stringify(next.todoProgress) : null,
           next.runId, next.updatedAt, next.archivedAt ?? null,
           // `prompt_typed` (migration 104): a prompt or references this UPDATE changes are no longer what the person saved,
-          // so the flag is cleared (SQLite reads the old values on the right-hand side). Only `markPromptTyped` and
-          // `insert` set it. `keepPromptTyped`: the person typed this edit, so the row keeps the flag it holds at the moment
-          // of this write (never sets one it lacks), in this one statement, so no other write can land between the
-          // check and the change.
+          // so the mark is cleared (SQLite reads the old values on the right-hand side). Only `markPromptTyped` and
+          // `insert` set it. `keepPromptTyped`: the person typed this edit, so a row marked at the moment of this write is
+          // marked again for the new text (never one that lacks it), in this one statement, so no other write can land
+          // between the check and the change.
           opts.keepPromptTyped === true ? 1 : 0,
+          promptTypedMark(next.prompt, JSON.stringify(next.references ?? [])),
           next.prompt,
           JSON.stringify(next.references ?? []),
           id,
@@ -723,7 +737,8 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
      *  caller gives the text it is about to use: a row that has another prompt by now says nothing about it. False for an
      *  unknown task. */
     promptTyped(taskId: string, prompt: string): boolean {
-      return conn.query<{ t: number }, [string, string]>(`SELECT prompt_typed AS t FROM tasks WHERE id = ? AND prompt = ?`).get(taskId, prompt)?.t === 1;
+      const row = conn.query<{ t: number; refs: string | null }, [string, string]>(`SELECT prompt_typed AS t, refs FROM tasks WHERE id = ? AND prompt = ?`).get(taskId, prompt);
+      return row !== null && row.t !== 0 && row.t === promptTypedMark(prompt, row.refs ?? "");
     },
     /**
      * Whether a person may be following the task: false for a pipeline's step or helper, for a task a program asked for
@@ -742,7 +757,9 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
      * its references change.
      */
     markPromptTyped(taskId: string, prompt: string): void {
-      conn.run(`UPDATE tasks SET prompt_typed = 1 WHERE id = ? AND prompt = ? AND prompt_typed = 0`, [taskId, prompt]);
+      const row = conn.query<{ refs: string | null }, [string, string]>(`SELECT refs FROM tasks WHERE id = ? AND prompt = ?`).get(taskId, prompt);
+      if (!row) return;
+      conn.run(`UPDATE tasks SET prompt_typed = ? WHERE id = ? AND prompt = ? AND refs IS ?`, [promptTypedMark(prompt, row.refs ?? ""), taskId, prompt, row.refs]);
     },
     /**
      * Record the branch agetor last observed checked out in a task's worktree

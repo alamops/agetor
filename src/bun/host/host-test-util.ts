@@ -212,32 +212,69 @@ export async function rssMb(pid: number): Promise<number> {
   return process.platform === "win32" ? n / (1024 * 1024) : n / 1024;
 }
 
+export interface RssSampler {
+  /** Resolves once the first sample is in (Windows starts a PowerShell for the loop, which takes a while on a hosted runner). */
+  readonly ready: Promise<void>;
+  /** The highest sample so far (MB) and how many samples there have been. */
+  now(): { peakMb: number; samples: number };
+  /** Resolves when the pid is gone, with the peak and the number of samples. */
+  readonly done: Promise<{ peakMb: number; samples: number }>;
+}
+
 /**
- * Sample a pid's resident size (MB) every `intervalMs` until it is gone, and resolve with the peak and the number of samples.
- * POSIX reads `ps` each time. Windows runs ONE PowerShell that loops over `Get-Process` (its working set): a PowerShell per sample
- * costs about half a second on a hosted runner, which leaves a short-lived process with a handful of samples.
+ * Sample a pid's resident size (MB) every `intervalMs` until it is gone. POSIX reads `ps` each time. Windows runs ONE PowerShell
+ * that loops over `Get-Process` (its working set) and reads its lines as they come: a PowerShell per sample costs about half a
+ * second on a hosted runner, which leaves a short-lived process with a handful of samples.
  */
-export function sampleRssUntilGone(pid: number, intervalMs = 40): Promise<{ peakMb: number; samples: number }> {
+export function startRssSampler(pid: number, intervalMs = 40): RssSampler {
+  let peakMb = 0;
+  let samples = 0;
+  let markReady!: () => void;
+  const ready = new Promise<void>((r) => (markReady = r));
+  const note = (mb: number): void => {
+    peakMb = Math.max(peakMb, mb);
+    samples += 1;
+    if (samples === 1) markReady();
+  };
+  let done: Promise<{ peakMb: number; samples: number }>;
   if (process.platform !== "win32") {
-    return (async () => {
-      let peakMb = 0;
-      let samples = 0;
+    done = (async () => {
       while (pidAlive(pid)) {
-        peakMb = Math.max(peakMb, await rssMb(pid));
-        samples += 1;
+        const mb = await rssMb(pid);
+        if (mb > 0) note(mb);
         await new Promise((r) => setTimeout(r, intervalMs));
       }
+      markReady();
+      return { peakMb, samples };
+    })();
+  } else {
+    const script = `while ($p = Get-Process -Id ${Math.trunc(pid)} -ErrorAction SilentlyContinue) { $p.WorkingSet64; Start-Sleep -Milliseconds ${Math.trunc(intervalMs)} }`;
+    const proc = coreSpawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+    done = (async () => {
+      const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      const take = (line: string): void => {
+        const n = Number(line.trim());
+        if (line.trim() !== "" && Number.isFinite(n) && n > 0) note(n / (1024 * 1024));
+      };
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          take(buf.slice(0, nl));
+          buf = buf.slice(nl + 1);
+        }
+      }
+      take(buf);
+      await proc.exited;
+      markReady();
       return { peakMb, samples };
     })();
   }
-  const script = `while ($p = Get-Process -Id ${Math.trunc(pid)} -ErrorAction SilentlyContinue) { $p.WorkingSet64; Start-Sleep -Milliseconds ${Math.trunc(intervalMs)} }`;
-  const proc = coreSpawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
-  return (async () => {
-    const text = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
-    await proc.exited;
-    const sizes = text.split(/\r?\n/).map((l) => Number(l.trim())).filter((n) => Number.isFinite(n) && n > 0);
-    return { peakMb: Math.max(0, ...sizes) / (1024 * 1024), samples: sizes.length };
-  })();
+  return { ready, now: () => ({ peakMb, samples }), done };
 }
 
 /** A process that only waits (`seconds`), started the same way on every platform: the running bun, no `/bin/sleep`. */

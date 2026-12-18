@@ -66,7 +66,6 @@ beforeAll(async () => {
 
 afterEach(async () => {
   setSystemTime();
-  driver.setIdleSessionsFollow("app");
   for (const id of tasksMade.splice(0)) await orchestrator.deleteTask(id);
   for (const h of harnesses.list()) if (h.id.startsWith("it-live-")) await ext.sessions.closeForHarness(h.id);
   assertNoLeakedHosts(ROOT);
@@ -163,6 +162,10 @@ async function idleLive(acct: Account, o: { repo?: string } = {}): Promise<Live>
 }
 
 const viewOf = (t: Live) => driver.liveSdkSessionsView().find((s) => s.taskId === t.id);
+/** The user moves the cards to Done: from there an idle session ends as soon as nobody needs it. */
+async function moveToDone(...live: Live[]): Promise<void> {
+  for (const t of live) expect((await http("PATCH", `/tasks/${t.id}`, { column: "done" })).status).toBe(200);
+}
 const hostAlive = (t: Live): boolean => pidAlive(t.pid);
 
 type Answer<R extends ClaudeExtRoute> = Exclude<ClaudeExtRoutes[R]["response"], ExtPending>;
@@ -491,7 +494,7 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     // Held like the two, but not for as long: that it ends shows that the review took the moved clock.
     driver.setSdkExtBusy(control.id, Date.now() + MCP_SIGN_IN_MS / 2);
 
-    driver.setIdleSessionsFollow("tasks"); // an idle session is ended as soon as nobody needs it
+    await moveToDone(left, finished, control);
     await driver.reviewIdleSessions();
     advance(MCP_SIGN_IN_MS - 60_000);
     await driver.reviewIdleSessions();
@@ -521,7 +524,7 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     // A request the host still works on and this core does not know of, as after a restart: only the host can refuse.
     let answered = false;
     const open = session.client.request("reconnect", { name: "slow" }, { timeoutMs: 45_000 }).finally(() => (answered = true));
-    driver.setIdleSessionsFollow("tasks");
+    await moveToDone(t); // nothing of the core keeps it now
     await driver.reviewIdleSessions();
     expect([stops().length > 0, answered, hostAlive(t)]).toEqual([true, false, true]);
     await open;
@@ -534,7 +537,7 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     const t = await idleLive(account({ mcpServers: { mail: NEEDS_SIGN_IN } }));
     await untilStatus(t, "mail", "needs-auth");
     const { searchParams } = new URL((await ok<SignInStartResponse>(t, "POST", "/servers/mail/sign-in")).authUrl!);
-    driver.setIdleSessionsFollow("tasks"); // only the sign-in keeps it now
+    await moveToDone(t); // only the sign-in keeps it now
     const pasted = `${searchParams.get("redirect_uri")}?code=c-1&state=${searchParams.get("state")}`;
     expect(await ok<ServerStatusResponse>(t, "POST", "/servers/mail/sign-in/callback", { url: pasted })).toEqual({ ok: true, status: "connected" });
     await until(() => !hostAlive(t), "the session with the finished sign-in to end", 30_000);

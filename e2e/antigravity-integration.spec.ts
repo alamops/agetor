@@ -281,7 +281,7 @@ test("a message sent mid-turn is steered into the running turn: shown once, one 
   expect(callsOf(freshBackend, "session/resume")).toHaveLength(0);
 
   // The panel settles with the run: no heartbeat is left behind.
-  await expect(panel.getByText("succeeded", { exact: true })).toBeVisible({ timeout: CONVERGE });
+  await expect(panel.getByTestId("task-panel-status")).toHaveAttribute("data-status", "review", { timeout: CONVERGE });
   await expect(panel.getByText("Agent is working…")).toHaveCount(0);
   // One bubble for the message, live and again from the persisted history.
   await expect(log.getByText(steer, { exact: true })).toHaveCount(1);

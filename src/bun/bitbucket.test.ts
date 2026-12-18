@@ -600,6 +600,12 @@ test("buildIssuesBBQL returns null for state=all with no query/assignee", () => 
   expect(buildIssuesBBQL({ state: "all" })).toBeNull();
 });
 
+test("buildIssuesBBQL matches Created and Assigned to me on the viewer uuid, and drops them with no viewer", () => {
+  expect(buildIssuesBBQL({ state: "all", assignedToMe: true }, "{me}")).toBe('assignee.uuid="{me}"');
+  expect(buildIssuesBBQL({ state: "all", createdByMe: true }, "{me}")).toBe('reporter.uuid="{me}"');
+  expect(buildIssuesBBQL({ state: "all", assignedToMe: true }, null)).toBeNull();
+});
+
 // ---------------------------------------------------------------------------
 // sortParam
 // ---------------------------------------------------------------------------

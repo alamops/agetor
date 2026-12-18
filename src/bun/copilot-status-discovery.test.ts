@@ -15,7 +15,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 // module load, so the data dir must be set before a *dynamic* import.
 const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-copilot-status-db-"));
 process.env.AGETOR_DATA_DIR = dataDir;
-const { checkHarness, upgradeHintFor, INSTALL_HINTS, __testing: statusTesting } = await import("./agent-status.ts");
+const { checkHarness, upgradeHintFor, INSTALL_HINTS, installHintsFor, __testing: statusTesting } = await import("./agent-status.ts");
 const { __testing: discoveryTesting, getDiscoveredModels, refreshKindModels } = await import("./agent-discovery.ts");
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
@@ -97,14 +97,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness (copilot identity gate)", () 
     expect(cliVersionSatisfies(status.version, "1.0.105")).toBe(false);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("AWS Copilot (same binary name): unavailable with the reason and the cask install hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("AWS Copilot (same binary name): unavailable with the reason and the platform install hint", async () => {
     process.env.AGETOR_COPILOT_BIN = stub("copilot", 'echo "copilot version: v1.34.0"');
     const status = await checkHarness(builtin("copilot"));
     expect(status.available).toBe(false);
     expect(status.reason).toBe(
       "`copilot` isn't GitHub Copilot CLI (AWS Copilot ships a binary of the same name)",
     );
-    expect(status.installHint).toBe("brew install --cask copilot-cli");
+    expect(status.installHint).toBe(INSTALL_HINTS.copilot);
     expect(status.loggedIn).toBeNull();
     expect(status.path).toBe(process.env.AGETOR_COPILOT_BIN!);
   });
@@ -149,7 +149,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness (copilot identity gate)", () 
     const status = await checkHarness(builtin("copilot"));
     expect(status.available).toBe(false);
     expect(status.installHint).toBe(INSTALL_HINTS.copilot);
-    expect(INSTALL_HINTS.copilot).toBe("brew install --cask copilot-cli");
+    expect(installHintsFor("darwin").copilot).toBe("brew install --cask copilot-cli");
+    expect(installHintsFor("linux").copilot).toBe("npm i -g @github/copilot");
   });
 });
 

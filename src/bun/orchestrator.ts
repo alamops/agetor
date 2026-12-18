@@ -48,6 +48,7 @@ import { preflightCatalogFor } from "./model-discovery.ts";
 import { OPENCODE_DEFAULT_MODEL, formatOpencodeTurnBreadcrumb, opencodeMajor, type OpencodeTransport } from "../shared/opencode.ts";
 import { importedSessionOf } from "../shared/imported-session.ts";
 import { deriveTodoProgress, summarizeTodoProgress } from "../shared/todo-progress.ts";
+import { forgetTodoRows, refreshTodoRows } from "./todo-rows-cache.ts";
 import { ISSUE_SNAPSHOT_FILENAME, normalizeIssueUrl, parseIssueUrl } from "../shared/issue-task.ts";
 import { providerRepoForDir } from "./git-provider.ts";
 import {
@@ -391,6 +392,7 @@ import {
   startRunOnLiveHost,
   stopSdkTask,
   cleanupHostFilesWhenDead,
+  hostGoneWithin,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -3517,6 +3519,24 @@ async function startTaskInner(
   // D-19: an OpenCode turn opens with a persisted breadcrumb naming the CLI
   // line, server mode, model, effort and mode it actually launches with.
   if (harness.kind === "opencode") writeOpencodeTurnOpening(onChunk, harness, task, status.version);
+  // The run's opening lines take their place in its queue now, before the agent is launched: a fast agent's first output
+  // reaches the run's queue while the spawn below is still settling, and a line queued after that would land behind it in
+  // one run and ahead of it in another (a run reattached after a restart). A stored `null` mode doesn't spawn as a literal
+  // "auto" for every kind (Phase 8 review #3) — `buildCommand` resolves it to the default: `yolo` for fx, since
+  // `AGENT_OPTIONS.fx.modes[0]` is "Full access", and for antigravity the default of the harness's sign-in class. Mirror
+  // that same resolution here (`defaultModeForHarness`) so the opening breadcrumb reports what actually launched.
+  // Persisted (and sent with its row id) so a stream resumed after a reconnect sees it exactly once, like the drift lines.
+  // A Stop already recorded for this run (one taken during the start's claim, adopted above) means nothing will launch:
+  // the run says only why it was cancelled, with no opening lines.
+  const opening = pendingCancelRunIds.has(runId) ? [] : [
+    saveStatusLineQuietly(
+      runId,
+      taskId,
+      `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
+    ),
+    ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
+    ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
+  ];
 
   // Everything from here on — the actual spawn and everything that depends
   // on its result — runs as a detached continuation raced against
@@ -3533,6 +3553,9 @@ async function startTaskInner(
   claimTransferred = true;
   const continuation: Promise<{ ok: true } | { ok: false; message: string }> = (async () => {
     try {
+      // The opening lines are committed before the host is launched, so a core that dies once the agent is running
+      // still finds them; a Stop that lands meanwhile is recorded and refuses or ends the launch below.
+      await Promise.all(opening);
       const { agent, message } = await spawnAgentOrFail(spawnArgs);
       if (!agent) {
         // Consume a Stop that landed while the spawn was in flight (see
@@ -3592,28 +3615,9 @@ async function startTaskInner(
       }
 
       registerActiveRun(runId, taskId, fresh, agent);
-      // A stored `null` mode doesn't spawn as a literal "auto" for every
-      // kind (Phase 8 review #3) — `buildCommand` resolves it to the default:
-      // `yolo` for fx, since `AGENT_OPTIONS.fx.modes[0]` is "Full access", and
-      // for antigravity the default of the harness's sign-in class. Mirror
-      // that same resolution here (`defaultModeForHarness`) so the opening
-      // breadcrumb reports what actually launched. Persisted (and sent with
-      // its row id) so a stream resumed after a reconnect sees it exactly
-      // once, like the drift lines below. Each line takes its place in the
-      // run's queue right here, so they land in this order ahead of anything
-      // the run writes later, and the done handler is attached with nothing
-      // awaited since the run registered.
-      const opening = [
-        saveStatusLineQuietly(
-          runId,
-          taskId,
-          `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
-        ),
-        ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
-        ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
-      ];
+      // The opening lines were committed before the spawn (above); the done handler is attached with nothing awaited
+      // since the run registered.
       attachDoneHandler(runId, taskId, agent);
-      await Promise.all(opening);
       return { ok: true as const };
     } catch (err) {
       // `spawnAgentOrFail` never throws (it catches internally and already
@@ -3702,8 +3706,9 @@ function isTodoFamilyChunk(stream: RunEvent["stream"], data: string): boolean {
  * this in try/catch too, belt-and-braces.
  */
 async function maybeUpdateTodoProgress(taskId: string): Promise<void> {
-  const events = await runs.todoRelevantEventsForTask(taskId);
-  const summary = summarizeTodoProgress(deriveTodoProgress(events));
+  // Only the rows after the last one read (todo-rows-cache.ts).
+  const rows = await refreshTodoRows(taskId, (afterId) => runs.todoRelevantEventsForTask(taskId, afterId));
+  const summary = summarizeTodoProgress(deriveTodoProgress(rows));
   // Compared with the stored summary and written in one transaction.
   await op("orchestrator.setTodoProgress", [taskId, summary]);
 }
@@ -14553,6 +14558,7 @@ export async function archiveTask(
   registeredRunTasks.delete(taskId);
   dropPendingAssistantNote(taskId);
   pendingClaudePlanCache.delete(taskId);
+  forgetTodoRows(taskId);
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
@@ -15193,6 +15199,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   registeredRunTasks.delete(taskId);
   dropPendingAssistantNote(taskId);
   pendingClaudePlanCache.delete(taskId);
+  forgetTodoRows(taskId);
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
@@ -15946,6 +15953,9 @@ export async function restartClaudeSession(taskId: string): Promise<{ ok: true }
     await dropSession(taskId);
   } finally {
     restartingSessionTaskIds.delete(taskId);
+    // A message sent meanwhile may have stopped at the gate of the ending session (`sdkSendGate`) before it was held behind the
+    // claim: the queue is always looked at again.
+    heldBehindClaim.add(taskId);
     await releaseStartingClaim(taskId);
   }
   // It is followed on only when it could not be verified gone: the next message would not get a new one yet.
@@ -15980,7 +15990,12 @@ async function dropOneshotHost(taskId: string, opts: { withTask?: boolean } = {}
       }
       if ( (st.state.mode !== "oneshot" && st.state.mode !== "acp") || isOpencodeServerHostState(st.state)) continue;
       const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
-      if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
+      // A host that did not answer may be one that already wrote its `exit` (a delete kills the run's handle first) and closed
+      // its connection: it is not hung, and gets 5 s to go before anything is forced, as in `stopSdkTask`. A forced stop
+      // deletes `<id>.json`, and with no `.json` a host whose log was written in the last 30 s reads as starting, so its files
+      // could not be deleted with the task (CI: K13 "Cursor × delete", "the host's files to be removed" timed out).
+      const exited = res?.kind === "still-running" && !res.answered && (await hostGoneWithin(id, 5000));
+      if (res && !exited && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
       await endHostLeftovers(dataDir, id, { unverifiedWaitMs: 0 }).catch(() => undefined); // S70: a delete waits for no agent
       const open = taskRuns.some((r) => r.id === st.state.runId && r.status === "running");
       await cleanupHostFilesWhenDead(id, { withTask: opts.withTask === true, allRunsSettled: opts.withTask === true || !open, waitMs: 5000 });

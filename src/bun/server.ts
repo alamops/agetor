@@ -1,4 +1,4 @@
-import { answerHostPrompt, answerHostQuestions, hostCardOf, noteSdkTaskColumnChanged, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
+import { answerHostPrompt, answerHostQuestions, hostCardOf, noteSdkTaskColumnChanged } from "./claude-sdk-driver.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -19,7 +19,6 @@ import {
 } from "./antigravity-caller.ts";
 import { antigravitySignInClass } from "../shared/antigravity-gate.ts";
 import { callerProjectTree, gateCallerPath, probePaths } from "./caller-fs.ts";
-import { readTextNoFollow } from "./no-follow.ts";
 import { openFileBytes, settleFileBytes } from "./core-file-read.ts";
 import { PROJECT_CAPABILITY_PATHSPECS } from "./ref-tree.ts";
 import { taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
@@ -120,12 +119,23 @@ import {
   toTerminalAppleScript,
 } from "./agents.ts";
 import type { UpdaterSnapshot } from "./updater.ts";
-import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
-import { rebuildEventsFromJsonl } from "./claude-session-tailer.ts";
+import {
+  awaitTerminalLaunch,
+  NoLinuxTerminalError,
+  spawnLinuxTerminal,
+  spawnWindowsTerminal,
+  terminalLaunchErrorMessage,
+  usesLinuxTerminalLauncher,
+  usesWindowsTerminalLauncher,
+} from "./terminal-launch.ts";
+import { rebuildEventsFromJsonlFile, rebuildWindowFromJsonlFile, type JsonlRebuildResult } from "./jsonl-rebuild.ts";
+import { getDbRpc } from "./db-rpc.ts";
+import { CORE_HEARTBEAT_MS, CORE_HEARTBEAT_PARAM, type CoreHeartbeatFrame } from "../shared/core-heartbeat.ts";
 import { questionAnswer } from "./claude-cards.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
+  GitAccessError,
   MULTI_REPO_CONCURRENCY,
   getAheadCount,
   getTaskDiff,
@@ -137,6 +147,7 @@ import {
   headBranchState,
   listBranches,
   remoteSyncState,
+  repoMetadataPaths,
   repoRoot,
 } from "./worktree.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
@@ -2551,7 +2562,39 @@ export function startApiServer(
               if (repo.branch) managed.add(repo.branch);
             }
           }
-          return json(await listBranches(dir, { exclude: managed }), { headers: corsHeaders(req) });
+          try {
+            const caller = callerOf(req);
+            let metadata: Awaited<ReturnType<typeof repoMetadataPaths>> = null;
+            if (caller !== "app") {
+              // A linked worktree's .git pointer can name a protected backing
+              // repository. Resolve its metadata under caller authority (no
+              // AgetorGit grant), probe every path the caller would read, then
+              // pin ref enumeration to those checked dirs.
+              metadata = await repoMetadataPaths(dir, { gitHelper: false });
+              if (metadata) {
+                for (const p of new Set([metadata.root, metadata.gitDir, metadata.commonDir])) {
+                  const refusal = await gateCallerPath(p, caller ?? "cli", "exists");
+                  if (refusal) return gateRefusalResponse(req, refusal);
+                }
+              }
+            }
+            return json(
+              await listBranches(metadata ? metadata.root : dir, {
+                exclude: managed,
+                ...(metadata ? { repo: metadata } : {}),
+                gitHelper: caller === "app",
+              }),
+              { headers: corsHeaders(req) },
+            );
+          } catch (err) {
+            if (err instanceof GitAccessError) {
+              return json(
+                { error: err.message, code: "git-access-denied" },
+                { status: 403, headers: corsHeaders(req) },
+              );
+            }
+            throw err;
+          }
         }),
       },
 
@@ -2590,7 +2633,7 @@ export function startApiServer(
         POST: authed(async (req) => {
           const { path: p } = (await req.json().catch(() => ({}))) as { path?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitFetch(p);
+          const result = await gitFetch(p, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git fetch failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -2607,7 +2650,7 @@ export function startApiServer(
           const { path: p, branch } = (await req.json().catch(() => ({}))) as { path?: string; branch?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
           if (!branch) return json({ error: "branch required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitPull(p, branch);
+          const result = await gitPull(p, branch, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git pull failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -2624,7 +2667,7 @@ export function startApiServer(
           const { path: p, branch } = (await req.json().catch(() => ({}))) as { path?: string; branch?: string };
           if (!p) return json({ error: "path required" }, { status: 400, headers: corsHeaders(req) });
           if (!branch) return json({ error: "branch required" }, { status: 400, headers: corsHeaders(req) });
-          const result = await gitPush(p, branch);
+          const result = await gitPush(p, branch, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error ?? "git push failed" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -3756,6 +3799,7 @@ export function startApiServer(
             storedBaseSha,
             liveHead,
             listBranches: url.searchParams.get("branches") !== "none",
+            caller: callerOf(req),
           });
           if (!result.ok) return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           return json(result, { headers: corsHeaders(req) });
@@ -4806,8 +4850,6 @@ export function startApiServer(
             const next = parseKeepAwakePreference(body.value);
             await preferences.set(KEEP_AWAKE_PREF, next);
             applyKeepAwakePreferenceWrite(next, (m) => console.log(m));
-            // Idle Claude sessions follow it too: "tasks" and "off" end the idle ones now (docs/architecture/agent-host.md).
-            setIdleSessionsFollow(next);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
           await preferences.set(req.params.key, body.value);
@@ -6441,7 +6483,8 @@ export function startApiServer(
       // interactive prompt. This is the supported way to authenticate or
       // inspect a multi-account alias: `claude /login` run in this shell
       // writes credentials against the alias's own config dir, exactly as a
-      // real run would. macOS-only (osascript + Terminal.app).
+      // real run would. macOS uses osascript + Terminal.app, Windows Windows
+      // Terminal or cmd.exe, Linux the desktop's terminal emulator.
       "/harnesses/:id/open-terminal": {
         POST: authed(async (req) => {
           const harness = await harnesses.getByIdOrKind(req.params.id);
@@ -6464,6 +6507,15 @@ export function startApiServer(
               [process.env.COMSPEC || "cmd.exe", "/d", "/k", resolveBin(harness)],
               { env },
             );
+          } else if (usesLinuxTerminalLauncher()) {
+            // Linux: the desktop's terminal emulator runs the same POSIX command
+            // line Terminal.app gets on macOS, then the user's shell.
+            try {
+              proc = spawnLinuxTerminal(buildHarnessTerminalCommand(harness));
+            } catch (e) {
+              if (!(e instanceof NoLinuxTerminalError)) throw e;
+              return json({ error: e.message }, { status: 502, headers: corsHeaders(req) });
+            }
           } else {
             const script = toTerminalAppleScript(buildHarnessTerminalCommand(harness));
             // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
@@ -6645,6 +6697,7 @@ export function startApiServer(
               sessionRoot,
               harnessHome: harness.home,
               harnessEnv: harness.env,
+              caller,
               // Live-disk project capability files of a CLI caller's workdir are
               // read through a disclaimed `tar` child (D24); a ref (`branch`) is
               // read from git objects and needs no loader, but the workspace
@@ -7858,7 +7911,7 @@ export function startApiServer(
           if (repo && !(t.repositories ?? []).some((r) => r.name === repo)) {
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
-          return json(await getTaskDiff(t, repo), { headers: corsHeaders(req) });
+          return json(await getTaskDiff(t, repo, { caller: callerOf(req) }), { headers: corsHeaders(req) });
         }),
       },
 
@@ -7899,7 +7952,7 @@ export function startApiServer(
           if (repo && !(t.repositories ?? []).some((r) => r.name === repo)) {
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
-          const result = await getTaskDiffBlob(t, relPath, side, repo);
+          const result = await getTaskDiffBlob(t, relPath, side, repo, { caller: callerOf(req) });
           if (!result.ok) {
             return json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
           }
@@ -8301,7 +8354,13 @@ export function startApiServer(
           const q = url.searchParams.has("q") ? (url.searchParams.get("q") ?? "") : undefined;
           const limitParam = url.searchParams.get("limit");
           const limit = limitParam === null ? undefined : Number.parseInt(limitParam, 10);
-          const result = await listProjectFiles({ dir, ref: refParam ? refParam : undefined, q, limit });
+          const result = await listProjectFiles({
+            dir,
+            ref: refParam ? refParam : undefined,
+            q,
+            limit,
+            caller: callerOf(req),
+          });
           if ("error" in result) {
             return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           }
@@ -9654,18 +9713,29 @@ export function startApiServer(
               ts: baseTs + i++,
             });
           };
-          // No-follow: an agent can replace its own transcript with a symlink
-          // into a protected folder; the core must not read through it.
-          let jsonlText: string;
+          // Read in chunks and mapped in ~20 ms slices, never in one pass: a
+          // session transcript can be hundreds of MB (jsonl-rebuild.ts). The
+          // windowed (`?limit=`) rebuild reads only as much of the end of the
+          // file as fills the window. The open is no-follow: an agent can
+          // replace its own transcript with a symlink into a protected folder;
+          // the core must not read through it.
+          // Read before the file is opened: every row stored at or below it
+          // came from a transcript line already written, so the rebuild covers
+          // it. The panel judges the replay rows it is still receiving by it
+          // (src/mainview/lib/rebuilt-mask.ts), not by when they arrive.
+          const throughEventId = await runs.eventIdHighWater();
+          let tail: JsonlRebuildResult;
           try {
-            jsonlText = readTextNoFollow(jsonlPath);
-          } catch {
+            tail = hasLimit
+              ? await rebuildWindowFromJsonlFile(jsonlPath, onChunk, () => { events.length = 0; i = 0; }, { limit })
+              : await rebuildEventsFromJsonlFile(jsonlPath, onChunk);
+          } catch (e) {
+            if (typeof (e as NodeJS.ErrnoException).code !== "string") throw e;
             return json(
               { events: [], reason: `JSONL at ${jsonlPath} is not a readable regular file`, ...(hasLimit ? { hasMore: false } : {}) },
               { headers: corsHeaders(req) },
             );
           }
-          rebuildEventsFromJsonl(jsonlText, onChunk);
           if (hasLimit) {
             // Two cuts, both from the END (newest events), same as the SSE
             // replay / page routes above: first the event-count cap
@@ -9728,8 +9798,10 @@ export function startApiServer(
               });
             }
             const windowed = events.slice(start);
-            const hasMore = start > 0;
-            return json({ events: windowed, hasMore, source: jsonlPath }, { headers: corsHeaders(req) });
+            // Older lines exist when the window cut events, or when only the
+            // end of the transcript was read.
+            const hasMore = start > 0 || tail.startOffset > 0;
+            return json({ events: windowed, hasMore, source: jsonlPath, throughEventId }, { headers: corsHeaders(req) });
           }
           // No `?limit=`: the panel's manual "Rebuild from session JSONL"
           // button and the CLI call the route this way, and both are
@@ -9740,8 +9812,8 @@ export function startApiServer(
           // fires on every panel open): capping here would drop the oldest
           // JSONL-only events with no way to page them back, since "Load
           // earlier" reads the persisted rows, not the JSONL (review finding
-          // on PR #230). Response shape unchanged: `{ events, source }`.
-          return json({ events, source: jsonlPath }, { headers: corsHeaders(req) });
+          // on PR #230). Response shape: `{ events, source, throughEventId }`.
+          return json({ events, source: jsonlPath, throughEventId }, { headers: corsHeaders(req) });
         } catch (e) {
           if (isDbWorkerError(e)) throw e; // the routes layer's 503
           const msg = (e as Error).message ?? String(e);
@@ -9850,6 +9922,9 @@ export function startApiServer(
       // RunPanel — different mechanism, different shape.
       "/events": authed((req) => {
         let teardown: (() => void) | null = null;
+        // `?beat=1` (the webview): a heartbeat every second with the database
+        // backlog, which the busy banner reads (src/shared/core-heartbeat.ts).
+        const beat = new URL(req.url).searchParams.get(CORE_HEARTBEAT_PARAM) === "1";
         const stream = new ReadableStream({
           start(controller) {
             attachedClients++;
@@ -9859,7 +9934,7 @@ export function startApiServer(
             } catch {
               // Client already gone before the first byte — cleanup runs below.
             }
-            const send = (e: GlobalEvent | { type: "ping" }) => {
+            const send = (e: GlobalEvent | { type: "ping" } | CoreHeartbeatFrame) => {
               try {
                 controller.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`));
               } catch {
@@ -9867,7 +9942,9 @@ export function startApiServer(
               }
             };
             const unsubscribe = subscribeGlobal((e) => send(e));
-            const ping = setInterval(() => send({ type: "ping" }), 15_000);
+            const ping = beat
+              ? setInterval(() => send({ type: "ping", beat: true, db: getDbRpc().backlog() }), CORE_HEARTBEAT_MS)
+              : setInterval(() => send({ type: "ping" }), 15_000);
             let closed = false;
             const cleanup = () => {
               if (closed) return;

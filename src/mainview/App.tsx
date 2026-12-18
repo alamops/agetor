@@ -298,6 +298,13 @@ function AppInner() {
   // Full-page view — see `AppView`'s doc comment above.
   const [view, setView] = useState<AppView>({ kind: "board" });
   const [diffTask, setDiffTask] = useState<Task | null>(null);
+  // The repository the diff dialog opens on (a multi-repository task's
+  // Changes tab passes its selected one); null lets the dialog pick.
+  const [diffRepo, setDiffRepo] = useState<string | null>(null);
+  const showDiff = useCallback((t: Task, repo?: string | null) => {
+    setDiffRepo(repo ?? null);
+    setDiffTask(t);
+  }, []);
   // Task opening in the Edit details dialog (title / prompt / type). Kept as
   // a snapshot like `diffTask`: the dialog seeds once, and a poll updating the
   // row underneath must not overwrite an in-progress edit.
@@ -2759,7 +2766,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         void unarchive(t);
         break;
       case "diff":
-        setDiffTask(t);
+        showDiff(t);
         break;
       case "open-in-finder":
         openInFinder(t);
@@ -2829,7 +2836,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         return exhaustive;
       }
     }
-  }, [start, stopFromBoard, markDone, archive, unarchive, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard]);
+  }, [start, stopFromBoard, markDone, archive, unarchive, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard, showDiff]);
 
   const handleCloseRunPanel = useCallback(() => {
     setSelected(null);
@@ -3217,7 +3224,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         homeDir={homeDir}
         onTaskFieldsChanged={mergeTaskFields}
         onClose={handleCloseRunPanel}
-        onShowDiff={setDiffTask}
+        onShowDiff={showDiff}
         onArchive={archive}
         onUnarchive={unarchive}
         onOpenPullRequest={handleOpenPullRequest}
@@ -3229,6 +3236,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         <DiffDialog
           open
           task={tasks.find((t) => t.id === diffTask.id) ?? diffTask}
+          initialRepo={diffRepo}
           onClose={handleCloseDiffDialog}
         />
       )}

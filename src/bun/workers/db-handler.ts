@@ -40,9 +40,30 @@ export interface DbErrorPayload {
   data?: Record<string, unknown>;
 }
 
+/** `ms` is how long the request ran on the worker, rounded to the millisecond:
+ *  it tells a slow query from a request that waited behind others. `doneAt` is
+ *  when the worker finished it (`Date.now()`, the one clock both threads
+ *  share): what follows is the wait for the main thread to read the reply,
+ *  which is not the database's (`db-rpc.ts`). */
 export type DbReply =
-  | { id: number; ok: true; result: unknown; rev: number }
-  | { id: number; ok: false; error: DbErrorPayload; rev: number };
+  | { id: number; ok: true; result: unknown; rev: number; ms?: number; doneAt?: number }
+  | { id: number; ok: false; error: DbErrorPayload; rev: number; ms?: number; doneAt?: number };
+
+/** A request that runs at least this long on the worker is written to
+ *  `core.log` by name (never with its arguments). The worker serves one request
+ *  at a time, so every request queued behind it waits this long too. */
+export const SLOW_DB_REQUEST_MS = 250;
+
+/** `tasks.list` for a module call, `op:tasks.changedSince` for a named op, or
+ *  `unknown` for a malformed request. Names only: arguments can hold prompts. */
+export function describeDbRequest(msg: unknown): string {
+  if (!isObject(msg)) return "unknown";
+  if (msg.kind === "call" && typeof msg.module === "string" && typeof msg.method === "string") {
+    return `${msg.module}.${msg.method}`;
+  }
+  if (msg.kind === "op" && typeof msg.name === "string") return `op:${msg.name}`;
+  return "unknown";
+}
 
 export interface WorkerDb {
   readonly conn: Database;
@@ -139,13 +160,27 @@ export function executeDbRequest(target: { conn: Database; modules: DbModules },
 
 /** Handle one request. Never throws: a malformed request or a failing method
  *  comes back as `ok: false`. */
-export function handleDbMessage(db: WorkerDb, msg: unknown): DbReply {
+export function handleDbMessage(
+  db: WorkerDb,
+  msg: unknown,
+  now: () => number = () => performance.now(),
+  wallClock: () => number = Date.now,
+): DbReply {
   const id = isObject(msg) && typeof msg.id === "number" ? msg.id : -1;
+  const started = now();
+  let reply: DbReply;
   try {
-    return { id, ok: true, result: executeDbRequest(db, msg), rev: db.readRev() };
+    reply = { id, ok: true, result: executeDbRequest(db, msg), rev: db.readRev() };
   } catch (e) {
-    return { id, ok: false, error: serializeDbError(e), rev: safeRev(db) };
+    reply = { id, ok: false, error: serializeDbError(e), rev: safeRev(db) };
   }
+  const ms = Math.max(0, Math.round(now() - started));
+  reply.ms = ms;
+  reply.doneAt = wallClock();
+  if (ms >= SLOW_DB_REQUEST_MS) {
+    console.warn(`[agetor] slow database request ${describeDbRequest(msg)} ran ${ms} ms on the worker`);
+  }
+  return reply;
 }
 
 function safeRev(db: WorkerDb): number {

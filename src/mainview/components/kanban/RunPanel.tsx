@@ -93,6 +93,18 @@ import type { GitHubPullPrefill } from "./GitHubDialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Notice } from "@/components/ui/notice";
+import { TaskChangesPane } from "./TaskChangesPane";
+import {
+  TASK_PANEL_TABS,
+  TASK_PANEL_TAB_LABEL,
+  formatElapsed,
+  extensionAsk,
+  interactionAsk,
+  stepTaskPanelTab,
+  taskPanelStatus,
+  type TaskPanelStatus,
+  type TaskPanelTab,
+} from "@/lib/task-panel-view";
 import { Badge, badgeVariants } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -203,7 +215,7 @@ import {
   classifyReplayMeta,
   createIdHighWater,
 } from "../../../shared/task-stream-resume.ts";
-import { invalidatesRebuiltSnapshot } from "@/lib/rebuilt-mask";
+import { arrivedPastRebuildBoundary, invalidatesRebuiltSnapshot } from "@/lib/rebuilt-mask";
 import { cleanPromptPane } from "@/lib/prompt-noise";
 import { parseUserMessage, splitReferences, parseMessageSegments, normalizeDeliveredUserText, type MessageSegment } from "../../../shared/user-message.ts";
 import { isHandoffReminderMarker, mapTextOutsideHandoffSpans } from "../../../shared/pipeline.ts";
@@ -220,7 +232,7 @@ import {
 import { PromptComposer, discoverAgentCapabilities, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
 import { MessageHistoryPicker } from "./MessageHistoryPicker";
 import { TerminalView } from "./TerminalView";
-import { deriveTodoProgress } from "@/lib/todo-progress";
+import { deriveTodoProgress, type TodoProgress } from "@/lib/todo-progress";
 import { TodoProgressCard } from "./TodoProgressCard";
 import { PlanDialog, PlanStatusBadge } from "./PlanDialog";
 import { ASSISTANT_MD_COMPONENTS, ExternalLink, MD_URL_TRANSFORM, MdImageScopeContext, EMPTY_MD_IMAGE_SCOPE, type MdImageScope } from "./md-components";
@@ -658,7 +670,7 @@ interface Props {
   homeDir: string;
   onClose: () => void;
   /** Open the git diff viewer for the given task. */
-  onShowDiff: (task: Task) => void;
+  onShowDiff: (task: Task, repo?: string | null) => void;
   onArchive: (t: Task) => void;
   onUnarchive: (t: Task) => void;
   /** Open GitHubDialog's New-PR composer prefilled for this task — see the
@@ -702,6 +714,9 @@ export const EXIT_DURATION_MS = 250;
 // parked just past one threshold but within the other would see the pin
 // fire inconsistently depending on which path last updated `nearBottomRef`.
 const NEAR_BOTTOM_PX = 80;
+/** How far above the bottom the transcript must be scrolled before the
+ *  "Jump to latest" button shows. */
+const JUMP_LATEST_PX = 600;
 
 // Upper bound on how long the git-status and PR-mergeability fetches (each
 // declared further down `RunPanelBody`) wait behind the SSE subscription's
@@ -1274,7 +1289,7 @@ function RunPanelBody({
    *  `selectedIdRef` is already null. */
   openRef: React.RefObject<boolean>;
   onClose: () => void;
-  onShowDiff: (task: Task) => void;
+  onShowDiff: (task: Task, repo?: string | null) => void;
   onArchive: (t: Task) => void;
   onUnarchive: (t: Task) => void;
   onOpenPullRequest: (prefill: GitHubPullPrefill) => void;
@@ -1341,8 +1356,18 @@ function RunPanelBody({
    *  (see `rebuilt-mask.ts`). Null means "use the live streamed events
    *  as normal". */
   const [rebuilt, setRebuilt] = useState<
-    { sessionId: string; events: RunEvent[]; maxLiveEventIdAtSnapshot: number } | null
+    { sessionId: string; events: RunEvent[]; maxLiveEventIdAtSnapshot: number; throughDbId: number | null } | null
   >(null);
+  /** The snapshot's mask as the SSE batch flush reads it (see the effect
+   *  next to `rebuiltRunIds`). `owner` is the `rebuilt` value it was made for. */
+  const rebuiltMaskRef = useRef<
+    { maxLiveEventIdAtSnapshot: number; throughDbId: number | null; runIds: Set<string>; owner: object } | null
+  >(null);
+  /** Drop the snapshot, and its mask with it, at once. */
+  const clearRebuilt = () => {
+    rebuiltMaskRef.current = null;
+    setRebuilt(null);
+  };
   const [rebuildBusy, setRebuildBusy] = useState(false);
   const [rebuildNote, setRebuildNote] = useState<string | null>(null);
   /** Bumped when a snapshot reset replaces the whole stream window (see the
@@ -1387,6 +1412,23 @@ function RunPanelBody({
    *  `activeStream === "main"` or archival state — it works identically on a
    *  subagent tab or an archived task's frozen log. */
   const [searchOpen, setSearchOpen] = useState(false);
+  // The panel's tab (Conversation, Changes, Terminal, Runs, Details) and the
+  // transcript's "Jump to latest" button. Both per task: reset lines in the
+  // `[task.id]` effect. The tab is also tagged with its task, so the first
+  // render after a switch is already on Conversation: a Changes tab left
+  // open must not mount (and read the diff) for the next task ahead of its
+  // event stream.
+  const panelTabTaskRef = useRef(task.id);
+  panelTabTaskRef.current = task.id;
+  const [panelTabState, setPanelTabState] = useState<{ taskId: string; tab: TaskPanelTab }>({ taskId: task.id, tab: "conversation" });
+  const panelTab: TaskPanelTab = panelTabState.taskId === task.id ? panelTabState.tab : "conversation";
+  const setPanelTab = useCallback((tab: TaskPanelTab) => {
+    setPanelTabState({ taskId: panelTabTaskRef.current, tab });
+  }, []);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  // Run pressed in the header: tagged with the task id it was pressed for,
+  // so a task switch mid-start leaves no other task's button disabled.
+  const [startingFor, setStartingFor] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   /** The live query, for the imperative highlight effect's `EXPAND_EVENT`
    *  detail (the handoff card's "in handoff" hint reads it) — a ref so the
@@ -1566,7 +1608,7 @@ function RunPanelBody({
     setHasMoreEarlier(false);
     historyGenRef.current++;
     setLoadingEarlier(false);
-    setRebuilt(null);
+    clearRebuilt();
     setRebuildNote(null);
     setStreamGapNotice(false);
     setInteractions([]);
@@ -1643,6 +1685,9 @@ function RunPanelBody({
     // module-level registry keyed by task id (`isPrBatchRunning`), so a
     // switch away and back still shows the walk that is running for it.
     setRepoTab(null);
+    // Every task opens on its conversation, scrolled to the latest message.
+    setPanelTab("conversation");
+    setShowJumpLatest(false);
     // The Create-PRs dialog, the single chip's planning flag and the header PR
     // menu belong to the task they were opened for.
     setCreatePrsOpen(false);
@@ -1682,6 +1727,34 @@ function RunPanelBody({
   // Latest run for this task — drives the send button, indicator, and
   // JSONL rebuild target. Newest first in `runs`.
   const latestRun = runs[0] ?? null;
+  // Read when a rebuild answers, after the effect or handler that asked closed over `runs`.
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+
+  /** Install a rebuild's events as the snapshot, unless output it may not
+   *  cover was already received (`arrivedPastRebuildBoundary`). `boundary` is
+   *  the last event id received when the rebuild was asked for; `throughDbId`
+   *  the route's `throughEventId`, which covers the saved rows of a replay
+   *  still arriving (`rebuilt-mask.ts`). */
+  const installRebuild = (sessionId: string, rebuiltEvents: RunEvent[], boundary: number, throughDbId: number | undefined): boolean => {
+    const maskedRuns = runsRef.current.filter((r) => r.claudeSessionId === sessionId);
+    const masked = new Set(maskedRuns.map((r) => r.id));
+    // A running run can save a row (its user echo) before its line reaches the
+    // transcript, so `throughDbId` covers only a session with no run in flight
+    // (the auto-rebuild's case); a manual rebuild mid-run keeps the arrival rule.
+    const settled = maskedRuns.every((r) => r.status !== "running");
+    const snapshot = {
+      maxLiveEventIdAtSnapshot: boundary,
+      throughDbId: settled && typeof throughDbId === "number" ? throughDbId : null,
+    };
+    if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
+    const next = { sessionId, events: rebuiltEvents, ...snapshot };
+    setRebuilt(next);
+    // Published now, not by an effect: a batch flushed before an effect runs
+    // must already clear this snapshot for a newer event.
+    rebuiltMaskRef.current = { ...snapshot, runIds: masked, owner: next };
+    return true;
+  };
 
   const rebuildFromJsonl = async () => {
     if (!latestRun || !latestRun.claudeSessionId || rebuildBusy) return;
@@ -1689,6 +1762,9 @@ function RunPanelBody({
     const sentTaskId = task.id;
     setRebuildBusy(true);
     setRebuildNote(null);
+    const sessionId = latestRun.claudeSessionId;
+    // The coverage boundary: everything received before the request is in the transcript the core reads.
+    const boundary = nextEventIdRef.current - 1;
     try {
       const res = await api.rebuildRunEvents(latestRun.id);
       if (currentTaskIdRef.current !== sentTaskId) return;
@@ -1696,12 +1772,10 @@ function RunPanelBody({
         setRebuildNote(res.reason ?? "no events found in JSONL");
         return;
       }
-      setRebuilt({
-        sessionId: latestRun.claudeSessionId,
-        events: res.events,
-        // "Everything observed so far" — see `nextEventIdRef`.
-        maxLiveEventIdAtSnapshot: nextEventIdRef.current - 1,
-      });
+      if (!installRebuild(sessionId, res.events, boundary, res.throughEventId)) {
+        setRebuildNote("New output arrived during the rebuild, so the live stream is shown. Rebuild again once it is quiet.");
+        return;
+      }
       // The route byte-budgets the snapshot (newest events first); when it
       // had to cut older ones it says so, and "Load earlier" pages the rest
       // — same handling as the auto-rebuild effect below.
@@ -1878,13 +1952,13 @@ function RunPanelBody({
         if (mask) {
           const invalidated = batch.some((e) =>
             invalidatesRebuiltSnapshot(
-              { maxLiveEventIdAtSnapshot: mask.maxLiveEventIdAtSnapshot },
+              { maxLiveEventIdAtSnapshot: mask.maxLiveEventIdAtSnapshot, throughDbId: mask.throughDbId },
               e,
               mask.runIds,
             ),
           );
           if (invalidated) {
-            setRebuilt(null);
+            clearRebuilt();
             setRebuildNote(null);
           }
         }
@@ -2045,7 +2119,7 @@ function RunPanelBody({
           setHasMoreEarlier(meta.hasMore);
           // The JSONL splice masked the old window; drop it and let the
           // auto-rebuild effect recompute it for the current latest run.
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
           setRebuildEpoch((n) => n + 1);
           setActiveMatchId(null);
@@ -2350,6 +2424,9 @@ function RunPanelBody({
     // The task id alone isn't enough: a `snapshotRequired` reconnect
     // replaces the window under the same task — see `historyGenRef`.
     const sentGen = historyGenRef.current;
+    // Taken now as well: if another panel tab is shown when the page lands,
+    // the log is display:none and reads 0 for both.
+    const sentScroll = el ? { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop } : null;
     setLoadingEarlier(true);
     void api.fetchTaskEventsPage(sentTaskId, earliestId)
       .then((page) => {
@@ -2375,11 +2452,21 @@ function RunPanelBody({
             return { ...ev, id: prevEventIdRef.current--, dbId: ev.id };
           });
           if (el) {
-            scrollRestoreRef.current = { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop };
+            scrollRestoreRef.current = el.getClientRects().length > 0
+              ? { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop }
+              : sentScroll;
           }
           const next = [...mapped, ...eventsRef.current];
           eventsRef.current = next;
           setEvents(next);
+          // A JSONL snapshot stands in for every main row of its runs but
+          // `status` (kept beside it), so it would hide the older rows just
+          // fetched: show the stored rows instead. A page of status rows only
+          // keeps the snapshot.
+          if (rebuiltMaskRef.current && mapped.some((ev) => !ev.subagentId && ev.stream !== "status" && rebuiltMaskRef.current!.runIds.has(ev.runId))) {
+            clearRebuilt();
+            setRebuildNote(null);
+          }
         }
         setEarliestId(page.earliestId);
         setHasMoreEarlier(page.hasMore);
@@ -2394,6 +2481,16 @@ function RunPanelBody({
       });
   }, [task.id, earliestId, hasMoreEarlier, loadingEarlier]);
 
+  // A restore still pending from another task (its page landed while another
+  // panel tab hid the log) must not move the next task's transcript.
+  // Declared before the restore effect so it runs first on the switch commit.
+  const scrollRestoreTaskRef = useRef(task.id);
+  useLayoutEffect(() => {
+    if (scrollRestoreTaskRef.current === task.id) return;
+    scrollRestoreTaskRef.current = task.id;
+    scrollRestoreRef.current = null;
+  }, [task.id]);
+
   // Restores scroll position after "Load earlier" prepends older events above
   // the current viewport — without this the browser leaves `scrollTop`
   // unchanged, which visually yanks the previously-visible content down by
@@ -2404,8 +2501,11 @@ function RunPanelBody({
   useLayoutEffect(() => {
     const pending = scrollRestoreRef.current;
     if (!pending) return;
-    scrollRestoreRef.current = null;
     const el = logRef.current;
+    // A hidden log (another panel tab shown) has no layout: keep the
+    // restore for the commit that shows the Conversation pane again.
+    if (el && el.getClientRects().length === 0) return;
+    scrollRestoreRef.current = null;
     if (!el) return;
     const delta = el.scrollHeight - pending.prevScrollHeight;
     el.scrollTop = pending.prevScrollTop + delta;
@@ -2546,13 +2646,15 @@ function RunPanelBody({
       // clearing them doesn't change `latestRun`, the only thing gating
       // re-runs, and is a no-op (bails to the same reference) once already
       // clear.
-      setRebuilt((prev) => (prev ? null : prev));
+      clearRebuilt();
       setRebuildNote((prev) => (prev ? null : prev));
       return;
     }
     if (!latestRun.claudeSessionId) return;
     const sessionId = latestRun.claudeSessionId;
     let cancelled = false;
+    // The coverage boundary: everything received before the request is in the transcript the core reads.
+    const boundary = nextEventIdRef.current - 1;
     // Bounded to EVENTS_WINDOW_MAX — the same cap the live stream itself is
     // held to (see the SSE batch-flush trim above). Without a limit here, the
     // auto-rebuild silently replaced the panel's bounded window with an
@@ -2561,12 +2663,8 @@ function RunPanelBody({
     void api.rebuildRunEvents(latestRun.id, EVENTS_WINDOW_MAX).then((res) => {
       if (cancelled) return;
       if (res.events.length > 0) {
-        setRebuilt({
-          sessionId,
-          events: res.events,
-          // "Everything observed so far" — see `nextEventIdRef`.
-          maxLiveEventIdAtSnapshot: nextEventIdRef.current - 1,
-        });
+        // Output received during the rebuild may be missing from it: stay on the live stream.
+        if (!installRebuild(sessionId, res.events, boundary, res.throughEventId)) return;
         setRebuildNote(`Loaded ${res.events.length} events from session JSONL.`);
         // The rebuild itself has no DB row ids to page from (JSONL events are
         // synthesized, not persisted `run_events` rows), so this only ever
@@ -2600,11 +2698,15 @@ function RunPanelBody({
    *  effect-setup time — without this ref it would keep checking against a
    *  stale (or even already-cleared) snapshot instead of the current one.
    *  `null` (no active snapshot) short-circuits the check entirely. */
-  const rebuiltMaskRef = useRef<{ maxLiveEventIdAtSnapshot: number; runIds: Set<string> } | null>(null);
+  //  The ref is set and cleared where `rebuilt` is (`installRebuild`,
+  //  `clearRebuilt`), never by this effect: an effect still pending from an
+  //  earlier render would put back a mask a later install replaced. The effect
+  //  only follows the run ids of the snapshot the ref already holds.
   useEffect(() => {
-    rebuiltMaskRef.current = rebuilt && rebuiltRunIds
-      ? { maxLiveEventIdAtSnapshot: rebuilt.maxLiveEventIdAtSnapshot, runIds: rebuiltRunIds }
-      : null;
+    const mask = rebuiltMaskRef.current;
+    if (mask && rebuilt && rebuiltRunIds && mask.owner === rebuilt) {
+      rebuiltMaskRef.current = { ...mask, runIds: rebuiltRunIds };
+    }
   }, [rebuilt, rebuiltRunIds]);
 
   /** The task's own (main) agent events — everything not tagged to a subagent.
@@ -2865,9 +2967,14 @@ function RunPanelBody({
       if (document.querySelector(FIND_SHORTCUT_BLOCKING_LAYERS)) return;
       if ((e.target as Element | null)?.closest?.(".xterm")) return;
       e.preventDefault();
+      setPanelTab("conversation");
       if (searchOpen) {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        // Another tab may be showing, so the Conversation pane (and the
+        // input in it) is display:none until the tab switch renders.
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
         return;
       }
       setSearchOpen(true);
@@ -3051,7 +3158,8 @@ function RunPanelBody({
   // message, a saved prompt): such a message is not sent as one the person
   // typed (docs/architecture/agent-host.md, "Who typed a message"). Saved with
   // the draft (`TaskDraft.inserted`), so reopening the task keeps it; over
-  // once the box is empty. A ref: nothing renders from it. Every place that
+  // once the box is empty and holds no references (a draft saved before the
+  // flag may carry references alone, migration 104). A ref: nothing renders from it. Every place that
   // sets `input` from a draft or clears it writes this too.
   const insertedTextRef = useRef(false);
   // Bumped when the marker turns on, so the debounced autosave below runs even
@@ -3064,7 +3172,7 @@ function RunPanelBody({
     setInsertedRev((n) => n + 1);
   }, []);
   const onComposerChange = useCallback((next: string) => {
-    if (!next.trim()) insertedTextRef.current = false;
+    if (!next.trim() && sendRefsRef.current.length === 0) insertedTextRef.current = false;
     setInput(next);
   }, []);
 
@@ -4223,6 +4331,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
+          sendRefsRef.current = [];
           onComposerChange("");
           setSendRefs([]);
         }
@@ -4253,7 +4362,7 @@ function RunPanelBody({
         // stays pinned on the pre-send transcript and the user's own
         // message never appears.
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         // Refresh the runs list right away so the new run row appears
@@ -4316,6 +4425,7 @@ function RunPanelBody({
       const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
+        sendRefsRef.current = [];
         onComposerChange("");
         setSendRefs([]);
         // Stashed into the backlog — clear the draft slot so it doesn't also
@@ -4400,7 +4510,7 @@ function RunPanelBody({
           }
         }
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         // No optimistic git-status touch here (main's #94 dropped that): the
@@ -4521,7 +4631,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, message);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         void api.listRuns(sentTaskId).then((list) => {
@@ -4813,7 +4923,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, prompt);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          setRebuilt(null);
+          clearRebuilt();
           setRebuildNote(null);
         }
         void api.listRuns(sentTaskId).then((list) => {
@@ -5036,14 +5146,81 @@ function RunPanelBody({
   // survives into the onClick closure below — TS drops narrowing on a mutable
   // property access once it's referenced inside a nested function expression.
   const prUrl = headerPrUrl;
+
+  // Header status pill: one plain answer to "what is this task doing?".
+  const panelStatus = taskPanelStatus({
+    column: task.column,
+    archived,
+    pendingInteractions: interactions.length,
+    canControl,
+    latestRun,
+  });
+  // A task that has never run can be started from the panel (it had no Run
+  // button before; only the board card did). Pipeline parents and steps are
+  // run by their pipeline, and an imported session continues by message.
+  const canStartFromPanel = !!onRunTask
+    && !archived
+    && !active
+    && runsLoaded
+    && runs.length === 0
+    && !task.pipelineId
+    && !task.pipelineParentId
+    && !importedSession;
+  // What an MCP server asks between turns has no card: the extensions' notice
+  // shows it, on the Conversation tab like the cards.
+  const extAsks = extOverview?.asks ?? [];
+  const waitingAsk = interactionAsk(interactions, (t) => CLAUDE_PLAN_PROMPT_RE.test(t))
+    || extensionAsk(extAsks.map((a) => a.server));
+  // Scroll to the first open card (question, permission, plan), else to the
+  // request of an MCP server, from the "Waiting for you" bar.
+  const jumpToInteraction = () => {
+    setPanelTab("conversation");
+    if (interactions.length === 0) {
+      requestAnimationFrame(() => {
+        logRef.current?.closest('[role="tabpanel"]')?.querySelector<HTMLElement>('[data-testid="claude-ext-notice-ask"]')
+          ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+      return;
+    }
+    if (activeStream !== "main") setActiveStream("main");
+    requestAnimationFrame(() => {
+      const el = logRef.current?.querySelector<HTMLElement>("[data-interaction-id]");
+      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  };
+  const jumpToLatest = () => {
+    const el = logRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setShowJumpLatest(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
   // Same capture rationale as `prUrl` above, for the "View issue" header
   // affordance.
   const issueUrl = task.issueUrl;
 
   return (
     <>
-      <header className="border-b border-border/60 p-3">
-        <div className="flex flex-wrap items-center justify-end gap-2">
+      <header className="border-b border-border/60 px-4 pb-2.5 pt-3" data-testid="task-panel-header">
+        <div className="flex items-start gap-2">
+          <TaskStatusPill status={panelStatus} todo={panelStatus.kind === "running" ? todoProgress : null} />
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          {canStartFromPanel && (
+            <Button
+              size="sm"
+              className="h-8 gap-1.5"
+              data-testid="task-panel-run"
+              disabled={startingFor === task.id}
+              onClick={() => {
+                if (!onRunTask) return;
+                const id = task.id;
+                setStartingFor(id);
+                void Promise.resolve(onRunTask(task)).finally(() => setStartingFor((cur) => (cur === id ? null : cur)));
+              }}
+            >
+              <Play className="size-3.5" /> {startingFor === task.id ? "Starting…" : "Run"}
+            </Button>
+          )}
           {/* Lives in the header (not the composer chip row) so the link stays
               reachable on archived tasks and after orphan reconciliation
               clears the resumable run — pr_url is durable, the link must be
@@ -5218,9 +5395,9 @@ function RunPanelBody({
               background-agent tab so the control doesn't read as "stop this
               agent" — switch back to Main to stop the task. */}
           {!archived && canControl && activeStream === "main" && (
-            <Tooltip align="end" label="Stop">
-              <Button size="icon" variant="destructive" onClick={stop} aria-label="Stop">
-                <Square className="size-4" />
+            <Tooltip align="end" label="Stop the agent's current turn">
+              <Button size="sm" variant="destructive" className="h-8 gap-1.5" onClick={stop} aria-label="Stop" data-testid="task-panel-stop">
+                <Square className="size-3.5" /> Stop
               </Button>
             </Tooltip>
           )}
@@ -5258,6 +5435,7 @@ function RunPanelBody({
                   closeSearch();
                   return;
                 }
+                setPanelTab("conversation");
                 setSearchOpen(true);
                 // The input isn't mounted yet on the render this triggers (the
                 // bar renders conditionally on `searchOpen`) — focus after the
@@ -5273,8 +5451,9 @@ function RunPanelBody({
               <X className="size-4" />
             </Button>
           </Tooltip>
+          </div>
         </div>
-        <div className="mt-2 truncate text-sm font-semibold">{task.title}</div>
+        <h2 className="mt-2 line-clamp-2 break-words text-base font-semibold leading-snug" title={task.title} data-testid="task-panel-title">{task.title}</h2>
         {multiRepo && (
           // Per-repository selector (issue #291): the diff tabs' sibling for
           // status, PR head/path and new terminal cwd.
@@ -5378,7 +5557,7 @@ function RunPanelBody({
               if (!at) return null;
               return <span className="text-info"> · {at.text}</span>;
             })()}
-            {" · "}{task.column}
+            {(task.model ?? DEFAULT_MODEL[kind]) && <> · {modelDisplayName(kind, task.model ?? DEFAULT_MODEL[kind] ?? "")}</>}
             {activeTaskBranch && !branchDrift.drifted && <> · <span className="font-mono">{activeTaskBranch}</span></>}
             {branchDrift.drifted && (
               <>
@@ -5406,6 +5585,18 @@ function RunPanelBody({
             harnesses={harnesses}
             onTaskFieldsChanged={onTaskFieldsChanged}
           />
+          {/* The latest run's origin (imported, started by the agent, automatic)
+              and its usage, provider and session title (the harnesses that
+              report them), at a glance; every run's are on the Runs tab, so
+              the origin badge steps aside while that tab shows (one test id). */}
+          {latestRun && (latestRun.origin === "imported" || latestRun.origin === "agent" || latestRun.origin === "continuation" || usageByRunId.get(latestRun.id) || providerByRunId.get(latestRun.id) || titleByRunId.get(latestRun.id)) && (
+            <span className="flex min-w-0 items-center gap-1.5 font-mono text-[10px]" data-testid="task-panel-run-chips">
+              {panelTab !== "runs" && <RunOriginBadges run={latestRun} />}
+              {usageByRunId.get(latestRun.id) && <UsageChip usage={usageByRunId.get(latestRun.id)!} />}
+              {providerByRunId.get(latestRun.id) && <ProviderChip provider={providerByRunId.get(latestRun.id)!} />}
+              {titleByRunId.get(latestRun.id) && <SessionTitleChip title={titleByRunId.get(latestRun.id)!} />}
+            </span>
+          )}
           {agentProfileDisplay && agentProfileForCard && (
             <span data-testid="task-agent-profile-chip" title={agentProfileDisplay.summary} className="shrink-0">
               <AgentProfileCard
@@ -5484,6 +5675,44 @@ function RunPanelBody({
         </div>
       ) : null}
 
+      {/* "Waiting for you": a card (question, permission, plan) is open and
+          the turn is parked on the person, or an MCP server asks for
+          something between turns. Shown on every tab, so a person reading the
+          diff or a terminal still sees it. */}
+      {waitingAsk !== "" && !archived && (
+        <div
+          data-testid="task-panel-waiting"
+          className="flex items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning"
+        >
+          <HelpCircle className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate font-medium">{waitingAsk}</span>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 px-2 text-[11px]" onClick={jumpToInteraction} data-testid="task-panel-waiting-jump">
+            Jump to it
+          </Button>
+        </div>
+      )}
+
+      <TaskPanelTabs
+        tab={panelTab}
+        onSelect={setPanelTab}
+        counts={{
+          terminal: task.openTerminalCount,
+          runs: runs.length,
+        }}
+        changesDot={!!activeGitStatus && !activeGitStatus.ignored && (activeGitStatus.hasChanges || activeGitStatus.ahead > 0)}
+        waiting={interactions.length > 0 || extBadge?.tone === "warning"}
+      />
+
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* The Conversation tab. Kept mounted (display: none) while another tab
+          shows, so the stream, the scroll pin and the search keep their state. */}
+      <div
+        role="tabpanel"
+        id="task-panel-tabpanel-conversation"
+        aria-labelledby="task-panel-tab-conversation"
+        data-testid="conversation-pane"
+        className={cn("min-h-0 flex-1 flex-col", panelTab === "conversation" ? "flex" : "hidden")}
+      >
       {searchOpen && (
         <div data-search-open="" className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
           <div className="relative flex-1">
@@ -5544,70 +5773,6 @@ function RunPanelBody({
           </Tooltip>
         </div>
       )}
-
-      {/* Task details. Editable inline when the task is idle — agent / mode /
-          model / effort each PATCH the task on change, and if a live claude
-          session exists the backend applies the change to it so the
-          conversation context survives the edit. */}
-      <TaskDetails
-        task={task}
-        agents={agents}
-        harnesses={harnesses}
-        stacks={stacks}
-        limitStates={limitStates}
-        agentProfileDisplay={agentProfileDisplay}
-        agentProfileForCard={agentProfileForCard}
-        onOpenSettingsAgents={onOpenSettingsAgents}
-        agentModels={agentModels}
-        harnessModels={harnessModels}
-        onRefreshModels={onRefreshModels}
-        homeDir={homeDir}
-        onTaskFieldsChanged={onTaskFieldsChanged}
-        liveBranch={activeGitStatus?.branch ?? null}
-        repoStatusFor={gitStatusForRepo}
-        onViewPullRequest={onViewPullRequest}
-        // "Has this task ever run" for the Agent-details dialog's status
-        // line — the union of every signal in scope, since each is
-        // individually incomplete: `runs` (this component's own polled
-        // `GET /tasks/:id/runs` history) is the most truthful match for the
-        // orchestrator's own freeze gate (`runs.countForTask(task.id) === 0`,
-        // docs/architecture/agent-profiles.md) because it counts a run regardless of outcome,
-        // but reads empty for one brief tick after a task remount before its
-        // first poll lands; `task.hasOpenableRun` is available immediately
-        // from the task row itself (no fetch race) but excludes
-        // failed/cancelled runs, so a task whose only run failed would read
-        // as "never run" even though the profile is already frozen;
-        // `task.runId` only reflects a currently in-flight run and reverts
-        // to null once it settles. ORing all three means any one of them
-        // proving a run happened is enough.
-        hasRun={runs.length > 0 || task.hasOpenableRun || task.runId != null}
-      />
-
-      <RunsList runs={runs} runsLoaded={runsLoaded} usageByRun={usageByRunId} providerByRun={providerByRunId} titleByRun={titleByRunId} />
-
-      {/* Keyed on task id: RunPanelBody itself isn't remounted on a task
-          switch (see the `[task.id]` reset effect above), so without this key
-          `TerminalsSection` — and the `TerminalView` it mounts — would keep
-          the previous task's open/closed state and sockets. Keying forces a
-          fresh mount per task, which both re-seeds the open/closed toggle
-          from the new task's `openTerminalCount` and, via `TerminalView`'s
-          own unmount, closes the previous task's terminal sockets instead of
-          leaking them across the switch.
-
-          The key is NAMESPACED (`terminals-…`), never a bare `task.id`:
-          `BacklogTray` below is a sibling in this same children list and is
-          keyed per task too. Sibling keys share one namespace, and React's
-          keyed reconciliation keeps a single old fiber per key — with two
-          `key={task.id}` siblings the tray's fiber shadowed this one, so
-          every re-render on the reconciler's map-based slow path while the
-          tray was mounted — in practice all of them, since the normally
-          `false` `{searchOpen && …}` child above breaks the fast path —
-          mounted a NEW section and never deleted the old one (a growing
-          stack of TERMINAL rows, each holding a live `TerminalView`). The
-          rule for this fragment: every keyed child carries its component's
-          name in the key (`PlanDialog` below is the third one). See
-          docs/plans/terminal-section-duplication.md. */}
-      <TerminalsSection key={`terminals-${task.id}`} task={task} awaitReady={awaitStreamReady} activeRepo={multiRepo ? repoTab : null} />
 
       {showSubagentTabs && (
         <SubagentTabs
@@ -5673,11 +5838,18 @@ function RunPanelBody({
         </div>
       )}
 
+      {/* The transcript takes what is left, and starts from 6rem: in a short window the extensions' notice above it shrinks too,
+          not only this. Both shrink long before the blocks with a size of their own (a todo card) give up any of theirs. */}
+      <div className="relative flex min-h-0 flex-[1_1000_6rem] flex-col">
       <div
         ref={logRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+          const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          nearBottomRef.current = fromBottom < NEAR_BOTTOM_PX;
+          // Only a change re-renders: scroll events fire per frame.
+          const farUp = fromBottom > JUMP_LATEST_PX;
+          setShowJumpLatest((cur) => (cur === farUp ? cur : farUp));
         }}
         // Capture-phase so it fires before any in-log click handler (a
         // collapsible's "Show more" toggle, a card's own setOpen, etc.).
@@ -5708,9 +5880,7 @@ function RunPanelBody({
         // converting path 1 to a layout effect (see the pin-paths comment
         // above), is what closes that hole.
         data-testid="transcript-log"
-        // It takes what is left, and starts from 6rem: in a short window the notice above it shrinks too, not only this. Both
-        // shrink long before the blocks with a size of their own (the task details, a todo card) give up any of theirs.
-        className="min-w-0 flex-[1_1000_6rem] overflow-y-auto overflow-x-hidden p-3 text-xs leading-relaxed [overflow-anchor:none]"
+        className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 text-xs leading-relaxed [overflow-anchor:none]"
       >
         <div ref={logContentRef}>
           {/* "Load earlier messages" — only meaningful once we have a real DB
@@ -5755,7 +5925,7 @@ function RunPanelBody({
             // behind "Loading messages…" until `listRuns` finally resolves.
             <div className="text-muted-foreground" data-testid="transcript-loading">Loading messages…</div>
           ) : runsLoaded && runs.length === 0 ? (
-            <div className="text-muted-foreground">(no runs yet — press Run to start the agent)</div>
+            <div className="text-muted-foreground">This task hasn't run yet. Press Run to start the agent.</div>
           ) : (
             <TranscriptContent
               subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}
@@ -5805,6 +5975,88 @@ function RunPanelBody({
             </TranscriptContent>
           )}
         </div>
+      </div>
+      {showJumpLatest && (
+        <Button
+          size="sm"
+          variant="secondary"
+          data-testid="transcript-jump-latest"
+          onClick={jumpToLatest}
+          className="absolute bottom-3 left-1/2 h-7 -translate-x-1/2 gap-1 rounded-full border border-border/60 px-3 text-[11px] shadow-md"
+        >
+          <ArrowDown className="size-3.5" /> Jump to latest
+        </Button>
+      )}
+      </div>
+      </div>
+
+      {panelTab === "changes" && (
+        <TaskChangesPane
+          key={`changes-${task.id}`}
+          task={task}
+          repo={multiRepo ? (activeRepo?.name ?? null) : null}
+          gitStatus={activeGitStatus ?? null}
+          onShowDiff={onShowDiff}
+        />
+      )}
+
+      {panelTab === "runs" && (
+        <RunsPane runs={runs} runsLoaded={runsLoaded} usageByRun={usageByRunId} providerByRun={providerByRunId} titleByRun={titleByRunId} />
+      )}
+      {/* The Details tab. Editable inline when the task is idle — agent /
+          mode / model / effort each PATCH the task on change, and if a live
+          claude session exists the backend applies the change to it so the
+          conversation context survives the edit. */}
+      {panelTab === "details" && (
+      <TaskDetails
+        task={task}
+        agents={agents}
+        harnesses={harnesses}
+        stacks={stacks}
+        limitStates={limitStates}
+        agentProfileDisplay={agentProfileDisplay}
+        agentProfileForCard={agentProfileForCard}
+        onOpenSettingsAgents={onOpenSettingsAgents}
+        agentModels={agentModels}
+        harnessModels={harnessModels}
+        onRefreshModels={onRefreshModels}
+        homeDir={homeDir}
+        onTaskFieldsChanged={onTaskFieldsChanged}
+        liveBranch={activeGitStatus?.branch ?? null}
+        repoStatusFor={gitStatusForRepo}
+        onViewPullRequest={onViewPullRequest}
+        // "Has this task ever run" for the Agent-details dialog's status
+        // line — the union of every signal in scope, since each is
+        // individually incomplete: `runs` (this component's own polled
+        // `GET /tasks/:id/runs` history) is the most truthful match for the
+        // orchestrator's own freeze gate (`runs.countForTask(task.id) === 0`,
+        // docs/architecture/agent-profiles.md) because it counts a run regardless of outcome,
+        // but reads empty for one brief tick after a task remount before its
+        // first poll lands; `task.hasOpenableRun` is available immediately
+        // from the task row itself (no fetch race) but excludes
+        // failed/cancelled runs, so a task whose only run failed would read
+        // as "never run" even though the profile is already frozen;
+        // `task.runId` only reflects a currently in-flight run and reverts
+        // to null once it settles. ORing all three means any one of them
+        // proving a run happened is enough.
+        hasRun={runs.length > 0 || task.hasOpenableRun || task.runId != null}
+      />
+      )}
+
+      {/* The Terminal tab. Keyed on task id: RunPanelBody itself isn't
+          remounted on a task switch (see the `[task.id]` reset effect above),
+          so without this key `TerminalsSection`, and the `TerminalView` it
+          mounts, would keep the previous task's state and sockets. Keying
+          forces a fresh mount per task, and `TerminalView`'s own unmount
+          closes the previous task's terminal sockets.
+
+          The key is NAMESPACED (`terminals-…`), never a bare `task.id`: a
+          bare key once collided with `BacklogTray`'s when both were siblings,
+          and React's keyed reconciliation keeps a single old fiber per key, so
+          every re-render mounted a NEW section and never deleted the old one.
+          The rule for keyed children here: the key carries the component's
+          name. See docs/plans/terminal-section-duplication.md. */}
+      <TerminalsSection key={`terminals-${task.id}`} task={task} awaitReady={awaitStreamReady} activeRepo={multiRepo ? repoTab : null} visible={panelTab === "terminal"} />
       </div>
 
       {/* The task's message queue: what was typed that no turn has read yet, and
@@ -6941,7 +7193,167 @@ function SessionTitleChip({ title }: { title: string }) {
   );
 }
 
-function RunsList({
+const STATUS_PILL_TONE: Record<TaskPanelStatus["tone"], string> = {
+  info: "bg-info/15 text-info",
+  warning: "bg-warning/15 text-warning",
+  success: "bg-success/15 text-success",
+  danger: "bg-danger/15 text-danger",
+  muted: "bg-muted text-muted-foreground",
+};
+
+/** Ticks once a second from `since`; its own state, so the panel body does
+ *  not re-render every second. */
+function ElapsedSince({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <span className="font-mono tabular-nums">{formatElapsed(now - since)}</span>;
+}
+
+/**
+ * The header's status pill: what the task is doing (Running 3m 12s, Waiting
+ * for you, Ready for review…), and while it runs, the step of its to-do list
+ * the agent is on.
+ */
+function TaskStatusPill({ status, todo }: { status: TaskPanelStatus; todo: TodoProgress | null }) {
+  const step = todo && todo.total > 0 && todo.completed < todo.total
+    ? { n: todo.completed + 1, total: todo.total, text: todo.activeForm }
+    : null;
+  return (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 pt-1">
+      <span
+        data-testid="task-panel-status"
+        data-status={status.kind}
+        className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium", STATUS_PILL_TONE[status.tone])}
+      >
+        {status.kind === "running" ? (
+          <Loader2 className="size-3 animate-spin" aria-hidden />
+        ) : (
+          <span className="size-1.5 rounded-full bg-current" aria-hidden />
+        )}
+        {status.label}
+        {status.since != null && <ElapsedSince since={status.since} />}
+      </span>
+      {step && (
+        <span className="min-w-0 truncate text-xs text-muted-foreground" data-testid="task-panel-step" title={step.text ?? undefined}>
+          Step {step.n}/{step.total}{step.text ? `: ${step.text}` : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** The panel's tab list (WAI-ARIA tabs: arrow keys move, Home/End jump). */
+function TaskPanelTabs({
+  tab,
+  onSelect,
+  counts,
+  changesDot,
+  waiting,
+}: {
+  tab: TaskPanelTab;
+  onSelect: (tab: TaskPanelTab) => void;
+  counts: Partial<Record<TaskPanelTab, number>>;
+  /** The checkout has uncommitted or unpushed work. */
+  changesDot: boolean;
+  /** A card waits on the person, or the extensions' notice has something for
+   *  them (marks Conversation, where both are). */
+  waiting: boolean;
+}) {
+  const refs = useRef<Partial<Record<TaskPanelTab, HTMLButtonElement | null>>>({});
+  const move = (next: TaskPanelTab) => {
+    onSelect(next);
+    refs.current[next]?.focus();
+  };
+  return (
+    <div role="tablist" aria-label="Task views" className="flex shrink-0 items-end gap-1 overflow-x-auto border-b border-border/60 px-3" data-testid="task-panel-tabs">
+      {TASK_PANEL_TABS.map((t) => {
+        const selected = t === tab;
+        const count = counts[t];
+        return (
+          <button
+            key={t}
+            ref={(el) => { refs.current[t] = el; }}
+            type="button"
+            role="tab"
+            id={`task-panel-tab-${t}`}
+            aria-selected={selected}
+            aria-controls={`task-panel-tabpanel-${t}`}
+            tabIndex={selected ? 0 : -1}
+            data-testid={`task-panel-tab-${t}`}
+            onClick={() => onSelect(t)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") { e.preventDefault(); move(stepTaskPanelTab(t, 1)); }
+              else if (e.key === "ArrowLeft") { e.preventDefault(); move(stepTaskPanelTab(t, -1)); }
+              else if (e.key === "Home") { e.preventDefault(); move(TASK_PANEL_TABS[0]); }
+              else if (e.key === "End") { e.preventDefault(); move(TASK_PANEL_TABS[TASK_PANEL_TABS.length - 1]!); }
+            }}
+            className={cn(
+              "relative -mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-2 py-2 text-xs font-medium outline-none transition-colors",
+              "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+              selected ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {TASK_PANEL_TAB_LABEL[t]}
+            {t === "conversation" && waiting && (
+              <span className="size-1.5 rounded-full bg-warning" aria-label="waiting for you" />
+            )}
+            {t === "changes" && changesDot && (
+              <span className="size-1.5 rounded-full bg-warning" aria-label="uncommitted or unpushed work" />
+            )}
+            {count != null && count > 0 && (
+              <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">{count}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function RunOriginBadges({ run }: { run: Run }) {
+  return (
+    <>
+      {run.origin === "continuation" && (
+        <Badge
+          variant="secondary"
+          className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
+          title={CONTINUATION_BADGE_TITLE}
+        >
+          auto
+        </Badge>
+      )}
+      {run.origin === "imported" && (
+        <Badge
+          variant="secondary"
+          data-testid="run-origin-imported"
+          className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
+        >
+          Imported
+        </Badge>
+      )}
+      {run.origin === "agent" && (
+        <Badge
+          variant="secondary"
+          data-testid="run-origin-agent"
+          className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
+          title={AGENT_ORIGIN_BADGE_TITLE}
+        >
+          Started by OpenCode
+        </Badge>
+      )}
+    </>
+  );
+}
+
+/**
+ * The Runs tab: every run of the task, newest first, with its status, origin,
+ * start time, duration, exit code and the usage / provider / session chips a
+ * harness reports. Used to be a one-line collapsible above the transcript.
+ */
+function RunsPane({
   runs,
   runsLoaded,
   usageByRun,
@@ -6950,136 +7362,37 @@ function RunsList({
 }: {
   runs: Run[];
   /** False until the first `listRuns` for this task has answered. Until then
-   *  an empty `runs` means "not fetched yet", not "no runs" — the list renders
-   *  nothing rather than flashing "No runs yet for this task." over a task
-   *  whose runs are simply still loading. */
+   *  an empty `runs` means "not fetched yet", not "no runs" — the pane shows
+   *  a loading line rather than flashing "No runs yet for this task." over a
+   *  task whose runs are simply still loading. */
   runsLoaded: boolean;
   usageByRun?: Map<string, FxUsagePayload>;
   providerByRun?: Map<string, string>;
   titleByRun?: Map<string, string>;
 }) {
-  const [open, setOpen] = useState(false);
-
-  if (runs.length === 0) {
-    if (!runsLoaded) return null;
-    return (
-      <div className="border-b border-border/60 px-3 py-2 text-xs text-muted-foreground">
-        No runs yet for this task.
-      </div>
-    );
-  }
-
-  // Resolve ordinal so the user sees #1 for the first run, growing upward.
-  const ordinalFor = (id: string) => runs.length - runs.findIndex((r) => r.id === id);
-  const latest = runs[0]!;
-  const canExpand = runs.length > 1;
-
   return (
-    <div className="border-b border-border/60">
-      <button
-        type="button"
-        onClick={() => canExpand && setOpen((o) => !o)}
-        disabled={!canExpand}
-        className={cn(
-          "flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs",
-          canExpand && "cursor-pointer hover:bg-muted/30",
-          !canExpand && "cursor-default",
-        )}
-        aria-expanded={canExpand ? open : undefined}
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <Badge variant={STATUS_VARIANT[latest.status]} className="shrink-0">
-            {latest.status}
-          </Badge>
-          {latest.origin === "continuation" && (
-            <Badge
-              variant="secondary"
-              className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
-              title={CONTINUATION_BADGE_TITLE}
-            >
-              auto
-            </Badge>
-          )}
-          {latest.origin === "imported" && (
-            <Badge
-              variant="secondary"
-              data-testid="run-origin-imported"
-              className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
-            >
-              Imported
-            </Badge>
-          )}
-          {latest.origin === "agent" && (
-            <Badge
-              variant="secondary"
-              data-testid="run-origin-agent"
-              className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
-              title={AGENT_ORIGIN_BADGE_TITLE}
-            >
-              Started by OpenCode
-            </Badge>
-          )}
-          <span className="truncate">
-            Run #{ordinalFor(latest.id)} · {formatTime(latest.startedAt)}
-          </span>
-          {canExpand && (
-            <span className="shrink-0 text-[10px] text-muted-foreground">
-              {open ? `${runs.length} runs` : `+${runs.length - 1} earlier`}
-            </span>
-          )}
-        </span>
-        <span className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-muted-foreground">
-          <span>{formatDuration(latest)}</span>
-          {latest.exitCode !== null && latest.exitCode !== 0 && (
-            <span className="text-destructive">exit {latest.exitCode}</span>
-          )}
-          {usageByRun?.get(latest.id) && <UsageChip usage={usageByRun.get(latest.id)!} />}
-          {providerByRun?.get(latest.id) && <ProviderChip provider={providerByRun.get(latest.id)!} />}
-          {titleByRun?.get(latest.id) && <SessionTitleChip title={titleByRun.get(latest.id)!} />}
-          {canExpand && (
-            <span className="text-muted-foreground">{open ? "▲" : "▼"}</span>
-          )}
-        </span>
-      </button>
-      {open && canExpand && (
-        <ul className="border-t border-border/40 bg-card/50" aria-label="Run history">
-          {runs.slice(1).map((r) => (
-            <li
-              key={r.id}
-              className="flex items-center justify-between gap-2 border-b border-border/30 px-3 py-1.5 text-xs last:border-b-0"
-            >
+    <div
+      role="tabpanel"
+      id="task-panel-tabpanel-runs"
+      aria-labelledby="task-panel-tab-runs"
+      data-testid="runs-pane"
+      className="min-h-0 flex-1 overflow-y-auto"
+    >
+      {runs.length === 0 ? (
+        <div className="px-4 py-3 text-xs text-muted-foreground">
+          {runsLoaded ? "No runs yet for this task." : "Loading runs…"}
+        </div>
+      ) : (
+        <ul aria-label="Run history" className="divide-y divide-border/40">
+          {runs.map((r, i) => (
+            <li key={r.id} className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
               <span className="flex min-w-0 items-center gap-2">
                 <Badge variant={STATUS_VARIANT[r.status]} className="shrink-0">
                   {r.status}
                 </Badge>
-                {r.origin === "continuation" && (
-                  <Badge
-                    variant="secondary"
-                    className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
-                    title={CONTINUATION_BADGE_TITLE}
-                  >
-                    auto
-                  </Badge>
-                )}
-                {r.origin === "imported" && (
-                  <Badge
-                    variant="secondary"
-                    className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
-                  >
-                    Imported
-                  </Badge>
-                )}
-                {r.origin === "agent" && (
-                  <Badge
-                    variant="secondary"
-                    className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground"
-                    title={AGENT_ORIGIN_BADGE_TITLE}
-                  >
-                    Started by OpenCode
-                  </Badge>
-                )}
-                <span className="truncate text-muted-foreground">
-                  #{ordinalFor(r.id)} · {formatTime(r.startedAt)}
+                <RunOriginBadges run={r} />
+                <span className={cn("truncate", i > 0 && "text-muted-foreground")}>
+                  Run #{runs.length - i} · {formatTime(r.startedAt)}
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
@@ -7107,17 +7420,18 @@ function RunsList({
  * themselves live on the bun side and survive the panel closing entirely.
  * Defaults open when the task already has terminals (`openTerminalCount`).
  */
-function TerminalsSection({ task, awaitReady, activeRepo }: { task: Task; awaitReady: (forTaskId: string) => Promise<void>; activeRepo?: string | null }) {
-  const count = task.openTerminalCount;
-  // Seed open from the count at mount, then let the user own the toggle —
-  // binding `open` to the polled count would re-expand the section whenever
-  // the count changes (e.g. closing one of two terminals). `RunPanelBody`
-  // itself is NOT remounted on a task switch, but this section is keyed on
-  // `task.id` at its call site above, so it (and the `TerminalView` it
-  // mounts) gets a fresh instance per task — that's what re-seeds this open/
-  // closed state and closes the previous task's terminal sockets instead of
+function TerminalsSection({ task, awaitReady, activeRepo, visible }: { task: Task; awaitReady: (forTaskId: string) => Promise<void>; activeRepo?: string | null; visible: boolean }) {
+  // The Terminal tab. `TerminalView` (and its sockets) mounts the first time
+  // the tab is shown and then stays mounted while the person looks at another
+  // tab, so a running shell keeps streaming. `RunPanelBody` is NOT remounted
+  // on a task switch, but this section is keyed on `task.id` at its call
+  // site, so it (and the `TerminalView` it mounts) gets a fresh instance per
+  // task, which closes the previous task's terminal sockets instead of
   // carrying them over.
-  const [open, setOpen] = useState(count > 0);
+  const [shown, setShown] = useState(visible);
+  useEffect(() => {
+    if (visible) setShown(true);
+  }, [visible]);
   // Defer mounting `TerminalView` (and its `listTerminals` fetch) until the
   // stream-first gate opens — same non-essential-fetch deferral as the
   // git-status/PR-mergeability effects in `RunPanelBody` (see plan
@@ -7148,19 +7462,19 @@ function TerminalsSection({ task, awaitReady, activeRepo }: { task: Task; awaitR
     return () => { cancelled = true; };
   }, [task.id]);
   return (
-    <details
+    <div
       data-testid="terminals-section"
-      className="border-b border-border/60"
-      open={open}
-      onToggle={(e) => setOpen(e.currentTarget.open)}
+      role="tabpanel"
+      id="task-panel-tabpanel-terminal"
+      aria-labelledby="task-panel-tab-terminal"
+      aria-hidden={visible ? undefined : true}
+      // Hidden with `visibility`, never `display: none`: the pane keeps the
+      // tab body's exact box (absolute over it), so xterm's fit() never sees a
+      // zero size and never shrinks the shell (TerminalView.tsx).
+      className={cn("min-h-0 flex-col", visible ? "flex flex-1" : "pointer-events-none invisible absolute inset-0 flex")}
     >
-      <summary className="cursor-pointer px-3 py-2 text-muted-foreground">
-        <span className="text-[10px] uppercase tracking-wide">
-          Terminal{count > 0 && <span className="font-mono normal-case"> ({count})</span>}
-        </span>
-      </summary>
-      <div className="h-80 border-t border-border/60">
-        {ready && open && (
+      <div className="min-h-0 flex-1">
+        {ready && shown && (
           <TerminalView
             taskId={task.id}
             archived={task.archivedAt != null}
@@ -7169,7 +7483,7 @@ function TerminalsSection({ task, awaitReady, activeRepo }: { task: Task; awaitR
           />
         )}
       </div>
-    </details>
+    </div>
   );
 }
 
@@ -7621,25 +7935,30 @@ const RunEventList = memo(function RunEventList({
     const renderInteraction = (it: PendingInteraction) => {
       const onResolved = onInteractionResolved ?? (() => {});
       switch (it.kind) {
+        // `data-interaction-id` is what the "Waiting for you" bar's Jump
+        // scrolls to.
         case "ask_questions":
           return (
-            <AskQuestionsCard
-              key={`int-${it.id}`}
-              req={it}
-              onResolved={onResolved}
-            />
+            <div key={`int-${it.id}`} data-interaction-id={it.id}>
+              <AskQuestionsCard req={it} onResolved={onResolved} />
+            </div>
           );
         case "tmux_prompt":
           return (
-            <TmuxPromptCard
-              key={`int-${it.id}`}
-              req={it}
-              onResolved={onResolved}
-              planMarkdown={it.id === latestPlanPromptId ? latestPlanMarkdown : null}
-            />
+            <div key={`int-${it.id}`} data-interaction-id={it.id}>
+              <TmuxPromptCard
+                req={it}
+                onResolved={onResolved}
+                planMarkdown={it.id === latestPlanPromptId ? latestPlanMarkdown : null}
+              />
+            </div>
           );
         case "fx_permission":
-          return <FxPermissionCard key={`int-${it.id}`} req={it} onResolved={onResolved} />;
+          return (
+            <div key={`int-${it.id}`} data-interaction-id={it.id}>
+              <FxPermissionCard req={it} onResolved={onResolved} />
+            </div>
+          );
       }
     };
 
@@ -8120,6 +8439,8 @@ export const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, p
 }) {
   const [expanded, setExpanded] = useState(false);
   const [needsToggle, setNeedsToggle] = useState(false);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const contentRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   // Carries the pre-toggle measurements from the click handler into the
@@ -8272,6 +8593,17 @@ export const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, p
       return;
     }
     setNeedsToggle(el.scrollHeight > el.clientHeight + 2);
+    // A bubble that mounts while another panel tab shows sits in a
+    // display:none pane and measures 0 x 0, so measure again once it gains
+    // a size (the tab coming back). Skipped while expanded: the uncapped box
+    // never overflows, and "Show less" must stay.
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (expandedRef.current) return;
+      setNeedsToggle(el.scrollHeight > el.clientHeight + 2);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
     // Keyed on the RENDERED strings, not `text`: the display-only path
     // shortening derives from `pathRoots` too, which changes when a task's
     // worktree materializes — measuring `text` alone left a stale
@@ -9754,20 +10086,18 @@ function TaskDetails({
 
   return (
     <>
-      {/* Keyed on task id: the <details> is uncontrolled and RunPanel is one
-          long-lived instance (a re-open inside the exit-animation window, or a
-          task switch, never remounts it), so without the key the previous
-          task's open state would carry over. */}
-      {/* The scroll container is what keeps the send box on screen: a flex item
-          that scrolls has no content-sized minimum, so when the panel runs out
-          of height this block shrinks (and scrolls) after the conversation and
-          the extensions notice, and before the composer is pushed below the fold. Capped at 45vh even when there is room. */}
-      <div data-testid="task-details-scroll" className="max-h-[45vh] min-h-0 shrink overflow-y-auto border-b border-border/60">
-      <details key={task.id} className="px-3 py-2 text-xs">
-        <summary className="cursor-pointer text-muted-foreground">
-          <span className="text-[10px] uppercase tracking-wide">Task details</span>
-        </summary>
-        <div data-testid="task-details-body" className="mt-2 space-y-2">
+      {/* The Details tab's panel. It scrolls on its own inside the tab body,
+          the flex item that gives up height first, so the send box below the
+          tabs stays on screen. */}
+      <div
+        data-testid="task-details-scroll"
+        role="tabpanel"
+        id="task-panel-tabpanel-details"
+        aria-labelledby="task-panel-tab-details"
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+      <div className="px-4 py-3 text-xs">
+        <div data-testid="task-details-body" className="space-y-3">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Prompt</div>
@@ -9784,7 +10114,7 @@ function TaskDetails({
                 </Button>
               )}
             </div>
-            <p className="max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-snug">{task.prompt}</p>
+            <p className="mt-1.5 max-h-[40vh] overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-3 text-xs leading-relaxed">{task.prompt}</p>
           </div>
 
           {!editable && (
@@ -9800,7 +10130,8 @@ function TaskDetails({
             </p>
           )}
 
-          <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 text-[11px]">
+          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Settings</div>
+          <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-[11px]">
             <dt className="text-muted-foreground">Agent</dt>
             <dd className="min-w-0">
               {showAgentProfileActions ? (
@@ -10151,7 +10482,7 @@ function TaskDetails({
             )}
           </dl>
         </div>
-      </details>
+      </div>
       </div>
       <AgentProfileDetailsDialog
         open={profileDialogOpen}

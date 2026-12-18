@@ -23,6 +23,7 @@ const IN_SCOPE = [
   "kanban/SelectProjectsDialog.tsx",
   "kanban/CreateTaskFromIssueDialog.tsx",
   "kanban/ResolveConflictsDialog.tsx",
+  "kanban/PullAgentTaskDialog.tsx",
   "kanban/CloneProjectDialog.tsx",
   "kanban/AgentProfileFormDialog.tsx",
   "kanban/AgentProfilePicker.tsx",
@@ -88,7 +89,7 @@ describe("launch style guard", () => {
     // without anyone remembering to list it. `PromptComposer` is read with readFileSync because a
     // literal zero-width space makes `grep` treat it as binary.
     const seen = new Set<string>();
-    const queue = ["kanban/CreateTaskFromIssueDialog.tsx", "kanban/ResolveConflictsDialog.tsx"];
+    const queue = ["kanban/CreateTaskFromIssueDialog.tsx", "kanban/ResolveConflictsDialog.tsx", "kanban/PullAgentTaskDialog.tsx"];
     const importRe = /from\s+["']((?:@\/components|\.{1,2})\/[^"']+)["']/g;
     while (queue.length > 0) {
       const f = queue.pop() as string;

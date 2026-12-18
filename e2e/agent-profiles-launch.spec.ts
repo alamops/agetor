@@ -567,7 +567,7 @@ test.describe("agent profiles: launch surfaces", () => {
     // Task details' Agent-row chip still names the (empty-instructions,
     // no-skills) profile, and its details dialog reads "none" for both
     // Skills and Instructions rather than rendering blank.
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const detailsChip = detailsRow(panel, "Agent").getByTestId("task-agent-profile-open");
     await expect(detailsChip).toContainText(BETA_NAME);
     await detailsChip.click();
@@ -600,7 +600,7 @@ test.describe("agent profiles: launch surfaces", () => {
 
     await gotoApp(page, backend.bootBase);
     const plainPanel = await openTask(page, plainTitle);
-    await plainPanel.getByText("Task details", { exact: true }).click();
+    await plainPanel.getByRole("tab", { name: "Details" }).click();
     await expect(detailsRow(plainPanel, "Agent").getByTestId("task-agent-profile-none")).toHaveText("None");
     await closeTaskPanel(page, plainPanel);
 
@@ -611,7 +611,7 @@ test.describe("agent profiles: launch surfaces", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, unstartedTitle);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const detailsChip = detailsRow(panel, "Agent").getByTestId("task-agent-profile-open");
     await expect(detailsChip).toContainText(ALPHA_NAME);
     await detailsChip.click();
@@ -643,7 +643,7 @@ test.describe("agent profiles: launch surfaces", () => {
     await expect(chip).toContainText(ALPHA_NAME);
     await expect(chip).toHaveAttribute("title", /Claude Code/);
 
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     await expect(panel.getByTestId("task-agent-profile-hint")).toBeVisible();
     await expect(panel.getByTestId("task-agent-profile-hint")).toContainText(ALPHA_NAME);
     const agentRow = detailsRow(panel, "Agent");

@@ -23,7 +23,7 @@ type WorkspaceSectionProps = { surface: LaunchSurface } & (
     }
   | {
       /** The PR dialog: its head branch is checked out as-is in its own worktree. */
-      locked: { branch: string; projectPath?: string };
+      locked: { branch: string; projectPath?: string; description?: string };
       state?: undefined;
       repos?: undefined;
       onReposChange?: undefined;

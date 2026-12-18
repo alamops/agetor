@@ -256,7 +256,9 @@ describe("artifact names", () => {
   });
 
   test("the default base sits under the build-output folder of scripts/artifacts-dir.ts; --artifacts overrides it", () => {
-    expect(ARTIFACTS_DIR).toBe(process.platform === "win32" ? "artifacts-win" : "artifacts");
+    expect(ARTIFACTS_DIR).toBe(
+      process.platform === "win32" ? "artifacts-win" : process.platform === "linux" ? "artifacts-linux" : "artifacts",
+    );
     expect(artifactsBase("/repo", null)).toBe(path.join("/repo", ARTIFACTS_DIR, "qa", "packaged-host"));
     expect(artifactsBase("/repo", "/elsewhere")).toBe(path.resolve("/elsewhere"));
   });

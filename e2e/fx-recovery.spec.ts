@@ -965,7 +965,7 @@ test.describe("fx recovery", () => {
     const panel = await openTask(page, title);
 
     // "Task details" is a native <details>/<summary> — collapsed by default.
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
 
     // "Mode" (exact) is the <dt> label; its value lives in the immediately
     // following <dd>'s <select> — mirrors the New Task form test below's

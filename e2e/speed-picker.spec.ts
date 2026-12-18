@@ -339,7 +339,7 @@ test.describe("speed picker", () => {
     expect(formTaskId, "the New Task form test must run first").not.toBe("");
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, formTaskTitle);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
 
     const picker = panel.getByTestId("task-speed");
     await expectTiers(picker, "task-speed", ["off", "fast", "ultrafast"]);
@@ -436,7 +436,7 @@ test.describe("speed picker", () => {
     );
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const picker = panel.getByTestId("task-speed");
     // All three tiers listed ⇒ discovery for this harness is in.
     await expectTiers(picker, "task-speed", ["off", "fast", "ultrafast"]);
@@ -476,7 +476,7 @@ test.describe("speed picker", () => {
     );
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     // Wait for discovery (the catalogOnly Sol row only shows once it's in),
     // so the "not offered" verdict below is against the real tier list.
     await expect
@@ -537,7 +537,7 @@ test.describe("speed picker", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     await expect(detailsModelSelect(panel)).toBeVisible();
     // The cascades are passive effects of the mounted details: two frames
     // flush them, and a PATCH they send is recorded the moment it is issued.
@@ -572,7 +572,7 @@ test.describe("speed picker", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     await expect(panel.getByTestId("task-agent-profile-open")).toBeVisible();
     const picker = panel.getByTestId("task-speed");
     await expectTiers(picker, "task-speed", ["off", "fast", "ultrafast"]);
@@ -631,7 +631,7 @@ test.describe("speed picker", () => {
       );
       await gotoApp(page, backend.bootBase);
       const panel = await openTask(page, title);
-      await panel.getByText("Task details", { exact: true }).click();
+      await panel.getByRole("tab", { name: "Details" }).click();
       const picker = panel.getByTestId("task-speed");
       await expectTiers(picker, "task-speed", ["off", "fast"]);
       await expect(picker).toHaveAttribute("data-value", "fast");
@@ -720,7 +720,7 @@ test.describe("speed picker", () => {
     await page.reload();
     await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
     const panel = await openTask(page, boundTitle);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     await panel.getByTestId("task-agent-profile-open").click();
     await expect(page.getByTestId("agent-profile-details-speed")).toHaveText("Ultrafast");
 

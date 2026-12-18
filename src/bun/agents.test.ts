@@ -2830,6 +2830,12 @@ test("an explicit bin override prepends its dir to PATH so the bare name resolve
   );
 });
 
+test("a bin override whose name holds a space is quoted, so the shell runs that file", () => {
+  expect(buildHarnessTerminalCommand(alias("claude-code", { bin: "/home/me/tools/my claude" }))).toBe(
+    "PATH='/home/me/tools':$PATH 'my claude'",
+  );
+});
+
 test("env values with shell metacharacters are single-quote-escaped inline", () => {
   const cmd = buildHarnessTerminalCommand(
     alias("claude-code", { env: { TOKEN: "pa$$'w", SPACED: 'a b "c"' } }),

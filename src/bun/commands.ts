@@ -3,6 +3,7 @@ import path from "node:path";
 import { findAtTokens } from "../shared/at-refs.ts";
 import type { AgentKind, AvailableCommand, AvailableExtension, EntrySource } from "../shared/types.ts";
 import { lookupRepoRoots, resolveTrustKey } from "./claude-trust.ts";
+import { currentGitHelperAuthority, withGitHelperAuthority } from "./core-spawn.ts";
 import { settingsLayers } from "./claude-ext/config-read.ts";
 import { realSettingsFoldersDeps, settingsFoldersOf, settingsFoldersOfNewWorktree, type SettingsFolders } from "./claude-ext/settings-files.ts";
 import {
@@ -15,10 +16,17 @@ import {
   type DiscoverySelector,
 } from "./discovery-fs.ts";
 import { IS_WINDOWS } from "./platform.ts";
-import { diskProjectTree, emptyProjectTree, loadRefProjectTree, type ProjectTree } from "./ref-tree.ts";
+import {
+  emptyProjectTree,
+  loadDiskProjectTree,
+  loadRefProjectTree,
+  PROJECT_CAPABILITY_PATHSPECS,
+  type ProjectTree,
+} from "./ref-tree.ts";
 import { taskDirRealpath } from "./task-dir-fs.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor } from "./harness-config-root.ts";
+import type { ApiCaller } from "./route-policy.ts";
 import { repoRoot } from "./worktree.ts";
 
 // `safeReadJsonCached` lives in discovery-fs.ts (the in-process half of the
@@ -64,13 +72,31 @@ function readMdFrontmatterName(text: string): string | null {
  * `ProjectTree` rather than the filesystem directly so the exact same walk
  * serves live disk, a git ref, or a plugin's install dir.
  */
+/**
+ * Bounds on the commands walk. A disk tree follows directory symlinks, so links
+ * back to a folder the walk is inside (`a -> .`) are skipped by identity; the
+ * bounds are a backstop for anything else deep or wide. Real command
+ * namespaces are one or two levels deep.
+ */
+export const COMMANDS_WALK_MAX_DEPTH = 8;
+export const COMMANDS_WALK_MAX_ENTRIES = 5000;
+
 function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource): AvailableCommand[] {
   const out: AvailableCommand[] = [];
-  const walk = (curRel: string, prefix: string) => {
+  let budget = COMMANDS_WALK_MAX_ENTRIES;
+  // The folders the walk is inside (by identity): a symlink back to one of them is a cycle and is skipped.
+  const ancestors = new Set<string>();
+  const walk = (curRel: string, prefix: string, depth: number) => {
+    const key = tree.dirKey?.(curRel) ?? null;
+    if (key !== null) {
+      if (ancestors.has(key)) return;
+      ancestors.add(key);
+    }
     for (const entry of tree.list(curRel)) {
+      if (--budget < 0) break;
       const p = curRel ? `${curRel}/${entry.name}` : entry.name;
       if (entry.isDir) {
-        walk(p, prefix + entry.name + ":");
+        if (depth < COMMANDS_WALK_MAX_DEPTH) walk(p, prefix + entry.name + ":", depth + 1);
       } else if (entry.name.endsWith(".md")) {
         const cmdName = prefix + entry.name.slice(0, -3);
         out.push({
@@ -81,8 +107,9 @@ function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource
         });
       }
     }
+    if (key !== null) ancestors.delete(key);
   };
-  walk(relDir, "");
+  walk(relDir, "", 0);
   return out;
 }
 
@@ -432,6 +459,7 @@ export async function resolveProjectTree(
   branch: string | null | undefined,
   root: string | null,
   projectTreeLoader?: ProjectTreeLoader,
+  caller?: ApiCaller | null,
 ): Promise<ProjectTree | null> {
   if (root == null) return null;
   const trimmedBranch = branch?.trim();
@@ -440,10 +468,14 @@ export async function resolveProjectTree(
     // the HTTP route passes one for a CLI-token caller so a caller-named
     // workdir is read by a disclaimed child, not by the core (D24).
     // `isDiscoveredCapabilityPath` is the `shouldRead` filter — only the files
-    // discovery parses are loaded as content.
-    return projectTreeLoader ? projectTreeLoader(root, isDiscoveredCapabilityPath) : diskProjectTree(root);
+    // discovery parses are loaded as content. The in-process read is a bounded
+    // walk that yields to the event loop, so a huge project folder can't stall
+    // the core.
+    return projectTreeLoader
+      ? projectTreeLoader(root, isDiscoveredCapabilityPath)
+      : loadDiskProjectTree(root, PROJECT_CAPABILITY_PATHSPECS, isDiscoveredCapabilityPath);
   }
-  const tree = await loadRefProjectTree(root, trimmedBranch, { shouldRead: isDiscoveredCapabilityPath });
+  const tree = await loadRefProjectTree(root, trimmedBranch, { shouldRead: isDiscoveredCapabilityPath, caller });
   return tree ?? emptyProjectTree();
 }
 
@@ -494,22 +526,29 @@ const REPO_KEY_MAX_ENTRIES = 256;
  * discovery requests for one workdir asks git once. Concurrent requests share
  * the running lookup. A lookup that answers null or throws is not kept: the
  * caller gets null and the next request asks again.
+ *
+ * Entries are per caller authority, like `repoRoot`'s: an answer git gave with
+ * AgetorGit.app's macOS grant (the app caller) never answers another caller,
+ * and the lookup itself runs under that authority. `gitHelper` defaults to the
+ * running request's.
  */
 export function createRepoKeyCache<T = string>(
   lookup: (dir: string) => Promise<T | null>,
   now: () => number = Date.now,
-): (dir: string) => Promise<T | null> {
+): (dir: string, opts?: { gitHelper?: boolean }) => Promise<T | null> {
   const entries = new Map<string, { expiresAt: number; key: Promise<T | null> }>();
-  return (dir) => {
-    const hit = entries.get(dir);
+  return (dir, opts = {}) => {
+    const gitHelper = opts.gitHelper ?? currentGitHelperAuthority();
+    const id = `${gitHelper ? "app" : "direct"}\0${dir}`;
+    const hit = entries.get(id);
     if (hit && now() < hit.expiresAt) return hit.key;
-    const entry = { expiresAt: now() + REPO_KEY_TTL_MS, key: lookup(dir).catch(() => null) };
+    const entry = { expiresAt: now() + REPO_KEY_TTL_MS, key: withGitHelperAuthority(gitHelper, () => lookup(dir)).catch(() => null) };
     // Re-inserted at the end, so the first entry is always the oldest lookup.
-    entries.delete(dir);
-    entries.set(dir, entry);
+    entries.delete(id);
+    entries.set(id, entry);
     if (entries.size > REPO_KEY_MAX_ENTRIES) entries.delete(entries.keys().next().value!);
     void entry.key.then((key) => {
-      if (key === null && entries.get(dir) === entry) entries.delete(dir);
+      if (key === null && entries.get(id) === entry) entries.delete(id);
     });
     return entry.key;
   };
@@ -693,8 +732,14 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   const isClaude = opts.agent === "claude-code";
   const atRef = !!opts.branch?.trim();
   const workdir = opts.workdir || null;
+  // Each git lookup of the caller-named folder runs under the caller's own authority, never the app's for someone else.
+  const gitOpts = { gitHelper: opts.caller === "app" };
   const [topLevel, repoKey, folders] = workdir
-    ? await Promise.all([repoRoot(workdir), isClaude ? claudeRepoKey(workdir) : null, isClaude ? (atRef ? claudeNewWorktreeSettings : claudeSettingsFolders)(workdir) : null])
+    ? await Promise.all([
+      repoRoot(workdir, gitOpts),
+      isClaude ? claudeRepoKey(workdir, gitOpts) : null,
+      isClaude ? (atRef ? claudeNewWorktreeSettings : claudeSettingsFolders)(workdir, gitOpts) : null,
+    ])
     : [null, null, null];
   const root = topLevel ?? workdir;
   // Claude files a worktree's state under its source repository; the folder's
@@ -719,11 +764,11 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   const inSubFolder = isClaude && !atRef && !liveViaFs && workdir !== null && root !== null && path.resolve(workdir) !== path.resolve(root);
   /** A folder's settings, skills and commands from live disk: through the caller's loader when there is one. */
   const folderTree = (folder: string): Promise<ProjectTree> =>
-    opts.projectTreeLoader ? opts.projectTreeLoader(folder, isClaudeFolderPath) : Promise.resolve(diskProjectTree(folder));
+    opts.projectTreeLoader ? opts.projectTreeLoader(folder, isClaudeFolderPath) : loadDiskProjectTree(folder, [".claude"], isClaudeFolderPath);
   const [reader, claudeJson, otherProject, subFolderTree] = await Promise.all([
     dfs.load(selectors),
     isClaude ? dfs.readJsonCached(claudeJsonPath(opts)) : Promise.resolve(null),
-    liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader),
+    liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader, opts.caller),
     // A session in a sub-folder of a repository reads the settings of that folder, not of the top level.
     inSubFolder ? folderTree(workdir!) : null,
   ]);
@@ -1321,7 +1366,7 @@ interface DiscoveryOpts {
   harnessHome?: string | null;
   harnessEnv?: Record<string, string> | null;
   /**
-   * Replaces the in-process live-disk read (`diskProjectTree`) when no
+   * Replaces the in-process live-disk read (`loadDiskProjectTree`) when no
    * `branch` is set — the route passes `callerProjectTree(…, "cli", …)` for a
    * CLI-token caller (D24). Ignored in ref mode, which reads git objects, not
    * the working tree.
@@ -1333,6 +1378,13 @@ interface DiscoveryOpts {
    * skills are, when Claude works in it. Null or absent: the session runs in `workdir`.
    */
   sessionRoot?: string | null;
+  /**
+   * Request caller authority. Only the `app` caller may let Git ref reads and
+   * the repository lookups (the repo-root probe, Claude's repository key and
+   * settings folders) use AgetorGit.app's macOS TCC grant; CLI/device callers
+   * stay on the direct disclaim path.
+   */
+  caller?: ApiCaller | null;
 }
 
 /** The folder a Claude session of these options runs in, when it is another one than `workdir`; null otherwise. */

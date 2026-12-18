@@ -51,14 +51,16 @@
 // Always rebuilds: Bun.build of the entries takes well under a second, and a
 // stale-check would need the whole src/ import graph as inputs.
 //
-// ALSO ENSURES vendor/dictation EXISTS. electrobun.config.ts copies that folder
-// into the app (the dictation helper, docs/plans/agetor-whisper.md), and
-// `electrobun dev` aborts when a build.copy source is missing. vendor/ is
-// gitignored and `bun run dev` never runs `vendor:dictation`, so a checkout that
-// has never built the helper would not start. This script runs first in every
-// dev and release build (the preBuild hook), so it creates an EMPTY folder when
-// there is none and leaves an existing one (a built helper) alone. An empty
-// folder ships no helper: the app then reports that dictation isn't in this build.
+// ALSO ENSURES vendor/dictation AND vendor/git-helper EXIST. electrobun.config.ts
+// copies both folders into the app (the dictation helper, docs/plans/agetor-whisper.md,
+// and the macOS AgetorGit.app helper), and `electrobun dev` aborts when a build.copy
+// source is missing. vendor/ is gitignored and `bun run dev` never runs
+// `vendor:dictation`/`vendor:git-helper`, so a checkout that has never built a
+// helper would not start. This script runs first in every dev and release build
+// (the preBuild hook), so it creates EMPTY folders when there are none and leaves
+// existing ones (built helpers) alone. Empty folders ship no helper: the app then
+// reports that dictation isn't in this build, and the Git helper falls back to the
+// direct disclaim wrap.
 //
 // SMOKE TESTS (no Electrobun build needed):
 //
@@ -98,6 +100,8 @@ const HOST_FORBIDDEN = ["bun:sqlite", "agetor.sqlite", "ROUTE_POLICY", "route-po
 const BUILD_ID_DIR = path.join(REPO_ROOT, "vendor", "build-id");
 /** electrobun.config.ts copies this folder into the app; it must exist even when the helper was never built. */
 const DICTATION_DIR = path.join(REPO_ROOT, "vendor", "dictation");
+/** Same for the macOS AgetorGit.app copy source (vendor/git-helper). */
+const GIT_HELPER_DIR = path.join(REPO_ROOT, "vendor", "git-helper");
 
 /** Every file whose content decides what the bundles contain. */
 async function hashSourceTree(): Promise<string> {
@@ -140,8 +144,13 @@ function fail(msg: string): never {
 }
 
 async function main() {
-  // Never touches a built helper: recursive mkdir is a no-op on an existing folder. Skipped for `--out` (tests build into a temp dir).
-  if (!CUSTOM_OUT) await mkdir(DICTATION_DIR, { recursive: true });
+  // Never touches a built helper: recursive mkdir is a no-op on an existing folder.
+  // Both vendor folders are electrobun copy sources, and git-helper/dictation may
+  // not have been built in a fresh checkout. Skipped for `--out` (tests build into a temp dir).
+  if (!CUSTOM_OUT) {
+    await mkdir(DICTATION_DIR, { recursive: true });
+    await mkdir(GIT_HELPER_DIR, { recursive: true });
+  }
 
   // Start from an empty dir so a renamed or removed entry never leaves a stale
   // bundle behind for electrobun to copy into the app.

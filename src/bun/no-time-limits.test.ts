@@ -145,6 +145,7 @@ describe("no clock that ends working work", () => {
     { ms: null, why: "awaitStoppedAgent (S53): the pause between two looks for the agent of a gone host before a stopped run settles; it waits without end and only keeps a run open longer, it ends no work" },
     { ms: null, why: "stopAndConfirm's wait (its own argument, 5 s) for the host to exit after Stop: the run already ended" },
     { ms: null, why: "askAgainLater (S79): the pause (0.5 s doubling to 30 s) before a live host is asked again about a message whose read failed; it ends nothing, the message stays queued until the host answers or ends" },
+    { ms: 250, why: "settleLater (a stopped run's settlement): the first pause (doubling to 10 s) before a stopped run's messages are put away again after a failed database write; it tries without end and only keeps that run open longer, it ends no work" },
     { ms: 100, why: "awaitDeadHostReplays: the pause between two looks at a dead host's replay that boot waits for before the routes open; a replay that is moving is waited for without end, one that has not moved for 20 s is let go of (it ends no work, boot goes on)" },
     { ms: 100, why: "cleanupHostFilesWhenDead: the pause between two looks at whether an exited host's process is gone (its own waitMs bounds the loop; it deletes files, it ends no work)" },
   ];

@@ -680,7 +680,7 @@ test.describe("fx interactions", () => {
     const noEffortPanel = await openTask(page, noEffortTitle);
     // "Task details" is a closed-by-default native <details> — see
     // e2e/fx-models.spec.ts's identical comment on its own details test.
-    await noEffortPanel.getByText("Task details", { exact: true }).click();
+    await noEffortPanel.getByRole("tab", { name: "Details" }).click();
     const detailsEffort = detailsEffortSelect(noEffortPanel);
     await expect(detailsEffort).toBeDisabled();
     await expect(detailsEffort).toHaveValue("");
@@ -726,7 +726,7 @@ test.describe("fx interactions", () => {
     // value and stays enabled — the breadcrumb is advisory only, it never
     // rewrites `task.effort`, and a settled (non-running, non-blocked) task
     // is `editable` (RunPanel.tsx).
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const effortSelect = detailsEffortSelect(panel);
     await expect(effortSelect).toBeEnabled();
     await expect(effortSelect).toHaveValue("high");

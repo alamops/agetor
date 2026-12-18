@@ -261,33 +261,35 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("events that never notify", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("isHeadlessNotificationsEnabled", () => {
-  const darwin = process.platform === "darwin";
+  // macOS and Linux (Windows skips these suites); Linux posts only when a helper resolves.
+  const supported = process.platform === "darwin" || process.platform === "linux";
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("=0 turns it off anywhere", () => {
     expect(isHeadlessNotificationsEnabled({ AGETOR_HEADLESS_NOTIFICATIONS: "0" })).toBe(false);
     expect(isHeadlessNotificationsEnabled({ AGETOR_HEADLESS_NOTIFICATIONS: "0", NODE_ENV: "production" })).toBe(false);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("=1 forces it on (macOS only), even under NODE_ENV=test", () => {
-    expect(isHeadlessNotificationsEnabled({ AGETOR_HEADLESS_NOTIFICATIONS: "1", NODE_ENV: "test" })).toBe(darwin);
+  test.skipIf(AGETOR_WINDOWS_SKIP)("=1 forces it on (macOS and Linux), even under NODE_ENV=test", () => {
+    expect(isHeadlessNotificationsEnabled({ AGETOR_HEADLESS_NOTIFICATIONS: "1", NODE_ENV: "test" })).toBe(supported);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("unset under NODE_ENV=test is off", () => {
     expect(isHeadlessNotificationsEnabled({ NODE_ENV: "test" })).toBe(false);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("unset otherwise is on (macOS only)", () => {
-    expect(isHeadlessNotificationsEnabled({})).toBe(darwin);
-    expect(isHeadlessNotificationsEnabled({ NODE_ENV: "production" })).toBe(darwin);
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unset otherwise is on (macOS and Linux)", () => {
+    expect(isHeadlessNotificationsEnabled({})).toBe(supported);
+    expect(isHeadlessNotificationsEnabled({ NODE_ENV: "production" })).toBe(supported);
   });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("shouldPostHeadlessNotifications", () => {
-  const darwin = process.platform === "darwin";
+  // macOS and Linux (Windows skips these suites); Linux posts only when a helper resolves.
+  const supported = process.platform === "darwin" || process.platform === "linux";
   const on = { AGETOR_HEADLESS_NOTIFICATIONS: "1" };
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("needs a notifier helper that resolves, even when forced on", () => {
-    expect(shouldPostHeadlessNotifications(on, () => "/x/notifier")).toBe(darwin);
+    expect(shouldPostHeadlessNotifications(on, () => "/x/notifier")).toBe(supported);
     // No helper → no sink: the route keeps answering 501 and `logs --notify`
     // falls back to the installed app's helper instead of a silent 200.
     expect(shouldPostHeadlessNotifications(on, () => null)).toBe(false);
@@ -310,7 +312,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("shouldPostHeadlessNotifications", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("by default it resolves through the env it was given (AGETOR_NOTIFIER_BIN)", () => {
-    expect(shouldPostHeadlessNotifications({ ...on, AGETOR_NOTIFIER_BIN: "/x/notifier" })).toBe(darwin);
+    expect(shouldPostHeadlessNotifications({ ...on, AGETOR_NOTIFIER_BIN: "/x/notifier" })).toBe(supported);
   });
 });
 

@@ -264,6 +264,10 @@ class ClaudeSdkSession {
   private ready = false; // the first `init` was seen
   private finished = false;
   private stopRequested = false;
+  /** Every task id a `background_tasks_changed` list has named. */
+  private readonly backgroundIds = new Set<string>();
+  /** Background tasks that ended by themselves (`task_notification`, not `stopped`) since the last turn ended. */
+  private readonly unanswered = new Set<string>();
   private ending: Promise<void> | null = null;
   private state: State = "idle";
   private sessionId: string | null = null;
@@ -445,6 +449,9 @@ class ClaudeSdkSession {
         case "task_notification": {
           const id = str(msg.task_id);
           if (id) this.cancelForeground(id);
+          // A background task that ended by itself is answered by a turn of Claude's (origin task-notification), which can start
+          // a moment after the task left the list: until a turn ends, the session is not idle for a release. A stopped task gets no turn.
+          if (id && this.backgroundIds.has(id) && str(msg.status) !== "stopped") this.unanswered.add(id);
           this.sdkEvent({ ev: "task", taskId: id ?? "", status: "notification", ...(str(msg.tool_use_id) ? { toolUseId: str(msg.tool_use_id) } : {}), ...(str(msg.status) ? { outcome: str(msg.status) } : {}) });
           return;
         }
@@ -541,6 +548,7 @@ class ClaudeSdkSession {
     parts.push(...strList(msg.errors));
     if (parts.length === 0 && !ok) parts.push(str(msg.subtype) ?? "error");
     const origin = isRec(msg.origin) ? str(msg.origin.kind) : undefined;
+    this.unanswered.clear(); // a turn has ended since: Claude has taken the notifications queued before it
     const error = parts.join("\n").slice(0, 8000);
     this.ctx.log.append({
       k: "turn",
@@ -564,7 +572,10 @@ class ClaudeSdkSession {
       ...(str(t.parent_task_id) ? { parentTaskId: str(t.parent_task_id) } : {}),
       ...(t.ambient === true ? { ambient: true } : {}),
     }));
-    for (const t of this.tasks) this.cancelForeground(t.taskId); // listed: it is in the background now
+    for (const t of this.tasks) {
+      this.cancelForeground(t.taskId); // listed: it is in the background now
+      if (t.taskId) this.backgroundIds.add(t.taskId);
+    }
     this.sdkEvent({ ev: "tasks", tasks: this.tasks });
   }
 
@@ -1051,10 +1062,11 @@ class ClaudeSdkSession {
     return this.asks.size > 0 || this.state !== "idle" || this.outstanding.size > 0 || live || this.wakeups.ids.length > 0 || this.extRequests > 0;
   }
 
-  /** May a `stop` with `ifIdle` end this session now: nothing `isBusy` counts, and no background task at all, an ambient one
+  /** May a `stop` with `ifIdle` end this session now: nothing `isBusy` counts, no background task that ended waits for Claude's
+   *  turn about it (the turn can start a moment after the task left the list), and no background task at all, an ambient one
    *  included (a watcher the user asked Claude for is ambient to the SDK; it does not hold the card, but it keeps the session). */
   idleForRelease(): boolean {
-    return !this.isBusy() && this.tasks.length === 0;
+    return !this.isBusy() && this.tasks.length === 0 && this.unanswered.size === 0;
   }
 
   async stop(): Promise<void> {

@@ -8,6 +8,7 @@ import path from "node:path";
 // except the sites below, each of which signals a process this process started and still holds, never a pid from a file.
 //
 //   host/process-tree.ts           `endVerified`'s own signals (a verified snapshot), `killOwnChild`/`signalOwnGroup` (own children)
+//   core-spawn.ts                  `withGitProcessGroup` signals the process group of the AgetorGit helper this process spawned
 //   opencode-server.ts             `signal()`, used for the direct test host's own live child only
 //   usage/antigravity-usage.ts     the process group of the `agy` child it spawned detached, ended when its budget runs out
 
@@ -17,6 +18,7 @@ const SCAN_DIR = "src/bun";
 /** File -> how many signalling `process.kill(` calls it may hold. A new site needs a line here and a reason above. */
 const ALLOWED_SIGNALS: Readonly<Record<string, number>> = {
   "src/bun/host/process-tree.ts": 4, // three `process.kill(` (the table's signal, killOwnChild's group, signalOwnGroup) and the Windows `taskkill`
+  "src/bun/core-spawn.ts": 1, // withGitProcessGroup's `process.kill(-proc.pid, ...)` on this process's own spawned helper
   "src/bun/opencode-server.ts": 1,
   "src/bun/usage/antigravity-usage.ts": 1,
 };

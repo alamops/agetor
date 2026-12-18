@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Branded "Agetor" so the macOS files-and-folders prompt and the Privacy
+       & Security row read as Agetor, while TCC still keys the grant on the
+       helper's own bundle id (below). -->
+  <key>CFBundleName</key>
+  <string>Agetor</string>
+  <key>CFBundleDisplayName</key>
+  <string>Agetor</string>
+  <!-- Distinct from the main app's sh.alamops.agetor and MUST stay stable
+       across releases: TCC keys the removable/network/Desktop/Documents/
+       Downloads grants on this bundle id, and changing it re-prompts. -->
+  <key>CFBundleIdentifier</key>
+  <string>sh.alamops.agetor.githelper</string>
+  <key>CFBundleExecutable</key>
+  <string>git-helper</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <!-- Agent app: no Dock icon, no menu bar. It only runs Git as a child. -->
+  <key>LSUIElement</key>
+  <true/>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <!-- TCC only prompts a non-platform app when its bundle carries the matching
+       usage description. These are why Git can finally request access on a
+       removable volume (and in the other TCC-protected folders). -->
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Agetor runs Git for your projects and needs access to Git repositories on removable volumes.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Agetor runs Git for your projects and needs access to Git repositories on network volumes.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Agetor runs Git for your projects and needs access to Git repositories in your Desktop folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Agetor runs Git for your projects and needs access to Git repositories in your Documents folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Agetor runs Git for your projects and needs access to Git repositories in your Downloads folder.</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
+</dict>
+</plist>

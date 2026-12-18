@@ -775,7 +775,7 @@ function buildPullsBBQL(input: BitbucketQueryFilters, meUuid: string | null): st
 /** Builds the `q=` BBQL string for the issues list endpoint. `assignee` is
  *  matched by nickname (best-effort — Bitbucket's issue-tracker BBQL schema
  *  for assignee is thinner than the pull-request one). */
-function buildIssuesBBQL(input: BitbucketQueryFilters): string | null {
+function buildIssuesBBQL(input: BitbucketQueryFilters, meUuid: string | null = null): string | null {
   const clauses: string[] = [];
   const stateClause = issueStateBBQL(input.state);
   if (stateClause) clauses.push(stateClause);
@@ -783,6 +783,10 @@ function buildIssuesBBQL(input: BitbucketQueryFilters): string | null {
   if (q) clauses.push(`(title ~ "${escapeBBQLString(q)}" OR content.raw ~ "${escapeBBQLString(q)}")`);
   const assignee = input.assignee?.trim();
   if (assignee) clauses.push(`assignee.nickname="${escapeBBQLString(assignee)}"`);
+  // Involvement filters, matched on the viewer's uuid like the pull-request
+  // ones. Without a resolved viewer they are dropped, as there.
+  if (input.createdByMe && meUuid) clauses.push(`reporter.uuid="${meUuid}"`);
+  if (input.assignedToMe && meUuid) clauses.push(`assignee.uuid="${meUuid}"`);
   return clauses.length > 0 ? clauses.join(" AND ") : null;
 }
 
@@ -862,7 +866,7 @@ export async function listBitbucketItems(
     const q = buildPullsBBQL(opts, meUuid);
     if (q) url.searchParams.set("q", q);
   } else {
-    const q = buildIssuesBBQL(opts);
+    const q = buildIssuesBBQL(opts, meUuid);
     if (q) url.searchParams.set("q", q);
   }
 

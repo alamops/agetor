@@ -29,8 +29,13 @@
 import { statSync } from "node:fs";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
-import { IS_WINDOWS } from "./platform.ts";
-import { diskProjectTree, refProjectTree, type ProjectTree } from "./ref-tree.ts";
+import { IS_MAC } from "./platform.ts";
+
+/** The gate exists for macOS TCC. Windows and Linux have no responsible-process
+ *  identity a caller could borrow, so there the in-process answer is the same
+ *  one the CLI caller could get itself (and the probe script is BSD `stat`). */
+const NO_TCC = !IS_MAC;
+import { loadDiskProjectTree, refProjectTree, type ProjectTree } from "./ref-tree.ts";
 import type { ApiCaller } from "./route-policy.ts";
 import { parseTar } from "./tar-read.ts";
 
@@ -176,9 +181,9 @@ export async function probePaths(
   opts?: { timeoutMs?: number },
 ): Promise<ProbeKind[]> {
   // The gate exists for macOS TCC: a CLI caller must not borrow Agetor.app's
-  // grants. Windows has no equivalent responsible-process identity, so the
-  // in-process answer is the same answer the CLI caller could get itself.
-  if (caller === "app" || IS_WINDOWS) return paths.map(classifyInProcess);
+  // grants. Windows and Linux have no equivalent responsible-process identity,
+  // so the in-process answer is the same answer the CLI caller could get itself.
+  if (caller === "app" || NO_TCC) return paths.map(classifyInProcess);
 
   const timeoutMs = opts?.timeoutMs ?? PROBE_TIMEOUT_MS;
   const out: ProbeKind[] = paths.map(() => "denied");
@@ -243,7 +248,7 @@ export async function gateCallerPath(
   caller: ApiCaller,
   mode: "exists" | "nearest-ancestor",
 ): Promise<null | PathGateRefusal> {
-  if (caller === "app" || IS_WINDOWS) return null;
+  if (caller === "app" || NO_TCC) return null;
 
   const candidates = [p];
   if (mode === "nearest-ancestor") {
@@ -409,7 +414,8 @@ export async function runChildCapped(
 /**
  * A `ProjectTree` over `root` for capability discovery.
  *
- *  - `app` caller: the live disk (`diskProjectTree`), read lazily in-process.
+ *  - `app` caller (and every caller off macOS): the live disk, read in-process by
+ *    `loadDiskProjectTree`, a bounded walk that yields to the event loop.
  *  - `cli` caller: two disclaimed children, so only what discovery parses is
  *    archived (a large unrelated file can never push a real capability file out
  *    of the size cap):
@@ -432,7 +438,7 @@ export async function callerProjectTree(
   relRoots: readonly string[],
   shouldRead: (rel: string) => boolean,
 ): Promise<ProjectTree> {
-  if (caller === "app" || IS_WINDOWS) return diskProjectTree(root);
+  if (caller === "app" || NO_TCC) return loadDiskProjectTree(root, relRoots, shouldRead);
 
   const files = new Map<string, string | null>();
   // NUL cannot travel in argv, and `-`-leading operands would read as find

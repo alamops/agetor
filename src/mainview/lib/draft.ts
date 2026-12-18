@@ -6,12 +6,12 @@ import type { TaskDraft, TaskReference } from "../../shared/types.ts";
  * trimming, for the emptiness check only) and no references. When non-null,
  * `text` is preserved VERBATIM (not trimmed) so leading/trailing whitespace
  * the user typed survives a round trip through the server. `inserted`: part of
- * the text came from a button (`TaskDraft.inserted`); it says nothing about a
- * draft with no text.
+ * the draft came from a button or from before the flag existed
+ * (`TaskDraft.inserted`), kept for a draft of references alone too.
  */
 export function normalizeDraft(text: string, references: TaskReference[], inserted = false): TaskDraft | null {
   if (text.trim() === "" && references.length === 0) return null;
-  return { text, references, ...(inserted && text.trim() !== "" ? { inserted: true as const } : {}) };
+  return { text, references, ...(inserted ? { inserted: true as const } : {}) };
 }
 
 /**

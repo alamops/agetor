@@ -258,6 +258,10 @@ function sandboxEnv(): Record<string, string> {
     AGETOR_COPILOT_ACP_PROBE: "0",
   };
   writeStub("security", STUB_SECURITY);
+  // An account that has been used: the start pre-flight reads `.claude.json`
+  // (as the e2e agent-host fixture does); with none it refuses the replay task.
+  mkdirSync(path.join(SANDBOX_HOME, ".claude"), { recursive: true });
+  writeFileSync(path.join(SANDBOX_HOME, ".claude", ".claude.json"), "{}");
   const agentStub = writeStub("agent-stub", STUB_AGENT);
   for (const k of AGENT_KINDS) {
     env[`AGETOR_${k}_DRIVER`] = "fake";
@@ -467,6 +471,13 @@ function sanitizeCopy(dbFile: string): string[] {
   }
   if (harnesses.includes("enabled") && harnesses.includes("is_builtin")) {
     stmts.push({ what: "non-builtin harnesses disabled", count: "select count(*) from harnesses where is_builtin = 0 and enabled = 1", update: "update harnesses set enabled = 0 where is_builtin = 0" });
+  }
+  // A harness stack (harness-stacks.md) whose accounts were just disabled, or
+  // whose built-in member has no login in the sandbox, refuses every start with
+  // "no usable account in this stack": dissolve the stacks so the replay task
+  // starts on the built-in harness with the fake driver.
+  if (cols("harness_stack_members").includes("stack_id")) {
+    stmts.push({ what: "harness stack members removed", count: "select count(*) from harness_stack_members", update: "delete from harness_stack_members" });
   }
   const lines: string[] = [];
   for (const s of stmts) {
