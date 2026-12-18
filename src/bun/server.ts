@@ -5057,7 +5057,10 @@ export function startApiServer(
       // their own status independently.
       "/harnesses": {
         GET: authed(async (req) => {
-          const statuses = await checkAllHarnesses();
+          // `?fresh=1` (onboarding's Check again, a user who just signed in)
+          // bypasses the cached login probes; the polls read from cache.
+          const fresh = new URL(req.url).searchParams.get("fresh") === "1";
+          const statuses = await checkAllHarnesses(fresh ? { freshAuth: true } : undefined);
           // D-14: turn on a disabled built-in harness the first time its CLI
           // shows up installed, BEFORE the response is built, so the
           // `harnesses.list()` read below already shows the flipped rows.

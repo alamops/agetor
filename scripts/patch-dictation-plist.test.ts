@@ -53,9 +53,13 @@ function writePlist(contents: string, name = "Info.plist"): string {
   writeFileSync(file, contents);
   return file;
 }
+/** A bound on every child these tests start synchronously: a `spawnSync` that never returns freezes the event
+ *  loop, so no test timeout fires and the CI job hangs until it is cancelled. A stalled child fails its test instead. */
+const SPAWN_TIMEOUT_MS = 30_000;
+
 /** `plutil -p`, which prints every key and value, to compare what a patch did and did not change. */
 function dump(file: string): string {
-  const p = Bun.spawnSync(["plutil", "-p", file], { stdout: "pipe", stderr: "pipe" }); // spawn-exempt(test): reads a plist back
+  const p = Bun.spawnSync(["plutil", "-p", file], { stdout: "pipe", stderr: "pipe", timeout: SPAWN_TIMEOUT_MS }); // spawn-exempt(test): reads a plist back
   return p.stdout.toString();
 }
 
@@ -120,7 +124,7 @@ describe("patchInfoPlist", () => {
     expect(readFileSync(xml, "utf8").startsWith("<?xml")).toBe(true);
 
     const bin = writePlist(electrobunPlist());
-    expect(Bun.spawnSync(["plutil", "-convert", "binary1", bin]).exitCode).toBe(0); // spawn-exempt(test): builds a fixture
+    expect(Bun.spawnSync(["plutil", "-convert", "binary1", bin], { timeout: SPAWN_TIMEOUT_MS }).exitCode).toBe(0); // spawn-exempt(test): builds a fixture
     expect(readFileSync(bin).subarray(0, 6).toString("latin1")).toBe("bplist");
     patchInfoPlist(bin);
     expect(readFileSync(bin).subarray(0, 6).toString("latin1")).toBe("bplist");
@@ -225,7 +229,7 @@ describe("runPatch and the command line", () => {
 
   mac("as a program: exit 0 on a good plist, and exit 1 with the reason on a bad one", () => {
     const run = (args: string[], env: Record<string, string> = {}) => {
-      const p = Bun.spawnSync([process.execPath, SCRIPT, ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin", HOME: tempRoot(), ...env } }); // spawn-exempt(test): runs a repo build script
+      const p = Bun.spawnSync([process.execPath, SCRIPT, ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin", HOME: tempRoot(), ...env }, timeout: SPAWN_TIMEOUT_MS }); // spawn-exempt(test): runs a repo build script
       return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
     };
     const good = writePlist(electrobunPlist());

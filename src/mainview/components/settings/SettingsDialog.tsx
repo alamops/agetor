@@ -1,3 +1,4 @@
+import { writeOnboardingChoice } from "@/lib/onboarding-choice";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -36,7 +37,6 @@ import {
   type KeepAwakePreference,
 } from "../../../shared/keep-awake.ts";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
-import { ONBOARDING_DISMISSED_PREF } from "@/lib/onboarding";
 import {
   ARCHIVED_HISTORY_RETENTION_PREF,
   formatBytes,
@@ -1557,12 +1557,10 @@ function GeneralSection({
                 // Await the write before closing — App re-reads preferences on
                 // close, so a fire-and-forget PUT can lose the race against
                 // that GET and silently discard the replay.
-                await api.setPreference(ONBOARDING_DISMISSED_PREF, "false").catch(() => {
-                  // Best-effort, matching the theme/defaultHarness write idiom
-                  // above — the checklist will simply not reappear if this
-                  // silently fails, which is a minor papercut, not a hard
-                  // error worth surfacing.
-                });
+                // Through the shared writer, so a dismissal still being
+                // retried can't land after this and hide the guide again.
+                // Best-effort: a failed write is retried in the background.
+                await writeOnboardingChoice("false");
                 setReplayingOnboarding(false);
                 onClose();
               }}

@@ -1,43 +1,99 @@
-import { Check, Terminal } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import {
+  ArrowRight,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FolderGit2,
+  GitPullRequest,
+  Layers,
+  ListChecks,
+  Play,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Settings2,
+  SquareTerminal,
+  StickyNote,
+  Terminal,
+  Workflow,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { cn } from "@/lib/utils";
-import type { OnboardingStep, OnboardingStepId } from "@/lib/onboarding";
-import type { AgentKind, Harness, HarnessStatus } from "../../../shared/types.ts";
+import {
+  harnessReadiness,
+  nextOnboardingStep,
+  sortHarnessStatuses,
+  STEP_GROUP,
+  type HarnessReadiness,
+  type OnboardingGroup,
+  type OnboardingStep,
+  type OnboardingStepId,
+} from "@/lib/onboarding";
+import type { AgentKind, Harness, HarnessStatus, Project } from "../../../shared/types.ts";
+import type { AgentProfileStarter } from "@/components/kanban/AgentProfileFormDialog";
 import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInField";
 
 interface Props {
   steps: OnboardingStep[];
+  /** Every step is done: show the "You're all set" state. */
+  complete: boolean;
   statuses: HarnessStatus[];
-  /** Harness rows (carries `enabled`), or `null` while that fetch hasn't
-   *  landed yet — in which case the disabled/enabled distinction is skipped
-   *  rather than guessed. */
+  /** Harness rows (carries `enabled` and labels), or `null` while that fetch
+   *  hasn't landed yet — the enabled check is then skipped, not guessed. */
   harnessRows: Harness[] | null;
-  /** `false` renders the full centered card (zero-task state); `true`
-   *  renders the slim strip that sits above the columns once tasks exist. */
+  projects: Project[];
+  agentNames: string[];
+  /** `false` renders the full guide (zero-task state); `true` renders a slim
+   *  strip above the columns once tasks exist, which expands to the guide. */
   compact: boolean;
   onOpenSettingsHarnesses: () => void;
+  onOpenSettingsAgents: () => void;
   onFocusNewTask: (target: "project" | "title") => void;
   /** Best-effort — failures (e.g. the 501 a headless build returns) are the
-   *  caller's responsibility to surface (toast), not this component's. */
+   *  caller's to surface (toast), not this component's. */
   onOpenTerminal: (harnessId: string) => void;
+  /** Re-probes the harnesses ("Check again"). */
+  onCheckHarnesses: () => Promise<void> | void;
+  onCreateAgent: (starter: AgentProfileStarter | null) => void;
+  onNewPipeline: () => void;
+  onOpenPipelines: () => void;
+  onOpenGit: () => void;
+  onTakeTour: () => void;
   onDismiss: () => void;
 }
 
 const STEP_LABEL: Record<OnboardingStepId, string> = {
-  harness: "Get an agent ready",
+  harness: "Connect a coding agent",
   project: "Add a project",
+  agent: "Create an agent",
   task: "Create your first task",
-  run: "Run it",
+  run: "Run it and review",
+  pipeline: "Build a pipeline",
 };
 
-/** Exact login command per harness kind — shown in the harness step's login
- *  guidance block. Kept local (not imported from SettingsDialog) since that
- *  file's `HARNESS_HOME_COPY` documents the *env var* a home override sets,
- *  not the literal login invocation. Gemini is deliberately absent: `gemini`
- *  on its own isn't a login command, it's the CLI itself — see the prose
- *  fallback below. */
+const STEP_ICON: Record<OnboardingStepId, ReactNode> = {
+  harness: <SquareTerminal className="size-4" />,
+  project: <FolderGit2 className="size-4" />,
+  agent: <Bot className="size-4" />,
+  task: <StickyNote className="size-4" />,
+  run: <Play className="size-4" />,
+  pipeline: <Workflow className="size-4" />,
+};
+
+const GROUP_LABEL: Record<OnboardingGroup, string> = {
+  setup: "Set up",
+  workflow: "Learn the workflow",
+  further: "Go further",
+};
+
+/** Exact login command per harness kind. Gemini is absent: `gemini` on its
+ *  own is the CLI itself, signed in through the browser on first run. */
 export const LOGIN_COMMAND: Partial<Record<AgentKind, string>> = {
   "claude-code": "claude /login",
   codex: "codex login",
@@ -48,36 +104,36 @@ export const LOGIN_COMMAND: Partial<Record<AgentKind, string>> = {
   copilot: "copilot login",
 };
 
-/** fx ≥0.0.5 supports logging into a subscription provider (Codex/Grok
- *  accounts) in addition to the default Vercel AI Gateway login — shown
- *  wherever `LOGIN_COMMAND.fx` itself is shown, so the user isn't left
- *  thinking `fx login` is the only option. */
-function FxLoginHint({ className }: { className?: string }) {
-  return (
-    <p className={cn("text-[11px] text-muted-foreground", className)}>
-      or <code className="rounded bg-muted px-1 py-0.5 font-mono">fx login codex</code> /{" "}
-      <code className="rounded bg-muted px-1 py-0.5 font-mono">fx login grok</code> for a
-      subscription provider
-    </p>
-  );
-}
+/** Starting points for a first agent. The user sees and edits both fields
+ *  in the agent form before anything is saved. */
+export const AGENT_STARTERS: (AgentProfileStarter & { blurb: string })[] = [
+  {
+    name: "Implementer",
+    blurb: "Builds features and fixes bugs end to end.",
+    instructions:
+      "You implement changes end to end. Read the relevant code first, keep the change focused on the task, follow the project's existing conventions, and run the tests and linters before you finish. End with a short summary of what you changed and anything left to do.",
+  },
+  {
+    name: "Reviewer",
+    blurb: "Reads a branch and reports what to fix.",
+    instructions:
+      "You review code changes. Read the diff against the base branch and look for bugs, missing tests, security problems and unclear code. Don't edit files. Report each finding with the file, the line and a suggested fix, most important first.",
+  },
+  {
+    name: "Planner",
+    blurb: "Turns a request into a step-by-step plan.",
+    instructions:
+      "You plan before anyone writes code. Explore the codebase, then write a short plan: the goal, the files to change, the steps in order, and the risks. Don't edit files.",
+  },
+];
 
-/** Neutral, non-blocking status lines (D-16) — e.g. OpenCode's "no
- *  credentials found" hint. Never gates a run, so no warning tone. */
-function StatusNotices({ notices }: { notices?: string[] }) {
-  if (!notices || notices.length === 0) return null;
-  return (
-    <>
-      {notices.map((notice) => (
-        <p key={notice} data-testid="harness-status-notice" className="ml-5 text-[11px] text-muted-foreground">
-          {notice}
-        </p>
-      ))}
-    </>
-  );
-}
+const TASK_IDEAS = [
+  "Explain how this codebase is organized and where to start reading",
+  "Find a failing or missing test and fix it",
+  "Add a setup section to the README",
+];
 
-function StepIcon({ done, index }: { done: boolean; index: number }) {
+function StepBadge({ done, index, active }: { done: boolean; index: number; active?: boolean }) {
   if (done) {
     return (
       <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
@@ -86,312 +142,814 @@ function StepIcon({ done, index }: { done: boolean; index: number }) {
     );
   }
   return (
-    <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-border text-[10px] font-medium text-muted-foreground">
+    <span
+      className={cn(
+        "flex size-5 shrink-0 items-center justify-center rounded-full border text-3xs font-medium",
+        active ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground",
+      )}
+    >
       {index + 1}
     </span>
   );
 }
 
-function HarnessStepDetail({
-  statuses,
-  harnessRows,
-  onOpenSettingsHarnesses,
-  onOpenTerminal,
-}: {
-  statuses: HarnessStatus[];
-  harnessRows: Harness[] | null;
-  onOpenSettingsHarnesses: () => void;
-  onOpenTerminal: (harnessId: string) => void;
-}) {
-  const rowById = new Map((harnessRows ?? []).map((h) => [h.id, h] as const));
-  const harnessesWithHome = (harnessRows ?? []).filter((h) => h.home);
-  // Only show login guidance for kinds actually present (deduped) — no point
-  // walking a user with only claude-code through codex/cursor/gemini copy.
-  const presentKinds = Array.from(new Set(statuses.map((s) => s.kind)));
-
+function ProgressBar({ done, total, className }: { done: number; total: number; className?: string }) {
   return (
-    <div className="space-y-3 pt-2">
-      <div className="space-y-1.5">
-        {statuses.map((s) => {
-          const row = rowById.get(s.harnessId);
-          const label = row?.label ?? s.harnessId;
-          const disabled = harnessRows !== null && row ? !row.enabled : false;
-          if (s.available && disabled) {
-            return (
-              <div key={s.harnessId} className="space-y-1 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground" />
-                  <AgentIcon kind={s.kind} className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    {label} — installed but disabled
-                  </span>
-                  <Button variant="outline" size="sm" onClick={onOpenSettingsHarnesses}>
-                    Enable in Settings…
-                  </Button>
-                </div>
-                <StatusNotices notices={s.notices} />
-              </div>
-            );
-          }
-          if (s.available && s.loggedIn === false) {
-            return (
-              <div key={s.harnessId} className="space-y-1 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="inline-block size-1.5 shrink-0 rounded-full bg-warning" />
-                  <AgentIcon kind={s.kind} className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    {label} — installed but not logged in
-                  </span>
-                </div>
-                {LOGIN_COMMAND[s.kind] && (
-                  <code className="ml-5 block truncate rounded bg-muted px-2 py-1 font-mono text-[11px]">
-                    {LOGIN_COMMAND[s.kind]}
-                  </code>
-                )}
-                {s.kind === "fx" && <FxLoginHint className="ml-5" />}
-                {s.authHelp && (
-                  <p className="ml-5 text-[11px] text-muted-foreground">{s.authHelp}</p>
-                )}
-                <StatusNotices notices={s.notices} />
-              </div>
-            );
-          }
-          if (s.available) {
-            return (
-              <div key={s.harnessId} className="space-y-1 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="inline-block size-1.5 shrink-0 rounded-full bg-success-solid" />
-                  <AgentIcon kind={s.kind} className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {label}
-                    {s.version && <span className="text-muted-foreground"> · {s.version}</span>}
-                  </span>
-                </div>
-                {s.kind === "antigravity" && (
-                  <p className="ml-5 text-2xs">
-                    <AntigravityTermsLink />
-                  </p>
-                )}
-                <StatusNotices notices={s.notices} />
-              </div>
-            );
-          }
-          return (
-            <div key={s.harnessId} className="space-y-1 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="inline-block size-1.5 shrink-0 rounded-full bg-danger-solid" />
-                <AgentIcon kind={s.kind} className="size-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  {label} — not found{disabled ? " — disabled" : ""}
-                </span>
-              </div>
-              {s.installHint && (
-                <code className="ml-5 block truncate rounded bg-muted px-2 py-1 font-mono text-[11px]">
-                  {s.installHint}
-                </code>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="space-y-1 border-t border-border/60 pt-2">
-        <p className="text-[11px] text-muted-foreground">Just installed one? Log it in first:</p>
-        <div className="space-y-1">
-          {presentKinds.map((kind) =>
-            kind === "gemini" ? (
-              <p key={kind} className="text-[11px] text-muted-foreground">
-                Gemini: run{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono">gemini</code> once and
-                follow the browser sign-in.
-              </p>
-            ) : kind === "fx" ? (
-              <div key={kind} className="space-y-1">
-                <code className="block rounded bg-muted px-2 py-1 font-mono text-[11px]">
-                  {LOGIN_COMMAND[kind]}
-                </code>
-                <FxLoginHint />
-              </div>
-            ) : LOGIN_COMMAND[kind] ? (
-              <code key={kind} className="block rounded bg-muted px-2 py-1 font-mono text-[11px]">
-                {LOGIN_COMMAND[kind]}
-              </code>
-            ) : null,
-          )}
-        </div>
-      </div>
-
-      {harnessRows !== null && harnessRows.length > 0 && harnessesWithHome.length > 0 && (
-        <div className="space-y-1 border-t border-border/60 pt-2">
-          <p className="text-[11px] text-muted-foreground">
-            Additional accounts have their own login — open a terminal with that harness's env loaded:
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {harnessesWithHome.map((h) => (
-              <Button
-                key={h.id}
-                variant="outline"
-                size="sm"
-                onClick={() => onOpenTerminal(h.id)}
-              >
-                <Terminal className="mr-1.5 size-3.5" />
-                Open {h.label} in Terminal
-              </Button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <p className="text-[11px] text-muted-foreground">
-        Running multiple accounts? Add more harnesses in Settings → Harnesses.
-      </p>
+    <div
+      role="progressbar"
+      aria-label="Setup progress"
+      aria-valuemin={0}
+      aria-valuemax={total}
+      aria-valuenow={done}
+      className={cn("h-1.5 overflow-hidden rounded-full bg-muted", className)}
+    >
+      <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${(done / total) * 100}%` }} />
     </div>
   );
 }
 
-function StepDetail({
-  id,
-  statuses,
-  harnessRows,
-  onOpenSettingsHarnesses,
-  onFocusNewTask,
-  onOpenTerminal,
-}: {
-  id: OnboardingStepId;
-  statuses: HarnessStatus[];
-  harnessRows: Harness[] | null;
-  onOpenSettingsHarnesses: () => void;
-  onFocusNewTask: Props["onFocusNewTask"];
-  onOpenTerminal: (harnessId: string) => void;
-}) {
-  switch (id) {
-    case "harness":
-      return (
-        <HarnessStepDetail
-          statuses={statuses}
-          harnessRows={harnessRows}
-          onOpenSettingsHarnesses={onOpenSettingsHarnesses}
-          onOpenTerminal={onOpenTerminal}
-        />
-      );
-    case "project":
-      return (
-        <div className="space-y-2 pt-2">
-          <p className="text-xs text-muted-foreground">
-            Register the folder of a repo you want agents to work in.
-          </p>
-          <Button variant="outline" size="sm" onClick={() => onFocusNewTask("project")}>
-            Choose a project…
-          </Button>
-        </div>
-      );
-    case "task":
-      return (
-        <div className="space-y-2 pt-2">
-          <p className="text-xs text-muted-foreground">
-            Give it a title and a prompt — the panel on the left has everything else prefilled.
-          </p>
-          <Button variant="outline" size="sm" onClick={() => onFocusNewTask("title")}>
-            Create your first task
-          </Button>
-        </div>
-      );
-    case "run":
-      return (
-        <p className="pt-2 text-xs text-muted-foreground">
-          Press Run on your task's card, then watch the agent stream its work live.
-        </p>
-      );
-    default: {
-      const _exhaustive: never = id;
-      return _exhaustive;
-    }
-  }
+function CommandLine({ command, action }: { command: string; action?: ReactNode }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <code className="flex min-w-0 flex-1 items-center gap-2 truncate rounded-md border border-border/60 bg-muted/60 px-2 py-1 font-mono text-2xs">
+        <span className="select-none text-muted-foreground">$</span>
+        <span className="truncate">{command}</span>
+      </code>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="size-7 shrink-0 p-0"
+        title="Copy command"
+        aria-label={`Copy ${command}`}
+        onClick={() => {
+          void Promise.resolve()
+            .then(() => navigator.clipboard.writeText(command))
+            .then(() => toast.success("Copied"), () => toast.error("Couldn't copy"));
+        }}
+      >
+        <Copy className="size-3.5" />
+      </Button>
+      {action}
+    </div>
+  );
 }
 
-/**
- * Live "Getting started" checklist. Steps are derived elsewhere
- * (`deriveOnboardingSteps`) — this component is purely presentational plus
- * event wiring. Two layouts: a centered full card (zero tasks) and a slim
- * strip (once tasks exist) — see `compact`.
- */
-export function OnboardingChecklist({
-  steps,
+const READINESS_LABEL: Record<HarnessReadiness, string> = {
+  ready: "Ready",
+  signin: "Sign in needed",
+  off: "Turned off",
+  missing: "Not installed",
+};
+
+const READINESS_TONE: Record<HarnessReadiness, string> = {
+  ready: "bg-success/15 text-success",
+  signin: "bg-warning/15 text-warning",
+  off: "bg-muted text-muted-foreground",
+  missing: "bg-muted text-muted-foreground",
+};
+
+function DoneNote({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex items-start gap-2 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-xs text-foreground">
+      <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
+function Tip({ children }: { children: ReactNode }) {
+  return <p className="text-2xs leading-relaxed text-muted-foreground">{children}</p>;
+}
+
+function HarnessDetail({
   statuses,
   harnessRows,
-  compact,
+  done,
   onOpenSettingsHarnesses,
-  onFocusNewTask,
   onOpenTerminal,
-  onDismiss,
-}: Props) {
-  const firstNotDoneId = steps.find((s) => !s.done)?.id;
+  onCheckHarnesses,
+}: {
+  statuses: HarnessStatus[];
+  harnessRows: Harness[] | null;
+  done: boolean;
+  onOpenSettingsHarnesses: () => void;
+  onOpenTerminal: (harnessId: string) => void;
+  onCheckHarnesses: () => Promise<void> | void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [showMissing, setShowMissing] = useState(false);
+  const enabled = harnessRows === null ? null : new Set(harnessRows.filter((h) => h.enabled).map((h) => h.id));
+  const rowById = new Map((harnessRows ?? []).map((h) => [h.id, h] as const));
+  const sorted = sortHarnessStatuses(statuses, enabled);
+  const present = sorted.filter((s) => harnessReadiness(s, enabled) !== "missing");
+  const missing = sorted.filter((s) => harnessReadiness(s, enabled) === "missing");
+  const readyLabels = present
+    .filter((s) => harnessReadiness(s, enabled) === "ready")
+    .map((s) => rowById.get(s.harnessId)?.label ?? s.harnessId);
+  // Nothing installed at all: the install commands are the whole step.
+  const missingOpen = showMissing || present.length === 0;
 
-  if (compact) {
+  const row = (s: HarnessStatus) => {
+    const readiness = harnessReadiness(s, enabled);
+    const label = rowById.get(s.harnessId)?.label ?? s.harnessId;
     return (
-      <Card data-testid="onboarding-checklist" className="py-2">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4">
-          <span className="text-xs font-medium text-muted-foreground">Getting started</span>
-          {steps.map((step, i) => (
-            <div
-              key={step.id}
-              data-testid={`onboarding-step-${step.id}`}
-              data-done={step.done ? "true" : "false"}
-              className="flex items-center gap-1.5"
-            >
-              <StepIcon done={step.done} index={i} />
-              <span className={cn("text-xs", step.done ? "text-muted-foreground line-through" : "text-foreground")}>
-                {STEP_LABEL[step.id]}
-              </span>
-            </div>
-          ))}
-          <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" onClick={onDismiss}>
-            Dismiss — I know my way around
-          </Button>
+      <li key={s.harnessId} data-testid="onboarding-harness-row" data-readiness={readiness} className="space-y-1.5 px-3 py-2">
+        <div className="flex items-center gap-2 text-xs">
+          <AgentIcon kind={s.kind} className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+            {label}
+            {s.version && readiness !== "missing" && <span className="font-normal text-muted-foreground"> · {s.version}</span>}
+          </span>
+          {readiness === "off" && (
+            <Button variant="outline" size="sm" className="h-6 px-2 text-2xs" onClick={onOpenSettingsHarnesses}>
+              Turn on…
+            </Button>
+          )}
+          <span className={cn("rounded-full px-2 py-0.5 text-3xs font-medium", READINESS_TONE[readiness])}>
+            {READINESS_LABEL[readiness]}
+          </span>
         </div>
-      </Card>
+        {readiness === "signin" && (
+          <div className="space-y-1 pl-6">
+            {LOGIN_COMMAND[s.kind] ? (
+              <CommandLine
+                command={LOGIN_COMMAND[s.kind]!}
+                action={
+                  <Button variant="outline" size="sm" className="h-7 shrink-0 px-2 text-2xs" onClick={() => onOpenTerminal(s.harnessId)}>
+                    <Terminal className="size-3.5" />
+                    Open Terminal
+                  </Button>
+                }
+              />
+            ) : (
+              <Tip>Run it once in a terminal and follow the sign-in.</Tip>
+            )}
+            {s.kind === "fx" && <Tip>Or `fx login codex` / `fx login grok` for a subscription provider.</Tip>}
+            {s.authHelp && <Tip>{s.authHelp}</Tip>}
+          </div>
+        )}
+        {readiness === "missing" && s.installHint && (
+          <div className="pl-6">
+            <CommandLine command={s.installHint} />
+          </div>
+        )}
+        {readiness === "ready" && s.loggedIn === null && s.authHelp && (
+          <div className="space-y-1 pl-6">
+            <Tip>{s.authHelp}</Tip>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-2xs" onClick={() => onOpenTerminal(s.harnessId)}>
+              <Terminal className="size-3.5" />
+              Open Terminal
+            </Button>
+          </div>
+        )}
+        {readiness === "ready" && s.kind === "antigravity" && (
+          <p className="pl-6 text-2xs">
+            <AntigravityTermsLink />
+          </p>
+        )}
+        {s.notices?.map((notice) => (
+          <p key={notice} data-testid="harness-status-notice" className="pl-6 text-2xs text-muted-foreground">
+            {notice}
+          </p>
+        ))}
+      </li>
     );
-  }
+  };
 
   return (
-    <Card data-testid="onboarding-checklist" className="mx-auto w-full max-w-md">
-      <CardHeader>
-        <CardTitle>Welcome to Agetor</CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Create your first task to run an agent on a project.
-        </p>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {steps.map((step, i) => (
-          <div key={step.id} data-testid={`onboarding-step-${step.id}`} data-done={step.done ? "true" : "false"}>
-            <div className="flex items-center gap-2">
-              <StepIcon done={step.done} index={i} />
-              <span className={cn("text-sm", step.done ? "text-muted-foreground line-through" : "font-medium text-foreground")}>
-                {STEP_LABEL[step.id]}
-              </span>
-            </div>
-            {!step.done && step.id === firstNotDoneId && (
-              <StepDetail
-                id={step.id}
-                statuses={statuses}
-                harnessRows={harnessRows}
-                onOpenSettingsHarnesses={onOpenSettingsHarnesses}
-                onFocusNewTask={onFocusNewTask}
-                onOpenTerminal={onOpenTerminal}
-              />
-            )}
+    <div className="space-y-3">
+      {done && (
+        <DoneNote>
+          <span className="font-medium">{readyLabels.join(", ") || "A harness"}</span> {readyLabels.length > 1 ? "are" : "is"} ready to
+          run tasks.
+        </DoneNote>
+      )}
+      {present.length > 0 && <ul className="divide-y divide-border/60 rounded-lg border border-border/70">{present.map(row)}</ul>}
+      {missing.length > 0 && (
+        <div className="space-y-1.5">
+          {present.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowMissing((v) => !v)}
+              className="flex items-center gap-1 text-2xs font-medium text-muted-foreground hover:text-foreground"
+              aria-expanded={missingOpen}
+            >
+              {missingOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              {missing.length} more you can install
+            </button>
+          )}
+          {missingOpen && <ul className="divide-y divide-border/60 rounded-lg border border-border/70">{missing.map(row)}</ul>}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={checking}
+          onClick={() => {
+            setChecking(true);
+            void Promise.resolve(onCheckHarnesses()).finally(() => setChecking(false));
+          }}
+        >
+          <RefreshCw className={cn("size-3.5", checking && "animate-spin")} />
+          Check again
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onOpenSettingsHarnesses}>
+          <Settings2 className="size-3.5" />
+          Manage harnesses…
+        </Button>
+      </div>
+      <Tip>
+        Have more than one account, like a work and a personal Claude subscription? Add each one in Settings → Harnesses and
+        stack them: when one hits its usage limit, Agetor carries on with the next.
+      </Tip>
+    </div>
+  );
+}
+
+function ProjectDetail({
+  projects,
+  done,
+  onFocusNewTask,
+}: {
+  projects: Project[];
+  done: boolean;
+  onFocusNewTask: Props["onFocusNewTask"];
+}) {
+  return (
+    <div className="space-y-3">
+      {done && (
+        <DoneNote>
+          <ul className="space-y-0.5">
+            {projects.slice(0, 4).map((p) => (
+              <li key={p.path} className="flex min-w-0 items-baseline gap-2">
+                <span className="font-medium">{p.name}</span>
+                <span className="truncate text-2xs text-muted-foreground">{p.path}</span>
+              </li>
+            ))}
+            {projects.length > 4 && <li className="text-2xs text-muted-foreground">and {projects.length - 4} more</li>}
+          </ul>
+        </DoneNote>
+      )}
+      <ul className="space-y-1.5 text-xs text-muted-foreground">
+        <li className="flex gap-2">
+          <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
+          With Isolate on (the default), each task gets its own worktree and branch, so your checkout stays untouched while agents work.
+        </li>
+        <li className="flex gap-2">
+          <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
+          No local copy yet? Clone a repository from GitHub, GitLab or Bitbucket in the same picker.
+        </li>
+      </ul>
+      <Button size="sm" variant={done ? "outline" : "default"} onClick={() => onFocusNewTask("project")}>
+        {done ? <Plus className="size-3.5" /> : <FolderGit2 className="size-3.5" />}
+        {done ? "Add another project…" : "Choose a project…"}
+      </Button>
+    </div>
+  );
+}
+
+function AgentDetail({
+  agentNames,
+  done,
+  onCreateAgent,
+  onOpenSettingsAgents,
+}: {
+  agentNames: string[];
+  done: boolean;
+  onCreateAgent: Props["onCreateAgent"];
+  onOpenSettingsAgents: () => void;
+}) {
+  return (
+    <div className="space-y-3">
+      {done && (
+        <DoneNote>
+          Your agents: <span className="font-medium">{agentNames.slice(0, 5).join(", ")}</span>
+          {agentNames.length > 5 ? ` and ${agentNames.length - 5} more` : ""}. Pick one in the New task panel's Agent field.
+        </DoneNote>
+      )}
+      <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Start from an idea</p>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {AGENT_STARTERS.map((starter) => (
+          <button
+            key={starter.name}
+            type="button"
+            data-testid={`onboarding-agent-starter-${starter.name.toLowerCase()}`}
+            onClick={() => onCreateAgent({ name: starter.name, instructions: starter.instructions })}
+            className="group flex flex-col gap-1 rounded-lg border border-border/70 bg-card p-3 text-left transition-colors hover:border-primary/50 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+              <Bot className="size-3.5 text-primary" />
+              {starter.name}
+            </span>
+            <span className="text-2xs leading-snug text-muted-foreground">{starter.blurb}</span>
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => onCreateAgent(null)}>
+          <Plus className="size-3.5" />
+          Start from scratch
+        </Button>
+        {done && (
+          <Button size="sm" variant="ghost" onClick={onOpenSettingsAgents}>
+            <Settings2 className="size-3.5" />
+            Manage agents…
+          </Button>
+        )}
+      </div>
+      <Tip>You review the name, harness, model and instructions before anything is saved. Agents can be edited any time in Settings → Agents.</Tip>
+    </div>
+  );
+}
+
+function TaskDetail({ done, onFocusNewTask }: { done: boolean; onFocusNewTask: Props["onFocusNewTask"] }) {
+  return (
+    <div className="space-y-3">
+      {done && <DoneNote>Your first task is on the board.</DoneNote>}
+      <ol className="space-y-1.5 text-xs text-muted-foreground">
+        <li><span className="font-medium text-foreground">Title and prompt</span>: what you want done, as you'd ask a colleague.</li>
+        <li><span className="font-medium text-foreground">Project</span>: where the agent works.</li>
+        <li><span className="font-medium text-foreground">Agent or harness</span>: who does it, with which model.</li>
+      </ol>
+      <div className="space-y-1.5">
+        <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Ideas for a first task</p>
+        <ul className="space-y-1">
+          {TASK_IDEAS.map((idea) => (
+            <li key={idea} className="rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-foreground">
+              “{idea}”
+            </li>
+          ))}
+        </ul>
+      </div>
+      <Button size="sm" variant={done ? "outline" : "default"} onClick={() => onFocusNewTask("title")}>
+        <StickyNote className="size-3.5" />
+        {done ? "Write another task" : "Create your first task"}
+      </Button>
+      <Tip>Run task starts it right away; Add to backlog saves it for later. Type @ in the prompt to reference files, / for commands.</Tip>
+    </div>
+  );
+}
+
+const RUN_FLOW: { name: string; dot: string }[] = [
+  { name: "Running", dot: "bg-info" },
+  { name: "Review", dot: "bg-warning" },
+  { name: "Done", dot: "bg-success" },
+];
+
+function RunDetail({ done, hasTask }: { done: boolean; hasTask: boolean }) {
+  return (
+    <div className="space-y-3">
+      {done && <DoneNote>Your first run is on the board. Open its card any time to pick it back up.</DoneNote>}
+      {!hasTask && !done && <Tip>Create a task first, then press Run on its card.</Tip>}
+      <div className="flex flex-wrap items-center gap-1.5" aria-label="How a card moves">
+        {RUN_FLOW.map((c, i) => (
+          <span key={c.name} className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 text-2xs font-medium text-foreground">
+              <span className={cn("size-1.5 rounded-full", c.dot)} />
+              {c.name}
+            </span>
+            {i < RUN_FLOW.length - 1 && <ArrowRight className="size-3 text-muted-foreground" />}
+          </span>
+        ))}
+      </div>
+      <ul className="space-y-1.5 text-xs text-muted-foreground">
+        <li className="flex gap-2">
+          <Play className="mt-0.5 size-3.5 shrink-0" />
+          <span>Press <span className="text-foreground">Run</span> on a card. It moves to Running and the agent's work streams live.</span>
+        </li>
+        <li className="flex gap-2">
+          <ListChecks className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            Click the card to open its panel: <span className="text-foreground">Conversation</span>,{" "}
+            <span className="text-foreground">Changes</span>, <span className="text-foreground">Terminal</span> and{" "}
+            <span className="text-foreground">Runs</span>. Send follow-ups from the box at the bottom.
+          </span>
+        </li>
+        <li className="flex gap-2">
+          <Layers className="mt-0.5 size-3.5 shrink-0" />
+          <span>When the agent asks a question or wants a plan approved, the card shows <span className="text-foreground">Waiting for you</span>.</span>
+        </li>
+        <li className="flex gap-2">
+          <GitPullRequest className="mt-0.5 size-3.5 shrink-0" />
+          <span>In Review, check the diff, then open a pull request or mark it Done.</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+function PipelineDetail({
+  done,
+  hasAgent,
+  onNewPipeline,
+  onOpenPipelines,
+  onPickAgentStep,
+}: {
+  done: boolean;
+  hasAgent: boolean;
+  onNewPipeline: () => void;
+  onOpenPipelines: () => void;
+  onPickAgentStep: () => void;
+}) {
+  return (
+    <div className="space-y-3">
+      {done && <DoneNote>Start it from the New task panel: pick it in the Pipeline field.</DoneNote>}
+      <div className="flex flex-wrap items-center gap-1.5" aria-hidden>
+        {["Planner", "Implementer", "Reviewer"].map((name, i, all) => (
+          <span key={name} className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5 rounded-md border border-border/70 bg-card px-2.5 py-1.5 text-2xs font-medium text-foreground shadow-sm">
+              <Bot className="size-3.5 text-primary" />
+              {name}
+            </span>
+            {i < all.length - 1 && <ArrowRight className="size-3 text-muted-foreground" />}
+          </span>
+        ))}
+      </div>
+      <ul className="space-y-1.5 text-xs text-muted-foreground">
+        <li>Each step is one of your agents. When a step finishes, its handoff goes to the next.</li>
+        <li>Branch out, run steps side by side, and stop for your approval between steps.</li>
+      </ul>
+      {!hasAgent && (
+        <div className="flex items-center gap-2 rounded-md border border-info/30 bg-info/10 px-3 py-2 text-xs text-foreground">
+          <Bot className="size-3.5 shrink-0 text-info" />
+          <span className="flex-1">Pipelines are built from agents. Create one first.</span>
+          <Button size="sm" variant="outline" className="h-7 px-2 text-2xs" onClick={onPickAgentStep}>
+            Create an agent
+          </Button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant={done || !hasAgent ? "outline" : "default"} onClick={onNewPipeline}>
+          <Workflow className="size-3.5" />
+          Build a pipeline
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onOpenPipelines}>
+          Open pipelines
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function CompleteDetail({
+  onOpenGit,
+  onOpenSettingsHarnesses,
+  onOpenPipelines,
+  onDismiss,
+}: {
+  onOpenGit: () => void;
+  onOpenSettingsHarnesses: () => void;
+  onOpenPipelines: () => void;
+  onDismiss: () => void;
+}) {
+  const items: { icon: ReactNode; title: string; body: string; action: string; onClick: () => void }[] = [
+    {
+      icon: <GitPullRequest className="size-4" />,
+      title: "Git workspace",
+      body: "Browse pull requests and issues, start a task from an issue, and have an agent review a PR or fix its checks.",
+      action: "Open Git",
+      onClick: onOpenGit,
+    },
+    {
+      icon: <Layers className="size-4" />,
+      title: "Account stacks",
+      body: "Add more accounts per CLI and let Agetor switch when one reaches its limit.",
+      action: "Open harnesses",
+      onClick: onOpenSettingsHarnesses,
+    },
+    {
+      icon: <Workflow className="size-4" />,
+      title: "Your pipelines",
+      body: "Edit steps, add approvals, and follow a run step by step.",
+      action: "Open pipelines",
+      onClick: onOpenPipelines,
+    },
+  ];
+  return (
+    <div data-testid="onboarding-complete" className="space-y-4">
+      <div className="flex items-start gap-3">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
+          <Rocket className="size-5" />
+        </span>
+        <div>
+          <h3 className="text-base font-semibold text-foreground">You're all set</h3>
+          <p className="text-xs text-muted-foreground">
+            Your agents, projects and pipeline are ready. Here is what else Agetor can do.
+          </p>
+        </div>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {items.map((item) => (
+          <div key={item.title} className="flex flex-col gap-2 rounded-lg border border-border/70 bg-card p-3">
+            <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+              <span className="text-primary">{item.icon}</span>
+              {item.title}
+            </span>
+            <p className="flex-1 text-2xs leading-snug text-muted-foreground">{item.body}</p>
+            <Button size="sm" variant="outline" className="self-start" onClick={item.onClick}>
+              {item.action}
+            </Button>
           </div>
         ))}
-        <div className="border-t border-border/60 pt-3 text-center">
+      </div>
+      <Button size="sm" onClick={onDismiss}>
+        Finish
+      </Button>
+    </div>
+  );
+}
+
+const STEP_LEAD: Record<OnboardingStepId, string> = {
+  harness: "Agetor drives the coding CLIs you already use. You need at least one installed and signed in.",
+  project: "A project is a folder, usually a git repository, where your agents do the work.",
+  agent: "An agent is a reusable teammate: a harness, a model and standing instructions. Pick it for any task, or chain several in a pipeline.",
+  task: "A task is a card on the board. Write it in the New task panel on the left.",
+  run: "Run a task and follow it across the board while the agent works.",
+  pipeline: "A pipeline chains your agents so one task flows from planning to building to review.",
+};
+
+const STEP_OPTIONAL: Partial<Record<OnboardingStepId, string>> = {
+  agent: "Recommended",
+  pipeline: "Optional",
+};
+
+function Guide(props: Props & { onCollapse?: () => void }) {
+  const {
+    steps,
+    complete,
+    statuses,
+    harnessRows,
+    projects,
+    agentNames,
+    onOpenSettingsHarnesses,
+    onOpenSettingsAgents,
+    onFocusNewTask,
+    onOpenTerminal,
+    onCheckHarnesses,
+    onCreateAgent,
+    onNewPipeline,
+    onOpenPipelines,
+    onOpenGit,
+    onTakeTour,
+    onDismiss,
+    onCollapse,
+  } = props;
+  const [picked, setPicked] = useState<OnboardingStepId | null>(null);
+  const next = nextOnboardingStep(steps);
+  const active: OnboardingStepId | "complete" = picked ?? next ?? "complete";
+  const doneCount = steps.filter((s) => s.done).length;
+  const doneById = new Map(steps.map((s) => [s.id, s.done] as const));
+  const groups: OnboardingGroup[] = ["setup", "workflow", "further"];
+
+  const detail = (id: OnboardingStepId) => {
+    const done = doneById.get(id) ?? false;
+    switch (id) {
+      case "harness":
+        return (
+          <HarnessDetail
+            statuses={statuses}
+            harnessRows={harnessRows}
+            done={done}
+            onOpenSettingsHarnesses={onOpenSettingsHarnesses}
+            onOpenTerminal={onOpenTerminal}
+            onCheckHarnesses={onCheckHarnesses}
+          />
+        );
+      case "project":
+        return <ProjectDetail projects={projects} done={done} onFocusNewTask={onFocusNewTask} />;
+      case "agent":
+        return (
+          <AgentDetail agentNames={agentNames} done={done} onCreateAgent={onCreateAgent} onOpenSettingsAgents={onOpenSettingsAgents} />
+        );
+      case "task":
+        return <TaskDetail done={done} onFocusNewTask={onFocusNewTask} />;
+      case "run":
+        return <RunDetail done={done} hasTask={doneById.get("task") ?? false} />;
+      case "pipeline":
+        return (
+          <PipelineDetail
+            done={done}
+            hasAgent={doneById.get("agent") ?? false}
+            onNewPipeline={onNewPipeline}
+            onOpenPipelines={onOpenPipelines}
+            onPickAgentStep={() => setPicked("agent")}
+          />
+        );
+      default: {
+        const _exhaustive: never = id;
+        return _exhaustive;
+      }
+    }
+  };
+
+  // The step after the one shown that still needs doing, for "Continue".
+  // Never the step on show: with nothing else left, there is no Continue.
+  const continueTo =
+    active === "complete"
+      ? null
+      : (steps.find((s, i) => i > steps.findIndex((x) => x.id === active) && !s.done)?.id ??
+        (next !== active ? next : null));
+
+  return (
+    <div className="flex max-h-full min-h-0 flex-col">
+      <div className="flex items-start gap-3 border-b border-border/60 px-5 py-4">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <Rocket className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <h2 className="text-base font-semibold text-foreground">Set up Agetor</h2>
+          <div className="flex items-center gap-3">
+            <ProgressBar done={doneCount} total={steps.length} className="w-40" />
+            <span className="text-2xs text-muted-foreground">
+              {doneCount} of {steps.length} done
+            </span>
+          </div>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onTakeTour}>
+          Take the tour
+        </Button>
+        {onCollapse && (
+          <Button variant="ghost" size="sm" className="size-8 p-0" title="Collapse" aria-label="Collapse the guide" onClick={onCollapse}>
+            <ChevronUp className="size-4" />
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" className="size-8 p-0" title="Hide the guide" aria-label="Hide the guide" onClick={onDismiss}>
+          <X className="size-4" />
+        </Button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        <nav aria-label="Setup steps" className="shrink-0 border-border/60 p-3 sm:w-60 sm:border-r">
+          {groups.map((group) => (
+            <div key={group} className="mb-2 last:mb-0">
+              <p className="px-2 pb-1 pt-1 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
+                {GROUP_LABEL[group]}
+              </p>
+              {steps
+                .filter((s) => STEP_GROUP[s.id] === group)
+                .map((step) => {
+                  const index = steps.findIndex((s) => s.id === step.id);
+                  const selected = active === step.id;
+                  return (
+                    <button
+                      key={step.id}
+                      type="button"
+                      data-testid={`onboarding-step-${step.id}`}
+                      data-done={step.done ? "true" : "false"}
+                      aria-current={selected ? "step" : undefined}
+                      onClick={() => setPicked(step.id)}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                        selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
+                      )}
+                    >
+                      <StepBadge done={step.done} index={index} active={selected && !step.done} />
+                      <span className={cn("min-w-0 flex-1 truncate", step.done ? "text-muted-foreground" : "text-foreground", selected && "font-medium")}>
+                        {STEP_LABEL[step.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          ))}
+        </nav>
+
+        <section className="min-h-0 flex-1 overflow-y-auto p-5" aria-live="polite">
+          {active === "complete" ? (
+            <CompleteDetail
+              onOpenGit={onOpenGit}
+              onOpenSettingsHarnesses={onOpenSettingsHarnesses}
+              onOpenPipelines={onOpenPipelines}
+              onDismiss={onDismiss}
+            />
+          ) : (
+            <div data-testid={`onboarding-detail-${active}`} className="space-y-4">
+              <div className="flex items-start gap-3">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                  {STEP_ICON[active]}
+                </span>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-semibold text-foreground">{STEP_LABEL[active]}</h3>
+                    {STEP_OPTIONAL[active] && (
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-3xs font-medium text-muted-foreground">
+                        {STEP_OPTIONAL[active]}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">{STEP_LEAD[active]}</p>
+                </div>
+              </div>
+              {detail(active)}
+              {(doneById.get(active) || STEP_OPTIONAL[active]) && (continueTo || complete) && (
+                <div className="flex justify-end border-t border-border/60 pt-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPicked(continueTo ?? null)}
+                  >
+                    {continueTo ? `${doneById.get(active) ? "Next" : "Skip for now"}: ${STEP_LABEL[continueTo]}` : "See what's next"}
+                    <ArrowRight className="size-3.5" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {active !== "complete" && (
+        <div className="border-t border-border/60 px-5 py-2.5 text-center">
           <button
             type="button"
             onClick={onDismiss}
-            className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+            className="text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           >
             Dismiss — I know my way around
           </button>
         </div>
-      </CardContent>
-    </Card>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The setup guide. Steps are derived elsewhere (`deriveOnboardingSteps`) —
+ * this component is presentational plus event wiring. Two layouts: the full
+ * guide (a step rail and the selected step's detail) over an empty board, and
+ * a slim strip above the columns once tasks exist, which expands in place.
+ */
+export function OnboardingChecklist(props: Props) {
+  const { steps, compact, complete, onDismiss } = props;
+  const [expanded, setExpanded] = useState(false);
+
+  if (compact && !expanded) {
+    const next = nextOnboardingStep(steps);
+    const doneCount = steps.filter((s) => s.done).length;
+    return (
+      <div
+        data-testid="onboarding-checklist"
+        data-compact="true"
+        className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border bg-card px-4 py-2.5 shadow-sm"
+      >
+        <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+          <Rocket className="size-3.5 text-primary" />
+          {complete ? "You're all set" : "Getting started"}
+        </span>
+        <div className="flex items-center gap-2">
+          <ProgressBar done={doneCount} total={steps.length} className="w-24" />
+          <span className="text-2xs text-muted-foreground">
+            {doneCount} of {steps.length}
+          </span>
+        </div>
+        <div className="hidden items-center gap-1 md:flex" aria-label="Steps">
+          {steps.map((step, i) => (
+            <span
+              key={step.id}
+              data-testid={`onboarding-step-${step.id}`}
+              data-done={step.done ? "true" : "false"}
+              title={STEP_LABEL[step.id]}
+            >
+              <StepBadge done={step.done} index={i} active={step.id === next} />
+            </span>
+          ))}
+        </div>
+        {next && (
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            Next: <span className="text-foreground">{STEP_LABEL[next]}</span>
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          <Button size="sm" variant={complete ? "outline" : "default"} onClick={() => setExpanded(true)}>
+            {complete ? "See what's next" : "Continue setup"}
+            <ChevronDown className="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="size-8 p-0 text-muted-foreground"
+            title="Hide the guide"
+            aria-label="Dismiss — I know my way around"
+            onClick={onDismiss}
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="onboarding-checklist"
+      data-compact={compact ? "true" : "false"}
+      className={cn(
+        "flex min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-lg",
+        compact ? "max-h-[70vh]" : "mx-auto max-h-full max-w-4xl",
+      )}
+    >
+      <Guide {...props} onCollapse={compact ? () => setExpanded(false) : undefined} />
+    </div>
   );
 }

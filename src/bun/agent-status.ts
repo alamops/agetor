@@ -251,19 +251,13 @@ async function probeJson(
   const proc = startProbe([bin, ...args], merged, note);
   if (!proc) return null;
 
-  const timer = setTimeout(() => {
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-
-  try {
+  // The deadline covers the read too: a descendant holding stdout open would
+  // otherwise keep the read, and every status check waiting on it, pending.
+  return withProbeDeadline(proc, async () => {
     const code = await proc.exited;
     if (code !== 0) return null;
     return await new Response(proc.stdout).text();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 /**
@@ -485,6 +479,7 @@ const statusCache = new Map<string, { value: StatusProbeResult; expiresAt: numbe
  * result is still written back to the cache so the *next* poll tick benefits
  * from it instead of immediately re-probing.
  */
+const statusProbeGen = new Map<string, number>();
 async function getCachedStatus(
   harness: Harness,
   path: string,
@@ -496,8 +491,12 @@ async function getCachedStatus(
     const cached = statusCache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.value;
   }
+  // Only the newest probe for a key may write it: an older one that lands
+  // last would put back the state a fresh check just replaced.
+  const gen = (statusProbeGen.get(key) ?? 0) + 1;
+  statusProbeGen.set(key, gen);
   const value = await probeStatus(path, env, startNoteFor(startKey(harness, path, env)));
-  statusCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
+  if (statusProbeGen.get(key) === gen) statusCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
 
@@ -844,23 +843,16 @@ async function probeOutput(bin: string, args: string[], env: Record<string, stri
   } catch {
     return null;
   }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-  try {
+  // The deadline covers the reads too: a descendant holding a pipe open would
+  // otherwise keep them, and every status check waiting on them, pending.
+  return withProbeDeadline(proc, async () => {
     const [code, stdout, stderr] = await Promise.all([
       proc.exited,
       new Response(proc.stdout as ReadableStream).text(),
       new Response(proc.stderr as ReadableStream).text(),
     ]);
-    return timedOut ? null : { code, stdout, stderr };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+    return { code, stdout, stderr };
+  });
 }
 
 // eslint-disable-next-line no-control-regex
@@ -948,14 +940,18 @@ async function getCachedOpencodeAuth(
   path: string,
   env: Record<string, string>,
   version: Promise<string | null>,
+  opts?: { freshAuth?: boolean },
 ): Promise<AuthProbeResult> {
   const key = `${harness.id}:${path}:${JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
   const cached = authCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  if (!opts?.freshAuth && cached && cached.expiresAt > Date.now()) return cached.value;
+  const gen = (authProbeGen.get(key) ?? 0) + 1; // newest probe wins, as in getCachedStatus
+  authProbeGen.set(key, gen);
   const value = await probeOpencodeAuth(path, env, version);
-  authCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
+  if (authProbeGen.get(key) === gen) authCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
+const authProbeGen = new Map<string, number>();
 
 const OPENCODE_NO_CREDENTIALS_NOTICE = "No OpenCode credentials found — run `opencode auth login`";
 const OPENCODE_V1_DB_CONFLICT_NOTICE =
@@ -1108,7 +1104,7 @@ export async function checkHarness(
   const versionProbe = getCachedVersion(harness, path, env, {
     fresh: opts?.freshAuth === true || opts?.freshVersion === true || cannotStart.has(startKey(harness, path, env)),
   });
-  const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe) : null;
+  const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe, opts) : null;
   const version = await versionProbe;
 
   // fx-only pre-flight auth state. `available: true` regardless — the binary
@@ -1234,9 +1230,32 @@ export async function checkHarness(
  * `/agents` (legacy) and `/harnesses` (preferred) endpoints. Concurrent;
  * each probe times out independently after VERSION_PROBE_TIMEOUT_MS.
  */
-export async function checkAllHarnesses(): Promise<HarnessStatus[]> {
-  return Promise.all((await harnesses.list()).map((h) => checkHarness(h)));
+export async function checkAllHarnesses(opts?: { freshAuth?: boolean }): Promise<HarnessStatus[]> {
+  if (!opts?.freshAuth) return Promise.all((await harnesses.list()).map((h) => checkHarness(h)));
+  // A fresh sweep skips every cache, so fresh requests (any caller of
+  // `GET /harnesses?fresh=1`, the CLI token included) are admitted one sweep
+  // at a time: at most one runs, and at most one more waits behind it. A
+  // request that arrives while a sweep runs gets the next one, which starts
+  // after it arrived (the running one may have probed before a sign-in);
+  // every request arriving meanwhile shares that same next sweep.
+  if (!freshSweepNext) {
+    const after = freshSweepRunning ?? Promise.resolve();
+    const next: Promise<HarnessStatus[]> = after
+      .catch(() => {})
+      .then(async () => {
+        freshSweepNext = null;
+        freshSweepRunning = next;
+        return Promise.all((await harnesses.list()).map((h) => checkHarness(h, { freshAuth: true })));
+      })
+      .finally(() => {
+        if (freshSweepRunning === next) freshSweepRunning = null;
+      });
+    freshSweepNext = next;
+  }
+  return freshSweepNext;
 }
+let freshSweepRunning: Promise<HarnessStatus[]> | null = null;
+let freshSweepNext: Promise<HarnessStatus[]> | null = null;
 
 // Exposed for tests: clears the fx auth-status memoization (see
 // `getCachedStatus`/`statusCache` above) so a test isn't left racing a TTL

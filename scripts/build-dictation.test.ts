@@ -159,12 +159,23 @@ class Helper {
   async waitUntilBusy(seconds = 0.3, ms = 30_000): Promise<void> {
     const t0 = Date.now();
     for (;;) {
-      const ps = Bun.spawnSync(["ps", "-o", "time=", "-p", String(this.proc.pid)], { stdout: "pipe", stderr: "pipe" }); // spawn-exempt(test): reads a CPU clock
-      const m = /(\d+):(\d+(?:\.\d+)?)/.exec(ps.stdout.toString());
+      const m = /(\d+):(\d+(?:\.\d+)?)/.exec(await this.ps("time="));
       if (m && Number(m[1]) * 60 + Number(m[2]) >= seconds) return;
       if (this.exitCode !== null) throw new Error(`the helper exited (${this.exitCode}) before it got busy`);
-      if (Date.now() - t0 > ms) throw new Error(`the helper was not busy after ${ms} ms`);
+      if (Date.now() - t0 > ms) throw new Error(`the helper was not busy after ${ms} ms (ps: ${JSON.stringify(await this.ps("stat=,time="))})`);
       await sleep(20);
+    }
+  }
+  /** One `ps` column set for this helper. Asynchronous and bounded: a `spawnSync` that a loaded runner stalls
+   *  would freeze the event loop, so no test timeout could fire and the whole job would hang until CI cancels it. */
+  async ps(columns: string): Promise<string> {
+    const ps = Bun.spawn(["ps", "-o", columns, "-p", String(this.proc.pid)], { stdout: "pipe", stderr: "pipe" }); // spawn-exempt(test): reads a CPU clock
+    const timer = setTimeout(() => ps.kill("SIGKILL"), 5_000);
+    try {
+      const [out] = await Promise.all([new Response(ps.stdout).text(), ps.exited]);
+      return out.trim();
+    } finally {
+      clearTimeout(timer);
     }
   }
   /** Waits for stderr to match (the helper's AGETOR_DICTATION_TRACE phase lines name only a phase and its duration). */
@@ -208,20 +219,28 @@ class Helper {
   kill(signal?: NodeJS.Signals | number): void {
     this.proc.kill(signal);
   }
+  /** SIGKILL, then wait (bounded) until the process is gone, so a helper still hashing a huge file
+   *  never competes with the next test's helper for the CPU. */
+  async stop(): Promise<void> {
+    this.proc.kill("SIGKILL");
+    await Promise.race([this.proc.exited, sleep(10_000)]);
+  }
 }
 
 const live = new Set<Helper>();
 /** The one helper with a model loaded that the real-model tests share (loading takes seconds): it outlives each test. */
 let sharedHelper: Helper | null = null;
-afterEach(() => {
+afterEach(async () => {
+  const stopping: Promise<void>[] = [];
   for (const h of live) {
     if (h === sharedHelper) continue;
-    h.kill("SIGKILL");
+    stopping.push(h.stop());
     live.delete(h);
   }
+  await Promise.all(stopping);
 });
-afterAll(() => {
-  for (const h of live) h.kill("SIGKILL");
+afterAll(async () => {
+  await Promise.all([...live].map((h) => h.stop()));
   live.clear();
 });
 

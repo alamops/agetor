@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp, openSettingsGeneral, getPreferences } from "./helpers";
+import { createPipelineRest, makeStep } from "./scroll-memory-helpers";
 
 /**
  * E2E coverage for first-run onboarding — the welcome dialog + live
@@ -82,8 +83,21 @@ function checklist(page: Page) {
   return page.getByTestId("onboarding-checklist");
 }
 
-function step(page: Page, id: "harness" | "project" | "task" | "run") {
+type StepId = "harness" | "project" | "agent" | "task" | "run" | "pipeline";
+
+function step(page: Page, id: StepId) {
   return page.getByTestId(`onboarding-step-${id}`);
+}
+
+/** The guide's detail pane for one step (the full guide only). */
+function detail(page: Page, id: StepId) {
+  return page.getByTestId(`onboarding-detail-${id}`);
+}
+
+/** Walks the welcome tour to its last slide and presses Get started. */
+async function finishTour(page: Page): Promise<void> {
+  for (let i = 0; i < 3; i++) await welcome(page).getByRole("button", { name: "Next" }).click();
+  await welcome(page).getByRole("button", { name: "Get started" }).click();
 }
 
 test.describe("onboarding: fresh backend", () => {
@@ -106,6 +120,29 @@ test.describe("onboarding: fresh backend", () => {
     await expect(step(page, "project")).toHaveAttribute("data-done", "false");
     await expect(step(page, "task")).toHaveAttribute("data-done", "false");
     await expect(step(page, "run")).toHaveAttribute("data-done", "false");
+    await expect(step(page, "agent")).toHaveAttribute("data-done", "false");
+    await expect(step(page, "pipeline")).toHaveAttribute("data-done", "false");
+    // The guide opens on the first step not done.
+    await expect(detail(page, "project")).toBeVisible();
+  });
+
+  test("the tour walks four slides and arrow keys move between them", async ({ page, freshBackend }) => {
+    await gotoApp(page, freshBackend.bootBase, { seedOnboardingDismissed: false });
+    await expect(welcome(page)).toHaveAttribute("data-slide", "welcome");
+    await page.keyboard.press("ArrowRight");
+    await expect(welcome(page)).toHaveAttribute("data-slide", "concepts");
+    await page.keyboard.press("ArrowLeft");
+    await expect(welcome(page)).toHaveAttribute("data-slide", "welcome");
+    await finishTour(page);
+    await expect(welcome(page)).toHaveCount(0);
+
+    // "Take the tour" brings it back, without Skip, and closing it keeps the guide.
+    await checklist(page).getByRole("button", { name: "Take the tour" }).click();
+    await expect(welcome(page)).toBeVisible();
+    await expect(welcome(page).getByRole("button", { name: "Skip — I know my way around" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(welcome(page)).toHaveCount(0);
+    await expect(checklist(page)).toBeVisible();
   });
 });
 
@@ -135,7 +172,7 @@ test.describe("onboarding: skip", () => {
 });
 
 test.describe("onboarding: progressive check-off", () => {
-  test("each step checks off live as harness/project/task/run land, then the checklist auto-dismisses", async ({
+  test("each step checks off live, the guide stays up through the agent and pipeline steps, and Finish dismisses it", async ({
     page,
     request,
     freshBackend,
@@ -143,14 +180,18 @@ test.describe("onboarding: progressive check-off", () => {
     await gotoApp(page, freshBackend.bootBase, { seedOnboardingDismissed: false });
     await expect(welcome(page)).toBeVisible();
 
-    await page.getByRole("button", { name: "Get started" }).click();
+    await finishTour(page);
     await expect(welcome(page)).toHaveCount(0);
     await expect(checklist(page)).toBeVisible();
     await expect(step(page, "project")).toHaveAttribute("data-done", "false");
+    // Starting the guide records it as in progress.
+    await expect
+      .poll(() => getPreferences(request, freshBackend).then((p) => p.onboardingDismissed))
+      .toBe("false");
 
     await page.getByTestId("launch-section-workspace-toggle").click();
     await page.getByRole("button", { name: "Collapse new task panel" }).click();
-    const choose = step(page, "project").getByRole("button", { name: "Choose a project" });
+    const choose = detail(page, "project").getByRole("button", { name: "Choose a project" });
     const picker = page.getByRole("dialog", { name: "Select projects" });
     for (let attempt = 0; attempt < 2; attempt++) {
       await choose.click();
@@ -165,29 +206,42 @@ test.describe("onboarding: progressive check-off", () => {
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(step(page, "project")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
 
-    await step(page, "task").getByRole("button", { name: "Create your first task" }).click();
+    await step(page, "task").click();
+    await detail(page, "task").getByRole("button", { name: "Create your first task" }).click();
     await expect(page.locator("#launch-title")).toBeFocused();
 
     const task = await createTask(request, freshBackend, `onboarding-e2e-${Date.now()}`);
     await expect(step(page, "task")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
 
     // Starting the task flips its column to "running" synchronously
-    // server-side (before startTask even returns) — that alone satisfies
-    // the "run" step (`RUN_DONE_COLUMNS` includes "running"), which makes
-    // all 4 steps done in the same render pass. `resolveOnboardingVisibility`
-    // hides the checklist the instant `allDone` is true (not just once the
-    // async auto-dismiss pref write lands) — so there's no window where the
-    // "run" step is visibly checked off with the checklist still on screen;
-    // the checklist disappearing IS the observable proof the run step (and
-    // therefore every step) went done. The existing-user upgrade path
-    // (`autoDismiss`) then persists the pref without any dismiss click.
+    // server-side, which satisfies the "run" step. The core steps are now
+    // done, but the guide was started from the tour (pref "false"), so it
+    // stays up for the agent and pipeline steps instead of auto-dismissing.
     await startTask(request, freshBackend, task.id);
-    await expect(checklist(page)).toHaveCount(0, { timeout: 10_000 });
+    await expect(step(page, "run")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
+    await expect(checklist(page)).toHaveAttribute("data-compact", "true");
+
+    // Create an agent from a starter, through the real New agent dialog.
+    await checklist(page).getByRole("button", { name: "Continue setup" }).click();
+    await expect(detail(page, "agent")).toBeVisible();
+    await page.getByTestId("onboarding-agent-starter-reviewer").click();
+    const agentDialog = page.getByTestId("agent-profile-form-dialog");
+    await expect(agentDialog).toBeVisible();
+    await expect(page.getByTestId("agent-profile-name")).toHaveValue("Reviewer");
+    await page.getByTestId("agent-profile-save").click();
+    await expect(agentDialog).toHaveCount(0);
+    await expect(step(page, "agent")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
+
+    // A pipeline made elsewhere checks off the last step.
+    const profiles = (await (await request.get(`${freshBackend.apiBase}/agent-profiles`, { headers: auth(freshBackend) })).json()) as { id: string }[];
+    await createPipelineRest(freshBackend, "Onboarding pipeline", [makeStep({ id: "s1", name: "Review", agentProfileId: profiles[0]!.id })], []);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByTestId("onboarding-complete")).toBeVisible({ timeout: 20_000 });
+
+    await page.getByTestId("onboarding-complete").getByRole("button", { name: "Finish" }).click();
+    await expect(checklist(page)).toHaveCount(0);
     await expect
-      .poll(() => getPreferences(request, freshBackend).then((p) => p.onboardingDismissed), {
-        message: "expected auto-dismiss to persist onboardingDismissed=true",
-        timeout: 10_000,
-      })
+      .poll(() => getPreferences(request, freshBackend).then((p) => p.onboardingDismissed), { timeout: 10_000 })
       .toBe("true");
   });
 });
@@ -219,11 +273,13 @@ test.describe("onboarding: replay from Settings", () => {
     await expect(welcome(page)).toHaveCount(0);
 
     // Everything was already set up before the first load, so replay shows
-    // every step already done.
+    // the core steps already done, and the agent and pipeline steps left.
     await expect(step(page, "harness")).toHaveAttribute("data-done", "true");
     await expect(step(page, "project")).toHaveAttribute("data-done", "true");
     await expect(step(page, "task")).toHaveAttribute("data-done", "true");
     await expect(step(page, "run")).toHaveAttribute("data-done", "true");
+    await expect(step(page, "agent")).toHaveAttribute("data-done", "false");
+    await expect(step(page, "pipeline")).toHaveAttribute("data-done", "false");
 
     await page.getByRole("button", { name: "Dismiss — I know my way around" }).click();
     await expect(checklist(page)).toHaveCount(0);

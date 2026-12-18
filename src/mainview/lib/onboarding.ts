@@ -2,87 +2,138 @@ import type { ColumnId, HarnessStatus, Task } from "../../shared/types.ts";
 
 /**
  * Preference key (see `preferences` table / `GET|PUT /preferences/:key`)
- * that persists whether the user has dismissed first-run onboarding.
- * `"true"` = dismissed, `"false"` = explicitly replayed, absent = never
- * evaluated. Server-side, cross-session, no migration needed (string KV).
+ * that persists the onboarding state. Server-side, cross-session, no
+ * migration needed (string KV):
+ *
+ * - absent: never evaluated. A fresh user sees the welcome tour; an existing
+ *   user whose setup is already complete is auto-dismissed.
+ * - `"false"`: onboarding is in progress. Written when the user starts the
+ *   tour ("Get started") and by Settings' "Show getting started guide". The
+ *   setup guide stays up until the user finishes or hides it, including the
+ *   "You're all set" state once every step is done.
+ * - `"true"`: dismissed (Skip, Hide, Finish, or the auto-dismiss).
  */
 export const ONBOARDING_DISMISSED_PREF = "onboardingDismissed";
 
-export type OnboardingStepId = "harness" | "project" | "task" | "run";
+/** Every step, in the order the guide shows them. */
+export const ONBOARDING_STEP_IDS = ["harness", "project", "agent", "task", "run", "pipeline"] as const;
+
+export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
+
+/** The steps a working setup needs. An existing user who already has them
+ *  all never sees onboarding (auto-dismiss); `agent` and `pipeline` teach
+ *  features and don't count. */
+export const CORE_STEP_IDS: ReadonlySet<OnboardingStepId> = new Set(["harness", "project", "task", "run"]);
+
+export type OnboardingGroup = "setup" | "workflow" | "further";
+
+/** Which heading of the guide's rail each step sits under. */
+export const STEP_GROUP: Record<OnboardingStepId, OnboardingGroup> = {
+  harness: "setup",
+  project: "setup",
+  agent: "workflow",
+  task: "workflow",
+  run: "workflow",
+  pipeline: "further",
+};
 
 export interface OnboardingStep {
   id: OnboardingStepId;
   done: boolean;
 }
 
-/** Task columns that count as "the run step is done" — anything that has left backlog/ready. */
-const RUN_DONE_COLUMNS: ReadonlySet<ColumnId> = new Set(["running", "review", "done", "blocked"]);
+/** Task columns that count as "the run step is done". Blocked is left out:
+ *  a task can be moved there by hand without ever running, and the run step
+ *  is one of the core steps the existing-user auto-dismiss reads. */
+const RUN_DONE_COLUMNS: ReadonlySet<ColumnId> = new Set(["running", "review", "done"]);
+
+/** Whether one harness can run a task right now. A harness the CLI itself
+ *  reports as logged out isn't usable yet; `loggedIn === null` (no probe for
+ *  this kind, or it failed) counts as ready, matching the fail-open rule
+ *  `HarnessStatus.loggedIn` documents. `enabledHarnessIds === null` means the
+ *  harness rows haven't loaded, so the enabled check is skipped. */
+export type HarnessReadiness = "ready" | "signin" | "off" | "missing";
+
+export function harnessReadiness(
+  status: Pick<HarnessStatus, "available" | "loggedIn" | "harnessId">,
+  enabledHarnessIds: Set<string> | null,
+): HarnessReadiness {
+  if (!status.available) return "missing";
+  if (enabledHarnessIds !== null && !enabledHarnessIds.has(status.harnessId)) return "off";
+  if (status.loggedIn === false) return "signin";
+  return "ready";
+}
+
+const READINESS_ORDER: Record<HarnessReadiness, number> = { ready: 0, signin: 1, off: 2, missing: 3 };
+
+/** The guide's harness list order: ready first, then the ones one command
+ *  away (sign in), then turned off, then not installed. Stable within a
+ *  group, so the server's order is kept. */
+export function sortHarnessStatuses<T extends Pick<HarnessStatus, "available" | "loggedIn" | "harnessId">>(
+  statuses: T[],
+  enabledHarnessIds: Set<string> | null,
+): T[] {
+  return statuses
+    .map((s, i) => ({ s, i, r: READINESS_ORDER[harnessReadiness(s, enabledHarnessIds)] }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.s);
+}
 
 /**
- * Pure derivation of the 4 onboarding steps from live app state. Always
- * returns all 4 steps in the fixed order harness, project, task, run —
- * callers render them positionally, so the order is load-bearing.
+ * Pure derivation of the onboarding steps from live app state. Always
+ * returns every step in the fixed `ONBOARDING_STEP_IDS` order — callers
+ * render them positionally, so the order is load-bearing.
  */
 export function deriveOnboardingSteps(input: {
   statuses: HarnessStatus[];
   enabledHarnessIds: Set<string> | null;
   projectCount: number;
   tasks: Pick<Task, "column">[];
+  agentCount: number;
+  pipelineCount: number;
 }): OnboardingStep[] {
-  const { statuses, enabledHarnessIds, projectCount, tasks } = input;
+  const { statuses, enabledHarnessIds, projectCount, tasks, agentCount, pipelineCount } = input;
+  const done: Record<OnboardingStepId, boolean> = {
+    harness: statuses.some((s) => harnessReadiness(s, enabledHarnessIds) === "ready"),
+    project: projectCount > 0,
+    agent: agentCount > 0,
+    task: tasks.length > 0,
+    run: tasks.some((task) => RUN_DONE_COLUMNS.has(task.column)),
+    pipeline: pipelineCount > 0,
+  };
+  return ONBOARDING_STEP_IDS.map((id) => ({ id, done: done[id] }));
+}
 
-  const harnessDone = statuses.some(
-    (status) =>
-      status.available === true &&
-      // A harness the CLI itself reports as logged out (fx's `status --json`
-      // `auth:"missing"` today) isn't actually usable yet — treat it the same
-      // as "not available" for step completion. `loggedIn === null` (no
-      // login probe for this kind, or the probe failed/was unparseable) and
-      // `loggedIn === true` both count as ready, matching the fail-open rule
-      // `HarnessStatus.loggedIn` documents.
-      status.loggedIn !== false &&
-      (enabledHarnessIds === null || enabledHarnessIds.has(status.harnessId)),
-  );
-  const projectDone = projectCount > 0;
-  const taskDone = tasks.length > 0;
-  const runDone = tasks.some((task) => RUN_DONE_COLUMNS.has(task.column));
-
-  return [
-    { id: "harness", done: harnessDone },
-    { id: "project", done: projectDone },
-    { id: "task", done: taskDone },
-    { id: "run", done: runDone },
-  ];
+/** The first step not done yet, or `null` when every step is done. */
+export function nextOnboardingStep(steps: OnboardingStep[]): OnboardingStepId | null {
+  return steps.find((s) => !s.done)?.id ?? null;
 }
 
 export interface OnboardingVisibility {
   showWelcome: boolean;
   showChecklist: boolean;
   autoDismiss: boolean;
+  /** Every step is done: the guide shows its "You're all set" state. */
+  complete: boolean;
 }
 
 /**
  * Pure derivation of what onboarding UI (if any) should be visible.
  *
  * Everything is false until `loaded` is true (prefs haven't been fetched
- * yet — don't flash onboarding before we know the real dismissal state).
+ * yet — don't flash onboarding before we know the real state).
  *
  * `autoDismiss` is the existing-user upgrade path: when the pref has never
- * been set AND every step already derives as done, the caller should write
- * the pref once (so onboarding never appears for users who already have a
- * fully set-up board) — this function only signals that it should happen,
- * it doesn't perform the write itself (pure module, no side effects).
+ * been set AND every core step already derives as done, the caller writes
+ * the pref once, so onboarding never appears for a user who already has a
+ * working board. The optional steps (agent, pipeline) don't hold it back.
+ * This function only signals it; the write is the caller's.
  *
- * `showWelcome` only ever appears for a truly fresh user: the checklist is
- * visible, there are zero tasks, the welcome dialog hasn't been acknowledged
- * this session, and the pref has never been set at all. A replay (pref
- * explicitly `"false"`) shows the checklist but skips the welcome dialog —
- * the user has already seen the intro once.
+ * `showWelcome` only appears for a truly fresh user: the pref has never been
+ * set, there are no tasks, and the tour hasn't been acknowledged this session.
  *
- * Replay forces the checklist visible even when every step already derives
- * as done — the whole point of replaying is to look at it again, so "all
- * done" must not make it a no-op. Dismissing again (pref back to `"true"`)
- * hides it as usual.
+ * In progress (`"false"`) keeps the guide visible even when every step is
+ * done — it then shows its completion state until the user finishes it.
  */
 export function resolveOnboardingVisibility(input: {
   dismissedPref: string | undefined;
@@ -94,17 +145,17 @@ export function resolveOnboardingVisibility(input: {
   const { dismissedPref, loaded, steps, taskCount, welcomeAcknowledged } = input;
 
   if (!loaded) {
-    return { showWelcome: false, showChecklist: false, autoDismiss: false };
+    return { showWelcome: false, showChecklist: false, autoDismiss: false, complete: false };
   }
 
-  const dismissed = dismissedPref === "true";
-  const replaying = dismissedPref === "false";
-  const allDone = steps.every((step) => step.done);
+  const inProgress = dismissedPref === "false";
   const prefUnset = dismissedPref === undefined;
+  const coreDone = steps.filter((s) => CORE_STEP_IDS.has(s.id)).every((s) => s.done);
+  const complete = steps.every((s) => s.done);
 
-  const autoDismiss = prefUnset && allDone;
-  const showChecklist = loaded && (replaying || (!dismissed && !allDone));
-  const showWelcome = showChecklist && taskCount === 0 && !welcomeAcknowledged && prefUnset;
+  const autoDismiss = prefUnset && coreDone;
+  const showChecklist = inProgress || (prefUnset && !coreDone);
+  const showWelcome = showChecklist && prefUnset && taskCount === 0 && !welcomeAcknowledged;
 
-  return { showWelcome, showChecklist, autoDismiss };
+  return { showWelcome, showChecklist, autoDismiss, complete };
 }
