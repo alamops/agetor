@@ -144,7 +144,12 @@ a warning, and an explicit `--platforms macos` is refused there.
 
 ## Tests
 
-Plain `bun test` runs on Linux; CI runs it on macOS shards. The Linux-specific
+The full `bun test` suite runs on macOS shards in CI. On Linux, CI runs
+`bun run test:linux` on `ubuntu-latest`: the cross-platform gate Windows runs
+(agent host, terminals, worktrees, platform) plus the CLI path gate, headless
+notifications, install hints and reveal tests. Several other suites assume
+macOS (the disclaim helper fixtures) or a non-root user (permission checks), so
+they are not part of that gate. The Linux-specific
 pieces have their own tests: `scripts/linux-artifacts.test.ts`,
 `scripts/release-platforms.test.ts`, the `verifyLinuxApp` cases in
 `scripts/verify-release.test.ts`, `src/bun/terminal-launch.test.ts`
