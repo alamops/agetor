@@ -4,6 +4,7 @@ import { useIsDictationSessionTarget } from "../../lib/dictation/store.ts";
 import {
   DictationMic,
   resolveDictate,
+  dictationPlaceholder,
   useDictationAvailable,
   useDictationField,
   type DictateProp,
@@ -73,6 +74,7 @@ const DictatedInput = React.forwardRef<HTMLInputElement, InputProps & { dictate:
           ref={setRef}
           className={cn(BASE, className, dictatable && "pr-10")}
           {...props}
+          placeholder={dictatable ? dictationPlaceholder(props.placeholder, !props.disabled && !props.readOnly) : props.placeholder}
           data-dictation-kind={dictatable ? options.kind : undefined}
           data-dictation-task={dictatable ? options.taskId : undefined}
         />

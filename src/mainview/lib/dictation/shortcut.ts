@@ -32,7 +32,14 @@
  * the pill as a popover. The recording UI carries `data-popover-open=""` with
  * `data-popover-keys="escape-only"` while Escape cancels it, so dialog.tsx
  * yields to it too (docs/architecture/prompt-composer.md). The window `blur`
- * is forwarded to the controller, which applies the hold rule. The same install also tracks open IME compositions
+ * is forwarded to the controller, which applies the hold rule.
+ *
+ * Space toggles voice mode in a dictation field (`isSpaceToggle`): a plain Space in an EMPTY focused field that has the
+ * mic starts a recording in tap mode (the press is released on the spot, so holding Space is not a hold), and a plain
+ * Space in the field of the running session while it starts or records stops it (starting cancels, recording stops and
+ * transcribes). Both are `preventDefault`ed, and the auto-repeats of a Space acted on are swallowed until it is released,
+ * so no space lands in the field. A field with text in it, a Space with any modifier, an IME's Space, a Space while
+ * transcribing and a Space in another field are typed as usual. The same install also tracks open IME compositions
  * (`composition.ts`), which the controller waits out before it writes a transcript into a field (R6-S3).
  */
 import type { DictationFieldKind } from "../../../shared/dictation.ts";
@@ -40,8 +47,10 @@ import { isMacPlatform, type PlatformNavigator } from "../platform.ts";
 import {
   cancelDictation,
   finishDictationForSubmit,
+  getDictationPhase,
   isDictationActive,
   isDictationCancellable,
+  isDictationSessionTarget,
   notifyWindowBlur,
   releaseDictation,
   startDictation,
@@ -122,6 +131,13 @@ function isDictationChord(e: KeyboardEvent): boolean {
   return dictationShortcutAction({ type: "keydown", key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey }) === "down";
 }
 
+/** A plain Space press: no modifier, not an input method's key, not a repeat. */
+function isSpaceToggle(e: KeyboardEvent): boolean {
+  return e.key === " " && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeKey(e);
+}
+
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "NumLock", "ScrollLock", "Fn"]);
+
 const KINDS: readonly DictationFieldKind[] = ["prose", "title", "search"];
 
 /** The kind T7 marked on a field with `data-dictation-kind`, or null for an unmarked element. */
@@ -155,13 +171,23 @@ export function installDictationShortcut(
   // True from that press until D itself is released, which can be later: a hold ends on the Meta keyup, and D keeps repeating
   // after it when Cmd was lifted first. A repeat with no modifier is a plain "d" the browser would type over the selection.
   let dHeld = false;
+  // True from a Space press this listener acted on (a start or a stop) until Space is released: its repeats are not spaces to type.
+  let spaceHeld = false;
 
   const onKeyDown = (e: KeyboardEvent): void => {
     // An IME owns its keys, Escape included (it dismisses a candidate). Safari reports the key that ends a
     // composition with isComposing false and keyCode 229.
     if (e.isComposing || e.keyCode === 229) return;
     // A fresh press of any key means D is not what the user is holding any more (WebKit sends no keyup for D while Cmd is down).
-    if (!e.repeat) dHeld = false;
+    if (!e.repeat) {
+      dHeld = false;
+      // A modifier pressed while Space is held does not stop its repeats, so only another real key ends `spaceHeld`.
+      if (!MODIFIER_KEYS.has(e.key)) spaceHeld = false;
+    }
+    if (e.repeat && spaceHeld && e.key === " ") {
+      e.preventDefault();
+      return;
+    }
     if (e.key === "Escape") {
       if (!isDictationCancellable()) return;
       const field = getDictationSnapshot().recording.targetEl;
@@ -190,6 +216,32 @@ export function installDictationShortcut(
         });
         return;
       }
+    }
+    if (isSpaceToggle(e)) {
+      const el = doc.activeElement;
+      if (isDictationActive()) {
+        // Space again in the field being dictated into ends voice mode. Elsewhere, and while transcribing, it is a space.
+        const phase = getDictationPhase();
+        if (el && isDictationSessionTarget(el) && (phase === "starting" || phase === "recording")) {
+          e.preventDefault();
+          spaceHeld = true;
+          tapDictation("keys");
+        }
+        return;
+      }
+      if (!isDictationEnabled()) return;
+      const kind = dictationKindOf(el);
+      if (!el || !kind) return;
+      const field = el as HTMLTextAreaElement | HTMLInputElement;
+      if (field.value !== "") return;
+      const target = getTarget(field, kind);
+      if (!target) return;
+      e.preventDefault();
+      spaceHeld = true;
+      // A toggle, not a hold: the press is released at once, so the recording runs until the next Space (or tap, Enter, Escape).
+      startDictation(target, "keys", e.timeStamp);
+      releaseDictation(e.timeStamp);
+      return;
     }
     if (e.repeat && dHeld && isLetterD(e)) {
       // The chord was acted on and D is still down: whatever the modifiers now are, this repeat is not a letter to type.
@@ -227,6 +279,7 @@ export function installDictationShortcut(
 
   const onKeyUp = (e: KeyboardEvent): void => {
     if (isLetterD(e)) dHeld = false;
+    if (e.key === " ") spaceHeld = false;
     if (!keysHeld) return;
     if (dictationShortcutAction(e) !== "up") return;
     keysHeld = false;
@@ -236,6 +289,7 @@ export function installDictationShortcut(
   const onBlur = (): void => {
     keysHeld = false;
     dHeld = false;
+    spaceHeld = false;
     notifyWindowBlur();
   };
 
@@ -251,5 +305,6 @@ export function installDictationShortcut(
     stopComposition();
     keysHeld = false;
     dHeld = false;
+    spaceHeld = false;
   };
 }

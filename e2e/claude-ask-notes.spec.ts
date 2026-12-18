@@ -72,16 +72,16 @@ test.describe("Claude question card: notes beside a pick", () => {
     const text = card.getByTestId("ask-questions-custom-0");
     const review = card.getByRole("button", { name: "Review answers →" });
 
-    await expect(text).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(text).toHaveAttribute("placeholder", /^Type your own answer/);
     await expect(review).toBeDisabled();
     await red.check();
-    await expect(text).toHaveAttribute("placeholder", "Add a note (optional)");
+    await expect(text).toHaveAttribute("placeholder", /^Add a note \(optional\)/);
     await expect(review).toBeEnabled();
     // Clicking the picked option again unselects it; Space does the same.
     await red.click();
     await expect(red).not.toBeChecked();
     await expect(review).toBeDisabled();
-    await expect(text).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(text).toHaveAttribute("placeholder", /^Type your own answer/);
     await red.check();
     await red.press("Space");
     await expect(red).not.toBeChecked();
@@ -107,7 +107,7 @@ test.describe("Claude question card: notes beside a pick", () => {
 
     await red.dblclick();
     await expect(red).not.toBeChecked();
-    await expect(text).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(text).toHaveAttribute("placeholder", /^Type your own answer/);
     await expect(review).toBeDisabled();
     // A third click picks it, so the two before it really were one pick and one unpick.
     await red.click();
@@ -169,8 +169,8 @@ test.describe("Claude question card: notes beside a pick", () => {
     await expect(red).not.toBeChecked();
     await expect(topbar).toBeChecked();
     await expect(layoutNote).toHaveValue("keep it narrow");
-    await expect(layoutNote).toHaveAttribute("placeholder", "Add a note (optional)");
-    await expect(colorNote).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(layoutNote).toHaveAttribute("placeholder", /^Add a note \(optional\)/);
+    await expect(colorNote).toHaveAttribute("placeholder", /^Type your own answer/);
     await red.check();
 
     await review.click();

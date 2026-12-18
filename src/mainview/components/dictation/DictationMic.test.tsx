@@ -31,6 +31,7 @@ import {
 import {
   DictationMic,
   countdownSeconds,
+  dictationPlaceholder,
   dictationSupported,
   formatClock,
   getDictationFieldOptions,
@@ -39,6 +40,10 @@ import {
   type DictateOptions,
   type DictationMicPlacement,
 } from "./DictationMic.tsx";
+
+import { Textarea } from "../ui/textarea.tsx";
+import { Input } from "../ui/input.tsx";
+import { SearchInput } from "../ui/search-input.tsx";
 
 const h = renderToStaticMarkup;
 const nav = globalThis.navigator as unknown as Record<string, unknown>;
@@ -124,7 +129,7 @@ describe("the mic, by state", () => {
     expect(html).toContain('type="button"');
     expect(html).toContain('data-testid="dictation-mic"');
     expect(html).toContain('aria-label="Dictate"');
-    expect(html).toContain('title="Dictate (Cmd+D)"');
+    expect(html).toContain('title="Dictate (Cmd+D, or Space in an empty field)"');
     expect(html).not.toContain("aria-pressed");
     expect(html).not.toContain("aria-disabled");
     expect(buttonDisabled(html)).toBe(false);
@@ -136,7 +141,7 @@ describe("the mic, by state", () => {
 
   test("off macOS the chord in the title is Ctrl+D", () => {
     setPlatform("Win32");
-    expect(mic()).toContain('title="Dictate (Ctrl+D)"');
+    expect(mic()).toContain('title="Dictate (Ctrl+D, or Space in an empty field)"');
   });
 
   test("starting: Stop dictation with its escape hint, a starting label, the popover marker", () => {
@@ -683,5 +688,29 @@ describe("R2-M3 a composer that shows another task shows no pill and no Escape m
       expect(html).toContain('data-popover-open=""');
       expect(html).toContain("dictation-recording");
     });
+  });
+});
+
+describe("the placeholder says Space talks", () => {
+  test("dictationPlaceholder appends the hint, on its own line for a multi-line text, and only while the field takes input", () => {
+    expect(dictationPlaceholder("Short description", true)).toBe("Short description · Space to talk");
+    expect(dictationPlaceholder("Describe it…  ", true)).toBe("Describe it… · Space to talk");
+    expect(dictationPlaceholder("Line one\nLine two", true)).toBe("Line one\nLine two\nSpace to talk");
+    expect(dictationPlaceholder(undefined, true)).toBe("Press Space to talk");
+    expect(dictationPlaceholder("", true)).toBe("Press Space to talk");
+    expect(dictationPlaceholder("Short description", false)).toBe("Short description");
+    expect(dictationPlaceholder(undefined, false)).toBeUndefined();
+  });
+
+  test("every primitive with the mic shows it; without dictate, disabled, or with dictation off it does not", () => {
+    expect(h(<Textarea placeholder="Message" dictate="prose" />)).toContain('placeholder="Message · Space to talk"');
+    expect(h(<Input placeholder="Title" dictate="title" />)).toContain('placeholder="Title · Space to talk"');
+    expect(h(<SearchInput value="" onValueChange={() => undefined} placeholder="Search tasks" dictate="search" />)).toContain('placeholder="Search tasks · Space to talk"');
+    expect(h(<Textarea placeholder="Message" />)).toContain('placeholder="Message"');
+    expect(h(<Textarea placeholder="Message" dictate={null} />)).toContain('placeholder="Message"');
+    expect(h(<Textarea placeholder="Message" dictate="prose" disabled />)).toContain('placeholder="Message"');
+    expect(h(<Input type="password" placeholder="Secret" dictate="title" />)).toContain('placeholder="Secret"');
+    setGetUserMedia(false);
+    expect(h(<Textarea placeholder="Message" dictate="prose" />)).toContain('placeholder="Message"');
   });
 });

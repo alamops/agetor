@@ -61,7 +61,10 @@ function withoutDictationAdditions(tag: string): string {
   return tag
     .replace(/ data-dictation-kind="[^"]*"/, "")
     .replace(/ data-dictation-task="[^"]*"/, "")
-    .replace(/ pr-10(?=[" ])/, "");
+    .replace(/ pr-10(?=[" ])/, "")
+    // The Space hint the placeholder gains (`dictationPlaceholder`): appended to the caller's text, or the whole placeholder when it had none.
+    .replace(/ placeholder="Press Space to talk"/, "")
+    .replace(/ · Space to talk"/, '"');
 }
 
 async function turnDictationOff(): Promise<void> {
@@ -129,7 +132,7 @@ describe("Textarea", () => {
   test("the element keeps every prop the caller gave it", () => {
     const html = h(<Textarea dictate="prose" id="msg" name="m" placeholder="Say it" maxLength={50} data-testid="composer" aria-label="Message" />);
     const tag = openingTag(html, "textarea");
-    for (const part of ['id="msg"', 'name="m"', 'placeholder="Say it"', 'maxLength="50"', 'data-testid="composer"', 'aria-label="Message"']) {
+    for (const part of ['id="msg"', 'name="m"', 'placeholder="Say it · Space to talk"', 'maxLength="50"', 'data-testid="composer"', 'aria-label="Message"']) {
       expect(tag).toContain(part);
     }
   });
