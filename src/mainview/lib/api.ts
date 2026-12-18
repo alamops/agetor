@@ -2034,8 +2034,9 @@ export const api = {
     claudeExtCall("POST /claude-ext/skills/reload", { scope }),
   setClaudeExtSkillState: (scope: ExtScope, name: string, body: SkillStateRequest) =>
     claudeExtCall("PUT /claude-ext/skills/:name/state", { scope, param: name, body }),
-  previewClaudeExtSkillImport: (scope: ExtScope, body: SkillImportPreviewRequest) =>
-    claudeExtCall("POST /claude-ext/skills/import/preview", { scope, body }),
+  /** A look: it takes the read lane's signal, so one given up or left gives its connection back. */
+  previewClaudeExtSkillImport: (scope: ExtScope, body: SkillImportPreviewRequest, opts?: ClaudeExtReadOpts) =>
+    claudeExtCall("POST /claude-ext/skills/import/preview", { scope, body, signal: opts?.signal }),
   importClaudeExtSkills: (scope: ExtScope, body: SkillImportRequest) =>
     claudeExtCall("POST /claude-ext/skills/import", { scope, body }),
 

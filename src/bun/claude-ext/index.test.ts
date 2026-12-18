@@ -335,6 +335,30 @@ describe.skipIf(WINDOWS_SKIP)("a task", () => {
     }
   });
 
+  test("a server an interrupted edit left out is put back at boot, and the account's running sessions are told, not only its windows", async () => {
+    const { __setClaudeExtRecoveryForTest, claudeExtRecoverAtBoot } = await import("./index.ts");
+    const { home } = account("ext-rec-back");
+    const old = { type: "http", url: "https://back.example.invalid/mcp" };
+    const e = await openServerEdit({ dataDir: DATA }, { harnessId: "ext-rec-back", scope: "user", cwd: undefined, name: "back", old });
+    e.left();
+    // The core that wrote it has ended: a process of ours that is gone by now stands for it.
+    const gone = Bun.spawn(["/bin/sh", "-c", "exit 0"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    await gone.exited;
+    const record = JSON.parse(readFileSync(e.file, "utf8")) as { writer: unknown };
+    writeFileSync(e.file, JSON.stringify({ ...record, writer: { pid: gone.pid, start: null, cmd: null } }), { mode: 0o600 });
+    const told = spyOn(ext.propagate, "afterChange");
+    try {
+      __setClaudeExtRecoveryForTest(null);
+      await claudeExtRecoverAtBoot();
+      expect((JSON.parse(readFileSync(path.join(home, ".claude.json"), "utf8")) as { mcpServers?: Record<string, unknown> }).mcpServers?.back).toMatchObject(old);
+      await until(async () => told.mock.calls.some(([id]) => id === "ext-rec-back"), 10_000, "the sessions to be told");
+      expect(told.mock.calls.find(([id]) => id === "ext-rec-back")?.[1]).toEqual({ kind: "config" });
+    } finally {
+      told.mockRestore();
+      __setClaudeExtRecoveryForTest(null);
+    }
+  }, 30_000);
+
   test("a launch that cannot be judged starts no server at all", async () => {
     expect(await claudeExtLaunchHold(null as never)).toEqual({ settings: {}, strict: true, pending: [], reason: "error" });
   });

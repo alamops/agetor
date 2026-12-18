@@ -6,7 +6,7 @@
 | Source | the task text; `docs/plans/claude-mcp-plugins-parity-investigation.md`; the owner's grill record (kept out of git, cited below as `owner (grill) D<n>`) |
 | Flags | none |
 | Gates | grilled (33 owner decisions); self-checked by two independent readers (§10); four planner decisions on a trust boundary are unratified (§8, U1–U4); approved by the owner handing the plan over for execution ("apply all changes with no follow ups"); U1–U4 were not ruled on one by one and are built as written; later changes by the executor are in §11 and are unratified |
-| Status | built; what differs from the plan is in §11 (executor changes E1 to E36, and U1 to U4 of §8 as written: none of them approved by the owner yet). The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
+| Status | built, with two review fix rounds after it (§11.5, §11.6); what differs from the plan is in §11 (executor changes E1 to E36, and U1 to U4 of §8 as written: none of them approved by the owner yet). The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
 | Branch | `fix/agetor-configure-mcp-plugins-connectors` (the pipeline's own branch, at `main` 42aaa33e, with PR #342's head `4888bd2a` merged in; owner (grill) D22) |
 | Base SHA | `df11fbb9` |
 
@@ -253,7 +253,7 @@ Timeouts the core passes: 15 s for reads and simple changes, 45 s for `dynamic-a
 1. `chain = readProjectMcpChain(cwd)`: for `cwd` and each parent up to `/`, `readTaskDirFile(<dir>/.mcp.json, 1 MB)`, all started together. Outcomes per file: **missing** → skip; **ok and parses** → its servers; **ok but not JSON** → skip (Claude cannot load it either); **error** (denied, too large, timed out) → a quick error is retried once, a timeout is not; then the whole result is `unknown`.
 2. `unknown` → `{strict: true, reason: "unreadable"}` (K7). Stop.
 3. Classify every `(file folder, name, entry)` with §3.7. `held` = every name with at least one entry that is not `approved`.
-4. `held` is not empty and (`claudeVersion` is unknown or below `2.1.348`) → `{strict: true, reason: "claude-too-old"}`. Stop.
+4. `held` is not empty: the version of the binary about to run is asked (`askVersion`, `cachedCliVersionOfThisBinary`, bounded at 5 s). Below `2.1.348` → `{strict: true, reason: "claude-too-old"}`. Unknown (no answer in time, or one that cannot be read) → `{strict: true, reason: "error"}`, a check that could not be made (`canHold` in `launch-hold.ts`). Stop.
 5. Deny-list. `census: "none"` → empty. `"stored"` → the stored census's hidden connectors. `"run"` → the same, and with nothing stored: when no plugin enabled for the account declares a server, an empty census is stored and nothing is started; otherwise `Census.run(harness)` now, bounded at 8 s; if it fails the deny-list is empty and nothing is stored (owner (grill) D30). Two launches of one account share one running census.
 6. Return `{settings: {disabledMcpjsonServers: held, deniedMcpServers: denied.map(serverName)}, strict: false, pending}`. Both lists add to whatever the user's own settings already hold (F2), and the hold wins over a repository that enables its own servers (F28).
 
@@ -489,7 +489,9 @@ CREATE TABLE claude_ext_seen_servers (
   PRIMARY KEY (harness_id, scope_key, server_name));
 ```
 
-`file_key` is §3.7's key (one row per file and name). `scope_key` is the repository of the session that saw the server connect, or `""` (§3.12). Named ops in `db-core/ops/claude-ext.ts`: `claudeExt.approvalsFor`, `.setApproval`, `.adoptTerminalApproval` (insert-if-absent), `.seen`, `.markSeen`, `.forgetHarness`. Preferences with the prefix `claudeExt:` are server-managed: hidden from `GET /preferences` and refused on `PUT`, like `modelCatalog:` (`server.ts:4674-4716`). No existing data is migrated.
+`file_key` is §3.7's key: one row per file and name in 105, one per file, name and fingerprint since 106 (below). `scope_key` is the repository of the session that saw the server connect, or `""` (§3.12). Named ops in `db-core/ops/claude-ext.ts`: `claudeExt.approvalsFor`, `.setApproval`, `.adoptTerminalApproval` (insert-if-absent), `.seen`, `.markSeen`, `.forgetHarness`. Preferences with the prefix `claudeExt:` are server-managed: hidden from `GET /preferences` and refused on `PUT`, like `modelCatalog:` (`server.ts:4674-4716`). Migration 105 migrates no existing data.
+
+Migration `106_claude_mcp_approvals_by_definition.sql` rebuilds `claude_mcp_approvals` with `PRIMARY KEY (file_key, server_name, fingerprint)`, so an answer replaces only an answer about the same definition and every other answer for the name stays (two worktrees of one repository share `file_key`). It copies every row of 105's table, with its decision, source and time.
 
 ### 3.17 Version gate
 
@@ -1441,3 +1443,35 @@ The e2e run then found a regression: another version of the same package or imag
   - E2.2 (×2) was the version regression; after the fix, account and quit-choices pass 40/40, and layout, slash and task pass 48/48.
   - The dictation R7-M1 row 3 on WebKit passes alone.
 - `scripts/claude-ext-facts.ts` on the stub gives 20 cases as recorded. The script now also knows the repository's stub by its path, so X7 and F29 are skipped there.
+
+### 11.6 Fix round 2 (review of `e59219d4`)
+
+The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-2.md` (3 must-fix, 25 should-fix, 14 nits). The finding map, its sibling sites, gate tables and the status of each finding are in `fix-map-2.md` beside it. `docs/architecture/claude-extensions.md` is the contract.
+
+**Owner decision (2026-12-17).** O6: a command of the user's or the project's own named like a manager command (`/mcp`, `/skills`, …) wins, and the message box says so. Its row in the `/` list says whose command runs, and Enter sends it with a notice (R2-S17).
+
+**What changed.**
+
+- **A change on a stack is asked about before it is made (R2-M1, R2-S1, R2-S2).** The question is computed on the first account's files as the change will leave them, the plugin registries included. A second look right after the change holds the copy if it would replace something nobody accepted. The copy that follows brings only what the change touched. Every answer says what another account kept (`mirrored`, `kept`, `note`), undo too.
+- **The sign-in guard (R2-M2, R2-S4, R2-S5).** A look that cannot judge decides nothing and keeps guarding. Approve and Reject make an older look worth nothing. An open guard keeps the headless core from idling out.
+- **A server edit that outlives its core (R2-M3, R2-S6).** The journal records the `claude` commands of the edit, and one that is starting. A recovery waits for them, ends a survivor only through `endVerified`, and keeps the file when it cannot tell. An old file that names no repository is resolved or kept.
+- **A kept secret's destination (R2-S7, R2-S8).** A version is dropped only from the word a launcher runs. A `user@host` is an address. An unknown option is read both ways.
+- **The CLI (R2-S9, S10, S18, S19, S20, S24).** No typed secret is printed, web addresses are checked before they are offered as links, and `--yes` prints what it accepted. `mcp approve` still prints the entry with its values on purpose: what is approved is what is seen.
+- **Discovery (R2-S11, R2-S12), measured on `claude` 2.1.352 without a prompt.** Project skills and commands load from every folder between the task's folder and the top of its repository (of the worktree, in a worktree). The main checkout's `settings.local.json` wins over the worktree's.
+- **The window (R2-S3, S13 to S17).** The focus starts on each question's own Cancel, Tab never leaves the top layer, a long look no longer holds the next one, and a request whose answer was lost names what it was for.
+- **The launch hold asks for the CLI version fresh (R2-S23)**, so a version-manager shim that now runs another `claude` is not judged by the last one.
+
+Docs (R2-S21) and §3.6 and §3.16 above (R2-S22) were corrected.
+
+**Re-review inside the round.** One read-only re-review of the must-fix code found 3 must-fix, 7 should-fix and 5 nits in the round's own fixes (a skill create asked about the whole account; an accepted plugin install was held because two rows had one text; a bare-name plugin switch was not copied but said it was). All were fixed with tests seen red first. Those last fixes and the nits were read by the coordinator only, not by a reviewer.
+
+**Left as they are.** Undo of an accepted stack change does not bring back the backup's replaced entry (Restore does). A backup edited in the milliseconds between the second look and the copy taking its lock is not seen. A project server put back by a recovery lands in the branch that is checked out then. A backslash in an unquoted pasted command is read the POSIX way, so a Windows UNC path loses its backslashes: an owner call. A harness-stack swap still replaces a backup's held entry without asking, as before this build.
+
+**Not measured.** Whether `claude` reads `enabledMcpServers` as the manager does; whether `/reload-plugins` lets a plugin skill take the name of a skill the project has (review question 2).
+
+**Gate of the round (final tree).**
+
+- `typecheck` and `lint:async` are clean. `test:scripts`: 259 tests, 0 fail, 37 skipped. `test:remote-protocol`: 134 pass.
+- `scripts/test-ci.ts`: 940 files, 22193 pass, 0 fail, 80 skipped. `host/lifecycle.it.test.ts` passed this time.
+- e2e, every spec, Chromium and WebKit, 5 workers: 934 pass, 22 fail, 25 not run after a failure, 1 skipped (`board-delta-push`, skipped before this build). The machine's load reached about 125. The 15 files with a failure, run again whole with 2 workers: 187 pass, 1 fail. That one, `claude-ask-queued-send`, then passed six of six alone. It is the flake recorded in wave 8 on the untouched base too, and this round does not touch the queued-message code. So every test of the suite but the skipped one passed at least once.
+- Not run: `bun run test:win` (no Windows machine), and the owner's live checks L1 to L7.

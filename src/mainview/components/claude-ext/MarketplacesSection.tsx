@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { isImeKey } from "@/lib/ime-key";
 import type { ExtConfigScope, MarketplaceRow } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
-import { errorText, failureTitle } from "./common.tsx";
+import { errorText, failureTitle, subjectText } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
 import { ExtTextField } from "./fields.tsx";
@@ -28,6 +28,12 @@ export interface MarketplacesSectionProps {
   onUpdate: (name: string) => void;
   /** Asks first. */
   onRemove: (name: string) => void;
+}
+
+/** Why the address was not added, as one sentence before the core's words; one whose answer was lost names the marketplace. */
+function addErrorText(source: string, error: unknown): string {
+  const title = failureTitle("It was not added", error, { what: `The marketplace “${subjectText(source)}”`, done: "added" });
+  return `${title.endsWith(".") ? title : `${title}.`} ${errorText(error)}`;
 }
 
 const dateText = (at: number): string => new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
@@ -63,7 +69,8 @@ export function MarketplacesSection(p: MarketplacesSectionProps) {
             }}
             placeholder="owner/repository"
             description="A Git address, a GitHub owner/repository, or the full path of a folder."
-            error={p.addError == null ? null : `${failureTitle("It was not added", p.addError)}. ${errorText(p.addError)}`}
+            // Typing clears it, so the address is still the one that was sent.
+            error={p.addError == null ? null : addErrorText(source, p.addError)}
             locked={p.adding}
             testId="claude-ext-plugins-marketplace-source"
           />

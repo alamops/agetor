@@ -254,19 +254,23 @@ export function makeCensus(deps: CensusDeps): Census {
       await update(id, (before) => {
         const entry = before?.unidentified.find((u) => u.server === server) ?? before?.hidden.find((h) => h.server === server && h.picked);
         if (!before || !entry) throw new ExtError("not-found", "No connector has to be chosen for that server. Check again.");
+        // Only the user's own pick is theirs to change: what a check found by its address stays.
+        const notPicked = before.hidden.filter((h) => !(h.server === server && h.picked));
         if (connector === null) {
-          // Taken back: the server is one Claude dropped for a connector nobody named, as before the pick.
+          // Taken back: the server is one Claude dropped for a connector nobody named, as before the pick, unless a check found
+          // what it duplicates by its address.
           if (!before.hidden.some((h) => h.server === server && h.picked)) return null;
+          const found = notPicked.some((h) => h.server === server);
           return {
             ...before,
-            hidden: before.hidden.filter((h) => h.server !== server),
-            unidentified: [...before.unidentified.filter((u) => u.server !== server), { plugin: entry.plugin, server }],
+            hidden: notPicked,
+            unidentified: [...before.unidentified.filter((u) => u.server !== server), ...(found ? [] : [{ plugin: entry.plugin, server }])],
           };
         }
         if (!before.connectors.includes(connector)) throw new ExtError("invalid", "That is not one of the connectors the last check saw");
         return {
           ...before,
-          hidden: [...before.hidden.filter((h) => h.server !== server), { connector, plugin: entry.plugin, server, picked: true }],
+          hidden: [...notPicked, { connector, plugin: entry.plugin, server, picked: true }],
           unidentified: before.unidentified.filter((u) => u.server !== server),
         };
       });

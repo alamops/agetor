@@ -19,7 +19,7 @@ import { intentConfirm, RESTART_SESSION_NOTE, type IntentConfirm } from "@/lib/c
 import type { AccountResponse, AccountSignInResponse, AccountSignInState, ExtOk, ExtScope, StatusSection } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
-import { errorText, failureTitle, freeText, readErrorText, RESTART_KEY, toastFailure, useMountedRef } from "./common.tsx";
+import { errorText, failureTitle, freeText, readErrorText, RESTART_KEY, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { accountSummary, hasStackStrip, StackStrip } from "./StackStrip.tsx";
 
@@ -32,6 +32,18 @@ import { accountSummary, hasStackStrip, StackStrip } from "./StackStrip.tsx";
 export type AccountTabProps = ClaudeExtTabProps;
 
 const SIGN_IN_KEY = "account-sign-in";
+
+/** What each step of the tab is about, for when nobody knows whether it was done. */
+const SUBJECT = {
+  start: { what: "The sign-in", done: "started" },
+  code: { what: "The code", done: "sent" },
+  page: { what: "The sign-in page", done: "opened in your browser" },
+  terminal: { what: "The terminal", done: "opened" },
+  restart: { what: "The session", done: "restarted" },
+} satisfies Record<string, ChangeSubject>;
+
+/** A heading as a sentence, with one full stop. */
+const sentence = (title: string): string => (title.endsWith(".") ? title : `${title}.`);
 const SIGN_IN_CODE_KEY = "account-sign-in-code";
 
 /** The read's failure in words. An old `claude` is named with its version, so the user knows what to update. */
@@ -112,10 +124,10 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
   const starting = isClaudeExtBusy(store, scope, SIGN_IN_KEY);
   const sendingCode = isClaudeExtBusy(store, scope, SIGN_IN_CODE_KEY);
 
-  function fail(title: string, e: unknown): void {
-    setProblem({ title: failureTitle(title, e), message: errorText(e), terminal: e instanceof ClaudeExtApiError && e.code === "ext-signin-unsupported" });
+  function fail(title: string, e: unknown, subject: ChangeSubject): void {
+    setProblem({ title: failureTitle(title, e, subject), message: errorText(e), terminal: e instanceof ClaudeExtApiError && e.code === "ext-signin-unsupported" });
     // The user went to another tab or closed the window meanwhile.
-    if (!mounted.current) toastFailure(title, e);
+    if (!mounted.current) toastFailure(title, e, undefined, subject);
   }
 
   /** A core with no screen, or the system, can refuse; the link stays. */
@@ -127,8 +139,8 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
     } catch (e) {
       refused = e;
     }
-    setOpenFailed(refused === null ? null : failureTitle(title, refused));
-    if (refused !== null && !mounted.current) toastFailure(title, refused);
+    setOpenFailed(refused === null ? null : failureTitle(title, refused, SUBJECT.page));
+    if (refused !== null && !mounted.current) toastFailure(title, refused, undefined, SUBJECT.page);
   }
 
   async function start(): Promise<void> {
@@ -142,7 +154,7 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
       given = await runClaudeExtAction<AccountSignInResponse>({ scope, key: SIGN_IN_KEY, run: () => api.startClaudeExtAccountSignIn(scope) });
     } catch (e) {
       if (isClaudeExtDeclined(e)) return;
-      return fail("The sign-in was not started", e);
+      return fail("The sign-in was not started", e, SUBJECT.start);
     }
     setStarted({ addresses: { automaticUrl: given.automaticUrl, manualUrl: given.manualUrl }, before: latest.current });
     void read.reload();
@@ -169,7 +181,7 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
     } catch (e) {
       if (isClaudeExtDeclined(e)) return;
       if (mounted.current && e instanceof ClaudeExtApiError && e.code === "invalid") setCodeError(errorText(e));
-      else fail("The code was not sent", e);
+      else fail("The code was not sent", e, SUBJECT.code);
     }
   }
 
@@ -179,7 +191,7 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
       const harnessId = "harness" in scope ? scope.harness : (read.data?.harnessId ?? (await api.getTask(scope.task)).agent);
       await api.openHarnessTerminal(harnessId);
     } catch (e) {
-      toastFailure("The terminal did not open", e);
+      toastFailure("The terminal did not open", e, undefined, SUBJECT.terminal);
     }
   }
 
@@ -245,7 +257,7 @@ function OpenSignIn({ flow }: { flow: AccountSignIn }) {
         <>
           {flow.openFailed ? (
             <Notice tone="warning" role="alert" data-testid="claude-ext-account-open-failed">
-              {flow.openFailed}. Try “Open in browser” again, or use the link below.
+              {sentence(flow.openFailed)} Try “Open in browser” again, or use the link below.
             </Notice>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
@@ -406,7 +418,7 @@ function RestartForSignIn({ taskId }: { taskId: string }) {
       toast.success("The session has ended", { description: "Your next message continues the conversation in a new one." });
     } catch (e) {
       // `ext-busy` says itself that the turn has to end first.
-      if (!isClaudeExtDeclined(e)) toastFailure("The session was not restarted", e);
+      if (!isClaudeExtDeclined(e)) toastFailure("The session was not restarted", e, undefined, SUBJECT.restart);
     }
   }
   return (

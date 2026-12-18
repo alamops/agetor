@@ -72,8 +72,9 @@ describe("the install confirmation", () => {
     expect(failed("update", new Error("Plugin not found"))).toContain(">It was not updated<");
     // Nobody knows how this one ended, so it is not called "not installed".
     const lost = failed("install", new ApiTransitError("failed in transit"));
-    expect(lost).toContain("does not know whether this was done");
+    expect(lost).toContain(">The plugin “notes@acme” may or may not have been installed.<");
     expect(lost).not.toContain("It was not installed");
+    expect(failed("update", new ApiTransitError("failed in transit"))).toContain(">The plugin “notes@acme” may or may not have been updated.<");
     expect(body({ installed: true })).toContain("installed already");
   });
 

@@ -83,6 +83,35 @@ describe("Check", () => {
     expect(asked).toEqual([["account", { harness: "h2" }], ["servers", { harness: "h2" }]]);
   });
 
+  test("a check given up at its limit ends the request it is waiting for", async () => {
+    const limits: (() => void)[] = [];
+    __forTest.setSchedule((fn, ms) => {
+      if (ms === 300_000) limits.push(fn);
+      return () => {};
+    });
+    const signals: (AbortSignal | undefined)[] = [];
+    const api: StackStripApi = {
+      getClaudeExtAccount: async (_scope, opts) => {
+        signals.push(opts?.signal);
+        return await new Promise<never>(() => {});
+      },
+      listClaudeExtServers: async () => ({ servers: [] }) as unknown as ServersResponse,
+    };
+    let checks!: ReturnType<typeof useMemberChecks>;
+    const Probe = () => {
+      checks = useMemberChecks(() => {}, api);
+      return createElement(Text, null, "x");
+    };
+    const app = render(createElement(Probe));
+    void checks.check("h2");
+    await until(() => signals.length === 1 && limits.length === 1);
+    expect(signals[0]?.aborted).toBe(false);
+    limits[0]!();
+    expect(signals[0]?.aborted).toBe(true);
+    await until(() => checks.errorOf("h2") !== null);
+    app.unmount();
+  });
+
   test("the result is kept per account, the account is read again, and a later failure keeps the result beside its error", async () => {
     const fails = { now: false };
     let open!: () => void;

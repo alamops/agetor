@@ -108,7 +108,7 @@ describe("the form", () => {
     expect(form([])).toContain("This plugin has no options.");
     expect(form([option()], { error: new Error("It was refused.") })).toMatch(/role="alert"[\s\S]*>The options were not saved<[\s\S]*It was refused\./);
     const lost = form([option()], { error: new ApiTransitError("failed in transit") });
-    expect(lost).toContain("does not know whether this was done");
+    expect(lost).toContain(">The options of “notes@acme” may or may not have been saved.<");
     expect(lost).not.toContain("The options were not saved");
   });
 });

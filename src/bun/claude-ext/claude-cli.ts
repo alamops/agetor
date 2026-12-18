@@ -13,9 +13,11 @@ import { scrubSecrets } from "../../shared/claude-ext.ts";
 import { cutTo, stripControls } from "../../shared/terminal-text.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
+import { disclaimEnabled, resolveDisclaimBin } from "../disclaim.ts";
 import { extProbeCwd } from "../discovery/probe-cwd.ts";
 import { claudeConfigDirEnvFor } from "../harness-config-root.ts";
 import { endOwnChild, killOwnChild, readProcIdRetry } from "../host/process-tree.ts";
+import type { ProcId } from "../host/protocol.ts";
 import { ExtError, type ClaudeCli, type CliFolders } from "./types.ts";
 
 /** A request the user made and waits for; a plugin install can clone a repository. */
@@ -41,6 +43,47 @@ export interface ClaudeCliDeps {
   folderWaitMs?: number;
   /** Where the tasks' worktrees are; by default the data folder's. */
   worktreesDir?: string;
+}
+
+/** A `claude` this core started, as far as it is known yet: `start` and `cmd` are null until they could be read. */
+export interface SpawnedCommand {
+  pid: number;
+  start: string | null;
+  cmd: string | null;
+}
+
+/**
+ * `ClaudeCli.run`, and what an edit's own commands ask of it. `beforeSpawn` is awaited before the child starts: the server-edit
+ * journal notes that a command is about to start, so a core that stops before its pid is written still leaves a trace of it
+ * (server-edit-journal.ts). When it throws, nothing starts. `onSpawn` is told of the child right after it starts, with its pid,
+ * and again once its identity is read, each time before the command is waited for: the journal writes it into the edit's file,
+ * so the next core's recovery knows a command its writer started may still run. When it throws, the child is ended and the
+ * answer is `unknown`: it may have made its change.
+ */
+export interface WatchedCli {
+  run(
+    harness: Harness,
+    a: Parameters<ClaudeCli["run"]>[1] & { beforeSpawn?: () => Promise<void>; onSpawn?: (id: SpawnedCommand) => Promise<void> },
+  ): ReturnType<ClaudeCli["run"]>;
+}
+
+/**
+ * The disclaim helper starts the command by replacing itself (native/disclaim/disclaim.c): an identity read in that moment holds
+ * the helper's command line, which the command never has again.
+ */
+function isDisclaimHelper(cmd: string): boolean {
+  const first = cmd.split(" ")[0] ?? "";
+  return path.basename(first) === "disclaim" || (disclaimEnabled() && first === resolveDisclaimBin());
+}
+
+/** `readProcIdRetry`, read again for a moment while it still shows the disclaim helper. */
+async function settledProcId(pid: number): Promise<ProcId | null | "lookup-failed"> {
+  let id = await readProcIdRetry(pid);
+  for (let i = 0; i < 10 && id !== null && id !== "lookup-failed" && isDisclaimHelper(id.cmd); i += 1) {
+    await Bun.sleep(30);
+    id = await readProcIdRetry(pid);
+  }
+  return id;
 }
 
 /** A folder commands run in, kept while there is work in it or it is being closed. */
@@ -86,6 +129,14 @@ function collect(stream: ReadableStream<Uint8Array>, cap: number): Collected {
     done,
     cancel: () => void reader.cancel().catch(() => {}),
   };
+}
+
+type Spawned = ReturnType<typeof coreSpawn>;
+/** A command of an edit under way. `stopped`: an exit whose wait ran out ended it. */
+interface EditChild {
+  proc: Spawned;
+  id: ProcId | null;
+  stopped: boolean;
 }
 
 /** True when `work` finished within `ms`. */
@@ -181,12 +232,14 @@ export interface CliLifecycle {
   working(): boolean;
   /**
    * The core is about to exit: no new `during` starts, nor a command outside one, from now on. Resolves when the work of every
-   * `during` has ended, or after `ms`, whichever comes first; never rejects. A second call waits for the same end.
+   * `during` has ended, or after `ms`, whichever comes first; never rejects. A second call waits for the same end. Past `ms` the
+   * commands those edits still run are ended, through the verified path, and no command starts any more: a `claude` this core
+   * started is its plain child, and would otherwise finish its write after the next core has started.
    */
   settle(ms: number): Promise<void>;
 }
 
-export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders & CliLifecycle {
+export function makeClaudeCli(deps: ClaudeCliDeps = {}): WatchedCli & ClaudeCli & CliFolders & CliLifecycle {
   const timeoutMs = deps.timeoutMs ?? RUN_TIMEOUT_MS;
   const endChild = deps.endChild ?? endOwnChild;
   const folderWaitMs = deps.folderWaitMs ?? FOLDER_WAIT_MS;
@@ -205,6 +258,10 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
   const inEdit = new AsyncLocalStorage<{ open: boolean }>();
   let commands = 0;
   let settling: Promise<void> | null = null;
+  /** The bound of `settle` ran out: nothing starts any more, an edit's next step included. */
+  let ended = false;
+  /** The children an edit's commands run now, with their identity once it was read. */
+  const editChildren = new Set<EditChild>();
 
   /** Git names a worktree by its real path, and the task's row by the data folder as it was given: the two must be one folder here. */
   function keyOf(folder: string): string {
@@ -241,7 +298,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     }
   }
 
-  const cli: ClaudeCli & CliFolders & CliLifecycle = {
+  const cli: WatchedCli & ClaudeCli & CliFolders & CliLifecycle = {
     async during(folder, work) {
       if (settling) throw exiting();
       const mark = { open: true };
@@ -262,8 +319,16 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
         const done = (async () => {
           while (edits.size > 0) await Promise.allSettled(edits);
         })();
-        await within(done, ms);
-      })();
+        if (await within(done, ms)) return;
+        // A `claude mcp` command an edit runs is a change of Claude's configuration the core made, not work an agent is doing, so
+        // the rule that no clock ends an agent's work (docs/architecture/agent-host.md) does not hold it: left running, it would
+        // finish after this core is gone, and the next core's recovery would have to wait for it. Its edit's file stays.
+        ended = true;
+        await Promise.allSettled([...editChildren].map((child) => {
+          child.stopped = true;
+          return endSpawned(child.proc, child.id);
+        }));
+      })().catch(() => undefined);
       return settling;
     },
 
@@ -286,7 +351,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     },
 
     async run(harness, a) {
-      if (settling && inEdit.getStore()?.open !== true) throw exiting();
+      if (ended || (settling && inEdit.getStore()?.open !== true)) throw exiting();
       commands += 1;
       try {
         return await runAt(harness, a);
@@ -297,7 +362,18 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
   };
   return cli;
 
-  async function runAt(harness: Harness, a: Parameters<ClaudeCli["run"]>[1]): ReturnType<ClaudeCli["run"]> {
+  /** Ends a child this core started and holds the handle of, through the verified path when its identity can be read. */
+  async function endSpawned(proc: Spawned, known: ProcId | null): Promise<void> {
+    // Read now when it was not before: while the child runs its pid is its own.
+    const id = known ?? (await readProcIdRetry(proc.pid));
+    if (id === null || id === "lookup-failed") {
+      if (proc.exitCode === null) killOwnChild(proc);
+    } else {
+      await endChild(proc, id);
+    }
+  }
+
+  async function runAt(harness: Harness, a: Parameters<WatchedCli["run"]>[1]): ReturnType<ClaudeCli["run"]> {
     const neutral = extProbeCwd();
     const cwd = a.cwd ?? neutral;
     if (cwd !== neutral) return await tracked(cwd, true, (stop) => runIn(harness, a, cwd, stop));
@@ -308,7 +384,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     return await runIn(harness, a, cwd, null);
   }
 
-  async function runIn(harness: Harness, a: Parameters<ClaudeCli["run"]>[1], cwd: string, stop: AbortSignal | null): ReturnType<ClaudeCli["run"]> {
+  async function runIn(harness: Harness, a: Parameters<WatchedCli["run"]>[1], cwd: string, stop: AbortSignal | null): ReturnType<ClaudeCli["run"]> {
     const scrub = (text: string): string => scrubSecrets(text, a.secrets ?? []);
     // Before and after: a secret can hold a character that is stripped, and an escape sequence can stand inside one.
     // Cut first, to far more than is kept: scrubbing megabytes would hold up the core, and a secret cut in half is beyond `max`.
@@ -319,7 +395,14 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     const resolveBin = deps.resolveBin ?? agents!.resolveBin;
 
     if (stop?.aborted && !a.restores) throw closing();
-    let proc: ReturnType<typeof coreSpawn>;
+    if (a.beforeSpawn) {
+      try {
+        await a.beforeSpawn();
+      } catch (err) {
+        return { ok: false, exitCode: -1, message: show(`Claude Code could not be started: Agetor could not note the command first (${err instanceof Error ? err.message : String(err)}).`) };
+      }
+    }
+    let proc: Spawned;
     try {
       proc = coreSpawn([resolveBin(harness), ...a.args], {
         cwd,
@@ -333,6 +416,28 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     }
     const out = collect(proc.stdout as ReadableStream<Uint8Array>, deps.stdoutCapBytes ?? STDOUT_CAP_BYTES);
     const errors = collect(proc.stderr as ReadableStream<Uint8Array>, STDERR_CAP_BYTES);
+    // An edit's command: ended with the edit's others when an exit's wait runs out.
+    const mine: EditChild | null = inEdit.getStore()?.open === true ? { proc, id: null, stopped: false } : null;
+    if (mine) editChildren.add(mine);
+    if (a.onSpawn) {
+      let known: ProcId | null = null;
+      try {
+        await a.onSpawn({ pid: proc.pid, start: null, cmd: null });
+        const id = await settledProcId(proc.pid);
+        if (id !== null && id !== "lookup-failed") {
+          known = id;
+          if (mine) mine.id = id;
+          await a.onSpawn(id);
+        }
+      } catch {
+        // Not written down: a core that stopped now would leave a command its next start knows nothing of.
+        await endSpawned(proc, known);
+        if (mine) editChildren.delete(mine);
+        out.cancel();
+        errors.cancel();
+        return { ok: false, exitCode: -1, unknown: true, message: "Agetor could not note the Claude Code command it had started, so it stopped it. The change may have been made: check before you try again." };
+      }
+    }
     let grace: ReturnType<typeof setTimeout> | undefined;
     const ran = Promise.withResolvers<void>();
     // What puts an entry back gets a moment more; with no closing it has as long as any other command.
@@ -342,13 +447,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     try {
       const left = await within(Promise.race([proc.exited, ran.promise]), timeoutMs);
       if (!left || (stop?.aborted && proc.exitCode === null)) {
-        // Read now and not at the start: while the child runs its pid is its own.
-        const id = await readProcIdRetry(proc.pid);
-        if (id === null || id === "lookup-failed") {
-          if (proc.exitCode === null) killOwnChild(proc);
-        } else {
-          await endChild(proc, id);
-        }
+        await endSpawned(proc, null);
         return {
           ok: false,
           exitCode: -1,
@@ -357,6 +456,9 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
             ? "The task was closed before Claude Code had finished, so it was stopped."
             : `Claude Code did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped. The change may have been made: check before you try again.`,
         };
+      }
+      if (mine?.stopped) {
+        return { ok: false, exitCode: -1, unknown: true, message: "Agetor was closing and stopped Claude Code before it had finished. The change may have been made: check before you try again." };
       }
       await within(Promise.all([out.done, errors.done]), deps.drainMs ?? DRAIN_MS);
       const exitCode = await proc.exited;
@@ -371,6 +473,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
       const printed = ok && !a.args.includes("--json") ? { text: show(stdout, TEXT_MAX_CHARS) } : {};
       return { ok, exitCode, ...(json === undefined ? {} : { json }), message: show(text), ...printed };
     } finally {
+      if (mine) editChildren.delete(mine);
       clearTimeout(grace);
       stop?.removeEventListener("abort", cut);
       out.cancel();

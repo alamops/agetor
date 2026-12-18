@@ -3,6 +3,7 @@ import path from "node:path";
 import { findAtTokens } from "../shared/at-refs.ts";
 import type { AgentKind, AvailableCommand, AvailableExtension, EntrySource } from "../shared/types.ts";
 import { lookupRepoRoots, resolveTrustKey } from "./claude-trust.ts";
+import { settingsLayers } from "./claude-ext/config-read.ts";
 import { realSettingsFoldersDeps, settingsFoldersOf, type SettingsFolders } from "./claude-ext/settings-files.ts";
 import {
   discoveryFs,
@@ -13,7 +14,9 @@ import {
   type DiscoveryReader,
   type DiscoverySelector,
 } from "./discovery-fs.ts";
-import { diskProjectTree, emptyProjectTree, loadRefProjectTree, type ProjectTree } from "./ref-tree.ts";
+import { IS_WINDOWS } from "./platform.ts";
+import { diskProjectTree, emptyProjectTree, loadRefProjectTree, PROJECT_CAPABILITY_PATHSPECS, type ProjectTree } from "./ref-tree.ts";
+import { taskDirRealpath } from "./task-dir-fs.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor } from "./harness-config-root.ts";
 import { repoRoot } from "./worktree.ts";
@@ -304,6 +307,115 @@ function isDiscoveredCapabilityPath(relPath: string): boolean {
   return CAPABILITY_READ_PATTERNS.some((re) => re.test(relPath));
 }
 
+/** The files Claude reads in one folder's `.claude`: its settings, skills and commands (`claudeSkillFolders`). */
+const CLAUDE_FOLDER_PATTERNS: RegExp[] = [
+  /^\.claude\/commands\/.+\.md$/,
+  /^\.claude\/skills\/[^/]+\/SKILL\.md$/,
+  /^\.claude\/settings\.json$/,
+  /^\.claude\/settings\.local\.json$/,
+];
+const isClaudeFolderPath = (rel: string): boolean => CLAUDE_FOLDER_PATTERNS.some((re) => re.test(rel));
+
+/** `a/b` for a folder below `root`, `""` for `root` itself, null for one outside it. Always with `/`. */
+function relBelow(root: string, folder: string): string | null {
+  const rel = path.relative(path.resolve(root), path.resolve(folder));
+  if (rel === "") return "";
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join("/");
+}
+
+const sameFolder = (a: string, b: string): boolean => {
+  const [x, y] = [path.resolve(a), path.resolve(b)];
+  return IS_WINDOWS ? x.toLowerCase() === y.toLowerCase() : x === y;
+};
+
+/**
+ * The folders whose `.claude/skills` and `.claude/commands` Claude loads for a session in `cwd`, nearest first. Measured on claude
+ * 2.1.352 through `initialize` and `getSkillsDialog`, with no prompt sent (R2-S11):
+ * - in a repository, every folder from the session's folder up to the top level of its checkout (a worktree's own top level,
+ *   never the main checkout), and none above it;
+ * - outside a repository, every folder up to the root of the disk, but neither the home folder nor any folder above it.
+ *
+ * Of two skills, or two commands, of one name the nearest is the one `/name` runs, and a skill is taken before a command of the
+ * same name wherever each is. `top` is the checkout's top level as git names it (null outside a repository), and `cwd` must be
+ * spelled the same way (`claudeSessionFolder`); one that is not below `top` gives `top` alone. `home` is the session's home.
+ */
+export function claudeSkillFolders(cwd: string, top: string | null, home: string): string[] {
+  const start = path.resolve(cwd);
+  if (top !== null && relBelow(top, start) === null) return sameFolder(top, home) ? [] : [path.resolve(top)];
+  const out: string[] = [];
+  for (let dir = start; !sameFolder(dir, home); dir = path.dirname(dir)) {
+    out.push(dir);
+    if ((top !== null && sameFolder(dir, top)) || path.dirname(dir) === dir) break;
+  }
+  return out;
+}
+
+/** `workdir` spelled as git spells its checkout's top level: git names the real folder, and a task's folder may be reached through a link. */
+async function claudeSessionFolder(workdir: string, top: string | null): Promise<string> {
+  if (top === null || relBelow(top, workdir) !== null) return workdir;
+  return (await taskDirRealpath(workdir)) ?? workdir;
+}
+
+/** The home folder a spawned `claude` has: the harness env map's, else Agetor's. */
+const claudeSessionHome = (opts: { harnessEnv?: Record<string, string> | null }): string => opts.harnessEnv?.HOME || homedir();
+
+/** `tree`'s sub-folder `rel` (`""` is the tree itself), as a tree of its own. */
+function subTree(tree: ProjectTree, rel: string): ProjectTree {
+  if (rel === "") return tree;
+  const at = (p: string) => (p === "" ? rel : `${rel}/${p.replace(/^\/+/, "")}`);
+  return { list: (relDir) => tree.list(at(relDir)), read: (relFile) => tree.read(at(relFile)) };
+}
+
+/** A project skill or command a Claude session loads, and where it is. */
+export interface ClaudeProjectEntry {
+  /** Without the `/`. A command in a sub-folder of `.claude/commands` has a `:` in it. */
+  name: string;
+  description: string;
+  kind: "skill" | "command";
+  /** The folder whose `.claude` holds it. */
+  folder: string;
+  /** The skill's folder, or the command's file. */
+  path: string;
+}
+
+/** What `trees[i]` (the tree of `folders[i]`) holds, in the order Claude takes it: skills nearest first, then commands nearest first. */
+function claudeProjectEntriesOf(folders: readonly string[], trees: readonly ProjectTree[]): ClaudeProjectEntry[] {
+  const out: ClaudeProjectEntry[] = [];
+  folders.forEach((folder, i) => {
+    for (const c of discoverSkills(trees[i]!, ".claude/skills", "project")) {
+      const name = c.name.slice(1);
+      out.push({ name, description: c.description, kind: "skill", folder, path: path.join(folder, ".claude", "skills", name) });
+    }
+  });
+  folders.forEach((folder, i) => {
+    for (const c of discoverCommands(trees[i]!, ".claude/commands", "project")) {
+      const name = c.name.slice(1);
+      out.push({ name, description: c.description, kind: "command", folder, path: `${path.join(folder, ".claude", "commands", ...name.split(":"))}.md` });
+    }
+  });
+  return out;
+}
+
+/**
+ * Every project skill and command a Claude session in `workdir` loads, in the order Claude takes them, one a nearer one of the
+ * same name hides included, as Claude's skills dialog lists them. The folders are `claudeSkillFolders`', read through the
+ * discovery filesystem (a disclaimed child while that switch is on). For the Skills tab's paths, which `listAgentCapabilities`
+ * does not give.
+ */
+export async function listClaudeProjectEntries(opts: { workdir: string; harnessEnv?: Record<string, string> | null }): Promise<ClaudeProjectEntry[]> {
+  const top = await repoRoot(opts.workdir);
+  const folders = claudeSkillFolders(await claudeSessionFolder(opts.workdir, top), top, claudeSessionHome(opts));
+  const reader = await discoveryFs().load(folders.flatMap(claudeFolderSelectors));
+  return claudeProjectEntriesOf(folders, folders.map((f) => reader.tree(f)));
+}
+
+/** One folder's skills and commands, for the discovery filesystem. */
+const claudeFolderSelectors = (folder: string): DiscoverySelector[] => [
+  markdownTree(path.join(folder, ".claude", "commands")),
+  skillsDir(path.join(folder, ".claude", "skills")),
+];
+
 /**
  * Loads the live-disk project tree for `root` somewhere other than the core
  * process (`callerProjectTree` for a CLI-token caller). `shouldRead(rel)` says
@@ -329,6 +441,8 @@ export async function resolveProjectTree(
   branch: string | null | undefined,
   root: string | null,
   projectTreeLoader?: ProjectTreeLoader,
+  // At a ref: sub-folders of `root` (`a/b`) whose `.claude` a Claude session also reads (`claudeSkillFolders`).
+  claudeSubFolders: readonly string[] = [],
 ): Promise<ProjectTree | null> {
   if (root == null) return null;
   const trimmedBranch = branch?.trim();
@@ -340,7 +454,11 @@ export async function resolveProjectTree(
     // discovery parses are loaded as content.
     return projectTreeLoader ? projectTreeLoader(root, isDiscoveredCapabilityPath) : diskProjectTree(root);
   }
-  const tree = await loadRefProjectTree(root, trimmedBranch, { shouldRead: isDiscoveredCapabilityPath });
+  const subs = claudeSubFolders.filter((r) => r !== "");
+  const tree = await loadRefProjectTree(root, trimmedBranch, {
+    pathspecs: [...PROJECT_CAPABILITY_PATHSPECS, ...subs.map((r) => `:(literal)${r}/.claude`)],
+    shouldRead: (rel) => isDiscoveredCapabilityPath(rel) || subs.some((r) => rel.startsWith(`${r}/`) && isClaudeFolderPath(rel.slice(r.length + 1))),
+  });
   return tree ?? emptyProjectTree();
 }
 
@@ -378,6 +496,9 @@ interface DiscoveryData {
   /** Folders Claude may have stored this workdir's per-repository state under
    *  (claude-code only), most authoritative first. */
   claudeKeys: string[];
+  /** claude-code: the folders whose skills and commands the session loads (`claudeSkillFolders`), and a tree of each. */
+  claudeFolders: string[];
+  claudeTrees: ProjectTree[];
 }
 
 const REPO_KEY_TTL_MS = 60_000;
@@ -426,7 +547,6 @@ const claudeSettingsFolders = createRepoKeyCache<SettingsFolders>(async (dir) =>
 
 const PROJECT_SETTINGS = ".claude/settings.json";
 const LOCAL_SETTINGS = ".claude/settings.local.json";
-const isClaudeSettingsPath = (rel: string): boolean => rel === PROJECT_SETTINGS || rel === LOCAL_SETTINGS;
 
 /** A main checkout's own local settings, which Claude reads for its worktrees as well. */
 function localSettingsPath(repo: string): string {
@@ -590,6 +710,12 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   // own paths stay as keys, and are all there is when the lookup failed.
   const claudeKeys = isClaude ? [...new Set([repoKey, root, workdir].filter((k): k is string => !!k))] : [];
   const liveViaFs = dfs.disclaimed && root != null && !atRef;
+  // Where a Claude session loads skills and commands from. At a ref only folders of the repository count: the session runs in
+  // the worktree cut from it, at the same place.
+  const claudeFolders = isClaude && workdir
+    ? claudeSkillFolders(await claudeSessionFolder(workdir, topLevel), topLevel, claudeSessionHome(opts)).filter((f) => !atRef || relBelow(root!, f) !== null)
+    : [];
+  const subFolderRels = atRef ? claudeFolders.map((f) => relBelow(root!, f)!).filter((r) => r !== "") : [];
   // The main checkout's local file is read for the session only where Claude keeps "Only me" there. A ref is a worktree not
   // cut yet: its local file is the main checkout's, as Claude reads it from a worktree on macOS and Linux.
   const mainLocal = !isClaude ? null
@@ -599,22 +725,36 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
     ...userSelectors(opts),
     ...(mainLocal ? [singleFile(mainLocal)] : []),
     ...(liveViaFs ? projectSelectors(opts.agent, root!, workdir!) : []),
+    ...(liveViaFs ? claudeFolders.flatMap(claudeFolderSelectors) : []),
   ];
   const inSubFolder = isClaude && !atRef && !liveViaFs && workdir !== null && root !== null && path.resolve(workdir) !== path.resolve(root);
+  /** A folder's settings, skills and commands from live disk: through the caller's loader when there is one. */
+  const folderTree = (folder: string): Promise<ProjectTree> =>
+    opts.projectTreeLoader ? opts.projectTreeLoader(folder, isClaudeFolderPath) : Promise.resolve(diskProjectTree(folder));
   const [reader, claudeJson, otherProject, subFolderTree] = await Promise.all([
     dfs.load(selectors),
     isClaude ? dfs.readJsonCached(claudeJsonPath(opts)) : Promise.resolve(null),
-    liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader),
+    liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader, subFolderRels),
     // A session in a sub-folder of a repository reads the settings of that folder, not of the top level.
-    inSubFolder ? (opts.projectTreeLoader ? opts.projectTreeLoader(workdir!, isClaudeSettingsPath) : Promise.resolve(diskProjectTree(workdir!))) : null,
+    inSubFolder ? folderTree(workdir!) : null,
   ]);
   const projectTree = liveViaFs ? reader.tree(root!) : otherProject;
-  const settings: ClaudeSettings = { tree: liveViaFs ? reader.tree(workdir!) : subFolderTree ?? projectTree, mainLocal };
+  const claudeTrees = await Promise.all(claudeFolders.map(async (folder): Promise<ProjectTree> => {
+    if (liveViaFs) return reader.tree(folder);
+    if (atRef) return projectTree ? subTree(projectTree, relBelow(root!, folder)!) : emptyProjectTree();
+    if (projectTree && sameFolder(folder, root!)) return projectTree;
+    if (subFolderTree && sameFolder(folder, workdir!)) return subFolderTree;
+    return folderTree(folder);
+  }));
+  // At a ref, a session in a sub-folder reads that folder's settings of the ref too.
+  const workdirRel = atRef && workdir && root ? relBelow(root, workdir) : null;
+  const settingsTree = liveViaFs ? reader.tree(workdir!) : subFolderTree ?? (projectTree && workdirRel ? subTree(projectTree, workdirRel) : projectTree);
+  const settings: ClaudeSettings = { tree: settingsTree, mainLocal };
   const active = isClaude ? resolveActivePlugins(opts, { projectTree, reader, claudeJson, claudeKeys, settings }) : [];
   const pluginReader = active.length > 0 ? await dfs.load(pluginSelectors(active)) : reader;
   const named = active.flatMap((p) => manifestServerFiles(p, pluginReader));
   const pluginServerReader = named.length > 0 ? await dfs.load(named.map(singleFile)) : pluginReader;
-  return { root, projectTree, reader, pluginReader, pluginServerReader, active, claudeJson, claudeKeys };
+  return { root, projectTree, reader, pluginReader, pluginServerReader, active, claudeJson, claudeKeys, claudeFolders, claudeTrees };
 }
 
 /**
@@ -683,9 +823,10 @@ export async function listAvailableCommands(
     const userTree = reader.tree(claudeConfigDir(opts));
     all.push(...discoverCommands(userTree, "commands", "user"));
     all.push(...discoverSkills(userTree, "skills", "user"));
-    if (projectTree) {
-      all.push(...discoverCommands(projectTree, ".claude/commands", "project"));
-      all.push(...discoverSkills(projectTree, ".claude/skills", "project"));
+    // Every folder from the session's up to the checkout's top level (`claudeSkillFolders`), in Claude's order, so that the
+    // one `/name` runs is the one kept below.
+    for (const e of claudeProjectEntriesOf(data.claudeFolders, data.claudeTrees)) {
+      all.push({ name: `/${e.name}`, description: e.description, source: "project", kind: e.kind });
     }
     // Enabled plugins contribute namespaced `/<plugin>:<name>` commands + skills.
     all.push(...pluginCommands(data.active, data.pluginReader));
@@ -1015,9 +1156,13 @@ function readEnabledPlugins(
   // its enabled/disabled plugin map from the wrong file.
   const userSettingsPath = path.join(claudeConfigDir(opts), "settings.json");
   apply(reader.json(userSettingsPath, { cached: true })?.enabledPlugins);
-  apply(safeParseJson(settings.tree?.read(PROJECT_SETTINGS) ?? null)?.enabledPlugins);
-  apply(safeParseJson(settings.tree?.read(LOCAL_SETTINGS) ?? null)?.enabledPlugins);
-  if (settings.mainLocal) apply(reader.json(settings.mainLocal)?.enabledPlugins);
+  const folderJson = (rel: string): unknown => safeParseJson(settings.tree?.read(rel) ?? null);
+  // The folder's own local file is the one Claude keeps "Only me" in, unless it keeps it in the main checkout.
+  for (const layer of settingsLayers<() => unknown>({
+    project: () => folderJson(PROJECT_SETTINGS),
+    ownLocal: settings.mainLocal ? () => folderJson(LOCAL_SETTINGS) : null,
+    local: settings.mainLocal ? () => reader.json(settings.mainLocal!) : () => folderJson(LOCAL_SETTINGS),
+  })) apply((layer() as { enabledPlugins?: unknown } | null)?.enabledPlugins);
   return merged;
 }
 

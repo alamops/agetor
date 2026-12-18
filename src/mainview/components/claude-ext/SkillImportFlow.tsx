@@ -32,7 +32,7 @@ import type {
   SkillScope,
 } from "../../../shared/claude-ext.ts";
 import { escapeControlChars, escapeFreeText } from "../../../shared/terminal-text.ts";
-import { BUSY_BUTTON_CLASS, ExactText, errorText, leftToDo, toastFailure, useMountedRef } from "./common.tsx";
+import { BUSY_BUTTON_CLASS, changeToast, ExactText, errorText, subjectText, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { ScopePicker } from "./ScopePicker.tsx";
 import { allowedSkillScopes, SkillErrorNotice, skillScopeChoice, TurnOpenNote } from "./SkillCreateForm.tsx";
@@ -51,6 +51,8 @@ const listed = (list: readonly string[]): string => (list.length > 3 ? `${list.s
  */
 interface Look {
   seq: number;
+  /** Where the files are read from: a flow opened again shows it in its form. */
+  request: SkillImportPreviewRequest;
   preview: SkillImportPreview | null;
   error: unknown;
   /** The core dropped it for a newer look of the same scope (the command line, another window). */
@@ -115,6 +117,10 @@ export interface SkillImport {
   importing: boolean;
   /** Of the last preview, or of the last import while `preview` is shown. */
   error: unknown;
+  /** What the last import that failed was for, for when nobody knows whether it was made. */
+  subject: ChangeSubject | null;
+  /** The source of the look that is kept; null when none is. */
+  request: SkillImportPreviewRequest | null;
   look(request: SkillImportPreviewRequest): Promise<void>;
   /** Back to choosing a source. */
   discard(): void;
@@ -131,7 +137,7 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
   const mounted = useMountedRef();
   const key = claudeExtScopeKey(scope);
   const look = useLook(scope);
-  const [failure, setFailure] = useState<unknown>(null);
+  const [failure, setFailure] = useState<{ error: unknown; subject: ChangeSubject } | null>(null);
   // Compared once: a preview that expires under the user's eyes stays, and the core says so when it is imported.
   const [openedAt] = useState(Date.now);
   const preview = shownPreview(look, openedAt);
@@ -153,16 +159,19 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
     preview,
     replaced: look?.replaced ?? false,
     importing: isClaudeExtBusy(state, scope, IMPORT_KEY),
-    error: failure ?? look?.error ?? null,
+    error: failure?.error ?? look?.error ?? null,
+    subject: failure?.subject ?? null,
+    request: look?.request ?? null,
     discard,
 
     async look(request) {
       discard();
       const seq = ++lookSeq;
-      putLook(key, { seq, preview: null, error: null, replaced: false });
-      let ended: Omit<Look, "seq">;
+      putLook(key, { seq, request, preview: null, error: null, replaced: false });
+      let ended: Omit<Look, "seq" | "request">;
       try {
-        const found = await runClaudeExtAction({ scope, key: PREVIEW_KEY, readOnly: true, run: () => api.previewClaudeExtSkillImport(scope, request) });
+        // The lane's signal ends the request of a look it gave up.
+        const found = await runClaudeExtAction({ scope, key: PREVIEW_KEY, readOnly: true, run: (signal) => api.previewClaudeExtSkillImport(scope, request, { signal }) });
         ended = { preview: found, error: null, replaced: false };
       } catch (e) {
         const replaced = e instanceof ClaudeExtApiError && e.code === "ext-changed";
@@ -170,7 +179,7 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
       }
       // A newer look, or "Choose something else" meanwhile: this one is not what the user waits for.
       if (looks.get(key)?.seq !== seq) return;
-      putLook(key, { seq, ...ended });
+      putLook(key, { seq, request, ...ended });
       // Its answer is kept here; the store need not keep it as well.
       dismissJob();
     },
@@ -178,6 +187,7 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
     async install(to, names) {
       if (!preview) return;
       setFailure(null);
+      const subject = { what: `The import of ${subjectText(listed(names))}`, done: "made" };
       try {
         const made = await runClaudeExtAction({
           scope,
@@ -185,13 +195,14 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
           run: () => api.importClaudeExtSkills(scope, { previewId: preview.previewId, scope: to, names: [...names] }),
         });
         if (looks.get(key)?.preview === preview) putLook(key, null);
-        toast.success(`Imported ${listed(made.names)}`, { description: leftToDo(made) });
+        const { kind, ...told } = changeToast(made);
+        toast[kind](`Imported ${listed(made.names)}`, told);
         if (mounted.current) onDone();
       } catch (e) {
         // "Cancel" to what the stack's other accounts would lose: nothing was written, as the user chose.
         if (isClaudeExtDeclined(e)) return;
-        if (mounted.current) setFailure(e);
-        else toastFailure("The import was not made", e);
+        if (mounted.current) setFailure({ error: e, subject });
+        else toastFailure("The import was not made", e, undefined, subject);
       }
     },
   };
@@ -340,11 +351,15 @@ export interface SkillImportReviewProps {
   onWhere: (scope: ExtConfigScope) => void;
   importing: boolean;
   error: unknown;
+  /** What the import that failed was for, for when nobody knows whether it was made. */
+  subject?: ChangeSubject;
+  /** Skills of this source the user left out before its files were shown again: they stay out. Every other one is chosen. */
+  leftOut?: ReadonlySet<string>;
   headingRef?: RefObject<HTMLHeadingElement | null>;
   /** The skills that were chosen, in the preview's order. */
   onImport: (names: string[]) => void;
-  /** The same source again: the copy that was shown is gone. */
-  onLookAgain: () => void;
+  /** The same source again: the copy that was shown is gone. `leftOut`: the skills not chosen now. */
+  onLookAgain: (leftOut: ReadonlySet<string>) => void;
   onBack: () => void;
   onCancel: () => void;
 }
@@ -394,8 +409,8 @@ function SkillChoice({ skill, chosen, disabled, onChosen }: { skill: SkillImport
 export function SkillImportReview(p: SkillImportReviewProps) {
   const { preview, importing, error } = p;
   const { skills, files, skipped } = preview;
-  // Every one at first. The flow draws this anew for every preview.
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(skills.map((s) => s.name)));
+  // Every one at first, but what was left out of the same source before. The flow draws this anew for every preview.
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(skills.map((s) => s.name).filter((n) => !p.leftOut?.has(n))));
   const names = skills.map((s) => s.name).filter((n) => chosen.has(n));
   const none = names.length === 0;
   const running = files.filter(mayRun).length;
@@ -488,10 +503,17 @@ export function SkillImportReview(p: SkillImportReviewProps) {
         <SkillErrorNotice
           error={error}
           title="The import was not made"
+          subject={p.subject}
           testId="claude-ext-skills-import-error"
           action={
             gone ? (
-              <Button type="button" size="sm" variant="outline" onClick={p.onLookAgain} data-testid="claude-ext-skills-import-look-again">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => p.onLookAgain(new Set(skills.map((s) => s.name).filter((n) => !chosen.has(n))))}
+                data-testid="claude-ext-skills-import-look-again"
+              >
                 Show files again
               </Button>
             ) : undefined
@@ -533,10 +555,19 @@ export interface SkillImportFlowProps {
   onClose: () => void;
 }
 
+/** The form's fields for a source; empty for none. */
+const sourceOf = (request: SkillImportPreviewRequest | null): SourceFormProps["source"] =>
+  request?.path !== undefined ? { kind: "folder", folder: request.path, git: "" }
+  : request?.git !== undefined ? { kind: "git", folder: "", git: request.git }
+  : { kind: "folder", folder: "", git: "" };
+
 /** Choose a folder or a Git address, look at its files, then import exactly those. */
 export function SkillImportFlow({ scope, context, onClose }: SkillImportFlowProps) {
   const flow = useSkillImport(scope, onClose);
-  const [source, setSource] = useState<SourceFormProps["source"]>({ kind: "folder", folder: "", git: "" });
+  // A look begun before this opened (another tab, a closed window) shows its source, as it was given.
+  const [source, setSource] = useState<SourceFormProps["source"]>(() => sourceOf(flow.request));
+  /** What was left out of a source whose files are shown again. */
+  const [carried, setCarried] = useState<{ source: string; leftOut: ReadonlySet<string> } | null>(null);
   const [where, setWhere] = useState<ExtConfigScope | null>(null);
   const allowed = allowedSkillScopes(context);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -577,14 +608,18 @@ export function SkillImportFlow({ scope, context, onClose }: SkillImportFlowProp
       onWhere={setWhere}
       importing={flow.importing}
       error={flow.error}
+      subject={flow.subject ?? undefined}
+      leftOut={carried?.source === shown.source ? carried.leftOut : undefined}
       headingRef={headingRef}
       onImport={(names) => void flow.install(skillScopeChoice(where, allowed), names)}
-      onLookAgain={() => {
+      onLookAgain={(leftOut) => {
         const request = previewRequest(shown.source);
+        setCarried({ source: shown.source, leftOut });
         restoreSource(request);
         void flow.look(request);
       }}
       onBack={() => {
+        setCarried(null);
         restoreSource(previewRequest(shown.source));
         flow.discard();
       }}

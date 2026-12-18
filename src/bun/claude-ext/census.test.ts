@@ -224,6 +224,21 @@ describe("pick", () => {
     expect(await w.census.run(w.id)).toMatchObject({ hidden: [], unidentified: [{ plugin: "vars", server: "plugin:vars:api" }] });
   });
 
+  test("taking back or changing a pick leaves what a check found by its address for the same server", async () => {
+    const w = await unidentified();
+    const byAddress = { connector: "claude.ai Other", plugin: "vars", server: "plugin:vars:api", picked: false, address: "https://other.invalid/mcp" };
+    const store = (picked: string) => w.deps.preferences.set(claudeExtCensusKey(w.id), JSON.stringify({
+      checkedAt: 5, hidden: [byAddress, ...hidden(picked)], unidentified: [], connectors: ["claude.ai Other", "claude.ai Vars"],
+    }));
+    await store("claude.ai Vars");
+    await w.census.pick(w.id, "plugin:vars:api", null);
+    // Not one nobody named either: the check found what it duplicates.
+    expect(await w.census.stored(w.id)).toMatchObject({ hidden: [byAddress], unidentified: [] });
+    await store("claude.ai Vars");
+    await w.census.pick(w.id, "plugin:vars:api", "claude.ai Other");
+    expect((await w.census.stored(w.id))?.hidden).toEqual([byAddress, ...hidden("claude.ai Other")]);
+  });
+
   test("stays while its server is dropped, also when its connector is not listed, and the list still names that connector", async () => {
     const w = await unidentified();
     await w.census.pick(w.id, "plugin:vars:api", "claude.ai Vars");

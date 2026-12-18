@@ -44,6 +44,7 @@ const refusal = (error: string, code: string, status = 400) => new ClaudeExtApiE
 const preview = spyOn(api, "previewClaudeExtSkillImport");
 const install = spyOn(api, "importClaudeExtSkills");
 const success = spyOn(toast, "success");
+const warned = spyOn(toast, "warning");
 const failed = spyOn(toast, "error");
 beforeEach(() => {
   __forTest.reset();
@@ -51,6 +52,7 @@ beforeEach(() => {
   preview.mockReset();
   install.mockReset();
   success.mockReset().mockImplementation(() => 0);
+  warned.mockReset().mockImplementation(() => 0);
   failed.mockReset().mockImplementation(() => 0);
 });
 afterEach(() => {
@@ -58,7 +60,7 @@ afterEach(() => {
   __skillImportsForTest.reset();
 });
 afterAll(() => {
-  for (const s of [preview, install, success, failed]) s.mockRestore();
+  for (const s of [preview, install, success, warned, failed]) s.mockRestore();
 });
 
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -85,7 +87,7 @@ describe("importing", () => {
     const t = mount();
     await t.flow().look({ git: "https://example.com/team/skills.git" });
     await until(() => t.shown() === "shows p1");
-    expect(preview.mock.calls[0]).toEqual([TASK, { git: "https://example.com/team/skills.git" }]);
+    expect(preview.mock.calls[0]).toEqual([TASK, { git: "https://example.com/team/skills.git" }, { signal: expect.any(AbortSignal) }]);
     expect(install).not.toHaveBeenCalled();
     await t.flow().install("project", ["notes"]);
     expect(install.mock.calls).toEqual([[TASK, { previewId: "p1", scope: "project", names: ["notes"] }]]);
@@ -117,6 +119,24 @@ describe("importing", () => {
     await until(() => second.shown() === "source");
     expect(getClaudeExtState().jobs.size).toBe(0);
     second.app.unmount();
+  });
+
+  test("a look given up at its limit ends its request, and the files are not waited for any more", async () => {
+    const limits: (() => void)[] = [];
+    __forTest.setSchedule((fn, ms) => {
+      if (ms === 300_000) limits.push(fn);
+      return () => {};
+    });
+    preview.mockImplementation(() => new Promise(() => {}));
+    const t = mount();
+    void t.flow().look({ path: "/src/kit" });
+    await until(() => preview.mock.calls.length === 1 && limits.length === 1);
+    const signal = (preview.mock.calls[0]![2] as { signal?: AbortSignal } | undefined)?.signal;
+    expect(signal?.aborted).toBe(false);
+    limits[0]!();
+    expect(signal?.aborted).toBe(true);
+    await until(() => t.shown() === "source");
+    t.app.unmount();
   });
 
   test("a preview the core no longer keeps is not offered when the flow is opened again", async () => {
@@ -251,6 +271,39 @@ describe("importing", () => {
     expect(options.duration).toBe(Infinity);
   });
 
+  test("an import whose answer was lost names the skills it was for, in the toast and on the files", async () => {
+    preview.mockImplementation(async () => found({ skills: [skill("notes"), skill("tidy")] }));
+    let fail!: (e: unknown) => void;
+    install.mockImplementation(() => new Promise((_, reject) => void (fail = reject)));
+    const t = mount();
+    await t.flow().look({ path: "/x" });
+    await until(() => t.shown() === "shows p1");
+    const first = t.flow().install("user", ["notes"]);
+    await until(() => install.mock.calls.length === 1);
+    fail(new ApiTransitError("in transit"));
+    await first;
+    await until(() => t.flow().error !== null);
+    install.mockImplementation(() => Promise.reject(new ApiTransitError("in transit")));
+    expect(t.flow().subject).toEqual({ what: "The import of notes", done: "made" });
+    const ended = t.flow().install("user", ["notes", "tidy"]);
+    t.app.unmount();
+    await ended;
+    expect(failed.mock.calls.map((c) => c[0])).toEqual(["The import of notes, tidy may or may not have been made."]);
+  });
+
+  test("an import the stack's copy did not bring everywhere says so once, in the core's words, and stays until it is closed", async () => {
+    const note = "Backup did not get it: it kept its own skill notes.";
+    preview.mockImplementation(async () => found());
+    install.mockImplementation(async () => imported({ mirrored: false, kept: [{ harnessId: "h2", label: "Backup", kind: "skill", text: "notes" }], note }));
+    const t = mount();
+    await t.flow().look({ path: "/x" });
+    await until(() => t.shown() === "shows p1");
+    await t.flow().install("user", ["notes"]);
+    expect(success).not.toHaveBeenCalled();
+    expect(warned.mock.calls[0]).toEqual(["Imported notes", { description: note, duration: Infinity }]);
+    t.app.unmount();
+  });
+
   test("a source is asked for again the way it was given", () => {
     expect(previewRequest("/Users/me/skills")).toEqual({ path: "/Users/me/skills" });
     expect(previewRequest("C:\\skills")).toEqual({ path: "C:\\skills" });
@@ -323,8 +376,8 @@ describe("the files", () => {
   });
   test("an import whose answer was lost is not called a failure", () => {
     for (const e of [new ApiTransitError("in transit"), refusal("lost track", "ext-not-confirmed", 504)]) {
-      const markup = review({ error: e });
-      expect(markup).toContain("Agetor does not know whether this was done");
+      const markup = review({ error: e, subject: { what: "The import of notes", done: "made" } });
+      expect(markup).toContain("The import of notes may or may not have been made.");
       expect(markup).not.toContain("The import was not made");
     }
   });
@@ -399,6 +452,49 @@ describe("choosing what to import", () => {
     expect(submit.props["aria-describedby"]).toBe(s.get("claude-ext-skills-import-none").props.id);
     await s.press("claude-ext-skills-import-submit");
     expect(sent).toHaveLength(1);
+  });
+
+  test("Show files again keeps what was left out; a skill new in the files is chosen", async () => {
+    preview.mockImplementation(async () => found({ previewId: "p1", source: "/src/kit", skills: [skill("notes"), skill("tidy")] }));
+    install.mockImplementation(() => Promise.reject(refusal("no longer kept", "not-found", 404)));
+    const s = (screen = await mount2(<SkillImportFlow scope={TASK} context={context} onClose={() => {}} />));
+    await s.type("claude-ext-skills-import-folder", "/src/kit");
+    await s.submit("claude-ext-skills-import-form");
+    await untilShown("the files are shown", () => s.has("claude-ext-skills-import-review"));
+    await check(s, "claude-ext-skills-import-choose-tidy", false);
+    await s.press("claude-ext-skills-import-submit");
+    await untilShown("the refusal is shown", () => s.has("claude-ext-skills-import-look-again"));
+    preview.mockImplementation(async () => found({ previewId: "p2", source: "/src/kit", skills: [skill("notes"), skill("tidy"), skill("extra")] }));
+    await s.press("claude-ext-skills-import-look-again");
+    await untilShown("the new files are shown", () => s.has("claude-ext-skills-import-choose-extra"));
+    expect(preview.mock.calls.at(-1)).toEqual([TASK, { path: "/src/kit" }, { signal: expect.any(AbortSignal) }]);
+    expect(s.get("claude-ext-skills-import-choose-notes").props.checked).toBe(true);
+    expect(s.get("claude-ext-skills-import-choose-tidy").props.checked).toBe(false);
+    expect(s.get("claude-ext-skills-import-choose-extra").props.checked).toBe(true);
+    // Another source is chosen anew.
+    await s.press("claude-ext-skills-import-back");
+    preview.mockImplementation(async () => found({ previewId: "p3", source: "/src/other", skills: [skill("notes"), skill("tidy")] }));
+    await s.type("claude-ext-skills-import-folder", "/src/other");
+    await s.submit("claude-ext-skills-import-form");
+    await untilShown("the other files are shown", () => s.has("claude-ext-skills-import-review"));
+    expect(s.get("claude-ext-skills-import-choose-tidy").props.checked).toBe(true);
+  });
+
+  test("a flow opened again while its look is read or after it failed shows the source it was given", async () => {
+    let refuse!: (e: unknown) => void;
+    preview.mockImplementation(() => new Promise((_, reject) => void (refuse = reject)));
+    const first = await mount2(<SkillImportFlow scope={TASK} context={context} onClose={() => {}} />);
+    await first.press("claude-ext-skills-import-kind-git");
+    await first.type("claude-ext-skills-import-git", "https://example.com/team/kit.git");
+    await first.submit("claude-ext-skills-import-form");
+    await untilShown("it is read", () => first.has("claude-ext-skills-import-reading"));
+    await first.unmount();
+    const s = (screen = await mount2(<SkillImportFlow scope={TASK} context={context} onClose={() => {}} />));
+    expect(s.has("claude-ext-skills-import-reading")).toBe(true);
+    expect(s.get("claude-ext-skills-import-git").props.value).toBe("https://example.com/team/kit.git");
+    refuse(refusal("Not a repository", "invalid"));
+    await untilShown("the refusal is shown", () => s.has("claude-ext-skills-import-error"));
+    expect(s.get("claude-ext-skills-import-git").props.value).toBe("https://example.com/team/kit.git");
   });
 
   test("a skill's SKILL.md is shown as written, never as Markdown", async () => {

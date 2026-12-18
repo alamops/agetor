@@ -6,11 +6,14 @@
  * It opens no event stream (the webview has about six connections, three of them streams while a task is open). `App.tsx`
  * forwards `claude_ext_changed` to `publishClaudeExtChanged` and the stream's state to `setClaudeExtStreamReady`.
  *
- * For the same reason requests go through two lanes, one request at a time in each:
+ * For the same reason requests go through two lanes, so the manager never has more than two requests under way:
  *   - the read lane: looks at running jobs, what a user asked to see (`runClaudeExtAction` with `readOnly`: details, a preview,
  *     a check), the open tab's list (`useClaudeExtRead`) and overviews, in that order (`makeReadLane`);
  *   - the action lane: the changes of `runClaudeExtAction`, first come, first served.
  * A second request waits its turn. An action that answered with a job gives its lane back; the job is followed on the read lane.
+ * A look the user asked for may take minutes and cannot be sent again, so while one is under way and no change is, the other
+ * reads go beside it on the action lane's connection; a change that comes takes the connection back, and the read it put back
+ * is sent again (`makeReadLane`'s `lend`).
  *
  * A change that would take away what only another account of a stack has (`ext-stack-replaces`) is asked about here, for every
  * action: the question is `replace`, `ClaudeExtDialog` shows it, and `answerClaudeExtReplace` sends the same request again with
@@ -207,20 +210,27 @@ export interface ClaudeExtTabProps {
 
 /** First come, first served. */
 interface Lane {
+  /** A change is waiting or under way. */
   busy(): boolean;
   run<T>(fn: () => Promise<T>): Promise<T>;
 }
 
-function makeLane(): Lane {
+/**
+ * `claim` is called when the lane is wanted (a change came while none was waiting or under way): what borrowed its connection
+ * gives it back first. `free` is called when the last change ended.
+ */
+function makeLane(claim: () => void = () => {}, free: () => void = () => {}): Lane {
   const waiting: (() => Promise<void>)[] = [];
   let running = false;
   async function drain(): Promise<void> {
     if (running) return;
     running = true;
+    claim();
     try {
       for (let next = waiting.shift(); next; next = waiting.shift()) await next();
     } finally {
       running = false;
+      free();
     }
   }
   return {
@@ -260,11 +270,16 @@ interface LaneRead<T> {
 }
 
 interface ReadLane {
+  /** A read is waiting or under way. */
   busy(): boolean;
   /** `owner` ends it: waiting or sent, it rejects at once. */
   read<T>(a: { rank: ReadRank; owner?: AbortSignal; send: (signal: AbortSignal) => Promise<T> }): LaneRead<T>;
   /** Puts a sent read that is less urgent than `rank` back in the line, to be sent again later. */
   makeWayFor(rank: ReadRank): void;
+  /** The action lane wants its connection: a read that borrowed it is put back, to be sent again. */
+  giveBack(): void;
+  /** The action lane is free again: a read may borrow it. */
+  pump(): void;
 }
 
 /**
@@ -272,26 +287,67 @@ interface ReadLane {
  * list, at most `MAX_GIVEN_WAY` times; then it is not put back any more. So a list that takes longer than the time between two
  * events still ends while a job runs. Looks at jobs that wait go first and count for nothing: they are short, each job has at
  * most one, and it is seconds until its next.
+ *
+ * A look is never put back, and may take minutes. While one is sent, and `lend` says the action lane is free, one other read
+ * (never a look) goes beside it on that lane's connection: the open list read again after a change, a look at a job. When the
+ * action lane is wanted (`giveBack`) that read is put back, at once and without counting it, so a change never waits for a read;
+ * when the look ends first, the read it was beside goes on as the lane's own.
  */
-function makeReadLane(): ReadLane {
+function makeReadLane(lend: () => boolean): ReadLane {
   const waiting: ReadRequest[] = [];
+  /** On the read lane's own connection. */
   let sent: ReadRequest | null = null;
-  let draining = false;
+  /** On the action lane's, beside a look in `sent`. */
+  let beside: ReadRequest | null = null;
+  let pumping = false;
 
-  function take(): ReadRequest | undefined {
-    let next = waiting.find((r) => r.rank === "job") ?? waiting.find((r) => r.givenWay >= MAX_GIVEN_WAY);
-    if (!next) for (const r of waiting) if (!next || rankOf(r.rank) < rankOf(next.rank)) next = r;
+  function take(may: (r: ReadRequest) => boolean): ReadRequest | undefined {
+    const pool = waiting.filter(may);
+    let next = pool.find((r) => r.rank === "job") ?? pool.find((r) => r.givenWay >= MAX_GIVEN_WAY);
+    if (!next) for (const r of pool) if (!next || rankOf(r.rank) < rankOf(next.rank)) next = r;
     if (!next) return undefined;
-    const at = waiting.indexOf(next);
-    if (next.rank !== "job") for (const older of waiting.slice(0, at)) older.givenWay++;
-    waiting.splice(at, 1);
+    if (next.rank !== "job") for (const older of pool.slice(0, pool.indexOf(next))) older.givenWay++;
+    waiting.splice(waiting.indexOf(next), 1);
     return next;
   }
 
-  async function send(r: ReadRequest): Promise<void> {
+  /** Puts a sent read back at the head of the line. */
+  function putBack(r: ReadRequest, reason: string): void {
+    const { abort } = r;
+    r.abort = null;
+    if (sent === r) sent = null;
+    if (beside === r) beside = null;
+    waiting.unshift(r);
+    abort?.abort(new DOMException(reason, "AbortError"));
+  }
+
+  /** Sends what may be sent now: the most urgent read on the lane's connection, and one beside a look when it may borrow. */
+  function fill(): void {
+    if (sent === null) {
+      const next = take(() => true);
+      if (next) void send(next, "own");
+    }
+    if (sent?.rank === "look" && beside === null && lend()) {
+      const next = take((r) => r.rank !== "look");
+      if (next) void send(next, "beside");
+    }
+  }
+
+  function pump(): void {
+    if (pumping) return;
+    pumping = true;
+    // What is asked for in the same moment is all there before the first is chosen.
+    void Promise.resolve().then(() => {
+      pumping = false;
+      fill();
+    });
+  }
+
+  async function send(r: ReadRequest, on: "own" | "beside"): Promise<void> {
     const abort = new AbortController();
     r.abort = abort;
-    sent = r;
+    if (on === "own") sent = r;
+    else beside = r;
     const cancelLimit = schedule(
       () => abort.abort(new ApiTransitError("Agetor did not answer in time. Try again.")),
       READ_LIMIT_MS[r.rank],
@@ -308,26 +364,18 @@ function makeReadLane(): ReadLane {
     } finally {
       cancelLimit();
     }
-    // Put back: what came of this sending is not its answer.
+    // Put back: what came of this sending is not its answer, and whoever put it back sends what is next.
     if (r.abort !== abort) return;
-    sent = null;
+    if (sent === r) {
+      sent = beside;
+      beside = null;
+    } else if (beside === r) beside = null;
     r.settle(outcome);
-  }
-
-  async function drain(): Promise<void> {
-    if (draining) return;
-    draining = true;
-    try {
-      // What is asked for in the same moment is all there before the first is chosen.
-      await Promise.resolve();
-      for (let r = take(); r; r = take()) await send(r);
-    } finally {
-      draining = false;
-    }
+    pump();
   }
 
   return {
-    busy: () => draining,
+    busy: () => pumping || sent !== null || beside !== null || waiting.length > 0,
     read<T>(a: { rank: ReadRank; owner?: AbortSignal; send: (signal: AbortSignal) => Promise<T> }) {
       let request!: ReadRequest;
       const done = new Promise<T>((resolve, reject) => {
@@ -350,19 +398,22 @@ function makeReadLane(): ReadLane {
         a.owner?.addEventListener("abort", onGone, { once: true });
         waiting.push(request);
       });
-      void drain();
+      pump();
       return { done, isSent: () => request.abort !== null };
     },
     makeWayFor(rank) {
-      const r = sent;
-      if (!r?.abort || r.rank === "look" || rankOf(r.rank) <= rankOf(rank) || r.givenWay >= MAX_GIVEN_WAY) return;
-      const { abort } = r;
-      r.abort = null;
-      r.givenWay++;
-      sent = null;
-      waiting.unshift(r);
-      abort.abort(new DOMException("A more urgent request goes first.", "AbortError"));
+      for (const r of [sent, beside]) {
+        if (!r?.abort || r.rank === "look" || rankOf(r.rank) <= rankOf(rank) || r.givenWay >= MAX_GIVEN_WAY) continue;
+        r.givenWay++;
+        putBack(r, "A more urgent request goes first.");
+      }
+      pump();
     },
+    giveBack() {
+      if (beside?.abort) putBack(beside, "A change goes first.");
+      pump();
+    },
+    pump,
   };
 }
 
@@ -378,8 +429,14 @@ const realSchedule = (fn: () => void, ms: number): Cancel => {
 };
 let schedule = realSchedule;
 
-let readLane = makeReadLane();
-let actionLane = makeLane();
+/** The two lanes, made together: a read borrows the action lane's connection only while that lane is free. */
+function makeLanes(): { readLane: ReadLane; actionLane: Lane } {
+  const lanes: { readLane: ReadLane; actionLane: Lane } = {} as never;
+  lanes.readLane = makeReadLane(() => !lanes.actionLane.busy());
+  lanes.actionLane = makeLane(() => lanes.readLane.giveBack(), () => lanes.readLane.pump());
+  return lanes;
+}
+let { readLane, actionLane } = makeLanes();
 
 /** 4xx: asking again gives the same answer. */
 const isFinal = (e: unknown): boolean => e instanceof ApiError && e.status >= 400 && e.status < 500;
@@ -763,9 +820,11 @@ export interface ClaudeExtAction<T> {
   key: string;
   /**
    * Calls one `api` method, at once: when the stack's other accounts are asked about (`ext-stack-replaces`), it is called again
-   * with the answer, which `withClaudeExtAcceptReplace` adds to the request that call makes before its first `await`.
+   * with the answer, which `withClaudeExtAcceptReplace` adds to the request that call makes before its first `await`. A look
+   * (`readOnly`) is given the read lane's signal: pass it to the request, so a look the lane gave up at its limit, or nobody
+   * waits for any more, gives its connection back.
    */
-  run: () => Promise<ExtReply<T>>;
+  run: (signal?: AbortSignal) => Promise<ExtReply<T>>;
   /**
    * It only looks (details, an import preview, a check): it goes on the read lane, so it never waits behind a change, and
    * nothing is read again afterwards.
@@ -813,10 +872,11 @@ function heldBy(outcome: { result: unknown } | { error: unknown }): ClaudeExtHel
 
 /** One sending of the action, and the job it answered with followed to its end. */
 async function sendAction<T>(action: ClaudeExtAction<T>, accept: string | null): Promise<T> {
-  const run = (): Promise<ExtReply<T>> => (accept === null ? action.run() : withClaudeExtAcceptReplace(accept, action.run));
+  const run = (signal?: AbortSignal): Promise<ExtReply<T>> =>
+    accept === null ? action.run(signal) : withClaudeExtAcceptReplace(accept, () => action.run(signal));
   const reply = action.readOnly
-    ? await readLane.read({ rank: "look", ...(action.signal ? { owner: action.signal } : {}), send: run }).done
-    : await actionLane.run(run);
+    ? await readLane.read({ rank: "look", ...(action.signal ? { owner: action.signal } : {}), send: (signal) => run(signal) }).done
+    : await actionLane.run(() => run());
   return isExtPending(reply) ? await followJob<T>(action, reply.jobId) : (reply as T);
 }
 
@@ -975,8 +1035,7 @@ export const __forTest = {
     readers.clear();
     seeds.clear();
     listeners.clear();
-    readLane = makeReadLane();
-    actionLane = makeLane();
+    ({ readLane, actionLane } = makeLanes());
     streamReady = false;
     hidden = false;
     questionAnswers.clear();

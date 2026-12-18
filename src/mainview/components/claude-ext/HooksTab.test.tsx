@@ -314,13 +314,40 @@ describe("the tab at work", () => {
     t.unmount();
   });
 
+  test("a save of one hook under way leaves another hook's form free to save", async () => {
+    let finish!: (r: ExtSettingsResult) => void;
+    const updates: unknown[] = [];
+    spies.push(spyOn(api, "updateClaudeExtHook").mockImplementation(((_scope: unknown, body: unknown) => {
+      updates.push(body);
+      return updates.length === 1 ? new Promise((r) => void (finish = r)) : Promise.resolve(stored());
+    }) as never) as never);
+    const other = hook({ event: "Stop", matcher: "", text: "say done", config: { type: "command", command: "say done" } });
+    const t = await mount(data({ hooks: [hook(), other] }));
+    t.view().onEdit(hook(), opener);
+    await until(t.form);
+    t.form()!.onSubmit({ ...ENTRY, event: "PreToolUse", matcher: "Bash" }, "user");
+    await until(() => finish);
+    expect(t.form()!.busy).toBe(true);
+    t.form()!.onCancel();
+    await until(() => t.form() === null);
+    t.view().onEdit(other, opener);
+    await until(t.form);
+    expect(t.form()!.busy).toBe(false);
+    t.form()!.onSubmit({ ...ENTRY, config: { type: "command", command: "say it" } }, "user");
+    await until(() => asked.length === 2);
+    // Changes of one task's settings are made one after the other: the second is sent once the first ended, not refused.
+    finish(stored());
+    await until(() => updates.length === 2 && said.length === 2);
+    t.unmount();
+  });
+
   test("a Remove that fails is shown at its row, and announced", async () => {
     spies.push(spyOn(api, "removeClaudeExtHook").mockImplementation((async () => { throw refusal({ error: "That hook is not what the file holds now.", code: "ext-changed" }); }) as never) as never);
     const other = hook({ event: "Stop", matcher: "", text: "say done", config: { type: "command", command: "say done" } });
     const t = await mount(data({ hooks: [hook(), other] }));
     t.view().onRemove(hook());
-    await until(() => t.view().rowFailure);
-    expect(t.view().rowFailure!.row).toBe(hookRemoveKey(hook()));
+    await until(() => t.view().rowFailures?.size);
+    expect([...t.view().rowFailures!.keys()]).toEqual([hookRemoveKey(hook())]);
     const rows = renderToStaticMarkup(<HooksView {...t.view()} />).split('data-testid="claude-ext-hooks-row"').slice(1);
     expect(rows[0]).toContain('role="alert"');
     expect(rows[0]).toContain("That hook is not what the file holds now.");

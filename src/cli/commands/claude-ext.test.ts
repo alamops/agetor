@@ -1068,9 +1068,10 @@ describe("output", () => {
     await cli(["permissions", "add", "allow", "WebFetch", ...T]);
     expect(text()).toContain("Saved on Work account. It was not copied to Second account, Third account.");
     outputs.length = 0;
-    handlers["POST /claude-ext/hooks"] = () => ({ ...SETTINGS, mirrored: false, copied: ["second"] });
+    // What each account kept, when the answer says it, is in "what a change's copy to the stack left out".
+    handlers["POST /claude-ext/hooks"] = () => ({ ...SETTINGS, mirrored: false });
     await cli(["hooks", "add", "-", ...T, "--yes"], { stdin: JSON.stringify({ event: "PostToolUse", matcher: "Edit", config: { type: "command", command: "fmt" } }) });
-    expect(text()).toContain("Saved on Work account. It was not copied to Third account.");
+    expect(text()).toContain("Saved on Work account. It was not copied to Second account, Third account.");
     outputs.length = 0;
     // A backup's own entry, found as such from the stack even when the command did not name it.
     handlers["POST /claude-ext/folders"] = () => ({ ...SETTINGS, mirrored: false, writeAccount: "second" });
@@ -1241,8 +1242,10 @@ describe("an edit stores what its confirmation shows", () => {
     for (const [stored, sent] of [
       [["-c", "curl https://a.example.test"], ["-c", "curl -u :typed-pat-1 https://b.example.test"]],
       [["-e", "run('a')"], ["-e", "fetch(u,{headers:{Authorization:'Bearer typed-pat-1'}})"]],
+      // One word, with no space for a pattern of shell lines to catch: only the mask of the definition keeps it out.
+      [["-y", "@good/mcp"], ["-y", "pkg@git+https://user:typed-pat-1@git.example.test/x"]],
     ] as const) {
-      const command = stored[0] === "-c" ? "bash" : "node";
+      const command = stored[0] === "-c" ? "bash" : stored[0] === "-e" ? "node" : "npx";
       const masked = redactMcpConfig({ command, args: stored, env: { API_KEY: "stored-key-1" } }) as { env: Record<string, string> };
       handlers["GET /claude-ext/servers"] = () => servers([row({ config: masked })]);
       outputs.length = 0;
@@ -1571,10 +1574,14 @@ describe("mcp add-json with several servers", () => {
     await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
     expect(printed).toEqual([{ ...CHANGED, added: ["alpha"], failed: [{ name: "beta", error: "is there already" }], notTried: ["gamma"] }]);
     expect(process.exitCode).toBe(1);
-    // The first one: nothing was added, and the document is the refusal itself.
+    // The first one: nothing was added, and the document is the same one (N-D2).
     printed.length = 0;
     handlers["POST /claude-ext/servers"] = () => refuse(502, { error: "Claude refused it", code: "ext-claude-failed" });
     await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ added: [], failed: [{ name: "alpha", error: "Claude refused it", code: "ext-claude-failed" }], notTried: ["beta", "gamma"] }]);
+    // One server alone: the document is the refusal itself, as for every other verb.
+    printed.length = 0;
+    await cli(["mcp", "add-json", "alpha", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS.mcpServers.alpha), json: true });
     expect(printed).toEqual([{ error: "Claude refused it", code: "ext-claude-failed" }]);
   });
 
@@ -1846,4 +1853,258 @@ test("a settings file reached through a link is said so in plain words", async (
   await cli(["permissions", "ls", ...T]);
   expect(text()).toContain("/accounts/work/settings.json is reached through a link to another place, so a change could land in another file; Agetor lists it and does not change it");
   expect(text()).not.toContain("symbolic");
+});
+
+/* ── What a confirmation and an answer say (code-review-2) ─────────────── */
+
+describe("a typed secret of a hook or a server is never printed", () => {
+  const HTTP_HOOK = { event: "Stop", matcher: "", config: { type: "http", url: "https://hooks.example.test/in", headers: { "X-Token": "typed-hook-secret-1" } } };
+
+  test("hooks add: the header is named, its value is not", async () => {
+    await cli(["hooks", "add", "-", ...T], { stdin: JSON.stringify(HTTP_HOOK), answers: [false] });
+    expect(text()).toContain("X-Token");
+    expect(text()).not.toContain("typed-hook-secret-1");
+  });
+
+  test("hooks edit: neither the hook it was nor the one it becomes shows a header's value", async () => {
+    await cli(["hooks", "edit", hookId(HOOK), "-", ...T], { stdin: JSON.stringify(HTTP_HOOK), answers: [false] });
+    expect(text()).toContain("X-Token");
+    expect(text()).not.toContain("typed-hook-secret-1");
+  });
+
+  test("mcp edit: a stored definition is shown masked, also when the core sent it whole", async () => {
+    handlers["GET /claude-ext/servers"] = () => servers([row({ config: { type: "http", url: "https://weather.example.test/mcp", headers: { Authorization: "Bearer raw-stored-1" } } })]);
+    await cli(["mcp", "edit", "weather", "-", ...T], { stdin: JSON.stringify(DEFINITION), answers: [false] });
+    expect(text()).toContain("Authorization");
+    expect(text()).not.toContain("raw-stored-1");
+  });
+});
+
+describe("an address a server or Claude gave", () => {
+  const MISLEADING = "https://accounts.example.com@evil.example/login";
+
+  test("asks: shown with its host, or not shown, with why, when it has a user name", async () => {
+    handlers["GET /claude-ext/overview"] = () => ({ ...OVERVIEW, asks: [{ id: "ask-1", server: "weather", message: "Sign in", url: "https://auth.example.test/start" }] });
+    await cli(["asks", ...T]);
+    expect(text()).toContain("https://auth.example.test/start");
+    expect(text()).toContain("it goes to auth.example.test");
+    outputs.length = 0;
+    handlers["GET /claude-ext/overview"] = () => ({ ...OVERVIEW, asks: [{ id: "ask-1", server: "weather", message: "Sign in", url: MISLEADING }] });
+    await cli(["asks", ...T]);
+    expect(text()).not.toContain("accounts.example.com");
+    expect(text()).toContain("user name or a password");
+  });
+
+  test("mcp login: an address with a user name is not shown, and nothing waits for a sign-in nobody can open", async () => {
+    await cli(["mcp", "login", "weather", "--no-wait", ...T]);
+    expect(text()).toContain("it goes to auth.example.test");
+    outputs.length = 0;
+    handlers["POST /claude-ext/servers/:name/sign-in"] = () => ({ ...ANSWERS["POST /claude-ext/servers/:name/sign-in"], authUrl: MISLEADING });
+    await cli(["mcp", "login", "weather", ...T]);
+    const said = [...outputs, ...errors].join("\n");
+    expect(said).not.toContain("accounts.example.com");
+    expect(said).toContain("user name or a password");
+    expect(said).toContain("mcp login weather --cancel");
+    expect(slept).toEqual([]);
+    expect(process.exitCode).toBe(1);
+    // --json prints the route's body as it is.
+    printed.length = 0;
+    await cli(["mcp", "login", "weather", "--no-wait", ...T], { json: true });
+    expect(printed).toEqual([{ ...ANSWERS["POST /claude-ext/servers/:name/sign-in"], authUrl: MISLEADING }]);
+  });
+
+  test("login: each address of the account's sign-in goes the same way", async () => {
+    handlers["POST /claude-ext/account/sign-in"] = () => ({ automaticUrl: MISLEADING, manualUrl: "https://auth.example.test/manual" });
+    await cli(["login", "--no-wait", ...H]);
+    expect(text()).not.toContain("accounts.example.com");
+    expect(text()).toContain("user name or a password");
+    expect(text()).toContain("it goes to auth.example.test");
+  });
+});
+
+describe("the stack line of a confirmation says what the core will do", () => {
+  const STACK = { writeAccount: "first", members: ["first", "claude-code"], mirrorsSettings: true };
+  const SAFE = { ...STACK, mirrorsSettings: false };
+  const withStack = (stack: typeof STACK) => {
+    handlers["GET /claude-ext/servers"] = () => servers([row({}), row({ name: "mine", own: true })], { context: { ...CONTEXT, stack } });
+    handlers["GET /claude-ext/hooks"] = () => ({ ...ANSWERS["GET /claude-ext/hooks"], context: { ...CONTEXT, stack }, hooks: [HOOK, { ...HOOK, source: "own", sourceLabel: "Only Work account", config: { type: "command", command: "mine" } }] });
+  };
+  const said = async (args: string[], stdin?: string) => {
+    outputs.length = 0;
+    await cli([...args, ...T], { ...(stdin === undefined ? {} : { stdin }), answers: [false] });
+    return outputs.find((l) => l.startsWith("  stack")) ?? null;
+  };
+
+  test("an own entry is changed on that account only", async () => {
+    withStack(STACK);
+    expect(await said(["mcp", "edit", "mine", "-"], JSON.stringify(DEFINITION))).toBe("  stack    the change is made on Work account only: it is this account's own entry, which no copy reaches");
+    const own = { ...HOOK, source: "own" as const, sourceLabel: "Only Work account", config: { type: "command", command: "mine" } };
+    expect(await said(["hooks", "edit", hookId(own), "-"], JSON.stringify(HOOK_JSON))).toBe("  stack    the change is made on Work account only: it is this account's own entry, which no copy reaches");
+  });
+
+  test("a repository's file is no account's", async () => {
+    withStack(STACK);
+    const repository = "  stack    it is kept in the repository, which every account of the stack reads";
+    expect(await said(["hooks", "add", "-", "--scope", "project"], JSON.stringify(HOOK_JSON))).toBe(repository);
+    expect(await said(["hooks", "add", "-", "--scope", "local"], JSON.stringify(HOOK_JSON))).toBe(repository);
+    expect(await said(["mcp", "add-json", "weather", "-", "--scope", "project"], JSON.stringify(DEFINITION))).toBe(repository);
+    expect(await said(["skills", "import", "/skills/release", "--scope", "project"])).toBe(repository);
+    // A server of "Only me" is kept in the account's own file, and a plugin is installed in the account whatever its scope.
+    expect(await said(["mcp", "add-json", "weather", "-", "--scope", "local"], JSON.stringify(DEFINITION))).toBe("  stack    the change is made on First account and copied to the others");
+    expect(await said(["plugin", "install", "lint@tools", "--scope", "project"])).toBe("  stack    the change is made on First account and copied to the others");
+  });
+
+  test("a stack that does not copy rules, folders and hooks says so, and that the asked account does not get it", async () => {
+    withStack(SAFE);
+    expect(await said(["hooks", "add", "-"], JSON.stringify(HOOK_JSON))).toBe("  stack    the change is made on First account only, because this stack does not copy rules, folders and hooks; Work account does not get it");
+    // Servers, plugins and skills are copied in both modes.
+    expect(await said(["mcp", "add-json", "weather", "-"], JSON.stringify(DEFINITION))).toBe("  stack    the change is made on First account and copied to the others");
+    expect(await said(["skills", "import", "/skills/release"])).toBe("  stack    the change is made on First account and copied to the others");
+  });
+
+  test("hooks edit says it too", async () => {
+    withStack(STACK);
+    expect(await said(["hooks", "edit", hookId(HOOK), "-"], JSON.stringify(HOOK_JSON))).toBe("  stack    the change is made on First account and copied to the others");
+  });
+});
+
+describe("what --yes accepts is printed, to stderr under --json", () => {
+  const LIST = [{ harnessId: "second", label: "Second account", kind: "rule", text: "deny Bash(rm:*)" }];
+
+  test("a stack's list of what the copy replaces", async () => {
+    handlers["POST /claude-ext/rules"] = () =>
+      new URL(`http://x${changes().at(-1)!.url.split(" ")[1]}`).searchParams.get(ACCEPT_REPLACE_PARAM) === "A1"
+        ? SETTINGS
+        : refuse(409, { error: "It would replace what only Second account has.", code: "ext-stack-replaces", replaces: LIST, accept: "A1" });
+    await cli(["permissions", "add", "allow", "WebFetch", ...T, "--yes"], { json: true });
+    expect(printed).toEqual([SETTINGS]);
+    expect(errors.join("\n")).toContain("deny Bash(rm:*)");
+    expect(outputs).toEqual([]);
+  });
+
+  test("a command a plugin asked to run", async () => {
+    handlers["POST /claude-ext/plugins/install"] = ({ body }) =>
+      (body as { acceptCommand?: string }).acceptCommand === "h1" ? ANSWERS["POST /claude-ext/plugins/install"] : refuse(409, { error: "It runs a command", code: "ext-confirm-command", command: "make install-it", hash: "h1" });
+    await cli(["plugin", "install", "lint@tools", ...T, "--yes"], { json: true });
+    expect(printed).toEqual([ANSWERS["POST /claude-ext/plugins/install"]]);
+    expect(errors.join("\n")).toContain("make install-it");
+  });
+});
+
+test("hooks switched off with a count nobody gave say that the organization's may still run", async () => {
+  handlers["GET /claude-ext/hooks"] = () => ({ ...ANSWERS["GET /claude-ext/hooks"], allDisabled: true, managedStillRun: null });
+  await cli(["hooks", "ls", ...T]);
+  expect(text()).toContain("your organization's may still run");
+  expect(text()).not.toContain("none runs");
+  outputs.length = 0;
+  handlers["GET /claude-ext/hooks"] = () => ({ ...ANSWERS["GET /claude-ext/hooks"], allDisabled: true, managedStillRun: 0 });
+  await cli(["hooks", "ls", ...T]);
+  expect(text()).toContain("none runs");
+});
+
+describe("what a change's copy to the stack left out", () => {
+  const KEPT = [{ harnessId: "second", label: "Second account", kind: "plugin", text: "lint@tools switched off" }];
+  const STACKED: ExtContext = { ...CONTEXT, stack: { writeAccount: "claude-code", members: ["claude-code", "second"], mirrorsSettings: true } };
+  const count = (needle: string) => text().split(needle).length - 1;
+
+  test("a plugin, server or skill answer says its note once and what each account kept", async () => {
+    const note = "Second account kept its own lint@tools, so it does not have this change.";
+    handlers["POST /claude-ext/plugins/:id/turn-on"] = () => ({ ...CHANGED, mirrored: false, kept: KEPT, note });
+    await cli(["plugin", "enable", "lint@tools", ...T]);
+    expect(count(note)).toBe(1);
+    expect(text()).toContain("Second account kept");
+    expect(text()).toContain("lint@tools switched off");
+    outputs.length = 0;
+    handlers["POST /claude-ext/skills"] = () => ({ ...CHANGED, name: "release", path: "/skills/release", mirrored: false, kept: KEPT, note });
+    await cli(["skills", "create", "release", "--description", "Cuts a release", "-", ...T], { stdin: "Do it.\n" });
+    expect(count(note)).toBe(1);
+    expect(text()).toContain("lint@tools switched off");
+  });
+
+  test("one that was not copied and says nothing more is still said", async () => {
+    handlers["DELETE /claude-ext/servers/:name"] = () => ({ ...CHANGED, mirrored: false });
+    await cli(["mcp", "rm", "weather", ...T]);
+    expect(text()).toContain("Not every account of the stack has it now.");
+    outputs.length = 0;
+    handlers["DELETE /claude-ext/servers/:name"] = () => ({ ...CHANGED, mirrored: true });
+    await cli(["mcp", "rm", "weather", ...T]);
+    expect(text()).not.toContain("stack");
+  });
+
+  test("a settings answer whose note says it was not copied is not said twice", async () => {
+    const note = "Copying it to the stack's other accounts did not work this time, so they do not have it yet.";
+    handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], context: STACKED });
+    handlers["POST /claude-ext/rules"] = () => ({ ...SETTINGS, mirrored: false, note });
+    await cli(["permissions", "add", "allow", "WebFetch", ...T]);
+    expect(count(note)).toBe(1);
+    expect(text()).not.toContain("It was not copied");
+    outputs.length = 0;
+    handlers["POST /claude-ext/rules"] = () => ({ ...SETTINGS, mirrored: false, kept: [{ harnessId: "second", label: "Second account", kind: "rule", text: "deny Bash(rm:*)" }] });
+    await cli(["permissions", "add", "allow", "WebFetch", ...T]);
+    expect(text()).toContain("deny Bash(rm:*)");
+    expect(text()).not.toContain("It was not copied");
+  });
+
+  test("undo says what its answer says", async () => {
+    handlers["POST /claude-ext/settings/undo"] = () => ({ ok: true, mirrored: false, note: "The stack's other accounts keep the change." });
+    await cli(["undo", "bk-1", ...T]);
+    expect(text()).toContain("as it was before that change");
+    expect(text()).toContain("The stack's other accounts keep the change.");
+  });
+});
+
+describe("mcp census hints", () => {
+  test("a running connector picked for several plugin servers offers to show it again for each", async () => {
+    handlers["GET /claude-ext/servers"] = () => servers([
+      row({ name: "Weather", source: "claudeai", sourceLabel: "claude.ai", scope: null, status: "connected", actions: ["clear-pick"], pickedFor: ["plugin:a:api", "plugin:b:api"] }),
+    ]);
+    await cli(["mcp", "ls", ...T]);
+    expect(text()).toContain("agetor claude mcp census --clear --for plugin:a:api --task abcdefgh");
+    expect(text()).toContain("agetor claude mcp census --clear --for plugin:b:api --task abcdefgh");
+  });
+});
+
+describe("mcp add-json with several servers, round 2", () => {
+  const SERVERS = { mcpServers: { alpha: { command: "node", args: ["a.js"] }, beta: { type: "http", url: "https://beta.example.test/mcp" } } };
+  const LIST = [{ harnessId: "second", label: "Second account", kind: "server", text: "beta" }];
+
+  test("the document and the text are about every request, not the last one", async () => {
+    handlers["POST /claude-ext/servers"] = ({ body }) => (body as { name: string }).name === "alpha"
+      ? { ...CHANGED, added: ["alpha"], failed: [], mirrored: false, note: "Second account kept its own alpha." }
+      : { ...CHANGED, added: ["beta"], failed: [], mirrored: true };
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ ...CHANGED, added: ["alpha", "beta"], failed: [], mirrored: false, note: "Second account kept its own alpha." }]);
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS) });
+    expect(text()).toContain("Second account kept its own alpha.");
+  });
+
+  test("a failure keeps the list the stack asked about, and its accept", async () => {
+    // --yes gives up on a list that never stops changing: the last one is what the document says.
+    handlers["POST /claude-ext/servers"] = ({ body, nth }) => (body as { name: string }).name === "alpha"
+      ? { ...CHANGED, added: ["alpha"], failed: [] }
+      : refuse(409, { error: "It would replace what only Second account has.", code: "ext-stack-replaces", replaces: LIST, accept: `A${nth}` });
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ added: ["alpha"], failed: [{ name: "beta", error: "It would replace what only Second account has.", code: "ext-stack-replaces", replaces: LIST, accept: "A5" }], notTried: [] }]);
+  });
+
+  test("with --json the first one failing is the same document too", async () => {
+    handlers["POST /claude-ext/servers"] = () => refuse(502, { error: "Claude refused it", code: "ext-claude-failed" });
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ added: [], failed: [{ name: "alpha", error: "Claude refused it", code: "ext-claude-failed" }], notTried: ["beta"] }]);
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("after --yes gave up", () => {
+  test("the advice is not to run it again with --yes", async () => {
+    handlers["POST /claude-ext/rules"] = ({ nth }) => refuse(409, { error: "It would replace what only Second account has.", code: "ext-stack-replaces", replaces: [{ harnessId: "second", label: "Second account", kind: "rule", text: "deny x" }], accept: `A${nth}` });
+    await cli(["permissions", "add", "allow", "WebFetch", ...T, "--yes"]);
+    expect(errors.join("\n")).not.toContain("Run it again with --yes");
+    expect(errors.join("\n")).toContain("Nothing was changed");
+    errors.length = 0;
+    handlers["POST /claude-ext/plugins/install"] = ({ nth }) => refuse(409, { error: "It runs a command", code: "ext-confirm-command", command: `make step-${nth}`, hash: `h${nth}` });
+    await cli(["plugin", "install", "lint@tools", ...T, "--yes"]);
+    expect(errors.join("\n")).not.toContain("Run it again with --yes");
+    expect(errors.join("\n")).toContain("make step-4");
+  });
 });

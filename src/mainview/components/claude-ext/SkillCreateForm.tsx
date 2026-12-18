@@ -7,7 +7,19 @@ import { api } from "@/lib/api";
 import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt } from "@/lib/claude-ext-store";
 import { allowedScopes } from "@/lib/claude-ext-view";
 import type { ExtConfigScope, ExtContext, ExtScope, SkillScope } from "../../../shared/claude-ext.ts";
-import { BUSY_BUTTON_CLASS, errorText, failureTitle, leftToDo, readErrorText, revealPath, settingsFileOf, toastFailure, useMountedRef } from "./common.tsx";
+import {
+  BUSY_BUTTON_CLASS,
+  changeToast,
+  errorText,
+  failureTitle,
+  readErrorText,
+  revealPath,
+  settingsFileOf,
+  subjectText,
+  toastFailure,
+  useMountedRef,
+  type ChangeSubject,
+} from "./common.tsx";
 import { ExtCodeField, ExtTextField } from "./fields.tsx";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
 
@@ -28,8 +40,18 @@ export function TurnOpenNote({ context }: { context: Pick<ExtContext, "turnOpen"
   ) : null;
 }
 
-/** Why a request failed. One that only `looked` changed nothing, so its title holds also when the answer was lost. */
-export function SkillErrorNotice({ error, title, looked, action, testId }: { error: unknown; title: string; looked?: boolean; action?: ReactNode; testId: string }) {
+/**
+ * Why a request failed. One that only `looked` changed nothing, so its title holds also when the answer was lost; for a change,
+ * `subject` names what it was about when nobody knows whether it was made.
+ */
+export function SkillErrorNotice({ error, title, looked, subject, action, testId }: {
+  error: unknown;
+  title: string;
+  looked?: boolean;
+  subject?: ChangeSubject;
+  action?: ReactNode;
+  testId: string;
+}) {
   const path = settingsFileOf(error);
   return (
     <Notice
@@ -45,7 +67,7 @@ export function SkillErrorNotice({ error, title, looked, action, testId }: { err
         ) : undefined)
       }
     >
-      <p className="font-medium">{looked ? title : failureTitle(title, error)}</p>
+      <p className="font-medium">{looked ? title : failureTitle(title, error, subject)}</p>
       <p className="whitespace-pre-line break-words">{looked ? readErrorText(error) : errorText(error)}</p>
     </Notice>
   );
@@ -93,7 +115,8 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
   const [draft, setDraft] = useState<SkillDraft>({ name: "", description: "", body: "" });
   const [where, setWhere] = useState<ExtConfigScope | null>(null);
   const [tried, setTried] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  /** What the last try failed with, and the skill it was for. */
+  const [failure, setFailure] = useState<{ error: unknown; subject: ChangeSubject } | null>(null);
   const mounted = useMountedRef();
   const headingId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
@@ -112,20 +135,19 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
       (wrong.name ? nameRef : descriptionRef).current?.focus();
       return;
     }
-    setError(null);
+    setFailure(null);
     const body = { name: draft.name.trim(), description: draft.description.trim(), body: draft.body, scope: skillScopeChoice(where, allowed) };
+    const subject = { what: `The skill ${subjectText(body.name)}`, done: "created" };
     try {
       const made = await runClaudeExtAction({ scope, key: CREATE_KEY, run: () => api.createClaudeExtSkill(scope, body) });
-      toast.success(`Created the skill ${made.name}`, {
-        description: leftToDo(made),
-        action: { label: "Open", onClick: () => void revealPath(made.path) },
-      });
+      const { kind, ...told } = changeToast(made);
+      toast[kind](`Created the skill ${made.name}`, { ...told, action: { label: "Open", onClick: () => void revealPath(made.path) } });
       if (mounted.current) onClose();
     } catch (err) {
       // "Cancel" to what the stack's other accounts would lose: nothing was written, as the user chose.
       if (isClaudeExtDeclined(err)) return;
-      if (mounted.current) setError(err);
-      else toastFailure(`Couldn't create the skill ${body.name}`, err);
+      if (mounted.current) setFailure({ error: err, subject });
+      else toastFailure(`Couldn't create the skill ${body.name}`, err, undefined, subject);
     }
   }
 
@@ -165,7 +187,9 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
         testId="claude-ext-skills-create-body"
       />
       <ScopePicker value={where} onChange={setWhere} allowed={allowed} testId="claude-ext-skills-create-scope" />
-      {error != null ? <SkillErrorNotice error={error} title="The skill was not created" testId="claude-ext-skills-create-error" /> : null}
+      {failure !== null ? (
+        <SkillErrorNotice error={failure.error} title="The skill was not created" subject={failure.subject} testId="claude-ext-skills-create-error" />
+      ) : null}
       <TurnOpenNote context={context} />
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" size="sm" variant="outline" onClick={onClose} data-testid="claude-ext-skills-create-cancel">

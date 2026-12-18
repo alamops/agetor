@@ -13,7 +13,7 @@ import { __forTest, answerClaudeExtReplace, getClaudeExtState, type ClaudeExtRea
 import { ApiTransitError } from "@/lib/net-retry";
 import { mount as mountScreen, until as happens, type Screen } from "./servers-test-host.ts";
 import { __skillImportsForTest } from "./SkillImportFlow.tsx";
-import { filterSkills, SkillRowView, SkillsTab, stackSwitchNote, useSkillSwitches, type SkillRowViewProps } from "./SkillsTab.tsx";
+import { filterSkills, SkillRowView, SkillsTab, skillRowKeys, stackSwitchNote, useSkillSwitches, type SkillRowViewProps } from "./SkillsTab.tsx";
 
 const TASK: ExtScope = { task: "t1" };
 const context = (over: Partial<ExtContext> = {}): ExtContext => ({
@@ -344,7 +344,7 @@ describe("switching a skill", () => {
   });
 
   test("the toast of a switch the asked account does not hold yet stays until it is closed, with what else is left to do", async () => {
-    setState.mockImplementation(async () => stored({ mirrored: false, writeAccount: "h0", note: "Another file decides" }));
+    setState.mockImplementation(async () => stored({ mirrored: false, writeAccount: "h0" }));
     const reads: (() => void)[] = [];
     let hook!: ReturnType<typeof useSkillSwitches>;
     function Probe() {
@@ -358,9 +358,31 @@ describe("switching a skill", () => {
     await done;
     const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number }];
     expect(title).toBe("notes was switched to “Off”, but not yet on every account");
-    expect(options.description).toBe("It changed on Main, the stack’s first account. Claude and the stack’s other accounts do not have it yet. Another file decides");
+    expect(options.description).toBe("It changed on Main, the stack’s first account. Claude and the stack’s other accounts do not have it yet.");
     expect(options.duration).toBe(Infinity);
     app.unmount();
+  });
+
+  test("a switch the stack's copy did not bring everywhere says it once, in the core's words when it gave some", async () => {
+    const note = "Backup did not get it: it kept its own switch of notes.";
+    const kept = [{ harnessId: "h2", label: "Backup", kind: "skill" as const, text: "notes" }];
+    for (const [answer, said] of [
+      [stored({ mirrored: false, writeAccount: "h1", kept, note }), note],
+      // No sentence from the core: the tab's own, with what was kept.
+      [stored({ mirrored: false, writeAccount: "h1", kept }), "It changed on Claude. The stack’s other accounts do not have it yet. Backup kept its own skill notes."],
+    ] as const) {
+      toasts.warning.mockClear();
+      setState.mockImplementation(async () => answer);
+      const t = mount(skill());
+      const done = t.choose("off");
+      await until(() => t.reads.length === 1);
+      t.reads[0]!();
+      await done;
+      const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number }];
+      expect(title).toBe("notes was switched to “Off”, but not yet on every account");
+      expect(options).toMatchObject({ description: said, duration: Infinity });
+      t.app.unmount();
+    }
   });
 
   test("a switch the user declined, for what the stack's other accounts would lose, is not told", async () => {
@@ -393,6 +415,19 @@ describe("switching a skill", () => {
     await done;
     expect(toasts.warning.mock.calls[0]?.[1]).toMatchObject({ description: "Another file decides" });
     t.app.unmount();
+  });
+});
+
+describe("the rows' keys", () => {
+  test("say what a row is, so a row keeps its key when one above it leaves the list", () => {
+    const mine = skill({ name: "notes", source: "user", sourceLabel: "All my projects" });
+    const theirs = skill({ name: "notes", source: "project", sourceLabel: "This repository", path: "/repo/.claude/skills/notes" });
+    const other = skill({ name: "alpha", path: "/home/me/.claude/skills/alpha" });
+    const all = skillRowKeys([other, mine, theirs]);
+    expect(new Set(all).size).toBe(3);
+    // The search took away the rows above: the one left keeps its key.
+    expect(skillRowKeys([theirs])).toEqual([all[2]!]);
+    expect(skillRowKeys([mine, theirs])).toEqual([all[1]!, all[2]!]);
   });
 });
 
@@ -437,7 +472,7 @@ describe("the mounted tab", () => {
     setState.mockImplementation(() => Promise.reject(new ApiTransitError("in transit")));
     await s.press("claude-ext-skills-state-notes-off");
     await happens("it was told", () => toasts.error.mock.calls.length === 1);
-    expect(titles("error")).toEqual(["Agetor does not know whether this was done"]);
+    expect(titles("error")).toEqual(["The skill notes may or may not have been switched to “Off”."]);
   });
 
   test("Open shows the folder of its row", async () => {
@@ -456,7 +491,7 @@ describe("the mounted tab", () => {
     spies.reload.mockImplementation(() => Promise.reject(new ApiTransitError("in transit")));
     await s.press("claude-ext-skills-reload");
     await happens("the lost answer was told", () => toasts.error.mock.calls.length === 2);
-    expect(titles("error")).toEqual(["Couldn't reload the skills", "Agetor does not know whether this was done"]);
+    expect(titles("error")).toEqual(["Couldn't reload the skills", "The skills may or may not have been reloaded."]);
   });
 
   for (const [picked, scope] of [[null, "user"], ["project", "project"]] as const) {
@@ -470,7 +505,7 @@ describe("the mounted tab", () => {
       await s.type("claude-ext-skills-import-folder", "/src/notes");
       await s.submit("claude-ext-skills-import-form");
       await happens("the files are shown", () => s.has("claude-ext-skills-import-review"));
-      expect(spies.preview.mock.calls).toEqual([[TASK, { path: "/src/notes" }]]);
+      expect(spies.preview.mock.calls).toEqual([[TASK, { path: "/src/notes" }, { signal: expect.any(AbortSignal) }]]);
       if (picked) await s.press(`claude-ext-skills-import-scope-${picked}`);
       expect(spies.install).not.toHaveBeenCalled();
       await s.press("claude-ext-skills-import-submit");
@@ -502,6 +537,6 @@ describe("the mounted tab", () => {
     await s.unmount();
     fail(new ApiTransitError("in transit"));
     await happens("it was told", () => toasts.error.mock.calls.length === 1);
-    expect(titles("error")).toEqual(["Agetor does not know whether this was done"]);
+    expect(titles("error")).toEqual(["The skill kit may or may not have been created."]);
   });
 });

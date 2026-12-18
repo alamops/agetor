@@ -8,6 +8,7 @@ import { Picker } from "@/components/ui/picker";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { PluginOption, PluginOptionValue } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
+import { subjectText } from "./common.tsx";
 import { ExtSecretField, ExtTextField } from "./fields.tsx";
 import { RequestError } from "./ServerForm.tsx";
 
@@ -132,7 +133,9 @@ export function PluginOptionsBody({ id, options, saving, error, onSave, onReadAg
           disabled={saving}
         />
       ))}
-      {error != null ? <RequestError title="The options were not saved" error={error} testId="claude-ext-plugins-options-error" /> : null}
+      {error != null ? (
+        <RequestError title="The options were not saved" error={error} subject={{ what: `The options of “${subjectText(id)}”`, done: "saved" }} testId="claude-ext-plugins-options-error" />
+      ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {rows.length > 0 ? (
           <p role="status" className="min-w-0 flex-1 text-2xs text-muted-foreground">

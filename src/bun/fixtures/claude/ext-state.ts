@@ -317,9 +317,10 @@ export function settingsFiles(cwd: string, sources: readonly Scope[] = SCOPES, r
   const files: Array<[Scope, SettingsSource, string]> = [
     ["user", "userSettings", settingsPath("user", cwd)],
     ["project", "projectSettings", settingsPath("project", cwd)],
-    // F20: a worktree session reads the main checkout's local file too.
-    ["local", "localSettings", settingsPath("local", repoOf(cwd).main)],
+    // F20: a session in a worktree, or in a sub-folder, reads the main checkout's local file too. Measured on claude 2.1.352
+    // (R2-S12): the main checkout's wins a key both set, so it comes after the folder's own.
     ["local", "localSettings", settingsPath("local", cwd)],
+    ["local", "localSettings", settingsPath("local", repoOf(cwd).main)],
   ];
   const seen = new Set<string>();
   return files.flatMap(([scope, source, file]) => {
@@ -465,14 +466,28 @@ function readSkillFolder(dir: string, prefix: string, source: string): Obj[] {
   });
 }
 
-/** The skills of a session in `cwd`, with the state `skillOverrides` gives each (F17, F19). */
+/**
+ * The folders whose `.claude/skills` a session in `cwd` loads, nearest first. Measured on claude 2.1.352 (R2-S11): up to the
+ * checkout's top level in a repository; outside one up to the disk's root, but not the home folder or above it.
+ */
+function skillFolders(cwd: string): string[] {
+  const repo = repoOf(cwd);
+  if (repo.git) return chain(cwd).filter((d) => d === repo.top || d.startsWith(`${repo.top}${path.sep}`));
+  const home = process.env.HOME ? realpath(process.env.HOME) : null;
+  const out: string[] = [];
+  for (const d of chain(cwd)) {
+    if (d === home) break;
+    out.push(d);
+  }
+  return out;
+}
+
+/** The skills of a session in `cwd`, with the state `skillOverrides` gives each (F17, F19). Sources as claude 2.1.352 names them. */
 export function skillRows(cwd: string, sources: readonly Scope[], argv: readonly string[]): Obj[] {
   const overrides = Object.assign({}, ...settingsFiles(cwd, sources).map((f) => obj(f.json.skillOverrides))) as Obj;
-  const repo = repoOf(cwd);
-  const folders = chain(cwd).filter((d) => repo.git ? d === repo.top || d.startsWith(`${repo.top}${path.sep}`) : d === repo.top);
   const found = [
-    ...(sources.includes("user") ? readSkillFolder(path.join(configDir(), "skills"), "", "userSettings") : []),
-    ...(sources.includes("project") ? folders.flatMap((d) => readSkillFolder(path.join(d, ".claude", "skills"), "", "projectSettings")) : []),
+    ...(sources.includes("user") ? readSkillFolder(path.join(configDir(), "skills"), "", "user") : []),
+    ...(sources.includes("project") ? skillFolders(cwd).flatMap((d) => readSkillFolder(path.join(d, ".claude", "skills"), "", "project")) : []),
     ...activePlugins(cwd, sources, argv).flatMap((p) => readSkillFolder(path.join(p.installPath, "skills"), `${p.name}:`, "plugin")),
     ...(readSeed().skills ?? []).map((s) => ({ display_name: s.name, description: "", source: "bundled", tokens: 10, ...s })),
   ];
@@ -1250,9 +1265,14 @@ export class ExtSession {
   private permissionRules(): Obj {
     const files = this.ruleFiles();
     const layers: Array<{ source: string; json: Obj }> = [...files, { source: "flagSettings", json: this.flag }];
-    const rules = layers.flatMap(({ source, json }) =>
+    // The two local files are one source: their rules are listed per behavior, the folder's own first. Measured on claude 2.1.352
+    // (R2-S12): `ask` of both, then `deny` of both, the worktree's before the main checkout's.
+    const sources = [...new Set(layers.map((l) => l.source))];
+    const rules = sources.flatMap((source) =>
       (["allow", "ask", "deny"] as const).flatMap((behavior) =>
-        strings(obj(json.permissions)[behavior]).map((rule) => ({ behavior, source, rule, description: describeRule(rule), editability: source === "flagSettings" ? "readonly" : "persistent" })),
+        layers.filter((l) => l.source === source).flatMap(({ json }) =>
+          strings(obj(json.permissions)[behavior]).map((rule) => ({ behavior, source, rule, description: describeRule(rule), editability: source === "flagSettings" ? "readonly" : "persistent" })),
+        ),
       ),
     );
     // F16: a folder from the user's settings is reported as `localSettings` too, so its real file cannot be told here.

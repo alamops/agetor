@@ -12,7 +12,7 @@ import { __clearDisclaimedJsonCacheForTest } from "./discovery-fs.ts";
 // pattern as harnesses.test.ts). Without this, this file (or whichever file
 // `bun test` loads first) can silently open the real ~/.agetor-dev database.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-commands-db-"));
-const { createRepoKeyCache, listAvailableCommands, listAgentCapabilities, OPENCODE_USER_SKILL_DIRS, stripJsonc, parseJsonc } = await import("./commands.ts");
+const { claudeSkillFolders, createRepoKeyCache, listAvailableCommands, listAgentCapabilities, listClaudeProjectEntries, OPENCODE_USER_SKILL_DIRS, stripJsonc, parseJsonc } = await import("./commands.ts");
 
 /** Discover just the extension list via the production path (the picker uses
  *  `listAgentCapabilities`; this keeps the extension assertions pointed at it). */
@@ -1885,5 +1885,161 @@ describe("a task with several repositories", () => {
     writeCmd(path.join(repo, ".codex", "prompts"), "ship.md", "Ship it");
     const { commands } = await listAgentCapabilities({ agent: "codex", workdir: repo, sessionRoot: ws });
     expect(commands.map((c) => c.name)).toContain("/ship");
+  });
+});
+
+describe("claude: the folders a session loads skills and commands from (R2-S11)", () => {
+  function git(cwd: string, ...args: string[]) {
+    const res = Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${res.stderr.toString()}`);
+  }
+  const skill = (folder: string, name: string, description: string) =>
+    writeCmd(path.join(folder, ".claude", "skills", name), "SKILL.md", `---\nname: ${name}\ndescription: ${description}\n---\nDo it.\n`);
+  const command = (folder: string, name: string, description: string) =>
+    writeCmd(path.join(folder, ".claude", "commands"), `${name}.md`, `---\ndescription: ${description}\n---\nDo it.\n`);
+
+  /** `base/above/repo` with a sub-folder `pkg/deep`, each folder with a skill and a command of its own, and two shared names. */
+  function layout() {
+    const base = realpathSync.native(mkdtempSync(path.join(tmpRoot, "skill-folders-")));
+    const above = path.join(base, "above");
+    const repo = path.join(above, "repo");
+    const pkg = path.join(repo, "pkg");
+    const deep = path.join(pkg, "deep");
+    const home = path.join(base, "home");
+    mkdirSync(deep, { recursive: true });
+    mkdirSync(home);
+    git(repo, "init", "-q");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    skill(above, "above-skill", "above");
+    skill(repo, "root-skill", "root");
+    command(repo, "root-cmd", "root");
+    skill(pkg, "pkg-skill", "pkg");
+    command(pkg, "pkg-cmd", "pkg");
+    skill(deep, "deep-skill", "deep");
+    // The nearest of one name runs; a skill is taken before a command of its name, wherever each is.
+    skill(repo, "dup", "from-root");
+    skill(pkg, "dup", "from-pkg");
+    skill(repo, "mix", "skill-at-root");
+    command(pkg, "mix", "command-at-pkg");
+    return { base, above, repo, pkg, deep, home };
+  }
+  const projectRows = (rows: Awaited<ReturnType<typeof listAvailableCommands>>) =>
+    rows.filter((c) => c.source === "project").map((c) => `${c.name} ${c.kind} ${c.description}`);
+  const PKG_SESSION = [
+    "/dup skill from-pkg", "/mix skill skill-at-root", "/pkg-cmd command pkg", "/pkg-skill skill pkg", "/root-cmd command root", "/root-skill skill root",
+  ];
+
+  for (const disclaimed of process.platform === "darwin" ? [false, true] : [false]) {
+    test(`a session in a sub-folder: its folder and every parent up to the checkout's top level, the nearest first (disclaimed: ${disclaimed})`, async () => {
+      const { base, pkg, home } = layout();
+      const run = async () => projectRows(await listAvailableCommands({ agent: "claude-code", workdir: pkg, harnessEnv: { HOME: home } }));
+      if (!disclaimed) {
+        expect(await run()).toEqual(PKG_SESSION);
+        return;
+      }
+      await throughDisclaimedChild(base, async () => {
+        expect(await run()).toEqual(PKG_SESSION);
+      });
+    });
+  }
+
+  test("the top level loads its own only, and a deeper folder every one between", async () => {
+    const { repo, deep, home } = layout();
+    expect(projectRows(await listAvailableCommands({ agent: "claude-code", workdir: repo, harnessEnv: { HOME: home } }))).toEqual([
+      "/dup skill from-root", "/mix skill skill-at-root", "/root-cmd command root", "/root-skill skill root",
+    ]);
+    expect(projectRows(await listAvailableCommands({ agent: "claude-code", workdir: deep, harnessEnv: { HOME: home } }))).toEqual([
+      "/deep-skill skill deep", ...PKG_SESSION,
+    ].sort());
+  });
+
+  test("a worktree's sub-folder loads up to the worktree's top level, never the main checkout's", async () => {
+    const { base, repo, home } = layout();
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "skills");
+    const wt = path.join(base, "wt");
+    git(repo, "worktree", "add", "-q", "-b", "side", wt);
+    skill(repo, "main-only", "not committed");
+    skill(wt, "wt-top", "worktree");
+    expect(projectRows(await listAvailableCommands({ agent: "claude-code", workdir: path.join(wt, "pkg"), harnessEnv: { HOME: home } }))).toEqual(
+      [...PKG_SESSION, "/wt-top skill worktree"].sort(),
+    );
+  });
+
+  test("at a ref, the sub-folder's committed skills and commands are read from the ref, with its settings", async () => {
+    const { repo, pkg, home } = layout();
+    writeFileSync(path.join(pkg, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: {} }));
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "skills");
+    git(repo, "branch", "side");
+    skill(pkg, "uncommitted", "not on the ref");
+    expect(projectRows(await listAvailableCommands({ agent: "claude-code", workdir: pkg, branch: "side", harnessEnv: { HOME: home } }))).toEqual(PKG_SESSION);
+  });
+
+  test("a command-line caller's loader reads each folder, so the core reads none of them itself", async () => {
+    const { repo, pkg, deep, home } = layout();
+    const roots: string[] = [];
+    const { diskProjectTree } = await import("./ref-tree.ts");
+    const { commands } = await listAgentCapabilities({
+      agent: "claude-code", workdir: deep, harnessEnv: { HOME: home },
+      projectTreeLoader: async (root, shouldRead) => {
+        roots.push(root);
+        const tree = diskProjectTree(root);
+        return { list: tree.list, read: (rel) => (shouldRead(rel) ? tree.read(rel) : null) };
+      },
+    });
+    expect(projectRows(commands)).toEqual(["/deep-skill skill deep", ...PKG_SESSION].sort());
+    expect(roots.sort()).toEqual([deep, pkg, repo].sort());
+  });
+
+  test("outside a repository: every parent up to the disk's root, but not the home folder or above it", async () => {
+    const base = realpathSync.native(mkdtempSync(path.join(tmpRoot, "no-git-")));
+    const home = path.join(base, "home");
+    const sub = path.join(home, "proj", "sub");
+    mkdirSync(sub, { recursive: true });
+    skill(base, "above-home", "x");
+    skill(home, "in-home", "x");
+    skill(path.join(home, "proj"), "in-proj", "x");
+    skill(sub, "in-sub", "x");
+    const elsewhere = path.join(base, "elsewhere", "a");
+    mkdirSync(elsewhere, { recursive: true });
+    skill(path.join(base, "elsewhere"), "in-elsewhere", "x");
+    const names = async (workdir: string) =>
+      (await listAvailableCommands({ agent: "claude-code", workdir, harnessEnv: { HOME: home } })).filter((c) => c.source === "project").map((c) => c.name);
+    expect(await names(sub)).toEqual(["/in-proj", "/in-sub"]);
+    const outside = await names(elsewhere);
+    expect(outside).toContain("/in-elsewhere");
+    expect(outside).toContain("/above-home");
+    expect(outside).not.toContain("/in-home");
+  });
+
+  test("every entry with where it is, in Claude's order: skills nearest first, then commands nearest first", async () => {
+    const { repo, pkg, home } = layout();
+    writeCmd(path.join(pkg, ".claude", "commands", "ns"), "deeper.md", "nested");
+    const entries = await listClaudeProjectEntries({ workdir: pkg, harnessEnv: { HOME: home } });
+    const expected = [
+      ["dup", "skill", path.join(pkg, ".claude", "skills", "dup")],
+      ["pkg-skill", "skill", path.join(pkg, ".claude", "skills", "pkg-skill")],
+      ["dup", "skill", path.join(repo, ".claude", "skills", "dup")],
+      ["mix", "skill", path.join(repo, ".claude", "skills", "mix")],
+      ["root-skill", "skill", path.join(repo, ".claude", "skills", "root-skill")],
+      ["mix", "command", path.join(pkg, ".claude", "commands", "mix.md")],
+      ["ns:deeper", "command", path.join(pkg, ".claude", "commands", "ns", "deeper.md")],
+      ["pkg-cmd", "command", path.join(pkg, ".claude", "commands", "pkg-cmd.md")],
+      ["root-cmd", "command", path.join(repo, ".claude", "commands", "root-cmd.md")],
+    ];
+    expect(entries.map((e) => [e.name, e.kind, e.path]).sort()).toEqual(expected.sort());
+    // Within one folder the order is the disk's; across folders and kinds it is Claude's.
+    const rank = (e: { kind: string; folder: string }) => (e.kind === "skill" ? 0 : 2) + (e.folder === pkg ? 0 : 1);
+    const ranks = entries.map(rank);
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+  });
+
+  test("claudeSkillFolders: a folder spelled otherwise than its top level gives the top level alone", () => {
+    expect(claudeSkillFolders("/r/a/b", "/r", "/h")).toEqual(["/r/a/b", "/r/a", "/r"]);
+    expect(claudeSkillFolders("/elsewhere/a", "/r", "/h")).toEqual(["/r"]);
+    expect(claudeSkillFolders("/h/p/q", null, "/h")).toEqual(["/h/p/q", "/h/p"]);
+    expect(claudeSkillFolders("/x/y", null, "/h")).toEqual(["/x/y", "/x", "/"]);
+    expect(claudeSkillFolders("/h", "/h", "/h")).toEqual([]);
   });
 });

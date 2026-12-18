@@ -51,7 +51,7 @@ import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.
 import { MarketplacesSection, type MarketplaceBusy } from "./MarketplacesSection.tsx";
 import { PluginInstallConfirm, afterTurnText, type PluginCommand, type PluginContents } from "./PluginInstallConfirm.tsx";
 import { PluginOptionsForm, type PluginOptionsState } from "./PluginOptionsForm.tsx";
-import { APPLY_KEY, ExactText, freeText, leftToDo, readErrorText, RELOAD_KEY, toastFailure } from "./common.tsx";
+import { APPLY_KEY, changeToast, ExactText, freeText, readErrorText, RELOAD_KEY, toastFailure, type ChangeSubject } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ExtTextField } from "./fields.tsx";
 
@@ -73,6 +73,9 @@ const PROGRESS: Record<RowVerb, string> = { update: "Updating…", enable: "Swit
 
 /** A name inside a sentence: whole in the row's tooltip, cut here. */
 const named = (name: string): string => `“${escapeCapped(name, 80)}”`;
+/** "The plugin “notes@acme”", for a change whose outcome nobody knows. */
+const pluginSubject = (id: string, done: string): ChangeSubject => ({ what: `The plugin ${named(id)}`, done });
+const marketplaceSubject = (name: string, done: string): ChangeSubject => ({ what: `The marketplace ${named(name)}`, done });
 /** The plugin's name in its id, which is `<name>@<marketplace>`. */
 const nameOf = (id: string): string => (id.lastIndexOf("@") > 0 ? id.slice(0, id.lastIndexOf("@")) : id);
 
@@ -105,11 +108,12 @@ export function updateTitle(what: string, changed: boolean | undefined): string 
 
 /** How a change that was made is told: what is left to do or to know comes with it, and stays until it is closed. */
 export function changeTold(result: ExtChangeResult & Pick<PluginOptionsSaveResponse, "notSaved">): { kind: "success" | "warning"; description?: string } {
-  const parts = [leftToDo(result)].filter((p) => p !== undefined);
+  const told = changeToast(result);
+  const parts = [told.description].filter((p) => p !== undefined);
   if (result.notSaved?.length) {
     parts.push(`The secret values were not saved on ${result.notSaved.map((a) => `${named(a.label)} (${freeText(a.message)})`).join(", ")}. Save them again from that account.`);
   }
-  return { kind: result.note || result.notSaved?.length ? "warning" : "success", ...(parts.length === 0 ? {} : { description: parts.join("\n") }) };
+  return { kind: told.kind === "warning" || result.notSaved?.length ? "warning" : "success", ...(parts.length === 0 ? {} : { description: parts.join("\n") }) };
 }
 
 /* ── The controller ─────────────────────────────────────────────────────── */
@@ -176,7 +180,9 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
 
   // -- changes and how they are told -------------------------------------------
 
-  const failed = (title: string, error: unknown): void => toastFailure(title, error, { toast, reveal: (path) => api.revealPath({ path }) });
+  /** `subject` names what was changed, for when nobody knows whether it was. */
+  const failed = (title: string, error: unknown, subject: ChangeSubject): void =>
+    toastFailure(title, error, { toast, reveal: (path) => api.revealPath({ path }) }, subject);
 
   function made(title: string, result: ExtChangeResult, options: ToastOptions = {}): void {
     const { kind, description } = changeTold(result);
@@ -208,14 +214,14 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
   // -- the dialogs --------------------------------------------------------------
 
   /**
-   * The dialog, while it is open for this install or update of the plugin in that place (null: any). A plugin can be installed in
-   * two places, so what is asked or answered about one never lands in the question of the other. An install's dialog has no
-   * place until the user picked one.
+   * The dialog, while it is open for this install of the plugin, or this update of it in that place (null: any). A plugin can be
+   * installed in two places, and each has its own Update, so what is asked or answered about one never lands in the question of
+   * the other. An install has one dialog, whatever place it is tried in: the place it shows is the last one tried.
    */
   function commandDialog(kind: CommandDialog["kind"], id: string, at: ExtConfigScope | null): CommandDialog | null {
     const d = state.dialog;
     if (!attached || d === null || d.kind === "options" || d.kind !== kind || d.id !== id) return null;
-    return at === null || d.scope === null || d.scope === at ? d : null;
+    return kind === "install" || at === null || d.scope === null || d.scope === at ? d : null;
   }
   function optionsDialog(id: string): OptionsDialog | null {
     const d = state.dialog;
@@ -229,8 +235,10 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
     reading = mine;
     let outcome: Outcome<T>;
     try {
-      // A closed or newer dialog drops it while it still waits for its turn.
-      outcome = { result: await runClaudeExtAction<T>({ scope, key, readOnly: true, signal: mine.signal, run: () => read(mine.signal) as Promise<ExtReply<T>> }) };
+      // A closed or newer dialog drops it while it still waits for its turn. Once it is sent, the lane's signal ends its request:
+      // the lane aborts it when it gives the look up, and when `mine` (its owner) is aborted.
+      const run = (lane?: AbortSignal): Promise<ExtReply<T>> => read(lane ?? mine.signal) as Promise<ExtReply<T>>;
+      outcome = { result: await runClaudeExtAction<T>({ scope, key, readOnly: true, signal: mine.signal, run }) };
     } catch (error) {
       outcome = { error };
     }
@@ -298,6 +306,7 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
   async function installOrUpdate(kind: CommandDialog["kind"], id: string, at: ExtConfigScope, accept: string | undefined): Promise<void> {
     const key = kind === "install" ? installKey(id) : rowKey("update", { id, scope: at });
     if (busy(key)) return;
+    // Its place is the one tried now, before the change: the answer is matched to the dialog by it.
     const asked = commandDialog(kind, id, at);
     if (asked) set({ dialog: { ...asked, scope: at, error: null } });
     const accepted = accept === undefined ? {} : { acceptCommand: accept };
@@ -311,7 +320,7 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
       const command = done.error instanceof ClaudeExtApiError ? done.error.extra("ext-confirm-command") : null;
       if (command) askCommand(kind, id, at, { command: command.command, hash: command.hash, message: command.error }, asked === null);
       else if (open) set({ dialog: { ...open, error: done.error } });
-      else failed(`Couldn't ${kind} ${named(id)}`, done.error);
+      else failed(`Couldn't ${kind} ${named(id)}`, done.error, pluginSubject(id, kind === "install" ? "installed" : "updated"));
       return;
     }
     if (open) show(null);
@@ -379,9 +388,13 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
       const call = { enable: api.enableClaudeExtPlugin, disable: api.disableClaudeExtPlugin, uninstall: api.uninstallClaudeExtPlugin }[verb];
       const done = await change(rowKey(verb, row), () => call(scope, id, { scope: at }));
       if (!done) return;
-      const words = { enable: ["Switched on", "switch on"], disable: ["Switched off", "switch off"], uninstall: ["Uninstalled", "uninstall"] }[verb];
-      if ("error" in done) failed(`Couldn't ${words[1]} ${named(id)}`, done.error);
-      else made(`${words[0]} ${named(id)}`, done.result);
+      const words = {
+        enable: { made: "Switched on", failed: "switch on", done: "switched on" },
+        disable: { made: "Switched off", failed: "switch off", done: "switched off" },
+        uninstall: { made: "Uninstalled", failed: "uninstall", done: "uninstalled" },
+      }[verb];
+      if ("error" in done) failed(`Couldn't ${words.failed} ${named(id)}`, done.error, pluginSubject(id, words.done));
+      else made(`${words.made} ${named(id)}`, done.result);
     },
     /** `clear`: saved options to take away, secret ones included. */
     async saveOptions(values: Record<string, PluginOptionValue>, clear: readonly string[] = []): Promise<void> {
@@ -394,7 +407,7 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
       const open = optionsDialog(id);
       if ("error" in done) {
         if (open) set({ dialog: { ...open, error: done.error } });
-        else failed(`Couldn't save the options of ${named(id)}`, done.error);
+        else failed(`Couldn't save the options of ${named(id)}`, done.error, { what: `The options of ${named(id)}`, done: "saved" });
         return;
       }
       if (open) show(null);
@@ -414,7 +427,7 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
       if (!done) return;
       if ("error" in done) {
         if (from === "form" && attached && formShown()) set({ addError: done.error });
-        else failed(`Couldn't add the marketplace ${named(source)}`, done.error);
+        else failed(`Couldn't add the marketplace ${named(source)}`, done.error, marketplaceSubject(source, "added"));
         return;
       }
       if (state.source.trim() === source) set({ source: "" });
@@ -425,7 +438,7 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
       if (busy(key)) return;
       const done = await change(key, () => (verb === "update" ? api.updateClaudeExtMarketplace(scope, name) : api.removeClaudeExtMarketplace(scope, name)));
       if (!done) return;
-      if ("error" in done) failed(`Couldn't ${verb} the marketplace ${named(name)}`, done.error);
+      if ("error" in done) failed(`Couldn't ${verb} the marketplace ${named(name)}`, done.error, marketplaceSubject(name, verb === "update" ? "updated" : "removed"));
       // A removal's note is what Claude says it also did: the plugins it uninstalled with it, wherever they were.
       else made(verb === "update" ? updateTitle(`the marketplace ${named(name)}`, done.result.changed) : `Removed the marketplace ${named(name)}`, done.result);
     },
@@ -442,13 +455,15 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
       }
       const held = done.error instanceof ClaudeExtApiError && done.error.code === "ext-held";
       // The tab shows the choice itself.
-      if (!(held && attached)) failed("Couldn't reload", done.error);
+      if (!(held && attached)) failed("Couldn't reload", done.error, { what: "Plugins, skills and MCP servers", done: "reloaded" });
     },
     async apply(mode: SessionApplyRequest["mode"]): Promise<void> {
       if (!("task" in scope) || busy(APPLY_KEY)) return;
       const done = await change(APPLY_KEY, () => api.applyClaudeExtChanges(scope.task, mode));
       if (!done) return;
-      if ("error" in done) return failed("Couldn't apply the waiting changes", done.error);
+      if ("error" in done) {
+        return failed("Couldn't apply the waiting changes", done.error, { what: "The waiting changes", done: mode === "now" ? "applied in this session" : "left to the next session" });
+      }
       if (done.result.held) return;
       made(mode === "now" ? "Applied in this session" : "The waiting changes are left to the next session", done.result);
     },
@@ -622,14 +637,19 @@ export function PluginsView(p: PluginsViewProps) {
   );
 }
 
+/**
+ * `impact` is what Claude said taking the held reload would do: it is about Apply now, which takes every waiting change at once,
+ * not about one of them.
+ */
 function HeldNotice({ count, impact, turnOpen, busy, onApply }: { count: number; impact?: CacheImpact; turnOpen: boolean; busy: boolean; onApply: PluginsViewProps["onApply"] }) {
   const names = (list: string[]): string => list.map(named).join(", ");
   return (
     <Notice tone="warning" role="status" data-testid="claude-ext-plugins-held" className="break-words">
       <p className="font-medium">{count === 1 ? "A change waits" : `${count} changes wait`} for you in this session</p>
       <p>{CONVERSATION_COST_NOTE}</p>
-      {impact && impact.serversAdded.length > 0 ? <p>Servers it adds: {names(impact.serversAdded)}</p> : null}
-      {impact && impact.serversRemoved.length > 0 ? <p>Servers it removes: {names(impact.serversRemoved)}</p> : null}
+      {impact && impact.serversAdded.length > 0 ? <p>Apply now starts the servers {names(impact.serversAdded)}.</p> : null}
+      {impact && impact.serversRemoved.length > 0 ? <p>Apply now stops the servers {names(impact.serversRemoved)}.</p> : null}
+      {impact?.lspToolChange ? <p>Apply now changes the language server tools: {escapeCapped(impact.lspToolChange, 200)}</p> : null}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <Button type="button" size="sm" blocked={busy || turnOpen} onClick={() => onApply("now")} data-testid="claude-ext-plugins-apply-now">{busy ? "Applying…" : "Apply now"}</Button>
         <Button type="button" size="sm" variant="outline" blocked={busy} onClick={() => onApply("next-session")} data-testid="claude-ext-plugins-apply-next">From the next session</Button>
@@ -675,6 +695,9 @@ function About({ row, place }: { row: Pick<AvailablePluginRow, "id" | "name" | "
   );
 }
 
+/** " from acme", for a control's name; nothing when Claude did not say which marketplace. */
+const fromMarketplace = (marketplace: string | null, word = ""): string => (marketplace ? ` from ${word}${escapeControlChars(marketplace)}` : "");
+
 const rowDomId = (row: Pick<PluginRow, "id" | "scope">): string => `claude-ext-plugin-${row.scope}-${row.id}`;
 
 /**
@@ -682,7 +705,8 @@ const rowDomId = (row: Pick<PluginRow, "id" | "scope">): string => `claude-ext-p
  * old state as if nothing were under way.
  */
 function InstalledRow({ row, busy, saving, readOnly, onAct, onOptions }: { row: PluginRow; busy: RowVerb | null; saving: boolean; readOnly: boolean } & Pick<PluginsViewProps, "onAct" | "onOptions">) {
-  const name = `${escapeControlChars(row.name)} (${PLACE_NAME[row.scope]})`;
+  // Two marketplaces can offer a plugin of the same name, and one plugin can be installed in two places.
+  const name = `${escapeControlChars(row.name)}${fromMarketplace(row.marketplace)} (${PLACE_NAME[row.scope]})`;
   const can = (action: PluginRow["actions"][number]): boolean => !readOnly && row.actions.includes(action);
   const off = busy !== null;
   return (
@@ -715,7 +739,17 @@ function AvailableRow({ row, elsewhere, busy, readOnly, onInstall }: { row: Avai
         {away ? <p className="break-words text-2xs text-muted-foreground" data-testid={`claude-ext-plugins-elsewhere-${row.id}`}>{away}</p> : null}
       </div>
       {readOnly ? null : (
-        <Button type="button" size="sm" variant="outline" className="shrink-0" blocked={busy} aria-label={`Install ${escapeControlChars(row.name)}`} onClick={() => onInstall(row.id)} data-testid={`claude-ext-plugins-install-${row.id}`}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0"
+          blocked={busy}
+          // Two marketplaces can offer a plugin of the same name.
+          aria-label={`Install ${escapeControlChars(row.name)}${fromMarketplace(row.marketplace, "the marketplace ")}`}
+          onClick={() => onInstall(row.id)}
+          data-testid={`claude-ext-plugins-install-${row.id}`}
+        >
           {busy ? "Installing…" : "Install…"}
         </Button>
       )}

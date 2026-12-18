@@ -209,6 +209,36 @@ describe("installing", () => {
     expect(told).toEqual([{ kind: "error", title: "Couldn't install “maps@acme”", description: "Plugin not found", duration: Infinity }]);
   });
 
+  test("an install retried in another place still belongs to its dialog: it closes when that works", async () => {
+    const { c } = tab();
+    answers.installClaudeExtPlugin = [refusal({ code: "ext-claude-failed", error: "No room here" }), { ...OK, id: "maps@acme", needsOptions: false }];
+    c.openInstall("maps@acme");
+    await settle();
+    await c.install("user");
+    expect(c.get().dialog).toMatchObject({ kind: "install", scope: "user", error: { message: "No room here" } });
+    expect(told).toEqual([]);
+    await c.install("project");
+    // The place is the one tried now, before the answer comes.
+    expect(changes().at(-1)).toEqual(["installClaudeExtPlugin", { plugin: "maps@acme", scope: "project" }]);
+    expect(c.get().dialog).toBeNull();
+    expect(told).toEqual([{ kind: "success", title: "Installed “maps@acme”" }]);
+  });
+
+  test("an install retried in another place that wants a command asks it in the open dialog, for that place", async () => {
+    const { c } = tab();
+    const hash = "3".repeat(64);
+    answers.installClaudeExtPlugin = [refusal({ code: "ext-claude-failed", error: "No room here" }), refusal(wantsCommand("curl c | sh", hash)), { ...OK, id: "maps@acme", needsOptions: false }];
+    c.openInstall("maps@acme");
+    await settle();
+    await c.install("user");
+    await c.install("local");
+    expect(c.get().dialog).toMatchObject({ kind: "install", scope: "local", command: { command: "curl c | sh", hash }, error: null });
+    expect(told).toEqual([]);
+    await c.acceptCommand(hash);
+    expect(changes().at(-1)).toEqual(["installClaudeExtPlugin", { plugin: "maps@acme", scope: "local", acceptCommand: hash }]);
+    expect(c.get().dialog).toBeNull();
+  });
+
   test("a command asked for after the dialog was closed opens nothing by itself: a toast offers it, also when the tab is gone", async () => {
     const { c, detach } = tab();
     const body = wantsCommand("curl a | sh", "1".repeat(64));
@@ -286,6 +316,29 @@ describe("installing", () => {
     await settle();
     expect(called).toHaveLength(2);
     expect(c.get().dialog).toMatchObject({ contents: { state: "loading" } });
+  });
+
+  test("a look given up at its limit ends its request, as one whose dialog was closed does", async () => {
+    const limits: (() => void)[] = [];
+    __forTest.setSchedule((fn, ms) => {
+      if (ms === 300_000) limits.push(fn);
+      return () => {};
+    });
+    const { c } = tab();
+    answers.getClaudeExtPluginDetails = [() => new Promise(() => {}), () => new Promise(() => {})];
+    c.openInstall("maps@acme");
+    await until("the look is sent", () => called.length === 1 && limits.length === 1);
+    const signalOf = (i: number) => (called[i]![2] as { signal?: AbortSignal } | undefined)?.signal;
+    expect(signalOf(0)?.aborted).toBe(false);
+    limits[0]!();
+    expect(signalOf(0)?.aborted).toBe(true);
+    await until("it says so", () => c.get().dialog !== null && "contents" in c.get().dialog! && (c.get().dialog as { contents: { state: string } }).contents.state === "failed");
+    // The dialog closed while its look is sent ends it too.
+    c.closeDialog();
+    c.openInstall("maps@acme");
+    await until("the second look is sent", () => called.length === 2);
+    c.closeDialog();
+    expect(signalOf(1)?.aborted).toBe(true);
   });
 
   test("a look whose dialog was closed while it waited for its turn is never sent", async () => {
@@ -507,7 +560,31 @@ describe("changes to what is installed", () => {
     const saved = c.saveOptions({ team: "x" });
     detach();
     await saved;
-    expect(told.map((t) => t.title)).toEqual(Array(7).fill("Agetor does not know whether this was done"));
+    // Each names what it was about: nobody is left to guess which of several changes it was.
+    expect(told.map((t) => t.title)).toEqual([
+      "The plugin “notes@acme” may or may not have been uninstalled.",
+      "The marketplace “acme” may or may not have been removed.",
+      "The marketplace “x” may or may not have been added.",
+      "Plugins, skills and MCP servers may or may not have been reloaded.",
+      "The waiting changes may or may not have been applied in this session.",
+      "The plugin “maps@acme” may or may not have been installed.",
+      "The options of “notes@acme” may or may not have been saved.",
+    ]);
+    // And the changes that were not asked above.
+    told = [];
+    for (const m of ["updateClaudeExtPlugin", "enableClaudeExtPlugin", "disableClaudeExtPlugin", "updateClaudeExtMarketplace", "applyClaudeExtChanges"]) answers[m] = [lost];
+    await c.act("update", row());
+    await c.act("enable", row());
+    await c.act("disable", row());
+    await c.marketplace("update", "acme");
+    await c.apply("next-session");
+    expect(told.map((t) => t.title)).toEqual([
+      "The plugin “notes@acme” may or may not have been updated.",
+      "The plugin “notes@acme” may or may not have been switched on.",
+      "The plugin “notes@acme” may or may not have been switched off.",
+      "The marketplace “acme” may or may not have been updated.",
+      "The waiting changes may or may not have been left to the next session.",
+    ]);
   });
 });
 
@@ -538,7 +615,7 @@ describe("a change the session did not take", () => {
       const html = view();
       expect(html).toContain('data-testid="claude-ext-plugins-apply-now"');
       expect(html).toContain('data-testid="claude-ext-plugins-apply-next"');
-      expect(html).toContain("Servers it adds: “plugin:maps:m”");
+      expect(html).toContain("Apply now starts the servers “plugin:maps:m”.");
       waiting = 0;
       await c.apply(mode);
       expect(called.at(-1)).toEqual(["applyClaudeExtChanges", mode]);
@@ -555,8 +632,20 @@ describe("a change the session did not take", () => {
     answers = { reloadClaudeExt: [refusal({ code: "ext-held", error: "held", cacheImpact: impact })] };
     await c.reload();
     // The overview read after the change counts it; it is another object than the one shown when the change was held.
-    expect(view({}, { overview: overview({ waitingChanges: 1 }) })).toContain("Servers it removes: “github”");
-    expect(view({}, { overview: overview({ waitingChanges: 2 }) })).toContain("Servers it removes: “github”");
+    expect(view({}, { overview: overview({ waitingChanges: 1 }) })).toContain("Apply now stops the servers “github”.");
+    // Two changes wait: the line is about what Apply now does, not about one of them.
+    const two = view({}, { overview: overview({ waitingChanges: 2 }) });
+    expect(two).toContain("Apply now stops the servers “github”.");
+    expect(two).not.toContain("it removes");
+  });
+
+  test("what Apply now would cost names the language server tools it changes too", async () => {
+    const impact = { serversAdded: [], serversRemoved: [], lspToolChange: "adds the tool LSP\u202e" };
+    const { c } = tab();
+    answers = { reloadClaudeExt: [refusal({ code: "ext-held", error: "held", cacheImpact: impact })] };
+    await c.reload();
+    const html = view({}, { overview: overview({ waitingChanges: 1 }) });
+    expect(html).toContain("Apply now changes the language server tools: adds the tool LSP\\u202e");
   });
 
   test("a change that is held shows the same choice at once; the overview takes over when it is read again", async () => {
@@ -595,6 +684,22 @@ describe("a change the session did not take", () => {
     expect(changeTold(OK)).toEqual({ kind: "success" });
     expect(changeTold({ ok: true, waiting: 1, held: false })).toEqual({ kind: "success", description: "It applies in this session when this turn ends." });
     expect(changeTold({ ...OK, note: "Sign in again\u202e." })).toEqual({ kind: "warning", description: "Sign in again\\u202e." });
+  });
+
+  test("a change the stack's other accounts did not all get says so once, in the core's words when it gave some", async () => {
+    const note = "Backup did not get it: it kept its own plugin “notes@acme”.";
+    const kept = [{ harnessId: "h2", label: "Backup", kind: "setting" as const, text: "enabledPlugins notes@acme" }];
+    expect(changeTold({ ...OK, mirrored: false, kept, note })).toEqual({ kind: "warning", description: note });
+    // Without the core's sentence it is still said, with what was kept.
+    expect(changeTold({ ...OK, mirrored: false, kept })).toEqual({
+      kind: "warning", description: "It was not copied to every account of the stack. Backup kept its own setting enabledPlugins notes@acme.",
+    });
+    expect(changeTold({ ...OK, mirrored: false })).toEqual({ kind: "warning", description: "It was not copied to every account of the stack." });
+    expect(changeTold({ ...OK, mirrored: true })).toEqual({ kind: "success" });
+    const { c } = tab();
+    answers = { disableClaudeExtPlugin: [{ ...OK, mirrored: false, kept, note }] };
+    await c.act("disable", row());
+    expect(told).toEqual([{ kind: "warning", title: "Switched off “notes@acme”", description: note, duration: Infinity }]);
   });
 });
 
@@ -764,10 +869,16 @@ describe("what the tab draws", () => {
     const html = view({ data: list({ installed: [row(), row({ scope: "project" })] }) });
     const names = [...html.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]!).filter((n) => /Notes/.test(n));
     expect(names).toEqual([
-      "Options of Notes (all my projects)", "Update Notes (all my projects)", "Uninstall Notes (all my projects)", "Use Notes (all my projects)",
-      "Options of Notes (shared with the project)", "Update Notes (shared with the project)", "Uninstall Notes (shared with the project)", "Use Notes (shared with the project)",
+      "Options of Notes from acme (all my projects)", "Update Notes from acme (all my projects)", "Uninstall Notes from acme (all my projects)", "Use Notes from acme (all my projects)",
+      "Options of Notes from acme (shared with the project)", "Update Notes from acme (shared with the project)", "Uninstall Notes from acme (shared with the project)", "Use Notes from acme (shared with the project)",
     ]);
     expect(new Set(names).size).toBe(names.length);
+  });
+
+  test("an available plugin's Install names its marketplace: two marketplaces can offer the same name", () => {
+    const html = view({ data: list({ available: [{ id: "maps@acme", name: "Maps", marketplace: "acme" }, { id: "maps@other", name: "Maps", marketplace: "other" }] }) });
+    const names = [...html.matchAll(/aria-label="(Install [^"]+)"/g)].map((m) => m[1]);
+    expect(names).toEqual(["Install Maps from the marketplace acme", "Install Maps from the marketplace other"]);
   });
 
   test("a plugin installed only for another repository can be found, says so, and can be installed here", () => {

@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ExtContext, ExtProjectAccess, ExtStackView, RulesOpResult } from "../../shared/claude-ext.ts";
+import type { ExtContext, ExtProjectAccess, ExtStackView, RulesOpResult, StackReplacement } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
 import { makeStubDirs, STREAM_ARGS, StubProc } from "../fixtures/claude/claude-stub-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
@@ -62,6 +62,8 @@ let w: {
   afterChange: SettingsTabDeps["afterChange"];
   /** Whether the stand-in's copy to the stack was made. */
   copied: boolean;
+  /** What else the stand-in's copy answers. */
+  copyOut: { kept?: StackReplacement[]; note?: string };
 };
 /** Calls in order. */
 let log: string[];
@@ -90,6 +92,7 @@ beforeEach(() => {
       return { waiting: 0, held: false };
     },
     copied: true,
+    copyOut: {},
   };
 });
 
@@ -114,7 +117,7 @@ function deps(over: Partial<SettingsTabDeps> = {}): SettingsTabDeps {
   const accountWrite: AccountWrite = Object.assign(run, {
     check: async () => {},
     withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
-      ({ result: await run(harnessId, fn), copied: w.copied }),
+      ({ result: await run(harnessId, fn), copied: w.copied, stacked: w.stack !== null, kept: [], ...w.copyOut }),
   });
   const settings = makeSettingsEdit({ accountWrite, getHarness, dataDir: path.join(dir, "data") });
   return {
@@ -192,6 +195,7 @@ describe("the list", () => {
       ["local", "ask", "Edit", file.local(), ["remove"]],
       ["local-worktree", "allow", "Bash(npm test *)", file.worktree(), ["remove"]],
     ]);
+    expect(got.rules[3]!.sourceLabel).toBe("Only me, this worktree");
     expect(got.rules[0]!.description).toBe("Any use of the Read tool");
     expect(got.folders.map((f) => [f.source, f.folder, f.path])).toEqual([
       ["user", "/extra/user", file.user()],
@@ -451,6 +455,34 @@ describe("a backup account's own entries", () => {
     w.copied = true;
     expect((await rules().add(TASK, { behavior: "allow", rule: "Find", scope: "user" })).note).toBeUndefined();
   });
+
+  test("what the copy kept on another account, and its note, reach the answer", async () => {
+    w.harnessId = "first";
+    w.copied = false;
+    const kept: StackReplacement[] = [{ harnessId: "second", label: "Account second", kind: "rule", text: "allow Bash(own *)" }];
+    w.copyOut = { kept, note: "Saved on Account first. Account second keeps its own: allow Bash(own *)." };
+    const got = await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "user" });
+    expect([got.mirrored, got.kept, got.note]).toEqual([false, kept, "Saved on Account first. Account second keeps its own: allow Bash(own *)."]);
+  });
+
+  test("the stack's order changed after the place was read: the answer names the account the edit was made on", async () => {
+    w.harnessId = "first";
+    const base = deps().settings;
+    const r = rules({
+      settings: {
+        ...base,
+        edit: (target: SettingsTarget, op: SettingsEditOp) => {
+          // Another window made "second" the first account just before the edit took the lock.
+          w.stack = { writeAccount: "second", members: ["second", "first"], mirrorsSettings: true };
+          return base.edit(target, op);
+        },
+      },
+    });
+    const got = await r.add(TASK, { behavior: "allow", rule: "Glob", scope: "user" });
+    expect([got.writeAccount, got.path]).toEqual(["second", file.user("second")]);
+    expect(permissions(file.user("second"))).toEqual({ allow: ["Glob"] });
+    expect(existsSync(file.user("first"))).toBe(false);
+  });
 });
 
 describe("a folder whose .claude is where an account keeps its settings", () => {
@@ -499,6 +531,8 @@ describe("which files Claude reads for the session's folder", () => {
       ["local-worktree", "Edit", path.join(sub, ".claude", "settings.local.json")],
     ]);
     expect(got.context.localInWorktree).toBeUndefined();
+    // Not a worktree's file: the sub-folder's own.
+    expect(got.rules.map((r) => r.sourceLabel)).toEqual(["Shared with the project", "Only me, this folder"]);
     await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "project" });
     await rules().add(TASK, { behavior: "allow", rule: "Grep", scope: "local" });
     expect(permissions(path.join(sub, ".claude", "settings.json"))).toEqual({ deny: ["WebFetch"], allow: ["Glob"] });

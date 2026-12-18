@@ -92,7 +92,7 @@ function hooks() {
   const accountWrite: AccountWrite = Object.assign(run, {
     check: async () => {},
     withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
-      ({ result: await run(harnessId, fn), copied: true }),
+      ({ result: await run(harnessId, fn), copied: true, stacked: false, kept: [] }),
   });
   const deps: SettingsTabDeps = {
     settings: makeSettingsEdit({ accountWrite, getHarness, dataDir: path.join(dir, "data") }),

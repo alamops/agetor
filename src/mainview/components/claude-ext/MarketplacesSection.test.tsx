@@ -46,8 +46,9 @@ describe("marketplaces", () => {
     const failed = section({ source: "x", addError: new Error("could not reach x") });
     expect(failed).toMatch(/role="alert"[^>]*>It was not added\. could not reach x</);
     expect(tag(failed, "claude-ext-plugins-marketplace-source")).toContain('aria-invalid="true"');
-    const lost = section({ source: "x", addError: new ApiTransitError("failed in transit") });
-    expect(lost).toContain("does not know whether this was done");
+    // An answer that was lost names the marketplace, in one sentence with one full stop.
+    const lost = section({ source: " acme/plugins ", addError: new ApiTransitError("failed in transit") });
+    expect(lost).toMatch(/role="alert"[^>]*>The marketplace “acme\/plugins” may or may not have been added\. The connection was lost/);
     expect(lost).not.toContain("It was not added");
   });
 

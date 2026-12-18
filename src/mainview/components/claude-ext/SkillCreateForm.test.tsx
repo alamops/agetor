@@ -85,6 +85,11 @@ describe("results and refusals", () => {
     expect(notice(false)).toContain("Agetor does not know whether this was done");
     expect(notice(false)).not.toContain("Not made");
     expect(notice(true)).toContain("Not made");
+    // What it was about is named, when the form says it.
+    const named = renderToStaticMarkup(
+      <SkillErrorNotice error={new ApiTransitError("in transit")} title="Not made" subject={{ what: "The skill kit", done: "created" }} testId="e" />,
+    );
+    expect(named).toContain("The skill kit may or may not have been created.");
   });
 });
 
@@ -121,5 +126,30 @@ describe("a creation the user declined", () => {
     expect(closed).toBe(0);
     expect(create).toHaveBeenCalledTimes(1);
     await s.unmount();
+  });
+});
+
+describe("a creation that was made", () => {
+  test("one the stack's copy did not bring everywhere says so once, in the core's words, and stays until it is closed", async () => {
+    // Its own spies, made and taken back here: the other describe spies on the same method.
+    const create = spyOn(api, "createClaudeExtSkill");
+    const said = { success: spyOn(toast, "success").mockImplementation(() => 0), warning: spyOn(toast, "warning").mockImplementation(() => 0) };
+    const note = "Backup did not get it: it kept its own skill kit.";
+    create.mockReset().mockImplementation(async () => ({
+      ok: true, waiting: 0, held: false, name: "kit", path: "/home/me/.claude/skills/kit", mirrored: false,
+      kept: [{ harnessId: "h2", label: "Backup", kind: "skill", text: "kit" }], note,
+    }));
+    const s = await mount(<SkillCreateForm scope={TASK} context={context()} onClose={() => {}} />);
+    await s.type("claude-ext-skills-create-name", "kit");
+    await s.type("claude-ext-skills-create-description", "Builds kits");
+    await s.submit("claude-ext-skills-create-form");
+    await until("it was told", () => said.warning.mock.calls.length + said.success.mock.calls.length > 0);
+    expect(said.success).not.toHaveBeenCalled();
+    const [title, options] = said.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number; action: { label: string } }];
+    expect(title).toBe("Created the skill kit");
+    expect(options).toMatchObject({ description: note, duration: Infinity, action: { label: "Open" } });
+    await s.unmount();
+    create.mockRestore();
+    for (const spy of Object.values(said)) spy.mockRestore();
   });
 });

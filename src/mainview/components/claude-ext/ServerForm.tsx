@@ -26,14 +26,29 @@ import {
 import { isValidMcpServerName, parseMcpJsonPaste } from "../../../shared/claude-ext-parse.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
-import { BUSY_BUTTON_CLASS, errorText, ExactText, failureTitle, leftToDo, readErrorText, toastFailure, useMountedRef } from "./common.tsx";
+import {
+  BUSY_BUTTON_CLASS,
+  changeToast,
+  errorText,
+  ExactText,
+  failureTitle,
+  readErrorText,
+  subjectText,
+  toastFailure,
+  useMountedRef,
+  type ChangeLeft,
+  type ChangeSubject,
+} from "./common.tsx";
 import { ExtCodeField, ExtSecretField, ExtTextField } from "./fields.tsx";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
 
 /* ── Shared by the forms of the Servers tab ─────────────────────────────── */
 
-/** Why a request failed, in the core's words, with the page it offers instead. `read`: it was no change, so `title` always holds. */
-export function RequestError({ title, error, read, testId }: { title: string; error: unknown; read?: boolean; testId?: string }) {
+/**
+ * Why a request failed, in the core's words, with the page it offers instead. `read`: it was no change, so `title` always holds.
+ * `subject` names what was changed, for when nobody knows whether it was.
+ */
+export function RequestError({ title, error, read, subject, testId }: { title: string; error: unknown; read?: boolean; subject?: ChangeSubject; testId?: string }) {
   const given = error instanceof ClaudeExtApiError ? error.extra("ext-claude-failed")?.link : undefined;
   // Claude's words name the page: where it goes is said beside the button, and an address that hides it is not opened.
   const link = given === undefined ? null : webLinkAddress(given);
@@ -47,7 +62,7 @@ export function RequestError({ title, error, read, testId }: { title: string; er
   };
   return (
     <Notice tone="danger" data-testid={testId}>
-      <p className="break-words font-medium">{read ? title : failureTitle(title, error)}</p>
+      <p className="break-words font-medium">{read ? title : failureTitle(title, error, subject)}</p>
       <p className="whitespace-pre-line break-words">{read ? readErrorText(error) : errorText(error)}</p>
       {link && "url" in link ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -65,36 +80,39 @@ export function RequestError({ title, error, read, testId }: { title: string; er
   );
 }
 
-/** Says a change was made, what running sessions still have to do with it, and what is left for the user to know. */
-export function reportChange(title: string, result: Pick<ExtChangeResult, "waiting" | "held" | "note">): void {
-  const left = leftToDo(result);
-  const description = left === undefined ? undefined : <span className="whitespace-pre-line break-words">{left}</span>;
-  // A note asks for something, so it stays until it was read.
-  if (result.note) toast.warning(title, { description, duration: Infinity });
-  else toast.success(title, { description });
+/**
+ * Says a change was made, what running sessions still have to do with it, and what is left for the user to know. A note, or a
+ * copy that did not reach every account of the stack, is a warning that stays until it was read.
+ */
+export function reportChange(title: string, result: ChangeLeft): void {
+  const { kind, description, ...rest } = changeToast(result);
+  toast[kind](title, { ...rest, ...(description === undefined ? {} : { description: <span className="whitespace-pre-line break-words">{description}</span> }) });
 }
 
 /**
  * One request of a form: its busy state, and the error it ended with. Both the result and the error reach the user when the form
- * is gone by then: `done` gets `mounted: false`, and the error becomes a toast.
+ * is gone by then: `done` gets `mounted: false`, and the error becomes a toast. `subject` names what the request changes, for
+ * when nobody knows whether it did: the one of the request that failed is kept with its error, as `subject`.
  */
-export function useFormRequest(scope: ExtScope, key: string, failure: string) {
-  const [error, setError] = useState<unknown>(null);
+export function useFormRequest(scope: ExtScope, key: string, failure: string, subject?: ChangeSubject) {
+  const [failed, setFailed] = useState<{ error: unknown; subject: ChangeSubject | undefined } | null>(null);
   const mounted = useMountedRef();
   const busy = isClaudeExtBusy(useClaudeExt(), scope, key);
   async function send<T>(run: ClaudeExtAction<T>["run"], done: (result: T, mounted: boolean) => void): Promise<void> {
     if (busy) return;
-    setError(null);
+    setFailed(null);
+    // What was sent, also when the form is edited before the answer comes.
+    const sent = subject;
     try {
       done(await runClaudeExtAction<T>({ scope, key, run }), mounted.current);
     } catch (e) {
       // The user said no to what it would replace on the stack's other accounts: the form stays as it was, with nothing to fix.
       if (isClaudeExtDeclined(e)) return;
-      if (mounted.current) setError(e);
-      else toastFailure(failure, e);
+      if (mounted.current) setFailed({ error: e, subject: sent });
+      else toastFailure(failure, e, undefined, sent);
     }
   }
-  return { busy, error, send };
+  return { busy, error: failed?.error ?? null, subject: failed?.subject, send };
 }
 
 /** The last row of a form. */
@@ -303,8 +321,11 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
   const [errors, setErrors] = useState<ServerFieldErrors & { name?: string; json?: string }>({});
   /** Stored secrets the definition would send to a new address, said once; saving that same definition again sends it. */
   const [moving, setMoving] = useState<{ sent: string; note: string; many: boolean } | null>(null);
-  const failure = edit ? `“${edit.name}” was not saved` : "The server was not added";
-  const request = useFormRequest(scope, edit ? `edit:${edit.scope}:${edit.name}` : "add", failure);
+  const failure = edit ? `“${escapeControlChars(edit.name)}” was not saved` : "The server was not added";
+  const subject: ChangeSubject = edit
+    ? { what: `“${subjectText(edit.name)}”`, done: "saved" }
+    : { what: name.trim() === "" ? "The server" : `The server “${subjectText(name.trim())}”`, done: "added" };
+  const request = useFormRequest(scope, edit ? `edit:${edit.scope}:${edit.name}` : "add", failure, subject);
   const testId = edit ? "claude-ext-servers-edit" : "claude-ext-servers-add";
   const allowed = allowedScopes(context);
   const remote = fields.transport !== "stdio";
@@ -465,7 +486,7 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
           <p className="break-words">{moving.many ? "Replace or delete them if they should not go there, or save again to send them." : "Replace or delete it if it should not go there, or save again to send it."}</p>
         </Notice>
       ) : null}
-      {request.error ? <RequestError title={failure} error={request.error} testId={`${testId}-error`} /> : null}
+      {request.error ? <RequestError title={failure} error={request.error} subject={request.subject} testId={`${testId}-error`} /> : null}
       <FormButtons label={moving ? "Save anyway" : edit ? "Save" : "Add server"} busyLabel={edit ? "Saving…" : "Adding…"} busy={request.busy} onCancel={onClose} testId={testId} />
     </form>
   );
@@ -478,7 +499,8 @@ export function ConnectorForm({ scope, context, onClose }: Omit<ServerFormProps,
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [errors, setErrors] = useState<{ name?: string | null; url?: string | null }>({});
-  const request = useFormRequest(scope, "connector", "The connector was not added");
+  const subject: ChangeSubject = { what: name.trim() === "" ? "The connector" : `The connector “${subjectText(name.trim())}”`, done: "added" };
+  const request = useFormRequest(scope, "connector", "The connector was not added", subject);
   const testId = "claude-ext-servers-connector";
 
   function submit(e: FormEvent): void {
@@ -503,7 +525,7 @@ export function ConnectorForm({ scope, context, onClose }: Omit<ServerFormProps,
       </p>
       <ExtTextField label="Name" required mono autoFocus value={name} onChange={(v) => { setName(v); setErrors((x) => ({ ...x, name: null })); }} error={errors.name} description={NAME_HELP} testId={`${testId}-name`} />
       <ExtTextField label="Address" required mono value={url} onChange={(v) => { setUrl(v); setErrors((x) => ({ ...x, url: null })); }} error={errors.url} placeholder="https://mcp.example.com/mcp" testId={`${testId}-url`} />
-      {request.error ? <RequestError title="The connector was not added" error={request.error} testId={`${testId}-error`} /> : null}
+      {request.error ? <RequestError title="The connector was not added" error={request.error} subject={request.subject} testId={`${testId}-error`} /> : null}
       <FormButtons label="Add connector" busyLabel="Adding…" busy={request.busy} onCancel={onClose} testId={testId} />
     </form>
   );

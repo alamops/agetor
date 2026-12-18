@@ -61,6 +61,19 @@ function parseObject(text: string): Obj | null {
   }
 }
 
+/**
+ * Claude's project settings files for a session, weakest first, in the terms of `settingsFoldersOf`: the session folder's
+ * `settings.json` (`project`), the session folder's own `settings.local.json` (`ownLocal`), then the `settings.local.json` Claude
+ * keeps "Only me" in (`local`, the main checkout's for a worktree or a sub-folder of it), which wins a key both local files set.
+ * Measured on claude 2.1.352 through `getSkillsDialog`, one `skillOverrides` key set differently in the two local files: for a
+ * worktree and for a sub-folder of the main checkout, the main checkout's value was in force whichever value each file held, and
+ * a key only one file set was in force too. Every reader that layers these files takes the order from here (`commands.ts`, this
+ * module, `skills.ts`). A null entry is a file the session does not read.
+ */
+export function settingsLayers<T>(files: { project: T | null; ownLocal: T | null; local: T | null }): T[] {
+  return [...new Set([files.project, files.ownLocal, files.local].filter((f): f is T => f !== null))];
+}
+
 /** `folder` and every parent up to the root. */
 function withParents(folder: string): string[] {
   const out = [folder];
@@ -171,18 +184,19 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
   /**
    * The user's own local settings for a session in `cwd`, where Claude keeps them: the main checkout's when Claude reads it there,
    * else the working folder's. Claude also reads the working folder's own file under the main checkout's; an approval there is
-   * not counted, so the hold keeps that server off.
+   * not counted, so the hold keeps that server off. Null when where Claude keeps them could not be told: a guess would count an
+   * approval Claude may not read.
    */
-  async function readUserLocalSettings(main: string, cwd: string): Promise<Obj | null> {
+  async function readUserLocalSettings(cwd: string): Promise<Obj | null> {
     const { local } = await settingsFolders(cwd);
-    return readOwnLocalSettings(local ?? main);
+    return local === null ? null : readOwnLocalSettings(local);
   }
 
   async function readClaudeOwnApprovals(harness: Harness, roots: { main: string | null; cwd: string }) {
     const [claudeJson, settings, local, realCwd] = await Promise.all([
       readAccountJson(path.join(claudeJsonDirFor(harness), ".claude.json")),
       readAccountJson(path.join(claudeConfigDirFor(harness), "settings.json")),
-      roots.main === null ? null : readUserLocalSettings(roots.main, roots.cwd),
+      roots.main === null ? null : readUserLocalSettings(roots.cwd),
       deps.taskDirRealpath(roots.cwd),
     ]);
     const projects = member(claudeJson, "projects");
@@ -217,12 +231,12 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     if (here && settings) {
       // The project's file is the working folder's. The working folder's own local file is read under the one Claude keeps
       // "Only me" in; when that place could not be told, the main checkout's is taken, as git names it.
-      const files = [
-        path.join(settings.project, PROJECT_SETTINGS),
-        ...(settings.ownLocal === null ? [] : [path.join(settings.ownLocal, LOCAL_SETTINGS)]),
-        path.join(settings.local ?? here.local, LOCAL_SETTINGS),
-      ];
-      layers.push(...(await Promise.all([...new Set(files)].map(readFolderJson))));
+      const files = settingsLayers({
+        project: path.join(settings.project, PROJECT_SETTINGS),
+        ownLocal: settings.ownLocal === null ? null : path.join(settings.ownLocal, LOCAL_SETTINGS),
+        local: path.join(settings.local ?? here.local, LOCAL_SETTINGS),
+      });
+      layers.push(...(await Promise.all(files.map(readFolderJson))));
     }
     const enabled = new Map<string, boolean>();
     for (const layer of layers) {

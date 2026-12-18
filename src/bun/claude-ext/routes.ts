@@ -18,6 +18,7 @@ import {
   type ExtChangeResult,
   type ExtErrorBody,
   type ExtJob,
+  type ExtOk,
   type ExtPending,
   type ExtScope,
   type HooksResponse,
@@ -30,7 +31,7 @@ import { isDbWorkerError } from "../route-policy.ts";
 import { withAcceptedReplacements } from "./account-write.ts";
 import type { ClaudeExt } from "./index.ts";
 import { whileChanging } from "./session.ts";
-import { ExtError, type ExtSession } from "./types.ts";
+import { ExtError, type CopyOutcome, type ExtSession } from "./types.ts";
 
 /** Every preference with this prefix is the manager's own: never listed, and refused in `PUT /preferences/:key`. */
 export const CLAUDE_EXT_PREF_PREFIX = "claudeExt:";
@@ -102,6 +103,20 @@ type Table = { [R in WorkRoute]: Spec<R> };
 const OK = { ok: true } as const;
 const invalid = (message: string): ExtError => new ExtError("invalid", message);
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * An answer of a change that a stack copy followed: `mirrored`, and what the copy did not bring (`ExtChangeResult`). Nothing more
+ * for a change no copy follows.
+ */
+function answerWithCopy(copy: CopyOutcome): ExtOk {
+  const answer: ExtOk & Pick<ExtChangeResult, "mirrored" | "kept" | "note"> = {
+    ...OK,
+    ...(copy.stacked ? { mirrored: copy.copied } : {}),
+    ...(copy.kept.length > 0 ? { kept: copy.kept } : {}),
+    ...(copy.note === undefined ? {} : { note: copy.note }),
+  };
+  return answer;
+}
 
 /** Text from Claude or a plugin, as it may be shown. */
 const showable = (text: string, secrets: readonly string[] = []): string => cutTo(stripControls(scrubSecrets(text, secrets), true), MESSAGE_MAX_CHARS);
@@ -263,9 +278,9 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
       body: true,
       run: async ({ ext, harnessId, body }) => {
         const account = ext.accountOfBackup(body.backupId) ?? harnessId;
-        await ext.settings.undo(body.backupId);
+        const copy = await ext.settings.undo(body.backupId);
         await ext.propagate.afterChange(account, { kind: "settings" });
-        return OK;
+        return answerWithCopy(copy);
       },
     },
 

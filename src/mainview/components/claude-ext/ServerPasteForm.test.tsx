@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
+import { ApiTransitError } from "../../lib/net-retry.ts";
 import type { ExtConfigScope } from "../../../shared/claude-ext.ts";
 import { ServerPasteForm, readPasted } from "./ServerPasteForm.tsx";
 import { context, fakeToasts, mount, textOf, toasts, type Screen } from "./servers-test-host.ts";
@@ -66,6 +67,15 @@ describe("the form", () => {
     await s.type(`${id}-text`, "claude mcp add --web docs https://b.example/mcp?key=pw1");
     expect(textOf(s.get(`${id}-preview`))).toContain("https://b.example/mcp");
     expect(textOf(s.get(`${id}-preview`))).not.toContain("pw1");
+  });
+  test("an add whose answer was lost names the servers it was for (R2-S16)", async () => {
+    api.addClaudeExtServer = (async () => {
+      throw new ApiTransitError("request to http://127.0.0.1:1/x failed");
+    }) as never;
+    const s = await open();
+    await s.type(`${id}-text`, '{"docs": {"command": "npx"}}');
+    await s.submit(`${id}-form`);
+    expect(textOf(s.get(`${id}-error`))).toStartWith("The server “docs” may or may not have been added.");
   });
   test("the preview says what each one runs", async () => {
     const s = await open();

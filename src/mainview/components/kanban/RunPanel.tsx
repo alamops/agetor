@@ -185,7 +185,7 @@ import {
 } from "../../../shared/model-catalog.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import { parseIssueUrl } from "../../../shared/issue-task.ts";
-import { MANAGER_SLASH_COMMANDS, type ManagerSlashTarget } from "../../../shared/claude-ext.ts";
+import { MANAGER_SLASH_COMMANDS, type ManagerSlashTarget, type ManagerTab } from "../../../shared/claude-ext.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
@@ -307,15 +307,74 @@ export function capabilitiesTaskOf(task: Pick<Task, "id" | "multiRepo" | "reposi
 /** Said when a manager command was kept in the box, see `managerSlashOf`. */
 export const ACCOUNTS_LOADING_HINT = "The accounts are still loading. Try again in a moment.";
 
+/** What the manager would have shown for a command, in the words of the note that says it does not (`ownCommandRunNote`). */
+const MANAGER_SCREEN: Record<ManagerTab, string> = {
+  servers: "servers screen",
+  plugins: "plugins screen",
+  skills: "skills screen",
+  permissions: "rules screen",
+  hooks: "hooks screen",
+  account: "account screen",
+};
+
+/**
+ * What the message box says when a command of the task's own runs where a manager command of that name would have opened the
+ * manager (owner decision: any own command wins, and the box says so): "Runs this repository's /permissions command, not
+ * Agetor's rules screen."
+ */
+export function ownCommandRunNote(cmd: Pick<AvailableCommand, "name" | "source" | "kind">, target: ManagerSlashTarget): string {
+  const whose = cmd.source === "project" ? "this repository's" : cmd.source === "plugin" ? "a plugin's" : "your own";
+  const screen = target.intent === "login" ? "sign-in" : target.intent === "reload" ? "reload of plugins" : MANAGER_SCREEN[target.tab ?? "servers"];
+  return `Runs ${whose} ${cmd.name} ${cmd.kind === "skill" ? "skill" : "command"}, not Agetor's ${screen}.`;
+}
+
+/** A message that runs a command of the task's own instead of opening the manager (`routeManagerSlash`), and what the box says. */
+export interface OwnCommandRun {
+  own: string;
+}
+
+export function isOwnCommandRun(r: ManagerSlashTarget | "wait" | OwnCommandRun | null): r is OwnCommandRun {
+  return typeof r === "object" && r !== null && "own" in r;
+}
+
+/**
+ * The own command a message runs where the manager would have opened (`managerSlashOf` without `commands`), with the note the box
+ * shows; null when the message is no manager command, or none of `commands` takes its name.
+ */
+export function ownCommandRunOf(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  commands: readonly AvailableCommand[] | null,
+  known?: (name: string) => boolean,
+): OwnCommandRun | null {
+  if (commands === null) return null;
+  const target = managerSlashOf(extensions, text, references, null, known);
+  if (target === null) return null;
+  const name = /^\S+/.exec(text.trim())![0];
+  const cmd = commands.find((c) => c.source !== "builtin" && c.name === name);
+  if (!cmd) return null;
+  // While the account is loading the target is "wait"; the command's own words still name the screen it would have opened.
+  const screen = target === "wait" ? managerSlashTarget(text, known) : target;
+  return screen === null ? null : { own: ownCommandRunNote(cmd, screen) };
+}
+
 /**
  * The slash list of a Claude task: the manager's commands first, then what the agent has, without a second row of the same name.
- * A command of the person's, the repository's or a plugin's own with a manager command's name is listed in its place.
+ * A command of the person's, the repository's or a plugin's own with a manager command's name is listed in its place, and its
+ * row says that it runs instead of the manager.
  */
 export function withManagerCommands(commands: readonly AvailableCommand[]): AvailableCommand[] {
   const own = ownCommandNames(commands);
   const manager = MANAGER_SLASH_COMMANDS.filter((c) => !own.has(c.name));
   const names = new Set(manager.map((c) => c.name));
-  return [...manager, ...commands.filter((c) => !names.has(c.name))];
+  const said = (c: AvailableCommand): AvailableCommand => {
+    const target = c.source === "builtin" ? null : managerSlashTarget(c.name);
+    if (target === null) return c;
+    const note = ownCommandRunNote(c, target);
+    return { ...c, description: c.description ? `${note} ${c.description}` : note };
+  };
+  return [...manager, ...commands.filter((c) => !names.has(c.name)).map(said)];
 }
 
 /**
@@ -362,9 +421,38 @@ export function holdSlashRouting(held: Set<string>, taskId: string): (() => void
 }
 
 /**
+ * How long a press waits for each list `routeManagerSlash` reads. One that has not come by then is one that cannot be read: the
+ * manager command means what it did before there was a list, so nothing is sent on a guess, and the press never hangs.
+ */
+export const MANAGER_SLASH_READ_LIMIT_MS = 10_000;
+
+/** `read`'s answer, or null when it fails or has not come in `limitMs`. */
+function readWithin<T>(read: () => Promise<T | null>, limitMs: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), limitMs);
+    Promise.resolve()
+      .then(read)
+      .then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+      );
+  });
+}
+
+/**
  * Where a message that may be a manager command goes, asked right before it goes: the command list of the task's folders is
  * read again then, so a command the person added a moment ago counts, and a list that was still loading or belongs to another
- * task does not decide it. A list that cannot be read is `null` to `managerSlashOf`.
+ * task does not decide it. A list that cannot be read, or does not come within `limitMs`, is `null` to `managerSlashOf`: the
+ * manager opens and nothing is sent.
+ *
+ * A command of the task's own with the name wins (owner decision), and the answer says which runs: `{ own }`, the note the box
+ * shows when it sends the message.
  *
  * When a connector's name decides it (`/mcp reconnect claude.ai Example Drive` and not `… claude.ai keeps failing`), the
  * names of the task's servers are read then too (`readServers`). A list that cannot be read leaves `known` out, and only a name
@@ -376,16 +464,18 @@ export async function routeManagerSlash(
   references: readonly TaskReference[],
   readOwn: () => Promise<readonly AvailableCommand[] | null>,
   readServers?: () => Promise<readonly string[] | null>,
-): Promise<ManagerSlashTarget | "wait" | null> {
+  limitMs: number = MANAGER_SLASH_READ_LIMIT_MS,
+): Promise<ManagerSlashTarget | "wait" | OwnCommandRun | null> {
   const candidate = managerSlashOf(extensions, text, references, null, anyServerName);
   if (candidate === null || candidate === "wait") return candidate;
   const nameDecides = managerSlashOf(extensions, text, references, null, () => false) === null;
   const [commands, servers] = await Promise.all([
-    readOwn().catch(() => null),
-    nameDecides && readServers ? readServers().catch(() => null) : Promise.resolve(null),
+    readWithin(readOwn, limitMs),
+    nameDecides && readServers ? readWithin(readServers, limitMs) : Promise.resolve(null),
   ]);
   const known = servers === null ? undefined : knownServerNames(servers);
-  return managerSlashOf(extensions, text, references, commands === null ? null : ownCommandNames(commands), known);
+  return managerSlashOf(extensions, text, references, commands === null ? null : ownCommandNames(commands), known)
+    ?? ownCommandRunOf(extensions, text, references, commands, known);
 }
 
 /**
@@ -3995,11 +4085,14 @@ function RunPanelBody({
   const sendTyped = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
   const send = (): Promise<void> => (managerSlashOf(extensions, input, sendRefs, null, anyServerName) === null ? sendTyped() : interceptManagerSlash());
   /** What Enter does with the text once it is known to be a message: the latest render's state decides. */
-  const deliverTypedRef = useRef<() => void>(() => {});
-  deliverTypedRef.current = () => {
+  const deliverTypedRef = useRef<(ownRun: OwnCommandRun | null) => void>(() => {});
+  deliverTypedRef.current = (ownRun) => {
     const action = composerEnterAction({ manager: null, canSend, modalPending, archived });
-    if (action === "send") void sendTyped();
-    else if (action === "save") void saveForLater();
+    if (action === "send") {
+      // A command of the task's own runs where the manager would have opened: said, not asked (owner decision).
+      if (ownRun) toast.info(ownRun.own);
+      void sendTyped();
+    } else if (action === "save") void saveForLater();
   };
   // Held while the command list is read for one message, so a second press does not act twice. Kept by task
   // (`holdSlashRouting`): a read still under way for the task shown before holds nothing of this one.
@@ -4037,7 +4130,7 @@ function RunPanelBody({
     const release = holdSlashRouting(routingSlashRef.current, taskId);
     if (release === null) return;
     setRoutingSlash(true);
-    let target: ManagerSlashTarget | "wait" | null;
+    let target: ManagerSlashTarget | "wait" | OwnCommandRun | null;
     try {
       target = await routeManagerSlash(extensions, text, refs, readOwnCommands, readServerNames);
     } finally {
@@ -4050,8 +4143,8 @@ function RunPanelBody({
       setSendHint(ACCOUNTS_LOADING_HINT);
       return;
     }
-    if (target === null) {
-      deliverTypedRef.current();
+    if (target === null || isOwnCommandRun(target)) {
+      deliverTypedRef.current(target);
       return;
     }
     // Back to the box, not to the Send button, which is disabled once the box is empty.
@@ -4218,7 +4311,7 @@ function RunPanelBody({
   // composer's `send()` so a backlog send is indistinguishable from a typed
   // one — same run row, streamed events, scroll-to-bottom. Only removes the
   // item once the send is actually accepted.
-  const sendBacklogItem = async (item: BacklogMessage, routed = false): Promise<void> => {
+  const sendBacklogItem = async (item: BacklogMessage, routed = false, ownRun: OwnCommandRun | null = null): Promise<void> => {
     // A saved manager command is not for Claude either: it opens the manager and is used up. One of the person's own commands
     // with that name is sent like any other message; the item stays until it is known which it is.
     const candidate = routed ? null : managerSlashOf(extensions, item.text, item.references, null, anyServerName);
@@ -4231,7 +4324,7 @@ function RunPanelBody({
       const release = holdSlashRouting(routingSlashRef.current, routedTaskId);
       if (release === null) return;
       setRoutingSlash(true);
-      let manager: ManagerSlashTarget | "wait" | null;
+      let manager: ManagerSlashTarget | "wait" | OwnCommandRun | null;
       try {
         manager = await routeManagerSlash(extensions, item.text, item.references, readOwnCommands, readServerNames);
       } finally {
@@ -4239,15 +4332,16 @@ function RunPanelBody({
         if (currentTaskIdRef.current === routedTaskId) setRoutingSlash(false);
       }
       if (currentTaskIdRef.current !== routedTaskId) return;
-      if (manager !== null && manager !== "wait") {
+      if (manager !== null && manager !== "wait" && !isOwnCommandRun(manager)) {
         openManager(manager);
         await removeBacklogItem(item.id);
         return;
       }
       // Sent as a message: the latest state decides whether it can be, as a press after the read would.
-      return sendBacklogItemRef.current(item, true);
+      return sendBacklogItemRef.current(item, true, isOwnCommandRun(manager) ? manager : null);
     }
     if (!resumableRunId || sending || backlogBusy || modalPending) return;
+    if (ownRun) toast.info(ownRun.own);
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
     setSending(true);
@@ -4787,6 +4881,11 @@ function RunPanelBody({
   // lists may still be loading, be another folder's or be old, so a press asks again before anything is done (`routeManagerSlash`).
   const shownOwnCommands = useMemo(() => ownCommandNames(capabilities.commands), [capabilities.commands]);
   const managerSlash = managerSlashOf(extensions, input, sendRefs, shownOwnCommands, shownKnownServers);
+  // A command of the task's own that runs instead of the manager, as the lists shown say: the Send button names it before Enter.
+  const shownOwnRun = useMemo(
+    () => (managerSlash === null ? ownCommandRunOf(extensions, input, sendRefs, capabilities.commands, shownKnownServers) : null),
+    [managerSlash, extensions, input, sendRefs, capabilities.commands, shownKnownServers],
+  );
   const savedPromptsState = useSavedPrompts();
   // Stable identity for RunEventList/UserMessageBlock's display-only path
   // shortening (see the `pathRoots` prop doc) — both are memoized, so a
@@ -5981,6 +6080,8 @@ function RunPanelBody({
                   ? ACCOUNTS_LOADING_HINT
                   : managerSlash
                   ? "Open the extensions manager — Enter"
+                  : shownOwnRun
+                  ? `${shownOwnRun.own} — Enter`
                   : `${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
               >
                 <Button

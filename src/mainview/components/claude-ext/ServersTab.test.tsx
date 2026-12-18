@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest, publishClaudeExtChanged, type ClaudeExtIntent } from "../../lib/claude-ext-store.ts";
+import { ApiTransitError } from "../../lib/net-retry.ts";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE, SERVER_SWITCH_NOTE } from "../../lib/claude-ext-view.ts";
 import type { ExtChangeResult, ExtScope, Overview, ServerRow, ServersResponse } from "../../../shared/claude-ext.ts";
 import { FOLDER, confirms, context, fakeConfirm, fakeDocument, fakeToasts, focus, mount, overview, declineStackQuestion, pendingRow, response, row, stackReplaces, textOf, toastActions, toasts, until, type Screen } from "./servers-test-host.ts";
@@ -367,6 +368,39 @@ describe("actions", () => {
     await s.press("claude-ext-servers-switch");
     expect(toasts).toEqual([{ kind: "warning", title: "“notes” is off", text: "It is off on Backup only.", stays: true }]);
   });
+  test("a change the stack's copy did not bring everywhere says so once: in the core's words, or in the tab's when it gave none", async () => {
+    const s = await open({ list: response([row("notes", { actions: ["disable"] })]) });
+    const kept = [{ harnessId: "h2", label: "Backup", kind: "setting" as const, text: "mcpServers.notes" }];
+    reply = () => ({ ...CHANGED, mirrored: false, kept, note: "Backup did not get it: it kept its own notes." });
+    await s.press("claude-ext-servers-switch");
+    reply = () => ({ ...CHANGED, mirrored: false, kept });
+    await s.press("claude-ext-servers-switch");
+    expect(toasts.map((t) => [t.title, t.text])).toEqual([
+      ["“notes” is off", "Backup did not get it: it kept its own notes."],
+      ["“notes” is off", "It was not copied to every account of the stack. Backup kept its own setting mcpServers.notes."],
+    ]);
+  });
+  test("a change whose answer was lost names what it was about", async () => {
+    const s = await open({
+      list: response([
+        row("notes", { source: "local", sourceLabel: "Only me, this repository", scope: "local", actions: ["disable", "reconnect", "remove", "sign-out"] }),
+        pendingRow("proj"),
+      ], { context: context({ hasConversation: false }) }),
+      overview: overview({ waitingChanges: 1 }),
+    });
+    reply = () => new ApiTransitError("in transit");
+    for (const id of ["switch", "reconnect", "sign-out", "remove"]) await s.press(`claude-ext-servers-${id}`, s.row("notes"));
+    await s.press("claude-ext-servers-approve", s.row("proj"));
+    await s.press("claude-ext-servers-reject", s.row("proj"));
+    expect(toasts.map((t) => t.title)).toEqual([
+      "“notes” may or may not have been switched off.",
+      "“notes” may or may not have been reconnected.",
+      "The sign-in of “notes” may or may not have been removed.",
+      "“notes” may or may not have been removed.",
+      "“proj” may or may not have been approved.",
+      "“proj” may or may not have been rejected.",
+    ]);
+  });
   test("a change that goes on as a job keeps the row busy until the job ends", async () => {
     let state: object = { state: "running" };
     let looks = 0;
@@ -608,7 +642,8 @@ describe("a connector hidden for a plugin's server", () => {
       : { census: null });
     await s.press("claude-ext-servers-clear-pick");
     await until("it was told", () => toasts.length === 1);
-    expect(sent.map(([n, , b]) => [n, b ?? null])).toEqual([["getCensus", null], ["pickConnector", { server: "plugin:kit:docs", connector: null }]]);
+    // The check is a look: it carries the read lane's signal.
+    expect(sent.map(([n, , b]) => [n, b ?? null])).toEqual([["getCensus", { signal: expect.any(AbortSignal) }], ["pickConnector", { server: "plugin:kit:docs", connector: null }]]);
     expect(toasts[0]!.title).toBe("“claude.ai A” is shown again from the next session");
   });
   test("a running connector's row names the servers it was picked for: each is taken back, and the check is not read", async () => {
@@ -623,6 +658,23 @@ describe("a connector hidden for a plugin's server", () => {
       ["pickConnector", { server: "plugin:desk:api", connector: null }],
     ]);
     expect(toasts[0]).toMatchObject({ kind: "success", title: "“claude.ai A” is shown again from the next session" });
+  });
+  test("the check read before a choice is taken back ends its request when the look is given up at its limit", async () => {
+    const s = await open({ list: response([row("claude.ai A", { source: "claudeai", scope: null, actions: ["clear-pick"] })]) });
+    const limits: (() => void)[] = [];
+    __forTest.setSchedule((fn, ms) => {
+      if (ms === 300_000) limits.push(fn);
+      return () => {};
+    });
+    reply = (name) => (name === "getClaudeExtCensus" ? new Promise(() => {}) : { census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await until("the check is read", () => sent.some(([n]) => n === "getCensus") && limits.length > 0);
+    const signal = (sent.find(([n]) => n === "getCensus")![2] as { signal?: AbortSignal } | undefined)?.signal;
+    expect(signal?.aborted).toBe(false);
+    for (const giveUp of limits.splice(0)) giveUp();
+    expect(signal?.aborted).toBe(true);
+    await until("it was told", () => toasts.length === 1);
+    expect(toasts[0]).toMatchObject({ kind: "error", title: "“claude.ai A” is still hidden" });
   });
   test("a choice the check does not name is not called taken back", async () => {
     const s = await open({ list: response([row("claude.ai A", { source: "claudeai", scope: null, actions: ["clear-pick"] })]) });

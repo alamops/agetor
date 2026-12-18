@@ -4,7 +4,7 @@ import { AlertTriangle, Clock, ExternalLink, Info, MessageCircleQuestion, Plug }
 import { api } from "@/lib/api";
 import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE } from "@/lib/claude-ext-view";
-import { APPLY_KEY, RESTART_KEY, errorText, freeText, toastFailure, useMountedRef } from "@/components/claude-ext/common";
+import { APPLY_KEY, RESTART_KEY, errorText, freeText, toastFailure, useMountedRef, type ChangeSubject } from "@/components/claude-ext/common";
 import { ExtTextField } from "@/components/claude-ext/fields";
 import { reportChange } from "@/components/claude-ext/ServerForm";
 import { strictNote } from "@/components/claude-ext/ServersTab";
@@ -422,22 +422,25 @@ export function ClaudeExtNotice({ taskId, overview, turnOpen, onOpenManager }: {
   if (!hasClaudeExtNotice(overview)) return null;
   const scope = { task: taskId };
 
-  /** Ends in `done`, or in a toast with the reason. Either is said also when the panel shows another task by then. */
-  async function act<T>(key: string, failure: string, run: ClaudeExtAction<T>["run"], done?: (result: T) => void): Promise<boolean> {
+  /**
+   * Ends in `done`, or in a toast with the reason. Either is said also when the panel shows another task by then. `subject` names
+   * what it changes, for when nobody knows whether it did.
+   */
+  async function act<T>(key: string, failure: string, subject: ChangeSubject, run: ClaudeExtAction<T>["run"], done?: (result: T) => void): Promise<boolean> {
     try {
       const result = await runClaudeExtAction<T>({ scope, key, run });
       done?.(result);
       return true;
     } catch (e) {
       // The user said no to what it would replace on the stack's other accounts: nothing failed.
-      if (!isClaudeExtDeclined(e)) toastFailure(failure, e);
+      if (!isClaudeExtDeclined(e)) toastFailure(failure, e, undefined, subject);
       return false;
     }
   }
 
   const restart = async () => {
     if (!(await confirm({ title: "Restart this session?", description: RESTART_SESSION_NOTE, confirmLabel: "Restart session" }))) return;
-    await act<ExtOk>(RESTART_KEY, "The session was not restarted", () => api.restartClaudeExtSession(taskId), () =>
+    await act<ExtOk>(RESTART_KEY, "The session was not restarted", { what: "The session", done: "restarted" }, () => api.restartClaudeExtSession(taskId), () =>
       toast.success("The session has ended", { description: "Your next message continues the conversation in a new one." }));
   };
 
@@ -448,10 +451,11 @@ export function ClaudeExtNotice({ taskId, overview, turnOpen, onOpenManager }: {
       isBusy={(key) => isClaudeExtBusy(state, scope, key)}
       onOpen={(focus) => onOpenManager({ tab: "servers", ...(focus === undefined ? {} : { focus }) })}
       onReconnect={(name) =>
-        void act<ServerStatusResponse>(`reconnect:${name}`, `${quoted(name)} was not reconnected`, () => api.reconnectClaudeExtServer(scope, name), (r) => reportReconnect(quoted(name), r))}
-      onAnswer={(ask, answer) => act<ExtOk>(`ask:${ask.id}`, "The answer was not sent", () => api.answerClaudeExtAsk(taskId, ask.id, answer))}
+        void act<ServerStatusResponse>(`reconnect:${name}`, `${quoted(name)} was not reconnected`, { what: quoted(name), done: "reconnected" }, () => api.reconnectClaudeExtServer(scope, name), (r) => reportReconnect(quoted(name), r))}
+      onAnswer={(ask, answer) =>
+        act<ExtOk>(`ask:${ask.id}`, "The answer was not sent", { what: `The answer to ${quoted(ask.server)}`, done: "sent" }, () => api.answerClaudeExtAsk(taskId, ask.id, answer))}
       onApply={(mode) =>
-        void act<ExtChangeResult>(APPLY_KEY, "The changes were not applied", () => api.applyClaudeExtChanges(taskId, mode), (r) =>
+        void act<ExtChangeResult>(APPLY_KEY, "The changes were not applied", { what: "The waiting changes", done: mode === "now" ? "applied in this session" : "left to the next session" }, () => api.applyClaudeExtChanges(taskId, mode), (r) =>
           mode === "now" ? reportChange("The changes are applied", r) : toast.success("The changes wait for the next session"))}
       onRestart={() => void restart()}
     />

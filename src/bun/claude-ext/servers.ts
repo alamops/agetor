@@ -54,12 +54,13 @@ import { taskDirRealpath } from "../task-dir-fs.ts";
 import { maySignIn } from "./account.ts";
 import { connectsLive } from "./approvals.ts";
 import { strictReasonOf } from "./launch-hold.ts";
-import { cliFolderFor } from "./claude-cli.ts";
+import { cliFolderFor, type SpawnedCommand, type WatchedCli } from "./claude-cli.ts";
 import { dropServerEdits, leftoverServerEdits, openServerEdit, ServerEditTooBig, type LeftoverEdit, type OpenEdit } from "./server-edit-journal.ts";
 import {
   ConnectionDownError,
   ExtError,
   type AccountWrite,
+  type AccountWriteOptions,
   type AfterChange,
   type Approvals,
   type Census,
@@ -68,6 +69,7 @@ import {
   type ClaudeCli,
   type CliFolders,
   type ConfigRead,
+  type CopyOutcome,
   type ExtChange,
   type ExtScope,
   type ExtSession,
@@ -104,8 +106,9 @@ export interface ServersDeps {
   approvals: Pick<Approvals, "chainFor" | "approve" | "reject" | "guardedReconnect" | "mayEnable">;
   census: Pick<Census, "stored" | "scheduleRefresh">;
   notices: Pick<Notices, "noteStatus" | "changed">;
-  config: Pick<ConfigRead, "readStoredServer">;
-  cli: ClaudeCli & Pick<CliFolders, "during">;
+  /** `resolveRepoRoots`: the repository's main checkout, under which Claude files a server of "Only me, this repository". */
+  config: Pick<ConfigRead, "readStoredServer" | "resolveRepoRoots">;
+  cli: WatchedCli & Pick<CliFolders, "during">;
   accountWrite: AccountWrite;
   /** `withAccountConfigLock`: one account's own queue, for what a stack's backup has of its own and the mirror never copies. */
   lockAccount<T>(harnessId: string, fn: () => Promise<T>): Promise<T>;
@@ -146,7 +149,7 @@ export interface Servers {
   addConnector(scope: ExtScope, request: ConnectorAddRequest): Promise<ExtChangeResult>;
   approve(scope: ExtScope, name: string, request: ProjectServerDecisionRequest): Promise<ProjectServerDecisionResponse>;
   reject(scope: ExtScope, name: string, request: ProjectServerDecisionRequest): Promise<ProjectServerDecisionResponse>;
-  /** A server's sign-in is open in some session: a quit or a hand-off ends it. */
+  /** A server's sign-in is open in some session, or a stopped one is still guarded until it would have expired: a quit or a hand-off ends it. */
   signInOpen(): boolean;
 }
 
@@ -155,7 +158,8 @@ export interface Servers {
  * repository's server: the approved definition; the user's own: the stored entry. Null: nothing of the files decides it.
  */
 type SignInBasis =
-  | { kind: "project"; fingerprint: string }
+  /** `folder` and `fileKey`: the nearest file's, as read at the start; a later read that gives that file another key cannot judge. */
+  | { kind: "project"; fingerprint: string; folder: string; fileKey: string | null }
   | { kind: "stored"; scope: "user" | "local"; definition: string }
   | null;
 
@@ -168,7 +172,14 @@ interface OpenSignIn {
   look?: unknown;
   /** A look is judging the definition: a second one waits for the next. */
   judging?: boolean;
+  /** Raised by a decision on the server: a look that read the files before it decides nothing. */
+  epoch: number;
 }
+
+/** What a look found: what the sign-in would start is what it was started for, a change (and what it is), or it cannot tell. */
+type Judged = "same" | "unknown" | { changed: string };
+/** Whether what would run under the name now is something the user accepted; "unknown" when that cannot be told. */
+type Accepted = "accepted" | "unaccepted" | "unknown";
 
 /* ── Small helpers ──────────────────────────────────────────────────────── */
 
@@ -195,6 +206,80 @@ class OutcomeUnknown extends ExtError {
   }
 }
 const hasCode = (err: unknown, ...codes: ExtError["code"][]): err is ExtError => err instanceof ExtError && codes.includes(err.code);
+
+/**
+ * The answer's part about the copy to the stack's other accounts (`ExtChangeResult.mirrored`, `kept`, `note`), with `note`, the
+ * change's own, first. Null: no copy followed the change (a backup's own entry).
+ */
+function copyPart(copy: CopyOutcome | null, note?: string): Pick<ExtChangeResult, "mirrored" | "kept" | "note"> {
+  const stacked = copy?.stacked === true ? copy : null;
+  const notes = [note, stacked?.note].filter((n): n is string => n !== undefined && n !== "");
+  return {
+    ...(stacked ? { mirrored: stacked.copied, ...(stacked.kept.length > 0 ? { kept: stacked.kept } : {}) } : {}),
+    ...(notes.length > 0 ? { note: notes.join("\n") } : {}),
+  };
+}
+
+/** `holder[key]` as an object, made one when it is not. */
+function objectAt(holder: Json, key: string): Json {
+  const v = Object.hasOwn(holder, key) ? holder[key] : undefined;
+  if (isObject(v)) return v;
+  const made: Json = {};
+  holder[key] = made;
+  return made;
+}
+
+/**
+ * What storing each named definition does to the first account's `.claude.json`, or, where the function gives undefined, what
+ * removing it does (`PredictedChange`, R2-M1). Each function is given the entry stored now. A user's server is in `mcpServers`,
+ * one of "Only me, this repository" in `projects.<repo>.mcpServers`, `repo` being the main checkout Claude files it under. A
+ * repository's own `.mcp.json` belongs to no account: nothing of the account changes, so nothing is asked about or copied. A local
+ * one whose repository is not known names the whole file: the gate after the change finds what it touched.
+ */
+function serverPrediction(scope: ExtConfigScope, repo: string | undefined, changes: [string, (old: unknown) => unknown][]): AccountWriteOptions {
+  if (scope === "project") return { touched: [] };
+  if (scope === "local" && repo === undefined) return { touched: [".claude.json"] };
+  const serversIn = (doc: Json, create: boolean): Json => {
+    if (scope === "user") return create ? objectAt(doc, "mcpServers") : member(doc, "mcpServers");
+    return create ? objectAt(objectAt(objectAt(doc, "projects"), repo!), "mcpServers") : member(member(member(doc, "projects"), repo!), "mcpServers");
+  };
+  return {
+    predict: {
+      ".claude.json": (doc) => {
+        let changed = false;
+        for (const [name, definition] of changes) {
+          const old = serversIn(doc, false);
+          const next = definition(Object.hasOwn(old, name) ? old[name] : undefined);
+          if (next !== undefined) serversIn(doc, true)[name] = structuredClone(next);
+          else if (Object.hasOwn(old, name)) delete old[name];
+          else continue;
+          changed = true;
+        }
+        return changed ? doc : null;
+      },
+    },
+  };
+}
+
+/** What a switch does to the first account's `.claude.json`: Claude files it in the repository's on/off lists. */
+function switchPrediction(repoKey: string, name: string, enabled: boolean): AccountWriteOptions {
+  return {
+    predict: {
+      ".claude.json": (doc) => {
+        const project = objectAt(objectAt(doc, "projects"), repoKey);
+        const without = (key: string): void => {
+          if (Array.isArray(project[key])) project[key] = (project[key] as unknown[]).filter((n) => n !== name);
+        };
+        without("disabledMcpServers");
+        if (!enabled) {
+          without("enabledMcpServers");
+          project.disabledMcpServers = [...(project.disabledMcpServers as unknown[] | undefined ?? []), name];
+        }
+        return doc;
+      },
+    },
+  };
+}
 
 /** Claude says "http" where the file leaves the type out, and "stdio" for a command. */
 const sameDefinition = (a: unknown, b: unknown): boolean => {
@@ -694,7 +779,11 @@ export function makeServers(deps: ServersDeps): Servers {
   async function storedDefinitions(harnessId: string, session: ExtSession, realCwd: string): Promise<{ user: Json; local: Json }> {
     const harness = await deps.getHarness(harnessId);
     if (!harness) return { user: {}, local: {} };
-    const json = await accountJson(harness);
+    return definitionsIn(await accountJson(harness), session, realCwd);
+  }
+
+  /** The servers of `.claude.json` by scope; "Only me, this repository" as Claude reads it for the session's folder. */
+  function definitionsIn(json: unknown, session: ExtSession, realCwd: string): { user: Json; local: Json } {
     const projects = member(json, "projects");
     const local = [session.repoKey, realCwd, session.cwd].map((key) => (key === null ? {} : member(member(projects, key), "mcpServers")));
     return { user: member(json, "mcpServers"), local: Object.assign({}, ...local.reverse()) as Json };
@@ -724,8 +813,14 @@ export function makeServers(deps: ServersDeps): Servers {
     // The mirror copies the first account's entries over a backup's, and keeps only those the first account has none of.
     const only = (all: Json, first: Json): Json => Object.fromEntries(Object.entries(all).filter(([name]) => !Object.hasOwn(first, name)));
     const own = mine && { user: only(mine.user, stored.user), local: only(mine.local, stored.local) };
-    // Edits of another task's folder belong to its list, and one whose folder is gone to nobody's (recovery drops it).
-    const leftovers = leftoverServerEdits(deps.dataDir, [...new Set([writeAccount, harness.id])], inFolder ? [...new Set([realCwd, session.cwd])] : []);
+    // Edits of another task's folder belong to its list, and one whose folder is gone to nobody's (recovery drops it). One of
+    // "Only me, this repository" belongs to the repository, which every worktree of it shares.
+    const leftovers = leftoverServerEdits(
+      deps.dataDir,
+      [...new Set([writeAccount, harness.id])],
+      inFolder ? [...new Set([realCwd, session.cwd])] : [],
+      inFolder && session.repoKey !== null ? [session.repoKey] : [],
+    );
     const answered: ExtContext = {
       ...context,
       answeredBy: session.kind,
@@ -757,9 +852,16 @@ export function makeServers(deps: ServersDeps): Servers {
     scope: ExtConfigScope;
     cwd: string | undefined;
   }
+  /** Told of each command an edit starts, before it is awaited, so a later start can wait for one that outlives this core. */
+  type OnSpawn = (id: SpawnedCommand) => Promise<void>;
+  /** The edit's journal, told of each of its commands before it starts and once it runs (`WatchedCli`). */
+  type Watch = { beforeSpawn: () => Promise<void>; onSpawn: OnSpawn };
 
   /** A command that could not be run at all is an answer like a failed one: an edit has an entry to put back. */
-  async function claude(at: Place, a: { args: string[]; stdin?: string; env?: Record<string, string>; secrets: string[]; restores?: boolean }): Promise<CliResult> {
+  async function claude(
+    at: Place,
+    a: { args: string[]; stdin?: string; env?: Record<string, string>; secrets: string[]; restores?: boolean; onSpawn?: OnSpawn; beforeSpawn?: () => Promise<void> },
+  ): Promise<CliResult> {
     try {
       return await cli.run(at.harness, { ...a, ...(at.cwd === undefined ? {} : { cwd: at.cwd }) });
     } catch (err) {
@@ -771,9 +873,16 @@ export function makeServers(deps: ServersDeps): Servers {
   const readStored = (at: Place, name: string): Promise<unknown> => deps.config.readStoredServer(at.harness, at.scope, name, at.cwd);
 
   /** The one way a definition is stored: on stdin, and a client secret in the environment. */
-  async function store(at: Place, { name, definition }: NewServer, clientSecret: string | undefined, secrets: string[], restores = false): Promise<CliResult> {
+  async function store(
+    at: Place,
+    { name, definition }: NewServer,
+    clientSecret: string | undefined,
+    secrets: string[],
+    o: { restores?: boolean; watch?: Watch } = {},
+  ): Promise<CliResult> {
     const res = await claude(at, {
-      ...(restores ? { restores } : {}),
+      ...(o.restores ? { restores: true } : {}),
+      ...(o.watch ?? {}),
       args: ["mcp", "add-json", name, "-", "--scope", at.scope, ...(clientSecret === undefined ? [] : ["--client-secret"])],
       stdin: JSON.stringify(definition),
       ...(clientSecret === undefined ? {} : { env: { MCP_CLIENT_SECRET: clientSecret } }),
@@ -786,6 +895,15 @@ export function makeServers(deps: ServersDeps): Servers {
   }
 
   const secretsOf = (...values: unknown[]): string[] => values.flatMap((v) => (typeof v === "string" ? [v] : v === undefined ? [] : mcpSecretValues(v)));
+
+  /**
+   * The main checkout a server of "Only me, this repository" is filed under, which is what its edit's copy belongs to: every
+   * worktree of the repository shares it. The folder itself when that cannot be told; undefined for the other scopes.
+   */
+  async function repoOf(to: ExtConfigScope, cwd: string | undefined): Promise<string | undefined> {
+    if (to !== "local" || cwd === undefined) return undefined;
+    return (await deps.config.resolveRepoRoots(cwd).catch(() => null))?.main ?? cwd;
+  }
 
   /**
    * The names of `names` that are stored in another scope too, for the account and folders of `scope`. A reload keeps the copy a
@@ -811,11 +929,18 @@ export function makeServers(deps: ServersDeps): Servers {
   }
 
   /**
-   * Runs `work` on the account that stores what is changed: the stack's first account through `accountWrite`, or with `own`
-   * the asked backup itself, under its own lock and with no copy, for an entry the first account does not have.
+   * Runs `work` on the account that stores what is changed: the stack's first account through `accountWrite`, judged with
+   * `opts`, or with `own` the asked backup itself, under its own lock and with no copy, for an entry the first account does not
+   * have. `copy`: what the copy to the stack's other accounts did; null when none followed.
    */
-  async function onAccount<T>(context: ExtContext, own: boolean, to: ExtConfigScope, name: string, cwd: string | undefined, work: (account: string) => Promise<T>): Promise<T> {
-    if (!own) return deps.accountWrite(context.harnessId, ({ writeAccount }) => work(writeAccount));
+  async function onAccount<T>(
+    context: ExtContext, own: boolean, to: ExtConfigScope, name: string, cwd: string | undefined, opts: AccountWriteOptions,
+    work: (account: string) => Promise<T>,
+  ): Promise<{ result: T; copy: CopyOutcome | null }> {
+    if (!own) {
+      const { result, ...copy } = await deps.accountWrite.withCopy(context.harnessId, ({ writeAccount }) => work(writeAccount), opts);
+      return { result, copy };
+    }
     const first = context.stack?.writeAccount;
     if (first === undefined || first === context.harnessId) throw invalid("Only a backup account of a stack has servers of its own.");
     if (to === "project") throw invalid("A repository's server belongs to no account.");
@@ -824,7 +949,7 @@ export function makeServers(deps: ServersDeps): Servers {
     if ((await readStored({ harness: firstHarness, scope: to, cwd }, name)) !== null) {
       throw new ExtError("ext-changed", `"${name}" is stored on ${firstHarness.label}, the stack's first account, too. Change it there.`);
     }
-    return deps.lockAccount(context.harnessId, () => work(context.harnessId));
+    return { result: await deps.lockAccount(context.harnessId, () => work(context.harnessId)), copy: null };
   }
 
   async function add(scope: ExtScope, request: ServerAddRequest): Promise<ServerAddResponse> {
@@ -838,7 +963,8 @@ export function makeServers(deps: ServersDeps): Servers {
     let unseen = false;
     let replaced: string[] = [];
     const failure = (): string => (failed.length === 1 ? failed[0]!.error : failed.map((f) => `${f.name}: ${f.error}`).join("\n"));
-    await deps.accountWrite(context.harnessId, async ({ writeAccount }) => {
+    const predicted = serverPrediction(asked.scope, await repoOf(asked.scope, cwd), asked.servers.map((s) => [s.name, () => s.definition]));
+    const copy: CopyOutcome = await deps.accountWrite.withCopy(context.harnessId, async ({ writeAccount }) => {
       const at: Place = { harness: await harnessOf(writeAccount), scope: asked.scope, cwd };
       for (const server of asked.servers) {
         const res = await store(at, server, clientSecret, secretsOf(server.definition, clientSecret));
@@ -849,20 +975,20 @@ export function makeServers(deps: ServersDeps): Servers {
       // Nothing was stored, so there is nothing to copy to the stack either.
       if (added.length === 0 && !unseen) throw claudeFailed(failure());
       replaced = asked.scope === "project" || added.length === 0 ? [] : await storedElsewhere(scope, context, at.harness, asked.scope, added);
-    });
+    }, predicted);
     // A repository's server waits for its approval. One that comes before another of its name runs only once reconnected.
     const change: ExtChange = replaced.length > 0 ? { kind: "config", reconnect: replaced } : { kind: "config" };
     const result = await told(scope, context.harnessId, change);
     if (added.length === 0) throw new OutcomeUnknown(failure());
-    return { ...result, added, failed };
+    return { ...result, ...copyPart(copy), added, failed };
   }
 
   /**
    * Removes an entry. Done as well when Claude did not say so but the entry is gone. Throws when the entry is still there: an
    * `OutcomeUnknown` when nobody saw the command end, for then it may still take the entry away.
    */
-  async function removeEntry(at: Place, name: string, secrets: string[]): Promise<void> {
-    const res = await claude(at, { args: ["mcp", "remove", name, "--scope", at.scope], secrets });
+  async function removeEntry(at: Place, name: string, secrets: string[], watch?: Watch): Promise<void> {
+    const res = await claude(at, { args: ["mcp", "remove", name, "--scope", at.scope], secrets, ...(watch ?? {}) });
     if (res.ok || (await readStored(at, name)) === null) return;
     throw res.unknown ? new OutcomeUnknown(res.message) : claudeFailed(res.message);
   }
@@ -871,9 +997,12 @@ export function makeServers(deps: ServersDeps): Servers {
     new ExtError("not-found", `There is no server "${name}" under "${SCOPE_LABELS[scope]}"${scope === "project" ? "" : ` on ${harness.label}`}.`);
 
   /** The old entry, kept in the data folder until the new one or the old one is stored again. Throws when it cannot be kept. */
-  async function keep(at: Place, name: string, old: Json): Promise<OpenEdit> {
+  async function keep(at: Place, name: string, old: Json, repo: string | undefined): Promise<OpenEdit> {
     try {
-      return await openServerEdit({ dataDir: deps.dataDir, table: deps.processTable, now }, { harnessId: at.harness.id, scope: at.scope, cwd: at.cwd, name, old });
+      return await openServerEdit(
+        { dataDir: deps.dataDir, table: deps.processTable, now },
+        { harnessId: at.harness.id, scope: at.scope, cwd: at.cwd, ...(repo === undefined ? {} : { repo }), name, old },
+      );
     } catch (err) {
       if (err instanceof ServerEditTooBig) {
         throw invalid(`The stored entry of "${name}" is too big for Agetor to keep a copy of while it edits it, so nothing was changed. Edit it in a terminal.`);
@@ -891,11 +1020,21 @@ export function makeServers(deps: ServersDeps): Servers {
     if (!isValidMcpServerName(name)) throw invalid(`"${name}" can't be edited here, because Claude Code accepts no new server with that name.`);
     const context = await deps.context(scope);
     const cwd = await folderFor(scope, to, context);
+    const repo = await repoOf(to, cwd);
     let changed = true;
     let note: string | undefined;
     let replaced = false;
     let unknown: OutcomeUnknown | null = null;
-    await onAccount(context, request.own === true, to, name, cwd, async (account) => {
+    // The new definition as the edit makes it of the entry stored then; one the edit would refuse changes nothing.
+    const nextOf = (old: unknown): unknown => {
+      if (!isObject(old) || !isObject(request.definition)) return old;
+      try {
+        return checkDefinition(name, withMasks(old, request.definition));
+      } catch {
+        return old;
+      }
+    };
+    const { copy } = await onAccount(context, request.own === true, to, name, cwd, serverPrediction(to, repo, [[name, nextOf]]), async (account) => {
       const at: Place = { harness: await harnessOf(account), scope: to, cwd };
       const old = await readStored(at, name);
       if (!isObject(old)) throw notStored(name, to, at.harness);
@@ -912,26 +1051,29 @@ export function makeServers(deps: ServersDeps): Servers {
       // The file of the old entry goes only once what is stored is known; after a command that ended unseen, a start looks again.
       try {
         await cli.during(cwd, async () => {
-          const kept = await keep(at, name, old);
+          const kept = await keep(at, name, old, repo);
+          // Each command is written into the file before it starts and before it is awaited: a start after this core ended waits
+          // for one that may still run.
+          const watch: Watch = { beforeSpawn: kept.noteSpawning, onSpawn: kept.noteCommand };
           // Until it ends, the list does not show the missing name as a failed edit; after, a file still there is left over.
           try {
             try {
               // F31: a name that exists is refused, so the old entry goes first.
-              await removeEntry(at, name, secrets);
+              await removeEntry(at, name, secrets, watch);
             } catch (err) {
               // Refused while the entry is still there: nothing to bring back.
               if (hasCode(err, "ext-claude-failed", "ext-not-trusted") && !(err instanceof OutcomeUnknown)) kept.done();
               throw err;
             }
-            const res = await store(at, { name, definition: next }, clientSecret, secrets);
+            const res = await store(at, { name, definition: next }, clientSecret, secrets, { watch });
             if (res.ok) {
               kept.done();
               // The new entry is what the user decided last: an old one an earlier edit left behind must not come back.
-              dropServerEdits(deps.dataDir, { harnessId: at.harness.id, scope: to, cwd, name });
+              dropServerEdits(deps.dataDir, { harnessId: at.harness.id, scope: to, cwd, ...(repo === undefined ? {} : { repo }), name });
               note = lostByEdit(name, old, next, clientSecret);
               return;
             }
-            const back = await store(at, { name, definition: old as McpServerDefinition }, undefined, secrets, true);
+            const back = await store(at, { name, definition: old as McpServerDefinition }, undefined, secrets, { restores: true, watch });
             if (back.ok) {
               kept.done();
               throw claudeFailed(`${res.message}\nThe server was put back as it was. If it used a sign-in, sign in again.${clientIdOf(old) ? `\n${lostClientSecret(name)}` : ""}`);
@@ -960,7 +1102,7 @@ export function makeServers(deps: ServersDeps): Servers {
     const own = request.own === true;
     const result = await told(scope, context.harnessId, { kind: "config", ...(own ? { own: true as const } : {}), ...(replaced ? { reconnect: [name] } : {}) });
     if (unknown !== null) throw unknown;
-    return note === undefined ? result : { ...result, note };
+    return { ...result, ...copyPart(copy, note) };
   }
 
   async function remove(scope: ExtScope, name: string, from: ExtConfigScope, own = false): Promise<ExtChangeResult> {
@@ -970,13 +1112,14 @@ export function makeServers(deps: ServersDeps): Servers {
     if (name.startsWith("-")) throw invalid(`"${name}" can be removed only in a terminal.`);
     const context = await deps.context(scope);
     const cwd = await folderFor(scope, from, context);
+    const repo = await repoOf(from, cwd);
     let still: string[] = [];
     let unknown: OutcomeUnknown | null = null;
     let onlyCopies = false;
-    await onAccount(context, own, from, name, cwd, async (account) => {
+    const { copy } = await onAccount(context, own, from, name, cwd, serverPrediction(from, repo, [[name, () => undefined]]), async (account) => {
       const at: Place = { harness: await harnessOf(account), scope: from, cwd };
       // Removed on purpose, however the command ends: an old entry an earlier edit left behind must not come back at the next start.
-      const dropCopies = (): number => dropServerEdits(deps.dataDir, { harnessId: at.harness.id, scope: from, cwd, name });
+      const dropCopies = (): number => dropServerEdits(deps.dataDir, { harnessId: at.harness.id, scope: from, cwd, ...(repo === undefined ? {} : { repo }), name });
       const old = await readStored(at, name);
       if (old === null || old === undefined) {
         // Only an edit's copy is left of it, which the list shows: that is what goes.
@@ -986,13 +1129,13 @@ export function makeServers(deps: ServersDeps): Servers {
         }
         throw notStored(name, from, at.harness);
       }
+      // Before the command: a start while it runs, or after this core ended in it, must not put the old entry back either.
+      dropCopies();
       try {
         await removeEntry(at, name, secretsOf(old));
       } catch (err) {
         if (!(err instanceof OutcomeUnknown)) throw err;
         unknown = err;
-      } finally {
-        dropCopies();
       }
       still = await storedElsewhere(scope, context, at.harness, from, [name]);
     });
@@ -1001,7 +1144,7 @@ export function makeServers(deps: ServersDeps): Servers {
     // A reload takes away a name nothing defines any more (F11), and keeps running the removed copy of one that is defined elsewhere.
     const result = await told(scope, context.harnessId, { kind: "config", ...(own ? { own: true as const } : {}), ...(still.length > 0 ? { reconnect: still } : {}) });
     if (unknown !== null) throw unknown;
-    return result;
+    return { ...result, ...copyPart(copy) };
   }
 
   async function addConnector(scope: ExtScope, request: ConnectorAddRequest): Promise<ExtChangeResult> {
@@ -1081,29 +1224,45 @@ export function makeServers(deps: ServersDeps): Servers {
     checkName(name);
     if (typeof enabled !== "boolean") throw invalid("Say whether the server is on or off.");
     if (!("task" in scope)) throw invalid("Servers are switched on and off for one repository. Open this from a task.");
-    if ((await deps.context(scope)).project === "not-started") throw invalid("Start the task once first: the switch is stored for its repository, and it has no folder of it yet.");
+    const context = await deps.context(scope);
+    if (context.project === "not-started") throw invalid("Start the task once first: the switch is stored for its repository, and it has no folder of it yet.");
     const session = await sessions.get(scope);
     if (session.cwd === extProbeCwd()) throw new ExtError("ext-not-trusted", "Trust this task's folder first: the switch is stored for its repository.");
     // Off in a terminal, it must be possible to switch it on again here.
     if (!enabled) await refusePipelineServer(scope, session, name);
     const harness = await harnessOf(session.harnessId);
+    // Outside a repository Claude files the switch under the folder's real path.
+    const repoKey = session.repoKey ?? (await resolveFolder(session.cwd)) ?? session.cwd;
+    const predicted = switchPrediction(repoKey, name, enabled);
     // The switch is made in the session before the account write, and the copy that follows may be refused.
-    await deps.accountWrite.check(harness.id);
+    await deps.accountWrite.check(harness.id, predicted);
     await switchIn(session, name, enabled);
     if (!enabled) cancelSignIn(scope, name);
     else endGuards(harness.id, name);
 
+    // A stack's first account is switched through a session of its own, started before its lock is taken: starting one waits for
+    // the edits a start puts back, which take that lock (`claudeExtRecoverAtBoot`).
+    const firstNow = context.stack?.writeAccount;
+    const early = firstNow === undefined || firstNow === harness.id
+      ? null
+      : { id: firstNow, child: deps.childOnAccount(firstNow, session).then((s) => ({ s }), (e: unknown) => ({ e })) };
+    const earlyChild = early && { id: early.id, got: await early.child };
+    const childOf = async (id: string): Promise<ExtSession> => {
+      if (earlyChild?.id !== id) return deps.childOnAccount(id, session);
+      if ("e" in earlyChild.got) throw earlyChild.got.e;
+      return earlyChild.got.s;
+    };
+
     let note: string | undefined;
     let claim = null as string | null;
+    let copy: CopyOutcome | null = null;
     const notCopied = new Error("the switch stayed on the backup account");
-    await deps.accountWrite(harness.id, async ({ writeAccount }) => {
+    await deps.accountWrite.withCopy(harness.id, async ({ writeAccount }) => {
       // Claude stored it on the session's own account, which is the one the mirror copies from.
       if (writeAccount === harness.id) return;
       const first = await harnessOf(writeAccount);
-      // Outside a repository Claude files the switch under the folder's real path.
-      const repoKey = session.repoKey ?? (await resolveFolder(session.cwd)) ?? session.cwd;
       try {
-        const there = await deps.childOnAccount(first.id, session);
+        const there = await childOf(first.id);
         // The mirror leaves an entry alone that only the backup has.
         if (await absentOn(first, there, name, repoKey)) return;
         await switchIn(there, name, enabled);
@@ -1114,7 +1273,7 @@ export function makeServers(deps: ServersDeps): Servers {
         throw notCopied;
       }
       claim = repoKey;
-    }).catch((err: unknown) => {
+    }, predicted).then((done) => void (copy = done), (err: unknown) => {
       if (err !== notCopied) throw err;
     });
     // Only now, with the first account's lock let go: waiting for the backup's lock while holding it can block both accounts for
@@ -1127,7 +1286,7 @@ export function makeServers(deps: ServersDeps): Servers {
       });
     }
     const result = await told(scope, harness.id, { kind: "toggle", name, enabled, key: session.repoKey ?? session.cwd }, session);
-    return note === undefined ? result : { ...result, note };
+    return { ...result, ...copyPart(copy, note) };
   }
 
   /** `guardedReconnect`, and the server's status right after. A server that did not come up is an answer, not an error. */
@@ -1188,12 +1347,19 @@ export function makeServers(deps: ServersDeps): Servers {
     }
   }
 
-  /** The stored entry of a user's own server as the session's account has it now; undefined when there is none. */
-  async function storedEntryOf(session: ExtSession, scope: "user" | "local", name: string): Promise<unknown> {
+  /**
+   * The stored entry of a user's own server as the session's account has it now: `entry` undefined when there is none, "unknown"
+   * when the account's file cannot be read: a file that cannot be read is not taken for one with no servers, for a look decides on it.
+   */
+  async function storedEntryOf(session: ExtSession, scope: "user" | "local", name: string): Promise<{ entry: unknown } | "unknown"> {
+    const harness = await deps.getHarness(session.harnessId);
+    if (!harness) return "unknown";
+    const json = await readAccountJson(path.join(claudeJsonDirFor(harness), ".claude.json")).catch(() => undefined);
+    if (!isObject(json)) return "unknown";
     const neutral = session.cwd === extProbeCwd();
     const real = neutral ? session.cwd : ((await resolveFolder(session.cwd)) ?? session.cwd);
-    const at = (await storedDefinitions(session.harnessId, session, real))[scope];
-    return Object.hasOwn(at, name) ? at[name] : undefined;
+    const at = definitionsIn(json, session, real)[scope];
+    return { entry: Object.hasOwn(at, name) ? at[name] : undefined };
   }
 
   /** What a sign-in starts from, read as a launch would: the nearest approved `.mcp.json` entry, or the stored entry. */
@@ -1203,28 +1369,51 @@ export function makeServers(deps: ServersDeps): Servers {
     if (!row) return null;
     const source = sourceOf(row, caps, false);
     if (source === "user" || source === "local") {
-      const entry = await storedEntryOf(session, source, name);
-      return entry === undefined ? null : { kind: "stored", scope: source, definition: JSON.stringify(entry) };
+      const stored = await storedEntryOf(session, source, name);
+      if (stored === "unknown") throw new ExtError("ext-changed", `Not signed in: the account's .claude.json could not be read, so which "${name}" would start is not known.`);
+      return stored.entry === undefined ? null : { kind: "stored", scope: source, definition: JSON.stringify(stored.entry) };
     }
     // A copy connected live keeps the definition it was given; only one Claude loaded from the file can start another.
     if (source !== "project" || caps.dynamic.some((d) => d.name === name)) return null;
     const chain = await approvals.chainFor(session.cwd, await harnessOf(session.harnessId));
     if (chain === "unknown") throw new ExtError("ext-changed", `Not signed in: this repository's .mcp.json could not be read, so which "${name}" would start is not known.`);
     const entry = chain.find((e) => e.name === name);
-    return entry ? { kind: "project", fingerprint: entry.fingerprint } : null;
+    return entry ? { kind: "project", fingerprint: entry.fingerprint, folder: entry.folder, fileKey: entry.fileKey } : null;
   }
 
-  /** Whether what the sign-in would start now is still what it was started for, as a launch would judge it. */
-  async function stillSame(flow: OpenSignIn): Promise<boolean> {
+  /**
+   * The `.mcp.json` entries of a repository's server as a launch would judge them now, or "unknown" when that cannot be told: a
+   * file that cannot be read, or an entry whose repository a git lookup could not give (`fileKey` null) or gave otherwise than at
+   * the start. Here, unlike the launch hold, which fails closed, a lookup that failed proves no change.
+   */
+  async function projectEntriesOf(flow: OpenSignIn & { basis: { kind: "project" } }): Promise<ClassifiedEntry[] | "unknown"> {
+    const chain = await approvals.chainFor(flow.session.cwd, await harnessOf(flow.session.harnessId));
+    if (chain === "unknown") return "unknown";
+    const entries = chain.filter((e) => e.name === flow.name);
+    const { folder, fileKey } = flow.basis;
+    if (entries.some((e) => e.fileKey === null || (e.folder === folder && e.fileKey !== fileKey))) return "unknown";
+    return entries;
+  }
+
+  /**
+   * Whether what the sign-in would start now is still what it was started for, as a launch would judge it. A repository's server
+   * has changed only when a definition of it that may start is not approved: a new one the user approved since is theirs.
+   */
+  async function stillSame(flow: OpenSignIn): Promise<Judged> {
     const { basis, session, name } = flow;
-    if (basis === null) return true;
+    if (basis === null) return "same";
     if (basis.kind === "stored") {
-      const entry = await storedEntryOf(session, basis.scope, name);
-      return entry !== undefined && sameDefinition(entry, JSON.parse(basis.definition));
+      const stored = await storedEntryOf(session, basis.scope, name);
+      if (stored === "unknown") return "unknown";
+      if (stored.entry === undefined) return { changed: "its stored entry was removed while it was open" };
+      return sameDefinition(stored.entry, JSON.parse(basis.definition)) ? "same" : { changed: "its stored entry changed while it was open" };
     }
-    if (!(await approvals.mayEnable(session, name))) return false;
-    const chain = await approvals.chainFor(session.cwd, await harnessOf(session.harnessId));
-    return chain !== "unknown" && chain.find((e) => e.name === name)?.fingerprint === basis.fingerprint;
+    const entries = await projectEntriesOf({ ...flow, basis });
+    if (entries === "unknown") return "unknown";
+    if (entries.every((e) => e.state === "approved")) return "same";
+    return entries[0]!.fingerprint === basis.fingerprint
+      ? { changed: "its definition in this repository's .mcp.json is not approved any more" }
+      : { changed: "its definition in this repository's .mcp.json changed while it was open, and the new one is not approved" };
   }
 
   /** Why a sign-in was stopped, by scope and server, until the next one starts. */
@@ -1232,41 +1421,45 @@ export function makeServers(deps: ServersDeps): Servers {
 
   /**
    * The definition changed while the sign-in was open: Claude's own callback may start the new one, which nobody approved or
-   * saw (which one it starts is not measured). The sign-in ends here, and a server that runs is switched off at once. Between two looks (`SIGN_IN_LOOK_MS`) the new
-   * definition can still start, and Claude itself may still finish the sign-in it opened, which is why the server is looked at
-   * until the sign-in would have expired.
+   * saw (which one it starts is not measured). The sign-in ends here, and a server that runs is switched off at once, once a
+   * last look right before the switch still finds the change. Between two looks (`SIGN_IN_LOOK_MS`) the new definition can still
+   * start, and Claude itself may still finish the sign-in it opened, which is why the server is looked at until the sign-in would
+   * have expired.
    */
-  async function stopSignIn(key: string, flow: OpenSignIn): Promise<void> {
+  async function stopSignIn(key: string, flow: OpenSignIn, what: string): Promise<void> {
     if (!endFlow(key, flow)) return;
-    const what = flow.basis?.kind === "project"
-      ? `its definition in this repository's .mcp.json changed while it was open, and the new one is not approved`
-      : `its stored entry changed while it was open`;
     stopped.set(key, `The sign-in to "${flow.name}" was stopped: ${what}. Start it again if the new definition is the one you want.`);
-    const off = await takeOff(flow);
+    const off = await takeOff(flow, async () => typeof (await stillSame(flow).catch((): Judged => "unknown")) === "object");
     if (off) stopped.set(key, `${stopped.get(key)!} It had already started, so it was switched off.`);
     else guard(key, flow);
     deps.notices.changed(flow.session.harnessId, flow.session.taskId);
   }
 
   /**
-   * Whether what would run under the name now is still nothing the user accepted: a project server whose definition is not
-   * approved, or a user's own server with no entry stored. A definition approved, or stored, since then is theirs to run.
+   * Whether what would run under the name now is still nothing the user accepted: a project server with a definition that may
+   * start and is not approved, or a user's own server with no entry stored. A definition approved, or stored, since then is
+   * theirs to run. What cannot be read is "unknown", which decides nothing.
    */
-  async function stillUnaccepted(flow: OpenSignIn): Promise<boolean> {
+  async function stillUnaccepted(flow: OpenSignIn): Promise<Accepted> {
     const { basis, session, name } = flow;
-    if (basis === null) return false;
-    if (basis.kind === "stored") return (await storedEntryOf(session, basis.scope, name)) === undefined;
-    return !(await approvals.mayEnable(session, name));
+    if (basis === null) return "accepted";
+    if (basis.kind === "stored") {
+      const stored = await storedEntryOf(session, basis.scope, name);
+      return stored === "unknown" ? "unknown" : stored.entry === undefined ? "unaccepted" : "accepted";
+    }
+    const entries = await projectEntriesOf({ ...flow, basis });
+    if (entries === "unknown") return "unknown";
+    return entries.every((e) => e.state === "approved") ? "accepted" : "unaccepted";
   }
 
   /**
    * Switches the server off in the session when it runs. True when it was switched off. `still`: asked once the server was seen
    * running, right before the switch, which is stored: false leaves it on.
    */
-  async function takeOff(flow: OpenSignIn, still?: () => Promise<boolean>): Promise<boolean> {
+  async function takeOff(flow: OpenSignIn, still: () => Promise<boolean>): Promise<boolean> {
     const row = await lookAt(flow.session, flow.name);
     if (!row || (row.status !== "connected" && row.status !== "pending")) return false;
-    if (still && !(await still())) return false;
+    if (!(await still())) return false;
     try {
       await flow.session.call("toggle", { name: flow.name, enabled: false });
       return true;
@@ -1286,7 +1479,7 @@ export function makeServers(deps: ServersDeps): Servers {
 
   /**
    * After a stopped sign-in: Claude may still finish it, until it would have expired. Only a definition that is still not approved
-   * (or no longer stored) is switched off: the user may have approved the new one by then.
+   * (or no longer stored) is switched off: the user may have approved the new one by then. A look that cannot tell looks again.
    */
   function guard(key: string, flow: OpenSignIn): void {
     if (now() >= flow.expiresAt || open.has(key)) {
@@ -1297,29 +1490,34 @@ export function makeServers(deps: ServersDeps): Servers {
     timers.set(() => {
       void (async () => {
         if (guarded.get(key) !== flow) return;
-        if (open.has(key)) {
+        // Expired by now: Claude can no longer finish it.
+        if (open.has(key) || now() >= flow.expiresAt) {
           guarded.delete(key);
           return;
         }
         const end = (): void => void (guarded.get(key) === flow && guarded.delete(key));
         try {
-          if (!(await stillUnaccepted(flow))) return end();
-          // The user may approve or store it while the server is looked at: asked again then, as the last thing before the switch.
-          let accepted = false;
-          const stillGuarded = async (): Promise<boolean> => {
-            if (guarded.get(key) !== flow) return false;
-            accepted = !(await stillUnaccepted(flow));
-            return !accepted && guarded.get(key) === flow;
-          };
-          if (guarded.get(key) === flow && await takeOff(flow, stillGuarded)) {
-            end();
-            stopped.set(key, `${stopped.get(key) ?? ""} It started later all the same, so it was switched off.`.trim());
-            deps.notices.changed(flow.session.harnessId, flow.session.taskId);
-            return;
+          const verdict = await stillUnaccepted(flow);
+          if (verdict === "accepted") return end();
+          if (verdict === "unaccepted") {
+            // The user may approve or store it while the server is looked at: asked again then, as the last thing before the switch.
+            let accepted = false;
+            const stillGuarded = async (): Promise<boolean> => {
+              if (guarded.get(key) !== flow) return false;
+              const seen = await stillUnaccepted(flow).catch((): Accepted => "unknown");
+              accepted = seen === "accepted";
+              return seen === "unaccepted" && guarded.get(key) === flow;
+            };
+            if (guarded.get(key) === flow && await takeOff(flow, stillGuarded)) {
+              end();
+              stopped.set(key, `${stopped.get(key) ?? ""} It started later all the same, so it was switched off.`.trim());
+              deps.notices.changed(flow.session.harnessId, flow.session.taskId);
+              return;
+            }
+            if (accepted) return end();
           }
-          if (accepted) return end();
         } catch {
-          return end();
+          // Not read this time: the next look reads again.
         }
         // The user acted on the server meanwhile (`endGuards`): what runs now is theirs, and nothing looks at it again.
         if (guarded.get(key) === flow) guard(key, flow);
@@ -1327,14 +1525,18 @@ export function makeServers(deps: ServersDeps): Servers {
     }, SIGN_IN_LOOK_MS);
   }
 
-  /** One look at an open sign-in: judged first, so a server that connected with a definition nobody approved is not taken as signed in. */
+  /**
+   * One look at an open sign-in: judged first, so a server that connected with a definition nobody approved is not taken as
+   * signed in. A look that cannot judge, or that read the files before a decision on the server, decides nothing.
+   */
   async function settle(key: string, flow: OpenSignIn, connected: boolean): Promise<void> {
     if (flow.judging) return;
     flow.judging = true;
     try {
-      const same = await stillSame(flow).catch(() => false);
-      if (open.get(key) !== flow) return;
-      if (!same) await stopSignIn(key, flow);
+      const epoch = flow.epoch;
+      const same = await stillSame(flow).catch((): Judged => "unknown");
+      if (open.get(key) !== flow || flow.epoch !== epoch || same === "unknown") return;
+      if (same !== "same") await stopSignIn(key, flow, same.changed);
       else if (connected) await signedIn(key, flow);
     } finally {
       flow.judging = false;
@@ -1395,7 +1597,7 @@ export function makeServers(deps: ServersDeps): Servers {
       if (row && row.status !== "connected") await reconnectIn(session, name);
       return { ...answer, expiresAt: now() };
     }
-    const flow: OpenSignIn = { session, name, expiresAt: now() + MCP_SIGN_IN_MS, basis };
+    const flow: OpenSignIn = { session, name, expiresAt: now() + MCP_SIGN_IN_MS, basis, epoch: 0 };
     open.set(key, flow);
     flow.expiry = timers.set(() => endFlow(key, flow), MCP_SIGN_IN_MS);
     hold(key, flow, flow.expiresAt);
@@ -1466,7 +1668,17 @@ export function makeServers(deps: ServersDeps): Servers {
     if (typeof request.folder !== "string" || request.folder === "" || typeof request.fingerprint !== "string" || request.fingerprint === "") {
       throw invalid("Send the folder and the fingerprint the server was shown with.");
     }
-    await approvals[verdict](scope, { name, folder: request.folder, fingerprint: request.fingerprint });
+    // A look at an open sign-in that read the files before the decision is stored, or while it is, decides nothing: its sign-in
+    // stays open, and the next look judges the definition by the decision.
+    const decided = (): void => {
+      for (const flow of open.values()) if (flow.name === name) flow.epoch += 1;
+    };
+    decided();
+    try {
+      await approvals[verdict](scope, { name, folder: request.folder, fingerprint: request.fingerprint });
+    } finally {
+      decided();
+    }
     const session = await sessions.get(scope).catch(() => undefined);
     const harnessId = session?.harnessId ?? (await deps.context(scope)).harnessId;
     if (verdict === "approve") endGuards(harnessId, name);
@@ -1519,7 +1731,8 @@ export function makeServers(deps: ServersDeps): Servers {
 
   return {
     list, add, edit, remove, toggle, reconnect, startSignIn, submitCallback, cancelSignIn, signOut, addConnector, approve, reject,
-    signInOpen: () => open.size > 0,
+    // A stopped sign-in's guard counts too: Claude may still finish that sign-in, and the guard switches off what it starts.
+    signInOpen: () => open.size > 0 || guarded.size > 0,
   };
 }
 

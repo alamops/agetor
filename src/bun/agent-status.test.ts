@@ -1235,6 +1235,19 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     }
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S23: for the launch hold, a version-manager shim that now runs another claude is asked again, never answered from the cache", async () => {
+    // A shim keeps its own size and time on disk while the program it runs changes: only asking it again tells.
+    const bin = path.join(dir, "shim");
+    const at = new Date(1_700_000_000_000);
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.352\n", { mode: 0o755 });
+    utimesSync(bin, at, at);
+    const harness = opencodeHarness(bin, "shim");
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.300\n", { mode: 0o755 });
+    utimesSync(bin, at, at);
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.300");
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("probes OpenCode with OPENCODE_DISABLE_AUTOUPDATE=1 unless the harness env sets it", async () => {
     const bin = path.join(dir, "env-echo");
     writeFileSync(bin, `#!/bin/sh\necho "v-$OPENCODE_DISABLE_AUTOUPDATE"\n`, { mode: 0o755 });

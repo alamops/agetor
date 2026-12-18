@@ -39,11 +39,15 @@ export interface MemberCheck {
 
 export type StackStripApi = Pick<typeof realApi, "getClaudeExtAccount" | "listClaudeExtServers">;
 
-/** Asks the account itself, outside every repository. Listing its servers also records the ones that are connected. */
-export async function checkMember(harnessId: string, api: StackStripApi): Promise<MemberCheck> {
+/**
+ * Asks the account itself, outside every repository. Listing its servers also records the ones that are connected. `signal` ends
+ * the request under way: the read lane's, for a check it gave up.
+ */
+export async function checkMember(harnessId: string, api: StackStripApi, signal?: AbortSignal): Promise<MemberCheck> {
   const scope = { harness: harnessId };
-  const { account } = await api.getClaudeExtAccount(scope);
-  const { servers } = await api.listClaudeExtServers(scope);
+  const opts = signal ? { signal } : undefined;
+  const { account } = await api.getClaudeExtAccount(scope, opts);
+  const { servers } = await api.listClaudeExtServers(scope, opts);
   return { signedIn: accountSummary(account).signedIn, servers: servers.map(({ name, status }) => ({ name, status })) };
 }
 
@@ -95,7 +99,7 @@ export function useMemberChecks(onChecked: () => void, api: StackStripApi = real
   async function check(harnessId: string): Promise<void> {
     setErrors((all) => ({ ...all, [harnessId]: null }));
     try {
-      const result = await runClaudeExtAction({ scope: { harness: harnessId }, key: CHECK_KEY, readOnly: true, run: () => checkMember(harnessId, api) });
+      const result = await runClaudeExtAction({ scope: { harness: harnessId }, key: CHECK_KEY, readOnly: true, run: (signal) => checkMember(harnessId, api, signal) });
       setFound((all) => ({ ...all, [harnessId]: result }));
       // The check may have recorded a first connection, which the account's answer reports.
       onChecked();

@@ -1037,6 +1037,111 @@ describe("a look beside a change", () => {
   });
 });
 
+describe("a long look under way (a Git preview, a stack's Check)", () => {
+  /** The open tab, read once; a look sent and left running; what each request was sent with. */
+  async function lookRunning() {
+    const reads = calls<number>();
+    const r = started(createClaudeExtReader((signal) => reads.send("read", signal)));
+    await settle();
+    reads.made[0]!.resolve(1);
+    await settle();
+    const looks = calls<number>();
+    const look = runClaudeExtAction({ scope: TASK, key: "preview", readOnly: true, run: (signal) => looks.send("look", signal) }).catch((e: unknown) => e);
+    await settle();
+    expect(looks.made).toHaveLength(1);
+    return { reads, r, looks, look };
+  }
+
+  test("a switched row is busy until the open list was read again, not until the look ends", async () => {
+    const { reads, r, looks } = await lookRunning();
+    await runClaudeExtAction({ scope: TASK, key: "switch", run: async () => ({ ok: true }) });
+    await settle();
+    // The list is read beside the look, on the action lane's connection, which the change has given back.
+    expect(reads.made).toHaveLength(2);
+    reads.made[1]!.resolve(2);
+    await settle();
+    expect(r.get().data).toBe(2);
+    expect(isClaudeExtBusy(getClaudeExtState(), TASK, "switch")).toBe(false);
+    expect(looks.made[0]!.signal!.aborted).toBe(false);
+  });
+
+  test("a job's end is seen at the next look at it, not when the look ends", async () => {
+    const { looks } = await lookRunning();
+    const ended = runClaudeExtAction<{ id: string }>({ scope: TASK, key: "install", run: async () => ({ pending: true, jobId: "j1" }) });
+    await settle();
+    publishClaudeExtChanged({ type: "claude_ext_changed", harnessId: "h1", taskId: "t1" });
+    await settle();
+    expect(jobs.made).toHaveLength(1);
+    jobs.made[0]!.resolve({ state: "done", result: { id: "a@b" } });
+    expect(await ended).toEqual({ id: "a@b" });
+    expect(looks.made[0]!.signal!.aborted).toBe(false);
+  });
+
+  test("a change that comes while a read is beside the look takes its connection back: the read is sent again after it", async () => {
+    const { reads, looks } = await lookRunning();
+    void reads;
+    publishClaudeExtChanged({ type: "claude_ext_changed", harnessId: "h1", taskId: "t1" });
+    await settle();
+    expect(reads.made).toHaveLength(2);
+    const changes = calls<number>();
+    const change = runClaudeExtAction({ scope: TASK, key: "edit", run: () => changes.send("edit") });
+    // Never more than two requests at once: the look, and the change.
+    expect(reads.made[1]!.signal!.aborted).toBe(true);
+    await settle();
+    expect(changes.made).toHaveLength(1);
+    expect(reads.made).toHaveLength(2);
+    changes.made[0]!.resolve(1);
+    expect(await change).toBe(1);
+    await settle();
+    // The list put back, and the one the change asks for, are one read, beside the look again.
+    expect(reads.made).toHaveLength(3);
+    expect(looks.made[0]!.signal!.aborted).toBe(false);
+  });
+
+  test("a second look waits for the first: two looks are never under way", async () => {
+    const { looks } = await lookRunning();
+    const second = calls<number>();
+    void runClaudeExtAction({ scope: TASK, key: "check", readOnly: true, run: (signal) => second.send("check", signal) }).catch(() => {});
+    await settle();
+    expect(second.made).toHaveLength(0);
+    looks.made[0]!.resolve(1);
+    await settle();
+    expect(second.made).toHaveLength(1);
+  });
+
+  test("one given up at its limit has its request ended, not left open beside the next", async () => {
+    const { looks, look } = await lookRunning();
+    expect(giveUp()).toBe(300_000);
+    expect(looks.made[0]!.signal?.aborted).toBe(true);
+    expect(await look).toBeInstanceOf(ApiTransitError);
+  });
+
+  test("one sent that nobody waits for any more has its request ended", async () => {
+    const gone = new AbortController();
+    const looks = calls<number>();
+    const looked = runClaudeExtAction({ scope: TASK, key: "details", readOnly: true, signal: gone.signal, run: (signal) => looks.send("details", signal) }).catch((e: unknown) => e);
+    await settle();
+    expect(looks.made).toHaveLength(1);
+    gone.abort();
+    expect(looks.made[0]!.signal?.aborted).toBe(true);
+    await looked;
+  });
+
+  test("one waiting behind another that nobody waits for any more is never sent", async () => {
+    await lookRunning();
+    const gone = new AbortController();
+    const mine = calls<number>();
+    const looked = runClaudeExtAction({ scope: TASK, key: "details", readOnly: true, signal: gone.signal, run: (signal) => mine.send("details", signal) }).catch((e: unknown) => e);
+    await settle();
+    // Behind the first look.
+    expect(mine.made).toHaveLength(0);
+    gone.abort();
+    await looked;
+    await settle();
+    expect(mine.made).toHaveLength(0);
+  });
+});
+
 describe("after a change", () => {
   test("it stays busy until the open list was read again, and the read that was under way is not what shows", async () => {
     const reads = calls<number>();

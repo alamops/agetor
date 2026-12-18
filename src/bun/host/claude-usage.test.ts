@@ -22,6 +22,8 @@ process.env.AGETOR_DATA_DIR = path.join(root, "data");
 
 import { fetchClaudeUsage, runClaudeUsage, spawnThroughCore, type ClaudeUsageOutput } from "./claude-usage.ts";
 import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
+import { endVerified, readProcIdRetry } from "./process-tree.ts";
+import type { ProcId } from "./protocol.ts";
 
 afterAll(() => {
   rmTestRoot(root, path.join(root, "data"));
@@ -53,6 +55,15 @@ function pidAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Ends a process the test's own script started, read from a file, through the verified path (CLAUDE.md: a test ends only a pid
+ * it started, through the same check): only while its pid, start time and command line are still the ones read at the start.
+ */
+async function endStarted(id: ProcId | null | "lookup-failed"): Promise<void> {
+  if (id === null || id === "lookup-failed" || !pidAlive(id.pid)) return;
+  await endVerified(id, { alone: true, termWaitMs: 500, unverifiedWaitMs: 1_000 });
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("agent-host usage: the SDK's usage call on the installed claude", () => {
@@ -132,6 +143,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("agent-host usage: the SDK's usage call on 
       const deadline = Date.now() + 10_000;
       while (!existsSync(childFile) && Date.now() < deadline) await Bun.sleep(20);
       const child = Number(readFileSync(childFile, "utf8"));
+      // Read while it runs, so the clean-up below ends this process and no other one that took its pid since.
+      const childId = await readProcIdRetry(child);
       try {
         expect(pidAlive(child)).toBe(true);
         if (how === "abort") abort.abort();
@@ -142,7 +155,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("agent-host usage: the SDK's usage call on 
         while (pidAlive(child) && Date.now() < gone) await Bun.sleep(50);
         expect(pidAlive(child), how).toBe(false);
       } finally {
-        if (pidAlive(child)) process.kill(child, "SIGKILL"); // the script this test wrote started it
+        await endStarted(childId); // the script this test wrote started it
       }
     }
   }, 60_000);

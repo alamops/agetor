@@ -779,7 +779,19 @@ backup that shares the primary's config folder counts), so a change can say
 whether every account has it; and `mirrorReplacements` works out, dry and
 outside the accounts' queues, what the next run would replace on the
 backups that only they have, in the merged `settings.json` and
-`.claude.json`, with a change to the primary applied first. Before any other I/O, mirror, both transfer
+`.claude.json` and in the two plugin registries
+(`plugins/installed_plugins.json`, `plugins/known_marketplaces.json`, where a
+backup's own install or marketplace is one entry), with a change to the
+primary applied first (`edit`; a registry is given to it with its paths
+rewritten to the backup's folder), and only in the files the run will copy
+(`only`). Given the primary as an earlier run read it (`before`, that run's
+`seen`), a run after the change judges what the change itself took away as
+the first run did, and reports in `kept` the backups' own entries of keys the
+primary no longer has, which the merge leaves as they are. `mirrorStack`'s
+`only` copies just the allowlist entries, merged files or folders inside an
+entry (`skills/notes`) it names, a plugin registry with its payload: a change
+made through the extensions manager copies only what it touched, while a
+stack's Save and a swap copy everything ([claude-extensions.md](claude-extensions.md#accounts-in-a-stack)). Before any other I/O, mirror, both transfer
 adapters and cleanup resolve each account root (and, for Claude, each
 `.claude.json` directory) lexically and refuse it when it lands in a
 protected home folder its stored path did not name — a root swapped for a

@@ -540,6 +540,43 @@ describe("listings and settings", () => {
     await until("the edit to show", async () => (await rules()).includes("userSettings allow Read persistent"));
   });
 
+  t("R2-S12: the main checkout's local file wins a key the worktree's own sets too, as measured on claude 2.1.352", async () => {
+    const d = dirs();
+    const { main, tree } = checkouts(d);
+    for (const name of ["alpha", "beta", "gamma"]) write(path.join(d.configDir, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: x\n---\nText\n`);
+    write(path.join(main, ".claude", "settings.local.json"), { skillOverrides: { alpha: "off", gamma: "off" }, permissions: { deny: ["Bash(main:*)"], ask: ["Read(main)"] } });
+    write(path.join(tree, ".claude", "settings.local.json"), { skillOverrides: { alpha: "name-only", beta: "off" }, permissions: { deny: ["Bash(tree:*)"], ask: ["Read(tree)"] } });
+    const s = session(d, { cwd: tree });
+    const states = async (): Promise<Msg> =>
+      Object.fromEntries(((await s.request("get_skills_dialog")).response?.skills as Msg[]).map((k) => [String(k.name), String(k.state)]));
+    expect(await states()).toEqual({ alpha: "off", beta: "off", gamma: "off" });
+    write(path.join(main, ".claude", "settings.local.json"), { skillOverrides: { alpha: "name-only" } });
+    write(path.join(tree, ".claude", "settings.local.json"), { skillOverrides: { alpha: "off" } });
+    expect(await states()).toEqual({ alpha: "name-only", beta: "on", gamma: "on" });
+    // Rules of the two files are listed per behavior, the worktree's first (measured the same way).
+    write(path.join(main, ".claude", "settings.local.json"), { permissions: { deny: ["Bash(main:*)"], ask: ["Read(main)"] } });
+    write(path.join(tree, ".claude", "settings.local.json"), { permissions: { deny: ["Bash(tree:*)"], ask: ["Read(tree)"] } });
+    const rules = (((await s.request("list_permission_rules")).response?.state as Msg).rules as Msg[]).map((r) => `${String(r.behavior)} ${String(r.rule)}`);
+    expect(rules).toEqual(["ask Read(tree)", "ask Read(main)", "deny Bash(tree:*)", "deny Bash(main:*)"]);
+  });
+
+  t("R2-S11: project skills of every folder up to the checkout's top level; outside git up to the home folder", async () => {
+    const d = dirs();
+    const { main } = checkouts(d);
+    const skill = (folder: string, name: string): void => write(path.join(folder, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: x\n---\nText\n`);
+    const pkg = path.join(main, "pkg");
+    skill(d.root, "above");
+    skill(main, "top");
+    skill(pkg, "near");
+    const names = async (cwd: string, extraEnv?: Record<string, string>): Promise<string[]> =>
+      ((await session(d, { cwd, ...(extraEnv ? { extraEnv } : {}) }).request("get_skills_dialog")).response?.skills as Msg[]).map((k) => `${String(k.name)} ${String(k.source)}`);
+    expect(await names(pkg)).toEqual(["near project", "top project"]);
+    // `work` is no repository: its parent is read, unless it is the home folder.
+    skill(d.cwd, "here");
+    expect(await names(d.cwd)).toEqual(["here project", "above project"]);
+    expect(await names(d.cwd, { HOME: d.root })).toEqual(["here project"]);
+  });
+
   t("F19: the rules lag behind an edit by the knob's time, hooks and skills do not", async () => {
     const d = dirs();
     const user = path.join(d.configDir, "settings.json");
@@ -576,9 +613,10 @@ describe("listings and settings", () => {
     expect(hooks.eventCatalog).toHaveLength(35);
     expect((hooks.eventCatalog as Msg[])[0]).toEqual({ name: "PreToolUse", summary: "Before tool execution", supportsMatcher: true });
     const skills = async (): Promise<string[]> => ((await s.request("get_skills_dialog")).response?.skills as Msg[]).map((k) => `${String(k.name)} ${String(k.source)} ${String(k.state)} ${String(k.advertised)}`);
-    expect(await skills()).toEqual(["deploy projectSettings on true", "notes:take-notes plugin on true"]);
+    // claude 2.1.352 names the account's and the repository's skills `user` and `project`.
+    expect(await skills()).toEqual(["deploy project on true", "notes:take-notes plugin on true"]);
     write(user, { ...settings, skillOverrides: { deploy: "off" } });
-    expect(await skills()).toContain("deploy projectSettings off false");
+    expect(await skills()).toContain("deploy project off false");
     expect(((await s.request("reload_skills")).response?.skills as Msg[]).map((k) => k.name)).toEqual(["notes:take-notes"]);
     const sections = (await s.request("get_status")).response?.sections as Array<{ title: string; rows: Msg[] }>;
     expect(sections[0]).toMatchObject({ title: "Session", rows: [{ label: "Version", value: "2.1.350" }, { label: "Session ID" }, { label: "cwd", value: d.cwd }, { label: "Login method" }] });

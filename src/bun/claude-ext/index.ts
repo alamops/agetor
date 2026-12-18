@@ -87,9 +87,17 @@ const sharedCli = (): ReturnType<typeof makeClaudeCli> => (cliBuilt ??= makeClau
 type WorkingParts = { sessions: SessionsWork; servers: Pick<Servers, "signInOpen">; account: Pick<Account, "signInOpen"> };
 let working: WorkingParts | null = null;
 
-/** Test seam: the parts `claudeExtWorking` asks, without building the manager. Null puts back what `build` set, or nothing. */
+/**
+ * Test seam: the parts `claudeExtWorking` asks, without building the manager. Null sets none, so the manager's own parts count
+ * only once `build` runs again.
+ */
 export function __setClaudeExtWorkingForTest(parts: WorkingParts | null): void {
   working = parts;
+}
+
+/** Test seam: the runner of `claude` commands `claudeExtWorking` and `claudeExtSettled` ask. Null: none until one is needed. */
+export function __setClaudeExtCliForTest(cli: ReturnType<typeof makeClaudeCli> | null): void {
+  cliBuilt = cli;
 }
 
 function build(): ClaudeExt {
@@ -242,8 +250,14 @@ export function __setClaudeExtRecoveryForTest(p: Promise<void> | null, waitMs = 
  * launch of Claude, which does (`claudeExtLaunchHold`). Never rejects.
  */
 export function claudeExtRecoverAtBoot(): Promise<void> {
-  // A server put back is news to that account's open tasks: their notices and lists are read again.
-  const p = recovering ?? recoverServerEdits({ dataDir, cli: sharedCli(), getHarness, onRestored: (id) => getClaudeExt().notices.changed(id) }).catch((e: unknown) => {
+  // A server put back is news to that account's running sessions, which load it at their next reload (a session that started
+  // without it, as one whose launch did not wait for this, would run without it), and to the windows (`afterChange` tells them).
+  const restored = (id: string): void => {
+    behind("telling the sessions of a server put back", async () => {
+      await getClaudeExt().propagate.afterChange(id, { kind: "config" });
+    });
+  };
+  const p = recovering ?? recoverServerEdits({ dataDir, cli: sharedCli(), getHarness, onRestored: restored }).catch((e: unknown) => {
     console.warn(`[agetor:claude-ext] recovering an interrupted server edit failed: ${e instanceof Error ? e.name : "unknown error"}`);
   });
   if (p !== recovering) setRecovering(p);
@@ -363,7 +377,7 @@ export function claudeExtAccountSwitchedOff(harnessId: string): void {
  * under way writes its record back. It waits for a request under way. Never rejects.
  */
 export async function claudeExtForgetHarness(harnessId: string): Promise<void> {
-  // First: they hold secrets, and its configuration, which they belonged to, is gone.
+  // First: they hold secrets, and Agetor no longer runs that account, so nothing would put them back into its configuration.
   dropHarnessServerEdits(dataDir, harnessId);
   try {
     await built?.sessions.closeForHarness(harnessId);

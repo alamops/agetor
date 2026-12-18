@@ -26,7 +26,7 @@ import { claudeStubPath, readStubCommands, seedStubExt } from "../fixtures/claud
 import { rejectionOf } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { ProcessTable } from "../host/process-tree.ts";
-import type { ClassifiedEntry, ExtChange, ExtErrorCode, ExtScope, ExtSession } from "./types.ts";
+import type { AccountWriteOptions, ClassifiedEntry, CopyOutcome, ExtChange, ExtErrorCode, ExtScope, ExtSession, PredictedChange } from "./types.ts";
 
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ext-servers-")));
@@ -217,6 +217,10 @@ class World {
   first: string | null = null;
   /** The copy to the stack would take away what only a backup has. */
   replaces = false;
+  /** What the copy after a change did, as `withCopy` tells it. */
+  copy: CopyOutcome = { copied: true, stacked: false, kept: [] };
+  /** Every account write and gate asked, with what the change was said to do to the first account's files. */
+  gated: { how: "write" | "check" | "withCopy"; predict?: PredictedChange; touched?: readonly string[] }[] = [];
   /** No process is alive but this one, which wrote every edit file. */
   table = fakeTable();
   /** Its own, so what an edit leaves there is this test's only. */
@@ -309,6 +313,8 @@ class World {
           const servers = this.stored(harness.id, scope);
           return Object.hasOwn(servers, name) ? structuredClone(servers[name]) : null;
         },
+        // Every folder of the task is a worktree of REPO.
+        resolveRepoRoots: async (cwd) => ({ top: cwd, main: REPO, bare: false }),
       },
       cli: {
         during: async (folder, work) => {
@@ -327,22 +333,28 @@ class World {
           return failure ? { ok: false, exitCode: failure.exitCode, message: failure.message, ...(failure.unknown ? { unknown: true as const } : {}) } : result!;
         },
       },
-      accountWrite: Object.assign(
-        async <T>(id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> => {
+      accountWrite: (() => {
+        const write = async <T>(id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>, opts?: AccountWriteOptions): Promise<T> => {
           const writeAccount = this.first ?? id;
           this.log.push(`lock ${writeAccount}`);
+          this.gated.push({ how: "write", predict: opts?.predict, touched: opts?.touched });
           const result = await fn({ writeAccount, members: [...new Set([writeAccount, id])], mirrorsSettings: true });
           this.log.push("mirror");
           return result;
-        },
-        {
-          check: async (id: string) => {
+        };
+        return Object.assign(write, {
+          check: async (id: string, opts?: AccountWriteOptions) => {
             this.log.push(`check ${id}`);
+            this.gated.push({ how: "check", predict: opts?.predict, touched: opts?.touched });
             if (this.replaces) throw new ExtError("ext-stack-replaces", "the copy would replace", { replaces: [], accept: "x" });
           },
-          withCopy: () => Promise.reject(new Error("not used here")),
-        },
-      ),
+          withCopy: async <T>(id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>, opts?: AccountWriteOptions) => {
+            const result = await write(id, fn, opts);
+            this.gated.at(-1)!.how = "withCopy";
+            return { result, ...structuredClone(this.copy) };
+          },
+        });
+      })(),
       lockAccount: async (id, fn) => {
         this.log.push(`own lock ${id}`);
         return fn();
@@ -1165,6 +1177,213 @@ describe("remove", () => {
     expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["own lock a", "after"]);
     expect(w.changes.map((c) => [c.harnessId, c.change])).toEqual([["a", { kind: "config", own: true }]]);
   });
+
+  test("a Remove drops an edit's copies before its command runs, so a start can't put back what is being removed", async () => {
+    w.accounts.get("a")!.user = { acme: ACME };
+    (await openServerEdit({ dataDir: w.dataDir }, { harnessId: "a", scope: "user", cwd: undefined, name: "acme", old: ACME as unknown as Record<string, unknown> })).left();
+    let atRemove: string[] = ["not looked at"];
+    w.cliFail = (r) => {
+      if (r.args[1] === "remove") atRemove = journalFiles(w.dataDir);
+      return undefined;
+    };
+    await servers.remove(TASK, "acme", "user");
+    expect(atRemove).toEqual([]);
+  });
+});
+
+/**
+ * A `claude` command an edit started is a plain child of the core: it can outlive the core that started it, and finish its write
+ * after the next core has started. The next core's recovery acts on the edit's file only once no such command can still run.
+ */
+describe("an edit whose command outlives its core", () => {
+  beforeEach(() => {
+    w.accounts.get("a")!.user = { acme: structuredClone(ACME) };
+  });
+  const stored = (name: string): unknown => w.accounts.get("a")!.user[name];
+  const childOf = (verb: string) => ({ pid: 4242, start: "2026-12-17T00:00:05Z", cmd: `/bin/claude mcp ${verb} acme` });
+
+  /** The edit runs until its command `verb` has started; that command never answers this core, which stops there. */
+  async function orphaned(verb: "remove" | "add-json"): Promise<{ land: () => void }> {
+    const deps = w.deps();
+    const child = childOf(verb);
+    let land: (() => void) | null = null;
+    servers = makeServers({
+      ...deps,
+      cli: {
+        ...deps.cli,
+        run: async (harness, a) => {
+          if (a.args[1] !== verb) return deps.cli.run(harness, a);
+          await (a as { onSpawn?: (id: typeof child) => Promise<void> }).onSpawn?.(child);
+          // What the command does lands when the test says, whichever core runs then.
+          land = () => void deps.cli.run(harness, a);
+          return new Promise<never>(() => {});
+        },
+      },
+    });
+    void servers.edit(TASK, "acme", { definition: MOVED, scope: "user" });
+    await until(() => land !== null);
+    return { land: () => land!() };
+  }
+
+  /** What the next core sees: its writer (this process) is gone, and the child runs until it ends by itself or is ended. */
+  function nextCore(verb: string, o: { lookupFails?: boolean; endsAfterReads?: number; onEnd?: () => void } = {}) {
+    const child = childOf(verb);
+    let alive = true;
+    let reads = 0;
+    const signals: string[] = [];
+    const end = (): void => {
+      if (!alive) return;
+      alive = false;
+      o.onEnd?.();
+    };
+    const table: ProcessTable = {
+      read: async (pid) => {
+        if (pid !== child.pid) return null;
+        if (o.lookupFails) return "lookup-failed";
+        reads += 1;
+        if (o.endsAfterReads !== undefined && reads > o.endsAfterReads) end();
+        return alive ? { ...child, ppid: 1 } : null;
+      },
+      list: async () => (o.lookupFails ? "lookup-failed" : alive ? [{ ...child, ppid: 1 }] : []),
+      signal: (pid, signal) => {
+        signals.push(`${pid} ${signal}`);
+        // Ended before it wrote anything.
+        if (pid === child.pid) alive = false;
+      },
+      killTree: async () => {
+        throw new Error("not on this platform");
+      },
+    };
+    return { table, signals, get alive() { return alive; } };
+  }
+
+  const logged: string[] = [];
+  const recover = (table: ProcessTable) =>
+    recoverServerEdits({
+      dataDir: w.dataDir,
+      cli: { ...w.deps().cli, closeFolder: async () => {} },
+      getHarness: w.deps().getHarness,
+      config: w.deps().config,
+      table,
+      log: (l) => logged.push(l),
+      folderExists: async () => true,
+      ...({ commandWaitMs: 300, pollMs: 2 } as object),
+    });
+
+  test("its remove still runs when the next core starts: recovery waits for it to end, then puts the old entry back", async () => {
+    const { land } = await orphaned("remove");
+    expect(journalFiles(w.dataDir)).toHaveLength(1);
+    const next = nextCore("remove", { endsAfterReads: 2, onEnd: land });
+    await recover(next.table);
+    // However the next core went about it, the remove lands in the end.
+    if (next.alive) land();
+    expect(stored("acme")).toEqual(ACME);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+    expect(next.signals).toEqual([]);
+  });
+
+  test("its add still runs when the next core starts: recovery waits for it, and leaves the new entry it stored", async () => {
+    const { land } = await orphaned("add-json");
+    expect(stored("acme")).toBeUndefined();
+    const next = nextCore("add-json", { endsAfterReads: 2, onEnd: land });
+    await recover(next.table);
+    if (next.alive) land();
+    expect(stored("acme")).toEqual(MOVED);
+    expect(w.runs.filter((r) => r.stdin?.includes("acme.example"))).toEqual([]);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("one that does not end while recovery waits is ended through the verified path, and what is stored then decides", async () => {
+    await orphaned("remove");
+    const next = nextCore("remove");
+    await recover(next.table);
+    expect(next.signals).toEqual(["4242 SIGTERM"]);
+    // Ended before it removed anything: the entry is there, so the copy only goes.
+    expect(stored("acme")).toEqual(ACME);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("one whose process cannot be looked at: nothing is signalled or run, and the file stays for the next start", async () => {
+    await orphaned("remove");
+    logged.length = 0;
+    const runs = w.runs.length;
+    const next = nextCore("remove", { lookupFails: true });
+    await recover(next.table);
+    expect(next.signals).toEqual([]);
+    expect(w.runs.length).toBe(runs);
+    expect(journalFiles(w.dataDir)).toHaveLength(1);
+    expect(logged.join("\n")).toContain('"acme"');
+  });
+});
+
+/**
+ * A `claude` command writes the first account of a stack, then the change is copied to the others. The question about what that
+ * copy replaces is asked of the first account's files as the command will leave them, and the answer says what the copy did.
+ */
+describe("the copy of a server change to the rest of a stack", () => {
+  const KEPT = { harnessId: "a", label: "Account a", kind: "setting" as const, text: "MCP server acme" };
+  const HELD: CopyOutcome = { copied: false, stacked: true, kept: [KEPT], note: "Account a kept its own acme." };
+  beforeEach(() => {
+    w.first = "first";
+    w.copy = structuredClone(HELD);
+  });
+  /** The `.claude.json` a change's prediction makes of `doc`. */
+  const predicted = (doc: Record<string, unknown>, at = -1): Record<string, unknown> | null => {
+    const g = w.gated.at(at)!;
+    expect(g.predict?.[".claude.json"]).toBeInstanceOf(Function);
+    return g.predict![".claude.json"]!(structuredClone(doc));
+  };
+
+  test("an add for all projects: the new entry is predicted, and an entry a backup kept is said", async () => {
+    const answer = await servers.add(TASK, { definition: ACME, name: "acme" });
+    expect(w.gated.map((g) => g.how)).toEqual(["withCopy"]);
+    expect(predicted({ mcpServers: { other: MOVED }, numStartups: 3 })).toEqual({ mcpServers: { other: MOVED, acme: ACME }, numStartups: 3 });
+    expect(answer).toMatchObject({ ok: true, added: ["acme"], mirrored: false, kept: [KEPT], note: HELD.note });
+  });
+
+  test("an add for this repository only: predicted under the repository's main checkout, where Claude files it", async () => {
+    await servers.add(TASK, { definition: ACME, name: "acme", scope: "local" });
+    expect(predicted({ projects: { [REPO]: { allowedTools: [] } } })).toEqual({ projects: { [REPO]: { allowedTools: [], mcpServers: { acme: ACME } } } });
+  });
+
+  test("a repository's own .mcp.json belongs to no account: nothing is predicted, gated or copied for it (re-review S1)", async () => {
+    await servers.add(TASK, { definition: ACME, name: "acme", scope: "project" });
+    expect(w.gated.at(-1)!.predict).toBeUndefined();
+    // An empty list: no account file is touched, so no backup's own entry is asked about and nothing is copied.
+    expect(w.gated.map((g) => g.touched)).toEqual([[]]);
+  });
+
+  test("an edit predicts the new definition; a remove predicts the entry gone and says what a backup kept", async () => {
+    w.accounts.get("first")!.user = { acme: structuredClone(ACME) };
+    const edited = await servers.edit(TASK, "acme", { definition: MOVED, scope: "user" });
+    expect(predicted({ mcpServers: { acme: ACME } })).toEqual({ mcpServers: { acme: MOVED } });
+    expect(edited).toMatchObject({ mirrored: false, kept: [KEPT], note: HELD.note });
+    const removed = await servers.remove(TASK, "acme", "user");
+    expect(predicted({ mcpServers: { acme: MOVED, other: ACME } })).toEqual({ mcpServers: { other: ACME } });
+    expect(removed).toMatchObject({ ok: true, mirrored: false, kept: [KEPT], note: HELD.note });
+  });
+
+  test("a switch asks with the switch Claude stores for the repository", async () => {
+    w.first = null;
+    w.copy = { copied: true, stacked: true, kept: [] };
+    w.session.rows = [{ name: "acme", status: "connected", scope: "user", config: ACME }];
+    const answer = await servers.toggle(TASK, "acme", false);
+    const asked = w.gated.find((g) => g.how === "check")!;
+    expect(asked.predict?.[".claude.json"]).toBeInstanceOf(Function);
+    expect(asked.predict![".claude.json"]!({ projects: { [REPO]: { enabledMcpServers: ["acme", "b"] } } }))
+      .toEqual({ projects: { [REPO]: { enabledMcpServers: ["b"], disabledMcpServers: ["acme"] } } });
+    expect(answer).toMatchObject({ ok: true, mirrored: true });
+    await servers.toggle(TASK, "acme", true);
+    expect(w.gated.filter((g) => g.how === "check").at(-1)!.predict![".claude.json"]!({ projects: { [REPO]: { disabledMcpServers: ["acme"] } } }))
+      .toEqual({ projects: { [REPO]: { disabledMcpServers: [] } } });
+  });
+
+  test("an account in no stack: no word of a copy in the answer", async () => {
+    w.first = null;
+    w.copy = { copied: true, stacked: false, kept: [] };
+    const answer = await servers.add(TASK, { definition: ACME, name: "acme" });
+    expect(answer).toEqual({ ok: true, waiting: 2, held: true, added: ["acme"], failed: [] });
+  });
 });
 
 test("add: a name another scope defines too is reconnected, as a reload keeps the copy that runs; a new one is not", async () => {
@@ -1238,7 +1457,7 @@ describe("toggle", () => {
     expect(await servers.toggle(TASK, "acme", false)).toEqual({ ok: true, waiting: 2, held: true });
     expect(w.session.row("acme").status).toBe("disabled");
     expect(w.child.ops("toggle")).toEqual([{ name: "acme", enabled: false }]);
-    expect(w.log).toEqual(["check a", "lock first", "child first", "noted 2", "mirror", `claim a ${REPO} acme`, "after"]);
+    expect(w.log).toEqual(["check a", "child first", "lock first", "noted 2", "mirror", `claim a ${REPO} acme`, "after"]);
   });
 
   test("a switch on each account while the stack's order changes holds no lock while waiting for the other one", async () => {
@@ -1255,8 +1474,8 @@ describe("toggle", () => {
       const deps = w.deps();
       return {
         ...deps,
-        accountWrite: Object.assign(
-          async <T>(_id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> => {
+        accountWrite: (() => {
+          const write = async <T>(_id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> => {
             const writeAccount = order[0]!;
             return locked(writeAccount, async () => {
               holding.add(asked);
@@ -1264,9 +1483,13 @@ describe("toggle", () => {
               await until(() => holding.size === 2);
               return fn({ writeAccount, members: [...order], mirrorsSettings: true });
             });
-          },
-          { check: async () => {}, withCopy: () => Promise.reject(new Error("not used here")) },
-        ),
+          };
+          return Object.assign(write, {
+            check: async () => {},
+            withCopy: async <T>(id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
+              ({ result: await write(id, fn), copied: true, stacked: true, kept: [] }),
+          });
+        })(),
         claimServerSwitch: (id, key, name) => locked(id, async () => void w.log.push(`claim ${id} ${key} ${name}`)),
         sessions: { ...deps.sessions, get: async () => new Session({ harnessId: asked, rows: structuredClone(w.session.rows) }) },
       };
@@ -1287,7 +1510,7 @@ describe("toggle", () => {
     const answer = await servers.toggle(TASK, "acme", false);
     expect(answer).toMatchObject({ ok: true, waiting: 2 });
     expect(answer.note).toMatch(/off on Account a only.*Account first.*Server not found/);
-    expect(w.log).toEqual(["check a", "lock first", "child first", "noted 2", "noted 2", "after"]);
+    expect(w.log).toEqual(["check a", "child first", "lock first", "noted 2", "noted 2", "after"]);
     expect(w.session.row("acme").status).toBe("disabled");
     expect(w.changes).toHaveLength(1);
   });
@@ -1326,14 +1549,14 @@ describe("toggle", () => {
       expect(await switchOff()).toEqual({ ok: true, waiting: 2, held: true });
       expect(w.now - start).toBe(3_000);
       expect(w.child.ops("toggle")).toEqual([]);
-      expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["check a", "lock first", "child first", "mirror", "after"]);
+      expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["check a", "child first", "lock first", "mirror", "after"]);
     });
 
     for (const list of ["disabledMcpServers", "enabledMcpServers"] as const) {
       test(`it never appears but ${list} of the first account names it: not absent, so the user is told it was not switched there`, async () => {
         w.accounts.get("first")!.switches = { [list]: [NOTES] };
         expect((await switchOff()).note).toContain("Account first");
-        expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["check a", "lock first", "child first", "after"]);
+        expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["check a", "child first", "lock first", "after"]);
       });
     }
 
@@ -1545,7 +1768,8 @@ describe("sign-in", () => {
       await servers.startSignIn(TASK, "proj");
       changeProject();
       w.advance(3_000);
-      await until(() => !servers.signInOpen());
+      // Its hold is let go; the guard that looks on keeps it counted as open (`signInOpen`).
+      await until(() => w.holds.size === 0);
       expect(w.session.ops("toggle")).toEqual([]);
       expect((await rowOf("proj")).error).toContain("was stopped");
       // Claude may still finish the sign-in it opened.
@@ -1578,7 +1802,7 @@ describe("sign-in", () => {
       await servers.startSignIn(TASK, "proj");
       changeProject();
       w.advance(3_000);
-      await until(() => !servers.signInOpen());
+      await until(() => w.holds.size === 0);
       expect(w.timers.size).toBe(1);
     };
     /** Claude finishes the sign-in, and the guard has looked until it would have expired. */
@@ -1628,8 +1852,11 @@ describe("sign-in", () => {
       const request = { folder: TREE, fingerprint: "fp-2" };
       const call = w.session.call.bind(w.session);
       for (const approveNow of [
-        // The approval is stored; the route that stores it has not ended yet.
-        async () => void w.notApproved.delete("proj"),
+        // The approval is stored, so a read of the files finds it; the route that stores it has not ended yet.
+        async () => {
+          w.notApproved.delete("proj");
+          w.chain = [entry("proj", "approved", { entry: { command: "npx", args: ["other"] }, fingerprint: "fp-2" })];
+        },
         // The route has ended; as far as the guard can tell from the files it is still not approved.
         () => servers.approve(TASK, "proj", request),
       ]) {
@@ -1670,6 +1897,180 @@ describe("sign-in", () => {
       await until(() => w.changes.length === 1);
       expect(w.changes).toEqual([auth("proj")]);
       expect(w.session.ops("toggle")).toEqual([]);
+    });
+
+    /** Servers whose reads of the files can be made to throw, as a host call or a read of `.claude.json` can. */
+    const throwing = { chain: false, account: false, mayEnable: false };
+    const withThrowingReads = (): void => {
+      Object.assign(throwing, { chain: false, account: false, mayEnable: false });
+      const deps = w.deps();
+      servers = makeServers({
+        ...deps,
+        approvals: {
+          ...deps.approvals,
+          chainFor: async (...a) => {
+            if (throwing.chain) throw new ConnectionDownError();
+            return deps.approvals.chainFor(...a);
+          },
+          mayEnable: async (...a) => {
+            if (throwing.mayEnable) throw new ConnectionDownError();
+            return deps.approvals.mayEnable(...a);
+          },
+        },
+        readAccountJson: async (file) => {
+          if (throwing.account) throw new Error("EIO");
+          return deps.readAccountJson!(file);
+        },
+      });
+    };
+    /** One look of the open sign-in, to its end. */
+    const look = async (): Promise<void> => {
+      const before = w.session.ops("status").length;
+      w.advance(3_000);
+      await until(() => w.session.ops("status").length > before);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+
+    test("a look that cannot judge decides nothing: it neither stops nor signs in, and the next one judges again", async () => {
+      withThrowingReads();
+      const cannotJudge: [string, () => void, () => void][] = [
+        ["a .mcp.json that cannot be read", () => void (w.chain = "unknown"), () => {}],
+        // `fileKeys` gives no key when git fails or times out: the entry then reads as new, and `mayEnable` as not approved.
+        ["a repository lookup that failed", () => {
+          w.chain = [entry("proj", "pending-new", { entry: PROJECT, fingerprint: "fp-1", fileKey: null })];
+          w.notApproved.add("proj");
+        }, () => void w.notApproved.delete("proj")],
+        ["a read that throws", () => Object.assign(throwing, { chain: true, mayEnable: true }), () => Object.assign(throwing, { chain: false, mayEnable: false })],
+      ];
+      for (const [what, cannot, can] of cannotJudge) {
+        w.session.row("proj").status = "needs-auth";
+        w.changes = [];
+        w.session.calls.length = 0;
+        await servers.startSignIn(TASK, "proj");
+        cannot();
+        finishInBrowser("proj");
+        await look();
+        expect([what, w.session.ops("toggle"), w.changes, servers.signInOpen(), w.holds.size]).toEqual([what, [], [], true, 1]);
+        // Readable again, and unchanged: signed in.
+        can();
+        w.chain = [entry("proj", "approved", { entry: PROJECT, fingerprint: "fp-1" })];
+        await look();
+        expect([what, w.changes]).toEqual([what, [auth("proj")]]);
+      }
+      // A definition read as changed still stops it.
+      w.session.row("proj").status = "needs-auth";
+      await servers.startSignIn(TASK, "proj");
+      w.chain = "unknown";
+      await look();
+      changeProject();
+      finishInBrowser("proj");
+      await look();
+      expect(w.session.ops("toggle")).toEqual([{ name: "proj", enabled: false }]);
+      expect((await rowOf("proj")).error).toMatch(/changed while it was open, and the new one is not approved/);
+    });
+
+    test("a user's own server whose stored entry cannot be read is not judged changed", async () => {
+      withThrowingReads();
+      w.accounts.get("a")!.user = { auth: http("https://needs-auth.example.invalid") };
+      await servers.startSignIn(TASK, "auth");
+      throwing.account = true;
+      finishInBrowser("auth");
+      await look();
+      expect([w.session.ops("toggle"), w.changes, servers.signInOpen()]).toEqual([[], [], true]);
+      throwing.account = false;
+      await look();
+      expect(w.changes).toEqual([auth("auth")]);
+    });
+
+    test("a guard look that cannot judge keeps guarding: it switches nothing off and does not stop looking", async () => {
+      withThrowingReads();
+      await stoppedUnstarted();
+      finishInBrowser("proj");
+      Object.assign(throwing, { chain: true, mayEnable: true });
+      w.advance(3_000);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(w.session.ops("toggle")).toEqual([]);
+      expect(w.timers.size).toBe(1);
+      // Readable again, and still not approved: the server that started is switched off.
+      Object.assign(throwing, { chain: false, mayEnable: false });
+      w.advance(3_000);
+      await until(() => w.session.ops("toggle").length === 1);
+      expect(w.session.ops("toggle")).toEqual([{ name: "proj", enabled: false }]);
+    });
+
+    test("a new definition that is approved, here or in another worktree, is not switched off: it may start", async () => {
+      await servers.startSignIn(TASK, "proj");
+      changeProject();
+      // Approved meanwhile, by its exact fingerprint.
+      w.chain = [entry("proj", "approved", { entry: { command: "npx", args: ["other"] }, fingerprint: "fp-2" })];
+      w.notApproved.delete("proj");
+      finishInBrowser("proj");
+      await look();
+      expect(w.session.ops("toggle")).toEqual([]);
+      expect(w.changes).toEqual([auth("proj")]);
+    });
+
+    test("approved while a look reads the files: the look that read before the approval decides nothing", async () => {
+      const deps = w.deps();
+      let approveDuringRead = false;
+      servers = makeServers({
+        ...deps,
+        approvals: {
+          ...deps.approvals,
+          chainFor: async (...a) => {
+            const read = await deps.approvals.chainFor(...a);
+            if (approveDuringRead) {
+              approveDuringRead = false;
+              // The user approves the new definition while this read is on its way back.
+              w.chain = [entry("proj", "approved", { entry: { command: "npx", args: ["other"] }, fingerprint: "fp-2" })];
+              w.notApproved.delete("proj");
+              await servers.approve(TASK, "proj", { folder: TREE, fingerprint: "fp-2" });
+            }
+            return read;
+          },
+        },
+      });
+      await servers.startSignIn(TASK, "proj");
+      changeProject();
+      finishInBrowser("proj");
+      approveDuringRead = true;
+      await look();
+      expect(w.session.ops("toggle")).toEqual([]);
+      expect(w.session.row("proj").status).toBe("connected");
+    });
+
+    test("approved between the look and the switch: it is asked again right before the switch, and left on", async () => {
+      await servers.startSignIn(TASK, "proj");
+      changeProject();
+      finishInBrowser("proj");
+      const call = w.session.call.bind(w.session);
+      let statusReads = 0;
+      w.session.call = async <T,>(op: string, args?: unknown): Promise<T> => {
+        // The look's own read, then the one right before the switch: the approval lands in between.
+        if (op === "status" && (statusReads += 1) === 2) {
+          w.chain = [entry("proj", "approved", { entry: { command: "npx", args: ["other"] }, fingerprint: "fp-2" })];
+          w.notApproved.delete("proj");
+        }
+        return call<T>(op, args);
+      };
+      try {
+        await look();
+        await until(() => statusReads >= 2);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      } finally {
+        w.session.call = call;
+      }
+      expect(w.session.ops("toggle")).toEqual([]);
+      expect(w.session.row("proj").status).toBe("connected");
+    });
+
+    test("a stopped sign-in's guard counts as an open sign-in until it ends", async () => {
+      await stoppedUnstarted();
+      expect(servers.signInOpen()).toBe(true);
+      // Its next look finds the sign-in would have expired by then.
+      w.advance(MCP_SIGN_IN_MS);
+      await until(() => w.timers.size === 0);
+      expect(servers.signInOpen()).toBe(false);
     });
   });
 

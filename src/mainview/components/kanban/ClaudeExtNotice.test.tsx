@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
+import { ApiTransitError } from "../../lib/net-retry.ts";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE } from "../../lib/claude-ext-view.ts";
 import type { ManagerSlashTarget, Overview, ParkedAsk, PendingServer } from "../../../shared/claude-ext.ts";
 import { confirms, declineStackQuestion, fakeConfirm, fakeDocument, fakeToasts, mount, overview, stackReplaces, textOf, toasts, until, type Screen } from "../claude-ext/servers-test-host.ts";
@@ -277,6 +278,25 @@ describe("changes that wait", () => {
     await s.press("claude-ext-notice-apply-now");
     expect(sent).toEqual([]);
     expect(s.get("claude-ext-notice-apply-next").props["aria-disabled"]).toBeUndefined();
+  });
+});
+
+describe("an action whose answer was lost", () => {
+  test("names what it was about, for each of the notice's actions", async () => {
+    reply = () => new ApiTransitError("request to http://127.0.0.1:1/x failed");
+    const s = await show({ attention: [{ name: "db", status: "failed" }], asks: [link], waitingChanges: 1, restart: "load-approved" });
+    for (const press of ["claude-ext-notice-reconnect", "claude-ext-notice-ask-decline", "claude-ext-notice-apply-now", "claude-ext-notice-apply-next", "claude-ext-notice-restart-button"]) {
+      const before = toasts.length;
+      await s.press(press);
+      await until(`the toast of ${press}`, () => toasts.length === before + 1);
+    }
+    expect(toasts.map((t) => [t.kind, t.title, t.stays])).toEqual([
+      ["error", "“db” may or may not have been reconnected.", true],
+      ["error", "The answer to “docs” may or may not have been sent.", true],
+      ["error", "The waiting changes may or may not have been applied in this session.", true],
+      ["error", "The waiting changes may or may not have been left to the next session.", true],
+      ["error", "The session may or may not have been restarted.", true],
+    ]);
   });
 });
 

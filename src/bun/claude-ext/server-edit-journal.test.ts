@@ -95,11 +95,11 @@ function deps(over: Partial<RecoverDeps> = {}): RecoverDeps {
     ...over,
   };
 }
-type OpenOver = { name?: string; scope?: "user" | "local" | "project"; cwd?: string; harnessId?: string; old?: Record<string, unknown>; at?: number };
+type OpenOver = { name?: string; scope?: "user" | "local" | "project"; cwd?: string; repo?: string; harnessId?: string; old?: Record<string, unknown>; at?: number };
 const open = (over: OpenOver = {}) =>
   openServerEdit(
     { dataDir, table: self(), ...(over.at === undefined ? {} : { now: () => over.at! }) },
-    { harnessId: over.harnessId ?? "a", scope: over.scope ?? "user", cwd: over.cwd, name: over.name ?? "acme", old: over.old ?? OLD },
+    { harnessId: over.harnessId ?? "a", scope: over.scope ?? "user", cwd: over.cwd, ...(over.repo === undefined ? {} : { repo: over.repo }), name: over.name ?? "acme", old: over.old ?? OLD },
   );
 /** The account's lock, held by someone else: `waiting` settles once the start asks for it, and `release` lets it in. */
 function busyLock(): { lockAccount: NonNullable<RecoverDeps["lockAccount"]>; waiting: Promise<void>; release: () => void } {
@@ -538,6 +538,84 @@ describe("the next start", () => {
   });
 });
 
+/** Claude keeps a local server per repository (F13), and a repository's own `.mcp.json` belongs to no account. */
+test("the core's own identity is read once, but a lookup that failed is asked again by the next edit", async () => {
+  let fails = true;
+  let reads = 0;
+  const flaky: ProcessTable = {
+    ...self(),
+    read: async (pid) => {
+      reads += 1;
+      return fails ? "lookup-failed" : pid === process.pid ? { pid, ppid: 1, ...ME } : null;
+    },
+  };
+  const writerOfNext = async (): Promise<unknown> => {
+    const e = await openServerEdit({ dataDir, table: flaky }, { harnessId: "a", scope: "user", cwd: undefined, name: "acme", old: OLD });
+    const writer = (JSON.parse(readFileSync(e.file, "utf8")) as { writer: unknown }).writer;
+    e.done();
+    return writer;
+  };
+  expect(await writerOfNext()).toEqual({ pid: process.pid, start: null, cmd: null });
+  fails = false;
+  expect(await writerOfNext()).toEqual({ pid: process.pid, ...ME });
+  const before = reads;
+  expect(await writerOfNext()).toEqual({ pid: process.pid, ...ME });
+  expect(reads).toBe(before);
+});
+
+describe("whose copy it is", () => {
+  const REPO = "/work/repo";
+  const W1 = "/work/repo-w1";
+  const W2 = "/work/repo-w2";
+
+  test("a Remove in another worktree of the repository drops the copy an edit in the first one left", async () => {
+    (await open({ scope: "local", cwd: W1, repo: REPO })).left();
+    expect(leftoverServerEdits(dataDir, ["a"], [W2], [REPO]).map((l) => l.name)).toEqual(["acme"]);
+    expect(dropServerEdits(dataDir, { harnessId: "a", scope: "local", cwd: W2, repo: REPO, name: "acme" })).toBe(1);
+    expect(files()).toEqual([]);
+  });
+
+  test("of two edits made in two worktrees of the repository, only the newest is put back", async () => {
+    (await open({ scope: "local", cwd: W1, repo: REPO, at: 100, old: { url: "https://w1.example.invalid" } })).left();
+    (await open({ scope: "local", cwd: W2, repo: REPO, at: 200, old: { url: "https://w2.example.invalid" } })).left();
+    await recoverServerEdits(deps());
+    expect(runs.map((r) => JSON.parse(r.stdin!))).toEqual([{ url: "https://w2.example.invalid" }]);
+    expect(files()).toEqual([]);
+  });
+
+  test("the worktree it was made in is gone: the repository still has the entry's place, so it is put back there", async () => {
+    (await open({ scope: "local", cwd: W1, repo: REPO })).left();
+    await recoverServerEdits(deps({ folderExists: async (f) => f !== W1 }));
+    expect(runs.map((r) => [r.args.slice(0, 3).join(" "), r.cwd])).toEqual([["mcp add-json acme", REPO]]);
+    expect(stored.get(key("local", "acme", REPO))).toEqual(OLD);
+    expect(files()).toEqual([]);
+    // With the repository gone too, there is nothing left to put it back into.
+    (await open({ scope: "local", cwd: W1, repo: REPO })).left();
+    stored.clear();
+    runs.length = 0;
+    await recoverServerEdits(deps({ folderExists: async (f) => f !== W1 && f !== REPO }));
+    expect([runs, files()]).toEqual([[], []]);
+  });
+
+  test("a repository's copy is the folder's, whichever account's edit left it", async () => {
+    (await open({ scope: "project", cwd: W1, harnessId: "a" })).left();
+    expect(leftoverServerEdits(dataDir, ["b"], [W1]).map((l) => l.name)).toEqual(["acme"]);
+    expect(dropServerEdits(dataDir, { harnessId: "b", scope: "project", cwd: W1, name: "acme" })).toBe(1);
+    expect(files()).toEqual([]);
+  });
+
+  test("a file written before the repository was recorded is still read: it is the copy of its folder", async () => {
+    const edit = await open({ scope: "local", cwd: W1, repo: REPO });
+    edit.left();
+    const { repo: _repo, commands: _commands, ...older } = JSON.parse(readFileSync(edit.file, "utf8")) as Record<string, unknown>;
+    writeFileSync(edit.file, JSON.stringify({ ...older, version: 1 }));
+    expect(leftoverServerEdits(dataDir, ["a"], [W1], [REPO]).map((l) => l.name)).toEqual(["acme"]);
+    expect(leftoverServerEdits(dataDir, ["a"], [W2], [REPO])).toEqual([]);
+    expect(dropServerEdits(dataDir, { harnessId: "a", scope: "local", cwd: W1, repo: REPO, name: "acme" })).toBe(1);
+    expect(files()).toEqual([]);
+  });
+});
+
 describe("which files may be ours", () => {
   const st = (mode: number, uid: number, file = true) => ({ isFile: () => file, mode, uid });
   test("elsewhere a plain file only this user may read; on Windows, which reports 0666 for every file and has no uid, a plain file", () => {
@@ -551,5 +629,129 @@ describe("which files may be ours", () => {
     expect(journalFileOk(st(0o100666, 0), "win32", undefined)).toBe(true);
     expect(journalFileOk(st(0o100666, 0), "win32", 501)).toBe(true);
     expect(journalFileOk(st(0o040777, 0, false), "win32", undefined)).toBe(false);
+  });
+});
+
+/**
+ * A `claude` command an edit started is noted in its file: about to start, then its pid, then its identity. The core can stop
+ * between any two of these, and the command can outlive it.
+ */
+describe("a command of an edit, as far as its file knows it", () => {
+  const PID = 4242;
+  const CHILD = { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove acme --scope user" };
+  /** A table where the writer (this process) is gone and the command runs until it is signalled. */
+  function running(child: { start: string; cmd: string }): { table: ProcessTable; signals: string[] } {
+    let alive = true;
+    const signals: string[] = [];
+    return {
+      signals,
+      table: {
+        read: async (pid) => (pid === PID && alive ? { pid, ppid: 1, ...child } : null),
+        list: async () => (alive ? [{ pid: PID, ppid: 1, ...child }] : []),
+        signal: (pid, signal) => {
+          signals.push(`${pid} ${signal}`);
+          if (pid === PID) alive = false;
+        },
+        killTree: async () => {
+          throw new Error("not on this platform");
+        },
+      },
+    };
+  }
+  const recorded = (file: string): { at: number }[] => (JSON.parse(readFileSync(file, "utf8")) as { commands: { at: number }[] }).commands;
+
+  test("one about to start when its core stopped is waited for from then, so a remove it lands meanwhile is put right", async () => {
+    stored.set(key("user", "acme"), OLD);
+    const edit = await open();
+    await edit.noteSpawning();
+    edit.left();
+    // The command the core started just before it stopped removes the entry a moment later.
+    setTimeout(() => stored.delete(key("user", "acme")), 60);
+    const started = Date.now();
+    await recoverServerEdits(deps({ ...({ commandWaitMs: 300, pollMs: 5 } as object) }));
+    expect(runs.map((r) => r.args.slice(0, 3).join(" "))).toEqual(["mcp add-json acme"]);
+    expect(stored.get(key("user", "acme"))).toEqual(OLD);
+    expect(files()).toEqual([]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+  });
+
+  test("its pid, once noted, takes the place of the note that it was about to start", async () => {
+    const edit = await open();
+    await edit.noteSpawning();
+    expect((JSON.parse(readFileSync(edit.file, "utf8")) as { spawning: unknown }).spawning).toEqual(expect.any(Number));
+    await edit.noteCommand({ pid: PID, start: null, cmd: null });
+    expect((JSON.parse(readFileSync(edit.file, "utf8")) as { spawning: unknown }).spawning).toBeNull();
+    edit.left();
+  });
+
+  test("one known by its pid only, whose process started when it did, may be it: the file stays, and nothing is signalled or run", async () => {
+    const edit = await open();
+    await edit.noteCommand({ pid: PID, start: null, cmd: null });
+    edit.left();
+    const { at } = recorded(edit.file)[0]!;
+    const { table, signals } = running({ start: new Date(at).toISOString(), cmd: CHILD.cmd });
+    await recoverServerEdits(deps({ table, ...({ commandWaitMs: 30, pollMs: 5 } as object) }));
+    expect([files().length, runs, signals]).toEqual([1, [], []]);
+    expect(logged.join("\n")).toContain("may still run");
+  });
+
+  test("one whose identity was read while the disclaim helper was starting it is the same process: it is ended, and what is stored decides", async () => {
+    stored.set(key("user", "acme"), OLD);
+    const edit = await open();
+    await edit.noteCommand({ pid: PID, start: CHILD.start, cmd: `/Applications/Agetor Beta.app/Contents/MacOS/disclaim ${CHILD.cmd}` });
+    edit.left();
+    const { table, signals } = running(CHILD);
+    await recoverServerEdits(deps({ table, ...({ commandWaitMs: 30, pollMs: 5 } as object) }));
+    expect(signals).toEqual([`${PID} SIGTERM`]);
+    expect([files(), runs]).toEqual([[], []]);
+  });
+
+  test("another command line under the same pid and start is not the helper's: nothing is signalled, and the file stays", async () => {
+    const edit = await open();
+    await edit.noteCommand({ pid: PID, start: CHILD.start, cmd: `/usr/bin/other ${CHILD.cmd}` });
+    edit.left();
+    const { table, signals } = running(CHILD);
+    await recoverServerEdits(deps({ table, ...({ commandWaitMs: 30, pollMs: 5 } as object) }));
+    expect([signals, files().length, runs]).toEqual([[], 1, []]);
+  });
+});
+
+describe("whose copy it is, with two copies left", () => {
+  const REPO = "/work/repo";
+  const W1 = "/work/repo-w1";
+  const W2 = "/work/repo-w2";
+
+  test("two edits of one local server from two worktrees, both files there: only the newest is put back, and the other goes", async () => {
+    const older = await open({ scope: "local", cwd: W1, repo: REPO, at: 100, old: { url: "https://w1.example.invalid" } });
+    older.left();
+    const bytes = readFileSync(older.file);
+    // The second edit drops the first one's file when it starts; a core that stopped while writing it would have left both.
+    (await open({ scope: "local", cwd: W2, repo: REPO, at: 200, old: { url: "https://w2.example.invalid" } })).left();
+    writeFileSync(older.file, bytes, { mode: 0o600 });
+    expect(files()).toHaveLength(2);
+    await recoverServerEdits(deps());
+    expect(runs.map((r) => JSON.parse(r.stdin!))).toEqual([{ url: "https://w2.example.invalid" }]);
+    expect(files()).toEqual([]);
+  });
+
+  test("a file from before the repository was recorded, whose worktree is gone, is kept: its repository cannot be told", async () => {
+    const edit = await open({ scope: "local", cwd: W1, repo: REPO });
+    edit.left();
+    const { repo: _repo, commands: _commands, ...older } = JSON.parse(readFileSync(edit.file, "utf8")) as Record<string, unknown>;
+    writeFileSync(edit.file, JSON.stringify({ ...older, version: 1 }));
+    await recoverServerEdits(deps({ folderExists: async (f) => f !== W1 }));
+    expect([files().length, runs]).toEqual([1, []]);
+    expect(logged.join("\n")).toContain("cannot be told");
+  });
+
+  test("one whose worktree is there is put back under the repository it belongs to", async () => {
+    const edit = await open({ scope: "local", cwd: W1, repo: REPO });
+    edit.left();
+    const { repo: _repo, commands: _commands, ...older } = JSON.parse(readFileSync(edit.file, "utf8")) as Record<string, unknown>;
+    writeFileSync(edit.file, JSON.stringify({ ...older, version: 1 }));
+    const config = { ...deps().config!, resolveRepoRoots: async (cwd: string) => (cwd === W1 ? { top: W1, main: REPO, bare: false } : null) };
+    await recoverServerEdits(deps({ config }));
+    expect(runs.map((r) => [r.args.slice(0, 3).join(" "), r.cwd])).toEqual([["mcp add-json acme", W1]]);
+    expect(files()).toEqual([]);
   });
 });

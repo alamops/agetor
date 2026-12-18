@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
+import { ApiTransitError } from "../../lib/net-retry.ts";
 import { EXT_MASK, keptSecretsForNewAddress, mergeMaskedDefinition, redactMcpConfig, type ExtConfigScope, type McpServerDefinition } from "../../../shared/claude-ext.ts";
-import { ConnectorForm, ServerForm, buildDefinition, fieldsOf, fitsFields, movedSecretsNote, type ServerFields } from "./ServerForm.tsx";
+import { ConnectorForm, ServerForm, buildDefinition, reportChange, fieldsOf, fitsFields, movedSecretsNote, type ServerFields } from "./ServerForm.tsx";
 import { context, fakeToasts, mount, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
 
 const built = (config: Record<string, unknown> | null, f: ServerFields): McpServerDefinition => {
@@ -216,6 +217,49 @@ describe("the forms", () => {
     fail(new Error("disk full"));
     await until("the toast", () => toasts.length > 0);
     expect([toasts[0]!.title, toasts[0]!.text, closed]).toEqual(["The server was not added", "disk full", 0]);
+  });
+  test("a change whose answer was lost names what it was about, in the form and once it was closed", async () => {
+    const lost = async (): Promise<never> => {
+      throw new ApiTransitError("request to http://127.0.0.1:1/x failed");
+    };
+    answer = lost;
+    const s = await add();
+    await s.type(`${id}-name`, "docs");
+    await s.type(`${id}-command`, "npx");
+    await s.submit(`${id}-form`);
+    expect(textOf(s.get(`${id}-error`))).toStartWith("The server “docs” may or may not have been added.");
+    // Typed after the failure: the heading stays about the server that was sent.
+    await s.type(`${id}-name`, "other");
+    expect(textOf(s.get(`${id}-error`))).toStartWith("The server “docs” may or may not have been added.");
+    await s.unmount();
+    screen = null;
+
+    const e = "claude-ext-servers-edit";
+    const edit = { name: "docs", scope: "user" as const, scopeLabel: "All my projects", config: { command: "npx" } };
+    let fail!: (e: Error) => void;
+    answer = () => new Promise((_ok, no) => (fail = no));
+    const edited = await mount(<ServerForm scope={TASK} context={context()} edit={edit} onClose={() => closed++} />);
+    await edited.submit(`${e}-form`);
+    await edited.unmount();
+    fail(new ApiTransitError("x"));
+    await until("the toast", () => toasts.length === 1);
+    expect(toasts[0]).toMatchObject({ kind: "error", title: "“docs” may or may not have been saved.", stays: true });
+
+    answer = lost;
+    const c = "claude-ext-servers-connector";
+    const connector = (screen = await mount(<ConnectorForm scope={TASK} context={context()} onClose={() => closed++} />));
+    await connector.type(`${c}-name`, "docs");
+    await connector.type(`${c}-url`, "https://a.example/mcp");
+    await connector.submit(`${c}-form`);
+    expect(textOf(connector.get(`${c}-error`))).toStartWith("The connector “docs” may or may not have been added.");
+  });
+  test("a change the stack's other accounts did not all get is a warning that stays, also with no note", () => {
+    reportChange("“docs” is added", { waiting: 0, held: false, mirrored: false });
+    reportChange("“docs” is removed", { waiting: 0, held: false, mirrored: true });
+    expect(toasts).toEqual([
+      { kind: "warning", title: "“docs” is added", text: "It was not copied to every account of the stack.", stays: true },
+      { kind: "success", title: "“docs” is removed", text: "", stays: false },
+    ]);
   });
   test("an edit begins from the shown definition, keeps its scope, and a poll does not replace what is typed", async () => {
     const edit = { name: "docs", scope: "local" as const, scopeLabel: "Only me, this repository", config: { command: "npx", env: { API_KEY: "•••" } } };

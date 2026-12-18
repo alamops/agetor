@@ -335,6 +335,28 @@ describe("what a change on a stack would replace", () => {
     await until("the question to go", () => find("claude-ext-replace-question") === null);
   });
 
+  test("each question that comes next starts on its own Cancel, also after the one before was accepted from its Replace", async () => {
+    await open();
+    const first = change();
+    await asked();
+    const second = change();
+    await until("both waiting", () => getClaudeExtState().replace.length === 2);
+    // The user went to "Replace and save" and pressed Enter there.
+    const accept = get("claude-ext-replace-accept");
+    focus.on = accept;
+    press(accept);
+    expect(await first.done).toEqual({ ok: true });
+    expect(getClaudeExtState().replace).toHaveLength(1);
+    // Every update the answer started is drawn.
+    await screen!.render(<ClaudeExtDialog />);
+    expect(find("claude-ext-replace-question")).not.toBeNull();
+    // A second Enter must not accept a list nobody read.
+    expect(focus.on).not.toBe(get("claude-ext-replace-accept"));
+    expect(focus.on).toBe(get("claude-ext-replace-cancel"));
+    press(get("claude-ext-replace-cancel"));
+    expect(isClaudeExtDeclined(await second.done)).toBe(true);
+  });
+
   test("Cancel, or Escape, changes nothing and ends the change as declined", async () => {
     await open();
     const escape = (): void => {

@@ -35,6 +35,7 @@ const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 const { HostRequestLostError, HostRequestTimeoutError, HostUnsupportedError } = await import("../host/client.ts");
 const { ExtOpError } = await import("../host/mode.ts");
 const { pidAlive, waitUntil } = await import("../host/host-test-util.ts");
+const { endVerified, readProcIdRetry } = await import("../host/process-tree.ts");
 
 const NEUTRAL = extProbeCwd();
 const MINUTE = 60_000;
@@ -1118,25 +1119,36 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a real child", () => {
   };
 
   test("starts the host's own ext-session with the account's environment and the folder's hold, answers, and leaves with its claude", async () => {
+    // Set for this test only, and put back when it ends: the next tests of the file start their children without them.
+    const before = { child: process.env.CLAUDE_CODE_CHILD_SESSION, bedrock: process.env.CLAUDE_CODE_USE_BEDROCK };
+    const putBack = (name: string, value: string | undefined): void => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
     process.env.CLAUDE_CODE_CHILD_SESSION = "1";
     process.env.CLAUDE_CODE_USE_BEDROCK = "1";
-    const { w, home, folder, argv, envNames } = real("real-1");
-    writeFileSync(path.join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { held: { command: "npx" }, free: { command: "npx" } } }));
-    seedStubExt(home, { user: { mine: { type: "http", url: "https://mine.example.invalid/mcp" } } } as never);
-    const s = await w.sessions.get({ task: "t1" });
-    expect(s.cwd).toBe(folder);
-    expect((await row(s, "free")).status).toBe("connected");
-    const names = (await s.call<McpStatusRow[]>("status")).map((r) => r.name);
-    expect(names).toContain("free");
-    expect(names).not.toContain("held");
-    expect(await s.call<object>("capabilities")).toMatchObject({ held: ["held"], launch: { strict: false } });
-    expect(envNames()).toEqual(expect.arrayContaining(["CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG"]));
-    expect(envNames()).not.toContain("CLAUDE_CODE_CHILD_SESSION"); // the mark of another session is dropped
-    expect(envNames()).toContain("CLAUDE_CODE_USE_BEDROCK"); // a provider switch is kept, as a task keeps it
-    const claude = argv()!;
-    expect(pidAlive(claude.pid)).toBe(true);
-    await w.sessions.closeForTask("t1", DONE);
-    await waitUntil(() => !pidAlive(claude.pid), 10_000, "claude to leave");
+    try {
+      const { w, home, folder, argv, envNames } = real("real-1");
+      writeFileSync(path.join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { held: { command: "npx" }, free: { command: "npx" } } }));
+      seedStubExt(home, { user: { mine: { type: "http", url: "https://mine.example.invalid/mcp" } } } as never);
+      const s = await w.sessions.get({ task: "t1" });
+      expect(s.cwd).toBe(folder);
+      expect((await row(s, "free")).status).toBe("connected");
+      const names = (await s.call<McpStatusRow[]>("status")).map((r) => r.name);
+      expect(names).toContain("free");
+      expect(names).not.toContain("held");
+      expect(await s.call<object>("capabilities")).toMatchObject({ held: ["held"], launch: { strict: false } });
+      expect(envNames()).toEqual(expect.arrayContaining(["CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG"]));
+      expect(envNames()).not.toContain("CLAUDE_CODE_CHILD_SESSION"); // the mark of another session is dropped
+      expect(envNames()).toContain("CLAUDE_CODE_USE_BEDROCK"); // a provider switch is kept, as a task keeps it
+      const claude = argv()!;
+      expect(pidAlive(claude.pid)).toBe(true);
+      await w.sessions.closeForTask("t1", DONE);
+      await waitUntil(() => !pidAlive(claude.pid), 10_000, "claude to leave");
+    } finally {
+      putBack("CLAUDE_CODE_CHILD_SESSION", before.child);
+      putBack("CLAUDE_CODE_USE_BEDROCK", before.bedrock);
+    }
   }, 60_000);
 
   test("its claude is killed: a read is answered by a new child", async () => {
@@ -1144,8 +1156,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a real child", () => {
     const s = await w.sessions.accountChild("real-2");
     await s.call("status");
     const { pid } = argv()!;
-    // the stub this test's own child started
-    process.kill(pid, "SIGKILL");
+    // The stub this test's own child started, its pid read from the stub's log: ended through the verified path (CLAUDE.md), at
+    // once (`termWaitMs` 0), as a claude that is killed.
+    const id = await readProcIdRetry(pid);
+    if (id === null || id === "lookup-failed") throw new Error("the stub's process could not be looked at");
+    expect(await endVerified(id, { alone: true, termWaitMs: 0, unverifiedWaitMs: 1_000 })).toMatchObject({ kind: "ended" });
     await waitUntil(() => !pidAlive(pid), 10_000, "claude to be gone");
     expect(Array.isArray(await s.call("status"))).toBe(true);
     await w.sessions.close(s);

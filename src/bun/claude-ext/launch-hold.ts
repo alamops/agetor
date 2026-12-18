@@ -53,8 +53,8 @@ export interface LaunchHoldDeps {
   census: Pick<Census, "stored" | "run">;
   config: Pick<ConfigRead, "readPluginServersOnDisk">;
   /**
-   * The version of the account's `claude` as it is on disk now (`cachedCliVersion`, which answers from its cache only while the
-   * binary is the one it read and the cache is young, and runs `claude --version` otherwise); null when it does not say.
+   * The version of the account's `claude` asked of it now (`cachedCliVersionOfThisBinary`, which runs `claude --version` each
+   * time and falls back only to what the same file said before when that fails); null when it does not say.
    */
   askVersion(harness: Harness): Promise<string | null>;
   censusWaitMs?: number;

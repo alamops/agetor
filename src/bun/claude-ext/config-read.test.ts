@@ -22,7 +22,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.GIT_CONFIG_GLOBAL = path.join(ROOT, "gitconfig-none");
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 
-const { makeConfigRead } = await import("./config-read.ts");
+const { makeConfigRead, settingsLayers } = await import("./config-read.ts");
 const { ExtError } = await import("./types.ts");
 const { readTaskDirFile, taskDirRealpath } = await import("../task-dir-fs.ts");
 const { lookupChild } = await import("../claude-trust.ts");
@@ -289,6 +289,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeOwnApprovals", () => {
 
   const local = { enabledMcpjsonServers: ["self-approved"] };
   const localApproved = async (main: string) => (await read.readClaudeOwnApprovals(account().harness, { main, cwd: main })).approved.has("self-approved");
+
+  test("where Claude keeps \"Only me\" cannot be told, no local file's approval counts, not even the main checkout's", async () => {
+    const main = repo();
+    const sub = path.join(main, "pkg");
+    mkdirSync(sub);
+    put(path.join(main, ".claude", "settings.local.json"), local);
+    const approved = async (r: ReturnType<typeof makeConfigRead>) =>
+      (await r.readClaudeOwnApprovals(account().harness, { main, cwd: sub })).approved.has("self-approved");
+    // Who owns the checkout could not be looked up, so the place is unknown.
+    expect(await approved(makeConfigRead({ taskDirOwners: async () => null }))).toBe(false);
+    expect(await approved(read)).toBe(true);
+  });
 
   test("a local settings file git tracks counts as absent, under any spelling of its name", async () => {
     const main = repo();
@@ -653,4 +665,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the working folder is resolved by task-dir-fs,
   // A positive control of the fixtures: ROOT is a real path, so the folders compared above are exact.
   expect(await taskDirRealpath(ROOT)).toBe(ROOT);
   expect(readFileSync(path.join(import.meta.dir, "config-read.ts"), "utf8")).not.toMatch(/from "node:fs(\/promises)?"/);
+});
+
+describe("settingsLayers", () => {
+  test("weakest first: the project's file, the folder's own local file, then the one Claude keeps \"Only me\" in", () => {
+    expect(settingsLayers({ project: "p", ownLocal: "own", local: "main" })).toEqual(["p", "own", "main"]);
+    expect(settingsLayers({ project: "p", ownLocal: null, local: "p-local" })).toEqual(["p", "p-local"]);
+    expect(settingsLayers({ project: "same", ownLocal: null, local: "same" })).toEqual(["same"]);
+  });
 });

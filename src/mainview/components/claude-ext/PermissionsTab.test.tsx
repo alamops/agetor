@@ -313,6 +313,15 @@ describe("a stored change", () => {
     expect(said[1]).toMatchObject({ kind: "success", title: "Undone" });
   });
 
+  test("an Undo the stack's copy did not bring everywhere says so, in the core's words", async () => {
+    const note = "Backup account did not get it back: it kept its own rule deny Bash(rm:*).";
+    const { p, said } = ports({ undo: async () => ({ ok: true, waiting: 0, held: false, mirrored: false, note }) });
+    await makeSettingsChange(change(async () => stored()), p);
+    said[0]!.opts.action!.onClick();
+    await until(() => said.length === 2);
+    expect(said[1]).toMatchObject({ kind: "success", title: "Undone", opts: { description: note } });
+  });
+
   test("an Undo that is refused says why, and shows the file", async () => {
     const { p, said, revealed } = ports({ undo: async () => { throw refusal({ error: "It was changed after that edit.", code: "ext-settings-conflict", path: "/acct/settings.json" }); } });
     await makeSettingsChange(change(async () => stored()), p);
@@ -372,7 +381,7 @@ describe("a stored change", () => {
       await makeSettingsChange(change(async () => stored()), p);
       said[0]!.opts.action!.onClick();
       await until(() => said.length === 2);
-      expect(said[1]).toMatchObject({ kind: "error", title: "“Rule added” may or may not have been undone." });
+      expect(said[1]).toMatchObject({ kind: "error", title: "The change to the allow rule Edit may or may not have been undone." });
     }
   });
 
@@ -390,10 +399,15 @@ describe("a stored change", () => {
   test("one the stack's other accounts did not get says where it is, in every case", () => {
     const pair = { writeAccount: "first", members: ["first", "backup"], mirrorsSettings: false };
     const label = (id: string) => ({ first: "First account", backup: "Backup account" })[id] ?? id;
-    // On the first account and not copied: safe mode, or a copy that failed.
-    expect(changeNotice(stored({ mirrored: false, writeAccount: "first", note: "One more thing." }), "Rule added", label, pair)).toEqual({
-      title: "Rule added", description: "Saved on First account. It was not copied to Backup account. One more thing.", backupId: "b1",
+    // On the first account and not copied: safe mode, or a copy that failed. The core's sentence says it, once.
+    const note = "Copying it to the stack's other accounts did not work this time, so they do not have it yet.";
+    expect(changeNotice(stored({ mirrored: false, writeAccount: "first", note }), "Rule added", label, pair)).toEqual({
+      title: "Rule added", description: note, backupId: "b1",
     });
+    // Without one, the tab's words, with what another account kept of its own.
+    const kept = [{ harnessId: "backup", label: "Backup account", kind: "rule" as const, text: "deny Bash(rm:*)" }];
+    expect(changeNotice(stored({ mirrored: false, writeAccount: "first", kept }), "Rule added", label, pair).description)
+      .toBe("Saved on First account. It was not copied to Backup account. Backup account kept its own rule deny Bash(rm:*).");
     expect(changeNotice(stored({ mirrored: false, writeAccount: "first" }), "Rule added", label, { ...pair, mirrorsSettings: true }).description)
       .toBe("Saved on First account. It was not copied to Backup account.");
     // A backup's own entry.
@@ -443,7 +457,7 @@ describe("the tab at work", () => {
     }
     const screen = render(createElement(Probe));
     const view = () => find<PermissionsViewProps>(tree, PermissionsView)?.props ?? null;
-    return { unmount: screen.unmount, view, frame: () => (tree as ReactElement<{ failure: unknown }>).props };
+    return { unmount: screen.unmount, view, frame: () => (tree as ReactElement<{ failures: readonly unknown[] }>).props };
   }
   let focused = 0;
   const opener = { focus: () => focused++ } as unknown as HTMLElement;
@@ -477,7 +491,7 @@ describe("the tab at work", () => {
     await until(() => form().error);
     expect(find<{ failure: unknown }>(form().error, SettingsFailureNotice)!.props.failure).toMatchObject({ error: UNPARSABLE });
     expect(t.view()!.form).toBe("rule");
-    expect(t.frame().failure).toBeNull();
+    expect(t.frame().failures).toEqual([]);
     expect(said).toEqual([]);
     t.unmount();
   });
@@ -510,10 +524,10 @@ describe("the tab at work", () => {
     await until(t.view);
     t.view()!.onRemoveRule(row);
     t.view()!.onRemoveRule(row);
-    await until(() => t.view()!.rowFailure);
+    await until(() => t.view()!.rowFailures?.size);
     expect(sent).toEqual([[SCOPE, { behavior: "deny", rule: row.rule, source: "local-worktree" }]]);
-    expect(t.view()!.rowFailure!.row).toBe(ruleRemoveKey(row));
-    expect(t.frame().failure).toBeNull();
+    expect([...t.view()!.rowFailures!.keys()]).toEqual([ruleRemoveKey(row)]);
+    expect(t.frame().failures).toEqual([]);
     const markup = renderToStaticMarkup(<PermissionsView {...t.view()!} />);
     const rows = markup.split('data-testid="claude-ext-permissions-rule"').slice(1);
     const [failed, other] = [rows.find((r) => r.includes('data-behavior="deny"'))!, rows.find((r) => r.includes('data-rule="Edit"'))!];
@@ -521,6 +535,21 @@ describe("the tab at work", () => {
     expect(failed).toContain('data-testid="claude-ext-permissions-failure"');
     expect(failed).toContain("it is not valid JSON");
     expect(other).not.toContain("claude-ext-permissions-failure");
+    t.unmount();
+  });
+
+  test("two rows' refusals are each kept at their row, and one above the list does not take another's place", async () => {
+    spies.push(spyOn(api, "removeClaudeExtRule").mockImplementation((async () => { throw UNPARSABLE; }) as never) as never);
+    const [one, two] = [rule({ rule: "Edit" }), rule({ rule: "Read" })];
+    const t = mount(data({ rules: [one, two] }));
+    await until(t.view);
+    t.view()!.onRemoveRule(one);
+    await until(() => !t.view()!.busy(ruleRemoveKey(one)) && renderToStaticMarkup(<PermissionsView {...t.view()!} />).includes("claude-ext-permissions-failure"));
+    t.view()!.onRemoveRule(two);
+    await until(() => !t.view()!.busy(ruleRemoveKey(two)));
+    await until(() => renderToStaticMarkup(<PermissionsView {...t.view()!} />).split('data-testid="claude-ext-permissions-failure"').length === 3);
+    const rows = renderToStaticMarkup(<PermissionsView {...t.view()!} />).split('data-testid="claude-ext-permissions-rule"').slice(1);
+    expect(rows.map((r) => r.includes('data-testid="claude-ext-permissions-failure"'))).toEqual([true, true]);
     t.unmount();
   });
 
@@ -554,7 +583,7 @@ describe("the tab at work", () => {
     await until(() => !form().busy);
     expect(t.view()!.form).toBe("rule");
     expect(form().error).toBeFalsy();
-    expect(t.frame().failure).toBeNull();
+    expect(t.frame().failures).toEqual([]);
     expect(said).toEqual([]);
     // Asked again, and accepted this time: sent again with the answer, and stored.
     form().onSubmit({ behavior: "allow", rule: "Edit", scope: "user" });

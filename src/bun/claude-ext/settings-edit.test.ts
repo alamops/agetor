@@ -118,7 +118,7 @@ const accountWrite: AccountWrite = Object.assign(
   {
     check: async () => {},
     withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
-      ({ result: await locked(harnessId, fn), copied: copyMade }),
+      ({ result: await locked(harnessId, fn), copied: copyMade, stacked: true, kept: [] }),
   },
 );
 

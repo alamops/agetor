@@ -365,6 +365,43 @@ describe("signing in", () => {
     }
   });
 
+  test("a step whose answer was lost names what it was about, in the tab and in a toast", async () => {
+    const lost = async (): Promise<never> => {
+      throw new ApiTransitError("request to http://127.0.0.1:1/x failed");
+    };
+    const undo = fakeToasts();
+    try {
+      const started = mount({ api: { startClaudeExtAccountSignIn: lost } });
+      await started.flow().start();
+      await until(() => started.flow().problem !== null);
+      expect(started.flow().problem!.title).toBe("The sign-in may or may not have been started.");
+      started.app.unmount();
+
+      const coded = mount({ api: { submitClaudeExtAccountCode: lost }, read: { data: account({ signIn: "open" }) } });
+      coded.flow().setCode("abc");
+      await until(() => coded.flow().code === "abc");
+      await coded.flow().sendCode();
+      await until(() => coded.flow().problem !== null);
+      expect(coded.flow().problem!.title).toBe("The code may or may not have been sent.");
+      coded.app.unmount();
+
+      const terminal = mount({ api: { openHarnessTerminal: lost } });
+      await terminal.flow().openTerminal();
+      terminal.app.unmount();
+      // Left before the start ended: the toast names it too.
+      let end!: (e: Error) => void;
+      const left = mount({ api: { startClaudeExtAccountSignIn: () => new Promise((_ok, no) => (end = no)) } });
+      const sent = left.flow().start();
+      await until(() => end !== undefined);
+      left.app.unmount();
+      end(new ApiTransitError("x"));
+      await sent;
+      expect(toasts.map((x) => x.title)).toEqual(["The terminal may or may not have been opened.", "The sign-in may or may not have been started."]);
+    } finally {
+      undo();
+    }
+  });
+
   test("/login asks once, after the read, naming the account, and starts only on yes", async () => {
     for (const yes of [false, true]) {
       const t = mount({ intent: { kind: "login" }, yes, read: { data: null, loading: true } });
@@ -451,7 +488,8 @@ describe("the mounted tab", () => {
     const before = reads;
     await s.press("claude-ext-account-check-h2");
     await untilShown("the result", () => textOf(s.get("claude-ext-account-stack-h2")).includes("Needs a sign-indocs"));
-    expect(sent).toEqual([["account", { harness: "h2" }], ["servers", { harness: "h2" }]]);
+    // A look: its requests carry the read lane's signal.
+    expect(sent).toEqual([["account", { harness: "h2" }], ["servers", { harness: "h2" }, { signal: expect.any(AbortSignal) }]]);
     expect(textOf(s.get("claude-ext-account-stack-h1"))).not.toContain("Needs a sign-in");
     await untilShown("another read", () => reads > before);
   });
@@ -486,7 +524,7 @@ describe("the mounted tab", () => {
     const s = await open({ restart: "signed-in" });
     for (const [e, title] of [
       [refusal({ error: "Claude is working.", code: "ext-busy" }), "The session was not restarted"],
-      [new ApiTransitError("x"), "Agetor does not know whether this was done"],
+      [new ApiTransitError("x"), "The session may or may not have been restarted."],
     ] as const) {
       toasts.length = 0;
       reply = () => e;
@@ -536,7 +574,8 @@ describe("the mounted tab", () => {
     reply = (name) => (name === "start" ? URLS : new ApiTransitError("x"));
     await s.press("claude-ext-account-sign-in");
     await untilShown("the notice", () => s.has("claude-ext-account-open-failed"));
-    expect(textOf(s.get("claude-ext-account-open-failed"))).toStartWith("Agetor does not know whether this was done.");
+    // One sentence that names what may have happened, with one full stop.
+    expect(textOf(s.get("claude-ext-account-open-failed"))).toStartWith("The sign-in page may or may not have been opened in your browser. Try");
   });
 
   test("a start that fails after the tab was left is told by a toast that stays", async () => {

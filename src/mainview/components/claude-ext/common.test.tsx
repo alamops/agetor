@@ -2,7 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { ClaudeExtApiError } from "@/lib/api";
 import { __forTest, answerClaudeExtReplace, getClaudeExtState, runClaudeExtAction } from "@/lib/claude-ext-store";
 import { ApiTransitError, ApiUnreachableError } from "@/lib/net-retry";
-import { errorText, failureTitle, freeText, leftToDo, readErrorText, revealPath, settingsFileOf, subjectText, toastFailure } from "./common.tsx";
+import {
+  changeToast,
+  errorText,
+  failureTitle,
+  freeText,
+  keptText,
+  leftToDo,
+  notMirroredText,
+  readErrorText,
+  revealPath,
+  settingsFileOf,
+  subjectText,
+  toastFailure,
+} from "./common.tsx";
 
 const refusal = (code: "ext-settings-symlink" | "ext-settings-unparsable" | "ext-settings-conflict" | "invalid", path?: string) =>
   new ClaudeExtApiError("no", 409, { error: "no", code, ...(path ? { path } : {}) });
@@ -13,6 +26,31 @@ describe("what the tabs say the same way", () => {
     expect(leftToDo({ waiting: 1, held: false })).toBe("It applies in this session when this turn ends.");
     // Held is the user's to decide, so it is not said to apply by itself.
     expect(leftToDo({ waiting: 1, held: true, note: "Look\u202e" })).toBe("Look\\u202e\nThis session has not taken it yet: choose “Apply now” in Servers or Plugins.");
+  });
+
+  test("a change the stack's copy did not bring to every account is said once: in the core's words, or these when it gave none", () => {
+    const kept = [
+      { harnessId: "h2", label: "Backup\u202e", kind: "rule" as const, text: "deny Bash(rm:*)" },
+      { harnessId: "h3", label: "Spare", kind: "hook" as const, text: "./check.sh" },
+    ];
+    const note = "Backup did not get it.";
+    expect(notMirroredText({ mirrored: false, kept, note })).toBeNull();
+    expect(notMirroredText({ mirrored: true })).toBeNull();
+    // A change no stack copies says nothing of a stack.
+    expect(notMirroredText({})).toBeNull();
+    expect(notMirroredText({ mirrored: false, kept })).toBe(
+      "It was not copied to every account of the stack. Backup\\u202e kept its own rule deny Bash(rm:*); Spare kept its own hook ./check.sh.",
+    );
+    expect(keptText([])).toBeNull();
+    expect(keptText(Array.from({ length: 5 }, (_, i) => ({ ...kept[1]!, label: `A${i}` })))).toBe(
+      "A0 kept its own hook ./check.sh; A1 kept its own hook ./check.sh; A2 kept its own hook ./check.sh; and 2 more.",
+    );
+    expect(leftToDo({ waiting: 1, held: false, mirrored: false, note })).toBe(`${note}\nIt applies in this session when this turn ends.`);
+    expect(leftToDo({ waiting: 0, held: false, mirrored: false })).toBe("It was not copied to every account of the stack.");
+    // It is a warning, which stays until it is closed.
+    expect(changeToast({ waiting: 0, held: false, mirrored: false })).toEqual({ kind: "warning", description: "It was not copied to every account of the stack.", duration: Infinity });
+    expect(changeToast({ waiting: 0, held: false, mirrored: true })).toEqual({ kind: "success" });
+    expect(changeToast({ waiting: 0, held: false, note })).toEqual({ kind: "warning", description: note, duration: Infinity });
   });
 
   test("text of others keeps its lines, and what hides or reorders is written out", () => {

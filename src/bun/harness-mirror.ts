@@ -163,6 +163,12 @@ export interface MirrorResult {
 export interface MirrorOptions {
   /** Swap: mirror only this destination account. */
   targetHarnessId?: string;
+  /**
+   * Copy only these: allowlist entries and merged files (`settings.json`, `skills`), or one folder inside an entry
+   * (`skills/notes`). A plugin registry brings its payload along. Absent: everything, as a stack's Save and a swap copy. A change
+   * made through the extensions manager copies only what it touched, so nothing else a backup has of its own is replaced unnamed.
+   */
+  only?: readonly string[];
   /** Per-allowlist-entry copy budget override, used by tests to exercise the
    *  truncation/registry interaction without planting 25,000 files. Any tree
    *  without an entry keeps the defaults (`MIRROR_PAYLOAD_LIMITS`, then the
@@ -254,6 +260,7 @@ export async function mirrorStack(
     stackId: stack.id,
     dry: false,
     copyLimits: opts.copyLimits,
+    only: opts.only,
   });
   if (run.fatal) return { copied, warnings: [run.fatal], leftOut: targetIds.map((t) => ({ harnessId: t.id, rel: null })) };
   const leftOut: { harnessId: string; rel: string | null }[] = [];
@@ -315,13 +322,50 @@ export interface MirrorReplacement {
   before: { value: unknown } | null;
 }
 
-/** The merged files {@link mirrorReplacements} looks at: the settings a change of Claude's configuration makes. */
-const GATED_FILES: readonly string[] = ["settings.json", ".claude.json"];
+/**
+ * The merged files {@link mirrorReplacements} looks at: the settings a change of Claude's configuration makes, and the plugin
+ * registries, where a backup's own install or marketplace is one entry.
+ */
+const GATED_FILES: readonly string[] = ["settings.json", ".claude.json", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"];
+
+/**
+ * The primary's documents as one dry run read them, before its `edit`: one per backup and file (`gateDocKey`), since a plugin
+ * registry is read with its paths rewritten to each backup's folder.
+ */
+export type MirrorGateDocs = Map<string, Record<string, unknown>>;
+
+/**
+ * A change about to be made to one of the primary's gated files ({@link GATED_FILES}), applied to a copy of what it holds. A plugin
+ * registry is given to it with its paths already rewritten to the backup's folder.
+ */
+export interface MirrorGateEdit {
+  "settings.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+  ".claude.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+  "plugins/installed_plugins.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+  "plugins/known_marketplaces.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+}
+
+const gateEditOf = (gate: MirrorGate, rel: string) =>
+  GATED_FILES.includes(rel) ? gate.edit?.[rel as keyof MirrorGateEdit] : undefined;
+
+const gateDocKey = (harnessId: string, rel: string): string => `${harnessId}\u0000${rel}`;
 
 interface MirrorGate {
   /** A change about to be made to the primary's file, applied to a copy of what it holds; null leaves it as it is. */
-  edit?: Partial<Record<string, (doc: Record<string, unknown>) => Record<string, unknown> | null>>;
+  edit?: MirrorGateEdit;
+  /** Filled with the primary's documents as read, before `edit`. */
+  seen?: MirrorGateDocs;
+  /**
+   * The primary as it was before a change that is made now (an earlier run's `seen`): `MirrorReplacement.before` is taken from
+   * it, so a run after the change judges what the change itself took away as it did before. A file it lacks was absent.
+   */
+  before?: ReadonlyMap<string, Record<string, unknown>>;
   found: MirrorReplacement[];
+  /**
+   * The backups' own entries of keys the primary had before the change and no longer has, which the merge leaves as they are
+   * (a backup-only entry survives a copy): that backup does not get the change. `next` is null.
+   */
+  kept: MirrorReplacement[];
 }
 
 /**
@@ -332,11 +376,19 @@ interface MirrorGate {
  */
 export async function mirrorReplacements(
   stack: HarnessStack,
-  opts: { edit?: MirrorGate["edit"] } = {},
+  opts: {
+    edit?: MirrorGate["edit"];
+    /** {@link MirrorOptions.only}: what the copy will bring. */
+    only?: readonly string[];
+    seen?: MirrorGateDocs;
+    before?: ReadonlyMap<string, Record<string, unknown>>;
+    /** Filled with {@link MirrorGate.kept}: what a backup keeps of its own of a key the change took away. */
+    kept?: MirrorReplacement[];
+  } = {},
 ): Promise<MirrorReplacement[]> {
   const [primary, ...rest] = stack.members;
   if (!primary || rest.length === 0) return [];
-  const gate: MirrorGate = { edit: opts.edit, found: [] };
+  const gate: MirrorGate = { edit: opts.edit, seen: opts.seen, before: opts.before, found: [], kept: opts.kept ?? [] };
   const run = await runMirror({
     primaryId: primary.harnessId,
     targets: rest.filter((m) => m.harnessId !== primary.harnessId).map((m) => ({ id: m.harnessId, label: m.label })),
@@ -344,6 +396,7 @@ export async function mirrorReplacements(
     stackId: stack.id,
     dry: true,
     gate,
+    only: opts.only,
   });
   return run.fatal ? [] : gate.found;
 }
@@ -358,6 +411,7 @@ interface MirrorRunInput {
   expectKind?: HarnessStackKind;
   /** {@link mirrorReplacements}: a dry run of the merged settings files only, outside the accounts' queues. */
   gate?: MirrorGate;
+  only?: readonly string[];
 }
 
 interface OneResult extends MirrorResult {
@@ -394,7 +448,7 @@ async function runMirror(input: MirrorRunInput): Promise<{ results: OneResult[];
     if (target.id === primary.id) continue;
     const label = target.label;
     try {
-      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate);
+      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate, input.only);
       // The gate only reads, and must not wait in a backup's queue while the caller holds the first account's.
       const one = input.gate ? await run() : await serializeForDestination(target.id, run);
       results.push({ ...one, harnessId: target.id, label });
@@ -770,6 +824,7 @@ async function mirrorOne(
   dry: boolean,
   stackId: string | null,
   gate?: MirrorGate,
+  only?: readonly string[],
 ): Promise<MirrorResult & { plan: MirrorPlan; dropsRecords?: boolean; missed?: (string | null)[] }> {
   const plan = emptyPlan(target.id, target.label);
   const fromRoot = mirrorRootFor(primary);
@@ -916,10 +971,11 @@ async function mirrorOne(
   //    An incomplete payload plus a rewritten registry is worse than no
   //    registry: the CLI would resolve plugins to files that do not exist.
   const incompletePayloads = new Set<string>();
-  for (const rel of gate ? [] : spec.copy) {
+  const wanted = only ? onlyWithPayloads(only) : null;
+  for (const { rel, entry } of gate ? [] : copiedEntries(spec, wanted)) {
     if (ctx.gone) break;
     try {
-      await copyEntry(ctx, spec, rel, copyLimits, incompletePayloads);
+      await copyEntry(ctx, spec, rel, copyLimits, incompletePayloads, entry);
     } catch (err) {
       if (ctx.gone) break;
       miss(ctx, rel, `${rel}: ${err instanceof Error ? err.message : String(err)}`);
@@ -930,7 +986,7 @@ async function mirrorOne(
   if (!gate) await mirrorHoldPoint(target.id, "after-copy");
 
   // 2. Merge the declared JSON/TOML files.
-  for (const rel of gate ? spec.merge.filter((r) => GATED_FILES.includes(r)) : spec.merge) {
+  for (const rel of spec.merge.filter((r) => (!gate || GATED_FILES.includes(r)) && (!wanted || wanted.has(r)))) {
     if (ctx.gone) break;
     try {
       assertNotCredentialPath(rel, kind);
@@ -977,6 +1033,30 @@ async function mirrorOne(
   }
 
   return { copied: ctx.copied, warnings: ctx.warnings, plan, dropsRecords, missed: [...ctx.missed] };
+}
+
+/** The payload a plugin registry points at: a registry is never copied without it ({@link mirrorOne}). */
+const REGISTRY_PAYLOADS: Readonly<Record<string, readonly string[]>> = {
+  "plugins/installed_plugins.json": ["plugins/cache", "plugins/data"],
+  "plugins/known_marketplaces.json": ["plugins/marketplaces"],
+};
+
+/** {@link MirrorOptions.only} with the payload of every registry in it. */
+function onlyWithPayloads(only: readonly string[]): Set<string> {
+  const out = new Set(only);
+  for (const rel of only) for (const payload of REGISTRY_PAYLOADS[rel] ?? []) out.add(payload);
+  return out;
+}
+
+/**
+ * The allowlist entries a run copies: every one, or those `wanted` names, and a folder inside an entry on its own
+ * (`skills/notes`, with `entry` its allowlist entry).
+ */
+function copiedEntries(spec: HarnessMirrorSpec, wanted: ReadonlySet<string> | null): { rel: string; entry?: string }[] {
+  if (!wanted) return spec.copy.map((rel) => ({ rel }));
+  return spec.copy.flatMap((entry) => wanted.has(entry)
+    ? [{ rel: entry }]
+    : [...wanted].filter((w) => w.startsWith(`${entry}/`) && !w.slice(entry.length + 1).split("/").some((s) => s === "" || s === "." || s === "..")).map((rel) => ({ rel, entry })));
 }
 
 /** An account's resolved folder(s) — the config root, plus the `.claude.json`
@@ -1147,6 +1227,8 @@ async function copyEntry(
   rel: string,
   copyLimits: MirrorOptions["copyLimits"],
   incompletePayloads: Set<string>,
+  /** Set when `rel` is a folder inside this allowlist entry, copied on its own ({@link MirrorOptions.only}). */
+  entry?: string,
 ): Promise<void> {
   assertNotCredentialPath(rel, ctx.kind);
   const from = path.join(ctx.fromRoot, rel);
@@ -1167,6 +1249,13 @@ async function copyEntry(
     return;
   }
   if (st.isSymbolicLink()) {
+    const name = entry === undefined ? "" : rel.slice(entry.length + 1);
+    if (entry !== undefined && spec.linkTopLevel.includes(entry) && !name.includes("/")) {
+      // A skill kept as a link: the backup gets the same link, as when the whole entry is copied.
+      // Nothing below it is removed: a name the primary has as a link is the link row's business.
+      await linkTopLevelSymlinks(ctx, path.join(ctx.fromRoot, entry), entry, new Set([name]));
+      return;
+    }
     if (!DOTFILE_ENTRIES.includes(rel)) {
       miss(ctx, rel, `${rel}: symlink refused`);
       incompletePayloads.add(rel);
@@ -1844,12 +1933,14 @@ async function linkTopLevelSymlinks(
   ctx: MirrorCtx,
   from: string,
   rel: string,
+  /** Only these names ({@link MirrorOptions.only}). */
+  onlyNames?: ReadonlySet<string>,
 ): Promise<{ handled: string[] }> {
   const handled: string[] = [];
   const to = path.join(ctx.toRoot, rel);
   let names: string[];
   try {
-    names = readdirSync(from).sort();
+    names = readdirSync(from).sort().filter((name) => !onlyNames || onlyNames.has(name));
   } catch {
     return { handled };
   }
@@ -2100,9 +2191,9 @@ async function loadMergeTexts(
   const srcSt = lstatOrNull(fromPath);
   if (!srcSt && ctx.gate) {
     // The change about to be made may create the file, and the gate never waits for an editor's save.
-    if (!ctx.gate.edit?.[rel] && !primaryDeletionPropagates(ctx, rel, fromBase, fromPath)) return null;
+    if (!gateEditOf(ctx.gate, rel) && !primaryDeletionPropagates(ctx, rel, fromBase, fromPath)) return null;
     primaryText = opts.emptyText;
-    deleted = !ctx.gate.edit?.[rel];
+    deleted = !gateEditOf(ctx.gate, rel);
   } else if (!srcSt) {
     if (!primaryDeletionPropagates(ctx, rel, fromBase, fromPath)) return null;
     await mirrorHoldPoint(ctx.harnessId, "primary-deletion-recheck");
@@ -2223,6 +2314,20 @@ interface JsonMerge {
   excluded(key: string): boolean;
 }
 
+/**
+ * The primary's document as a merge uses it (`raw`, with a gate's `edit` applied), and as it was before the change being judged
+ * (`before`: as read, or as an earlier gate read it before a change made since). Records what was read for a later gate.
+ */
+function gateDocs(ctx: MirrorCtx, rel: string, read: Record<string, unknown>): { raw: Record<string, unknown>; before: Record<string, unknown> } {
+  const gate = ctx.gate;
+  if (!gate) return { raw: read, before: read };
+  const key = gateDocKey(ctx.harnessId, rel);
+  gate.seen?.set(key, cloneJson(read));
+  const edit = gateEditOf(gate, rel);
+  const raw = edit ? (edit(cloneJson(read)) ?? read) : read;
+  return { raw, before: gate.before ? (gate.before.get(key) ?? {}) : read };
+}
+
 /** Keys the mirror owns in a JSON file, as (key path, object path). */
 function enumerateNamed(doc: Record<string, unknown>, containers: readonly string[], whole: boolean): JsonEntry[] {
   const out: JsonEntry[] = [];
@@ -2297,8 +2402,25 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
   const foreign: ForeignRemoval[] = [];
   for (const entry of m.contradicted?.(merged) ?? []) {
     const row = getRow(ctx, rel, entry.key);
-    foreign.push({ key: entry.key, oldValue: getEntry(merged, entry).value, needsBackup: !row || row.preexisted });
+    foreign.push({
+      key: entry.key, oldValue: getEntry(merged, entry).value, needsBackup: !row || row.preexisted,
+      ...(ctx.gate ? { before: getEntry(m.before ?? m.raw, entry) } : {}),
+    });
     deleteEntry(merged, entry);
+  }
+  if (ctx.gate && m.before) {
+    // A key the change takes away from the primary, which this backup keeps as its own: a backup-only entry survives the copy.
+    for (const entry of m.enumerate(m.before)) {
+      if (rawKeys.has(entry.key)) continue;
+      const loc = backupIndex.get(entry.key);
+      const there = loc ? getEntry(merged, loc) : { found: false as const };
+      if (!there.found) continue;
+      const was = getEntry(m.before, entry);
+      ctx.gate.kept.push({
+        harnessId: ctx.harnessId, label: ctx.plan.label, file: rel, key: entry.key,
+        own: there.value, next: null, before: was.found ? { value: was.value } : null,
+      });
+    }
   }
   await commitMerged(ctx, {
     rel,
@@ -2347,6 +2469,8 @@ interface ForeignRemoval {
   oldValue: unknown;
   /** Save the original first (the mirror did not write it). */
   needsBackup: boolean;
+  /** {@link MirrorGate} only: the primary's value of this key before the gate's `edit`. */
+  before?: { found: boolean; value?: unknown };
 }
 
 interface MergedCommit {
@@ -2388,8 +2512,9 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
     preexistedOf.set(u.key, preexisted);
     ctx.plan.keys.push({ file: c.rel, key: u.key, action: u.hasOld ? "update" : "add" });
     const needsBackup = u.hasOld && (!row || edited || (preexisted && !row.backupRef));
-    // The account's own value: not one the mirror wrote and the account left as it was.
-    if (ctx.gate && u.hasOld && (!row || edited)) {
+    // The account's own value: not one the mirror wrote and the account left as it was. A registry entry that differs only in
+    // when Claude last refreshed it is the same install or marketplace.
+    if (ctx.gate && u.hasOld && (!row || edited) && !sameRegistryEntry(c.rel, u.oldValue, u.value)) {
       ctx.gate.found.push({
         harnessId: ctx.harnessId, label: ctx.plan.label, file: c.rel, key: u.key,
         own: u.oldValue, next: u.value, before: u.before?.found ? { value: u.before.value } : null,
@@ -2404,6 +2529,15 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
   for (const f of c.foreign) {
     ctx.plan.keys.push({ file: c.rel, key: f.key, action: "remove" });
     if (f.needsBackup) ctx.plan.backups.push(`${c.rel}:${f.key}`);
+    // The account's own entry, taken out because the primary says the opposite under another key (a server switched off there
+    // that this account has switched on): replaced as surely as an upsert replaces a value.
+    const row = getRow(ctx, c.rel, f.key);
+    if (ctx.gate && f.needsBackup && (!row || isUnownedRow(row) || row.valueHash !== hashValue(f.oldValue))) {
+      ctx.gate.found.push({
+        harnessId: ctx.harnessId, label: ctx.plan.label, file: c.rel, key: f.key,
+        own: f.oldValue, next: null, before: f.before?.found ? { value: f.before.value } : null,
+      });
+    }
   }
   if (fileChanged) (c.backupText === null ? ctx.plan.files.add : ctx.plan.files.update).push(c.rel);
   if (ctx.dry) return;
@@ -2474,6 +2608,19 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
   for (const f of c.foreign) if (!f.needsBackup) await dropRow(ctx, c.rel, f.key);
 }
 
+/** The fields of a plugin registry entry that Claude rewrites by itself, at an update check or a refresh. */
+const REGISTRY_CLOCK_FIELDS: ReadonlySet<string> = new Set(["installedAt", "lastUpdated"]);
+
+function withoutClockFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutClockFields);
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([k]) => !REGISTRY_CLOCK_FIELDS.has(k)).map(([k, v]) => [k, withoutClockFields(v)]));
+}
+
+function sameRegistryEntry(rel: string, a: unknown, b: unknown): boolean {
+  return Object.hasOwn(REGISTRY_PAYLOADS, rel) && canonicalJson(withoutClockFields(a)) === canonicalJson(withoutClockFields(b));
+}
+
 /**
  * `doc` serialized in the layout of `like` (the file it replaces): the same
  * indentation (detected from the first indented line; none for a one-line
@@ -2518,7 +2665,27 @@ const settingsEntries = (doc: Record<string, unknown>): JsonEntry[] => enumerate
 
 /** The keys of `settings.json`, as the mirror owns and names them (`permissions`, `env.FOO`), whose value `after` changed. */
 export function changedSettingsKeys(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
-  const entries = new Map([...settingsEntries(before), ...settingsEntries(after)].map((e) => [e.key, e] as const));
+  return changedMergedKeys("settings.json", before, after);
+}
+
+/**
+ * The keys of the primary's gated files that changed between two dry runs ({@link MirrorGateDocs}: an earlier run's `seen`, and a
+ * later one's), as {@link leftOutKey} names them: what a change made in between touched. A file one of them lacks counts as empty.
+ */
+export function changedGateKeys(before: ReadonlyMap<string, Record<string, unknown>>, after: ReadonlyMap<string, Record<string, unknown>>): string[] {
+  const out = new Set<string>();
+  for (const docKey of new Set([...before.keys(), ...after.keys()])) {
+    const rel = docKey.slice(docKey.indexOf("\u0000") + 1);
+    for (const key of changedMergedKeys(rel, before.get(docKey) ?? {}, after.get(docKey) ?? {})) out.add(leftOutKey(rel, key));
+  }
+  return [...out];
+}
+
+/** {@link changedSettingsKeys} for any merged JSON file (`.claude.json`: `mcpServers.x`, `projects.<p>.disabledMcpServers.x`). */
+export function changedMergedKeys(rel: string, before: Record<string, unknown>, after: Record<string, unknown>): string[] {
+  const enumerate = enumeratorFor(rel);
+  if (!enumerate) return [];
+  const entries = new Map([...enumerate(before), ...enumerate(after)].map((e) => [e.key, e] as const));
   const valueIn = (doc: Record<string, unknown>, entry: JsonEntry): string | null => {
     const at = getEntry(doc, entry);
     return at.found ? canonicalJson(at.value) : null;
@@ -2535,8 +2702,7 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
   const backup = parseJsonObject(texts.backupText ?? "{}");
   if (!read) return void miss(ctx, "settings.json", "settings.json: primary file is not a JSON object — left alone");
   if (!backup) return void miss(ctx, "settings.json", "settings.json: backup file is not a JSON object — left alone");
-  const edit = ctx.gate?.edit?.[rel];
-  const raw = edit ? (edit(cloneJson(read)) ?? read) : read;
+  const { raw, before } = gateDocs(ctx, rel, read);
 
   await splitWholeKeyRow(ctx, rel, "skillOverrides", backup);
 
@@ -2605,7 +2771,7 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
     rel,
     texts,
     raw,
-    before: read,
+    before,
     filtered,
     backup,
     mergeDoc: (f, b) => {
@@ -2712,15 +2878,17 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
   }
   const texts = await loadMergeTexts(ctx, rel, fromPath, toBase, toPath, { dotfile: true, emptyText: "{}", fromBase });
   if (!texts) return;
-  const raw = parseJsonObject(texts.primaryText);
+  const read = parseJsonObject(texts.primaryText);
   const backup = parseJsonObject(texts.backupText ?? "{}");
-  if (!raw) return void miss(ctx, ".claude.json", ".claude.json: primary file is not a JSON object — left alone");
+  if (!read) return void miss(ctx, ".claude.json", ".claude.json: primary file is not a JSON object — left alone");
   if (!backup) return void miss(ctx, ".claude.json", ".claude.json: backup file is not a JSON object — left alone");
+  const { raw, before } = gateDocs(ctx, rel, read);
   const filtered = claudeJsonOwned(raw);
   await mergeJsonDoc(ctx, {
     rel,
     texts,
     raw,
+    before,
     filtered,
     backup,
     mergeDoc: (f, b) => {
@@ -2881,7 +3049,8 @@ async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
   const backup = parseJsonObject(texts.backupText ?? "{}");
   if (!raw) return void miss(ctx, rel, `${rel}: primary file is not a JSON object — left alone`);
   if (!backup) return void miss(ctx, rel, `${rel}: backup file is not a JSON object — left alone`);
-  const rewritten = rewritePathPrefixes(raw, path.resolve(ctx.fromRoot), path.resolve(ctx.toRoot)) as Record<string, unknown>;
+  // A gate's prediction of an install record or a marketplace is applied to the registry as the backup would read it.
+  const { raw: rewritten, before } = gateDocs(ctx, rel, rewritePathPrefixes(raw, path.resolve(ctx.fromRoot), path.resolve(ctx.toRoot)) as Record<string, unknown>);
   // `installed_plugins.json` maps a plugin to an ARRAY of per-scope install
   // records. A generic array union kept the primary's AND the backup's `user`
   // record, so the CLI saw the same plugin installed twice at user scope
@@ -2913,6 +3082,7 @@ async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
     rel,
     texts,
     raw: rewritten,
+    before,
     filtered,
     backup,
     mergeDoc: (f, b) => installed ? mergeInstalledPluginsJson(f, b) : (deepMerge(f, b) as Record<string, unknown>),

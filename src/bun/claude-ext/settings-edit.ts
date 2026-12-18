@@ -143,25 +143,38 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
         }
       };
       let copies = true;
-      const { result, copied } = await withSettingsChange(change, () => deps.accountWrite.withCopy(target.harnessId, ({ writeAccount, mirrorsSettings }) => {
+      const { result, copied, kept, note } = await withSettingsChange(change, () => deps.accountWrite.withCopy(target.harnessId, ({ writeAccount, mirrorsSettings }) => {
         // Safe mode copies the skill switches, never rules, folders or hooks.
         copies = mirrorsSettings || checked.kind === "skill-state";
         return editFile({ kind: "user", harnessId: writeAccount }, checked);
       }));
-      return { ...result, copied: copied && copies };
+      return { ...result, copied: copied && copies, ...(kept.length > 0 ? { kept } : {}), ...(note === undefined ? {} : { note }) };
     },
 
     async undo(backupId) {
-      const { target } = loadBackup(deps.dataDir, backupId);
-      if (target.kind === "own") return onOwnAccount(target.harnessId, () => restore(target, backupId));
-      if (target.kind !== "user") return during(folderOf(target), () => restore(target, backupId));
-      return deps.accountWrite(target.harnessId, async ({ writeAccount }) => {
-        // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
-        if (writeAccount !== target.harnessId) {
-          throw new ExtError("ext-changed", "This account now takes its settings from another one, so the change cannot be undone");
-        }
-        await restore(target, backupId);
-      });
+      const backup = loadBackup(deps.dataDir, backupId);
+      const { target } = backup;
+      // Nothing is copied after an undo of one account's own file or of a repository's.
+      const alone = { copied: true, stacked: false, kept: [] };
+      if (target.kind === "own") {
+        await onOwnAccount(target.harnessId, () => restore(target, backupId));
+        return alone;
+      }
+      if (target.kind !== "user") {
+        await during(folderOf(target), () => restore(target, backupId));
+        return alone;
+      }
+      // The gate judges the copy of the file as the undo leaves it: what it held before the edit (no file: nothing).
+      const was = backup.before === null ? {} : parseObject(backup.before);
+      const { copied, stacked, kept, note } = await withSettingsChange(() => (was === null ? null : structuredClone(was)), () =>
+        deps.accountWrite.withCopy(target.harnessId, async ({ writeAccount }) => {
+          // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
+          if (writeAccount !== target.harnessId) {
+            throw new ExtError("ext-changed", "This account now takes its settings from another one, so the change cannot be undone");
+          }
+          await restore(target, backupId);
+        }));
+      return { copied, stacked, kept, ...(note === undefined ? {} : { note }) };
     },
 
     /**

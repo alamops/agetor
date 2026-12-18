@@ -50,7 +50,7 @@ import {
 import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.ts";
 import { FORM_OPEN_REASON, useFormSlot } from "./PermissionsTab.tsx";
 import { FileEntry, NO_ENTRY, ProjectServersSection, approvalConfirm, costsConversation, entryText, hasDecisionCard } from "./ProjectServersSection.tsx";
-import { APPLY_KEY, BUSY_BUTTON_CLASS, ExactText, freeText, leftToDo, readErrorText, RESTART_KEY, toastFailure, useMountedRef } from "./common.tsx";
+import { APPLY_KEY, BUSY_BUTTON_CLASS, ExactText, freeText, leftToDo, readErrorText, RESTART_KEY, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ConnectorForm, RequestError, ServerForm, reportChange } from "./ServerForm.tsx";
 import { ServerPasteForm } from "./ServerPasteForm.tsx";
@@ -446,18 +446,23 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   const isBusy = (key: string): boolean => isClaudeExtBusy(state, scope, key);
   const rowBusy = (row: ServerRow): boolean => keysOf(row).some(isBusy);
 
-  /** One action that has no form: it ends in a toast, also when the window is closed by then. */
-  async function act<T>(key: string, failure: string, run: ClaudeExtAction<T>["run"], done: (result: T) => void): Promise<void> {
+  /**
+   * One action that has no form: it ends in a toast, also when the window is closed by then. `subject` names what it was about,
+   * for when nobody knows whether it was done.
+   */
+  async function act<T>(key: string, failure: string, subject: ChangeSubject, run: ClaudeExtAction<T>["run"], done: (result: T) => void): Promise<void> {
     let result: T;
     try {
       result = await runClaudeExtAction<T>({ scope, key, run });
     } catch (e) {
       // The user said no to what it would replace on the stack's other accounts: nothing was changed, as they chose.
-      if (!isClaudeExtDeclined(e)) toastFailure(failure, e);
+      if (!isClaudeExtDeclined(e)) toastFailure(failure, e, undefined, subject);
       return;
     }
     done(result);
   }
+  /** "“notes” may or may not have been removed." */
+  const serverSubject = (row: ServerRow, done: string): ChangeSubject => ({ what: `“${shown(row)}”`, done });
 
   /** A server approved here that needs a sign-in: the sign-in starts in its row, or, with the tab gone, the row is shown. */
   const signInLater = (name: string): void => {
@@ -493,12 +498,13 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
 
   const setOn = (row: ServerRow, on: boolean) => {
     if (taskId === null) return;
-    void act<ExtChangeResult>(`toggle:${row.name}`, `“${shown(row)}” was not switched ${on ? "on" : "off"}`, () => api.toggleClaudeExtServer(taskId, row.name, on), (r) =>
+    const switched = `switched ${on ? "on" : "off"}`;
+    void act<ExtChangeResult>(`toggle:${row.name}`, `“${shown(row)}” was not ${switched}`, serverSubject(row, switched), () => api.toggleClaudeExtServer(taskId, row.name, on), (r) =>
       reportChange(`“${shown(row)}” is ${on ? "on" : "off"}`, r));
   };
 
   const reconnect = (row: ServerRow) =>
-    void act<ServerStatusResponse>(`reconnect:${row.name}`, `“${shown(row)}” was not reconnected`, () => api.reconnectClaudeExtServer(scope, row.name), (r) => {
+    void act<ServerStatusResponse>(`reconnect:${row.name}`, `“${shown(row)}” was not reconnected`, serverSubject(row, "reconnected"), () => api.reconnectClaudeExtServer(scope, row.name), (r) => {
       const name = `“${shown(row)}”`;
       if (r.status === "connected") toast.success(`${name} is connected`);
       else if (r.status === "pending") toast.info(`${name} is connecting`);
@@ -510,9 +516,11 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   const decide = (row: ServerRow, verdict: "approve" | "reject") => {
     const { folder, fingerprint } = row.project!;
     const name = `“${shown(row)}”`;
+    const decided = verdict === "approve" ? "approved" : "rejected";
     void act<ProjectServerDecisionResponse>(
       `${verdict}:${row.name}`,
-      `${name} was not ${verdict === "approve" ? "approved" : "rejected"}`,
+      `${name} was not ${decided}`,
+      serverSubject(row, decided),
       () => (verdict === "approve" ? api.approveClaudeExtProjectServer : api.rejectClaudeExtProjectServer)(scope, row.name, { folder, fingerprint }),
       (r) => {
         if (verdict === "reject") return reportChange(`${name} is rejected`, r);
@@ -532,7 +540,8 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
 
   const apply = (mode: "now" | "next-session") => {
     if (taskId === null) return;
-    void act<ExtChangeResult>(APPLY_KEY, "The changes were not applied", () => api.applyClaudeExtChanges(taskId, mode), (r) =>
+    const subject = { what: "The waiting changes", done: mode === "now" ? "applied in this session" : "left to the next session" };
+    void act<ExtChangeResult>(APPLY_KEY, "The changes were not applied", subject, () => api.applyClaudeExtChanges(taskId, mode), (r) =>
       mode === "now" ? reportChange("The changes are applied", r) : toast.success("The changes wait for the next session"));
   };
 
@@ -541,7 +550,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   const askRestart = async () => {
     if (taskId === null) return;
     if (!(await confirm({ title: "Restart this session?", description: RESTART_SESSION_NOTE, confirmLabel: "Restart session" }))) return;
-    void act<ExtOk>(RESTART_KEY, "The session was not restarted", () => api.restartClaudeExtSession(taskId), () =>
+    void act<ExtOk>(RESTART_KEY, "The session was not restarted", { what: "The session", done: "restarted" }, () => api.restartClaudeExtSession(taskId), () =>
       toast.success("The session has ended", { description: "Your next message continues the conversation in a new one." }));
   };
 
@@ -573,7 +582,8 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         confirmLabel: "Sign out",
       });
       if (!ok) return;
-      void act<ExtChangeResult>(`sign-out:${row.name}`, `“${shown(row)}” was not signed out`, () => api.signOutClaudeExtServer(scope, row.name), (r) =>
+      const subject = { what: `The sign-in of “${shown(row)}”`, done: "removed" };
+      void act<ExtChangeResult>(`sign-out:${row.name}`, `“${shown(row)}” was not signed out`, subject, () => api.signOutClaudeExtServer(scope, row.name), (r) =>
         reportChange(`Signed out of “${shown(row)}”`, r));
     },
     async remove(row) {
@@ -596,7 +606,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         variant: "destructive",
       });
       if (!ok) return;
-      void act<ExtChangeResult>(`remove:${storedIn}:${row.name}`, `“${shown(row)}” was not removed`, () => api.removeClaudeExtServer(scope, row.name, storedIn, row.own === true), (r) =>
+      void act<ExtChangeResult>(`remove:${storedIn}:${row.name}`, `“${shown(row)}” was not removed`, serverSubject(row, "removed"), () => api.removeClaudeExtServer(scope, row.name, storedIn, row.own === true), (r) =>
         reportChange(`“${shown(row)}” is removed`, r));
     },
     async approve(row) {
@@ -641,7 +651,8 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   async function pickedFor(row: ServerRow, key: string): Promise<string[]> {
     if (row.pickedFor) return row.pickedFor;
     if (row.hidden) return [row.hidden.server];
-    const { census } = await runClaudeExtAction<CensusResponse>({ scope, key, readOnly: true, run: () => api.getClaudeExtCensus(scope) });
+    // The lane's signal ends the request of a look it gave up.
+    const { census } = await runClaudeExtAction<CensusResponse>({ scope, key, readOnly: true, run: (signal) => api.getClaudeExtCensus(scope, { signal }) });
     return (census?.hidden ?? []).filter((h) => h.picked && h.connector === row.name).map((h) => h.server);
   }
 
@@ -658,7 +669,10 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         saved++;
       }
     } catch (e) {
-      if (!isClaudeExtDeclined(e)) toastFailure(saved === 0 ? "The choice was not saved" : "The choice was saved for some of the plugin servers only", e);
+      if (!isClaudeExtDeclined(e)) {
+        const subject = { what: `The choice to hide “${escapeControlChars(connector)}”`, done: saved === 0 ? "saved" : "saved for every plugin server" };
+        toastFailure(saved === 0 ? "The choice was not saved" : "The choice was saved for some of the plugin servers only", e, undefined, subject);
+      }
       return;
     }
     toast.success(`“${escapeControlChars(connector)}” is hidden from the next session`);
@@ -666,17 +680,24 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
 
   async function clearPick(row: ServerRow): Promise<void> {
     const key = `pick:${row.name}`;
+    let servers: string[];
     try {
-      const servers = await pickedFor(row, key);
-      if (servers.length === 0) {
-        toast.info(`No choice to hide “${shown(row)}” was found`, { description: "Check for duplicates, then try again." });
-        return;
-      }
+      servers = await pickedFor(row, key);
+    } catch (e) {
+      // Only the check was read: nothing was taken back, whatever became of the request.
+      toast.error(`“${shown(row)}” is still hidden`, { description: readErrorText(e), duration: Infinity });
+      return;
+    }
+    if (servers.length === 0) {
+      toast.info(`No choice to hide “${shown(row)}” was found`, { description: "Check for duplicates, then try again." });
+      return;
+    }
+    try {
       for (const server of servers) {
         await runClaudeExtAction<CensusResponse>({ scope, key, run: () => api.pickClaudeExtConnector(scope, { server, connector: null }) });
       }
     } catch (e) {
-      if (!isClaudeExtDeclined(e)) toastFailure(`“${shown(row)}” is still hidden`, e);
+      if (!isClaudeExtDeclined(e)) toastFailure(`“${shown(row)}” is still hidden`, e, undefined, { what: `The choice to hide “${shown(row)}”`, done: "taken back" });
       return;
     }
     toast.success(`“${shown(row)}” is shown again from the next session`);
@@ -691,7 +712,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   };
 
   const checkDuplicates = () =>
-    void act<CensusResponse>("census", "The check did not finish", () => api.checkClaudeExtCensus(scope), ({ census }) => {
+    void act<CensusResponse>("census", "The check did not finish", { what: "The check for duplicate connectors", done: "finished" }, () => api.checkClaudeExtCensus(scope), ({ census }) => {
       if (census === null) return void toast.info("The check found nothing out", { description: "Check again in a moment." });
       const hidden = census.hidden.length;
       const unknown = census.unidentified.length;

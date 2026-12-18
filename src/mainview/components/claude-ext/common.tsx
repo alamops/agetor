@@ -1,7 +1,7 @@
 /** What the tabs of the extensions manager say and do the same way. */
 import { useEffect, useRef, type Ref } from "react";
 import { toast } from "sonner";
-import type { ExtChangeResult } from "../../../shared/claude-ext.ts";
+import type { ExtChangeResult, StackReplacement } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
 import { isClaudeExtDeclined } from "@/lib/claude-ext-store";
@@ -69,13 +69,46 @@ export function settingsFileOf(e: unknown): string | null {
   return about?.path ?? null;
 }
 
+/** What a change's answer says beside the change itself. `mirrored` and `kept` come only with a change a stack copies. */
+export type ChangeLeft = Pick<ExtChangeResult, "note" | "held" | "waiting"> & Partial<Pick<ExtChangeResult, "mirrored" | "kept">>;
+
+const KEPT_KIND: Record<StackReplacement["kind"], string> = { rule: "rule", folder: "folder", hook: "hook", setting: "setting", skill: "skill" };
+
+/** "Backup kept its own rule deny Bash(rm:*)." Null when no account kept anything. */
+export function keptText(kept: readonly StackReplacement[] | undefined): string | null {
+  if (!kept || kept.length === 0) return null;
+  const own = kept.map((k) => `${escapeControlChars(k.label)} kept its own ${KEPT_KIND[k.kind]} ${subjectText(k.text)}`);
+  return `${own.length > 3 ? `${own.slice(0, 3).join("; ")}; and ${own.length - 3} more` : own.join("; ")}.`;
+}
+
+/**
+ * What the stack's other accounts did not get (`mirrored: false`). The core's `note` says it, in the core's words, and is shown
+ * as it is; these words are for an answer that came without one. Null when every account has the change, or no stack copies it.
+ */
+export function notMirroredText({ mirrored, kept, note }: Pick<ChangeLeft, "mirrored" | "kept" | "note">): string | null {
+  if (mirrored !== false || note) return null;
+  return ["It was not copied to every account of the stack.", keptText(kept)].filter((p) => p !== null).join(" ");
+}
+
 /** What is left to know or to do after a change that was made; undefined when nothing is. */
-export function leftToDo({ note, held, waiting }: Pick<ExtChangeResult, "note" | "held" | "waiting">): string | undefined {
+export function leftToDo(result: ChangeLeft): string | undefined {
+  const { note, held, waiting } = result;
   const parts = [
     note ? freeText(note) : null,
+    notMirroredText(result),
     held ? "This session has not taken it yet: choose “Apply now” in Servers or Plugins." : waiting > 0 ? "It applies in this session when this turn ends." : null,
   ].filter((p) => p !== null);
   return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+/**
+ * How a change that was made is told. A note, or a copy that did not reach every account of the stack, is a warning that stays
+ * until it is closed: it says something the user has to know.
+ */
+export function changeToast(result: ChangeLeft): { kind: "success" | "warning"; description?: string; duration?: number } {
+  const description = leftToDo(result);
+  const warn = Boolean(result.note) || result.mirrored === false;
+  return { kind: warn ? "warning" : "success", ...(description === undefined ? {} : { description }), ...(warn ? { duration: Infinity } : {}) };
 }
 
 export interface FailurePorts {

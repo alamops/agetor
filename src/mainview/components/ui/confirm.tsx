@@ -15,6 +15,11 @@ export interface ConfirmOptions {
 
 type Resolver = (ok: boolean) => void;
 
+/** One question; `id` tells it from the one it replaced, which may have asked the same thing. */
+interface Question extends ConfirmOptions {
+  id: number;
+}
+
 const ConfirmContext = React.createContext<
   ((opts: ConfirmOptions) => Promise<boolean>) | null
 >(null);
@@ -40,13 +45,20 @@ const DESC_ID = "agetor-confirm-desc";
  * the dialog that asked, instead of under it.
  */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [pending, setPending] = React.useState<ConfirmOptions | null>(null);
+  const [pending, setPending] = React.useState<Question | null>(null);
   // Single source of truth for the active resolver. `pending` only describes
   // what to render.
   const activeResolver = React.useRef<Resolver | null>(null);
+  const lastId = React.useRef(0);
 
-  const cancelBtnRef = React.useRef<HTMLButtonElement>(null);
-  const confirmBtnRef = React.useRef<HTMLButtonElement>(null);
+  // A pair of refs per question: a new question is a new initial focus, which the dialog applies again, so a question that
+  // replaces another one of the same kind starts on its own button, not on the one the user had moved to in the last one. Beneath
+  // a top layer (the quit question) the dialog leaves the focus where it is.
+  const questionId = pending?.id;
+  const { cancelBtnRef, confirmBtnRef } = React.useMemo(
+    () => ({ cancelBtnRef: React.createRef<HTMLButtonElement>(), confirmBtnRef: React.createRef<HTMLButtonElement>(), questionId }),
+    [questionId],
+  );
 
   const confirm = React.useCallback((opts: ConfirmOptions) => {
     // If a dialog is already open and a new confirm() is requested, resolve
@@ -54,7 +66,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     activeResolver.current?.(false);
     return new Promise<boolean>((resolve) => {
       activeResolver.current = resolve;
-      setPending(opts);
+      setPending({ ...opts, id: ++lastId.current });
     });
   }, []);
 
@@ -65,8 +77,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // For destructive variants, focus Cancel; otherwise focus Confirm. The ref
-  // identity changes between stacked calls, which causes the Dialog to
-  // re-apply initial focus correctly.
+  // identity changes with each question, which causes the Dialog to re-apply
+  // initial focus.
   const initialFocusRef =
     pending?.variant === "destructive" ? cancelBtnRef : confirmBtnRef;
 
@@ -84,7 +96,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
           initialFocusRef={initialFocusRef}
         >
           {pending && (
-            <>
+            // Its own elements: nothing of the question it replaced stays, the focus included.
+            <React.Fragment key={pending.id}>
               <h2 id={TITLE_ID} className="break-words text-sm font-semibold">{pending.title}</h2>
               {pending.description !== undefined && (
                 <div id={DESC_ID} className="mt-2 break-words text-xs text-muted-foreground">
@@ -107,7 +120,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
                   {pending.confirmLabel ?? "Confirm"}
                 </Button>
               </div>
-            </>
+            </React.Fragment>
           )}
         </Dialog>,
         document.body,

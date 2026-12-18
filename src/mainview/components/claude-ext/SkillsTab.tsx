@@ -10,7 +10,8 @@ import { EXT_TONE_CLASS, PROJECT_ACCESS_NOTE } from "@/lib/claude-ext-view";
 import { cn } from "@/lib/utils";
 import type { ExtConfigScope, ExtContext, ExtFileProblem, ExtScope, ExtSettingsResult, SkillRow, SkillState } from "../../../shared/claude-ext.ts";
 import { escapeControlChars, escapeFreeText } from "../../../shared/terminal-text.ts";
-import { BUSY_BUTTON_CLASS, leftToDo, revealPath, toastFailure } from "./common.tsx";
+import { BUSY_BUTTON_CLASS, changeToast, keptText, revealPath, toastFailure } from "./common.tsx";
+import { stableKeys } from "./PermissionsTab.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { SkillCreateForm, SkillErrorNotice } from "./SkillCreateForm.tsx";
 import { SkillImportFlow, useSkillImportProgress } from "./SkillImportFlow.tsx";
@@ -61,15 +62,17 @@ async function accountName(harnessId: string, context: ExtContext | null): Promi
 
 /**
  * A switch asked on a stack's backup account is stored on the stack's first account and copied from there. When the asked account
- * does not hold it yet (`mirrored: false`), the answer says where it changed and who does not have it. Null: nothing to say.
+ * does not hold it yet (`mirrored: false`), the answer says where it changed and who does not have it, and what an account kept of
+ * its own. Null: nothing to say. The core's `note`, when it gave one, says this in its own words and is shown instead.
  */
-export async function stackSwitchNote(result: Pick<ExtSettingsResult, "mirrored" | "writeAccount">, context: ExtContext | null): Promise<string | null> {
+export async function stackSwitchNote(result: Pick<ExtSettingsResult, "mirrored" | "writeAccount" | "kept">, context: ExtContext | null): Promise<string | null> {
   if (result.mirrored || result.writeAccount === null) return null;
   const first = escapeControlChars(await accountName(result.writeAccount, context));
   const asked = context && context.harnessId !== result.writeAccount ? escapeControlChars(context.harnessLabel) : null;
-  return asked
+  const where = asked
     ? `It changed on ${first}, the stack’s first account. ${asked} and the stack’s other accounts do not have it yet.`
     : `It changed on ${first}. The stack’s other accounts do not have it yet.`;
+  return [where, keptText(result.kept)].filter((p) => p !== null).join(" ");
 }
 
 /**
@@ -93,13 +96,16 @@ export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>, c
         key: `skill-state:${row.name}`,
         run: () => api.setClaudeExtSkillState(scope, row.name, { state, scope: row.stateScope }),
       });
-      const stack = await stackSwitchNote(result, context);
-      const parts = [stack, result.note ? escapeFreeText(result.note) : null].filter((p) => p !== null);
-      if (stack) toast.warning(`${shownName} was switched to “${stateLabel(state)}”, but not yet on every account`, { description: parts.join(" "), duration: Infinity });
-      else if (result.note) toast.warning(`${shownName}: something is left to do`, { description: parts.join(" ") });
+      const notEverywhere = !result.mirrored && result.writeAccount !== null;
+      // The core's note says what the copy left out; the tab's own words only stand in for one it did not give.
+      const said = result.note ? escapeFreeText(result.note) : await stackSwitchNote(result, context);
+      if (notEverywhere) toast.warning(`${shownName} was switched to “${stateLabel(state)}”, but not yet on every account`, { description: said ?? undefined, duration: Infinity });
+      else if (said) toast.warning(`${shownName}: something is left to do`, { description: said });
     } catch (e) {
       // "Cancel" to what the stack's other accounts would lose: nothing was changed, as the user chose.
-      if (!isClaudeExtDeclined(e)) toastFailure(`Couldn't switch ${shownName} to “${stateLabel(state)}”`, e);
+      if (!isClaudeExtDeclined(e)) {
+        toastFailure(`Couldn't switch ${shownName} to “${stateLabel(state)}”`, e, undefined, { what: `The skill ${shownName}`, done: `switched to “${stateLabel(state)}”` });
+      }
     }
     // Until the list says it itself, or it would jump back to the old state for a moment.
     await reload();
@@ -211,6 +217,13 @@ export function filterSkills(skills: readonly SkillRow[], query: string): SkillR
   });
 }
 
+/**
+ * React keys for the rows: two sources can hold a skill of the same name, so a row's key is what it is, never its place in the
+ * list. A row keeps its element, and the focus in it, when the search or a change takes away one above it.
+ */
+export const skillRowKeys = (rows: readonly SkillRow[]): string[] =>
+  stableKeys(rows, (row) => JSON.stringify([row.source, row.sourceLabel, row.path, row.name]));
+
 function FileProblemNotice({ problem }: { problem: ExtFileProblem }) {
   return (
     <Notice
@@ -256,6 +269,7 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
   const importing = useSkillImportProgress(scope);
   const skills = data?.skills ?? [];
   const shown = filterSkills(skills, query);
+  const rowKeys = skillRowKeys(shown);
   const projectNote = context ? PROJECT_ACCESS_NOTE[context.project] : null;
 
   const open = (next: "create" | "import") => {
@@ -292,9 +306,10 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
     if (reloading) return;
     try {
       const done = await runClaudeExtAction({ scope, key: SKILLS_RELOAD_KEY, run: () => api.reloadClaudeExtSkills(scope) });
-      toast.success(`Claude has ${done.count} ${done.count === 1 ? "skill" : "skills"}`, { description: leftToDo(done) });
+      const { kind, ...told } = changeToast(done);
+      toast[kind](`Claude has ${done.count} ${done.count === 1 ? "skill" : "skills"}`, told);
     } catch (e) {
-      if (!isClaudeExtDeclined(e)) toastFailure("Couldn't reload the skills", e);
+      if (!isClaudeExtDeclined(e)) toastFailure("Couldn't reload the skills", e, undefined, { what: "The skills", done: "reloaded" });
     }
   }
 
@@ -408,8 +423,7 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
         <ul ref={list} aria-label="Skills" className="divide-y divide-border/60 rounded-md border border-border" data-testid="claude-ext-skills-list">
           {shown.map((row, i) => (
             <SkillRowView
-              // Two sources can hold a skill of the same name.
-              key={`${row.source}:${row.sourceLabel}:${row.name}:${shown.findIndex((s) => s.name === row.name) === i ? 0 : i}`}
+              key={rowKeys[i]}
               row={row}
               state={stateOf(row)}
               saving={isClaudeExtBusy(state, scope, `skill-state:${row.name}`)}

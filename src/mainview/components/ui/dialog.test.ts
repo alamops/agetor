@@ -2,7 +2,7 @@
 // dialog closes, and which dialog the keyboard belongs to after one is asked for again. Escape and the popover marker are in
 // e2e (prompt-composer and the dialogs' specs).
 import { describe, expect, test } from "bun:test";
-import { focusAfterClose, nextTabStop, raiseInStack } from "./dialog.tsx";
+import { focusAfterClose, nextTabStop, placeInStack, raiseInStack } from "./dialog.tsx";
 
 describe("Tab with a toast that offers an action", () => {
   const panel = ["first", "middle", "last"];
@@ -28,6 +28,24 @@ describe("Tab with a toast that offers an action", () => {
     expect(nextTabStop(["only"], [], "only", false)).toBe("only");
   });
 
+  // A row the manager put the focus on after Approve, a preview, a heading: in the panel, not in the Tab order. `before` is how
+  // many of the panel's tabbable elements come before it.
+  test("from inside the panel but not in the Tab order, the next one after it in the page, or the one before it", () => {
+    expect(nextTabStop(panel, toasts, "row", false, 1)).toBe("middle");
+    expect(nextTabStop(panel, toasts, "row", true, 1)).toBe("first");
+    expect(nextTabStop(panel, toasts, "row", false, 2)).toBe("last");
+    expect(nextTabStop(panel, toasts, "row", true, 2)).toBe("middle");
+  });
+
+  test("from inside the panel at its ends, the ring goes on: the toast after the last, the toast before the first", () => {
+    expect(nextTabStop(panel, toasts, "row", false, 3)).toBe("Undo");
+    expect(nextTabStop(panel, toasts, "panel", true, 0)).toBe("Undo");
+    expect(nextTabStop(panel, toasts, "panel", false, 0)).toBe("first");
+    expect(nextTabStop(panel, [], "row", false, 3)).toBe("first");
+    expect(nextTabStop(panel, [], "panel", true, 0)).toBe("last");
+    expect(nextTabStop([], toasts, "panel", false, 0)).toBe("Undo");
+  });
+
   test("from outside both, the dialog's first element, or its last one backwards", () => {
     expect(nextTabStop(panel, toasts, null, false)).toBe("first");
     expect(nextTabStop(panel, toasts, "page", true)).toBe("last");
@@ -46,6 +64,13 @@ describe("the focus when a dialog closes", () => {
     expect(focusAfterClose({ wasTop: true, trigger: null, triggerConnected: false, top: null })).toBeNull();
   });
 
+  test("goes to the dialog now on top when what opened it is beneath that dialog", () => {
+    // The quit question closes; the replace question that opened beneath it while it was shown is on top now.
+    expect(focusAfterClose({ wasTop: true, trigger: "manager row", triggerConnected: true, top: "question", triggerInTop: false })).toBe("question");
+    expect(focusAfterClose({ wasTop: true, trigger: "row", triggerConnected: true, top: "manager", triggerInTop: true })).toBe("row");
+    expect(focusAfterClose({ wasTop: true, trigger: "row", triggerConnected: true, top: null, triggerInTop: false })).toBe("row");
+  });
+
   test("stays with the dialog on top when one beneath it closes", () => {
     expect(focusAfterClose({ wasTop: false, trigger: "row", triggerConnected: true, top: "quit" })).toBeNull();
   });
@@ -59,5 +84,26 @@ describe("a dialog asked for again while another is over it", () => {
     expect(raiseInStack(stack, "manager")).toBe(false);
     expect(raiseInStack(stack, "quit")).toBe(false);
     expect(stack).toEqual(["settings", "import", "manager"]);
+  });
+
+  test("stays beneath a top layer; the top layer itself goes last", () => {
+    const pinned = (p: string): boolean => p === "quit";
+    const stack = ["manager", "question", "quit"];
+    expect(raiseInStack(stack, "manager", pinned)).toBe(true);
+    expect(stack).toEqual(["question", "manager", "quit"]);
+    expect(raiseInStack(stack, "manager", pinned)).toBe(false);
+    stack.push("confirm");
+    expect(raiseInStack(stack, "quit", pinned)).toBe(true);
+    expect(stack).toEqual(["question", "manager", "confirm", "quit"]);
+  });
+
+  test("a dialog that opens goes last, or beneath an open top layer", () => {
+    const pinned = (p: string): boolean => p === "quit";
+    const stack = ["manager"];
+    placeInStack(stack, "question", pinned);
+    expect(stack).toEqual(["manager", "question"]);
+    placeInStack(stack, "quit", pinned);
+    placeInStack(stack, "late question", pinned);
+    expect(stack).toEqual(["manager", "question", "late question", "quit"]);
   });
 });

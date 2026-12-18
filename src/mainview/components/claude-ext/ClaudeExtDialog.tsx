@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, type ComponentType, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, hasDialogKeyboard } from "@/components/ui/dialog";
 import { TabPanel, Tabs, type TabItem } from "@/components/ui/tabs";
 import {
   CLAUDE_EXT_POLL_MS,
@@ -125,13 +125,27 @@ export function ReplaceQuestionBody({ question, titleId, descriptionId, cancelRe
   );
 }
 
-/** The first question waiting, above the manager or alone: a change made from the run panel can ask too. */
+/**
+ * The first question waiting, above the manager or alone: a change made from the run panel can ask too. Each question is drawn
+ * new (`key`) and starts on its Cancel, so the Enter that answered one does not accept the next. The quit question stays above
+ * it (`Dialog`'s `topLayer`).
+ */
 function ReplaceQuestion() {
   const { replace } = useClaudeExt();
   const question = replace[0] ?? null;
   const titleId = useId();
   const descriptionId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const questionId = question?.id ?? null;
+  const shownId = useRef<number | null>(null);
+  useEffect(() => {
+    const before = shownId.current;
+    shownId.current = questionId;
+    // The first one is focused by `Dialog` when it opens; the next ones come in the dialog that is open already. One under a
+    // dialog on top (the quit question) does not take the focus from it.
+    if (questionId === null || before === null || before === questionId) return;
+    if (cancelRef.current && hasDialogKeyboard(cancelRef.current)) cancelRef.current.focus();
+  }, [questionId]);
   return createPortal(
     <Dialog
       open={question !== null}
@@ -143,7 +157,7 @@ function ReplaceQuestion() {
       closeOnBackdrop={false}
       frontKey={question?.id}
     >
-      {question ? <ReplaceQuestionBody question={question} titleId={titleId} descriptionId={descriptionId} cancelRef={cancelRef} /> : null}
+      {question ? <ReplaceQuestionBody key={question.id} question={question} titleId={titleId} descriptionId={descriptionId} cancelRef={cancelRef} /> : null}
     </Dialog>,
     document.body,
   );

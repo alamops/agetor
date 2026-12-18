@@ -21,6 +21,7 @@ import {
   type RuleBehavior,
   type SettingsTargetKind,
   type SkillState,
+  type StackReplacement,
 } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
 
@@ -211,8 +212,16 @@ export type SettingsEditOp =
 
 export interface SettingsEdit {
   /** `copied`: every account the change is for has it now. False when the stack's copy was refused, failed, or left settings alone. */
-  edit(target: SettingsTarget, edit: SettingsEditOp): Promise<{ backupId: string | null; changed: boolean; copied: boolean }>;
-  undo(backupId: string): Promise<void>;
+  edit(target: SettingsTarget, edit: SettingsEditOp): Promise<{
+    backupId: string | null;
+    changed: boolean;
+    copied: boolean;
+    /** `CopyOutcome.kept` and `note`, when the change was made on a stack's first account and the copy did not bring all of it. */
+    kept?: StackReplacement[];
+    note?: string;
+  }>;
+  /** What the copy did, for an undo of the stack's first account; `stacked` false for any other file. */
+  undo(backupId: string): Promise<CopyOutcome>;
   /** `json` is null when the file exists and is not strict JSON. */
   /** `linked`: read through a link, so it is shown and never edited (`ext-settings-symlink`). */
   read(target: SettingsTarget): Promise<{ exists: boolean; json: Record<string, unknown> | null; path: string; linked?: true }>;
@@ -254,18 +263,66 @@ export type ExtChange =
 export type AfterChange = (harnessId: string, change: ExtChange, acting?: ExtSession)
   => Promise<{ waiting: number; held: boolean }>;
 
+/**
+ * What a change made by a `claude` command (or any write the gate cannot watch) will do to the first account's files, for the
+ * stack gate to judge the files as the change leaves them, before the command runs (R2-M1). Each function is applied to a copy of
+ * that file as it holds now and returns the document after the change; null leaves it as it is. A key the change creates is set,
+ * a key it takes away is deleted. A plugin registry is given as a backup would read it (its paths rewritten): an install record
+ * whose content only `claude` knows is predicted by any value, since a backup's own record is named by its own value.
+ */
+export interface PredictedChange {
+  "settings.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+  ".claude.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+  "plugins/installed_plugins.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+  "plugins/known_marketplaces.json"?: (doc: Record<string, unknown>) => Record<string, unknown> | null;
+}
+
+export interface AccountWriteOptions {
+  /** What the change will do to the first account's files; without it the gate judges them as they are. */
+  predict?: PredictedChange;
+  /**
+   * What else the change writes on the first account, as the mirror names it: an allowlist entry or merged file
+   * (`plugins/installed_plugins.json`, `plugins/cache`), a folder inside an entry (`skills/notes`), or one key of a merged file
+   * (`leftOutKey`: `plugins/installed_plugins.json:plugins.p@m`). With `predict` (and a `withSettingsChange` change, which writes
+   * `settings.json`), the copy that follows brings only these files, and only what it leaves out of them counts as not copied.
+   * Neither given: the whole mirror runs, and everything it leaves out counts. Empty, with no `predict` and no settings change:
+   * nothing on the account changes (a repository's own file), so nothing is gated or copied, and the answer says nothing of a
+   * copy (`CopyOutcome.stacked` false). The gate asks about exactly what the copy brings: a change whose key cannot be
+   * predicted names its whole file here.
+   */
+  touched?: string[];
+}
+
+/** What the copy that follows a change did. */
+export interface CopyOutcome {
+  /** True when every other account of the stack has the change now, or when there is nobody to copy to. */
+  copied: boolean;
+  /** True when the write account is in a stack of two or more: only then do `copied`, `kept` and `note` go into an answer. */
+  stacked: boolean;
+  /**
+   * Entries another account kept of its own: left out by the copy, kept because the change took away a key that account has of
+   * its own, or held because nobody accepted their replacement (or it could only be seen once the change was made).
+   */
+  kept: StackReplacement[];
+  /** One sentence for the person when `copied` is false: which accounts did not get the change, and what each kept. */
+  note?: string;
+}
+
 export interface AccountWrite {
   /** Runs `fn` under the write account's lock, then mirrors the stack. All accounts are harness ids. */
-  <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T>;
+  <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>, opts?: AccountWriteOptions): Promise<T>;
   /**
    * Throws `ext-stack-replaces` when the copy that follows a change on this account's stack would take something away that only
    * another account of it has, and the request did not accept exactly that (`account-write.ts`, `withAcceptedReplacements`). A
-   * change that goes through this function asks it by itself, before `fn`. Call it first where something is changed before.
+   * change that goes through this function asks it by itself, before `fn`. Call it first where something is changed before,
+   * with the same `opts` the account write will be given: the question is about what that copy brings. The account write of the
+   * same request with the same `predict` object (and `touched`) then asks nothing again: what is new under its lock holds the
+   * copy instead, for something may already have changed.
    */
-  check(harnessId: string): Promise<void>;
-  /** As the plain call, with whether the copy to the stack's other accounts was made. True when there is nobody to copy to. */
-  withCopy<T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>)
-    : Promise<{ result: T; copied: boolean }>;
+  check(harnessId: string, opts?: AccountWriteOptions): Promise<void>;
+  /** As the plain call, with what the copy to the stack's other accounts did. */
+  withCopy<T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>, opts?: AccountWriteOptions)
+    : Promise<{ result: T } & CopyOutcome>;
 }
 
 /**

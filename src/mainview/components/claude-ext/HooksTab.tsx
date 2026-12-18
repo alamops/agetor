@@ -22,8 +22,9 @@ import {
   LINKED_REASON,
   linkedPaths,
   OwnEntriesNote,
-  placeFailure,
+  placeFailures,
   ReadOnlyMark,
+  rowNotices,
   SectionHead,
   SettingsFailureNotice,
   settingsRowClass,
@@ -44,6 +45,8 @@ const shownEntry = ({ event, matcher, config }: HookRow): HookEntry => ({ event,
 
 export const hookRowKey = (row: HookRow): string => JSON.stringify([row.source, row.path, row.event, row.matcher, row.config]);
 export const hookRemoveKey = (row: HookRow): string => `hook-remove:${hookRowKey(row)}`;
+/** A save of that hook, or of a new one: two hooks' saves are not one busy state. */
+export const hookSaveKey = (original: HookRow | null): string => `hook-save:${original ? hookRowKey(original) : "new"}`;
 
 /** "The PreToolUse hook ./check.sh", for a change whose outcome nobody knows. */
 const hookSubject = (event: string, text: string, done: string): ChangeSubject => ({
@@ -82,15 +85,15 @@ export interface HooksViewProps {
   /** What the open form is about; null when none is open. */
   formFor: { original: HookRow | null } | null;
   form: ReactNode;
-  /** A Remove that failed, drawn under its row (`row` is the row's remove key). */
-  rowFailure?: { row: string; notice: ReactNode } | null;
+  /** Removes that failed, each drawn under its row, by the row's remove key. */
+  rowFailures?: ReadonlyMap<string, ReactNode>;
   busy(key: string): boolean;
   onToggleAdd(opener: HTMLElement): void;
   onEdit(row: HookRow, opener: HTMLElement): void;
   onRemove(row: HookRow): void;
 }
 
-export function HooksView({ data, editable, formFor, form, rowFailure, busy, onToggleAdd, onEdit, onRemove }: HooksViewProps) {
+export function HooksView({ data, editable, formFor, form, rowFailures, busy, onToggleAdd, onEdit, onRemove }: HooksViewProps) {
   const groups = hooksByEvent(data);
   const linked = linkedPaths(data.problems);
   return (
@@ -140,7 +143,7 @@ export function HooksView({ data, editable, formFor, form, rowFailure, busy, onT
                     linked={row.path !== null && linked.has(row.path)}
                     formOpen={formFor !== null}
                     removing={busy(hookRemoveKey(row))}
-                    failure={rowFailure?.row === hookRemoveKey(row) ? rowFailure.notice : null}
+                    failure={rowFailures?.get(hookRemoveKey(row)) ?? null}
                     onEdit={(opener) => onEdit(row, opener)}
                     onRemove={() => onRemove(row)}
                   />
@@ -251,7 +254,7 @@ export async function saveHook(
   });
   const done = original ? "Hook saved" : "Hook added";
   const subject = hookSubject(entry.event, mainTextOf(entry.config), original ? "saved" : "added");
-  return agreed && deps.change({ from: form, key: "hook-save", done, subject, run });
+  return agreed && deps.change({ from: form, key: hookSaveKey(original), done, subject, run });
 }
 
 /** Nothing is asked: the hook stops running, and the toast puts it back. A failure is drawn under its row. */
@@ -283,10 +286,10 @@ export function HooksPanel({ scope, overview, intent, onIntentDone, confirm }: H
   useIntentTaken(intent, onIntentDone);
 
   const form = editable ? slot.form : null;
-  const { inForm, atRow, aboveList } = placeFailure(changes.failure, form, new Set(data?.hooks.map(hookRemoveKey)));
+  const { inForm, atRow, aboveList } = placeFailures(changes.failures, form, new Set(data?.hooks.map(hookRemoveKey)));
   const reveal = (path: string) => void revealPath(path);
   const closeForm = () => {
-    if (inForm) changes.clearFailure();
+    if (inForm) changes.dismiss(inForm);
     slot.close();
   };
 
@@ -296,9 +299,9 @@ export function HooksPanel({ scope, overview, intent, onIntentDone, confirm }: H
       what="hooks"
       read={read}
       supported={editable}
-      failure={aboveList}
+      failures={aboveList}
       onReveal={reveal}
-      onDismiss={changes.clearFailure}
+      onDismiss={changes.dismiss}
       onRetry={() => void read.reload()}
     >
       {data && (
@@ -307,11 +310,7 @@ export function HooksPanel({ scope, overview, intent, onIntentDone, confirm }: H
           editable={editable}
           formFor={form}
           busy={changes.busy}
-          rowFailure={
-            atRow?.row === undefined
-              ? null
-              : { row: atRow.row, notice: <SettingsFailureNotice failure={atRow} onReveal={reveal} onDismiss={changes.clearFailure} testId={`${TEST_ID}-failure`} /> }
-          }
+          rowFailures={rowNotices(atRow, reveal, changes.dismiss, `${TEST_ID}-failure`)}
           onToggleAdd={(opener) => (form === null ? slot.open({ original: null }, opener) : closeForm())}
           onEdit={(original, opener) => slot.open({ original }, opener)}
           onRemove={(row) => void removeHook(scope, row, { change: changes.change, api })}
@@ -323,7 +322,7 @@ export function HooksPanel({ scope, overview, intent, onIntentDone, confirm }: H
                 events={data.events}
                 allowed={allowedScopes(data.context)}
                 scopeNotes={changes.scopeNotes}
-                busy={changes.busy("hook-save")}
+                busy={changes.busy(hookSaveKey(form.original))}
                 error={inForm && <SettingsFailureNotice failure={inForm} onReveal={reveal} testId={`${TEST_ID}-form-failure`} />}
                 onCancel={closeForm}
                 onSubmit={(entry, to) => {

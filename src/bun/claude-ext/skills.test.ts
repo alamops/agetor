@@ -15,7 +15,7 @@ import type { Harness, HarnessStack } from "../../shared/types.ts";
 import type { MirrorReplacement } from "../harness-mirror.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { SkillsDeps } from "./skills.ts";
-import type { AccountWrite, ExtChange, ExtScope, ExtSession } from "./types.ts";
+import type { AccountWrite, CopyOutcome, ExtChange, ExtScope, ExtSession } from "./types.ts";
 
 const WIN = process.platform === "win32";
 const restoreEnv = snapshotTestEnv([
@@ -82,6 +82,8 @@ let w: {
   now: number;
   /** The stack's copy gives the first account's skill switches to the others, over what they hold of their own of the same name. */
   copies: boolean;
+  /** What the stack's copy says of itself, over the default. */
+  copy?: Partial<CopyOutcome>;
 };
 let changes: { harnessId: string; change: ExtChange; acting: string | undefined }[];
 let capabilityCalls: (string | null)[];
@@ -141,10 +143,16 @@ function copySwitches(): boolean {
   return true;
 }
 
+/** The options each account write of a test was given, in order. */
+const copyOpts: (Parameters<AccountWrite["withCopy"]>[2])[] = [];
+
 function skills(over: Partial<SkillsDeps> = {}) {
-  const withCopy: AccountWrite["withCopy"] = async (harnessId, fn) => {
+  const withCopy: AccountWrite["withCopy"] = async (harnessId, fn, opts) => {
+    copyOpts.push(opts);
     const result = await fn({ writeAccount: w.stack?.writeAccount ?? harnessId, members: w.stack?.members ?? [], mirrorsSettings: w.stack?.mirrorsSettings ?? true });
-    return { result, copied: copySwitches() };
+    const copied = copySwitches();
+    // A test sets `w.copy` for what the copy says of itself.
+    return { result, copied, stacked: w.stack !== null, kept: [], ...w.copy };
   };
   const accountWrite: AccountWrite = Object.assign(async <T,>(harnessId: string, fn: Parameters<AccountWrite["withCopy"]>[1]) => (await withCopy(harnessId, fn)).result as T, {
     withCopy,
@@ -221,6 +229,7 @@ async function refusal(work: Promise<unknown>): Promise<{ code: string; message:
 describe("the list", () => {
   test("a session's rows, with where each comes from and what can be done with it", async () => {
     put(path.join(userSkill("mine"), "SKILL.md"), skillMd("mine", "x"));
+    put(path.join(projectSkill("shared"), "SKILL.md"), skillMd("shared", "x"));
     switches(settingsFile.user(), { mine: "name-only" });
     switches(settingsFile.local(), { shared: "off" });
     w.session = answering(() => [
@@ -272,15 +281,16 @@ describe("the list", () => {
     expect((await skills().list(ACCOUNT)).skills.map((s) => s.description)).toEqual(["shown"]);
   });
 
-  test("without a session the state is the files', the nearest one first, and a broken file is named and skipped", async () => {
-    for (const name of ["a", "b", "c", "d"]) put(path.join(userSkill(name), "SKILL.md"), skillMd(name, name));
-    switches(settingsFile.user(), { a: "off", b: "off", c: "name-only", d: "nonsense" });
+  test("without a session the state is the files', the main checkout's local file over the worktree's own, and a broken file is named and skipped", async () => {
+    for (const name of ["a", "b", "c", "d", "e"]) put(path.join(userSkill(name), "SKILL.md"), skillMd(name, name));
+    switches(settingsFile.user(), { a: "off", b: "off", c: "name-only", d: "nonsense", e: "off" });
     switches(settingsFile.local(), { a: "name-only", b: "name-only" });
-    switches(settingsFile.worktree(), { a: "user-invocable-only" });
+    // Measured on claude 2.1.352 (R2-S12): the main checkout's file wins a key both set; one only the worktree's sets counts.
+    switches(settingsFile.worktree(), { a: "user-invocable-only", e: "name-only" });
     put(settingsFile.project(), "{ not json");
     const got = await skills().list(TASK);
     expect(got.skills.map((s) => [s.name, s.state, s.stateScope])).toEqual([
-      ["a", "user-invocable-only", "local"], ["b", "name-only", "local"], ["c", "name-only", "user"], ["d", "on", "user"],
+      ["a", "name-only", "local"], ["b", "name-only", "local"], ["c", "name-only", "user"], ["d", "on", "user"], ["e", "name-only", "local"],
     ]);
     expect(got.problems).toEqual([{ path: settingsFile.project(), code: "ext-settings-unparsable" }]);
   });
@@ -333,13 +343,22 @@ describe("switching a skill", () => {
     expect(existsSync(settingsFile.worktree())).toBe(false);
   });
 
-  test("an entry in the worktree's own local file, which wins, is changed too", async () => {
+  test("an entry in the worktree's own local file is changed with the main checkout's, which decides and carries the undo", async () => {
     switches(settingsFile.local(), { shared: "off" });
     switches(settingsFile.worktree(), { shared: "off", other: "off" });
     const done = await skills().setState(TASK, "shared", { state: "on", scope: "local" });
-    expect(done.path).toBe(settingsFile.worktree());
+    expect(done.path).toBe(settingsFile.local());
     expect(stored(settingsFile.local())?.shared).toBeUndefined();
     expect(stored(settingsFile.worktree())).toEqual({ other: "off" });
+  });
+
+  test("switched off in the main checkout's local file, the worktree's own entry follows, and no file overrules it", async () => {
+    switches(settingsFile.worktree(), { shared: "name-only" });
+    const done = await skills().setState(TASK, "shared", { state: "off", scope: "local" });
+    expect(done.path).toBe(settingsFile.local());
+    expect(done.note).toBeUndefined();
+    expect(stored(settingsFile.local())).toEqual({ shared: "off" });
+    expect(stored(settingsFile.worktree())).toEqual({ shared: "off" });
   });
 
   test("switching on where nothing is stored names the file that still switches it off", async () => {
@@ -364,6 +383,13 @@ describe("switching a skill", () => {
     both();
     expect(await skills().setState(TASK, "shared", { state: "on", scope: "local" })).toMatchObject({ changed: true, note: overruled(settingsFile.user()) });
     expect(stored(settingsFile.local())?.shared).toBeUndefined();
+  });
+
+  test("an overruled change keeps the stack copy's note before its own", async () => {
+    switches(settingsFile.local(), { shared: "off" });
+    w.copy = { copied: false, note: "Saved on first. It was not copied to second." };
+    const got = await skills().setState(TASK, "shared", { state: "name-only", scope: "user" });
+    expect(got.note).toBe(`Saved on first. It was not copied to second. The change is stored, but Claude goes by ${settingsFile.local()}, where this skill is switched to off. Change it there too`);
   });
 
   test("there is no note when the change decides, or the file before it says the same", async () => {
@@ -411,6 +437,19 @@ describe("switching a skill", () => {
     expect(changes.map((c) => c.change)).toEqual([{ kind: "settings" }]);
     // Asked again, it is so already.
     expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ changed: false, mirrored: true });
+  });
+
+  test("switched on from a backup of a stack of three: what the copy left out on the third account keeps it unmirrored", async () => {
+    w.harnessId = "second";
+    w.stack = { writeAccount: "first", members: ["first", "second", "third"], mirrorsSettings: true };
+    switches(settingsFile.user("second"), { mine: "off" });
+    const own = (harnessId: string): StackReplacement => ({ harnessId, label: harnessId, kind: "skill", text: "mine" });
+    w.copy = { copied: false, kept: [own("second"), own("third")], note: "Saved on first. second and third kept their own skill mine." };
+    expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ mirrored: false });
+    // Only the asked backup's own entry was left out, and it went: every account has the change.
+    switches(settingsFile.user("second"), { mine: "off" });
+    w.copy = { copied: false, kept: [own("second")], note: "Saved on first. second kept its own skill mine." };
+    expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ mirrored: true });
   });
 
   test("switched on in the repository while the backup's own file switches it off, the answer names that file", async () => {
@@ -892,12 +931,17 @@ describe("importing from a Git address", () => {
     git(["commit", "-m", "x"], repo);
     fillSource();
     const gate = path.join(dir, "go");
+    const cloning = path.join(dir, "cloning");
     try {
       // The older one waits until the newer one has ended.
-      fakeSsh(`while [ ! -e '${gate}' ]; do sleep 0.05; done; exec sh -c "$cmd"`);
+      // It also stops waiting once the test's folder is gone, so a failed run leaves no fake behind.
+      fakeSsh(`touch '${cloning}'; while [ ! -e '${gate}' ] && [ -e '${dir}' ]; do sleep 0.05; done; exec sh -c "$cmd"`);
       const s = skills();
       const older = refusal(s.previewImport(TASK, { git: `ssh://git@example.com${repo}` }));
-      await Bun.sleep(100);
+      // The newer look starts once the older one is in its clone, so after it, however loaded the machine is.
+      const until = Date.now() + 20_000;
+      while (!existsSync(cloning) && Date.now() < until) await Bun.sleep(20);
+      expect(existsSync(cloning)).toBe(true);
       const newer = await s.previewImport(TASK, { path: source });
       writeFileSync(gate, "");
       expect((await older).code).toBe("ext-changed");
@@ -1244,6 +1288,7 @@ describe("choosing what an import installs", () => {
 
 describe("rows Agetor cannot act on", () => {
   test("a synced skill is the account's, and a nested folder's skill has no folder to open and no switch", async () => {
+    put(path.join(projectSkill("helper"), "SKILL.md"), skillMd("helper", "x"));
     w.session = answering(() => [
       opRow("anthropic-skills:notes", "syncedSkills"),
       opRow("pkg:helper", "projectSettings"),
@@ -1320,6 +1365,36 @@ describe("a skill in a stack", () => {
     expect(readFileSync(path.join(userSkill("mine"), "SKILL.md"), "utf8")).toContain("name: mine");
   });
 
+  test("the gate asks only about what the copy brings: the backup's own settings are no part of a skill's install (re-review M1)", async () => {
+    w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+    put(path.join(userSkill("mine", "second"), "SKILL.md"), "the backup's own");
+    const stack = {
+      id: "stack", label: "stack", kind: "claude-code", mirrorMode: "full", createdAt: 0, updatedAt: 0, warnings: [],
+      members: [{ harnessId: "first", position: 0 }, { harnessId: "second", position: 1 }],
+    } as unknown as HarnessStack;
+    const ownEnv: MirrorReplacement = { harnessId: "second", label: "second", file: "settings.json", key: "env.X", own: "b", next: "a", before: { value: "a" } };
+    const asked: (readonly string[] | undefined)[] = [];
+    const accountWrite = makeAccountWrite({
+      getHarness,
+      stackOf: async (id) => (id === "first" || id === "second" ? stack : null),
+      withLock: (_id, fn) => fn(),
+      mirror: async () => ({ copied: [], warnings: [], leftOut: [] }),
+      // As the mirror's dry run: a merged file is looked at only when the copy brings it.
+      replacements: async (_stack, gate) => {
+        asked.push(gate?.only);
+        return gate?.only === undefined || gate.only.includes("settings.json") ? [ownEnv] : [];
+      },
+    });
+    const s = skills({ accountWrite, settings: makeSettingsEdit({ accountWrite, getHarness, dataDir: path.join(dir, "data") }) });
+    const create = (accept: string | null) =>
+      withAcceptedReplacements(accept, () => s.create(ACCOUNT, { name: "mine", description: "x", body: "y", scope: "user" }));
+    const e = await create(null).then(() => null, (err: unknown) => err);
+    const { replaces, accept } = (e as InstanceType<typeof ExtError>).extra as { replaces: StackReplacement[]; accept: string };
+    expect(replaces.map((r) => `${r.kind} ${r.text}`)).toEqual(["skill mine"]);
+    expect(await create(accept)).toMatchObject({ ok: true, mirrored: true });
+    expect(asked.every((only) => only !== undefined && !only.includes("settings.json"))).toBe(true);
+  });
+
   test("an import is asked about the same way", async () => {
     w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: false };
     fillSource();
@@ -1328,6 +1403,153 @@ describe("a skill in a stack", () => {
     const { previewId } = await s.previewImport(ACCOUNT, { path: source });
     expect((await refusal(s.importPreviewed(ACCOUNT, { previewId, scope: "user" }))).code).toBe("ext-stack-replaces");
     expect(existsSync(userSkill("good"))).toBe(false);
+  });
+});
+
+describe("what a stack change answers about its copy (R2-M1, R2-S2)", () => {
+  const STACK = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+  const create = (name: string, scope: "user" | "project" = "user", at: ExtScope = ACCOUNT) =>
+    skills().create(at, { name, description: "x", body: "y", scope });
+
+  test("a copy that reached every account says so; off a stack, and for a project's skill, nothing is said", async () => {
+    w.stack = STACK;
+    w.copies = true;
+    expect(await create("one")).toMatchObject({ ok: true, mirrored: true });
+    expect((await create("one-kept")).kept).toBeUndefined();
+    w.stack = null;
+    const alone = await create("two");
+    expect("mirrored" in alone || "kept" in alone).toBe(false);
+    w.stack = STACK;
+    const project = await create("three", "project", TASK);
+    expect("mirrored" in project || "kept" in project).toBe(false);
+  });
+
+  test("a copy that left something out or was held: not mirrored, with what was kept and the copy's own sentence", async () => {
+    w.stack = STACK;
+    const keptByCopy: StackReplacement = { harnessId: "second", label: "second", kind: "skill", text: "one" };
+    w.copy = { copied: false, kept: [keptByCopy], note: "Saved on first. second kept its own one." };
+    expect(await create("one")).toMatchObject({ mirrored: false, kept: [keptByCopy], note: "Saved on first. second kept its own one." });
+    w.copy = { copied: false, note: "Saved on first. It was not copied to second." };
+    const failed = await create("two");
+    expect(failed).toMatchObject({ mirrored: false, note: "Saved on first. It was not copied to second." });
+    expect(failed.kept).toBeUndefined();
+  });
+
+  test("R2-S1: the copy that follows brings only the skills' own folders, nothing else of the first account", async () => {
+    w.stack = STACK;
+    w.copies = true;
+    copyOpts.length = 0;
+    await create("only-this");
+    expect(copyOpts.at(-1)?.touched).toEqual(["skills/only-this"]);
+    fillSource();
+    const s = skills();
+    const { previewId } = await s.previewImport(ACCOUNT, { path: source });
+    await s.importPreviewed(ACCOUNT, { previewId, scope: "user" });
+    expect(copyOpts.at(-1)?.touched).toEqual(["skills/good"]);
+  });
+
+  test("an import answers the same way", async () => {
+    w.stack = STACK;
+    w.copy = { copied: false, note: "Saved on first. It was not copied to second." };
+    fillSource();
+    const s = skills();
+    const { previewId } = await s.previewImport(ACCOUNT, { path: source });
+    expect(await s.importPreviewed(ACCOUNT, { previewId, scope: "user" })).toMatchObject({ names: ["good"], mirrored: false, note: "Saved on first. It was not copied to second." });
+  });
+
+  test.skipIf(WIN)("a backup whose folder of the skill is a link keeps its own, and the answer says so", async () => {
+    w.stack = STACK;
+    const theirs = path.join(dir, "their-notes");
+    put(path.join(theirs, "SKILL.md"), "the backup's own, kept elsewhere");
+    mkdirSync(path.join(dir, "second", "skills"), { recursive: true });
+    symlinkSync(theirs, userSkill("notes", "second"));
+    const done = await create("notes");
+    expect(done.mirrored).toBe(false);
+    expect(done.kept).toEqual([{ harnessId: "second", label: "second", kind: "skill", text: "notes" }]);
+    expect(done.note).toContain("second kept its own");
+    expect(done.note).toContain("notes");
+    // Nothing is said twice when the copy names it too.
+    w.copy = { copied: false, kept: [{ harnessId: "second", label: "second", kind: "skill", text: "again" }], note: "From the copy." };
+    symlinkSync(theirs, userSkill("again", "second"));
+    expect(await create("again")).toMatchObject({ mirrored: false, kept: [{ harnessId: "second", label: "second", kind: "skill", text: "again" }], note: "From the copy." });
+  });
+
+  test.skipIf(WIN)("a backup whose skills folder is a link keeps all of its own", async () => {
+    w.stack = STACK;
+    const elsewhere = path.join(dir, "their-skills");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, path.join(dir, "second", "skills"));
+    expect((await create("solo")).kept).toEqual([{ harnessId: "second", label: "second", kind: "skill", text: "solo" }]);
+  });
+
+  test.skipIf(WIN)("a folder of the backup's skill that is a link is not read through: what is behind it counts as replaced", async () => {
+    w.stack = STACK;
+    fillSource();
+    // The same bytes behind the link: read through it, the backup's skill would look the same and nothing would be asked.
+    const outside = path.join(dir, "outside-lib");
+    put(path.join(outside, "tool"), "#!/usr/bin/env python3\n");
+    mkdirSync(userSkill("good", "second"), { recursive: true });
+    symlinkSync(outside, path.join(userSkill("good", "second"), "lib"));
+    const s = skills();
+    const { previewId } = await s.previewImport(ACCOUNT, { path: source });
+    const no = await refusal(s.importPreviewed(ACCOUNT, { previewId, scope: "user" }));
+    expect(no.code).toBe("ext-stack-replaces");
+    expect(existsSync(userSkill("good"))).toBe(false);
+  });
+});
+
+describe("a task in a sub-folder of its repository (R2-S11)", () => {
+  const sub = () => path.join(tree, "pkg");
+  const subTask = { getTask: async () => ({ workdir: path.join(main, "pkg"), worktreePath: sub() }) };
+
+  test("a project skill is made in the session's folder, then listed and offered from there", async () => {
+    mkdirSync(sub(), { recursive: true });
+    put(path.join(projectSkill("top"), "SKILL.md"), skillMd("top", "The repository's"));
+    const s = skills(subTask);
+    const made = await s.create(TASK, { name: "made", description: "Made here", body: "y", scope: "project" });
+    const here = path.join(sub(), ".claude", "skills", "made");
+    expect(made.path).toBe(here);
+    expect(existsSync(path.join(here, "SKILL.md"))).toBe(true);
+    // No session: discovery's rows, each with its real folder.
+    const files = await s.list(TASK);
+    expect(files.skills.filter((r) => r.source === "project").map((r) => [r.name, r.path, r.actions])).toEqual([
+      ["made", here, ["set-state", "open"]],
+      ["top", projectSkill("top"), ["set-state", "open"]],
+    ]);
+    // The picker offers both, as Claude loads both.
+    const { commands } = await listAgentCapabilities({ agent: "claude-code", workdir: sub() });
+    expect(commands.filter((c) => c.source === "project").map((c) => c.name)).toEqual(["/made", "/top"]);
+    // A session's rows get the same folders.
+    w.session = answering(() => [opRow("made", "project"), opRow("top", "project")]);
+    expect((await s.list(TASK)).skills.map((r) => r.path)).toEqual([here, projectSkill("top")]);
+  });
+
+  test("of two rows of one name, the first is the nearer folder's and the second the farther one's; a row with no folder has no Open", async () => {
+    put(path.join(sub(), ".claude", "skills", "dup", "SKILL.md"), skillMd("dup", "near"));
+    put(path.join(projectSkill("dup"), "SKILL.md"), skillMd("dup", "far"));
+    put(path.join(tree, ".claude", "commands", "cmd.md"), "A command");
+    w.session = answering(() => [opRow("dup", "project"), opRow("dup", "project"), opRow("cmd", "project"), opRow("gone", "project")]);
+    const got = await skills(subTask).list(TASK);
+    expect(got.skills.map((r) => [r.name, r.path, r.actions])).toEqual([
+      ["dup", path.join(sub(), ".claude", "skills", "dup"), ["set-state", "open"]],
+      ["dup", projectSkill("dup"), ["set-state", "open"]],
+      ["cmd", path.join(tree, ".claude", "commands", "cmd.md"), ["set-state", "open"]],
+      ["gone", null, ["set-state"]],
+    ]);
+  });
+});
+
+describe("Claude's names for a row's source", () => {
+  test("claude 2.1.352 says user and project, as measured; the settings files' names still count", async () => {
+    put(path.join(userSkill("mine"), "SKILL.md"), skillMd("mine", "x"));
+    put(path.join(projectSkill("shared"), "SKILL.md"), skillMd("shared", "x"));
+    w.session = answering(() => [opRow("mine", "user"), opRow("shared", "project"), opRow("old", "userSettings")]);
+    const got = await skills().list(TASK);
+    expect(got.skills.map((r) => [r.name, r.source, r.sourceLabel, r.path])).toEqual([
+      ["mine", "user", "All my projects", userSkill("mine")],
+      ["shared", "project", "Shared with the project", projectSkill("shared")],
+      ["old", "user", "All my projects", null],
+    ]);
   });
 });
 

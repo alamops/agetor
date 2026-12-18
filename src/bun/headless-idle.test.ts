@@ -339,3 +339,170 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an account's sign-in nobody finishes keeps the
     child.end();
   }
 });
+
+/* One row per part `claudeExtWorking` asks: each keeps the core up on its own, and lets it go once it ends. */
+
+const idleParts = {
+  sessions: { working: () => false },
+  servers: { signInOpen: () => false },
+  account: { signInOpen: () => false },
+};
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a `claude` command or an edit of the manager under way keeps the core up until it ends", async () => {
+  const { hasRunningWork } = await import("./headless.ts");
+  const { __setClaudeExtWorkingForTest, __setClaudeExtCliForTest } = await import("./claude-ext/index.ts");
+  const { makeClaudeCli } = await import("./claude-ext/claude-cli.ts");
+  const cli = makeClaudeCli();
+  __setClaudeExtWorkingForTest(idleParts);
+  __setClaudeExtCliForTest(cli);
+  try {
+    expect(await hasRunningWork()).toBe(false);
+    let end!: () => void;
+    const edit = cli.during(undefined, () => new Promise<void>((resolve) => (end = resolve)));
+    expect(await hasRunningWork()).toBe(true);
+    end();
+    await edit;
+    expect(await hasRunningWork()).toBe(false);
+  } finally {
+    __setClaudeExtCliForTest(null);
+    __setClaudeExtWorkingForTest(null);
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a request to a helper session under way keeps the core up until it is answered", async () => {
+  const { hasRunningWork } = await import("./headless.ts");
+  const { __setClaudeExtWorkingForTest } = await import("./claude-ext/index.ts");
+  const { makeSessions } = await import("./claude-ext/session.ts");
+  const harness = { id: "claude-idle-req", kind: "claude-code", label: "Idle" } as never;
+  // A child that answers `status` only when the test lets it.
+  const lines: string[] = [];
+  let wake = (): void => {};
+  let gone = false;
+  let configured = false;
+  let pending: string | null = null;
+  const child = {
+    write(line: string): void {
+      if (!configured) {
+        configured = true;
+        return;
+      }
+      pending = (JSON.parse(line) as { id: string }).id;
+      wake();
+    },
+    end(): void {
+      gone = true;
+      wake();
+    },
+    exited: new Promise<void>(() => {}),
+    kill: async (): Promise<void> => child.end(),
+    lines: (async function* () {
+      for (;;) {
+        while (lines.length > 0) yield lines.shift()!;
+        if (gone) return;
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+    })(),
+  };
+  const sessions = makeSessions({
+    driver: { view: () => [], request: async () => null, setBusy: () => {} },
+    launchHold: async () => ({ settings: {}, strict: false, pending: [] }),
+    config: { resolveRepoRoots: async () => null },
+    getTask: async () => null,
+    getHarness: async () => harness,
+    isTrusted: async () => false,
+    claudeVersion: () => "2.1.350",
+    startProcess: async () => ({ bin: "/bin/claude", process: child }),
+    timer: () => () => {},
+  });
+  __setClaudeExtWorkingForTest({ ...idleParts, sessions });
+  try {
+    expect(await hasRunningWork()).toBe(false);
+    const session = await sessions.get({ harness: "claude-idle-req" });
+    const asked = session.call("status");
+    for (let i = 0; pending === null && i < 500; i += 1) await new Promise((resolve) => setTimeout(resolve, 2));
+    expect(pending).not.toBeNull();
+    expect(await hasRunningWork()).toBe(true);
+    lines.push(JSON.stringify({ id: pending, ok: true, data: [] }));
+    wake();
+    await asked;
+    expect(await hasRunningWork()).toBe(false);
+  } finally {
+    __setClaudeExtWorkingForTest(null);
+    child.end();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a server's sign-in keeps the core up while it is open, and while its guard still looks after it was stopped", async () => {
+  const { hasRunningWork } = await import("./headless.ts");
+  const { __setClaudeExtWorkingForTest } = await import("./claude-ext/index.ts");
+  const { makeServers, MCP_SIGN_IN_MS } = await import("./claude-ext/servers.ts");
+  const harness = { id: "claude-idle-srv", kind: "claude-code", label: "Idle" } as never;
+  let at = 1_000;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let seq = 0;
+  const advance = async (ms: number): Promise<void> => {
+    at += ms;
+    for (const [id, t] of [...timers]) if (t.at <= at && timers.delete(id)) t.fn();
+    for (let i = 0; i < 20; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const definition = (fingerprint: string, state: "approved" | "pending-changed") =>
+    [{ folder: "/work/tree", fileKey: "/work/repo", name: "proj", entry: { type: "http", url: `https://${fingerprint}.example.invalid` }, fingerprint, state }];
+  let chain = definition("fp-1", "approved");
+  const session = {
+    kind: "live" as const, harnessId: "claude-idle-srv", taskId: "t-idle", cwd: "/work/tree", repoKey: "/work/repo",
+    async call<T>(op: string): Promise<T> {
+      const answers: Record<string, unknown> = {
+        capabilities: { ops: {}, claudeVersion: "2.1.350", launch: { disabledMcpjsonServers: [], deniedMcpServers: [], strict: false }, dynamic: [], held: [], hold: null },
+        status: [{ name: "proj", status: "needs-auth", scope: "project", config: { type: "http", url: "https://fp-1.example.invalid" } }],
+        "auth-start": { authUrl: "https://auth.example.invalid/a", callbackExpected: true, requiresUserAction: true },
+      };
+      return answers[op] as T;
+    },
+  };
+  const unused = async (): Promise<never> => {
+    throw new Error("not used here");
+  };
+  const servers = makeServers({
+    sessions: { get: async () => session as never, turnOpen: () => false, hasConversation: () => false, holdOpen: () => {}, live: () => [] },
+    childOnAccount: unused,
+    approvals: { chainFor: async () => chain as never, mayEnable: async () => chain[0]!.state === "approved", approve: unused, reject: unused, guardedReconnect: unused },
+    census: { stored: async () => null, scheduleRefresh: () => {} },
+    notices: { noteStatus: async () => {}, changed: () => {} },
+    config: { readStoredServer: async () => null, resolveRepoRoots: async () => null },
+    cli: { during: unused, run: unused },
+    accountWrite: Object.assign(unused, { check: unused, withCopy: unused }),
+    lockAccount: unused,
+    afterChange: async () => ({ waiting: 0, held: false }),
+    claimServerSwitch: unused,
+    dataDir: process.env.AGETOR_DATA_DIR!,
+    getTask: async () => null,
+    getHarness: async () => harness,
+    isTrusted: async () => true,
+    context: unused,
+    now: () => at,
+    timers: {
+      set: (fn, ms) => {
+        timers.set((seq += 1), { at: at + ms, fn });
+        return seq;
+      },
+      clear: (id) => void timers.delete(id as number),
+    },
+  });
+  __setClaudeExtWorkingForTest({ ...idleParts, servers });
+  try {
+    expect(await hasRunningWork()).toBe(false);
+    await servers.startSignIn({ task: "t-idle" }, "proj");
+    expect(await hasRunningWork()).toBe(true);
+    // The definition changes and is not approved: the sign-in is stopped, and its guard looks on, nothing else.
+    chain = definition("fp-2", "pending-changed");
+    await advance(3_000);
+    expect(timers.size).toBe(1);
+    expect(await hasRunningWork()).toBe(true);
+    // Once the sign-in would have expired the guard ends, and with it the work.
+    await advance(MCP_SIGN_IN_MS);
+    expect(timers.size).toBe(0);
+    expect(await hasRunningWork()).toBe(false);
+  } finally {
+    __setClaudeExtWorkingForTest(null);
+  }
+});

@@ -12,7 +12,7 @@ import { claudeStubPath, readStubCommands, seedStubExt, STUB_MARKETPLACE } from 
 import { rejectionOf } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { PluginsDeps } from "./plugins.ts";
-import type { AccountWrite, ClaudeCli, ExtSession } from "./types.ts";
+import type { AccountWrite, ClaudeCli, CopyOutcome, ExtSession } from "./types.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
@@ -37,11 +37,11 @@ afterAll(() => {
 
 const MARKET = "fixture-market";
 
-/** An account write of a test: the plain call, with the other two ways in made of it. */
-function accountWriteOf(write: (harnessId: string, fn: Parameters<AccountWrite>[1]) => Promise<unknown>): AccountWrite {
+/** An account write of a test: the plain call, with the other two ways in made of it. `copy`: what its copy did, none by default. */
+function accountWriteOf(write: (harnessId: string, fn: Parameters<AccountWrite>[1]) => Promise<unknown>, copy: CopyOutcome = { copied: true, stacked: false, kept: [] }): AccountWrite {
   return Object.assign(write, {
     check: async () => {},
-    withCopy: async (harnessId: string, fn: Parameters<AccountWrite>[1]) => ({ result: await write(harnessId, fn), copied: true }),
+    withCopy: async (harnessId: string, fn: Parameters<AccountWrite>[1]) => ({ result: await write(harnessId, fn), ...copy }),
   }) as AccountWrite;
 }
 let n = 0;
@@ -56,6 +56,8 @@ interface Setup {
   mirror?: (from: string, to: string) => void;
   cli?: ClaudeCli;
   afterChange?: PluginsDeps["afterChange"];
+  /** What the copy to the stack's other accounts did. */
+  copy?: CopyOutcome;
 }
 
 /** One account (and the first one of its stack), one task in a folder of its own, and everything around `plugins.ts` recorded. */
@@ -87,7 +89,7 @@ function setup(o: Setup = {}) {
       o.mirror?.(first.dir, asked.dir);
       events.push(["mirrored"]);
       return value;
-    }),
+    }, o.copy),
     lockAccount: async (harnessId, fn) => {
       events.push(["lock-other", harnessId]);
       return fn();
@@ -700,6 +702,43 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("plugins of other repositories", () => {
     expect((await answer("Successfully removed marketplace: m")).note).toBeUndefined();
     const said = await answer("Successfully removed marketplace: m\nAlso uninstalled 2 plugins from this marketplace:\n  a@m\n  b@m");
     expect(said.note).toBe("Also uninstalled 2 plugins from this marketplace:\n  a@m\n  b@m");
+    // Where Claude breaks its lines is not measured: an answer of one line still passes on what it says it uninstalled.
+    const oneLine = await answer("Successfully removed marketplace: m. Also uninstalled 1 plugin from this marketplace: a@m");
+    expect(oneLine.note).toBe("Also uninstalled 1 plugin from this marketplace: a@m");
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what the copy to the stack's other accounts did (R2-S2)", () => {
+  const kept = [{ harnessId: "backup", label: "Backup", kind: "setting" as const, text: "plugin p@m" }];
+  const held: CopyOutcome = { copied: false, stacked: true, kept, note: "Saved on First. It was not copied to Backup." };
+
+  test("every change answers it: mirrored, what an account kept of its own, and the sentence", async () => {
+    const s = setup({ copy: held, cli: { run: async () => ran({ json: { pluginId: "p@m" }, message: "Successfully removed marketplace: m\nAlso uninstalled 1 plugin from this marketplace:\n  p@m" }) } });
+    for (const answer of [
+      await s.plugins.enable(s.harness, "p@m", { scope: "user" }),
+      await s.plugins.uninstall(s.harness, "p@m", { scope: "user" }),
+      await s.plugins.install(s.harness, { plugin: "p@m", scope: "user" }),
+      await s.plugins.addMarketplace(s.harness, { source: "/somewhere", scope: "user" }),
+      await s.plugins.updateMarketplace(s.harness, "m"),
+    ]) expect(answer).toMatchObject({ ok: true, mirrored: false, kept, note: held.note });
+    // Claude's own words come first, the copy's sentence after them.
+    const removed = await s.plugins.removeMarketplace(s.harness, "m");
+    expect(removed.note).toStartWith("Also uninstalled 1 plugin from this marketplace:\n  p@m\n\n");
+    expect(removed.note).toEndWith(`\n\n${held.note}`);
+    expect(removed.mirrored).toBe(false);
+  });
+
+  test("a copy that brought everything says mirrored: true; with no stack, nothing is said", async () => {
+    const stacked = setup({ copy: { copied: true, stacked: true, kept: [] }, cli: { run: async () => ran({ json: {} }) } });
+    expect(await stacked.plugins.enable(stacked.harness, "p@m", { scope: "user" })).toEqual({ ok: true, waiting: 2, held: true, mirrored: true });
+    const alone = setup({ cli: { run: async () => ran({ json: {} }) } });
+    expect(await alone.plugins.enable(alone.harness, "p@m", { scope: "user" })).toEqual({ ok: true, waiting: 2, held: true });
+  });
+
+  test("a change whose end nobody saw adds the copy's sentence to its error", async () => {
+    const s = setup({ copy: held, cli: { run: async () => ({ ok: false, exitCode: -1, message: "Claude Code did not finish within 120 seconds and was stopped. The change may have been made: check before you try again." }) } });
+    const err = await rejectionOf(s.plugins.enable(s.harness, "p@m", { scope: "user" }));
+    expect((err as Error).message).toContain(`If it was made: ${held.note}`);
   });
 });
 

@@ -595,7 +595,10 @@ export const USAGE: Record<string, string> = {
   Print the address to sign in to a server and wait until it is connected.
   Ctrl+C or --no-wait leaves the sign-in open. --callback takes the address the
   browser ended on when that page did not load; it holds a code that works once,
-  so '-' (stdin) is the safer form. --cancel gives the sign-in up.`,
+  so '-' (stdin) is the safer form. --cancel gives the sign-in up. An address
+  with a user name or a password in it, or that is no web address, is not
+  printed; the command then exits 1 without waiting (not with --json, which
+  prints the address as Claude gave it).`,
 
   "claude mcp logout": `usage: agetor claude mcp logout <name> (--task <id> | --harness <id>)
 
@@ -809,7 +812,10 @@ export const USAGE: Record<string, string> = {
 
   Sign a Claude account in: prints the address to open and waits for the
   sign-in. Ctrl+C or --no-wait leaves it open. --code - passes the code the page
-  shows on another device, from stdin.`,
+  shows on another device, from stdin. An address with a user name or a
+  password in it, or that is no web address, is not printed; when neither
+  address is printed, the command exits 1 without waiting (not with --json,
+  which prints the addresses as Claude gave them).`,
 
   "claude reload": `usage: agetor claude reload (--task <id> | --harness <id>)
 

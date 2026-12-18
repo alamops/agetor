@@ -311,6 +311,9 @@ function AppInner() {
   const [harnessFilter, setHarnessFilter] = useState<string[]>([]);
   const [typeFilter, setTypeFilter] = useState<TaskType[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Bumped each time Settings is asked for, so a Settings already open beneath another dialog (the Claude extensions manager
+  // opened from it) comes to the front (`ui/dialog.tsx` `frontKey`).
+  const [settingsFront, setSettingsFront] = useState(0);
   // Missing preference intentionally resolves to sticky so existing users
   // retain the last-sent-message reminder until they opt into the standard
   // scrolling chat list in Settings.
@@ -1418,6 +1421,7 @@ function AppInner() {
                 setSettingsInitialAgentId(null);
                 setSettingsInitialStackHistoryId(null);
                 setSettingsOpen(true);
+                setSettingsFront((k) => k + 1);
               },
             },
           });
@@ -2079,6 +2083,7 @@ function AppInner() {
     setSettingsInitialAgentId(null);
     setSettingsInitialStackHistoryId(null);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   /** The app bar's Settings button and the native "Settings…" item: the plain
    *  open, landing on General. */
@@ -2087,6 +2092,7 @@ function AppInner() {
     setSettingsInitialAgentId(null);
     setSettingsInitialStackHistoryId(null);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   /** The Harnesses panel's "Swap history": Settings → Harnesses, on that
    *  stack's history subpage. */
@@ -2095,6 +2101,7 @@ function AppInner() {
     setSettingsInitialAgentId(null);
     setSettingsInitialStackHistoryId(stackId);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   // `profileId` deep-links to that profile's edit subpage; no argument opens
   // the plain Agents list. The `typeof` guard is load-bearing: callers may
@@ -2105,6 +2112,7 @@ function AppInner() {
     setSettingsInitialAgentId(typeof profileId === "string" ? profileId : null);
     setSettingsInitialStackHistoryId(null);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   /** Switch the app-level `view` to the full-page pipelines list — the
    *  app bar's Pipelines button (m2: routed through `navigate` so leaving a
@@ -3259,6 +3267,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onOpenSettings={() => {
           closeGithubDialog();
           setSettingsOpen(true);
+          setSettingsFront((k) => k + 1);
         }}
         onOpenPipelines={openPipelinesFromGit}
         onOpenSettingsAgents={openSettingsAgentsFromGit}
@@ -3292,6 +3301,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           manager when the manager is opened from here: each portals to the end of <body> as it opens. */}
       {createPortal(<SettingsDialog
         open={settingsOpen}
+        frontKey={settingsFront}
         usage={usage}
         stickyUserMessages={stickyUserMessages}
         onStickyUserMessagesChange={(sticky) => {

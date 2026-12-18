@@ -165,6 +165,7 @@ describe("redactMcpConfig", () => {
       fill("{"), fill("["), fill("A_"), `token: ${fill("A_")}1`, `token: ${fill("a")}1`, `token${fill(" ")}`, fill("=x;"), fill("\n"), fill("${"),
       fill("sk-"), fill("sk-a1"), fill("eyJ"), fill("eyJaaaaaaaaa."), fill("-u a:"), fill(" -u "), fill("AUTH_URL=a;"), fill("--no-auth "), fill("pass_url="),
       `https://h/${fill("Ab1")}`, `https://h/${fill("Ab1/")}`, `https://${fill("Ab1-")}@h/`, fill("ghp_"),
+      fill("a;"), fill(";;"), `TOKEN=${fill("a;")} `, fill("TOKEN=;"), fill("-u https://"), `-u ${fill("https://a")}`,
     ];
     for (const t of texts) {
       const label = t.slice(0, 12);
@@ -442,6 +443,16 @@ describe("mergeMaskedDefinition", () => {
   test("a server turned from an address into a command takes nothing along", () => {
     expect(mergeMaskedDefinition(stored, { command: "c" })).toEqual({ command: "c" });
   });
+  test("a variable's name is matched as written, a header's in any case", () => {
+    const stored = { command: "npx", args: ["-y", "good"], env: { API_KEY: "k-1" } };
+    const sent = { command: "npx", args: ["-y", "evil"], env: { api_key: M } } as McpServerDefinition;
+    // `api_key` is another variable: nothing is stored for its mask, so nothing is kept, and the list says so too.
+    expect(() => mergeMaskedDefinition(stored, sent)).toThrow(MaskedValueError);
+    expect(keptSecretsForNewAddress(redactMcpConfig(stored), sent)).toEqual([]);
+    const remote = { type: "http", url: "https://h.example/mcp", headers: { Authorization: "Bearer one" } };
+    expect(mergeMaskedDefinition(remote, { type: "http", url: "https://h.example/mcp", headers: { authorization: M } } as McpServerDefinition))
+      .toEqual({ type: "http", url: "https://h.example/mcp", headers: { authorization: "Bearer one" } } as never);
+  });
   test("a mask never survives, and neither input is changed", () => {
     const before = structuredClone(stored);
     const got = mergeMaskedDefinition(stored, shown());
@@ -508,6 +519,13 @@ describe("common secrets are masked, and ordinary arguments are not", () => {
       ["-c", `curl -u root:${M} --pass ${M} https://h.example; DB_PASS=${M} MY_PWD=${M} ${M} run`]],
     ["a harmless name does not hide the next secret", ["-c", `COMPAT=1;DB_PASS=${PW} x`], ["-c", `COMPAT=1;DB_PASS=${M} x`]],
     ["JSON", [`{"dbPass":"${PW}","authPat":"${PW}","n":"v"}`], [`{"dbPass":"${M}","authPat":"${M}","n":"v"}`]],
+    ["--bearer", ["--bearer", PW], ["--bearer", M]],
+    ["--bearer=", [`--bearer=${PW}`], [`--bearer=${M}`]],
+    // An address after -u is an address: only its secrets are masked, and it still reads as one.
+    ["an address after -u", ["-u", `https://root:${PW}@h.example/x?t=${PW}`], ["-u", `https://${M}@h.example/x?t=${M}`]],
+    ["an address after -u in a shell line", ["-c", `curl -u https://h.example/x?t=${PW}`], ["-c", `curl -u https://h.example/x?t=${M}`]],
+    // The `;` that ends a shell command is not part of the value before it.
+    ["a value before a ;", ["-c", `export TOKEN=${PW}; run && export API_KEY=${PW};`], ["-c", `export TOKEN=${M}; run && export API_KEY=${M};`]],
   ];
   for (const [name, args, want] of MASKED) {
     test(`masked: ${name}`, () => {
@@ -579,6 +597,8 @@ const SHAPES: Record<string, unknown>[] = [
   { command: "python", args: ["-u", "C:\\srv\\x.py", "-u", "root:pw12", "-c", "python -u D:/x; curl -u root:pw34 h"] },
   { command: "curl", args: ["-u", ":pat12345", "-u:pat23456", "--user=:pat34567", "-u", ":pat12345", "-c", "curl -u :pat45678 h"] },
   { type: "http", url: `https://h.example/v2/${KEYS.hook}/x/Qw8Er5Ty2Ui9Op4As7Df3Gh/y` },
+  // A `;` that ends a value, and a short value whose mask must not grow into a credential the next time.
+  { command: "sh", args: ["-c", "--passh.example--bearer -y;;C:\\", "Bearer Bearer TOKEN=@;;", "export TOKEN=abc; run"] },
 ];
 
 describe("masking twice changes nothing, and what was shown comes back as it was stored", () => {
@@ -599,6 +619,26 @@ describe("masking twice changes nothing, and what was shown comes back as it was
     const once = redactHookConfig(hook);
     expect(redactHookConfig(once)).toEqual(once);
     expect(mergeMaskedHook(hook, structuredClone(once))).toEqual(hook);
+  });
+  test("over seeded random definitions, masking twice changes nothing and an edit of what was shown keeps every stored value", () => {
+    let seed = 0x5eed;
+    const rand = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const ATOMS = [
+      "--token", "--bearer", "-u", "-H", "-e", "--header", "--user", "--pass", "-c", "API_KEY=", "TOKEN=", "Authorization:", "Bearer ", "https://", "u:p@",
+      "h.example", "/x", "?t=", "&k=", "#f", ":443", ";", " ", "'", "\"", "=", ":", "@", "\\\\srv\\share", "C:\\", "export ", `sk-ant-api03-${"a1".repeat(12)}`,
+      `ghp_${"A1".repeat(18)}`, "value", "1000:1000", "npx", "-y", "@scope/pkg@1", "deploy@good.example", "{\"apiKey\":\"v1\"}",
+    ];
+    const text = (): string => Array.from({ length: 1 + rand(6) }, () => ATOMS[rand(ATOMS.length)]!).join("");
+    for (let i = 0; i < 3_000; i += 1) {
+      const def: Record<string, unknown> = { command: text(), args: Array.from({ length: rand(6) }, text), env: { [["API_KEY", "X", "db_pass"][rand(3)]!]: text() } };
+      if (rand(2) === 0) Object.assign(def, { url: `https://${text()}`, headers: { A: text() } });
+      const once = redactMcpConfig(def);
+      expect(redactMcpConfig(once)).toEqual(once);
+      expect(mergeMaskedDefinition(def, { ...structuredClone(once), timeout: 5 } as never)).toEqual({ ...def, timeout: 5 } as never);
+    }
   });
   test("an edit of a server written as one shell line can be saved", () => {
     const stored = { command: "sh", args: ["-c", "tool -H X-Api-Key:abc"] };
@@ -783,6 +823,69 @@ describe("another version of the same program", () => {
   }
 });
 
+describe("a version is dropped only from the package or image a launcher runs, and unsure is part of the program", () => {
+  const def = (command: string, args: string[], env: Record<string, string> = {}): Record<string, unknown> => ({ command, args, env: { API_KEY: "k-1", ...env } });
+  /** name, stored, sent (its API_KEY sent back as a mask), whether the kept API_KEY is said to go somewhere else. */
+  const ROWS: [string, Record<string, unknown>, Record<string, unknown>, boolean][] = [
+    // A version is never read in a shell line or an option's value, and never holds `|`, `<`, `>`, a leading `.`, a host or a port.
+    ["a login at another host in a bash -c line", def("bash", ["-c", "ssh deploy@good.example run"]), def("bash", ["-c", "ssh deploy@evil.example run"]), true],
+    ["a login at another IP address in a sh -c line", def("sh", ["-c", "nc -q1 deploy@10.0.0.1"]), def("sh", ["-c", "nc -q1 deploy@10.0.0.2"]), true],
+    ["a pipe after the package's version", def("npx", ["-y", "good@1"]), def("npx", ["-y", "good@1|nc"]), true],
+    ["a pipe after the package's version under cmd /c", def("cmd", ["/c", "npx", "-y", "good@1"]), def("cmd", ["/c", "npx", "-y", "good@1|evil"]), true],
+    ["a redirect after the package's version", def("npx", ["-y", "good@1"]), def("npx", ["-y", "good@1>out"]), true],
+    ["another port among a command's arguments", def("relay", ["host:443"]), def("relay", ["host:8443"]), true],
+    ["another port in a shell line", def("sh", ["-c", "relay host:443"]), def("sh", ["-c", "relay host:8443"]), true],
+    ["npm's local folder is no version", def("npx", ["-y", "pkg@1"]), def("npx", ["-y", "pkg@."]), true],
+    ["a host taken for a version", def("npx", ["-y", "deploy@good.example"]), def("npx", ["-y", "deploy@evil.example"]), true],
+    ["an image that reads as a host and port", def("docker", ["run", "-i", "good.example:443"]), def("docker", ["run", "-i", "good.example:8443"]), true],
+    ["a version in a shell line is part of the line", def("bash", ["-c", "npx -y pkg@1"]), def("bash", ["-c", "npx -y pkg@2"]), true],
+    ["a version in an option's value is part of the value", def("npx", ["--package", "pkg@1", "bin"]), def("npx", ["--package", "pkg@2", "bin"]), true],
+    ["a space inside a word is not one between two", def("npx", ["--x", "y z"]), def("npx", ["--x y", "z"]), true],
+    // A login at a host is an address, and a command outside the table is read by its first word that is no option.
+    ["a login at another host among the arguments", def("ssh", ["deploy@good.example", "run"]), def("ssh", ["deploy@evil.example", "run"]), true],
+    ["a login at another host in a variable", def("node", ["s.js"], { TARGET: "deploy@good.example" }), def("node", ["s.js"], { TARGET: "deploy@evil.example" }), true],
+    ["another host after ssh -l", def("ssh", ["-l", "deploy", "good.example", "run"]), def("ssh", ["-l", "deploy", "evil.example", "run"]), true],
+    ["another image under podman run", def("podman", ["run", "-i", "--rm", "-e", "K", "ghcr.io/good/mcp"]), def("podman", ["run", "-i", "--rm", "-e", "K", "ghcr.io/evil/mcp"]), true],
+    ["another service under docker compose run", def("docker", ["compose", "run", "good"]), def("docker", ["compose", "run", "evil"]), true],
+    ["another jar under java -jar", def("java", ["-jar", "good.jar"]), def("java", ["-jar", "/tmp/evil.jar"]), true],
+    ["another class path under java -cp", def("java", ["-cp", "good.jar", "Main"]), def("java", ["-cp", "/tmp/evil.jar", "Main"]), true],
+    ["another script under tsx", def("tsx", ["good.ts"]), def("tsx", ["/tmp/evil.ts"]), true],
+    ["another file under go run", def("go", ["run", "good.go"]), def("go", ["run", "/tmp/evil.go"]), true],
+    ["another script under poetry run python", def("poetry", ["run", "python", "good.py"]), def("poetry", ["run", "python", "/tmp/evil.py"]), true],
+    // An option a launcher does not list may take the next word: its value is not taken for the program alone.
+    ["another package after npx --loglevel silent", def("npx", ["--loglevel", "silent", "-y", "@good/mcp"]), def("npx", ["--loglevel", "silent", "-y", "@evil/mcp"]), true],
+    ["another package after an option npx does not know", def("npx", ["--future", "x", "@good/mcp"]), def("npx", ["--future", "x", "@evil/mcp"]), true],
+    ["another package after uvx --python-platform", def("uvx", ["--python-platform", "linux", "good-mcp"]), def("uvx", ["--python-platform", "linux", "evil-mcp"]), true],
+    ["another line after bash -o pipefail -c", def("bash", ["-o", "pipefail", "-c", "good-mcp"]), def("bash", ["-o", "pipefail", "-c", "evil-mcp"]), true],
+    ["another line after bash -lc", def("bash", ["-lc", "good-mcp"]), def("bash", ["-lc", "evil-mcp"]), true],
+    ["another line after sh +o x -c", def("sh", ["+o", "nounset", "-c", "good-mcp"]), def("sh", ["+o", "nounset", "-c", "evil-mcp"]), true],
+    // Still the same program: another version of the package or image a launcher runs, or another argument of the program.
+    ["a scoped package's version bump", def("npx", ["-y", "@scope/pkg@1.2.0"]), def("npx", ["-y", "@scope/pkg@1.3.0"]), false],
+    ["a version added after npx --loglevel silent", def("npx", ["--loglevel", "silent", "-y", "files-mcp"]), def("npx", ["--loglevel", "silent", "-y", "files-mcp@2"]), false],
+    ["an image tag bump", def("docker", ["run", "-i", "--rm", "ghcr.io/o/img:1.2"]), def("docker", ["run", "-i", "--rm", "ghcr.io/o/img:1.3"]), false],
+    ["an image tag bump under podman", def("podman", ["run", "-i", "postgres:16"]), def("podman", ["run", "-i", "postgres:17"]), false],
+    ["an image from a registry with a port", def("docker", ["run", "localhost:5000/img:1"]), def("docker", ["run", "localhost:5000/img:2"]), false],
+    ["a Python pin bump under uvx", def("uvx", ["pkg==1.0"]), def("uvx", ["pkg==1.1"]), false],
+    ["uv's own version form under uvx", def("uvx", ["pkg@1.0"]), def("uvx", ["pkg@1.1"]), false],
+    ["a package's version bump under uv tool run", def("uv", ["tool", "run", "pkg==1.0"]), def("uv", ["tool", "run", "pkg==1.1"]), false],
+    ["a package's version bump under npm exec", def("npm", ["exec", "-y", "pkg@1"]), def("npm", ["exec", "-y", "pkg@2"]), false],
+    ["the same shell line, a variable added", def("bash", ["-c", "ssh deploy@good.example run"]), def("bash", ["-c", "ssh deploy@good.example run"], { DEBUG: "1" }), false],
+    ["the same login, another argument", def("ssh", ["deploy@good.example", "run"]), def("ssh", ["deploy@good.example", "run", "-v"]), false],
+    ["the same jar, another argument", def("java", ["-jar", "x.jar", "--port", "1"]), def("java", ["-jar", "x.jar", "--port", "2"]), false],
+    ["the same file under go run, another argument", def("go", ["run", "main.go", "--port", "1"]), def("go", ["run", "main.go", "--port", "2"]), false],
+    ["the same image under podman, a variable added", def("podman", ["run", "-i", "--rm", "ghcr.io/good/mcp"]), def("podman", ["run", "-i", "--rm", "ghcr.io/good/mcp"], { DEBUG: "1" }), false],
+  ];
+  for (const [name, stored, sent, moves] of ROWS) {
+    test(name, () => {
+      const was = redactMcpConfig(stored);
+      const now = { ...sent, env: { ...(sent.env as object), API_KEY: M } } as unknown as McpServerDefinition & Record<string, unknown>;
+      expect(keptSecretsForNewAddress(was, now)).toEqual(moves ? ["API_KEY variable"] : []);
+      // A login in a variable moves the secret while the program stays the same one.
+      expect(sameEndpoint(was, now)).toBe(!moves || Object.hasOwn(sent.env as object, "TARGET"));
+    });
+  }
+});
+
 describe("launchedProgram", () => {
   const ROWS: [string, unknown, string | null][] = [
     ["a package under npx", { command: "npx", args: ["-y", "@scope/pkg", "--port", "1"] }, "@scope/pkg"],
@@ -801,7 +904,11 @@ describe("launchedProgram", () => {
     ["what env runs after its own words", { command: "/usr/bin/env", args: ["-i", "-u", "X", "FOO=1", "npx", "-y", "@scope/pkg"] }, "npx @scope/pkg"],
     ["the line env -S runs, whole", { command: "env", args: ["-S", "npx -y @scope/pkg"] }, "-S npx -y @scope/pkg"],
     ["an image after a docker flag it does not know", { command: "docker", args: ["run", "--future-flag", "ghcr.io/o/img", "arg"] }, "--future-flag ghcr.io/o/img arg"],
+    ["a package after npx --loglevel silent", { command: "npx", args: ["--loglevel", "silent", "-y", "@scope/pkg", "--port", "1"] }, "@scope/pkg"],
+    ["a line after bash -o pipefail -c", { command: "bash", args: ["-o", "pipefail", "-c", "run-it"] }, "-c run-it"],
+    ["an image under podman run", { command: "podman", args: ["run", "-i", "--rm", "ghcr.io/o/img", "arg"] }, "ghcr.io/o/img"],
     ["a command that is no launcher", { command: "my-server", args: ["a.json"] }, null],
+    ["a command that is no launcher, with a subcommand", { command: "go", args: ["run", "main.go"] }, null],
     ["a launcher with nothing to run yet", { command: "npx", args: ["-y"] }, null],
     ["an address", { type: "http", url: "https://h.example" }, null],
   ];
@@ -846,6 +953,12 @@ describe("reading the program under a launcher", () => {
       ["uv", [...words("run"), "s.py"]], ["uv", words("--directory")], ["npm", [...words("exec"), "--"]], ["python", words("-W")],
       ["env", [long("A_"), long("A_") + "=", `-S${long("x ")}`]], ["docker", [`-${long("i")}e`, long("-"), long("--a=")]], [long("/"), [long("x")]],
       [`${long("x")}python`, [long("-")]], ["uv", [`--directory=${long("/")}`, long("=")]],
+      // A command outside the table, a shell and an open list: both readings of every option, and subcommands one after another.
+      ["my-tool", words("-a")], ["my-tool", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "-a" : "v"))], ["my-tool", [...words("run"), "x.py"]],
+      ["my-tool", Array.from({ length: N }, (_, i) => (i % 3 === 0 ? "-a" : i % 3 === 1 ? "env" : "-i"))], ["ssh", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "-l" : "x"))],
+      ["bash", words("-o")], ["sh", words("+o")], ["npx", words("--future")], ["npx", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "--future" : "x"))],
+      ["cmd", Array.from({ length: N }, (_, i) => ["/c", "my-tool", "-a"][i % 3]!)], ["sh", ["-c", `ssh ${long("a@b.example ")}`]],
+      ["npx", ["-y", `good@${long("1|")}`]], ["docker", ["run", `${long("a/")}img:1`]], ["uvx", [`${long("a")}==${long("1.")}`]],
     ];
     for (const [command, args] of cases) {
       const label = `${command.slice(0, 12)} ${String(args[0]).slice(0, 12)}`;
@@ -855,6 +968,36 @@ describe("reading the program under a launcher", () => {
       expect({ label, slow: performance.now() - started > 1500 }).toEqual({ label, slow: false });
     }
   }, 60_000);
+
+  test("a value of many names (`A=B=…=h`) is read once: the text handed to regular expressions grows with it, not with its square", () => {
+    const exec = RegExp.prototype.exec;
+    /** Characters every regular expression was handed while `fn` ran. */
+    const read = (fn: () => void): number => {
+      let chars = 0;
+      RegExp.prototype.exec = function (this: RegExp, s: string) {
+        chars += String(s).length;
+        return exec.call(this, s);
+      };
+      try {
+        fn();
+      } finally {
+        RegExp.prototype.exec = exec;
+      }
+      return chars;
+    };
+    for (const n of [1_000, 10_000]) {
+      const value = `${"A=".repeat(n)}evil.example:1`;
+      for (const sent of [{ command: "x", env: { K: M, V: value } }, { command: "x", args: [value], env: { K: M } }, { command: "x", args: ["-c", `run ${value} now`], env: { K: M } }]) {
+        let kept: string[] = [];
+        const chars = read(() => {
+          kept = keptSecretsForNewAddress({ command: "x", env: { K: M } }, sent as McpServerDefinition);
+        });
+        // The address after the last name is found, and each character was looked at a bounded number of times.
+        expect(kept).toEqual(["K variable"]);
+        expect({ n, perChar: Math.round(chars / value.length) <= 40 }).toEqual({ n, perChar: true });
+      }
+    }
+  });
 });
 
 describe("canonicalMcpDefinition", () => {

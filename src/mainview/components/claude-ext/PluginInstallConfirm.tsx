@@ -7,7 +7,7 @@ import { intentConfirm } from "@/lib/claude-ext-view";
 import { cn } from "@/lib/utils";
 import type { ExtConfigScope, ExtContext } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
-import { ExactText } from "./common.tsx";
+import { ExactText, subjectText } from "./common.tsx";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
 import { RequestError } from "./ServerForm.tsx";
 
@@ -96,7 +96,14 @@ export function PluginInstallConfirmBody(p: PluginInstallConfirmProps & { titleI
           {p.context?.turnOpen ? <p className="text-xs text-muted-foreground" data-testid="claude-ext-plugins-confirm-turn">{afterTurnText("The plugin", p.context.hasConversation)}</p> : null}
         </>
       )}
-      {p.error != null ? <RequestError title={p.kind === "install" ? "It was not installed" : "It was not updated"} error={p.error} testId="claude-ext-plugins-confirm-error" /> : null}
+      {p.error != null ? (
+        <RequestError
+          title={p.kind === "install" ? "It was not installed" : "It was not updated"}
+          error={p.error}
+          subject={{ what: `The plugin “${subjectText(p.id)}”`, done: p.kind === "install" ? "installed" : "updated" }}
+          testId="claude-ext-plugins-confirm-error"
+        />
+      ) : null}
       <p role="status" data-testid="claude-ext-plugins-confirm-progress" className={cn("text-xs text-muted-foreground", !p.busy && "sr-only")}>
         {p.busy ? `${p.kind === "install" ? "Installing" : "Updating"}… This can take a few minutes. You can close this: it goes on, and you are told how it ended.` : ""}
       </p>

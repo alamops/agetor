@@ -480,7 +480,18 @@ export interface ExtChangeResult extends ExtOk {
   note?: string;
   /** `false`: it was so already (nothing newer to update to, a switch that stood that way), and nothing was changed. */
   changed?: boolean;
+  /**
+   * Set by a change made on a stack's first account and copied to the others: true only when every account of the stack has
+   * the change now. False when the copy left something of it out, was held or failed; `kept` and `note` then say what.
+   * Absent for a change no stack copy follows (an account in no stack, a repository's file, a backup's own entry).
+   */
+  mirrored?: boolean;
+  /** With `mirrored: false`: the entries another account of the stack kept of its own, because the copy left them out or was held. */
+  kept?: StackReplacement[];
 }
+
+/** An undo: what the copy to the stack's other accounts did after it, as for any stack change (`mirrored`, `kept`, `note`). */
+export type SettingsUndoResponse = ExtOk & Pick<ExtChangeResult, "mirrored" | "kept" | "note">;
 
 /** An edit of a settings file: a rule, folder, hook or skill switch. */
 export interface ExtSettingsResult extends ExtChangeResult {
@@ -1224,7 +1235,7 @@ export interface ClaudeExtRoutes {
   "POST /claude-ext/hooks": { body: HookAddRequest; response: ExtReply<ExtSettingsResult> };
   "POST /claude-ext/hooks/update": { body: HookUpdateRequest; response: ExtReply<ExtSettingsResult> };
   "POST /claude-ext/hooks/remove": { body: HookRemoveRequest; response: ExtReply<ExtSettingsResult> };
-  "POST /claude-ext/settings/undo": { body: SettingsUndoRequest; response: ExtReply<ExtOk> };
+  "POST /claude-ext/settings/undo": { body: SettingsUndoRequest; response: ExtReply<SettingsUndoResponse> };
 
   "GET /claude-ext/account": { body: undefined; response: AccountResponse };
   "POST /claude-ext/account/sign-in": { body: undefined; response: AccountSignInResponse };
@@ -1249,7 +1260,7 @@ type OnSecret = (value: string, envName?: string) => void;
 /** A name whose value is secret has one of these anywhere in it, */
 const SECRET_WORD_RE = /key|token|secret|password|passwd|passphrase|credential|authorization|cookie/i;
 /** or one of these as a word of its own (`--db-pass`, `DB_PWD`, `authPat`), */
-const SECRET_PARTS: ReadonlySet<string> = new Set(["pass", "pwd", "pw", "pat", "auth", "dsn", "sig", "otp", "jwt"]);
+const SECRET_PARTS: ReadonlySet<string> = new Set(["pass", "pwd", "pw", "pat", "auth", "bearer", "dsn", "sig", "otp", "jwt"]);
 /** unless a word after it says what else the value is (`--auth-url`, `--pass-file`), or the name turns it off (`--no-auth`). */
 const ORDINARY_TAIL: ReadonlySet<string> = new Set([
   "url", "uri", "file", "path", "dir", "type", "mode", "method", "host", "port", "user", "username", "name", "id", "header", "scheme",
@@ -1340,9 +1351,10 @@ function maskHeader(text: string, onSecret: OnSecret): string {
 /**
  * `user:password` with the password masked, and `:token` (a token with no user name, as curl takes one) with all after the
  * colon. `1000:1000` is a user and a group, a text with no colon a user name alone, and `C:\srv\x.py` a Windows path, as after
- * Python's `-u`.
+ * Python's `-u`. An address is masked as one (`maskUrl`), so it still reads as an address.
  */
 function maskUserPassword(text: string, onSecret: OnSecret): string {
+  if (hasScheme(text)) return maskUrl(text, onSecret);
   const colon = text.indexOf(":");
   if (colon < 0 || /^\d+:\d+$/.test(text) || /^[A-Za-z]:[\\/]/.test(text)) return text;
   return `${text.slice(0, colon + 1)}${mask(text.slice(colon + 1), onSecret)}`;
@@ -1422,12 +1434,15 @@ function maskUrl(url: string, onSecret: OnSecret): string {
   return scheme + user + host + maskedPath + (query === "" ? "" : `?${maskedQuery}`) + (fragment.length > 1 ? `#${mask(fragment.slice(1), onSecret)}` : fragment);
 }
 
-const VALUE = `"[^"]*"|'[^']*'|[^\\s"'\`]+`;
+/** A value: quoted, or a run of characters where a `;` counts only before another one, so the `;` that ends a shell command stays out. */
+const VALUE = `"[^"]*"|'[^']*'|(?:[^\\s"'\`;]|;(?=[^\\s"'\`;]))+`;
 const BEFORE = `(^|[\\s"'\`([{,;&])`;
 /** Between a flag and its value: `=`, spaces, or `","` in printed JSON arguments. After the last two, `--…` is the next flag. */
 const SEPARATOR = `=|(?:\\s+|["']\\s*,\\s*["'])(?!--)`;
 const TEXT_URL_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"'`<>]+/gi;
 const TEXT_AUTH_RE = /\b(Bearer|Basic)(\s+)([^\s"'`,]{8,})/gi;
+/** As in `VALUE`, a `;` before a space, another `;` or the end ends a credential. (Not in `TEXT_AUTH_RE`: JSC runs that form slowly.) */
+const VALUE_END_RE = /;(?![^\s"'`,;])/;
 /** The name must be a secret's before the value is taken: a harmless `a=b;TOKEN=c` would otherwise swallow the next pair. */
 /**
  * The text rules then read the name whole with `isSecretName`. The words of `SECRET_PARTS` count here only after another
@@ -1517,9 +1532,14 @@ function maskText(text: string, onSecret: OnSecret, nested = false): string {
     .replace(KEY_SHAPE_RE, (_all, before: string, key: string) => before + mask(key, onSecret))
     .replace(TEXT_HEADER_RE, (_all, before: string, flag: string, sep: string, value: string) =>
       before + flag + sep + inQuotes(value, (inner) => maskHeader(inner, onSecret)))
-    // "Basic authentication required" is a sentence; a credential has a digit, a capital or a symbol in it.
-    .replace(TEXT_AUTH_RE, (all, scheme: string, space: string, value: string) =>
-      /[0-9A-Z=_+/-]/.test(value) ? scheme + space + mask(value, onSecret) : all)
+    // "Basic authentication required" is a sentence; a credential has a digit, a capital or a symbol in it. A mask counts as
+    // one character: a short value masked by another rule must not grow into a credential the next time.
+    .replace(TEXT_AUTH_RE, (all, scheme: string, space: string, value: string) => {
+      const end = value.search(VALUE_END_RE);
+      const credential = end < 0 ? value : value.slice(0, end);
+      if (!/[0-9A-Z=_+/-]/.test(credential) || credential.replaceAll(EXT_MASK, "•").length < 8) return all;
+      return scheme + space + mask(credential, onSecret) + value.slice(credential.length);
+    })
     .replace(TEXT_FLAG_RE, (_all, before: string, flag: string, sep: string, value: string) =>
       before + flag + sep + (isSecretName(flag) ? m(value) : again(value)))
     .replace(TEXT_ENV_RE, (_all, before: string, flag: string, sep: string, value: string) =>
@@ -1860,10 +1880,11 @@ function mergeNode(stored: unknown, sent: unknown, key: string, part: string, se
   if (typeof sent === "object" && sent !== null) {
     const was = asRecord(stored) ?? {};
     const below = secretMap || SECRET_MAP_KEY_RE.test(key);
+    // A header's name is the same in any case; a variable's is not (`maskedPlaces` reads them the same way).
+    const caseless = !secretMap && below && !/^env/i.test(key);
     const own = (k: string): unknown => {
       if (Object.hasOwn(was, k)) return was[k];
-      // A header's name is the same in any case.
-      const other = below ? Object.keys(was).filter((w) => w.toLowerCase() === k.toLowerCase()) : [];
+      const other = caseless ? Object.keys(was).filter((w) => w.toLowerCase() === k.toLowerCase()) : [];
       return other.length === 1 ? was[other[0]!] : undefined;
     };
     return mapObject(sent, (v, k) => mergeNode(own(k), v, k, part === "" ? k : `${part}.${k}`, below));
@@ -1947,8 +1968,6 @@ function maskedPlaces(sent: unknown, stored: unknown, key: string, path: string)
 const ADDRESS_WORDS: ReadonlySet<string> = new Set(["url", "uri", "host", "hostname", "endpoint", "address", "addr", "origin", "domain"]);
 /** Words of a name whose value is an address when it reads as one (`--server h:443`, `HTTPS_PROXY`), and else a word (`--api v2`). */
 const SERVER_WORDS: ReadonlySet<string> = new Set(["server", "proxy", "registry", "api", "remote", "upstream", "gateway"]);
-/** `--flag=value` or `NAME=value`, as one argument. */
-const NAMED_VALUE_RE = /^(--?[\w.-]+|[A-Za-z_]\w*)=(\S*)$/;
 const IP = String.raw`(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:.]+\]`;
 /** A host name with a dot and a top-level name of letters, as `api.example.com`; not a version (`1.2.3`). */
 const HOST_NAME = String.raw`localhost|[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*`;
@@ -1956,28 +1975,65 @@ const HOST_NAME = String.raw`localhost|[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*
 const HOST_RE = new RegExp(`^(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
 /** What is an address wherever it stands: an IP address, or a host name with a port (`10.0.0.1:8080`, `h.example:443`). */
 const BARE_ADDRESS_RE = new RegExp(`^(?:(?:${IP})(?::\\d{1,5})?|(?:${HOST_NAME}):\\d{1,5})$`, "i");
+/** A login at a host, as ssh and scp take it: `deploy@good.example`, `root@10.0.0.1:22`. */
+const USER_HOST_RE = new RegExp(`^[^@\\s/]+@(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+/** Where a shell line or a sentence splits into words. */
+const WORD_GAP_RE = /[\s"'`;|&()<>]+/;
 
 const nameWords = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+
+const isWordCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+
+/**
+ * Where a `--flag=` or `NAME=` that starts at `at` ends (after its `=`), or -1. By hand and forward only, so a word of many
+ * (`A=B=…=v`) is read in linear time.
+ */
+function nameEnd(text: string, at: number): number {
+  let i = at;
+  if (text.charCodeAt(i) === 45) {
+    // `-` and then letters, digits, `_`, `.` or `-` (which takes the second dash of `--flag`).
+    for (i += 1; isWordCode(text.charCodeAt(i)) || text.charCodeAt(i) === 46 || text.charCodeAt(i) === 45; i += 1);
+    return i > at + 1 && text.charCodeAt(i) === 61 ? i + 1 : -1;
+  }
+  const first = text.charCodeAt(i);
+  if (!(isWordCode(first) && !(first >= 48 && first <= 57))) return -1;
+  for (i += 1; isWordCode(text.charCodeAt(i)); i += 1);
+  return text.charCodeAt(i) === 61 ? i + 1 : -1;
+}
+
+/** The address one word (no spaces) holds, if any. `name` is the flag or key it is the value of. */
+function addressOfWord(word: string, name: string): string[] {
+  let at = 0;
+  // `--host=h`, `NAME=h`: the value, named by its own name; the last name of `A=B=h`.
+  for (let end = nameEnd(word, at); end > 0; end = nameEnd(word, at)) {
+    name = word.slice(at, end - 1);
+    at = end;
+  }
+  const text = word.slice(at);
+  if (text === "" || text.includes(EXT_MASK)) return [];
+  const words = nameWords(name);
+  const isAddress = words.some((w) => ADDRESS_WORDS.has(w))
+    || (words.some((w) => SERVER_WORDS.has(w)) && HOST_RE.test(text))
+    || BARE_ADDRESS_RE.test(text)
+    || USER_HOST_RE.test(text);
+  return isAddress ? [text.toLowerCase()] : [];
+}
 
 /**
  * Where a definition sends to, as texts to compare: the scheme, host and port of every address in any of its values; the
  * value of an argument, a variable or a key whose name says it is an address (`--host h`, `--host=h`, `API_HOST: h`), or names
- * a server and holds a host (`--server h:443`, `HTTPS_PROXY: h:3128`); and an IP address or a host and port anywhere. A
- * masked value counts for none: it is the stored one.
+ * a server and holds a host (`--server h:443`, `HTTPS_PROXY: h:3128`); and an IP address, a host and port or a login at a host
+ * (`deploy@h.example`) anywhere, a word of a shell line included. A masked value counts for none: it is the stored one.
  */
 function addressesOf(value: unknown, name = ""): string[] {
   if (typeof value === "string") {
     const urls = value.match(TEXT_URL_RE) ?? [];
     if (urls.length > 0) return urls.map((u) => origin(u) ?? u);
-    const named = NAMED_VALUE_RE.exec(value);
-    if (named) return addressesOf(named[2], named[1]);
     const text = value.trim();
-    if (text === "" || text.includes(EXT_MASK)) return [];
-    const words = nameWords(name);
-    const isAddress = words.some((w) => ADDRESS_WORDS.has(w))
-      || (words.some((w) => SERVER_WORDS.has(w)) && HOST_RE.test(text))
-      || BARE_ADDRESS_RE.test(text);
-    return isAddress ? [text.toLowerCase()] : [];
+    if (!/\s/.test(text)) return addressOfWord(text, name);
+    // A value with spaces that is named for an address is one, whole; else each of its words is read on its own.
+    if (nameWords(name).some((w) => ADDRESS_WORDS.has(w))) return text.includes(EXT_MASK) ? [] : [text.toLowerCase()];
+    return text.split(WORD_GAP_RE).flatMap((w) => addressOfWord(w, ""));
   }
   if (Array.isArray(value)) {
     return value.flatMap((v, i) => {
@@ -1995,70 +2051,119 @@ function hasNewAddress(stored: unknown, sent: unknown): boolean {
   return addressesOf(sent).some((a) => !before.has(a));
 }
 
+/** How the package or image a launcher runs names its version: npm's `pkg@1.2`, pip's `pkg==1.2` (and uv's `pkg@1.2`), `img:1.2`. */
+type VersionForm = "npm" | "pip" | "image";
+
 /**
  * A command that runs another program, named by its first argument that is no option: a package, a script, a module, an image
  * or a command. `sub`: words before it, which are not it (`docker run`, `uv tool run`); `value`: options whose value is the next
  * argument; `names`: options whose value is (part of) what runs (`npx --package p`, a folder: `uv --directory /p`), and of those,
- * `ends` stand for the whole program (`python -m mod`, `node -e code`). `booleans`: the options with no value, when the lists
- * are meant to be whole (docker's): an option in none of them may take the next word or not, so both are part of the program.
+ * `ends` stand for the whole program (`python -m mod`, `node -e code`); `line`: a short option, alone or among others, whose
+ * next word is a command line that is the whole program (`sh -c`, `bash -lc`); `plus`: `+o` is an option too. `booleans`: the
+ * options known to take no value. Any other option may take the next word or not, so both readings are part of the program:
+ * a change of either is another program, at the cost of one more press when the next word was the program's own argument.
  * `command`: its arguments are a command line of its own after its own words, which `own` matches (`cmd /c`, `env A=1`). What
- * runs may be a launcher itself (`uv run python s.py`), and is read the same way.
+ * runs may be a launcher itself (`uv run python s.py`), and is read the same way. `form`: the word it runs is a package or an
+ * image, which names its version so; `subForm`: a word of `sub` that says it does (`npm exec`, `uv tool`).
  */
 interface Launcher {
   sub?: readonly string[];
   value?: readonly string[];
   names?: readonly string[];
   ends?: readonly string[];
+  line?: RegExp;
+  plus?: true;
   booleans?: RegExp;
   command?: true;
   own?: RegExp;
+  form?: VersionForm;
+  subForm?: Readonly<Record<string, VersionForm>>;
 }
 /** uv's options with a value, for `uv` and `uvx`, and those that say which folder, package or extra packages run. */
 const UV_VALUE = [
   "-p", "--python", "--index", "-i", "--index-url", "--default-index", "--extra-index-url", "-f", "--find-links", "--cache-dir", "--config-file", "--env-file",
   "--color", "--python-preference", "--index-strategy", "--keyring-provider", "--resolution", "--prerelease", "--exclude-newer", "-P", "--upgrade-package",
   "--reinstall-package", "--refresh-package", "--no-binary-package", "--no-build-package", "-C", "--config-setting", "--link-mode", "--allow-insecure-host",
-  "--extra", "--group", "--only-group", "--no-group",
+  "--extra", "--group", "--only-group", "--no-group", "--python-platform", "--torch-backend", "--fork-strategy", "-b", "--build-constraints",
 ];
 const UV_NAMES = ["--directory", "--project", "--package", "--from", "--with", "--with-editable", "--with-requirements"];
+const UV_BOOLEANS = new RegExp(`^(?:-[qvnU]+|--(?:${[
+  "quiet", "verbose", "no-cache", "offline", "isolated", "no-sync", "frozen", "locked", "no-project", "no-config", "native-tls", "no-progress",
+  "no-python-downloads", "managed-python", "no-managed-python", "preview", "no-preview", "all-extras", "no-dev", "dev", "only-dev", "no-default-groups",
+  "all-groups", "all-packages", "no-editable", "exact", "active", "no-env-file", "refresh", "reinstall", "upgrade", "compile-bytecode", "no-build",
+  "no-binary", "no-build-isolation", "no-sources", "script", "gui-script", "module", "system",
+].join("|")}))$`);
 const NPM_EXEC: Launcher = {
-  value: ["--registry", "--cache", "--userconfig"], names: ["-w", "--workspace", "--prefix", "-p", "--package", "-c", "--call"], ends: ["-c", "--call"],
+  value: ["--registry", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--node-options", "--shell", "--script-shell", "--before", "--location"],
+  names: ["-w", "--workspace", "--prefix", "-p", "--package", "-c", "--call"], ends: ["-c", "--call"],
+  booleans: /^(?:-[yqsd]+|-ws|--(?:yes|no|quiet|silent|verbose|no-install|ignore-existing|prefer-offline|prefer-online|offline|no-audit|no-fund|legacy-peer-deps|force|workspaces|include-workspace-root|no-update-notifier|no-progress))$/,
+  form: "npm",
+};
+const DOCKER: Launcher = {
+  sub: ["container", "run", "exec", "compose"],
+  value: [
+    "--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "--add-host", "--annotation", "-a", "--attach",
+    "--blkio-weight", "--blkio-weight-device", "--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period", "--cpu-quota",
+    "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus", "--cpuset-cpus", "--cpuset-mems", "--detach-keys", "--device", "--device-cgroup-rule",
+    "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops", "--dns", "--dns-option", "--dns-search", "--domainname", "-e",
+    "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd", "--health-interval", "--health-retries", "--health-start-interval",
+    "--health-start-period", "--health-timeout", "-h", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory", "--label", "--label-file",
+    "--link", "--link-local-ip", "--log-driver", "--log-opt", "--mac-address", "-m", "--memory", "--memory-reservation", "--memory-swap",
+    "--memory-swappiness", "--mount", "--name", "--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
+    "--platform", "-p", "--publish", "--pull", "--restart", "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout", "--storage-opt",
+    "--sysctl", "--tmpfs", "--ulimit", "-u", "--user", "--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir",
+  ],
+  names: ["--entrypoint"],
+  booleans: /^(?:-[dDPqit]+|--(?:debug|detach|help|init|interactive|no-healthcheck|oom-kill-disable|privileged|publish-all|quiet|read-only|rm|sig-proxy|tls|tlsverify|tty|use-api-socket|disable-content-trust))$/,
+  form: "image",
+};
+/** A shell: `-c` (or `-lc`, `-ec`) makes the next word the whole program; `-o pipefail` takes a value. */
+const SHELL: Launcher = {
+  value: ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
+  line: /^-[a-zA-Z]*c[a-zA-Z]*$/,
+  plus: true,
+  booleans: /^(?:[-+][abefhikmnprstuvxBCEHPTl]+|--(?:login|norc|noprofile|posix|verbose|restricted|noediting|debugger|protected))$/,
 };
 const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   npx: NPM_EXEC,
-  npm: { ...NPM_EXEC, sub: ["exec", "x", "run", "run-script"] },
-  pnpm: { sub: ["dlx", "exec", "run"], value: ["--registry", "--reporter", "--loglevel"], names: ["-C", "--dir", "-F", "--filter", "--package"] },
-  yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"] },
-  bunx: { names: ["-p", "--package"] },
-  pnpx: { value: ["--registry", "--cache", "--userconfig"], names: ["--prefix", "-p", "--package", "-c"], ends: ["-c"] },
-  uvx: { value: UV_VALUE, names: UV_NAMES },
-  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES },
-  pipx: { sub: ["run"], value: ["--python", "--pip-args", "--index-url", "-i"], names: ["--spec"] },
+  npm: { ...NPM_EXEC, sub: ["exec", "x", "run", "run-script"], form: undefined, subForm: { exec: "npm", x: "npm" } },
+  pnpm: {
+    sub: ["dlx", "exec", "run"], value: ["--registry", "--reporter", "--loglevel", "--allow-build", "--resume-from"], names: ["-C", "--dir", "-F", "--filter", "--package"],
+    booleans: /^(?:-[srwc]+|--(?:silent|recursive|workspace-root|shell-mode|parallel|stream|aggregate-output|use-stderr|no-bail|bail|if-present|reporter-hide-prefix|prefer-offline|offline|verbose))$/,
+    subForm: { dlx: "npm" },
+  },
+  yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"], booleans: /^(?:-q|--(?:quiet|silent|verbose|offline|prefer-offline|top-level))$/, subForm: { dlx: "npm" } },
+  bunx: { names: ["-p", "--package"], booleans: /^(?:-b|--(?:bun|silent|verbose|no-install|force|no-cache))$/, form: "npm" },
+  pnpx: { ...NPM_EXEC, names: ["--prefix", "-p", "--package", "-c"], ends: ["-c"] },
+  uvx: { value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, form: "pip" },
+  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, booleans: UV_BOOLEANS, subForm: { tool: "pip" } },
+  pipx: {
+    sub: ["run"], value: ["--python", "--pip-args", "--index-url", "-i"], names: ["--spec"],
+    booleans: /^(?:-[vq]+|--(?:verbose|quiet|no-cache|system-site-packages|pypackages|include-deps|force))$/, subForm: { run: "pip" },
+  },
   node: {
     value: ["-C", "--conditions", "--env-file", "--input-type", "--inspect-port", "--title"],
     names: ["-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader", "--experimental-loader"],
     ends: ["-e", "--eval", "-p", "--print"],
+    booleans: new RegExp(`^(?:-i|--(?:${[
+      "inspect(?:-brk|-wait)?", "enable-source-maps", "no-warnings", "no-deprecation", "throw-deprecation", "pending-deprecation", "trace-[\\w-]+",
+      "experimental-[\\w-]+", "no-experimental-[\\w-]+", "harmony[\\w-]*", "expose-gc", "preserve-symlinks(?:-main)?", "watch", "watch-preserve-output", "test",
+      "abort-on-uncaught-exception", "frozen-intrinsics", "no-addons", "no-global-search-paths", "disable-proto", "use-openssl-ca", "use-bundled-ca",
+      "zero-fill-buffers", "insecure-http-parser",
+    ].join("|")}))$`),
   },
-  python: { value: ["-W", "-X", "--check-hash-based-pycs"], names: ["-m", "-c"], ends: ["-m", "-c"] },
-  bun: { sub: ["run", "x"], value: ["-c", "--config", "--env-file", "--tsconfig-override"], names: ["--cwd", "-r", "--preload"] },
-  deno: { sub: ["run"], value: ["-c", "--config", "--import-map", "-L", "--log-level", "--lock", "--cert", "--location"] },
-  docker: {
-    sub: ["container", "run", "exec"],
-    value: [
-      "--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "--add-host", "--annotation", "-a", "--attach",
-      "--blkio-weight", "--blkio-weight-device", "--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period", "--cpu-quota",
-      "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus", "--cpuset-cpus", "--cpuset-mems", "--detach-keys", "--device", "--device-cgroup-rule",
-      "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops", "--dns", "--dns-option", "--dns-search", "--domainname", "-e",
-      "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd", "--health-interval", "--health-retries", "--health-start-interval",
-      "--health-start-period", "--health-timeout", "-h", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory", "--label", "--label-file",
-      "--link", "--link-local-ip", "--log-driver", "--log-opt", "--mac-address", "-m", "--memory", "--memory-reservation", "--memory-swap",
-      "--memory-swappiness", "--mount", "--name", "--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
-      "--platform", "-p", "--publish", "--pull", "--restart", "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout", "--storage-opt",
-      "--sysctl", "--tmpfs", "--ulimit", "-u", "--user", "--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir",
-    ],
-    names: ["--entrypoint"],
-    booleans: /^(?:-[dDPqit]+|--(?:debug|detach|help|init|interactive|no-healthcheck|oom-kill-disable|privileged|publish-all|quiet|read-only|rm|sig-proxy|tls|tlsverify|tty|use-api-socket|disable-content-trust))$/,
+  python: { value: ["-W", "-X", "--check-hash-based-pycs"], names: ["-m", "-c"], ends: ["-m", "-c"], booleans: /^-[bBdEhiIOPqRsSuvVx]+$/ },
+  bun: {
+    sub: ["run", "x"], value: ["-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define", "-l", "--loader", "--port"], names: ["--cwd", "-r", "--preload"],
+    booleans: /^(?:-b|--(?:bun|watch|hot|smol|silent|no-install|if-present|inspect(?:-brk|-wait)?|no-clear-screen|verbose|no-env-file|no-deprecation|throw-deprecation|prefer-offline|prefer-latest|no-macros|no-addons))$/,
+    subForm: { x: "npm" },
   },
+  deno: {
+    sub: ["run"], value: ["-c", "--config", "--import-map", "-L", "--log-level", "--lock", "--cert", "--location"],
+    booleans: /^(?:-[AqrRWNSE]+|--(?:allow-[\w-]+|deny-[\w-]+|quiet|unstable[\w-]*|no-check|check|watch|reload|no-prompt|no-remote|no-npm|cached-only|node-modules-dir|no-lock|no-config|frozen|no-code-cache|inspect(?:-brk|-wait)?))$/,
+  },
+  docker: DOCKER,
+  podman: DOCKER,
   cmd: { command: true, own: /^\/[a-z](?::\w+)?$/i },
   // `-C` and `-P` say where the command is found; `-S` is a whole command line.
   env: {
@@ -2066,15 +2171,16 @@ const LAUNCHERS: Readonly<Record<string, Launcher>> = {
     own: /^(?:[A-Za-z_][\w.-]*=|-$|-[i0v]+$|--(?:ignore-environment|null|debug|list-signal-handling)$|--(?:block|default|ignore)-signal(?:=|$))/,
     value: ["-u", "--unset"], names: ["-C", "--chdir", "-P", "-S", "--split-string"], ends: ["-S", "--split-string"],
   },
-  sh: {},
-  bash: {},
-  zsh: {},
+  sh: SHELL,
+  bash: SHELL,
+  zsh: SHELL,
   mcp: { sub: ["run", "dev"] },
   fastmcp: { sub: ["run", "dev"] },
 };
 
-/** The launcher a command is, by its own name: `/usr/bin/python3.12` is `python`, `npx.cmd` is `npx`. */
+/** The launcher a command is, by its own name: `/usr/bin/python3.12` is `python`, `npx.cmd` is `npx`; `@scope/mcp` is a package, not a path. */
 function launcherOf(command: string): Launcher | undefined {
+  if (command.startsWith("@")) return undefined;
   const base = command.slice(Math.max(command.lastIndexOf("/"), command.lastIndexOf("\\")) + 1).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
   const name = /^python\d*(?:\.\d+)?$/.test(base) ? "python" : base;
   return Object.hasOwn(LAUNCHERS, name) ? LAUNCHERS[name] : undefined;
@@ -2089,91 +2195,172 @@ function optionOf(arg: string): { flag: string; value: string | undefined } {
 }
 
 /**
- * Reads a launcher's own words from `i`, adding what is part of the program to `parts`. Returns where the program it runs is
- * named, or `list.length` when nothing more names it (an `ends` option, or a command line read whole).
+ * A word of a program, and how it names a version when it is the package or image a launcher runs. Each word is a part of its
+ * own and the parts are compared as a list, so a space inside a word never reads as one between two.
  */
-function launcherWords(l: Launcher, list: readonly string[], i: number, parts: string[]): number {
+interface ProgramPart {
+  text: string;
+  form?: VersionForm;
+}
+
+const isOption = (word: string | undefined, plus = false): boolean =>
+  word !== undefined && word.length > 1 && (word.startsWith("-") || (plus && word.startsWith("+")));
+
+/**
+ * Reads a launcher's own words from `i`, adding what is part of the program to `parts`. Returns where the program it runs is
+ * named, or `list.length` when nothing more names it (an `ends` option, or a command line read whole), and the version form of
+ * that word.
+ */
+function launcherWords(l: Launcher, list: readonly string[], i: number, parts: ProgramPart[]): { at: number; form: VersionForm | undefined } {
+  let form = l.form;
   for (; i < list.length; i += 1) {
     const arg = list[i]!;
     if (l.own?.test(arg)) continue;
-    if (arg === "--") return i + 1;
-    if (!arg.startsWith("-") || arg === "-") {
-      if (l.sub?.includes(arg)) continue;
-      return i;
+    if (arg === "--") return { at: i + 1, form };
+    if (!isOption(arg, l.plus)) {
+      if (!l.sub?.includes(arg)) return { at: i, form };
+      if (l.subForm && Object.hasOwn(l.subForm, arg)) form = l.subForm[arg];
+      continue;
     }
-    // Before a short option is split: `-it` is two options with no value, `-ie` is not.
-    if (l.booleans?.test(arg.split("=", 1)[0]!)) continue;
-    const option = optionOf(arg);
+    const next = list[i + 1];
+    if (l.line?.test(arg)) {
+      parts.push({ text: arg }, ...(next === undefined ? [] : [{ text: next }]));
+      return { at: list.length, form };
+    }
+    const listed = (f: string): boolean => l.value?.includes(f) === true || l.names?.includes(f) === true;
+    const eq = arg.indexOf("=");
+    // The flag as written first (`-it`, `--rm`, `-o`), and only then with a value joined to it (`-eA=1`, `-mmod`).
+    const whole = eq < 0 ? arg : arg.slice(0, eq);
+    let option: { flag: string; value: string | undefined };
+    if (listed(whole)) option = { flag: whole, value: eq < 0 ? undefined : arg.slice(eq + 1) };
+    else if (l.booleans?.test(whole)) continue;
+    else option = optionOf(arg);
     const flag = option.flag;
     let value = option.value;
-    if (!l.value?.includes(flag) && !l.names?.includes(flag)) {
+    if (!listed(flag)) {
       // A command line's own option it does not know: what follows may be its value or the command, so all of it is the program.
       if (l.command) {
-        parts.push(list.slice(i).join(" "));
-        return list.length;
+        for (const word of list.slice(i)) parts.push({ text: word });
+        return { at: list.length, form };
       }
-      // An open list: an option it does not list has no value. `--flag=value` holds its own.
-      if (l.booleans === undefined || (flag.startsWith("--") && value !== undefined)) continue;
-      // A whole list: an option in none of them may take the next word or not. Both readings are kept: a change of either is
-      // another program, at the cost of one more press when the next word was the program's own argument.
-      const next = list[i + 1];
-      if (next !== undefined && !next.startsWith("-")) {
-        parts.push(`${arg} ${next}`);
+      // `--flag=value` holds its own value.
+      if (flag.startsWith("--") && value !== undefined) continue;
+      // Any other option it does not know may take the next word or not. Both readings are kept: a change of either is another
+      // program, at the cost of one more press when the next word was the program's own argument.
+      parts.push({ text: arg });
+      if (next !== undefined && !isOption(next, l.plus)) {
+        parts.push({ text: next });
         i += 1;
-      } else parts.push(arg);
+      }
       continue;
     }
     value ??= list[++i] ?? "";
-    if (l.names?.includes(flag)) parts.push(`${flag} ${value}`);
-    if (l.ends?.includes(flag)) return list.length;
+    if (l.names?.includes(flag)) parts.push({ text: flag }, { text: value });
+    if (l.ends?.includes(flag)) return { at: list.length, form };
   }
-  return i;
+  return { at: i, form };
+}
+
+/** A subcommand or a command's name: `run`, `serve`, `python`. A file, a package with a scope or version, or a host is not one. */
+const BARE_WORD_RE = /^[a-z][a-z0-9_-]*$/;
+
+/** Where the first word from `i` that is no option stands, when options take no value (`a`) and when each takes the next word (`b`). */
+function firstWords(list: readonly string[], i: number): { a: number; b: number } {
+  let a = i;
+  while (a < list.length && isOption(list[a]) && list[a] !== "--") a += 1;
+  if (list[a] === "--") a += 1;
+  let b = i;
+  while (b < list.length && isOption(list[b])) {
+    if (list[b] === "--") {
+      b += 1;
+      break;
+    }
+    b += list[b]!.includes("=") || isOption(list[b + 1]) ? 1 : 2;
+  }
+  return { a, b };
 }
 
 /**
- * The program a definition runs, as a text to compare: its command and, under a launcher (`LAUNCHERS`), what the launcher
- * runs (`npx @scope/pkg`, `python -m mod`, `docker ghcr.io/o/img`, `uv --directory /p server.py`). Options and the program's own
- * arguments are not part of it. Null for a definition with no command.
+ * Reads a command outside `LAUNCHERS` from `i`: its first word that is no option is part of the program, in both readings of
+ * its options (an option it has may take the next word or not: `ssh -l deploy good.example`, `java -cp lib.jar Main`). When
+ * both readings name the same word and it is a subcommand (`go run main.go`, `podman run … img`), the words after it are read
+ * the same way. Returns where a launcher is named that runs the rest (`poetry run python s.py`), or `list.length`.
  */
-function programOf(command: unknown, args: unknown): string | null {
-  if (typeof command !== "string") return null;
+function commandWords(list: readonly string[], i: number, parts: ProgramPart[]): number {
+  while (i < list.length) {
+    const { a, b } = firstWords(list, i);
+    if (a !== b) {
+      for (const at of [a, b]) if (at < list.length) parts.push({ text: list[at]! });
+      return list.length;
+    }
+    if (a >= list.length) return list.length;
+    const word = list[a]!;
+    if (launcherOf(word) !== undefined) return a;
+    parts.push({ text: word });
+    if (!BARE_WORD_RE.test(word)) return list.length;
+    i = a + 1;
+  }
+  return list.length;
+}
+
+/**
+ * The program a definition runs, as its parts: its command and, under a launcher (`LAUNCHERS`), what the launcher runs
+ * (`npx @scope/pkg`, `python -m mod`, `docker ghcr.io/o/img`, `uv --directory /p server.py`). Options and the program's own
+ * arguments are not part of it. `commands`: a command outside the table, and what `cmd` or `env` runs when it is none, is read
+ * by `commandWords`; without it, such a command is its name alone.
+ */
+function programParts(command: string, args: unknown, commands: boolean): ProgramPart[] {
   const list = Array.isArray(args) ? args.map((a) => (typeof a === "string" ? a : canonicalMcpDefinition(a))) : [];
-  const parts = [command];
+  const parts: ProgramPart[] = [{ text: command }];
   let l = launcherOf(command);
+  let asCommand = commands && l === undefined;
   let i = 0;
   // A loop, not a call of its own: `cmd /c env uv run …` may be long.
-  while (l !== undefined && i < list.length) {
-    i = launcherWords(l, list, i, parts);
+  while (i < list.length && (l !== undefined || asCommand)) {
+    let form: VersionForm | undefined;
+    if (l !== undefined) {
+      const read = launcherWords(l, list, i, parts);
+      i = read.at;
+      form = read.form;
+    } else i = commandWords(list, i, parts);
     if (i >= list.length) break;
-    parts.push(list[i]!);
-    l = launcherOf(list[i]!);
+    const word = list[i]!;
+    parts.push({ text: word, form });
+    asCommand = commands && l?.command === true;
+    l = launcherOf(word);
     i += 1;
   }
-  return parts.join(" ");
+  return parts;
+}
+
+/** A version: never empty, never starting with `.` (npm's `pkg@.` is a folder), never with `|`, `<`, `>`, `/`, `:` or `@` in it. */
+const VERSION = String.raw`[\w^~=*+!-][\w.^~=*+!-]*`;
+const NPM_VERSIONED_RE = new RegExp(String.raw`^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)@(${VERSION})$`);
+const PIP_VERSIONED_RE = new RegExp(String.raw`^([A-Za-z0-9][\w.-]*(?:\[[\w.,-]*\])?)(?:===?|~=|@)(${VERSION})$`);
+const IMAGE_VERSIONED_RE = /^((?:[\w.-]+(?::\d{1,5})?\/)?[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)*)(?::(\w[\w.-]{0,127}))?(?:@sha256:[a-f0-9]{64})?$/;
+
+/**
+ * The package or image a launcher runs without its version or tag: `files-mcp` of `files-mcp@2`, `@scope/pkg` of
+ * `@scope/pkg@^1.2`, `mcp-tool` of `mcp-tool==1.4` or `mcp-tool@1.4`, `ghcr.io/o/img` of `ghcr.io/o/img:1.2@sha256:…`. Another
+ * version of one package is the same program to keep a secret for. Only a plain version is dropped: `pkg@git+https://…`,
+ * `pkg@npm:other`, `pkg@.`, `pkg@1|nc`, and a "version" or a whole word that reads as a host or a host and port
+ * (`deploy@evil.example`, `good.example:443`) stay as written.
+ */
+function unversioned(word: string, form: VersionForm): string {
+  const m = (form === "npm" ? NPM_VERSIONED_RE : form === "pip" ? PIP_VERSIONED_RE : IMAGE_VERSIONED_RE).exec(word);
+  if (!m) return word;
+  if (m[2] !== undefined && HOST_RE.test(m[2])) return word;
+  if (BARE_ADDRESS_RE.test(word) || USER_HOST_RE.test(word)) return word;
+  return m[1]!;
 }
 
 /**
- * A word of a program without its version or tag: `files-mcp` of `files-mcp@2`, `@scope/pkg` of `@scope/pkg@^1.2`, `mcp-tool`
- * of `mcp-tool==1.4`, `ghcr.io/o/img` of `ghcr.io/o/img:1.2@sha256:…`. Another version of one package is the same program to
- * keep a secret for. Only a plain version is dropped: `pkg@git+https://…` or `pkg@https://…` takes the package from somewhere
- * else, and stays as written.
+ * Whether two definitions run the same program (`programParts`, a command outside the table read by `commandWords`), whatever
+ * version each names of the package or image a launcher runs. Unsure is part of the program.
  */
-function unversioned(word: string): string {
-  const npm = /^((?:@[^/@\s]+\/)?[^@\s/:]+)@[\w.^~<>=*|-]+$/.exec(word);
-  if (npm) return npm[1]!;
-  const pip = /^([A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]\s]*\])?)(?:===?|>=|<=|~=|!=)[\w.*+!-]+$/.exec(word);
-  if (pip) return pip[1]!;
-  const image = /^((?:[^\s/]+\/)*[^\s/:@]+)(?::[\w][\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/.exec(word);
-  return image ? image[1]! : word;
-}
-
-/** Whether two definitions run the same program (`programOf`), whatever version of it each names. */
 function sameProgram(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  const key = (d: Record<string, unknown>): string | null => {
-    const program = programOf(d.command, d.args);
-    if (program === null || typeof d.command !== "string") return program;
-    return [d.command, ...(program === d.command ? [] : program.slice(d.command.length + 1).split(" ").map(unversioned))].join(" ");
-  };
+  const key = (d: Record<string, unknown>): string | null =>
+    typeof d.command !== "string" ? null : JSON.stringify(programParts(d.command, d.args, true).map((p) => (p.form ? unversioned(p.text, p.form) : p.text)));
   return key(a) === key(b);
 }
 
@@ -2185,13 +2372,13 @@ function sameProgram(a: Record<string, unknown>, b: Record<string, unknown>): bo
 export function launchedProgram(definition: unknown): string | null {
   const d = asRecord(definition);
   if (d === null || typeof d.command !== "string") return null;
-  const program = programOf(d.command, d.args);
-  return program === null || program === d.command ? null : program.slice(d.command.length + 1);
+  const parts = programParts(d.command, d.args, false);
+  return parts.length === 1 ? null : parts.slice(1).map((p) => p.text).join(" ");
 }
 
 /**
  * True when `sent` goes somewhere else than `stored`: another kind, another address (scheme, host, port), another command or
- * another program under the same launcher (`programOf`), or an address it did not have anywhere else: among the arguments, in
+ * another program under the same launcher (`sameProgram`), or an address it did not have anywhere else: among the arguments, in
  * a variable, in `oauth`.
  */
 function goesElsewhere(stored: Record<string, unknown>, sent: Record<string, unknown>): boolean {

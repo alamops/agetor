@@ -38,7 +38,7 @@ import { cutTo, stripControls } from "../../shared/terminal-text.ts";
 import type { Harness } from "../../shared/types.ts";
 import { readCapped } from "../caller-fs.ts";
 import { pickCloneDisplayLine, sanitizeCloneStderr } from "../clone.ts";
-import type { listAgentCapabilities } from "../commands.ts";
+import { listClaudeProjectEntries, type ClaudeProjectEntry, type listAgentCapabilities } from "../commands.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
 import { ensurePlainDirUnder } from "../harness-file-transfer.ts";
@@ -47,9 +47,11 @@ import { isPlainDirBelow, READ_NOFOLLOW, readTextNoFollow } from "../no-follow.t
 import { IS_WINDOWS } from "../platform.ts";
 import { copyTreeIntoTaskDir } from "../task-dir-fs.ts";
 import { isObject, makeSettingsTab, member, type SettingsFileRead, type SettingsPlace, type SettingsTabDeps } from "./rules.ts";
-import { assertReplacements } from "./account-write.ts";
+import { assertReplacements, copyNote } from "./account-write.ts";
+import { settingsLayers } from "./config-read.ts";
 import {
-  ExtError, type AccountWrite, type CliFolders, type ExtScope, type ExtSession, type ExtSessions, type SettingsEditOp, type SettingsTarget,
+  ExtError, type AccountWrite, type CliFolders, type CopyOutcome, type ExtScope, type ExtSession, type ExtSessions, type SettingsEditOp,
+  type SettingsTarget,
 } from "./types.ts";
 
 export interface SkillsDeps extends SettingsTabDeps {
@@ -57,6 +59,8 @@ export interface SkillsDeps extends SettingsTabDeps {
   accountWrite: AccountWrite;
   /** `commands.ts`. It reads a project's tree in a disclaimed child, so no folder of a task is walked here. */
   listCapabilities: typeof listAgentCapabilities;
+  /** Tests only: where each project skill and command of a session is (`listClaudeProjectEntries`, the same reader as the picker's). */
+  projectEntries?: typeof listClaudeProjectEntries;
   /** Where previews are kept. */
   dataDir: string;
   /** Keeps a task's folder from being removed while a skill is copied into it (`CliFolders.during`). */
@@ -772,11 +776,15 @@ const SOURCES: Record<SkillRow["source"], string> = {
   synced: "From your claude.ai account",
 };
 
-/** Claude's name for a source (F17). One it has not used before is taken for its own. */
+/**
+ * Claude's name for a source (F17). One it has not used before is taken for its own. claude 2.1.352 says `user` and `project`
+ * for the account's and the repository's skills and commands (measured through `getSkillsDialog`); the settings files' names are
+ * what the plan recorded before.
+ */
 function sourceOf(source: unknown, name: string): SkillRow["source"] {
   if (source === "syncedSkills") return "synced";
-  if (source === "userSettings") return "user";
-  if (source === "projectSettings" || source === "localSettings") return "project";
+  if (source === "user" || source === "userSettings") return "user";
+  if (source === "project" || source === "projectSettings" || source === "localSettings") return "project";
   if (source === "policySettings") return "managed";
   return (typeof source === "string" && /^plugin/i.test(source)) || name.includes(":") ? "plugin" : "builtin";
 }
@@ -802,11 +810,16 @@ function stateIn(file: SettingsFileRead, name: string): SkillState {
 }
 
 /**
- * The settings files a skill's switch can be in, the one that wins first. A stack's backup reads its own `settings.json` as the
- * user's file: what it holds of its own (`own`, the entries the copy of the first account's has not replaced) is what its
- * session goes by, before the first account's.
+ * The settings files a skill's switch can be in, the one that wins first: the project's files in Claude's order
+ * (`settingsLayers`, where the main checkout's local file wins over the working folder's own), then the user's. A stack's backup
+ * reads its own `settings.json` as the user's file: what it holds of its own (`own`, the entries the copy of the first account's
+ * has not replaced) is what its session goes by, before the first account's.
  */
-const PRECEDENCE = ["local-worktree", "local", "project", "own", "user"] as const;
+const PRECEDENCE = [
+  ...settingsLayers<"project" | "local-worktree" | "local">({ project: "project", ownLocal: "local-worktree", local: "local" }).reverse(),
+  "own",
+  "user",
+] as const;
 const byPrecedence = (files: readonly SettingsFileRead[]): SettingsFileRead[] =>
   PRECEDENCE.flatMap((source) => files.filter((f) => f.source === source));
 
@@ -948,6 +961,32 @@ export function makeSkills(deps: SkillsDeps): Skills {
     };
   }
 
+  /**
+   * The folder or file of each project row, in the order the rows come: the k-th row of a name is the k-th skill or command of
+   * that name Claude loads (`listClaudeProjectEntries`), as Claude's dialog lists one hidden by a nearer one too. Null for a row
+   * none is found for.
+   */
+  async function projectPaths(at: SettingsPlace, rows: readonly Found[]): Promise<(name: string) => string | null> {
+    // A folder whose `.claude` is an account's own (a task in the home folder) holds that account's skills, not a project's.
+    const folder = at.folders && !at.folders.accounts.includes(at.folders.top) ? at.folders.top : null;
+    const wanted = folder !== null && rows.some((s) => s.source === "project" && !nested(s.source, s.name));
+    const harness = wanted ? await harnessOf(at.context.harnessId) : null;
+    let entries: ClaudeProjectEntry[] = [];
+    if (folder !== null && harness) {
+      try {
+        entries = await (deps.projectEntries ?? listClaudeProjectEntries)({ workdir: folder, harnessEnv: harness.env });
+      } catch {
+        // Not knowing where it is only takes "Open" away.
+      }
+    }
+    const taken = new Map<string, number>();
+    return (name) => {
+      const k = taken.get(name) ?? 0;
+      taken.set(name, k + 1);
+      return entries.filter((e) => e.name === name)[k]?.path ?? null;
+    };
+  }
+
   async function list(scope: ExtScope): Promise<SkillsResponse> {
     const at = await tab.place(scope);
     const [{ files, problems }, asked, userPath] = await Promise.all([tab.read(at), askSession(scope), userSkillPath(at)]);
@@ -962,11 +1001,10 @@ export function makeSkills(deps: SkillsDeps): Skills {
           state: STATES.includes(s.state) ? s.state : "on",
         }))
       : await fromFiles(at);
+    const projectPath = await projectPaths(at, listed);
     const skills = listed.map((s): SkillRow => {
       const file = readOnly(s.source) ? undefined : switches.find((f) => overrideIn(f, s.name) !== undefined);
-      const folder = nested(s.source, s.name)
-        ? null
-        : s.source === "user" ? userPath(s.name) : s.source === "project" && at.folders && !at.folders.accounts.includes(at.folders.top) ? path.join(at.folders.top, ...SKILLS_IN_PROJECT, s.name) : null;
+      const folder = nested(s.source, s.name) ? null : s.source === "user" ? userPath(s.name) : s.source === "project" ? projectPath(s.name) : null;
       const own = s.source === "project" && at.context.scopes.includes("local") ? "local" : "user";
       return {
         name: s.name,
@@ -1039,29 +1077,44 @@ export function makeSkills(deps: SkillsDeps): Skills {
   }
 
   /**
-   * The skills of the stack's other accounts that the copy after this install would write over. The copy goes file by file: a
-   * file of theirs at the same place with other bytes is replaced, and one the new skill does not have stays. A folder that is a
-   * link is not copied into.
+   * What the copy after this install does to the skills of these names on the stack's other accounts. The copy goes file by file:
+   * a file of theirs at the same place with other bytes is replaced (`replaces`), and one the new skill does not have stays. A
+   * folder that is a link is not copied into: an account whose `skills` folder, or whose folder of the skill, is a link keeps
+   * its own (`kept`).
    */
-  async function replacedInStack(writeAccount: string, members: readonly string[], skills: readonly SkillToInstall[]): Promise<StackReplacement[]> {
-    const out: StackReplacement[] = [];
+  async function inStack(writeAccount: string, members: readonly string[], skills: readonly SkillToInstall[]) {
+    const replaces: StackReplacement[] = [];
+    const kept: StackReplacement[] = [];
     for (const id of members) {
       if (id === writeAccount) continue;
       const harness = await deps.getHarness(id);
       if (!harness) continue;
+      const entry = (name: string): StackReplacement => ({ harnessId: id, label: harness.label, kind: "skill", text: name });
       const dir = path.join(claudeConfigDirFor(harness), "skills");
-      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+      const folder = lstatSync(dir, { throwIfNoEntry: false });
+      if (folder?.isSymbolicLink()) kept.push(...skills.map((s) => entry(s.name)));
+      if (!folder?.isDirectory()) continue;
       for (const skill of skills) {
-        if (!lstatSync(path.join(dir, skill.name), { throwIfNoEntry: false })?.isDirectory()) continue;
-        if (await replacesAny(path.join(dir, skill.name), skill)) out.push({ harnessId: id, label: harness.label, kind: "skill", text: skill.name });
+        const st = lstatSync(path.join(dir, skill.name), { throwIfNoEntry: false });
+        if (st?.isSymbolicLink()) kept.push(entry(skill.name));
+        else if (st?.isDirectory() && (await replacesAny(path.join(dir, skill.name), skill))) replaces.push(entry(skill.name));
       }
     }
-    return out;
+    return { replaces, kept };
   }
 
   async function replacesAny(folder: string, skill: SkillToInstall): Promise<boolean> {
     for (const f of skill.files) {
-      const theirs = path.join(folder, ...f.path.split("/"));
+      const parts = f.path.split("/");
+      // Nothing behind a link is read: a folder on the way that is a link, or a file, cannot be compared, so it counts as replaced.
+      let way: "open" | "missing" | "blocked" = "open";
+      for (let i = 1; i < parts.length && way === "open"; i++) {
+        const st = lstatSync(path.join(folder, ...parts.slice(0, i)), { throwIfNoEntry: false });
+        way = !st ? "missing" : st.isDirectory() ? "open" : "blocked";
+      }
+      if (way === "blocked") return true;
+      if (way === "missing") continue;
+      const theirs = path.join(folder, ...parts);
       const st = lstatSync(theirs, { throwIfNoEntry: false });
       if (!st) continue;
       if (!st.isFile()) return true;
@@ -1102,7 +1155,10 @@ export function makeSkills(deps: SkillsDeps): Skills {
         }
         entry = await holds();
       }
-      return { ...out, mirrored: entry === wants };
+      // The asked account holds the new state now. Every other account has it only when the copy said so, or when what the copy
+      // left out was this account's own entry alone.
+      const othersHaveIt = first.mirrored || (first.kept !== undefined && first.kept.length > 0 && first.kept.every((k) => k.harnessId === at.context.harnessId));
+      return { ...out, mirrored: entry === wants && othersHaveIt };
     } catch {
       // Its file could not be read: nothing says it has the change.
       return { mirrored: false };
@@ -1111,41 +1167,76 @@ export function makeSkills(deps: SkillsDeps): Skills {
 
   /**
    * One question for everything installing into the account would replace on the stack's other accounts: their own skills of
-   * these names, and what the copy of settings that follows takes from them (`account-write.ts`). The first call only names the
-   * skills to the request; the gate (`check`) then asks with both lists, and the last call asks when only the skills are left.
+   * these names, and what the copy that follows takes from them (`account-write.ts`), which brings these skills' folders only
+   * (`copyOf`). The first call only names the skills to the request; the gate (`check`) then asks with both lists, and the last
+   * call asks when only the skills are left.
    */
   async function askOnce(at: SettingsPlace, skills: readonly SkillToInstall[]): Promise<void> {
     const stack = at.context.stack;
-    const theirs = stack ? await replacedInStack(stack.writeAccount, stack.members, skills) : [];
+    const theirs = stack ? (await inStack(stack.writeAccount, stack.members, skills)).replaces : [];
+    const copy = copyOf(skills);
     try {
-      assertReplacements(theirs);
+      assertReplacements(theirs, copy);
     } catch (e) {
       if (!(e instanceof ExtError) || e.code !== "ext-stack-replaces") throw e;
     }
-    await deps.accountWrite.check(at.context.harnessId);
-    assertReplacements(theirs);
+    await deps.accountWrite.check(at.context.harnessId, copy);
+    assertReplacements(theirs, copy);
   }
 
-  /** The folder the skills are in now, and what is left to do in running sessions. */
+  /** What the copy after an install brings: these folders only. A backup's own CLAUDE.md or other skills are no part of it (R2-S1). */
+  const copyOf = (skills: readonly SkillToInstall[]) => ({ touched: skills.map((s) => `skills/${s.name}`) });
+
+  /**
+   * Into the account's folder, then copied to the stack's other accounts. The answer's part about the copy (`mirrored`, `kept`,
+   * `note`, only on a stack): with what the copy itself says, an account that keeps its own skill of a name because its folder
+   * is a link, which no copy goes into.
+   */
+  async function installForStack(at: SettingsPlace, skills: readonly SkillToInstall[]) {
+    let linked: StackReplacement[] = [];
+    let savedOn = at.context.harnessId;
+    const done = await deps.accountWrite.withCopy(at.context.harnessId, async ({ writeAccount, members }) => {
+      // Again under the lock: a skill a backup made since is asked about, together with what was asked before.
+      const found = await inStack(writeAccount, members, skills);
+      assertReplacements(found.replaces);
+      linked = found.kept;
+      savedOn = writeAccount;
+      return installForAccount(writeAccount, skills);
+    }, copyOf(skills));
+    return { dir: done.result, copy: await copyAnswer(done, linked, savedOn) };
+  }
+
+  /** What an answer says of the copy to the stack: nothing off a stack. */
+  async function copyAnswer(copy: CopyOutcome, linked: readonly StackReplacement[], savedOn: string): Promise<Partial<SkillCreateResponse>> {
+    if (!copy.stacked) return {};
+    const id = (r: StackReplacement) => `${r.harnessId}\0${r.kind}\0${r.text}`;
+    const known = new Set(copy.kept.map(id));
+    const more = linked.filter((r) => !known.has(id(r)));
+    const kept = [...copy.kept, ...more];
+    const label = (await deps.getHarness(savedOn))?.label ?? savedOn;
+    const note = [copy.note, more.length > 0 ? copyNote({ savedOn: label, notCopiedTo: [], kept: more }) : undefined].filter(Boolean).join(" ");
+    return { mirrored: copy.copied && more.length === 0, ...(kept.length > 0 ? { kept } : {}), ...(note ? { note } : {}) };
+  }
+
+  /** The folder the skills are in now, what is left to do in running sessions, and what the answer says of the stack's copy. */
   async function install(scope: ExtScope, at: SettingsPlace, to: SkillScope, skills: readonly SkillToInstall[]) {
     if (to !== "user" && to !== "project") throw invalid("Say where: user or project");
+    // A project's skill goes into the session's own folder: the nearest of those Claude loads skills from (`claudeSkillFolders`),
+    // so that it is the one `/name` runs, and the one the list shows.
     const target = tab.target(at, to, "add");
     if (target.kind === "user") await askOnce(at, skills);
-    const dir = target.kind === "user"
-      ? await deps.accountWrite(at.context.harnessId, async ({ writeAccount, members }) => {
-          // Again under the lock: a skill a backup made since is asked about, together with what was asked before.
-          assertReplacements(await replacedInStack(writeAccount, members, skills));
-          return installForAccount(writeAccount, skills);
-        })
-      : "folder" in target ? await installForProject(target.folder, skills) : null;
-    if (dir === null) throw invalid("Say where: user or project");
+    const placed = target.kind === "user"
+      ? await installForStack(at, skills)
+      : "folder" in target ? { dir: await installForProject(target.folder, skills), copy: {} } : null;
+    if (placed === null) throw invalid("Say where: user or project");
+    const { dir, copy } = placed;
     installs += 1;
     try {
-      return { dir, left: await deps.afterChange(at.context.harnessId, { kind: "skills" }, liveSession(scope)) };
+      return { dir, copy, left: await deps.afterChange(at.context.harnessId, { kind: "skills" }, liveSession(scope)) };
     } catch (e) {
       // The files are there. Saying it failed would only make the user run into "there is already a skill called that".
       console.warn("[agetor:claude-ext] a skill is installed, but running sessions were not told:", e instanceof Error ? e.name : "error");
-      return { dir, left: { waiting: 0, held: false } };
+      return { dir, copy, left: { waiting: 0, held: false } };
     }
   }
 
@@ -1187,12 +1278,11 @@ export function makeSkills(deps: SkillsDeps): Skills {
       const { files } = await tab.read(at);
       const held = byPrecedence(files).filter((f) => overrideIn(f, name) !== undefined);
       const op = { kind: "skill-state", name, state } as const;
-      // Claude reads the worktree's own local file too, and it wins: an entry there has to change with the main checkout's. It goes
-      // last, so that the answer's undo belongs to the file that decides.
+      // Claude reads the working folder's own local file too, under the main checkout's: an entry there changes with the main
+      // checkout's, or it decides once that one holds none. The main checkout's goes last, so that the answer's undo belongs to
+      // the file that decides.
       const inWorktree = to === "local" && held.some((f) => f.source === "local-worktree");
-      const targets = inWorktree
-        ? [...(held.some((f) => f.source === "local") ? [target] : []), tab.target(at, "local-worktree")]
-        : [target];
+      const targets = inWorktree ? [tab.target(at, "local-worktree"), target] : [target];
       let result: ExtSettingsResult | undefined;
       for (const t of targets) {
         const one = await tab.edit(at, t, op);
@@ -1208,7 +1298,9 @@ export function makeSkills(deps: SkillsDeps): Skills {
       const inForce = other ? stateIn(other, name) : state;
       if (other && inForce !== state) {
         if (state === "on" && !result!.changed) throw invalid(`This skill is switched to ${inForce} in ${other.path}. Switch it on there`);
-        result = { ...result!, note: `The change is stored, but Claude goes by ${other.path}, where this skill is switched to ${inForce}. Change it there too` };
+        const where = `The change is stored, but Claude goes by ${other.path}, where this skill is switched to ${inForce}. Change it there too`;
+        // The stack copy's note, when there is one, is kept beside it.
+        result = { ...result!, note: result!.note === undefined ? where : `${result!.note} ${where}` };
       }
       if (onABackup) return { ...result!, ...(await onBackup(at, op, result!)) };
       return result!;
@@ -1224,8 +1316,8 @@ export function makeSkills(deps: SkillsDeps): Skills {
       if (body.length > BODY_MAX_CHARS) throw invalid(`The skill's text can have at most ${BODY_MAX_CHARS} characters`);
       const at = await tab.place(scope);
       const bytes = new TextEncoder().encode(`---\nname: ${yamlText(name)}\ndescription: ${yamlText(text)}\n---\n\n${body.trim()}\n`);
-      const { dir, left } = await install(scope, at, to, [{ name, files: [{ path: "SKILL.md", executable: false, read: async () => bytes }] }]);
-      return { ok: true, ...left, name, path: path.join(dir, name) };
+      const { dir, left, copy } = await install(scope, at, to, [{ name, files: [{ path: "SKILL.md", executable: false, read: async () => bytes }] }]);
+      return { ok: true, ...left, ...copy, name, path: path.join(dir, name) };
     },
 
     async previewImport(scope, body) {
@@ -1379,9 +1471,9 @@ export function makeSkills(deps: SkillsDeps): Skills {
       preview.importing = true;
       let done = false;
       try {
-        const { left } = await install(scope, at, to, chosen);
+        const { left, copy } = await install(scope, at, to, chosen);
         done = true;
-        return { ok: true, ...left, names: chosen.map((s) => s.name) };
+        return { ok: true, ...left, ...copy, names: chosen.map((s) => s.name) };
       } finally {
         preview.importing = false;
         // One that failed (the name is taken) can be tried again elsewhere until it expires.

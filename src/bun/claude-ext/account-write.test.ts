@@ -105,14 +105,14 @@ describe("withAccountWrite", () => {
   });
 
   for (const asked of ["first", "backup"]) {
-    test(`asked on the ${asked} account, the first one is written, then copied once after its lock is released`, async () => {
+    test(`asked on the ${asked} account, the first one is written and gated before and after the change, then copied once after its lock is released`, async () => {
       const w = setup(stackOf(["first", "backup"]));
       const ctx = await w.write(asked, async (c) => {
         w.log.push("change");
         return c;
       });
       expect(ctx).toEqual({ writeAccount: "first", members: ["first", "backup"], mirrorsSettings: true });
-      expect(w.log).toEqual(["lock first", "gate first,backup", "change", "unlock first", "mirror first,backup full"]);
+      expect(w.log).toEqual(["lock first", "gate first,backup", "change", "gate first,backup", "unlock first", "mirror first,backup full"]);
     });
   }
 
@@ -266,7 +266,7 @@ describe("what a request started and outlives it", () => {
       stackOf: async () => stackOf(["first", "backup"]),
       withLock: (id, fn) => withAccountConfigLock(`test-later:${id}`, fn),
       mirror: async () => ({ copied: [], warnings: ["x"], leftOut: [{ harnessId: "backup", rel: "skills/notes" }] }),
-      replacements: async (_s, edit) => (edits.push(edit !== undefined), []),
+      replacements: async (_s, gate) => (edits.push(gate?.edit !== undefined), []),
     });
     const later = afterwards(() => write.withCopy("backup", async () => "late"));
     await withSettingsChange((doc) => doc, async () => {
@@ -280,7 +280,8 @@ describe("what a request started and outlives it", () => {
     } finally {
       warn.mockRestore();
     }
-    expect(edits).toEqual([true, false]);
+    // Each write is gated before and after its change; the gate after a change judges the files as they are, with no edit.
+    expect(edits).toEqual([true, false, false, false]);
   });
 });
 
@@ -449,8 +450,8 @@ describe("what the copy would replace", () => {
         stackOf: async () => stackOf(["first", "backup"]),
         withLock: (id, fn) => withAccountConfigLock(`test-keys:${id}`, fn),
         mirror: async () => ({ copied: [], warnings: ["x"], leftOut: [{ harnessId: "backup", rel }] }),
-        replacements: async (_s, edit) => {
-          if (first && edit) edit(structuredClone(first));
+        replacements: async (_s, gate) => {
+          if (first) gate?.edit?.["settings.json"]?.(structuredClone(first));
           return [];
         },
       });
@@ -498,6 +499,133 @@ describe("what the copy would replace", () => {
       expect(added.copied).toBe(true);
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  test("an accepted list is bound to the values behind it: two hooks that differ only in a masked header are asked about again", () => {
+    const hook = (token: string): MirrorReplacement => ({
+      harnessId: "backup", label: "backup", file: "settings.json", key: "hooks", before: null, next: {},
+      own: { Stop: [{ hooks: [{ type: "http", url: "https://hooks.example/x", headers: { Authorization: `Bearer ${token}` } }] }] },
+    });
+    const [one, two] = [describeReplacements([hook("FIRST1")]), describeReplacements([hook("SECOND2")])];
+    // The person sees the same row.
+    expect(one.map((r) => r.text)).toEqual(two.map((r) => r.text));
+    expect(acceptToken(one)).not.toBe(acceptToken(two));
+    expect(acceptToken(describeReplacements([hook("FIRST1")]))).toBe(acceptToken(one));
+    for (const secret of ["FIRST1", "SECOND2"]) expect(acceptToken(one) + acceptToken(two)).not.toContain(secret);
+  });
+
+  test("a stack edited after check() is asked about again by the write of the same request", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    const err = await refused(withAcceptedReplacements(null, async () => {
+      await w.write.check("backup");
+      // Another account joins the stack, with something of its own the copy would replace.
+      w.stack = stackOf(["first", "backup", "third"]);
+      w.replaces = [ownRules(["Edit"], "third")];
+      return w.write("backup", async () => "done");
+    }));
+    expect(err.code).toBe("ext-stack-replaces");
+    expect(w.log).not.toContain("UNDER A LOCK");
+  });
+
+  test("after the change, an entry nobody accepted holds the copy for the whole stack and is named, and nothing is asked", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    let calls = 0;
+    w.replaces = () => {
+      calls += 1;
+      // The gate before the change found nothing; the change itself created what the backup has of its own.
+      return (calls === 1 ? [] : [ownRules(["Edit"])]) as never;
+    };
+    const done = await withAcceptedReplacements(null, () => w.write.withCopy("backup", async () => "made"));
+    expect(done).toEqual({
+      result: "made",
+      copied: false,
+      stacked: true,
+      kept: [{ harnessId: "backup", label: "backup", kind: "rule", text: "allow Edit" }],
+      // Nothing was asked before the change, so the note says the entry could not be asked about (re-review M2).
+      note: "Saved on first. It was not copied to backup, because backup has its own rule allow Edit, which Agetor could only see once the change was made, so nobody was asked.",
+    });
+    expect(w.log.some((l) => l.startsWith("mirror"))).toBe(false);
+  });
+
+  test("after the change, what the request accepted is not asked about or held again", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = [ownRules(["Edit"])];
+    const token = acceptToken(describeReplacements(w.replaces));
+    const done = await withAcceptedReplacements(token, () => w.write.withCopy("backup", async () => "made"));
+    expect(done).toEqual({ result: "made", copied: true, stacked: true, kept: [] });
+    expect(w.log.filter((l) => l.startsWith("gate"))).toHaveLength(2);
+    expect(w.log.at(-1)).toBe("mirror first,backup full");
+  });
+
+  test("after the change, a gate that cannot tell holds the copy and says so", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    let calls = 0;
+    w.replaces = () => {
+      calls += 1;
+      if (calls === 1) return [] as never;
+      throw new Error("disk gone");
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const done = await withAcceptedReplacements(null, () => w.write.withCopy("backup", async () => "made"));
+      expect(done).toMatchObject({ result: "made", copied: false, stacked: true, kept: [] });
+      expect(done.note).toBe("Saved on first. It was not copied to backup, because Agetor could not tell what the copy would replace there.");
+      expect(w.log.some((l) => l.startsWith("mirror"))).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("the copy brings only what the change touched; a change that says nothing copies everything; one that touches nothing copies nothing", async () => {
+    const onlys: (readonly string[] | undefined)[] = [];
+    const gates: (readonly string[] | undefined)[] = [];
+    const write = makeAccountWrite({
+      getHarness: async (id) => harness(id),
+      stackOf: async () => stackOf(["first", "backup"]),
+      withLock: (id, fn) => withAccountConfigLock(`test-only:${id}`, fn),
+      mirror: async (_s, opts) => (onlys.push(opts?.only), { copied: [], warnings: [], leftOut: [] }),
+      replacements: async (_s, gate) => (gates.push(gate?.only), []),
+    });
+    await write("backup", async () => {});
+    await withSettingsChange((doc) => doc, () => write("backup", async () => {}));
+    await write("backup", async () => {}, { predict: { ".claude.json": (doc) => doc } });
+    await write("backup", async () => {}, { touched: ["plugins/installed_plugins.json:plugins.p@m", "plugins/cache"] });
+    const gatesBefore = gates.length;
+    let ran = false;
+    const nothing = await write.withCopy("backup", async () => { ran = true; return "made"; }, { touched: [] });
+    // A change of nothing an account holds (a repository's own .mcp.json): no gate, no copy, and no stack part in the answer.
+    expect(ran).toBe(true);
+    expect(nothing).toEqual({ result: "made", copied: true, stacked: false, kept: [] });
+    expect(gates.length).toBe(gatesBefore);
+    expect(onlys).toEqual([undefined, ["settings.json"], [".claude.json"], ["plugins/installed_plugins.json", "plugins/cache"]]);
+  });
+
+  test("a stack that cannot be read after the change: the answer says the copy is not known, never that there was no stack (re-review N2)", async () => {
+    for (const failing of [4, 5]) {
+      // Calls: where the account is, again under its lock, the gate, the gate after the change, the copy.
+      let calls = 0;
+      const write = makeAccountWrite({
+        getHarness: async (id) => harness(id),
+        stackOf: async () => {
+          calls += 1;
+          if (calls === failing) throw new Error("database busy");
+          return stackOf(["first", "backup"]);
+        },
+        withLock: (id, fn) => withAccountConfigLock(`test-only:${id}`, fn),
+        mirror: async () => ({ copied: [], warnings: [], leftOut: [] }),
+        replacements: async () => [],
+      });
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const done = await withAcceptedReplacements(null, () => write.withCopy("first", async () => "made"));
+        expect({ failing, ...done }).toEqual({
+          failing, result: "made", copied: false, stacked: true, kept: [],
+          note: "Saved on first. It was not copied to the stack’s other accounts, because Agetor could not tell what the copy would replace there.",
+        });
+      } finally {
+        warn.mockRestore();
+      }
     }
   });
 

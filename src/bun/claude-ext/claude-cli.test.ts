@@ -9,6 +9,7 @@ import path from "node:path";
 import type { Harness, Task } from "../../shared/types.ts";
 import { claudeStubPath, readStubCommands, seedStubExt, STUB_MARKETPLACE } from "../fixtures/claude/index.ts";
 import { rejectionOf } from "../rejection-test-util.ts";
+import type { SpawnedCommand } from "./claude-cli.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -255,7 +256,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () 
     return dir;
   };
   /** Says that it runs, then waits for `go` beside it, and writes into the folder it runs in. */
-  const slow = (): Harness => scripted(`: > "$0.up"; while [ ! -e "$0.go" ]; do sleep 0.02; done; mkdir -p "$PWD/.claude"`);
+  // It also ends once its own file is gone (the run's folder removed after a failed test), so it never outlives the run.
+  const slow = (): Harness => scripted(`: > "$0.up"; while [ ! -e "$0.go" ] && [ -e "$0" ]; do sleep 0.02; done; mkdir -p "$PWD/.claude"`);
   const until = async (file: string): Promise<void> => {
     for (let i = 0; !existsSync(file); i += 1) {
       if (i > 500) throw new Error(`${file} did not come`);
@@ -374,8 +376,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
       await Bun.sleep(10);
     }
   };
-  /** Says that it runs, then waits for `go` beside it. */
-  const slow = (): Harness => scripted(`: > "$0.up"; while [ ! -e "$0.go" ]; do sleep 0.02; done`);
+  /** Says that it runs, then waits for `go` beside it; it also ends once its own file is gone, so it never outlives the run. */
+  const slow = (): Harness => scripted(`: > "$0.up"; while [ ! -e "$0.go" ] && [ -e "$0" ]; do sleep 0.02; done`);
 
   test("an edit under way is waited for and finishes its next command; no other edit or command starts", async () => {
     const cli = makeClaudeCli();
@@ -419,19 +421,95 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
     expect(await (await fired)).toMatchObject({ code: "ext-no-session" });
   });
 
-  test("the wait is bounded, and a second call waits for the same end", async () => {
-    const cli = makeClaudeCli();
+  test("the wait is bounded, and a second call waits for the same end; past it the edit's command is ended through the verified path, and no other starts", async () => {
+    const ended: { pid: number; result: string }[] = [];
+    const cli = makeClaudeCli({
+      endChild: async (child, id, opts) => {
+        const result = await endOwnChild(child, id, opts);
+        ended.push({ pid: id.pid, result: result.kind });
+        return result;
+      },
+    });
     const harness = slow();
-    const edit = cli.during(undefined, async () => (await cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"] })).ok);
+    const edit = cli.during(undefined, async () => {
+      const removed = await cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"] });
+      return [removed, await rejectionOf(cli.run(harness, { args: ["mcp", "add-json", "x", "-", "--scope", "user"] }))] as const;
+    });
     await until(`${harness.bin}.up`);
     const started = performance.now();
     const first = cli.settle(200);
     expect(cli.settle(60_000)).toBe(first);
-    expect(await Promise.race([first.then(() => "ended"), Bun.sleep(2_000).then(() => "still waiting")])).toBe("ended");
-    expect(performance.now() - started).toBeLessThan(2_000);
-    expect(cli.working()).toBe(true);
+    expect(await Promise.race([first.then(() => "ended"), Bun.sleep(5_000).then(() => "still waiting")])).toBe("ended");
+    expect(performance.now() - started).toBeLessThan(5_000);
+    const [removed, next] = await edit;
+    expect(removed).toMatchObject({ ok: false, exitCode: -1, unknown: true });
+    expect(removed.message).toContain("Agetor was closing and stopped Claude Code");
+    expect(next).toMatchObject({ code: "ext-no-session" });
+    expect(ended).toHaveLength(1);
+    expect(ended[0]!.result).toBe("ended");
+    expect(() => process.kill(ended[0]!.pid, 0)).toThrow();
+    expect(cli.working()).toBe(false);
+  }, 20_000);
+
+  test("an edit's command is told to the edit with its pid, then with its identity, before it is awaited", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const seen: SpawnedCommand[] = [];
+    const run = cli.during(undefined, () => cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"], onSpawn: async (id) => void seen.push({ ...id }) }));
+    await until(`${harness.bin}.up`);
+    for (let i = 0; seen.length < 2; i += 1) {
+      if (i > 500) throw new Error("not told twice");
+      await Bun.sleep(10);
+    }
+    expect(seen[0]).toEqual({ pid: seen[1]!.pid, start: null, cmd: null });
+    expect(seen[1]!.start).not.toBeNull();
+    expect(seen[1]!.cmd).toContain(harness.bin!);
+    // Still running: it was told before it ended.
+    expect(existsSync(`${harness.bin}.go`)).toBe(false);
     writeFileSync(`${harness.bin}.go`, "");
-    expect(await edit).toBe(true);
+    expect((await run).ok).toBe(true);
+  });
+
+  test("an edit's command is noted as about to start before it starts; one that cannot be noted never starts, and changed nothing", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const seen: string[] = [];
+    const run = cli.during(undefined, () => cli.run(harness, {
+      args: ["mcp", "remove", "x", "--scope", "user"],
+      beforeSpawn: async () => void seen.push(existsSync(`${harness.bin}.up`) ? "noted after it started" : "noted before it started"),
+      onSpawn: async (id) => void seen.push(id.start === null ? "pid" : "identity"),
+    }));
+    await until(`${harness.bin}.up`);
+    writeFileSync(`${harness.bin}.go`, "");
+    expect((await run).ok).toBe(true);
+    expect(seen).toEqual(["noted before it started", "pid", "identity"]);
+
+    const other = slow();
+    const refused = await cli.during(undefined, () => cli.run(other, {
+      args: ["mcp", "remove", "x", "--scope", "user"],
+      beforeSpawn: async () => {
+        throw new Error("disk full");
+      },
+    }));
+    expect(refused).toMatchObject({ ok: false, exitCode: -1 });
+    expect(refused.unknown).toBeUndefined();
+    expect(refused.message).toStartWith("Claude Code could not be started");
+    // A command that started would still be waiting for its go file, and the run would not have answered.
+    expect(existsSync(`${other.bin}.up`)).toBe(false);
+  });
+
+  test("a command the edit could not note is ended at once, and the answer says the change may have been made", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const res = await cli.during(undefined, () => cli.run(harness, {
+      args: ["mcp", "remove", "x", "--scope", "user"],
+      onSpawn: async () => {
+        throw new Error("disk full");
+      },
+    }));
+    expect(res).toMatchObject({ ok: false, exitCode: -1, unknown: true });
+    expect(res.message).toContain("could not note the Claude Code command");
+    expect(existsSync(`${harness.bin}.go`)).toBe(false);
   });
 });
 

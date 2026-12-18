@@ -5,7 +5,7 @@ import { allowedScopes } from "@/lib/claude-ext-view";
 import { mcpDefinitionNote, redactUrl, type ExtConfigScope, type McpServerDefinition, type ServerAddResponse } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { parseClaudeMcpAddLine, parseMcpJsonPaste } from "../../../shared/claude-ext-parse.ts";
-import { freeText } from "./common.tsx";
+import { freeText, subjectText, type ChangeSubject } from "./common.tsx";
 import { ExtCodeField, ExtSecretField, ExtTextField } from "./fields.tsx";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
 import { FormButtons, RequestError, nameError, reportChange, useFormRequest, type ServerFormProps } from "./ServerForm.tsx";
@@ -43,6 +43,14 @@ const hasClientId = (d: McpServerDefinition): boolean => {
 };
 
 /** Reads what was pasted: JSON when it begins with a brace, else a `claude mcp add` line. */
+/** What an add of the pasted servers changes, for when nobody knows whether it did: their names. */
+export function pastedSubject(pasted: Pasted): ChangeSubject {
+  const names = pasted.kind === "servers" ? pasted.servers.map((s) => s.name).filter((n): n is string => n !== null && n.trim() !== "") : [];
+  if (names.length === 1) return { what: `The server “${subjectText(names[0]!)}”`, done: "added" };
+  if (names.length > 1) return { what: `The servers ${names.map((n) => `“${subjectText(n, 40)}”`).join(", ")}`, done: "added" };
+  return { what: "The pasted servers", done: "added" };
+}
+
 export function readPasted(text: string): Pasted {
   const value = text.trim();
   if (value === "") return { kind: "empty" };
@@ -77,11 +85,11 @@ export function ServerPasteForm({ scope, context, onClose }: Omit<ServerFormProp
   const [picked, setPicked] = useState<ExtConfigScope | null>(null);
   const [tried, setTried] = useState(false);
   const [partly, setPartly] = useState<Pick<ServerAddResponse, "added" | "failed"> | null>(null);
-  // The same key as the form's, so the two never add at once.
-  const request = useFormRequest(scope, "add", "The servers were not added");
   const testId = "claude-ext-servers-paste";
 
   const pasted = useMemo(() => readPasted(text), [text]);
+  // The same key as the form's, so the two never add at once.
+  const request = useFormRequest(scope, "add", "The servers were not added", pastedSubject(pasted));
   /** The server the typed secret is for: another one must not get it. */
   const secretFor = pasted.kind === "servers" ? JSON.stringify(pasted.servers) : "";
   useEffect(() => setClientSecret(""), [secretFor]);
@@ -180,7 +188,7 @@ export function ServerPasteForm({ scope, context, onClose }: Omit<ServerFormProp
           </ul>
         </Notice>
       ) : null}
-      {request.error ? <RequestError title="Nothing was added" error={request.error} testId={`${testId}-error`} /> : null}
+      {request.error ? <RequestError title="Nothing was added" error={request.error} subject={request.subject} testId={`${testId}-error`} /> : null}
       <FormButtons label={pasted.kind === "connector" ? "Add connector" : "Add"} busyLabel="Adding…" busy={request.busy} onCancel={onClose} testId={testId} />
     </form>
   );

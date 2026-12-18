@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
+import { ApiTransitError } from "../../lib/net-retry.ts";
 import { RESTART_SESSION_NOTE } from "../../lib/claude-ext-view.ts";
 import type { ExtContext, ExtScope, ServerRowStatus, SignInStartResponse } from "../../../shared/claude-ext.ts";
 import { confirms, context, declineStackQuestion, fakeConfirm, fakeDocument, fakeToasts, focus, mount, stackReplaces, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
@@ -327,6 +328,69 @@ describe("a claude.ai connector, whose end nobody tells", () => {
       end();
       await new Promise((r) => setTimeout(r, 20));
       expect(toasts.map((t) => t.title)).toEqual(["Signed in to “docs”"]);
+    });
+  });
+  describe("a step whose answer was lost names what it was about", () => {
+    const lost = () => new ApiTransitError("request to http://127.0.0.1:1/x failed");
+    test("each step of a connector, in the flow", async () => {
+      const { s } = await begin();
+      answers.reconnectClaudeExtServer = lost;
+      await s.press(`${id}-finished`);
+      expect(textOf(s.get(`${id}-error`))).toStartWith("“docs” may or may not have been reconnected.");
+      answers.reconnectClaudeExtServer = () => ({ ok: true, status: "needs-auth" });
+      await s.press(`${id}-finished`);
+      answers.reloadClaudeExt = () => refused("ext-held", "Reloading now would change this conversation's tools.");
+      await s.press(`${id}-reload`);
+      answers.applyClaudeExtChanges = lost;
+      await s.press(`${id}-apply`);
+      expect(textOf(s.get(`${id}-error`))).toStartWith("The waiting changes may or may not have been applied in this session.");
+      answers.reloadClaudeExt = lost;
+      await s.press(`${id}-reload`);
+      expect(textOf(s.get(`${id}-error`))).toStartWith("Plugins, skills and MCP servers may or may not have been reloaded.");
+      answers.reloadClaudeExt = () => ({ ok: true, waiting: 0, held: false, errorCount: 0 });
+      await s.press(`${id}-reload`);
+      answers.restartClaudeExtSession = lost;
+      await s.press(`${id}-restart`);
+      expect(textOf(s.get(`${id}-error`))).toStartWith("The session may or may not have been restarted.");
+    });
+    test("the address a browser ended on", async () => {
+      answers.startClaudeExtServerSignIn = () => start();
+      const { s } = await begin();
+      answers.submitClaudeExtServerCallback = lost;
+      await s.press(`${id}-paste`);
+      await s.type(`${id}-address`, "http://localhost:1234/callback?code=c");
+      await s.submitAround(`${id}-address`);
+      expect(textOf(s.get(`${id}-error`))).toStartWith("The address for “docs” may or may not have been accepted.");
+    });
+    test("the start, in the flow and once the tab was left, and the terminal", async () => {
+      answers.startClaudeExtServerSignIn = lost;
+      const { s } = await begin();
+      expect(textOf(s.get(`${id}-error`))).toStartWith("The sign-in to “docs” may or may not have been started.");
+      let fail!: (e: Error) => void;
+      answers.startClaudeExtServerSignIn = () => new Promise((_ok, no) => (fail = no));
+      await s.press(`${id}-again`);
+      await s.unmount();
+      screen = null;
+      fail(lost());
+      await until("it was told", () => toasts.length === 1);
+      expect(toasts[0]!.title).toBe("The sign-in to “docs” may or may not have been started.");
+      answers.startClaudeExtServerSignIn = () => refused("ext-signin-unsupported", "Only in a terminal.");
+      answers.openHarnessTerminal = lost;
+      const again = await begin();
+      await again.s.press(`${id}-terminal`);
+      await until("it was told", () => toasts.length === 2);
+      expect(toasts[1]!.title).toBe("The terminal may or may not have been opened.");
+    });
+    test("a step that ends after the tab was left", async () => {
+      let end!: () => void;
+      answers.reconnectClaudeExtServer = () => new Promise((_ok, no) => (end = () => no(lost())));
+      const { s } = await begin();
+      await s.press(`${id}-finished`);
+      await s.unmount();
+      screen = null;
+      end();
+      await until("it was told", () => toasts.length === 1);
+      expect(toasts[0]).toMatchObject({ kind: "error", title: "“docs” may or may not have been reconnected.", stays: true });
     });
   });
   test("during a turn Reload is off and says why", async () => {

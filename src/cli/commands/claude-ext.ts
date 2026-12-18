@@ -34,9 +34,11 @@ import {
   sameEndpoint,
   launchedProgram,
   mcpDefinitionNote,
+  redactHookConfig,
   redactMcpConfig,
   redactUrl,
 } from "../../shared/claude-ext.ts";
+import { webLinkAddress } from "../../shared/tmux-choice-class.ts";
 import type {
   AccountResponse,
   ApprovedConnects,
@@ -48,6 +50,7 @@ import type {
   ExtErrorExtras,
   ExtFileProblem,
   ExtJob,
+  ExtOk,
   ExtPending,
   ExtProjectAccess,
   ExtReply,
@@ -227,6 +230,35 @@ const jsonBlock = (value: unknown): string[] => block(JSON.stringify(value, null
 
 const when = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/**
+ * An address a server or Claude gave, for a person to open: as the browser reads it, with its host, or not at all when it has a
+ * user name or a password, which only serve to make one host look like another (`webLinkAddress`). `--json` keeps it as given.
+ */
+function linkLines(raw: string, indent = "  "): { ok: boolean; lines: string[] } {
+  const address = webLinkAddress(raw);
+  if ("refused" in address) return { ok: false, lines: [`${indent}${c.yellow("!")} The address is not shown. ${say(address.refused)}`] };
+  return { ok: true, lines: [`${indent}${id(address.url)}`, c.dim(`${indent}it goes to ${id(address.host)}`)] };
+}
+
+/**
+ * The host an address typed for a confirmation goes to (`webLinkAddress`). One with a user name in it is said to go to its host,
+ * not to what comes before the `@`.
+ */
+function hostLine(raw: string): string[] {
+  const address = webLinkAddress(raw);
+  if (!("refused" in address)) return [c.dim(`  it goes to ${id(address.host)}`)];
+  const u = URL.canParse(raw) ? new URL(raw) : null;
+  const user = u !== null && u.host !== "" && (u.username !== "" || u.password !== "");
+  return [`  ${c.yellow("!")} ${user ? `It goes to ${id(u.host)}. What comes before the @ is a user name, not where it goes.` : say(address.refused)}`];
+}
+
+/** A source a marketplace or a plugin names: a web address with a user name in it is not shown (`linkLines`); anything else is. */
+function sourceText(raw: string): string {
+  if (!/^https?:\/\//i.test(raw)) return id(raw);
+  const address = webLinkAddress(raw);
+  return "refused" in address ? "(an address with a user name or a password in it, not shown)" : id(address.url);
+}
+
 /** The one JSON document of a `--json` command. */
 function emit(run: Run, value: unknown): void {
   run.printed = true;
@@ -400,15 +432,42 @@ function answered(answer: Answer, cancelled = "cancelled, nothing was changed"):
   return false;
 }
 
-/** What every confirmation says beside the change itself: the account, where it is kept, and what it costs. */
-async function placeFacts(t: Target, context: ExtContext | null, to: ExtConfigScope | null): Promise<string[]> {
+/**
+ * Where a change goes, for the stack line of its confirmation. `kind`: a stack that does not copy settings keeps rules, folders
+ * and hooks on its first account; servers, plugins and skills are copied in both modes. `to`: a scope, a repository's own
+ * settings file (`local-worktree`), or a backup account's own entry (`own`).
+ */
+interface Placement {
+  kind: "settings" | "server" | "plugin" | "skill";
+  to: ExtConfigScope | SettingsTargetKind;
+}
+
+/** What the core does with a change on a stack, as `ScopePicker.settingsScopeNotes` says it in the app. Null outside a stack. */
+async function stackLine(t: Target, context: ExtContext, place: Placement): Promise<string | null> {
+  const { stack } = context;
+  if (!stack || stack.members.length < 2) return null;
+  const name = async (harnessId: string) => id(harnessId === context.harnessId ? context.harnessLabel : await t.label(harnessId));
+  if (place.to === "own") return `the change is made on ${await name(context.harnessId)} only: it is this account's own entry, which no copy reaches`;
+  // A repository's file or folder is no account's. A server of "Only me" is kept in the account's own file, and a plugin is
+  // installed in the account whatever its scope.
+  if (place.kind !== "plugin" && (place.to === "project" || (place.kind === "settings" && place.to !== "user"))) {
+    return "it is kept in the repository, which every account of the stack reads";
+  }
+  const first = await name(stack.writeAccount);
+  if (place.kind === "settings" && !stack.mirrorsSettings) {
+    const left = stack.writeAccount === context.harnessId ? "" : `; ${id(context.harnessLabel)} does not get it`;
+    return `the change is made on ${first} only, because this stack does not copy rules, folders and hooks${left}`;
+  }
+  return `the change is made on ${first} and copied to the others`;
+}
+
+/** What every confirmation says beside the change itself: the account, what a stack does with it, where it is kept, and what it costs. */
+async function placeFacts(t: Target, context: ExtContext | null, to: ExtConfigScope | null, place: Placement | null = null): Promise<string[]> {
   const lines: string[] = [];
   if (context) {
     lines.push(`  account  ${id(context.harnessLabel)}${context.email ? ` (${id(context.email)})` : ""}`);
-    if (to !== null && context.stack && context.stack.members.length > 1) {
-      const at = context.stack.writeAccount;
-      lines.push(`  stack    the change is made on ${id(at === context.harnessId ? context.harnessLabel : await t.label(at))} and copied to the others`);
-    }
+    const stack = place === null ? null : await stackLine(t, context, place);
+    if (stack !== null) lines.push(`  stack    ${stack}`);
   }
   if (to !== null) lines.push(`  kept in  ${SCOPE_LABELS[to]}`);
   if (context?.hasConversation) lines.push(`  ${c.yellow("!")} ${CONVERSATION_COST}`);
@@ -504,17 +563,40 @@ async function change<T>(run: Run, t: Target, send: (scope: ExtRequestScope) => 
     } catch (err) {
       const asked = replacesOf(err);
       if (!asked || (run.args.has("--yes") ? rounds > MAX_REPLACE_ROUNDS : !canAsk(run))) throw err;
-      if (!run.json) for (const line of replaceLines(err as ApiError, asked.replaces)) out(line);
+      // What --yes accepts is said too, on stderr under --json, which keeps stdout for its one document.
+      for (const line of replaceLines(err as ApiError, asked.replaces)) (run.json ? errln : out)(line);
       if (!run.args.has("--yes") && !answered(await ask(run, "Make the change, and replace these?"), cancelled)) throw new Declined();
       run.acceptReplace = asked.accept;
     }
   }
 }
 
-/** What a stored change leaves to do or to know. */
-function afterLines(t: Target, result: ExtChangeResult): string[] {
+/** The stack fields of an answer: a settings edit, a server, plugin or skill change, and an undo can carry them. */
+type CopyOutcome = Pick<ExtChangeResult, "note" | "mirrored" | "kept">;
+
+/** Said when the stack's other accounts did not all get a change and nothing else in the answer says so. */
+const NOT_EVERY_ACCOUNT = "Not every account of the stack has it now.";
+
+/**
+ * What the core wrote about a change (its `note`), what the copy to the stack's other accounts left them of their own (`kept`),
+ * and, when neither says it, `notCopied` for an answer that is not `mirrored`: each thing once.
+ */
+function copyLines(result: CopyOutcome, notCopied: string | null = result.mirrored === false ? NOT_EVERY_ACCOUNT : null): string[] {
   const lines: string[] = [];
   if (result.note) lines.push(...printableLines(result.note).map((l) => `${c.yellow("!")} ${l}`));
+  const kept = Array.isArray(result.kept) ? result.kept : [];
+  const byAccount = new Map<string, { label: string; items: StackReplacement[] }>();
+  for (const k of kept) byAccount.set(k.harnessId, { label: k.label, items: [...(byAccount.get(k.harnessId)?.items ?? []), k] });
+  for (const { label, items } of byAccount.values()) {
+    lines.push(`  ${c.bold(id(label))} kept its own:`, ...items.map((k) => `    ${say(k.kind).padEnd(7)}  ${say(k.text)}`));
+  }
+  if (notCopied !== null && !result.note && kept.length === 0) lines.push(`${c.yellow("!")} ${notCopied}`);
+  return lines;
+}
+
+/** What a stored change leaves to do or to know. `notCopied`: what to say when the stack's other accounts did not all get it. */
+function afterLines(t: Target, result: ExtChangeResult, notCopied?: string | null): string[] {
+  const lines = copyLines(result, notCopied);
   if (result.held) {
     lines.push(
       `${c.yellow("!")} It is stored, and waits in this session: ${CONVERSATION_COST}`,
@@ -539,16 +621,16 @@ async function reportSettings(run: Run, t: Target, result: ExtSettingsResult, do
   if (run.json) return emit(run, result);
   if (result.changed) ok(`${done} ${c.dim(`(${id(result.path)})`)}`);
   else out(c.dim(`nothing to change: ${id(result.path)} already says so`));
-  const notCopied = await notCopiedNote(t, result, own);
-  if (notCopied !== null) warn(notCopied);
-  for (const line of afterLines(t, result)) out(line);
+  // A note or a list of what was kept says it already: the stack is read only to say it otherwise.
+  const said = Boolean(result.note) || (result.kept?.length ?? 0) > 0;
+  for (const line of afterLines(t, result, said ? null : await notCopiedNote(t, result, own))) out(line);
   if (result.changed && result.backupId !== null) out(c.dim(`  undo: ${suggest(t, "undo", [result.backupId])}`));
 }
 
 /**
  * Where a settings change that the stack's other accounts did not get is: on a backup account only (its own entry), or on the
- * first one, not copied to the others. Null when every account has it. `copied`, when the answer has it, names the accounts that
- * did get the copy. The stack is read from the rules list, which reads files only; without it the others are not named.
+ * first one, not copied to the others. Null when every account has it. The stack is read from the rules list, which reads files
+ * only; without it the others are not named.
  */
 async function notCopiedNote(t: Target, result: ExtSettingsResult, own: boolean): Promise<string | null> {
   const at = result.writeAccount;
@@ -558,9 +640,7 @@ async function notCopiedNote(t: Target, result: ExtSettingsResult, own: boolean)
   const name = async (harnessId: string) => id(harnessId === context?.harnessId ? context.harnessLabel : await t.label(harnessId));
   const stack = context?.stack ?? null;
   if (stack && stack.writeAccount !== at) return `Changed on ${await name(at)} only.`;
-  const { copied } = result as { copied?: unknown };
-  const got = Array.isArray(copied) ? copied.filter((h): h is string => typeof h === "string") : [];
-  const others = await Promise.all((stack?.members ?? []).filter((m) => m !== at && !got.includes(m)).map(name));
+  const others = await Promise.all((stack?.members ?? []).filter((m) => m !== at).map(name));
   return `Saved on ${await name(at)}. It was not copied to ${others.length > 0 ? others.join(", ") : "the stack's other accounts"}.`;
 }
 
@@ -582,7 +662,7 @@ async function withCommand<T>(run: Run, t: Target, send: (scope: ExtRequestScope
     } catch (err) {
       const wants = commandOf(err);
       if (!wants || (run.args.has("--yes") ? commands >= MAX_CONFIRMED_COMMANDS : !canAsk(run))) throw err;
-      if (!run.json) for (const line of commandLines(err as ApiError, wants.command)) out(line);
+      for (const line of commandLines(err as ApiError, wants.command)) (run.json ? errln : out)(line);
       if (!run.args.has("--yes") && !answered(await ask(run, "Run this command?"))) return null;
       accepted = wants.hash;
     }
@@ -614,13 +694,18 @@ function explain(run: Run, err: unknown, t: Target | null): void {
   const where = t?.where ?? "";
   if (err.code === "ext-confirm-command" && typeof body.command === "string") {
     for (const line of commandLines(err, body.command)) errln(line);
-    errln("  Run it again with --yes to accept this command.");
+    // With --yes it gave up: each command accepted was followed by another one.
+    errln(run.args.has("--yes")
+      ? `  Nothing was changed. It asked for another command each time one was accepted, so --yes stopped after ${MAX_CONFIRMED_COMMANDS}. Look at where it comes from before you try again.`
+      : "  Run it again with --yes to accept this command.");
     return;
   }
   const replaces = replacesOf(err);
   if (replaces) {
     for (const line of replaceLines(err, replaces.replaces)) errln(line);
-    errln("  Nothing was changed. Run it again with --yes to make the change and replace them.");
+    errln(run.args.has("--yes")
+      ? `  Nothing was changed. The list changed each time it was accepted, so --yes stopped after ${MAX_REPLACE_ROUNDS} lists. Look at the stack's other accounts before you try again.`
+      : "  Nothing was changed. Run it again with --yes to make the change and replace them.");
     return;
   }
   for (const line of printableLines(err.message)) errln(c.red(line));
@@ -678,16 +763,20 @@ function serverNotes(row: ServerRow, t: Target): string[] {
     lines.push(`${c.yellow("!")} ${id(row.name)} does not run, because a claude.ai connector has the same address. Choose the connector to hide:`);
     for (const connector of row.candidates ?? []) lines.push(`    ${suggest(t, "mcp census", [], `${option("--hide", connector)} ${option("--for", row.name)}`)}`);
   }
-  // A connector the user chose to hide: the choice can be changed or taken back.
-  const server = row.hidden?.server;
-  if (row.actions.includes("pick-connector") && server !== undefined) {
+  // A connector the user chose to hide, for each plugin server it was chosen for (a running one has no `hidden`): the choice can
+  // be changed or taken back, one server at a time.
+  const pickedFor = row.pickedFor?.length ? row.pickedFor : row.hidden ? [row.hidden.server] : [];
+  const forEach = (server: string) => (pickedFor.length > 1 ? ` for ${id(server)}` : "");
+  if (row.actions.includes("pick-connector")) {
     for (const other of (row.candidates ?? []).filter((n) => n !== row.name)) {
-      lines.push(c.dim(`  hide ${id(other)} instead: ${suggest(t, "mcp census", [], `${option("--hide", other)} ${option("--for", server)}`)}`));
+      for (const server of pickedFor) {
+        lines.push(c.dim(`  hide ${id(other)} instead${forEach(server)}: ${suggest(t, "mcp census", [], `${option("--hide", other)} ${option("--for", server)}`)}`));
+      }
     }
   }
   if (row.actions.includes("clear-pick")) {
-    const again = server === undefined ? `agetor claude mcp census ${t.where}` : suggest(t, "mcp census", [], `--clear ${option("--for", server)}`);
-    lines.push(c.dim(`  show ${id(row.name)} again: ${again}`));
+    if (pickedFor.length === 0) lines.push(c.dim(`  show ${id(row.name)} again: agetor claude mcp census ${t.where}`));
+    for (const server of pickedFor) lines.push(c.dim(`  show ${id(row.name)} again${forEach(server)}: ${suggest(t, "mcp census", [], `--clear ${option("--for", server)}`)}`));
   }
   return lines;
 }
@@ -760,11 +849,15 @@ function sayKept(run: Run, lines: string[]): void {
   if (run.args.has("--yes")) for (const line of lines) (run.json ? errln : out)(line);
 }
 
-/** A definition from stdin, its secrets masked. Not inside `headersHelper`: it is a command, and `KEY=$(…)` would hide a part of it. */
+/** A definition as a confirmation shows it, its secrets masked. Not inside `headersHelper`: it is a command, and `KEY=$(…)` would hide a part of it. */
+function shownDefinition(definition: unknown): Record<string, unknown> {
+  const { headersHelper } = (definition ?? {}) as { headersHelper?: unknown };
+  return { ...redactMcpConfig(definition), ...(headersHelper === undefined ? {} : { headersHelper }) };
+}
+
+/** A definition from stdin, as `shownDefinition` shows it. */
 function definitionFacts(title: string, definition: McpServerDefinition): string[] {
-  const { headersHelper } = definition as { headersHelper?: unknown };
-  const shown = { ...redactMcpConfig(definition), ...(headersHelper === undefined ? {} : { headersHelper }) };
-  return [title, ...jsonBlock(shown), `  ${mcpDefinitionNote(definition)}`];
+  return [title, ...jsonBlock(shownDefinition(definition)), `  ${mcpDefinitionNote(definition)}`];
 }
 
 /**
@@ -832,9 +925,11 @@ async function mcpAdd(run: Run): Promise<void> {
   const t = await run.connect();
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
-    if (line.kind === "connector") return [`Add the claude.ai connector ${c.bold(id(line.name))}`, ...block(redactUrl(line.url), true), ...(await placeFacts(t, context, null))];
+    if (line.kind === "connector") {
+      return [`Add the claude.ai connector ${c.bold(id(line.name))}`, ...block(redactUrl(line.url), true), ...hostLine(line.url), ...(await placeFacts(t, context, null))];
+    }
     checkOffered(context, to);
-    return [...definitionFacts(`Add the MCP server ${c.bold(id(line.name))}`, line.definition), ...(await placeFacts(t, context, to))];
+    return [...definitionFacts(`Add the MCP server ${c.bold(id(line.name))}`, line.definition), ...(await placeFacts(t, context, to, { kind: "server", to }))];
   };
   if (!(await consent(run, facts, `Add ${id(line.name)}?`))) return;
   await addServers(run, t, [{ line: text, ...(scope ? { scope } : {}), ...(clientSecret === undefined ? {} : { clientSecret }) }]);
@@ -853,7 +948,7 @@ async function mcpAddJson(run: Run): Promise<void> {
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, to);
-    return [...list.flatMap((s) => definitionFacts(`Add the MCP server ${c.bold(id(s.name))}`, s.definition)), ...(await placeFacts(t, context, to))];
+    return [...list.flatMap((s) => definitionFacts(`Add the MCP server ${c.bold(id(s.name))}`, s.definition)), ...(await placeFacts(t, context, to, { kind: "server", to }))];
   };
   const question = list.length === 1 ? `Add ${id(list[0]!.name)}?` : `Add these ${list.length} servers?`;
   if (!(await consent(run, facts, question))) return;
@@ -864,40 +959,51 @@ async function mcpAddJson(run: Run): Promise<void> {
 /**
  * Sends each add in turn and stops at the first one that fails, so that a server meant to come after another is not added
  * without it. Says what was added before, and what was not tried; when that is not all of them, the command fails (exit 1),
- * and with `--json` its one document is `{added, failed, notTried}`.
+ * and with `--json` its one document is `{added, failed, notTried}`, also when the first one failed. What the answers say about
+ * the stack's copy (`note`, `kept`, `mirrored`) is about every server added, not only the last.
  */
 async function addServers(run: Run, t: Target, requests: Parameters<Target["ext"]["addServer"]>[1][]): Promise<void> {
   const added: string[] = [];
-  let result: ServerAddResponse | null = null;
+  const results: ServerAddResponse[] = [];
   let tried = 0;
   const notTried = () => requests.slice(tried).flatMap((r) => (r.name === undefined ? [] : [r.name]));
   for (const request of requests) {
     tried++;
+    let result: ServerAddResponse;
     try {
       // A no to a question on the way leaves the servers before it added.
       result = await change(run, t, (scope) => t.ext.addServer(scope, request), added.length > 0 ? `cancelled; added before: ${added.map(id).join(", ")}` : undefined);
     } catch (err) {
+      const failed = () => [{ name: request.name ?? "", ...failureOf(err) }];
       if (added.length === 0) {
+        // Several servers: the document the usage promises. A refusal the core answered, or no answer to what was sent.
+        if (run.json && requests.length > 1 && err instanceof ApiError && (err.code !== undefined || err.status === 0)) {
+          process.exitCode = 1;
+          return emit(run, { added, failed: failed(), notTried: notTried() });
+        }
         const left = notTried();
         if (left.length > 0) errln(`  not added, because it stopped: ${left.map(id).join(", ")}`);
         throw err;
       }
       if (process.exitCode !== 130) process.exitCode = 1;
+      const before = mergedAdds(results, added);
       if (err instanceof Declined) {
         out(`  not added: ${[...(request.name === undefined ? [] : [request.name]), ...notTried()].map(id).join(", ")}`);
-        for (const line of afterLines(t, result!)) out(line);
+        for (const line of afterLines(t, before)) out(line);
         return;
       }
-      if (run.json) return emit(run, { added, failed: [{ name: request.name ?? "", ...failureOf(err) }], notTried: notTried() });
+      if (run.json) return emit(run, { ...copyOf(before), added, failed: failed(), notTried: notTried() });
       errln(`${c.yellow("!")} added before it stopped: ${added.map(id).join(", ")}`);
+      for (const line of copyLines(before)) errln(line);
       const left = notTried();
       if (left.length > 0) errln(`  not added, because it stopped: ${left.map(id).join(", ")}`);
       throw err;
     }
+    results.push(result);
     added.push(...result.added);
     if (result.failed.length > 0) break;
   }
-  const all: ServerAddResponse = { ...result!, added };
+  const all = mergedAdds(results, added);
   const left = notTried();
   if (all.failed.length > 0) process.exitCode = 1;
   if (run.json) return emit(run, all.failed.length > 0 ? { ...all, notTried: left } : all);
@@ -907,12 +1013,44 @@ async function addServers(run: Run, t: Target, requests: Parameters<Target["ext"
   for (const line of afterLines(t, all)) out(line);
 }
 
-/** A failure for a `--json` document that has more to say than the error: its message, and its code when the core gave one. */
-function failureOf(err: unknown): { error: string; code?: string } {
+/** The stack fields of an answer, only those it has. */
+function copyOf(result: CopyOutcome): CopyOutcome {
+  return {
+    ...(result.note === undefined ? {} : { note: result.note }),
+    ...(result.mirrored === undefined ? {} : { mirrored: result.mirrored }),
+    ...(result.kept === undefined ? {} : { kept: result.kept }),
+  };
+}
+
+/**
+ * The answers of several adds as one: the session's state after the last, every note once, every entry another account kept,
+ * and `mirrored` false when any copy left something out (absent when no answer had it).
+ */
+function mergedAdds(results: ServerAddResponse[], added: string[]): ServerAddResponse {
+  const { note: _note, mirrored: _mirrored, kept: _kept, ...last } = results.at(-1)!;
+  const notes = [...new Set(results.flatMap((r) => (r.note ? [r.note] : [])))];
+  const kept = results.flatMap((r) => r.kept ?? []);
+  const told = results.flatMap((r) => (r.mirrored === undefined ? [] : [r.mirrored]));
+  return {
+    ...last,
+    added,
+    held: results.some((r) => r.held),
+    ...(notes.length > 0 ? { note: notes.join("\n") } : {}),
+    ...(told.length > 0 ? { mirrored: told.every(Boolean) } : {}),
+    ...(kept.length > 0 ? { kept } : {}),
+  };
+}
+
+/**
+ * A failure for a `--json` document that has more to say than the error: its message, its code when the core gave one, and the
+ * list a stack asked about with its `accept`, so that the request can be sent again with it.
+ */
+function failureOf(err: unknown): { error: string; code?: string; replaces?: StackReplacement[]; accept?: string } {
   if (!(err instanceof ApiError)) return { error: err instanceof Error ? err.message : String(err) };
   // No answer to a change that was sent: it may have been made.
   const error = err.status === 0 ? `${err.message}. The change may have been made: look before you try again` : err.message;
-  return { error, ...(err.code === undefined ? {} : { code: err.code }) };
+  const asked = replacesOf(err);
+  return { error, ...(err.code === undefined ? {} : { code: err.code }), ...(asked ? { replaces: asked.replaces, accept: asked.accept } : {}) };
 }
 
 /**
@@ -930,11 +1068,11 @@ async function mcpEdit(run: Run): Promise<void> {
   const kept = keptLines(keptSecretsForNewAddress(row.config, definition), definition, row.config);
   const facts = async (): Promise<string[]> => [
     `Change the MCP server ${c.bold(id(name))}${row.own ? `, only on ${id(context.harnessLabel)},` : ""} from`,
-    ...jsonBlock(row.config),
+    ...jsonBlock(shownDefinition(row.config)),
     ...definitionFacts("to", definition),
     MASK_RULE,
     ...kept,
-    ...(await placeFacts(t, context, row.scope)),
+    ...(await placeFacts(t, context, row.scope, { kind: "server", to: row.own ? "own" : row.scope })),
   ];
   sayKept(run, kept);
   if (!(await consent(run, facts, `Change ${id(name)}?`))) return;
@@ -1001,8 +1139,17 @@ async function mcpLogin(run: Run): Promise<void> {
     return;
   }
   if (!run.json) {
+    const link = start.authUrl ? linkLines(start.authUrl) : null;
+    if (link !== null && !link.ok) {
+      // Nobody can finish a sign-in whose address is not shown, so nothing waits for it.
+      out(`Claude gave an address to sign in to ${c.bold(id(name))}:`);
+      for (const line of link.lines) out(line);
+      out(c.dim(`  cancel the sign-in: ${suggest(t, "mcp login", [name], "--cancel")}`));
+      process.exitCode = 1;
+      return;
+    }
     out(`Open this address to sign in to ${c.bold(id(name))}:`);
-    out(`  ${id(start.authUrl ?? "(Claude gave no address)")}`);
+    for (const line of link?.lines ?? ["  (Claude gave no address)"]) out(line);
     if (start.callbackExpected) {
       out(c.dim(`  If the browser ends on a page that does not load, copy its address and run:`));
       out(c.dim(`  ${suggest(t, "mcp login", [name], "--callback -")}`));
@@ -1129,6 +1276,7 @@ async function mcpConnectorAdd(run: Run): Promise<void> {
   const facts = async (): Promise<string[]> => [
     `Add the claude.ai connector ${c.bold(id(name))}`,
     ...block(url, true),
+    ...hostLine(url),
     "  It is added to the claude.ai account, so it is there on every device that uses it.",
     ...(await placeFacts(t, await contextFor(t), null)),
   ];
@@ -1233,12 +1381,12 @@ async function pluginInstall(run: Run): Promise<void> {
       ...(details instanceof ApiError
         ? [`  ${c.yellow("!")} Where this plugin comes from and what it contains could not be read:`, ...block(details.message)]
         : [
-          `  from     ${details.source === null ? "Claude Code does not say where it comes from" : id(details.source)}`,
+          `  from     ${details.source === null ? "Claude Code does not say where it comes from" : sourceText(details.source)}`,
           ...marketplaceWords(details.description),
           ...block(details.text),
         ]),
       `  ${PLUGIN_WARNING}`,
-      ...(await placeFacts(t, context, to)),
+      ...(await placeFacts(t, context, to, { kind: "plugin", to })),
     ];
   };
   if (!(await consent(run, facts, `Install ${id(plugin)}?`))) return;
@@ -1317,7 +1465,7 @@ async function pluginDetails(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.pluginDetails(t.scope, run.args.pos[0]!);
   if (run.json) return emit(run, body);
-  out(`${c.bold(id(body.id))}${body.source === null ? "" : c.dim(`  from ${id(body.source)}`)}`);
+  out(`${c.bold(id(body.id))}${body.source === null ? "" : c.dim(`  from ${sourceText(body.source)}`)}`);
   for (const line of marketplaceWords(body.description)) out(line);
   for (const line of printableLines(body.text.replace(/\s+$/, ""))) out(line);
 }
@@ -1335,7 +1483,7 @@ async function marketplaceLs(run: Run): Promise<void> {
   if (run.json) return emit(run, body);
   if (body.marketplaces.length === 0) return out(c.dim("no marketplaces"));
   out(table(["marketplace", "source", "updated"], body.marketplaces.map((m) => [
-    c.bold(id(m.name)), id(m.source), m.updatedAt === undefined ? "" : new Date(m.updatedAt).toLocaleDateString(),
+    c.bold(id(m.name)), sourceText(m.source), m.updatedAt === undefined ? "" : new Date(m.updatedAt).toLocaleDateString(),
   ])));
 }
 
@@ -1350,7 +1498,7 @@ async function marketplaceAdd(run: Run): Promise<void> {
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, to);
-    return ["Add the marketplace at", ...block(source, true), "  Plugins from it can then be installed. Adding it installs nothing.", ...(await placeFacts(t, context, to))];
+    return ["Add the marketplace at", ...block(source, true), "  Plugins from it can then be installed. Adding it installs nothing.", ...(await placeFacts(t, context, to, { kind: "plugin", to }))];
   };
   if (!(await consent(run, facts, "Add this marketplace?"))) return;
   const result = await change(run, t, (s) => t.ext.addMarketplace(s, { source, scope: to }));
@@ -1500,7 +1648,7 @@ async function skillsImport(run: Run): Promise<void> {
       ...files.map((f) => `  ${c.dim("│")} ${id(f.path)}  ${c.dim(size(f.size))}${f.executable || f.script ? c.yellow("  can run") : ""}`),
       ...(preview.skipped.length > 0 ? ["  left out:", ...preview.skipped.map((k) => `    ${id(k.folder)}: ${say(k.reason)}`)] : []),
       "  Claude follows what a skill says and may run its scripts. Read them first.",
-      ...(await placeFacts(t, context, scope)),
+      ...(await placeFacts(t, context, scope, { kind: "skill", to: scope })),
     ];
   };
   if (!(await consent(run, facts, `Import ${chosen.map((s) => id(s.name)).join(", ")}?`))) return;
@@ -1613,8 +1761,12 @@ async function hooksLs(run: Run): Promise<void> {
     ])));
   }
   if (body.allDisabled) {
-    const still = body.managedStillRun ?? 0;
-    warn(`hooks are switched off (disableAllHooks): they are listed and ${still > 0 ? `${plural(still, "hook")} of your organization still ${still === 1 ? "runs" : "run"}` : "none runs"}`);
+    // The organization's own may still run, as Claude counts them: none, some, or nobody said (as `allDisabledLine` in the app).
+    const still = body.managedStillRun;
+    const whose = still === null
+      ? "yours are listed and do not run; your organization's may still run"
+      : still === 0 ? "they are listed and none runs" : `they are listed and ${plural(still, "hook")} of your organization still ${still === 1 ? "runs" : "run"}`;
+    warn(`hooks are switched off (disableAllHooks): ${whose}`);
   }
   if (body.policyOnly) warn(`your organization lets only ${body.policyOnly === "managed" ? "its own hooks" : "its own and plugins' hooks"} run`);
   printProblems(body.problems);
@@ -1631,12 +1783,12 @@ function readHook(text: string): HookEntry {
   return { event, matcher, config: config as Record<string, unknown> };
 }
 
-/** The whole hook, its command as written: the user confirms what will run. */
+/** The whole hook, its command as written: the user confirms what will run. A header's value and an address's secrets are masked. */
 const hookFacts = (title: string, hook: HookEntry): string[] => [
   title,
   `  event    ${id(hook.event)}`,
   `  matcher  ${hook.matcher === "" ? "every time" : id(hook.matcher)}`,
-  ...jsonBlock(hook.config),
+  ...jsonBlock(redactHookConfig(hook.config)),
 ];
 
 async function hooksAdd(run: Run): Promise<void> {
@@ -1648,7 +1800,7 @@ async function hooksAdd(run: Run): Promise<void> {
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, scope);
-    return [...hookFacts("Add this hook", hook), "  A hook runs on this computer with your permissions, without asking.", ...(await placeFacts(t, context && { ...context, hasConversation: false }, scope))];
+    return [...hookFacts("Add this hook", hook), "  A hook runs on this computer with your permissions, without asking.", ...(await placeFacts(t, context && { ...context, hasConversation: false }, scope, { kind: "settings", to: scope }))];
   };
   if (!(await consent(run, facts, "Add this hook?"))) return;
   await reportSettings(run, t, await change(run, t, (s) => t.ext.addHook(s, { ...hook, scope })), `added a hook on ${c.bold(id(hook.event))}`);
@@ -1677,7 +1829,7 @@ async function hooksEdit(run: Run): Promise<void> {
     MASK_RULE,
     ...kept,
     "  A hook runs on this computer with your permissions, without asking.",
-    ...(await placeFacts(t, { ...context, hasConversation: false }, null)),
+    ...(await placeFacts(t, { ...context, hasConversation: false }, null, { kind: "settings", to: row.source })),
     `  kept in  ${id(row.path ?? row.sourceLabel)}`,
   ];
   sayKept(run, kept);
@@ -1764,11 +1916,18 @@ async function login(run: Run): Promise<void> {
     const start = await t.ext.accountSignIn(t.scope);
     if (run.json) emit(run, start);
     else {
+      const automatic = linkLines(start.automaticUrl);
+      const manual = linkLines(start.manualUrl);
       out("Open this address in a browser on this computer to sign in to Claude:");
-      out(`  ${id(start.automaticUrl)}`);
+      for (const line of automatic.lines) out(line);
       out("On another device, open this one, and pass the code it shows on stdin:");
-      out(`  ${id(start.manualUrl)}`);
-      out(c.dim(`  agetor claude login --code - ${t.where}`));
+      for (const line of manual.lines) out(line);
+      if (manual.ok) out(c.dim(`  agetor claude login --code - ${t.where}`));
+      // Nobody can finish a sign-in whose addresses are not shown, so nothing waits for it.
+      if (!automatic.ok && !manual.ok) {
+        process.exitCode = 1;
+        return;
+      }
     }
   }
   if (run.args.has("--no-wait")) return;
@@ -1825,9 +1984,11 @@ async function restart(run: Run): Promise<void> {
 
 async function undo(run: Run): Promise<void> {
   const t = await run.connect();
-  const result = await change(run, t, (s) => t.ext.undoSettings(s, { backupId: run.args.pos[0]! }));
+  // An undo on a stack answers what its copy left out, as every change does.
+  const result: ExtOk & CopyOutcome = await change(run, t, (s) => t.ext.undoSettings(s, { backupId: run.args.pos[0]! }));
   if (run.json) return emit(run, result);
   ok("the settings file is as it was before that change");
+  for (const line of copyLines(result)) out(line);
 }
 
 async function asks(run: Run): Promise<void> {
@@ -1839,7 +2000,10 @@ async function asks(run: Run): Promise<void> {
   for (const a of body.asks) {
     out(`${c.bold(id(a.id))}  ${id(a.server)}`);
     if (a.message) for (const line of block(a.message)) out(line);
-    if (a.url) out(`  open: ${id(a.url)}`);
+    if (a.url) {
+      out("  open:");
+      for (const line of linkLines(a.url, "    ").lines) out(line);
+    }
     if (a.requestedSchema !== undefined) {
       out("  it asks for:");
       for (const line of jsonBlock(a.requestedSchema)) out(line);

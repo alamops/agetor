@@ -213,7 +213,7 @@ describe("a claude.ai connector's name", () => {
     expect(await routeManagerSlash("yes", "/mcp keeps failing", [], noOwn, list.fn)).toBeNull();
     expect(list.read.count).toBe(0);
     const own = async (): Promise<AvailableCommand[]> => [{ name: "/mcp", description: "Mine", source: "user", kind: "command" }];
-    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], own, list.fn)).toBeNull();
+    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], own, list.fn)).toEqual({ own: "Runs your own /mcp command, not Agetor's servers screen." });
     expect(await routeManagerSlash("loading", "/mcp reconnect claude.ai Example Drive", [], noOwn, list.fn)).toBe("wait");
     expect(await routeManagerSlash("no", "/mcp reconnect claude.ai Example Drive", [], noOwn, list.fn)).toBeNull();
   });
@@ -259,7 +259,7 @@ describe("a command of the person's own with a manager command's name", () => {
     const own = [mine("/review", "builtin"), mine("/mcp", "project")];
     const rows = withManagerCommands(own);
     expect(rows.map((c) => c.name)).toEqual([...MANAGER_SLASH_COMMANDS.filter((c) => c.name !== "/mcp").map((c) => c.name), "/review", "/mcp"]);
-    expect(rows.filter((c) => c.name === "/mcp")).toEqual([own[1]!]);
+    expect(rows.filter((c) => c.name === "/mcp")).toEqual([{ ...own[1]!, description: "Runs this repository's /mcp command, not Agetor's servers screen. Mine" }]);
     // Every manager row left really opens the manager: none of them may go to Claude.
     const shown = ownCommandNames(own);
     for (const c of MANAGER_SLASH_COMMANDS.filter((m) => !shown.has(m.name))) expect(managerSlashOf("yes", `${c.name} `, [], shown)).not.toBeNull();
@@ -272,8 +272,8 @@ describe("a command of the person's own with a manager command's name", () => {
 
   test("is decided on the list read when it is sent: own, not own, not readable, and not asked while the account is unknown", async () => {
     const list = (rows: AvailableCommand[] | null) => async () => rows;
-    expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/mcp", "user")]))).toBeNull();
-    expect(await routeManagerSlash("yes", "/mcp reconnect docs", [], list([mine("/mcp", "user")]))).toBeNull();
+    expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/mcp", "user")]))).toEqual({ own: "Runs your own /mcp command, not Agetor's servers screen." });
+    expect(await routeManagerSlash("yes", "/mcp reconnect docs", [], list([mine("/mcp", "user")]))).toEqual({ own: "Runs your own /mcp command, not Agetor's servers screen." });
     expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/other", "user")]))).toEqual({ tab: "servers" });
     // A list that could not be read says nothing of the person's commands: the manager command means what it always did.
     expect(await routeManagerSlash("yes", "/mcp", [], list(null))).toEqual({ tab: "servers" });
@@ -286,6 +286,36 @@ describe("a command of the person's own with a manager command's name", () => {
     expect(await routeManagerSlash("loading", "/mcp", [], ask)).toBe("wait");
     expect(await routeManagerSlash("no", "/mcp", [], ask)).toBeNull();
     expect(asked).toBe(false);
+  });
+
+  test("its row in the / list says whose command runs, and that it is not the manager", () => {
+    const rows = withManagerCommands([mine("/permissions", "project"), mine("/login", "user"), mine("/mcp", "plugin", "skill"), mine("/review", "project")]);
+    const row = (name: string) => rows.find((c) => c.name === name)!;
+    expect(row("/permissions").description).toBe("Runs this repository's /permissions command, not Agetor's rules screen. Mine");
+    expect(row("/permissions").source).toBe("project");
+    expect(row("/login").description).toBe("Runs your own /login command, not Agetor's sign-in. Mine");
+    expect(row("/mcp").description).toBe("Runs a plugin's /mcp skill, not Agetor's servers screen. Mine");
+    // A command with no manager name is listed as it is.
+    expect(row("/review").description).toBe("Mine");
+  });
+
+  test("at Enter it is sent, and the box says whose command runs; with none of its own the manager opens as before", async () => {
+    const list = (rows: AvailableCommand[] | null) => async () => rows;
+    const repo = await routeManagerSlash("yes", "/permissions", [], list([mine("/permissions", "project")]));
+    expect(repo).toEqual({ own: "Runs this repository's /permissions command, not Agetor's rules screen." });
+    expect(await routeManagerSlash("yes", "/status", [], list([mine("/status", "user", "skill")]))).toEqual({ own: "Runs your own /status skill, not Agetor's account screen." });
+    expect(await routeManagerSlash("yes", "/permissions", [], list([mine("/other", "project")]))).toEqual({ tab: "permissions" });
+    // `/allowed-tools` opens the same screen, and one of its own name runs the same way.
+    expect(await routeManagerSlash("yes", "/allowed-tools", [], list([mine("/allowed-tools", "project")]))).toEqual({ own: "Runs this repository's /allowed-tools command, not Agetor's rules screen." });
+  });
+
+  test("a list that does not come in time decides nothing: the manager opens, and the message is not sent", async () => {
+    const never = () => new Promise<AvailableCommand[] | null>(() => {});
+    const started = Date.now();
+    expect(await routeManagerSlash("yes", "/permissions", [], never, undefined, 20)).toEqual({ tab: "permissions" });
+    const names = () => new Promise<string[] | null>(() => {});
+    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Drive", [], async () => [], names, 20)).toEqual({ tab: "servers", focus: "claude.ai Drive", intent: "reconnect" });
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   test("a saved one in the tray is offered as a message", () => {

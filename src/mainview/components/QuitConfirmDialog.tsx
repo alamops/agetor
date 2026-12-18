@@ -56,6 +56,8 @@ export function QuitConfirmDialog({
       describedBy={DESC_ID}
       initialFocusRef={keepRef}
       frontKey={request}
+      // The quit question stays above every dialog that opens after it, such as a stack's replace question (ui/dialog.tsx).
+      topLayer
     >
       {model && (
         <div data-testid="quit-dialog">

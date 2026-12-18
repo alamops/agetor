@@ -92,6 +92,8 @@ const LABELS: Record<SettingsTargetKind, string> = {
   "local-worktree": "Only me, this worktree",
   project: "Shared with the project",
 };
+/** The `local-worktree` file of a task that runs in a sub-folder of its checkout, not in a worktree. */
+const OWN_FOLDER_LABEL = "Only me, this folder";
 
 /** Claude's names for the three files it reads. It has one name for both local files. */
 type FileSource = "userSettings" | "projectSettings" | "localSettings";
@@ -113,9 +115,10 @@ export interface SettingsPlace {
    * file. `local`: where Claude keeps "Only me", null when it could not be told. `ownLocal`: the working folder's own local file,
    * which Claude also reads when it keeps "Only me" in the main checkout; else null. `workdir`: the task's folder. `accounts`: those
    * of the three whose `.claude` is where a Claude account keeps its own settings (a task in the home folder): not this project's
-   * to show or change.
+   * to show or change. `inWorktree`: the session runs in the task's worktree (always its top level), so the working folder's own
+   * file is the worktree's; otherwise it is the file of a sub-folder of the checkout.
    */
-  folders: { top: string; local: string | null; ownLocal: string | null; workdir: string; accounts: string[] } | null;
+  folders: { top: string; local: string | null; ownLocal: string | null; workdir: string; accounts: string[]; inWorktree: boolean } | null;
 }
 
 export interface SettingsFileRead {
@@ -170,7 +173,14 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
       scope,
       context,
       writeAccount,
-      folders: { top: where.project, local: where.local, ownLocal: where.ownLocal, workdir: task.workdir, accounts: owned.flat() },
+      folders: {
+        top: where.project,
+        local: where.local,
+        ownLocal: where.ownLocal,
+        workdir: task.workdir,
+        accounts: owned.flat(),
+        inWorktree: task.worktreePath !== null,
+      },
     };
   }
 
@@ -228,7 +238,11 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
         jobs.push(Promise.resolve({ source: "local", label: LABELS.local, path, sessionSource: "localSettings", editable: true, json: null, located: false }));
       }
       const ownLocal = ownLocalOf(folders);
-      if (ours(ownLocal)) jobs.push(stored({ kind: "local-worktree", folder: ownLocal }));
+      if (ours(ownLocal)) {
+        // A task in a sub-folder of the main checkout reads that folder's own file: it is not a worktree's.
+        const label = folders.inWorktree ? LABELS["local-worktree"] : OWN_FOLDER_LABEL;
+        jobs.push(readOne({ kind: "local-worktree", folder: ownLocal }, { source: "local-worktree", label, sessionSource: "localSettings", editable: true }));
+      }
     }
     const [files, ownFile] = await Promise.all([Promise.all(jobs), own]);
     if (ownFile) {
@@ -293,8 +307,22 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
   async function edit(at: SettingsPlace, to: SettingsTarget, op: SettingsEditOp): Promise<ExtSettingsResult> {
     const user = to.kind === "user";
     // Before the edit: nothing may fail between a stored change and the answer that carries its undo.
-    const path = await pathOf(user ? { kind: "user", harnessId: at.writeAccount } : to);
-    const { backupId, changed, copied } = await deps.settings.edit(to, op);
+    let path = await pathOf(user ? { kind: "user", harnessId: at.writeAccount } : to);
+    const { backupId, changed, copied, kept, note } = await deps.settings.edit(to, op);
+    // The edit is made on the stack's first account as it is under the account lock, which a reorder since `place` can have
+    // changed: the answer names the account read again after it. The editor does not say which one it wrote (types.ts).
+    let writeAccount = at.writeAccount;
+    if (user && changed) {
+      try {
+        const now = (await deps.context(at.scope)).stack?.writeAccount ?? at.context.harnessId;
+        if (now !== writeAccount) {
+          path = await pathOf({ kind: "user", harnessId: now });
+          writeAccount = now;
+        }
+      } catch {
+        // The change is stored: its answer, with the undo, is never lost to a second look.
+      }
+    }
     let left = { waiting: 0, held: false };
     if (changed) {
       const taskId = "task" in at.scope ? at.scope.task : null;
@@ -316,8 +344,10 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
       path,
       // True only when every account of the stack has the change now: a backup's own file is never copied.
       mirrored: to.kind !== "own" && copied,
-      writeAccount: user ? at.writeAccount : to.kind === "own" ? to.harnessId : null,
-      ...(failed ? { note: "Copying it to the stack's other accounts did not work this time, so they do not have it yet." } : {}),
+      writeAccount: user ? writeAccount : to.kind === "own" ? to.harnessId : null,
+      ...(kept && kept.length > 0 ? { kept } : {}),
+      // The copy's own note says which accounts and entries; the general one stands for a copy that said nothing.
+      ...(note !== undefined ? { note } : failed ? { note: "Copying it to the stack's other accounts did not work this time, so they do not have it yet." } : {}),
     };
   }
 

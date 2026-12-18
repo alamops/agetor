@@ -815,14 +815,16 @@ export async function cachedCliVersion(harness: Harness): Promise<string | null>
 }
 
 /**
- * As `cachedCliVersion`, except that a failed probe falls back only to a version the same binary reported (same mtime and
- * size). For a check that must fail closed: the launch hold of a Claude session (`claude-ext/launch-hold.ts`), where an old
+ * The version of the account's CLI asked of the binary now, for a check that must fail closed: the launch hold of a Claude
+ * session (`claude-ext/launch-hold.ts`, docs/architecture/claude-extensions.md). It never answers from the cache, because a
+ * version-manager shim runs another program without changing its own size or time on disk; it still refreshes the entry for
+ * the polls. Only a failed probe falls back, and only to a version the same file reported (same mtime and size): an old
  * version of a replaced binary would claim support the binary about to run may not have.
  */
 export async function cachedCliVersionOfThisBinary(harness: Harness): Promise<string | null> {
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
-  return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: "same-binary" });
+  return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: "same-binary", fresh: true });
 }
 
 type CommandOutput = { code: number; stdout: string; stderr: string };

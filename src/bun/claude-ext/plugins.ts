@@ -40,7 +40,18 @@ import { cutTo, stripControls } from "../../shared/terminal-text.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import { IS_WINDOWS } from "../platform.ts";
 import { cliFolderFor } from "./claude-cli.ts";
-import { ExtError, type AccountWrite, type AfterChange, type Census, type ClaudeCli, type ConfigRead, type ExtScope, type ExtSessions } from "./types.ts";
+import {
+  ExtError,
+  type AccountWrite,
+  type AccountWriteOptions,
+  type AfterChange,
+  type Census,
+  type ClaudeCli,
+  type ConfigRead,
+  type CopyOutcome,
+  type ExtScope,
+  type ExtSessions,
+} from "./types.ts";
 
 export interface PluginsDeps {
   cli: ClaudeCli;
@@ -134,8 +145,84 @@ function unanswered(res: CliResult): ExtError {
   return new ExtError("ext-claude-failed", `${said || "Claude Code did not answer."} Nothing was changed; try again.`);
 }
 
+/* ── What a change writes on the account (account-write.ts, the stack gate and the copy) ── */
+
+const INSTALLED = "plugins/installed_plugins.json";
+const KNOWN = "plugins/known_marketplaces.json";
+const PLUGIN_FILES = [INSTALLED, "plugins/cache", "plugins/data"];
+const MARKETPLACE_FILES = [KNOWN, "plugins/marketplaces"];
+/** One key of a merged file, as `leftOutKey` (harness-mirror.ts) names it. */
+const keyIn = (file: string, key: string): string => `${file}:${key}`;
+
+/** `doc` with `key` of the object `container` set to `value`, or taken out when `value` is undefined. */
+function withEntry(doc: Obj, container: string, key: string, value: unknown): Obj {
+  const entries: Obj = { ...(isObj(doc[container]) ? doc[container] : {}) };
+  if (value === undefined) delete entries[key];
+  else Object.defineProperty(entries, key, { value, enumerable: true, writable: true, configurable: true });
+  return { ...doc, [container]: entries };
+}
+
+/** A plugin's switch in the account's `settings.json`, which `claude plugin … --scope user` writes; a repository's scope writes none. */
+function pluginSwitch(at: ExtConfigScope, id: string, value: boolean | undefined): AccountWriteOptions["predict"] {
+  // A bare name is resolved by `claude`: its key is not known before (`pluginWrites` names the whole file then).
+  if (at !== "user" || marketplaceOf(id) === null) return undefined;
+  return { "settings.json": (doc) => withEntry(doc, "enabledPlugins", id, value) };
+}
+
+/**
+ * The install record of `id` in `scope` that an install or an update writes in the account's `installed_plugins.json`, whatever
+ * `claude` puts in it: a backup's own record of the plugin is then asked about before the command runs, and named by its own
+ * value as the gate after the change names it. Undefined for a bare name, whose key only `claude` knows.
+ */
+function installRecord(at: ExtConfigScope, id: string): AccountWriteOptions["predict"] {
+  if (marketplaceOf(id) === null) return undefined;
+  return {
+    [INSTALLED]: (doc: Obj) => {
+      const plugins = isObj(doc.plugins) ? doc.plugins : {};
+      const records = Array.isArray(plugins[id]) ? (plugins[id] as unknown[]).filter((r) => !(isObj(r) && r.scope === at && at === "user")) : [];
+      return withEntry(doc, "plugins", id, [...records, { scope: at, predicted: true }]);
+    },
+  };
+}
+
+/**
+ * What a plugin change writes on the account, for the stack gate and the copy: `predict`, and `files` it touches besides. At
+ * user scope `claude` writes the plugin's switch in the account's `settings.json`: when its key cannot be predicted (a bare
+ * name), the whole file is named, so that the copy brings it and the gate asks about all of it (R2-M1).
+ */
+function pluginWrites(at: ExtConfigScope, id: string, predict: AccountWriteOptions["predict"], files: string[], switches: boolean): AccountWriteOptions {
+  const unnamedSwitch = switches && at === "user" && predict?.["settings.json"] === undefined;
+  return { ...(predict === undefined ? {} : { predict }), touched: [...files, ...(unnamedSwitch ? ["settings.json"] : [])] };
+}
+
+/** The answer's part about the copy to the stack's other accounts (`ExtChangeResult.mirrored`, `kept`, `note`). */
+function copyPart(copy: CopyOutcome): Pick<ExtChangeResult, "mirrored" | "kept" | "note"> {
+  if (!copy.stacked) return {};
+  return { mirrored: copy.copied, ...(copy.kept.length > 0 ? { kept: copy.kept } : {}), ...(copy.note === undefined ? {} : { note: copy.note }) };
+}
+
+/**
+ * `result` with `note`, what the change itself did, as a paragraph of its own before the one its copy to the stack's other
+ * accounts added (`result.note`, which comes last).
+ */
+function withNote<R extends ExtChangeResult>(result: R, note: string | undefined): R {
+  if (note === undefined) return result;
+  return { ...result, note: result.note === undefined ? note : `${note}\n\n${result.note}` };
+}
+
 /** The lines of a message after its first, which says what was asked: what else `claude` did, in its own words. */
 const linesAfterFirst = (message: string): string | undefined => str(message.split("\n").slice(1).join("\n").trim());
+
+/**
+ * What `claude plugin marketplace remove` says it did besides: its lines after the first, or, in an answer of one line, what
+ * follows "Also uninstalled" (the binary's own words; where it breaks its lines is not measured).
+ */
+function saidBesides(message: string): string | undefined {
+  const rest = linesAfterFirst(message);
+  if (rest !== undefined) return rest;
+  const at = message.search(/\bAlso uninstalled\b/);
+  return at > 0 ? str(message.slice(at).trim()) : undefined;
+}
 const notUnderstood = (what: string): ExtError => new ExtError("ext-claude-failed", `Claude Code answered something Agetor does not understand when asked for ${what}.`);
 
 /** A value for the command line. One that starts with `-` would be read as an option, `--yes` among them. */
@@ -373,12 +460,14 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     onOthers?: (others: string[], place: Place) => Promise<void>,
     unchanged?: (value: T) => boolean,
     leftOut?: (others: string[]) => Promise<string | undefined>,
+    /** What the change writes on the account, for the stack gate and the copy. */
+    writes?: AccountWriteOptions,
   ): Promise<{ value: T; result: ExtChangeResult }> {
     const place = await placeOf(scope);
     const accounts = new Set([place.harness.id]);
     let others: string[] = [];
     const seen: { unknown: OutcomeUnknown | null } = { unknown: null };
-    const value = await deps.accountWrite(place.harness.id, async (ctx) => {
+    const { result: value, ...copy } = await deps.accountWrite.withCopy(place.harness.id, async (ctx) => {
       for (const id of [ctx.writeAccount, ...ctx.members]) accounts.add(id);
       others = [...new Set(ctx.members)].filter((id) => id !== ctx.writeAccount);
       try {
@@ -388,7 +477,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
         seen.unknown = e;
         return undefined as T;
       }
-    });
+    }, writes);
     const { unknown } = seen;
     if (unknown === null && unchanged?.(value)) return { value, result: { ok: true, waiting: 0, held: false, changed: false } };
     if (unknown === null && others.length > 0) await onOthers?.(others, place);
@@ -403,10 +492,13 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     }
     for (const id of accounts) deps.census.scheduleRefresh(id);
     if (unknown !== null) {
-      const note = others.length > 0 ? await leftOut?.(others) : undefined;
-      throw note === undefined ? unknown : new OutcomeUnknown(`${unknown.message} ${note}`);
+      const notes = [
+        others.length > 0 ? await leftOut?.(others) : undefined,
+        copy.stacked && !copy.copied && copy.note !== undefined ? `If it was made: ${copy.note}` : undefined,
+      ].filter((n): n is string => n !== undefined);
+      throw notes.length === 0 ? unknown : new OutcomeUnknown(`${unknown.message} ${notes.join(" ")}`);
     }
-    return { value, result: { ok: true, waiting: after.waiting, held: after.held } };
+    return { value, result: { ok: true, waiting: after.waiting, held: after.held, ...copyPart(copy) } };
   }
 
   async function catalog(harness: Harness, cwd: string): Promise<{ installed: Obj[]; available: Obj[] }> {
@@ -474,12 +566,21 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     const confirm = command === "update" ? { accepted } : undefined;
     // An update says whether there was something newer. Any other answer leaves that unknown, and the change counts as made.
     const outcome = (res: CliResult): unknown => (isObj(res.json) ? res.json.updateOutcome : undefined);
+    // Switching writes the plugin's switch in the scope's settings; an update and an uninstall the install records and files too.
+    const predict = command === "enable" ? pluginSwitch(at, id, true)
+      : command === "disable" ? pluginSwitch(at, id, false)
+      : command === "uninstall" ? pluginSwitch(at, id, undefined)
+      : installRecord(at, id);
+    const record = marketplaceOf(id) === null ? [] : [keyIn(INSTALLED, `plugins.${id}`)];
+    const files = command === "enable" || command === "disable" ? [] : [...PLUGIN_FILES, ...record];
     const { value, result } = await change(
       scope,
       async (harness, place) => must(harness, { args, cwd: await changeFolder(place, at) }, confirm),
       undefined,
-      // `claude` 2.1.352 says `already_up_to_date`; the stub says `up_to_date`.
+      // `claude` 2.1.352 says `already_up_to_date`; a stub of an older one says `up_to_date`.
       (res) => command === "update" && (outcome(res) === "already_up_to_date" || outcome(res) === "up_to_date"),
+      undefined,
+      pluginWrites(at, id, predict, files, command !== "update"),
     );
     return command === "update" && outcome(value) === "updated" ? { ...result, changed: true } : result;
   }
@@ -538,6 +639,8 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       if (isBuiltIn(plugin)) throw invalid("A built-in plugin comes with Claude Code and is not installed.");
       const accepted = body.acceptCommand === undefined ? undefined : argument(body.acceptCommand, "The confirmed command");
       const args = ["plugin", "install", plugin, "--scope", at, "--json", ...(accepted === undefined ? [] : ["--accept-command", accepted])];
+      // An install switches the plugin on in its scope, and writes its install record and files on the account.
+      const predict = { ...pluginSwitch(at, plugin, true), ...installRecord(at, plugin) };
       const { value, result } = await change(scope, async (harness, place) => {
         const cwd = await changeFolder(place, at);
         const { json } = await must(harness, { args, cwd }, { accepted });
@@ -549,7 +652,10 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           () => true,
         );
         return { id, needsOptions };
-      });
+      }, undefined, undefined, undefined, pluginWrites(
+        at, plugin, Object.keys(predict).length === 0 ? undefined : predict,
+        [...PLUGIN_FILES, ...(marketplaceOf(plugin) === null ? [] : [keyIn(INSTALLED, `plugins.${plugin}`)])], true,
+      ));
       return { ...result, ...value };
     },
 
@@ -621,20 +727,23 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           ? `${named} were not given the secret values. Save them again to give them these values.`
           : `${named} still have the secret values you cleared. Clear them again to clear them there too.`;
       };
-      const { result } = await change(scope, onFirst, onOthers, undefined, leftOut);
+      // The values that are not secret go in the account's `settings.json` (`pluginConfigs`).
+      const { result } = await change(scope, onFirst, onOthers, undefined, leftOut, { touched: ["settings.json"] });
       const note = stillNeeded.length === 0
         ? undefined
         : `${id} needs ${stillNeeded.map((l) => `"${l}"`).join(", ")} to work. Set ${stillNeeded.length === 1 ? "it" : "them"} again before you use it.`;
-      return { ...result, ...(notSaved.length === 0 ? {} : { notSaved }), ...(note === undefined ? {} : { note }) };
+      return withNote({ ...result, ...(notSaved.length === 0 ? {} : { notSaved }) }, note);
     },
 
     async addMarketplace(scope, body) {
       const source = sourceArgument(body.source);
       const at = scopeArgument(body.scope);
+      // Its name is in the marketplace's own catalog, which only `claude` reads: no key can be predicted, and the gate after the
+      // change names a backup's own marketplace of that name.
       const { value, result } = await change(scope, async (harness, place) => {
         const { json } = await must(harness, { args: ["plugin", "marketplace", "add", source, "--scope", at, "--json"], cwd: await changeFolder(place, at) });
         return (isObj(json) ? str(json.marketplace) : undefined) ?? null;
-      });
+      }, undefined, undefined, undefined, { touched: [...MARKETPLACE_FILES, ...(at === "user" ? ["settings.json"] : [])] });
       return { ...result, name: value };
     },
 
@@ -642,23 +751,36 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const name = argument(marketplace, "The marketplace");
       // Claude takes it out of the settings it sees from the working folder. From another one than the repository that declares
       // it, the answer is "ok" and the declaration stays.
+      // It goes from the account's settings with the switches of its plugins, which `claude` uninstalls along with it.
+      const forget = (doc: Obj): Obj => {
+        let out = withEntry(doc, "extraKnownMarketplaces", name, undefined);
+        for (const plugin of Object.keys(isObj(doc.enabledPlugins) ? doc.enabledPlugins : {})) {
+          if (marketplaceOf(plugin) === name) out = withEntry(out, "enabledPlugins", plugin, undefined);
+        }
+        return out;
+      };
       const { value, result } = await change(scope, async (harness, place) => {
         const cwd = await readFolder(place);
         const { message } = await must(harness, { args: ["plugin", "marketplace", "remove", name, "--json"], cwd });
-        return { everywhere: cwd === place.cwd, said: linesAfterFirst(message) };
+        return { everywhere: cwd === place.cwd, said: saidBesides(message) };
+      }, undefined, undefined, undefined, {
+        predict: { "settings.json": forget },
+        touched: [...MARKETPLACE_FILES, ...PLUGIN_FILES, keyIn(KNOWN, name)],
       });
-      // What Claude says it also did (the plugins it uninstalled with it, wherever they were installed) is passed on as it said it.
+      // What Claude says it also did (the plugins it uninstalled with it, wherever they were installed) is passed on as it said
+      // it, a paragraph of its own whatever line breaks Claude put in it.
       const notes = [
         value.said,
         value.everywhere ? undefined : "A repository that declares this marketplace in its own settings still does. Remove it there from a task in that repository.",
       ].filter((n): n is string => n !== undefined);
-      return notes.length === 0 ? result : { ...result, note: notes.join("\n\n") };
+      return withNote(result, notes.length === 0 ? undefined : notes.join("\n\n"));
     },
 
     async updateMarketplace(scope, marketplace) {
       const name = argument(marketplace, "The marketplace");
       const { result } = await change(scope, async (harness, place) =>
-        must(harness, { args: ["plugin", "marketplace", "update", name, "--json"], cwd: await changeFolder(place, "user") }));
+        must(harness, { args: ["plugin", "marketplace", "update", name, "--json"], cwd: await changeFolder(place, "user") }),
+      undefined, undefined, undefined, { touched: [...MARKETPLACE_FILES, keyIn(KNOWN, name)] });
       return result;
     },
   };

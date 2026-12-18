@@ -25,6 +25,18 @@ const { makeStubDirs } = await import("../fixtures/claude/claude-stub-test-util.
 const { runClaudeExtSession } = await import("./claude-ext-session.ts");
 const { resolveHostCommand } = await import("./entry.ts");
 const { pidAlive, waitUntil } = await import("./host-test-util.ts");
+const { endVerified, readProcIdRetry } = await import("./process-tree.ts");
+
+/**
+ * Ends a process this test started, its pid read from a file, through the verified path (CLAUDE.md: a test ends only a pid it
+ * started, through the same check): its identity is read first, so only that process is signalled. `termWaitMs` 0: SIGKILL
+ * follows the SIGTERM at once, as a process that dies does.
+ */
+async function endStarted(pid: number, id?: Awaited<ReturnType<typeof readProcIdRetry>>): Promise<Awaited<ReturnType<typeof endVerified>> | null> {
+  const known = id ?? (await readProcIdRetry(pid));
+  if (known === null || known === "lookup-failed") return null;
+  return endVerified(known, { alone: true, termWaitMs: 0, unverifiedWaitMs: 1_000 });
+}
 
 type Dirs = ReturnType<typeof makeStubDirs>;
 type StubEnv = Parameters<typeof claudeStubEnv>[0];
@@ -293,7 +305,7 @@ describe("how it ends", () => {
     await c.call("login-start");
     const wait = c.ask("login-wait");
     await c.call("status"); // the wait was read before this
-    process.kill(c.claudePid(), "SIGKILL"); // the stub this test started
+    expect(await endStarted(c.claudePid())).toMatchObject({ kind: "ended" }); // the stub this test started
     expect(await c.reply(wait)).toMatchObject({ ok: false, code: "no-session" });
     expect(await c.proc.exited).toBe(1);
   }, 60_000);
@@ -324,6 +336,8 @@ describe("how it ends", () => {
     c.ask("status");
     const pid = await waitUntil(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")), 30_000, "the wedged claude");
     const child = Number(readFileSync(childFile, "utf8"));
+    // Read while it runs, so the clean-up below ends this process and no other one that took its pid since.
+    const childId = await readProcIdRetry(child);
     try {
       expect(pidAlive(child)).toBe(true);
       c.eof();
@@ -331,7 +345,7 @@ describe("how it ends", () => {
       expect(pidAlive(pid)).toBe(false);
       expect(await waitUntil(() => !pidAlive(child), 10_000, "the child claude left").catch(() => false)).toBe(true);
     } finally {
-      if (pidAlive(child)) process.kill(child, "SIGKILL"); // the script this test wrote started it
+      if (pidAlive(child)) await endStarted(child, childId); // the script this test wrote started it
     }
   }, 60_000);
 

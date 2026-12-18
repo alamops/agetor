@@ -21,10 +21,13 @@ import type {
 } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
-import { APPLY_KEY, BUSY_BUTTON_CLASS, errorText, freeText, RELOAD_KEY, RESTART_KEY, toastFailure, useMountedRef } from "./common.tsx";
+import { APPLY_KEY, BUSY_BUTTON_CLASS, errorText, freeText, RELOAD_KEY, RESTART_KEY, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ExtTextField } from "./fields.tsx";
 import { RequestError } from "./ServerForm.tsx";
+
+/** "The sign-in to “docs”", for when nobody knows whether it was started. */
+const startSubject = (name: string): ChangeSubject => ({ what: `The sign-in to “${escapeControlChars(name)}”`, done: "started" });
 
 /** An MCP sign-in that was asked for, by server name. Closing the tab forgets it here only: the core keeps the session open for it. */
 export interface SignInState {
@@ -85,7 +88,7 @@ export function useSignIns(scope: ExtScope): SignIns {
         // Nothing was started, as the user chose: there is no address to wait for.
         if (isClaudeExtDeclined(error)) return close(name);
         if (mounted.current) put({ name, start: null, error });
-        else toastFailure(`The sign-in to “${escapeControlChars(name)}” could not start`, error);
+        else toastFailure(`The sign-in to “${escapeControlChars(name)}” could not start`, error, undefined, startSubject(name));
       }
     },
   };
@@ -129,7 +132,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
   const [step, setStep] = useState<Step>("browser");
   /** What the last step came to, in words. */
   const [outcome, setOutcome] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ title: string; error: unknown } | null>(null);
+  const [failure, setFailure] = useState<{ title: string; error: unknown; subject: ChangeSubject } | null>(null);
   const [held, setHeld] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [address, setAddress] = useState("");
@@ -183,7 +186,8 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
     else if (status === "disabled" || (status === "connected" && signIn.error)) close();
   });
 
-  async function act<T>(key: string, title: string, run: () => Promise<ExtReply<T>>, done: (result: T) => void): Promise<void> {
+  /** `subject` names what the step changes, for when nobody knows whether it did. */
+  async function act<T>(key: string, title: string, subject: ChangeSubject, run: () => Promise<ExtReply<T>>, done: (result: T) => void): Promise<void> {
     keepFocus.current = focused();
     setFailure(null);
     setHeld(false);
@@ -196,11 +200,11 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
       if (isClaudeExtDeclined(error)) return;
       if (!mounted.current) {
         // Signed in meanwhile, nothing is left to do about a step that failed.
-        if (!ended.current) toastFailure(title, error);
+        if (!ended.current) toastFailure(title, error, undefined, subject);
         return;
       }
       setHeld(error instanceof ClaudeExtApiError && error.code === "ext-held");
-      setFailure({ title, error });
+      setFailure({ title, error, subject });
     }
   }
 
@@ -222,7 +226,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
     else if (!ended.current) toast.info(says);
   };
   const finished = () =>
-    act<ServerStatusResponse>(`reconnect:${name}`, "The server was not reconnected", () => api.reconnectClaudeExtServer(scope, name), (r) => {
+    act<ServerStatusResponse>(`reconnect:${name}`, "The server was not reconnected", { what: `“${shown}”`, done: "reconnected" }, () => api.reconnectClaudeExtServer(scope, name), (r) => {
       if (r.status === "connected") return end();
       notYet(r);
       setStep("reload");
@@ -231,23 +235,24 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
     setOutcome(null);
     setStep("restart");
   };
-  const reload = () => act<ReloadResponse>(RELOAD_KEY, "Nothing was reloaded", () => api.reloadClaudeExt(scope), afterReload);
+  const reload = () =>
+    act<ReloadResponse>(RELOAD_KEY, "Nothing was reloaded", { what: "Plugins, skills and MCP servers", done: "reloaded" }, () => api.reloadClaudeExt(scope), afterReload);
   const applyNow = () => {
     if (!("task" in scope)) return;
     const { task } = scope;
-    void act<ExtChangeResult>(APPLY_KEY, "Nothing was applied", () => api.applyClaudeExtChanges(task, "now"), afterReload);
+    void act<ExtChangeResult>(APPLY_KEY, "Nothing was applied", { what: "The waiting changes", done: "applied in this session" }, () => api.applyClaudeExtChanges(task, "now"), afterReload);
   };
   const restart = async () => {
     if (!("task" in scope)) return;
     const { task } = scope;
     if (!(await confirm({ title: "Restart this session?", description: RESTART_SESSION_NOTE, confirmLabel: "Restart session" }))) return;
-    await act<ExtOk>(RESTART_KEY, "The session was not restarted", () => api.restartClaudeExtSession(task), () => {
+    await act<ExtOk>(RESTART_KEY, "The session was not restarted", { what: "The session", done: "restarted" }, () => api.restartClaudeExtSession(task), () => {
       toast.success("The session has ended", { description: "Your next message continues the conversation in a new one." });
       close();
     });
   };
   const submitAddress = () =>
-    act<ServerStatusResponse>(`callback:${name}`, "The address was not accepted", () => api.submitClaudeExtServerCallback(scope, name, address.trim()), (r) => {
+    act<ServerStatusResponse>(`callback:${name}`, "The address was not accepted", { what: `The address for “${shown}”`, done: "accepted" }, () => api.submitClaudeExtServerCallback(scope, name, address.trim()), (r) => {
       if (r.status === "connected") return end();
       setAddress("");
       notYet(r);
@@ -263,7 +268,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
     try {
       await api.openHarnessTerminal(context.harnessId);
     } catch (e) {
-      toastFailure("Could not open a terminal", e);
+      toastFailure("Could not open a terminal", e, undefined, { what: "The terminal", done: "opened" });
     }
   };
 
@@ -281,7 +286,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
       <div ref={root} {...FOCUS_HOME} className="space-y-2 rounded-md border border-border p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" role="group" aria-label={`Sign in to ${shown}`} data-testid={testId}>
         {signIn.error ? (
           <>
-            <RequestError title="The sign-in could not start" error={signIn.error} testId={`${testId}-error`} />
+            <RequestError title="The sign-in could not start" error={signIn.error} subject={startSubject(name)} testId={`${testId}-error`} />
             {inTerminal ? <p>In the terminal, run <code className="font-mono">claude</code> and type <code className="font-mono">/mcp</code>.</p> : null}
             <div className="flex flex-wrap gap-2">
               {inTerminal ? (
@@ -397,7 +402,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
           )}
         </>
       )}
-      {failure ? <RequestError title={failure.title} error={failure.error} testId={`${testId}-error`} /> : null}
+      {failure ? <RequestError title={failure.title} error={failure.error} subject={failure.subject} testId={`${testId}-error`} /> : null}
       {held && inTask ? (
         <div className="space-y-1">
           <p>{CONVERSATION_COST_NOTE}</p>

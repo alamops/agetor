@@ -4692,3 +4692,84 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     expect(toggles(backup)).toEqual({ disabledMcpServers: ["srv"] });
   });
 });
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a copy of only what a change touched, and the gate's files (R2-M1, R2-S1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only settings.json: the backup's own CLAUDE.md, skills and plugin files stay as they are", async () => {
+    const { primary, backup, stack } = await claudePair("only-settings");
+    write(path.join(primary, "settings.json"), JSON.stringify({ permissions: { allow: ["Read"] } }));
+    write(path.join(primary, "CLAUDE.md"), "stack memory\n");
+    write(path.join(primary, "skills", "notes", "SKILL.md"), "stack skill");
+    write(path.join(backup, "CLAUDE.md"), "own memory\n");
+    write(path.join(backup, "skills", "notes", "SKILL.md"), "own skill");
+    const result = await mirror.mirrorStack(stack, { only: ["settings.json"] });
+    expect(rels(result)).toEqual(["settings.json"]);
+    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).permissions).toEqual({ allow: ["Read"] });
+    expect(readFileSync(path.join(backup, "CLAUDE.md"), "utf8")).toBe("own memory\n");
+    expect(readFileSync(path.join(backup, "skills", "notes", "SKILL.md"), "utf8")).toBe("own skill");
+    // The whole mirror still replaces them, as a stack's Save does.
+    await mirror.mirrorStack(stack, {});
+    expect(readFileSync(path.join(backup, "CLAUDE.md"), "utf8")).toBe("stack memory\n");
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("one skill folder: that skill alone is copied, or linked, and removed with it", async () => {
+    const { primary, backup, stack } = await claudePair("only-skill");
+    write(path.join(primary, "skills", "notes", "SKILL.md"), "stack notes");
+    write(path.join(primary, "skills", "other", "SKILL.md"), "stack other");
+    write(path.join(backup, "skills", "other", "SKILL.md"), "own other");
+    const shared = mkdtempSync(path.join(tmpdir(), "agetor-only-shared-"));
+    write(path.join(shared, "linked", "SKILL.md"), "shared");
+    symlinkSync(path.join(shared, "linked"), path.join(primary, "skills", "linked"));
+    await mirror.mirrorStack(stack, { only: ["skills/notes", "skills/linked"] });
+    expect(readFileSync(path.join(backup, "skills", "notes", "SKILL.md"), "utf8")).toBe("stack notes");
+    expect(readFileSync(path.join(backup, "skills", "other", "SKILL.md"), "utf8")).toBe("own other");
+    expect(readlinkSync(path.join(backup, "skills", "linked"))).toBe(realpathSync(path.join(shared, "linked")));
+    // Deleted on the first account: the copy of that skill goes from the backup.
+    renameSync(path.join(primary, "skills", "notes"), path.join(shared, "gone"));
+    await mirror.mirrorStack(stack, { only: ["skills/notes"] });
+    expect(existsSync(path.join(backup, "skills", "notes", "SKILL.md"))).toBe(false);
+    expect(lstatSync(path.join(backup, "skills", "linked")).isSymbolicLink()).toBe(true);
+    // A path that climbs out of its entry is never a folder of it.
+    await mirror.mirrorStack(stack, { only: ["skills/../CLAUDE.md"] });
+    expect(existsSync(path.join(backup, "CLAUDE.md"))).toBe(false);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plugin registry is never copied without the files it points at", async () => {
+    const { primary, backup, stack } = await claudePair("only-registry");
+    const installPath = path.join(primary, "plugins", "cache", "m", "p", "1.0.0");
+    write(path.join(installPath, "plugin.json"), "{}");
+    write(path.join(primary, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "p@m": [{ scope: "user", installPath, version: "1.0.0" }] } }));
+    await mirror.mirrorStack(stack, { only: ["plugins/installed_plugins.json"] });
+    const copied = JSON.parse(readFileSync(path.join(backup, "plugins", "installed_plugins.json"), "utf8"));
+    expect(copied.plugins["p@m"][0].installPath).toBe(path.join(backup, "plugins", "cache", "m", "p", "1.0.0"));
+    expect(existsSync(path.join(backup, "plugins", "cache", "m", "p", "1.0.0", "plugin.json"))).toBe(true);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the gate names a backup's own registry entry, but not one that differs only in when Claude refreshed it", async () => {
+    const { primary, backup, stack } = await claudePair("gate-registry");
+    const known = (lastUpdated: string, repo: string) => JSON.stringify({ m: { source: { source: "github", repo }, installLocation: "/elsewhere/m", lastUpdated } });
+    write(path.join(primary, "plugins", "known_marketplaces.json"), known("2026-12-01", "owner/m"));
+    write(path.join(backup, "plugins", "known_marketplaces.json"), known("2026-12-15", "owner/m"));
+    expect(await mirror.mirrorReplacements(stack)).toEqual([]);
+    write(path.join(backup, "plugins", "known_marketplaces.json"), known("2026-12-15", "someone/else"));
+    expect((await mirror.mirrorReplacements(stack)).map((r) => [r.file, r.key])).toEqual([["plugins/known_marketplaces.json", "m"]]);
+    // A copy that does not bring the registry replaces nothing there.
+    expect(await mirror.mirrorReplacements(stack, { only: ["settings.json"] })).toEqual([]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the gate applies a change of .claude.json, and judges after it from the files as they were before", async () => {
+    const { primary, backup, stack } = await claudePair("gate-claude-json");
+    const own = { command: "own" };
+    write(path.join(primary, ".claude.json"), JSON.stringify({ mcpServers: {} }));
+    write(path.join(backup, ".claude.json"), JSON.stringify({ mcpServers: { files: own } }));
+    // As the files are, nothing is replaced: the first account has no "files" yet.
+    expect(await mirror.mirrorReplacements(stack)).toEqual([]);
+    const seen: import("./harness-mirror.ts").MirrorGateDocs = new Map();
+    const add = (doc: Record<string, unknown>) => ({ ...doc, mcpServers: { files: { command: "stack" } } });
+    const found = await mirror.mirrorReplacements(stack, { edit: { ".claude.json": add }, seen });
+    expect(found.map((r) => [r.file, r.key, r.own, r.before])).toEqual([[".claude.json", "mcpServers.files", own, null]]);
+    // The change is made; judged again with the files as they were before, the first account still had none.
+    write(path.join(primary, ".claude.json"), JSON.stringify(add({})));
+    const after = await mirror.mirrorReplacements(stack, { before: seen });
+    expect(after.map((r) => [r.key, r.before])).toEqual([["mcpServers.files", null]]);
+  });
+});

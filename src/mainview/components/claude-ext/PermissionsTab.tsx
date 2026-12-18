@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type {
+  ExtChangeResult,
   ExtContext,
   ExtFileProblem,
   ExtOk,
@@ -42,6 +43,8 @@ import {
   errorText,
   failureTitle,
   freeText,
+  keptText,
+  leftToDo,
   readErrorText,
   revealPath,
   settingsFileOf,
@@ -80,14 +83,20 @@ function notCopiedNote(result: ExtSettingsResult, stack: ExtStackView | null, ac
   return `Saved on ${name(at)}. It was not copied to ${others.length > 0 ? others.join(", ") : "the stack’s other accounts"}.`;
 }
 
-/** The message of a stored change. `accountLabel` names the accounts of `stack`, the list's stack (null when there is none or it is not known). */
+/**
+ * The message of a stored change. `accountLabel` names the accounts of `stack`, the list's stack (null when there is none or it is
+ * not known). The core's note, when it gave one, says what the copy left out in its own words; this tab's words stand in for one it
+ * did not give.
+ */
 export function changeNotice(
   result: ExtSettingsResult,
   done: string,
   accountLabel: (harnessId: string) => string,
   stack: ExtStackView | null = null,
 ): { title: string; description?: string; backupId: string | null } {
-  const parts = [notCopiedNote(result, stack, accountLabel), result.note ? freeText(result.note) : null].filter((p): p is string => p !== null);
+  const parts = result.note
+    ? [freeText(result.note)]
+    : [notCopiedNote(result, stack, accountLabel), result.mirrored ? null : keptText(result.kept)].filter((p): p is string => p !== null);
   return {
     title: result.changed ? done : "The file already says so. Nothing was changed.",
     ...(parts.length > 0 ? { description: parts.join(" ") } : {}),
@@ -98,7 +107,8 @@ export function changeNotice(
 /** What a change reaches outside the store. */
 export interface SettingsPorts {
   toast: Pick<typeof toast, "success" | "error">;
-  undo(scope: ExtScope, backupId: string): Promise<ExtReply<ExtOk>>;
+  /** An undo is copied to the stack like the change was, so its answer can say what the copy left out. */
+  undo(scope: ExtScope, backupId: string): Promise<ExtReply<ExtOk & Partial<Pick<ExtChangeResult, "waiting" | "held" | "note" | "mirrored" | "kept">>>>;
   reveal(path: string): Promise<{ revealed: boolean }>;
 }
 const appPorts: SettingsPorts = {
@@ -110,14 +120,18 @@ const appPorts: SettingsPorts = {
 /** Long enough to read what was done and decide against it. */
 const UNDO_TOAST_MS = 10_000;
 
-async function undoSettingsChange(scope: ExtScope, backupId: string, done: string, ports: SettingsPorts): Promise<void> {
+/** "The change to the allow rule Bash(git *)": what an Undo is about. */
+const undoSubject = ({ what }: ChangeSubject): ChangeSubject => ({ what: `The change to ${what.charAt(0).toLowerCase()}${what.slice(1)}`, done: "undone" });
+
+async function undoSettingsChange(scope: ExtScope, backupId: string, subject: ChangeSubject, ports: SettingsPorts): Promise<void> {
   try {
-    await runClaudeExtAction({ scope, key: `settings-undo:${backupId}`, run: () => ports.undo(scope, backupId) });
-    ports.toast.success("Undone");
+    const undone = await runClaudeExtAction({ scope, key: `settings-undo:${backupId}`, run: () => ports.undo(scope, backupId) });
+    const left = leftToDo({ waiting: 0, held: false, ...undone });
+    ports.toast.success("Undone", left === undefined ? undefined : { description: left });
   } catch (e) {
     // "Cancel" to what putting it back would replace on the stack's other accounts: nothing changed, as they chose.
     if (isClaudeExtDeclined(e)) return;
-    toastFailure("Could not undo", e, ports, { what: `“${done}”`, done: "undone" });
+    toastFailure("Could not undo", e, ports, undoSubject(subject));
   }
 }
 
@@ -152,7 +166,7 @@ export async function makeSettingsChange(change: SettingsChange, ports: Settings
     // A sonner action: the window's Tab ring reaches it, so nobody moves the focus to it.
     ...(backupId === null
       ? {}
-      : { duration: UNDO_TOAST_MS, action: { label: "Undo", onClick: () => void undoSettingsChange(change.scope, backupId, change.done, ports) } }),
+      : { duration: UNDO_TOAST_MS, action: { label: "Undo", onClick: () => void undoSettingsChange(change.scope, backupId, change.subject, ports) } }),
   });
   return null;
 }
@@ -189,13 +203,18 @@ function useAccountLabels(context: ExtContext | null): (harnessId: string) => st
   }, []);
 }
 
-/** A change's failure, where it came from: the open form (`from`), a row's button (`row`, its remove key), or neither. */
-export type PlacedFailure = SettingsFailure & { from: object | null; row?: string };
+/**
+ * A change's failure, where it came from: the open form (`from`), a row's button (`row`, its remove key), or neither. `key` is the
+ * change's: trying it again takes its failure away.
+ */
+export type PlacedFailure = SettingsFailure & { from: object | null; row?: string; key: string; /** Its React key. */ id: number };
+let failureSeq = 0;
 
 export interface SettingsChanges {
-  /** Why the last change failed, and the form or row it came from. */
-  failure: PlacedFailure | null;
-  clearFailure(): void;
+  /** Why changes failed, oldest first, each with the form or row it came from. One does not take another's place. */
+  failures: readonly PlacedFailure[];
+  /** Takes one away: it was read, or its form was closed. */
+  dismiss(failure: PlacedFailure): void;
   busy(key: string): boolean;
   /** What each scope means here, for the forms (`settingsScopeNotes`). */
   scopeNotes: ScopeNotes;
@@ -206,20 +225,21 @@ export interface SettingsChanges {
 export function useSettingsChanges(scope: ExtScope, context: ExtContext | null): SettingsChanges {
   const store = useClaudeExt();
   const labelOf = useAccountLabels(context);
-  const [failure, setFailure] = useState<SettingsChanges["failure"]>(null);
+  const [failures, setFailures] = useState<readonly PlacedFailure[]>([]);
   const mounted = useMountedRef();
   return {
-    failure,
-    clearFailure: () => setFailure(null),
+    failures,
+    dismiss: (failure) => setFailures((all) => all.filter((f) => f !== failure)),
     busy: (key) => isClaudeExtBusy(store, scope, key),
     scopeNotes: settingsScopeNotes(context, labelOf),
     async change({ from, row, ...change }) {
       // Not from `store`: two clicks can come before it is drawn again.
       if (isClaudeExtBusy(getClaudeExtState(), scope, change.key)) return false;
-      setFailure(null);
+      // The same change tried again: its last failure is no longer what happened. Another's stays.
+      setFailures((all) => all.filter((f) => f.key !== change.key));
       const failed = await makeSettingsChange({ scope, accountLabel: labelOf, stack: context?.stack ?? null, ...change });
       if (failed === "declined") return false;
-      if (failed && mounted.current) setFailure({ ...failed, from, ...(row === undefined ? {} : { row }) });
+      if (failed && mounted.current) setFailures((all) => [...all, { ...failed, from, key: change.key, id: ++failureSeq, ...(row === undefined ? {} : { row }) }]);
       else if (failed) toastFailure(NOT_CHANGED, failed.error, undefined, failed.subject);
       return failed === null;
     },
@@ -268,6 +288,27 @@ export function placeFailure<T extends { from: object | null; row?: string }>(
   if (failure.from !== null && failure.from === form) return { inForm: failure, atRow: null, aboveList: null };
   if (failure.row !== undefined && rows.has(failure.row)) return { inForm: null, atRow: failure, aboveList: null };
   return { inForm: null, atRow: null, aboveList: failure };
+}
+
+/**
+ * Every failure placed as `placeFailure` says. The form shows its newest; a row shows its own; the list has the rest, oldest
+ * first.
+ */
+export function placeFailures<T extends { from: object | null; row?: string }>(
+  failures: readonly T[],
+  form: object | null,
+  rows: ReadonlySet<string> = new Set(),
+): { inForm: T | null; atRow: ReadonlyMap<string, T>; aboveList: T[] } {
+  let inForm: T | null = null;
+  const atRow = new Map<string, T>();
+  const aboveList: T[] = [];
+  for (const f of failures) {
+    const at = placeFailure(f, form, rows);
+    if (at.inForm) inForm = at.inForm;
+    else if (at.atRow) atRow.set(at.atRow.row!, at.atRow);
+    else aboveList.push(f);
+  }
+  return { inForm, atRow, aboveList };
 }
 
 /**
@@ -334,16 +375,16 @@ export interface SettingsTabFrameProps {
   read: ClaudeExtReadState<{ context: ExtContext; problems: ExtFileProblem[] }>;
   /** False: the task's session was started by an older build, and nothing is changed from here. */
   supported: boolean;
-  /** Of a change made in the list, not in a form. */
-  failure: SettingsFailure | null;
+  /** Of changes made in the list, not in a form, oldest first. */
+  failures: readonly PlacedFailure[];
   onReveal(path: string): void;
-  onDismiss(): void;
+  onDismiss(failure: PlacedFailure): void;
   onRetry(): void;
   /** Drawn once there is a list. */
   children: ReactNode;
 }
 
-export function SettingsTabFrame({ testId, what, read, supported, failure, onReveal, onDismiss, onRetry, children }: SettingsTabFrameProps) {
+export function SettingsTabFrame({ testId, what, read, supported, failures, onReveal, onDismiss, onRetry, children }: SettingsTabFrameProps) {
   const { data, error, loading } = read;
   const accessNote = data ? PROJECT_ACCESS_NOTE[data.context.project] : null;
   return (
@@ -369,7 +410,9 @@ export function SettingsTabFrame({ testId, what, read, supported, failure, onRev
           </p>
         </Notice>
       )}
-      {failure && <SettingsFailureNotice failure={failure} onReveal={onReveal} onDismiss={onDismiss} testId={`${testId}-failure`} />}
+      {failures.map((failure) => (
+        <SettingsFailureNotice key={failure.id} failure={failure} onReveal={onReveal} onDismiss={() => onDismiss(failure)} testId={`${testId}-failure`} />
+      ))}
       {data?.problems.map((p) => (
         <Notice
           key={`${p.code} ${p.path}`}
@@ -472,8 +515,8 @@ export interface PermissionsViewProps {
   data: RulesResponse;
   /** False: nothing can be added or removed. */
   editable: boolean;
-  /** A Remove that failed, drawn under its row (`row` is the row's remove key). */
-  rowFailure?: { row: string; notice: ReactNode } | null;
+  /** Removes that failed, each drawn under its row, by the row's remove key. */
+  rowFailures?: ReadonlyMap<string, ReactNode>;
   /** The open form, drawn under its own button. */
   form: "rule" | "folder" | null;
   ruleForm: ReactNode;
@@ -490,7 +533,7 @@ const folderIdentity = (f: FolderRow): string => JSON.stringify([f.source, f.pat
 export function PermissionsView(p: PermissionsViewProps) {
   const { rules, folders, managedOnly, problems } = p.data;
   const linked = linkedPaths(problems);
-  const failureAt = (key: string) => (p.rowFailure?.row === key ? p.rowFailure.notice : null);
+  const failureAt = (key: string) => p.rowFailures?.get(key) ?? null;
   const folderKeys = stableKeys(folders, folderIdentity);
   return (
     <>
@@ -707,10 +750,10 @@ export function PermissionsTab({ scope, overview, intent, onIntentDone }: Permis
 
   const form = editable ? slot.form : null;
   const rowKeys = new Set([...(data?.rules.map(ruleRemoveKey) ?? []), ...(data?.folders.map(folderRemoveKey) ?? [])]);
-  const { inForm, atRow, aboveList } = placeFailure(changes.failure, form, rowKeys);
+  const { inForm, atRow, aboveList } = placeFailures(changes.failures, form, rowKeys);
   const reveal = (path: string) => void revealPath(path);
   const closeForm = () => {
-    if (inForm) changes.clearFailure();
+    if (inForm) changes.dismiss(inForm);
     slot.close();
   };
   const add = (key: string, done: string, subject: ChangeSubject, run: () => Promise<ExtReply<ExtSettingsResult>>) => {
@@ -729,9 +772,9 @@ export function PermissionsTab({ scope, overview, intent, onIntentDone }: Permis
       what="rules and folders"
       read={read}
       supported={editable}
-      failure={aboveList}
+      failures={aboveList}
       onReveal={reveal}
-      onDismiss={changes.clearFailure}
+      onDismiss={changes.dismiss}
       onRetry={() => void read.reload()}
     >
       {data && (
@@ -740,11 +783,7 @@ export function PermissionsTab({ scope, overview, intent, onIntentDone }: Permis
           editable={editable}
           form={form?.kind ?? null}
           busy={changes.busy}
-          rowFailure={
-            atRow?.row === undefined
-              ? null
-              : { row: atRow.row, notice: <SettingsFailureNotice failure={atRow} onReveal={reveal} onDismiss={changes.clearFailure} testId={`${TEST_ID}-failure`} /> }
-          }
+          rowFailures={rowNotices(atRow, reveal, changes.dismiss, `${TEST_ID}-failure`)}
           onToggleForm={(kind, opener) => (form?.kind === kind ? closeForm() : slot.open({ kind }, opener))}
           onRemoveRule={(row) => {
             const { behavior, rule, source } = row;
@@ -779,6 +818,18 @@ export function PermissionsTab({ scope, overview, intent, onIntentDone }: Permis
         />
       )}
     </SettingsTabFrame>
+  );
+}
+
+/** The notices of the failures drawn under their rows, by the row's remove key. */
+export function rowNotices(
+  atRow: ReadonlyMap<string, PlacedFailure>,
+  onReveal: (path: string) => void,
+  onDismiss: (failure: PlacedFailure) => void,
+  testId: string,
+): ReadonlyMap<string, ReactNode> {
+  return new Map(
+    [...atRow].map(([row, failure]) => [row, <SettingsFailureNotice failure={failure} onReveal={onReveal} onDismiss={() => onDismiss(failure)} testId={testId} />]),
   );
 }
 

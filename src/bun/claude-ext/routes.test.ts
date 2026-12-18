@@ -53,7 +53,8 @@ function recorded(calls: Calls, real: Record<string, (...args: never[]) => unkno
   const method = (name: string) => (...args: unknown[]): unknown => {
     calls.push([name, ...args]);
     const fn = real[name] as ((...a: unknown[]) => unknown) | undefined;
-    return fn ? fn(...args) : { ok: true };
+    // An undo answers what the copy after it did (`CopyOutcome`): here, none followed.
+    return fn ? fn(...args) : name === "settings.undo" ? { copied: true, stacked: false, kept: [] } : { ok: true };
   };
   const top: Record<string, unknown> = {
     accountsOf: async (scope: { task: string } | { harness: string }) => {
@@ -216,6 +217,15 @@ describe("every route", () => {
     await r.ask("POST /claude-ext/settings/undo", { body: { backupId: "of-other" } });
     expect(r.gated).toEqual([["solo", "other"]]);
     expect(r.calls).toContainEqual(["propagate.afterChange", "other", { kind: "settings" }]);
+  });
+
+  test("an undo on a stack answers what the copy after it did, as every other change does (R2-S2)", async () => {
+    const kept = [{ harnessId: "backup", label: "Backup", kind: "setting", text: "MCP server files" }];
+    const answer = async (copy: object) => (await rig({ "settings.undo": async () => copy }).ask("POST /claude-ext/settings/undo", { body: { backupId: "b" } })).body;
+    expect(await answer({ copied: false, stacked: true, kept, note: "Saved on First." })).toEqual({ ok: true, mirrored: false, kept, note: "Saved on First." });
+    expect(await answer({ copied: true, stacked: true, kept: [] })).toEqual({ ok: true, mirrored: true });
+    // An account in no stack, or a repository's file: no copy follows, and nothing is said about one.
+    expect(await answer({ copied: true, stacked: false, kept: [] })).toEqual({ ok: true });
   });
 
   test("a removal says whether the person asked to remove the server where it is their own", async () => {
@@ -395,7 +405,8 @@ describe("the response budget", () => {
       const r = rig({ ...SHAPES, [name]: () => promise }, { budgetMs: 1 });
       const asked = await Promise.race([r.ask(route, { query, param, body }), Bun.sleep(1_000).then(() => null)]);
       expect(asked?.status, route).toBe(202);
-      resolve({ ok: true });
+      // An undo answers what its copy to the stack did.
+      resolve(route === "POST /claude-ext/settings/undo" ? { copied: true, stacked: false, kept: [] } : { ok: true });
       await until(async () => r.told.length > 0, 5_000, route);
       expect((await job(r, asked!.body.jobId)).body, route).toMatchObject({ state: "done" });
     }
