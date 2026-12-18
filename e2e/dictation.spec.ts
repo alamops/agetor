@@ -1123,6 +1123,84 @@ test.describe("delivery to a task", () => {
     // Nothing was lost to the "field closed" path.
     await expect(notice(page, "field was closed")).toHaveCount(0);
   });
+
+  test("Quote with voice: the selection is quoted into the send box and a recording starts there at once; its text lands after the quote", async ({ page, request, backend }) => {
+    const title = `dictation-quote-${randomUUID().slice(0, 8)}`;
+    const taskId = await createTask(request, backend, title);
+    await startTaskRest(backend, taskId);
+    setHelper(backend, { text: "why does this fail" });
+    // The fake Claude driver answers with this line (e2e/quote.spec.ts).
+    const reply = `fake response to: ${title}`;
+
+    await openApp(page, backend);
+    await openTask(page, title);
+    await expect(page.getByText(reply)).toBeVisible({ timeout: CONVERGE });
+    const field = sendField(page);
+    await expect(field).toHaveValue("");
+
+    // Select the reply's text node, as a drag would.
+    const found = await page.evaluate((needle) => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        if (!node.textContent?.includes(needle)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        return true;
+      }
+      return false;
+    }, reply);
+    expect(found).toBe(true);
+
+    const voice = page.locator("[data-quote-open]").getByTestId("quote-with-voice");
+    await expect(voice).toBeVisible();
+    await voice.click();
+    await expect(page.locator("[data-quote-open]")).toHaveCount(0);
+
+    // The quote is in, the box has focus, and a tap-mode recording runs on it with no click on the mic.
+    await expect(field).toHaveValue(`> ${reply}\n\n`);
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await expect(field).toBeFocused();
+    await page.waitForTimeout(700);
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
+
+    await stopTap(field);
+    await expect(field).toHaveValue(`> ${reply}\n\nwhy does this fail`, { timeout: CONVERGE });
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("Quote with voice is not offered while dictation is off", async ({ page, request, backend }) => {
+    const title = `dictation-quote-off-${randomUUID().slice(0, 8)}`;
+    const taskId = await createTask(request, backend, title);
+    await startTaskRest(backend, taskId);
+    const reply = `fake response to: ${title}`;
+
+    const off = await request.put(`${backend.apiBase}/dictation/settings`, { headers: auth(backend), data: { enabled: false } });
+    expect(off.ok(), `PUT /dictation/settings -> ${off.status()}`).toBeTruthy();
+    await installFakeMic(page);
+    await gotoApp(page, backend.bootBase);
+    await openTask(page, title);
+    await expect(micOf(sendField(page))).toHaveCount(0, { timeout: CONVERGE });
+    await expect(page.getByText(reply)).toBeVisible({ timeout: CONVERGE });
+    await page.evaluate((needle) => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        if (!node.textContent?.includes(needle)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        return;
+      }
+    }, reply);
+    await expect(page.locator("[data-quote-open]")).toBeVisible();
+    await expect(page.getByTestId("quote-with-voice")).toHaveCount(0);
+  });
 });
 
 // ---- S7: the switch, the New Task panel ----------------------------------------------------------------
