@@ -103,10 +103,10 @@ function readMdFrontmatterName(text: string): string | null {
  * serves live disk, a git ref, or a plugin's install dir.
  */
 /**
- * Bounds on the commands walk. A disk tree follows directory symlinks, so two
- * links back to their own folder (`a -> .`, `b -> .`) would make the walk grow
- * as 2^depth; the bounds keep that finite without dropping an ordinary
- * symlinked folder. Real command namespaces are one or two levels deep.
+ * Bounds on the commands walk. A disk tree follows directory symlinks, so links
+ * back to a folder the walk is inside (`a -> .`) are skipped by identity; the
+ * bounds are a backstop for anything else deep or wide. Real command
+ * namespaces are one or two levels deep.
  */
 export const COMMANDS_WALK_MAX_DEPTH = 8;
 export const COMMANDS_WALK_MAX_ENTRIES = 5000;
@@ -114,9 +114,16 @@ export const COMMANDS_WALK_MAX_ENTRIES = 5000;
 function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource): AvailableCommand[] {
   const out: AvailableCommand[] = [];
   let budget = COMMANDS_WALK_MAX_ENTRIES;
+  // The folders the walk is inside (by identity): a symlink back to one of them is a cycle and is skipped.
+  const ancestors = new Set<string>();
   const walk = (curRel: string, prefix: string, depth: number) => {
+    const key = tree.dirKey?.(curRel) ?? null;
+    if (key !== null) {
+      if (ancestors.has(key)) return;
+      ancestors.add(key);
+    }
     for (const entry of tree.list(curRel)) {
-      if (--budget < 0) return;
+      if (--budget < 0) break;
       const p = curRel ? `${curRel}/${entry.name}` : entry.name;
       if (entry.isDir) {
         if (depth < COMMANDS_WALK_MAX_DEPTH) walk(p, prefix + entry.name + ":", depth + 1);
@@ -130,6 +137,7 @@ function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource
         });
       }
     }
+    if (key !== null) ancestors.delete(key);
   };
   walk(relDir, "", 0);
   return out;

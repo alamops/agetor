@@ -20,6 +20,11 @@ export interface ProjectTree {
   list(relDir: string): ProjectTreeEntry[];
   /** UTF-8 text of a root-relative file, or null when absent/unreadable/not fetched. */
   read(relFile: string): string | null;
+  /**
+   * The identity of a root-relative dir (device and inode, symlinks followed), so a walk can spot a folder it is
+   * already inside. Only a disk tree can loop back on itself, so the others leave it out. null when absent.
+   */
+  dirKey?(relDir: string): string | null;
 }
 
 /** Strip any leading/trailing slashes so "", "/", "a/b/", "/a/b" all key consistently. */
@@ -36,6 +41,14 @@ function normalizeRel(rel: string): string {
  */
 export function diskProjectTree(root: string): ProjectTree {
   return {
+    dirKey(relDir: string): string | null {
+      try {
+        const st = statSync(path.join(root, normalizeRel(relDir)));
+        return st.isDirectory() ? `${st.dev}:${st.ino}` : null;
+      } catch {
+        return null;
+      }
+    },
     list(relDir: string): ProjectTreeEntry[] {
       const dir = path.join(root, normalizeRel(relDir));
       let entries;

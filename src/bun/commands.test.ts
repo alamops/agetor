@@ -57,20 +57,21 @@ test.skipIf(process.platform === "win32")("a commands folder whose symlinks loop
   const project = mkdtempSync(path.join(tmpRoot, "proj-loop-"));
   const cmds = path.join(project, ".claude", "commands");
   writeCmd(cmds, "top.md", "top");
-  // Two links back to the folder itself: unbounded, the walk would grow as 2^depth.
-  symlinkSync(".", path.join(cmds, "a"));
-  symlinkSync(".", path.join(cmds, "b"));
+  // Links back to the folder itself: unbounded, the walk would grow as 3^depth.
+  for (const name of ["a", "b", "c"]) symlinkSync(".", path.join(cmds, name));
+  // Listed after the loops, so a walk the loops exhausted would miss it.
   const shared = path.join(project, "shared-cmds");
   writeCmd(shared, "linked.md", "linked");
-  symlinkSync(shared, path.join(cmds, "team"));
+  symlinkSync(shared, path.join(cmds, "zz-team"));
 
   const started = performance.now();
   const all = await listAvailableCommands({ agent: "claude-code", workdir: project });
   expect(performance.now() - started).toBeLessThan(5000);
   const names = all.filter((c) => c.source === "project").map((c) => c.name);
   expect(names).toContain("/top");
-  expect(names).toContain("/team:linked");
-  expect(names.length).toBeLessThan(6000);
+  expect(names).toContain("/zz-team:linked");
+  // Each loop is skipped at its first step, so the only commands are the real ones.
+  expect(names.sort()).toEqual(["/top", "/zz-team:linked"]);
 });
 
 test("discovers project-level claude-code skills via SKILL.md", async () => {
