@@ -1406,8 +1406,16 @@ function RunPanelBody({
    *  the route's `throughEventId`, which covers the saved rows of a replay
    *  still arriving (`rebuilt-mask.ts`). */
   const installRebuild = (sessionId: string, rebuiltEvents: RunEvent[], boundary: number, throughDbId: number | undefined): boolean => {
-    const snapshot = { maxLiveEventIdAtSnapshot: boundary, throughDbId: typeof throughDbId === "number" ? throughDbId : null };
-    const masked = new Set(runsRef.current.filter((r) => r.claudeSessionId === sessionId).map((r) => r.id));
+    const maskedRuns = runsRef.current.filter((r) => r.claudeSessionId === sessionId);
+    const masked = new Set(maskedRuns.map((r) => r.id));
+    // A running run can save a row (its user echo) before its line reaches the
+    // transcript, so `throughDbId` covers only a session with no run in flight
+    // (the auto-rebuild's case); a manual rebuild mid-run keeps the arrival rule.
+    const settled = maskedRuns.every((r) => r.status !== "running");
+    const snapshot = {
+      maxLiveEventIdAtSnapshot: boundary,
+      throughDbId: settled && typeof throughDbId === "number" ? throughDbId : null,
+    };
     if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
     const next = { sessionId, events: rebuiltEvents, ...snapshot };
     setRebuilt(next);
@@ -2115,6 +2123,12 @@ function RunPanelBody({
           const next = [...mapped, ...eventsRef.current];
           eventsRef.current = next;
           setEvents(next);
+          // A JSONL snapshot stands in for every main row of its runs, so it
+          // would hide the older rows just fetched: show the stored rows instead.
+          if (rebuiltMaskRef.current && mapped.some((ev) => !ev.subagentId && rebuiltMaskRef.current!.runIds.has(ev.runId))) {
+            clearRebuilt();
+            setRebuildNote(null);
+          }
         }
         setEarliestId(page.earliestId);
         setHasMoreEarlier(page.hasMore);
