@@ -6,8 +6,8 @@
 | Source | the task text; `docs/plans/claude-mcp-plugins-parity-investigation.md`; the owner's grill record (kept out of git, cited below as `owner (grill) D<n>`) |
 | Flags | none |
 | Gates | grilled (33 owner decisions); self-checked by two independent readers (§10); four planner decisions on a trust boundary are unratified (§8, U1–U4); approved by the owner handing the plan over for execution ("apply all changes with no follow ups"); U1–U4 were not ruled on one by one and are built as written; later changes by the executor are in §11 and are unratified |
-| Status | built, with two review fix rounds after it (§11.5, §11.6); what differs from the plan is in §11 (executor changes E1 to E36, and U1 to U4 of §8 as written: none of them approved by the owner yet). The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
-| Branch | `fix/agetor-configure-mcp-plugins-connectors` (the pipeline's own branch, at `main` 42aaa33e, with PR #342's head `4888bd2a` merged in; owner (grill) D22) |
+| Status | built, with three review fix rounds after it (§11.5 to §11.7) and `main` (`12ad5f07`) merged in; what differs from the plan is in §11 (executor changes E1 to E39, and U1 to U4 of §8 as written: none of them approved by the owner yet). The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
+| Branch | `fix/agetor-configure-mcp-plugins-connectors` (the pipeline's own branch, at `main` 42aaa33e, with PR #342's head `4888bd2a` merged in; owner (grill) D22; `main` 12ad5f07 merged on 2026-12-18, O8) |
 | Base SHA | `df11fbb9` |
 
 Every `file:line` below was read at `10a894b8` (PR #342's head). Client, ticket and account names are left out on purpose: "plugin X" is a marketplace plugin with an HTTP MCP server and "connector X" is the claude.ai connector for the same service.
@@ -1474,4 +1474,53 @@ Docs (R2-S21) and §3.6 and §3.16 above (R2-S22) were corrected.
 - `typecheck` and `lint:async` are clean. `test:scripts`: 259 tests, 0 fail, 37 skipped. `test:remote-protocol`: 134 pass.
 - `scripts/test-ci.ts`: 940 files, 22193 pass, 0 fail, 80 skipped. `host/lifecycle.it.test.ts` passed this time.
 - e2e, every spec, Chromium and WebKit, 5 workers: 934 pass, 22 fail, 25 not run after a failure, 1 skipped (`board-delta-push`, skipped before this build). The machine's load reached about 125. The 15 files with a failure, run again whole with 2 workers: 187 pass, 1 fail. That one, `claude-ask-queued-send`, then passed six of six alone. It is the flake recorded in wave 8 on the untouched base too, and this round does not touch the queued-message code. So every test of the suite but the skipped one passed at least once.
+- Not run: `bun run test:win` (no Windows machine), and the owner's live checks L1 to L7.
+
+### 11.7 Fix round 3 and the merge with `main` (review of `cfe22fce`)
+
+The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-3.md` (3 must-fix, 16 should-fix and nits). The finding map, its sibling sites, gate tables and the status of each finding are in `fix-map-3.md` beside it. `docs/architecture/claude-extensions.md` is the contract.
+
+**Owner decisions (2026-12-18).**
+
+- O7: taking back (undo, remove, switch on again, uninstall) something that had replaced a backup account's own entry gives that account **its own saved entry back**, and the answer says so (R3-M2).
+- O8: `origin/main` (`12ad5f07`) is merged into the branch in this step, as its own merge commit after the fixes. Nothing is pushed.
+- O9: an unquoted Windows network path (`\\server\share\…`) in a pasted command keeps its backslashes. Nothing else in the paste rules changes.
+- O10: a harness-stack swap stays as it is: it cannot ask, and it replaces a backup's held entry (Known limits).
+
+**What changed.**
+
+- **A copy never switches on what it does not bring (R3-M1).** A plugin's switch and a marketplace's declaration reach a backup with their record and files, or are left out and named.
+- **Taking a change back on a stack (R3-M2, O7).** The mirror gives back a backup's own saved entry when the first account's goes, and an undo does so also where the first account had another value before the change. A value the mirror wrote is no longer called the backup's own.
+- **Fewer and truer questions on a stack (R3-S1, S2, S3).** A partly merged value is asked about only when a part of the account's own would be lost. Registry deletions are predicted. A change of one plugin leaves every account's `plugins/data` alone.
+- **`claude mcp` commands that outlive their core (R3-S4 to S6).** An edit, a Remove or an Add waits for an earlier command of that server, ends it through `endVerified`, or carries it on or refuses when it cannot tell. A plain Remove and Add leave a trace too. A sign-in does not start on what could not be compared later.
+- **The note about kept secrets (R3-S7, S8, S9).** A shell's options after `-c`, a launcher behind a wrapper's own words, and a quoted command line count. A version or a person's email no longer reads as an address, and "now starts another program" is said only under a known launcher.
+- **Discovery and hooks (R3-M3, S10).** A task not started yet is offered what its worktree's top level will have. The Hooks tab takes the file that wins from the one order of settings files, measured for `disableAllHooks` on `claude` 2.1.352 without a prompt.
+- **One undo for a switch in two files (R3-S11).** Both files go back, or neither.
+- **The window (R3-S12, S13, S14).** Tab stops only at what is rendered, a question stays above dialogs that open or are raised under it, and a list that did not come, came in part, or belongs to a session without MCP servers never sends a manager command to Claude.
+
+**Records an earlier version wrote (found in the re-review).** Released versions renew a mirrored key's recorded hash over whatever the value holds, a backup's own additions included. The first copy by this build would have taken those additions for the stack's and removed them. The mirror now also records hashes of the parts it wrote. A record without them is compared once with the first account and the saved original, and what neither has stays. Three rules follow, chosen by the executor and **not approved by the owner yet**:
+
+- E37: a part, or a skill switch, that the first account dropped between the last copy by an earlier version and the first one by this build stays on the backup, since it cannot be told from the backup's own addition.
+- E38: where the first account and the saved original both have such a part with other values than the one in place, the one in place counts as the stack's and is replaced.
+- E39: where there is no saved original and an option's value is no longer the first account's, it is asked about and saved as the backup's own, although it may be an old value of the stack. The safe side, once per upgrade; `harness-stacks.md` (Known limitations) says what follows, and what going back to an earlier version and forward again can leave behind.
+
+**Re-review inside the round.** Three independent readers checked the fixes. The mirror took three rounds: the first lost a part a backup had added itself at the second copy, and the second still did so for records of an earlier version. Every defect was fixed with a test seen red first. The last mirror code was compared with a model over random edits, copies, undo and Restore. The second rounds of the journal, the parser and the window were read again too.
+
+**The merge with `main` (`12ad5f07`).** A merge commit of its own. What needed more than choosing a side:
+
+- `main` has a task's "stopping" gate, which could leave a message of a session restart waiting: `restartClaudeSession` looks at the queue again at every exit.
+- `main` gives Git the AgetorGit permission only inside a request of the app. The answers Git gives the manager (session folders, the repository key, approvals, requests that share a read) are kept apart per permission, and the lookup for a task not started yet runs under its caller's.
+- `main` removed the setting for how long idle sessions stay: they stay until their task is in Done. The tests of held idle sessions move the task to Done instead.
+- `main`'s new run panel keeps the extensions button on every tab and the notice on the Conversation tab; its **Waiting for you** bar leads to a request of a server too.
+- New known limit: work outside a request has no AgetorGit permission, so on a macOS-protected or removable volume the launch hold can fail to name the repository and the session starts without MCP servers.
+
+**Left as it is (Known limits in the contract).** The swap (O10); undoing "off" then "on" does not bring a backup's own switch back; a backup's own skill folder or `CLAUDE.md` comes back through Restore only; a wrapper with no known launcher gives no note; a `.agetor-tmp-<uuid>` folder can stay in a repository after a crash.
+
+**Test repairs outside the findings.** Two tests of `main` failed now and then, and neither points at a product defect: `server-db-routes.test.ts` read the count of active runs while a start still held its claim (it counts twice then), and `codex-limit.test.ts` failed every day between 15:00 and 16:00 UTC, the hour after the "3:00 PM" in its text. `lifecycle.it` "Stop one tab x A command moved to the background", recorded in several waves as failing on the base too, is neither flaky nor broken: it fails where `BASH_DEFAULT_TIMEOUT_MS` is inherited from a session Agetor started, and passes without it.
+
+**Gate of the round (merged tree).**
+
+- `typecheck` and `lint:async` are clean. `test:scripts`: 231 pass, 37 skipped. `test:remote-protocol`: 134 pass.
+- `scripts/test-ci.ts`, 955 files: 22865 pass, 0 fail, 80 skipped, at `58151578`, the last commit that changes code or tests.
+- e2e, every spec, Chromium and WebKit, 4 workers (987 tests, at `cf7389dc`): 974 pass, 6 fail, 4 not run after a failure, 3 skipped by their own condition. The machine was under a heavy load of macOS's own services (up to 540), so the failures were run again. 982 of the 984 that run have passed on this commit. The other two fail in the same way, three of three, on `main` at `12ad5f07`: `harness-auto-enable.spec.ts` (its toast is not seen) and the light case of `stop-subagent.spec.ts` "a tab is stopped alone" on WebKit (the strip is wider than the panel).
 - Not run: `bun run test:win` (no Windows machine), and the owner's live checks L1 to L7.
