@@ -87,7 +87,7 @@ test("a message that holds text a button inserted is not sent as typed", async (
       return;
     }
   });
-  await page.getByRole("button", { name: /Quote/ }).click();
+  await page.getByRole("button", { name: "Quote", exact: true }).click();
   await expect(box).toHaveValue(/^> .*fake response to: typed after clearing/);
   await expect(box).toBeFocused();
   await box.press("ControlOrMeta+ArrowDown");
