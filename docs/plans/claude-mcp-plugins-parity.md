@@ -1424,3 +1424,20 @@ The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review.md` and th
 - **A skill import.** The shown text comes from the hashed bytes.
 - **The atomic write.** It re-checks the target right before a rename that does not follow a link (`mv -h` on macOS, `mv -T` on Linux).
 - **The "needs a sign-in" strip** counts only servers with an `oauth` block.
+
+**The third re-review** (of the wave-3 fixes) found no must-fix and three should-fixes, all fixed:
+- a Remove during boot recovery was undone; the start now re-checks the file under the account's lock;
+- the CLI printed a secret typed in a new command line; it now prints only from the masked definition;
+- launchers were missed (`uv`, `pnpm`/`yarn dlx`, `npm exec`, `env`).
+
+The e2e run then found a regression: another version of the same package or image counted as another program. It now counts as the same program.
+
+**Gate of the round (commits `4088bc3f`, `0ff89a8d`):**
+- `typecheck` and `lint:async` are clean. `test:scripts` passes 222 (37 skipped); `test:remote-protocol` passes 134.
+- `scripts/test-ci.ts`: 174 of 176 units green.
+  - The batch holding `server-db-routes.test.ts` failed because the new discovery test deleted the shared database folder. That was fixed in `0ff89a8d`, and the batch then passed 275/0.
+  - `host/lifecycle.it.test.ts` 7.2 "Stop one tab x a command moved to the background" also fails at `5fcab831`: pre-existing.
+- e2e (claude-ext-*, quit-choices, run-panel-header, task-card-bounds, dictation): 241 of 244.
+  - E2.2 (×2) was the version regression; after the fix, account and quit-choices pass 40/40, and layout, slash and task pass 48/48.
+  - The dictation R7-M1 row 3 on WebKit passes alone.
+- `scripts/claude-ext-facts.ts` on the stub gives 20 cases as recorded. The script now also knows the repository's stub by its path, so X7 and F29 are skipped there.
