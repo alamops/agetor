@@ -251,19 +251,13 @@ async function probeJson(
   const proc = startProbe([bin, ...args], merged, note);
   if (!proc) return null;
 
-  const timer = setTimeout(() => {
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-
-  try {
+  // The deadline covers the read too: a descendant holding stdout open would
+  // otherwise keep the read, and every status check waiting on it, pending.
+  return withProbeDeadline(proc, async () => {
     const code = await proc.exited;
     if (code !== 0) return null;
     return await new Response(proc.stdout).text();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 /**
@@ -948,10 +942,11 @@ async function getCachedOpencodeAuth(
   path: string,
   env: Record<string, string>,
   version: Promise<string | null>,
+  opts?: { freshAuth?: boolean },
 ): Promise<AuthProbeResult> {
   const key = `${harness.id}:${path}:${JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))}`;
   const cached = authCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  if (!opts?.freshAuth && cached && cached.expiresAt > Date.now()) return cached.value;
   const value = await probeOpencodeAuth(path, env, version);
   authCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
@@ -1108,7 +1103,7 @@ export async function checkHarness(
   const versionProbe = getCachedVersion(harness, path, env, {
     fresh: opts?.freshAuth === true || opts?.freshVersion === true || cannotStart.has(startKey(harness, path, env)),
   });
-  const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe) : null;
+  const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe, opts) : null;
   const version = await versionProbe;
 
   // fx-only pre-flight auth state. `available: true` regardless — the binary

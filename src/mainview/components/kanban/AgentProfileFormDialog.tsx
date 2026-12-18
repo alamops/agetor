@@ -288,10 +288,11 @@ function AgentProfileFormBody({
     };
   }, []);
 
-  // Also wait for the pickers to load: until then they hold placeholder
-  // values, not the user's default harness, and a starter's prefilled name
-  // would otherwise let Save persist them.
-  const disabled = saving || !form.name.trim() || launch.loading;
+  // Also wait for the pickers to load, and stay off if loading failed: until
+  // they load they hold placeholder values, not the user's default harness
+  // (or the profile's own), and a starter's prefilled name would otherwise
+  // let Save persist them.
+  const disabled = saving || !form.name.trim() || launch.loading || launch.loadError !== null;
 
   // The fieldset below is inert while a save is in flight, but a transcript that
   // was already being transcribed is still delivered into the Instructions box,
@@ -408,6 +409,12 @@ function AgentProfileFormBody({
         </label>
       )}
       </fieldset>
+
+      {!launch.loading && launch.loadError && (
+        <Notice tone="danger" data-testid="agent-profile-form-load-error">
+          Couldn't load your harnesses: {launch.loadError}. Close this form and open it again to retry.
+        </Notice>
+      )}
 
       {saveError && (
         <Notice tone="danger" data-testid="agent-profile-form-error">

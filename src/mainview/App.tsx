@@ -813,9 +813,17 @@ function AppInner() {
     (): Promise<Task[] | null> => taskDeltaRef.current!.refresh(),
     [],
   );
+  // Harness fetches overlap (the 2 s poll, a refocus, onboarding's Check
+  // again): a response older than one already applied is dropped, so a slow
+  // cached poll can't put back a sign-in state a fresh check just cleared.
+  const harnessFetchSeqRef = useRef(0);
+  const harnessAppliedSeqRef = useRef(0);
   const refreshAgents = useCallback(async (opts?: { fresh?: boolean }) => {
+    const seq = ++harnessFetchSeqRef.current;
     try {
       const payload = await api.listHarnesses(opts);
+      if (seq < harnessAppliedSeqRef.current) return;
+      harnessAppliedSeqRef.current = seq;
       setHarnesses((prev) => reconcileById(prev, payload.harnesses, (h) => h.id));
       // Reconcile by id like tasks/harnesses: TaskCard's memo and every
       // Column's stack prop depend on an unchanged array staying

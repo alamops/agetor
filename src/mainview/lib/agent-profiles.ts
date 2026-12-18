@@ -43,6 +43,7 @@ async function fetchProfiles(): Promise<void> {
     lastError = null;
     loaded = true;
   } catch (err) {
+    if (seq !== fetchSeq) return;
     lastError = err instanceof Error ? err.message : String(err);
   } finally {
     if (inFlight === promise) inFlight = null;
