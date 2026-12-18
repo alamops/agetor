@@ -136,7 +136,7 @@ function isSpaceToggle(e: KeyboardEvent): boolean {
   return e.key === " " && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeKey(e);
 }
 
-const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn"]);
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "NumLock", "ScrollLock", "Fn"]);
 
 const KINDS: readonly DictationFieldKind[] = ["prose", "title", "search"];
 
