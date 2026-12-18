@@ -1141,8 +1141,17 @@ function RunPanelBody({
   const [searchOpen, setSearchOpen] = useState(false);
   // The panel's tab (Conversation, Changes, Terminal, Runs, Details) and the
   // transcript's "Jump to latest" button. Both per task: reset lines in the
-  // `[task.id]` effect.
-  const [panelTab, setPanelTab] = useState<TaskPanelTab>("conversation");
+  // `[task.id]` effect. The tab is also tagged with its task, so the first
+  // render after a switch is already on Conversation: a Changes tab left
+  // open must not mount (and read the diff) for the next task ahead of its
+  // event stream.
+  const panelTabTaskRef = useRef(task.id);
+  panelTabTaskRef.current = task.id;
+  const [panelTabState, setPanelTabState] = useState<{ taskId: string; tab: TaskPanelTab }>({ taskId: task.id, tab: "conversation" });
+  const panelTab: TaskPanelTab = panelTabState.taskId === task.id ? panelTabState.tab : "conversation";
+  const setPanelTab = useCallback((tab: TaskPanelTab) => {
+    setPanelTabState({ taskId: panelTabTaskRef.current, tab });
+  }, []);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   // Run pressed in the header: tagged with the task id it was pressed for,
   // so a task switch mid-start leaves no other task's button disabled.
@@ -2118,6 +2127,9 @@ function RunPanelBody({
     // The task id alone isn't enough: a `snapshotRequired` reconnect
     // replaces the window under the same task — see `historyGenRef`.
     const sentGen = historyGenRef.current;
+    // Taken now as well: if another panel tab is shown when the page lands,
+    // the log is display:none and reads 0 for both.
+    const sentScroll = el ? { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop } : null;
     setLoadingEarlier(true);
     void api.fetchTaskEventsPage(sentTaskId, earliestId)
       .then((page) => {
@@ -2143,7 +2155,9 @@ function RunPanelBody({
             return { ...ev, id: prevEventIdRef.current--, dbId: ev.id };
           });
           if (el) {
-            scrollRestoreRef.current = { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop };
+            scrollRestoreRef.current = el.getClientRects().length > 0
+              ? { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop }
+              : sentScroll;
           }
           const next = [...mapped, ...eventsRef.current];
           eventsRef.current = next;
@@ -2170,6 +2184,16 @@ function RunPanelBody({
       });
   }, [task.id, earliestId, hasMoreEarlier, loadingEarlier]);
 
+  // A restore still pending from another task (its page landed while another
+  // panel tab hid the log) must not move the next task's transcript.
+  // Declared before the restore effect so it runs first on the switch commit.
+  const scrollRestoreTaskRef = useRef(task.id);
+  useLayoutEffect(() => {
+    if (scrollRestoreTaskRef.current === task.id) return;
+    scrollRestoreTaskRef.current = task.id;
+    scrollRestoreRef.current = null;
+  }, [task.id]);
+
   // Restores scroll position after "Load earlier" prepends older events above
   // the current viewport — without this the browser leaves `scrollTop`
   // unchanged, which visually yanks the previously-visible content down by
@@ -2180,8 +2204,11 @@ function RunPanelBody({
   useLayoutEffect(() => {
     const pending = scrollRestoreRef.current;
     if (!pending) return;
-    scrollRestoreRef.current = null;
     const el = logRef.current;
+    // A hidden log (another panel tab shown) has no layout: keep the
+    // restore for the commit that shows the Conversation pane again.
+    if (el && el.getClientRects().length === 0) return;
+    scrollRestoreRef.current = null;
     if (!el) return;
     const delta = el.scrollHeight - pending.prevScrollHeight;
     el.scrollTop = pending.prevScrollTop + delta;

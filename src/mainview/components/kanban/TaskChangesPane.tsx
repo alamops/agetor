@@ -98,7 +98,11 @@ export function TaskChangesPane({
 
   const files = diff?.files ?? [];
   const totals = diffTotals(files);
-  const lines = gitStateLines(gitStatus);
+  // Until the task has its own checkout, the git status reads the source
+  // repository, not the task's work: say nothing about it here then.
+  const entry = repo ? task.repositories?.find((r) => r.name === repo) : undefined;
+  const checkoutReady = task.isolation !== "worktree" || Boolean(entry ? (entry.worktreePath ?? task.worktreePath) : task.worktreePath);
+  const lines = checkoutReady ? gitStateLines(gitStatus) : [];
 
   return (
     <div
