@@ -242,7 +242,6 @@ export const parseDraft = (raw: unknown): TaskDraft | null => {
       references: sanitizeRefs((parsed as { references?: unknown }).references),
       ...((parsed as { inserted?: unknown }).inserted === true ? { inserted: true as const } : {}),
     };
-    if (!draft.text.trim()) delete draft.inserted;
     if (!draft.text.trim() && draft.references.length === 0) return null;
     return draft;
   } catch { return null; }

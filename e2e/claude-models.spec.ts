@@ -145,7 +145,7 @@ test.describe("Claude Code model catalog from the CLI", () => {
       await expect(page.locator("span.font-mono", { hasText: /^Opus 6( · .*)?$/ }).first()).toBeVisible();
       await card.click();
       const panel = runPanel(page);
-      await panel.getByText("Task details", { exact: true }).click();
+      await panel.getByRole("tab", { name: "Details" }).click();
       const panelModel = panel.locator("select").filter({ has: page.locator('option[value="opus-6"]') }).first();
       await expect(panelModel).toHaveValue("opus-6");
       await expect(panelModel.locator("option:checked")).toHaveText("Opus 6");

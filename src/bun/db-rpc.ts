@@ -145,6 +145,16 @@ export interface DbRpc {
   onRevChanged(cb: (rev: number) => void): () => void;
   /** The highest `task_rev_meta.rev` seen so far (0 before any reply). */
   currentRev(): number;
+  /** Requests not yet answered and how long the oldest has waited, in ms. The
+   *  global event stream's heartbeat carries it, so the webview can tell a
+   *  database backlog from a core that stopped answering. Always zero in
+   *  in-process mode (a query there blocks the caller, not a queue). */
+  backlog(): DbBacklog;
+}
+
+export interface DbBacklog {
+  requests: number;
+  oldestMs: number;
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
@@ -170,11 +180,90 @@ interface Waiter {
   request: { kind: "call" | "op"; module?: string; method?: string; name?: string; args: readonly unknown[] } | null;
   resolve(value: unknown): void;
   reject(err: Error): void;
+  /** `performance.now()` when the caller made the request. */
+  queuedAt: number;
 }
 
 interface Pending {
   resolve(value: unknown): void;
   reject(err: Error): void;
+  /** `tasks.list` / `op:tasks.changedSince`, for the slow round-trip report. */
+  name: string;
+  /** `performance.now()` when the caller made the request (before any wait
+   *  for the worker to be ready). */
+  queuedAt: number;
+  /** Requests already posted and not yet answered when this one was posted. */
+  ahead: number;
+}
+
+/** A request whose answer took the database at least this long (waiting behind
+ *  earlier requests, then running) is reported: the caller, often an HTTP route
+ *  the webview is waiting on, sat on the database worker for that long. */
+export const SLOW_DB_ROUNDTRIP_MS = 1000;
+/** After one report, further slow round trips are counted for this long and
+ *  summarized in one line, so a backlog of fifty queued requests is two lines,
+ *  not fifty. */
+export const SLOW_DB_REPORT_WINDOW_MS = 10_000;
+
+export interface SlowRoundTrip {
+  name: string;
+  /** From the caller's request to the main thread reading the reply. */
+  totalMs: number;
+  /** The end of `totalMs`: the reply was ready and the main thread had not read
+   *  it yet. A busy main thread is the event-loop-lag monitor's to report; it
+   *  never makes a request count as a slow one here. */
+  unreadMs: number;
+  /** Time the worker spent running it; the rest was queueing and cloning. */
+  ranMs: number | null;
+  ahead: number;
+}
+
+/** Collapses slow database round trips into at most two lines per window: the
+ *  first one as it happens, then a count and the worst of the rest. */
+export function createSlowRoundTripReporter(opts: {
+  log: (line: string) => void;
+  thresholdMs?: number;
+  windowMs?: number;
+  setTimer?: (fn: () => void, ms: number) => { unref?: () => void };
+}): { note(rt: SlowRoundTrip): void } {
+  const threshold = opts.thresholdMs ?? SLOW_DB_ROUNDTRIP_MS;
+  const windowMs = opts.windowMs ?? SLOW_DB_REPORT_WINDOW_MS;
+  const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  let open = false;
+  let more = 0;
+  let worst: SlowRoundTrip | null = null;
+  const answeredMs = (rt: SlowRoundTrip): number => rt.totalMs - rt.unreadMs;
+  const describe = (rt: SlowRoundTrip): string => {
+    const ran = rt.ranMs === null ? "" : `, ran ${rt.ranMs} ms`;
+    const unread = Math.round(rt.unreadMs) > 0 ? `, read ${Math.round(rt.unreadMs)} ms later` : "";
+    return `${rt.name} answered after ${Math.round(answeredMs(rt))} ms (${rt.ahead} ahead of it${ran}${unread})`;
+  };
+  return {
+    note(rt) {
+      if (answeredMs(rt) < threshold) return;
+      if (!open) {
+        open = true;
+        opts.log(`[agetor:db-rpc] slow database round trip: ${describe(rt)}`);
+        const timer = setTimer(() => {
+          open = false;
+          if (more > 0 && worst) {
+            opts.log(`[agetor:db-rpc] ${more} more slow database round trip(s) in ${windowMs / 1000} s; worst: ${describe(worst)}`);
+          }
+          more = 0;
+          worst = null;
+        }, windowMs);
+        timer.unref?.();
+        return;
+      }
+      more++;
+      if (!worst || answeredMs(rt) > answeredMs(worst)) worst = rt;
+    },
+  };
+}
+
+function requestName(request: NonNullable<Waiter["request"]>): string {
+  if (request.kind === "op") return `op:${request.name ?? "?"}`;
+  return `${request.module ?? "?"}.${request.method ?? "?"}`;
 }
 
 function toError(e: unknown): Error {
@@ -304,6 +393,7 @@ function inProcessClient(base: Base, noteRev: (rev: number) => void): DbRpc {
   return {
     ...base,
     dbReady: async () => { await load(); },
+    backlog: () => ({ requests: 0, oldestMs: 0 }),
     call: (module, method, args) => run({ kind: "call", module, method, args }),
     op: (name, args) => run({ kind: "op", name, args }) as Promise<never>,
     // The db.ts singleton is shared by the whole process, so closing it is not
@@ -354,6 +444,7 @@ function workerClient(
   let refusal: string | null = null;
   /** Set while `closeDb` waits for the worker's `{ closed: true }`. */
   let closeAck: (() => void) | null = null;
+  const slowReporter = createSlowRoundTripReporter({ log: (line) => console.warn(line) });
 
   function crashesInWindow(): number {
     const cutoff = now() - windowMs;
@@ -381,7 +472,13 @@ function workerClient(
 
   function post(w: CoreWorkerLike, waiter: Waiter): void {
     const id = ++seq;
-    pending.set(id, { resolve: waiter.resolve, reject: waiter.reject });
+    pending.set(id, {
+      resolve: waiter.resolve,
+      reject: waiter.reject,
+      name: waiter.request ? requestName(waiter.request) : "ready",
+      queuedAt: waiter.queuedAt,
+      ahead: pending.size,
+    });
     try {
       w.postMessage({ id, ...waiter.request });
     } catch (e) {
@@ -478,6 +575,15 @@ function workerClient(
     const p = pending.get(reply.id);
     if (!p) return;
     pending.delete(reply.id);
+    const totalMs = performance.now() - p.queuedAt;
+    slowReporter.note({
+      name: p.name,
+      totalMs,
+      // Clamped: the wall clock may have been set back or forward in between.
+      unreadMs: typeof reply.doneAt === "number" ? Math.min(totalMs, Math.max(0, Date.now() - reply.doneAt)) : 0,
+      ranMs: typeof reply.ms === "number" ? reply.ms : null,
+      ahead: p.ahead,
+    });
     noteRev(reply.rev);
     if (reply.ok) p.resolve(reply.result);
     else p.reject(reconstructDbError(reply.error));
@@ -523,7 +629,7 @@ function workerClient(
           return;
         }
       }
-      const waiter: Waiter = { request, resolve, reject };
+      const waiter: Waiter = { request, resolve, reject, queuedAt: performance.now() };
       // Posting directly is only FIFO-safe when nothing is waiting ahead of us.
       if (ready && waiting.length === 0 && worker) {
         if (request === null) resolve(undefined);
@@ -537,6 +643,13 @@ function workerClient(
   return {
     ...base,
     dbReady: async () => { await enqueue(null); },
+    backlog: () => {
+      let oldest = Number.POSITIVE_INFINITY;
+      for (const p of pending.values()) if (p.queuedAt < oldest) oldest = p.queuedAt;
+      for (const w of waiting) if (w.request !== null && w.queuedAt < oldest) oldest = w.queuedAt;
+      const requests = pending.size + waiting.filter((w) => w.request !== null).length;
+      return { requests, oldestMs: requests === 0 ? 0 : Math.max(0, Math.round(performance.now() - oldest)) };
+    },
     call: (module, method, args) => enqueue({ kind: "call", module, method, args }),
     op: (name, args) => enqueue({ kind: "op", name, args }) as Promise<never>,
     async closeDb({ timeoutMs = DEFAULT_CLOSE_TIMEOUT_MS } = {}): Promise<void> {

@@ -6,6 +6,7 @@
 #   - native (the dictation helper build, `test:scripts` and the Swift keyhelper `selftest-vectors`) runs on 1 `macos-15` runner.
 #   - the Windows cross-platform gate (`bun run test:win`, which includes the agent host and terminal tests) runs on `windows-latest`
 #     with the Bun version the Windows app bundles (`WINDOWS_BUN_VERSION`, scripts/build-channel.ts); a step fails if the two drift.
+#   - the Linux platform gate (`bun run test:linux`, the same host and terminal tests plus the Linux-specific ones) runs on `ubuntu-latest`.
 #   - `src/` unit & integration tests run natively on 4 weighted `macos-15` shards (5 macOS jobs total =
 #     zero queueing under GitHub's 5-macOS concurrency limit), with 3 parallel `bun test` worker processes
 #     per shard and a 240 s per-unit watchdog (`scripts/test-ci.ts`).
@@ -255,13 +256,37 @@ jobs:
       - name: Windows cross-platform gate (host, terminal and platform tests)
         run: bun run test:win
 
+  linux-test:
+    name: linux (test:linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The version the Linux app bundles, as on Windows (the release builds use the same Bun).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Linux platform gate (host, terminal, reveal, path gate and platform tests)
+        run: bun run test:linux
+
   # Required status check aggregator: branch protection pins `check`.
   check:
     name: check
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [typecheck, lint, remote-protocol, native, test, windows-test]
+    needs: [typecheck, lint, remote-protocol, native, test, windows-test, linux-test]
     steps:
       - name: Verify all CI jobs passed
         env:
@@ -271,6 +296,7 @@ jobs:
           R_NATIVE: ${{ needs.native.result }}
           R_TEST: ${{ needs.test.result }}
           R_WINDOWS: ${{ needs.windows-test.result }}
+          R_LINUX: ${{ needs.linux-test.result }}
         run: |
           echo "typecheck:       $R_TYPECHECK"
           echo "lint:async:      $R_LINT"
@@ -278,7 +304,8 @@ jobs:
           echo "native:          $R_NATIVE"
           echo "test:            $R_TEST"
           echo "windows-test:    $R_WINDOWS"
-          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_NATIVE" "$R_TEST" "$R_WINDOWS"; do
+          echo "linux-test:      $R_LINUX"
+          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_NATIVE" "$R_TEST" "$R_WINDOWS" "$R_LINUX"; do
             if [ "$r" != "success" ]; then
               echo "::error::One or more CI jobs did not succeed"
               exit 1

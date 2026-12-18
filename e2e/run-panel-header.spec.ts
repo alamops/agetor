@@ -335,6 +335,35 @@ test.describe("extensions manager entry points", () => {
     await expect(panel.getByTestId("extension-picker-trigger")).toBeFocused();
   });
 
+  test("what the extensions need is told on every tab, and a server's request leads back to its form", async ({ page, request, backend }) => {
+    const answers: ManagerAnswers = { overview: { ...OVERVIEW, session: "live", pending: [PENDING] } };
+    await answerManagerRoutes(page, backend, answers);
+    const task = await createTask(request, backend, "claude-code");
+    await gotoApp(page, backend.bootBase);
+    await openTask(page, task.title);
+    const panel = runPanel(page);
+    const tab = (name: string) => panel.getByTestId(`task-panel-tab-${name}`);
+    const bar = panel.getByTestId("task-panel-waiting");
+    const notice = page.getByTestId("claude-ext-notice");
+
+    // A server to decide on blocks nothing: the count and the dot say it, not the bar.
+    await expect(notice).toBeVisible();
+    await tab("runs").click();
+    await expect(notice).toBeHidden();
+    await expect(panel.getByTestId("claude-ext-badge")).toHaveText("1");
+    await expect(tab("conversation").getByLabel("waiting for you")).toBeVisible();
+    await expect(bar).toHaveCount(0);
+
+    answers.overview = { ...OVERVIEW, session: "live", asks: [{ id: "a1", server: "crm", message: "Which region?", requestedSchema: { type: "object", properties: { region: { type: "string" } } } }] };
+    await page.reload();
+    await openTask(page, task.title);
+    await tab("details").click();
+    await expect(bar).toContainText("The MCP server “crm” is waiting on your answer");
+    await panel.getByTestId("task-panel-waiting-jump").click();
+    await expect(tab("conversation")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("claude-ext-notice-ask")).toBeInViewport();
+  });
+
   test("the focus has somewhere to go when the notice is gone: after a visit to the manager, and after an action of its own", async ({ page, request, backend }) => {
     let reconnected = () => {};
     const answers: ManagerAnswers = {

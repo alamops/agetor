@@ -27,6 +27,7 @@ import {
   verifyReleaseBundles,
   verifyUpdateAddress,
   verifyUpdateScriptPatch,
+  verifyLinuxApp,
   verifyWindowsApp,
 } from "./verify-release.ts";
 import { checkKeyHelperSigning, shouldSkipKeyHelper } from "./verify-vendor-signing.ts";
@@ -804,5 +805,55 @@ describe("verifyDictationWrapper on a real Info.plist: the patch script and the 
     const app = join(root, "Agetor.app");
     mkdirSync(join(app, "Contents"), { recursive: true });
     expect(failed(await verifyDictationWrapper(app, { run: dictRunner() }))).toEqual(["wrapper Info.plist"]);
+  });
+});
+
+describe("verifyLinuxApp (docs/architecture/linux.md)", () => {
+  function linuxApp(over: { drop?: string[]; index?: string; baseUrl?: string; extra?: string } = {}): string {
+    const root = mkdtempSync(join(tmpdir(), "agt-verify-linux-"));
+    roots.push(root);
+    const app = join(root, "Agetor");
+    const files: Record<string, string> = {
+      "bin/launcher": "ELF",
+      "bin/bun": "ELF",
+      "bin/libNativeWrapper.so": "ELF",
+      "Resources/app/bun/index.js": over.index ?? PATCHED_INDEX,
+      "Resources/app/bun/core-worker.js": "x",
+      "Resources/app/daemon/agent-host.js": "x",
+      "Resources/app/daemon/headless.js": "x",
+      "Resources/app/daemon/login-daemon.js": "x",
+      "Resources/app/daemon/core-worker.js": "x",
+      "Resources/app/views/mainview/index.html": "<html></html>",
+      "Resources/version.json": JSON.stringify({ baseUrl: over.baseUrl ?? DEFAULT_UPDATE_BASE_URL }),
+    };
+    if (over.extra) files[over.extra] = "x";
+    for (const [rel, body] of Object.entries(files)) {
+      if (over.drop?.includes(rel)) continue;
+      mkdirSync(join(app, rel, ".."), { recursive: true });
+      writeFileSync(join(app, rel), body);
+    }
+    return app;
+  }
+
+  test("a correct Linux app passes every check", async () => {
+    expect(failed(await verifyLinuxApp(linuxApp(), { channel: "stable" }))).toEqual([]);
+  });
+
+  test("a missing launcher, native wrapper or agent host fails by name", async () => {
+    expect(failed(await verifyLinuxApp(linuxApp({ drop: ["bin/launcher", "bin/libNativeWrapper.so", "Resources/app/daemon/agent-host.js"] })))).toEqual([
+      "app bin/launcher",
+      "app bin/libNativeWrapper.so",
+      "Resources/app/daemon/agent-host.js",
+    ]);
+  });
+
+  test("a stable build with a canary update address fails", async () => {
+    expect(failed(await verifyLinuxApp(linuxApp({ baseUrl: "https://example.test/updates" }), { channel: "stable" }))).toEqual([
+      "update address is the release address",
+    ]);
+  });
+
+  test("a tmux binary anywhere in the app fails", async () => {
+    expect(failed(await verifyLinuxApp(linuxApp({ extra: "bin/tmux" })))).toEqual(["no tmux, psmux or terminfo in the app"]);
   });
 });

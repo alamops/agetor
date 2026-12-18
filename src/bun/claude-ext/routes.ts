@@ -27,6 +27,7 @@ import {
   type ServersResponse,
 } from "../../shared/claude-ext.ts";
 import type { AppEvent } from "../../shared/types.ts";
+import { currentGitHelperAuthority } from "../core-spawn.ts";
 import { isDbWorkerError } from "../route-policy.ts";
 import { withAcceptedReplacements } from "./account-write.ts";
 import type { ClaudeExt } from "./index.ts";
@@ -412,7 +413,7 @@ export function makeClaudeExtRoutes(deps: ClaudeExtRoutesDeps): ClaudeExtRouter 
   const now = deps.now ?? Date.now;
   const budgetMs = deps.budgetMs ?? BUDGET_MS;
   const jobs = new Map<string, Job>();
-  /** The reads under way that others may share. */
+  /** The reads under way that others may share: callers of one Git authority, as what git could read differs between them. */
   const shared = new Map<string, Promise<unknown>>();
   const censusAskedAt = new Map<string, number>();
 
@@ -486,7 +487,7 @@ export function makeClaudeExtRoutes(deps: ClaudeExtRoutesDeps): ClaudeExtRouter 
 
     if (!changes) {
       if (!spec.share) return answer(req, await work());
-      const key = JSON.stringify([route, scope, call.param]);
+      const key = JSON.stringify([route, scope, call.param, currentGitHelperAuthority()]);
       let reading = shared.get(key);
       if (!reading) {
         const mine = work().finally(() => {

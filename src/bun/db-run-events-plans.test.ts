@@ -293,6 +293,7 @@ function invocationTable(s: Seed): Record<string, Invocation[]> {
     "runs.userMessageHistory": [{ label: "userMessageHistory(limit)", run: () => runs.userMessageHistory(20) }],
     "runs.todoRelevantEventsForTask": [
       { label: "todoRelevantEventsForTask(taskId)", run: () => runs.todoRelevantEventsForTask(s.taskId) },
+      { label: "todoRelevantEventsForTask(taskId, afterId)", run: () => runs.todoRelevantEventsForTask(s.taskId, s.lastEventId) },
     ],
     "runs.hasEventsBefore": [
       { label: "hasEventsBefore(taskId, id)", run: () => runs.hasEventsBefore(s.taskId, s.lastEventId) },
@@ -369,6 +370,7 @@ function invocationTable(s: Seed): Record<string, Invocation[]> {
       },
     ],
     "runs.maxEventIdForRun": [{ label: "maxEventIdForRun(runId)", run: () => runs.maxEventIdForRun(s.runId) }],
+    "runs.eventIdHighWater": [{ label: "eventIdHighWater()", run: () => runs.eventIdHighWater() }],
     "runs.replaceEventData": [
       {
         // Rewrites one of the seeded rows we own through the real statement.

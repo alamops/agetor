@@ -304,7 +304,7 @@ test("E1.5 “Restart session” says what it ends; the next message continues t
   expect(second!.sessionId).toBe(first!.sessionId);
   expect(second!.pid).not.toBe(first!.pid);
   const panel = runPanel(page);
-  // Visible ones only: the closed task details hold the first prompt too.
+  // Visible ones only: what a tab that is not shown holds does not count.
   for (const text of ["first message", "second message"]) await expect(panel.getByText(text, { exact: true }).filter({ visible: true })).toHaveCount(1);
 
   // What the restart was for: the server runs now, and nothing is left to say.
@@ -349,11 +349,19 @@ test("E1.6 the card of an MCP server's link has Open and Copy, during a turn and
   backend.claude.ask({ mcp_server_name: "tracker", message: "Sign in to go on", mode: "url", url: parked });
   const ask = taskNotice(page).getByTestId("claude-ext-notice-ask");
   await expect(ask).toContainText("The MCP server “tracker” asks you to open a link.", { timeout: EXT_TIMEOUT });
+  // Someone who is reading another tab is told too, and led to it.
+  await panel.getByTestId("task-panel-tab-changes").click();
+  await expect(ask).toBeHidden();
+  await expect(panel.getByTestId("task-panel-waiting")).toContainText("The MCP server “tracker” is waiting on your answer");
+  await panel.getByTestId("task-panel-waiting-jump").click();
+  await expect(panel.getByTestId("task-panel-tab-conversation")).toHaveAttribute("aria-selected", "true");
+  await expect(ask).toBeInViewport();
   await usesBoth(parked);
   expect(answers()).toEqual([]); // opening it answers nothing
   await ask.getByRole("button", { name: "I opened the link", exact: true }).click();
   await expect.poll(() => answers().length, { timeout: EXT_TIMEOUT }).toBe(1);
   await expect(ask).toHaveCount(0);
+  await expect(panel.getByTestId("task-panel-waiting")).toHaveCount(0);
 
   // During a turn it is a card of the run.
   await sendPast(request, backend, task.id, "go on __stub_hang__");

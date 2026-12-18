@@ -20,6 +20,7 @@ import {
 } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
 import { lookupChild, parseWorktreeList } from "../claude-trust.ts";
+import { currentGitHelperAuthority } from "../core-spawn.ts";
 import type { ClaudeMcpApproval, ClaudeTerminalApproval } from "../db-core/ops/claude-ext.ts";
 import { taskDirLexists, taskDirRealpath } from "../task-dir-fs.ts";
 import { strictReasonOf } from "./launch-hold.ts";
@@ -301,7 +302,8 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     endedAt: number | null;
   }
   const reads = new Map<string, Read>();
-  const readKey = (cwd: string, harness: Harness): string => JSON.stringify([harness.id, cwd]);
+  /** Per Git authority: what git answered the app about a folder on an external volume answers no other caller. */
+  const readKey = (cwd: string, harness: Harness): string => JSON.stringify([harness.id, cwd, currentGitHelperAuthority()]);
   /** After an answer was written: a read that began before it does not know it. */
   const dropReads = (): void => reads.clear();
 

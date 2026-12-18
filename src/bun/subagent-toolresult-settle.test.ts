@@ -390,6 +390,188 @@ test("late discovery rewinds the scan: a tool_result consumed before its agent's
   w.detach();
 });
 
+/** `n` bytes of main-JSONL lines that no scanner reacts to. */
+function fillerLines(n: number): string {
+  const line = JSON.stringify({ type: "assistant", uuid: "filler", message: { role: "assistant", content: [{ type: "text", text: "x".repeat(900) }] } }) + "\n";
+  return line.repeat(Math.ceil(n / line.length));
+}
+
+test("late discovery re-reads only from the chunk where its result was seen, not the whole transcript", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter, __forTest } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const agentA = `chunk-a-${randomUUID()}`;
+  const toolUseA = `toolu_A_${randomUUID()}`;
+  const agentB = `chunk-b-${randomUUID()}`;
+  const toolUseB = `toolu_B_${randomUUID()}`;
+  writeSubagent(subagentsDir, agentA, toolUseA);
+  // 2 MB of history, then B's result, then a little more.
+  writeFileSync(jsonlPath, fillerLines(2 * 1024 * 1024) + toolResultLine(toolUseB) + fillerLines(10_000));
+  const size = Bun.file(jsonlPath).size;
+
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  const t0 = Date.now();
+  await w.pump(t0); // A pending: the whole file is read once, B's result passed
+  expect(subagents.get(agentA)!.status).toBe("running");
+
+  __forTest.resetMainScanBytesRead();
+  writeSubagent(subagentsDir, agentB, toolUseB);
+  await w.pump(t0 + 1);
+  expect(subagents.get(agentB)!.status).toBe("completed");
+  // One 64 KB read chunk plus what follows it, never the 2 MB before it.
+  const reread = __forTest.mainScanBytesRead();
+  expect(reread).toBeGreaterThan(0);
+  expect(reread).toBeLessThan(200 * 1024);
+  expect(reread).toBeLessThan(size / 10);
+
+  w.detach();
+});
+
+test("a subagent discovered before its result is written costs no rescan, and its result still settles it", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter, __forTest } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const agentA = `early-a-${randomUUID()}`;
+  const toolUseA = `toolu_A_${randomUUID()}`;
+  const agentB = `early-b-${randomUUID()}`;
+  const toolUseB = `toolu_B_${randomUUID()}`;
+  writeSubagent(subagentsDir, agentA, toolUseA);
+  writeFileSync(jsonlPath, fillerLines(512 * 1024));
+
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  const t0 = Date.now();
+  await w.pump(t0);
+
+  __forTest.resetMainScanBytesRead();
+  writeSubagent(subagentsDir, agentB, toolUseB);
+  await w.pump(t0 + 1);
+  expect(__forTest.mainScanBytesRead()).toBe(0); // nothing new on disk, nothing re-read
+  expect(subagents.get(agentB)!.status).toBe("running");
+
+  appendFileSync(jsonlPath, toolResultLine(toolUseB));
+  await w.pump(t0 + 2);
+  expect(subagents.get(agentB)!.status).toBe("completed");
+  expect(subagents.get(agentA)!.status).toBe("running");
+
+  w.detach();
+});
+
+test("a result behind the replay window is still found: the first late key rewinds to 0, the next one only to its chunk", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter, __forTest } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const agentB = `window-b-${randomUUID()}`;
+  const toolUseB = `toolu_B_${randomUUID()}`;
+  const agentC = `window-c-${randomUUID()}`;
+  const toolUseC = `toolu_C_${randomUUID()}`;
+  // B's result at the very start, C's ~192 KB in, then over 4 MB (the replay
+  // window) of history: no subagent exists at attach, so the first scan only
+  // reads the window and sees neither.
+  const beforeC = toolResultLine(toolUseB) + fillerLines(192 * 1024);
+  writeFileSync(jsonlPath, beforeC + toolResultLine(toolUseC) + fillerLines(4 * 1024 * 1024 + 256 * 1024));
+  const size = Bun.file(jsonlPath).size;
+
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  const t0 = Date.now();
+  __forTest.resetMainScanBytesRead();
+  await w.pump(t0);
+  expect(__forTest.mainScanBytesRead()).toBeLessThan(size);
+
+  writeSubagent(subagentsDir, agentB, toolUseB);
+  await w.pump(t0 + 1);
+  expect(subagents.get(agentB)!.status).toBe("completed");
+
+  __forTest.resetMainScanBytesRead();
+  writeSubagent(subagentsDir, agentC, toolUseC);
+  await w.pump(t0 + 2);
+  expect(subagents.get(agentC)!.status).toBe("completed");
+  // B's full read put C's chunk on record: C re-reads from there (at most one
+  // 64 KB chunk before its line), not from 0 again.
+  const reread = __forTest.mainScanBytesRead();
+  expect(reread).toBeLessThanOrEqual(size - beforeC.length + 64 * 1024);
+  expect(reread).toBeLessThan(size - 64 * 1024);
+
+  w.detach();
+});
+
+test("a result the replay window cut through is found by the full rewind, not by re-reading its fragment", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const agentB = `cut-b-${randomUUID()}`;
+  const toolUseB = `toolu_B_${randomUUID()}`;
+  const window = 4 * 1024 * 1024;
+  const head = fillerLines(64 * 1024);
+  const tr = toolResultLine(toolUseB);
+  // The window starts 5 bytes into B's result line: the fragment still holds "tool_result" and B's id.
+  const tail = fillerLines(window - tr.length - 2000);
+  const padLen = window - tr.length + 5 - tail.length;
+  const padJson = JSON.stringify({ type: "system", pad: "" });
+  const pad = JSON.stringify({ type: "system", pad: "p".repeat(padLen - padJson.length - 1) }) + "\n";
+  expect(pad.length).toBe(padLen);
+  writeFileSync(jsonlPath, head + tr + tail + pad);
+  expect(Bun.file(jsonlPath).size - window).toBe(head.length + 5);
+
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  const t0 = Date.now();
+  await w.pump(t0); // no subagent yet: only the window is read
+
+  writeSubagent(subagentsDir, agentB, toolUseB);
+  await w.pump(t0 + 1);
+  expect(subagents.get(agentB)!.status).toBe("completed");
+
+  w.detach();
+});
+
+test("a tool_result settle whose write failed lands on the next pass, with no new subagent to rewind the scan", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const agentA = `retry-a-${randomUUID()}`;
+  const toolUseA = `toolu_A_${randomUUID()}`;
+  const agentB = `retry-b-${randomUUID()}`;
+  const toolUseB = `toolu_B_${randomUUID()}`;
+  writeSubagent(subagentsDir, agentA, toolUseA);
+  writeSubagent(subagentsDir, agentB, toolUseB);
+  writeFileSync(jsonlPath, toolResultLine(toolUseA) + toolResultLine(toolUseB));
+
+  const original = subagents.markSettledById;
+  let failures = 0;
+  subagents.markSettledById = (id, status) => {
+    if (id === agentA && failures === 0) { failures++; throw new Error("database worker restarting"); }
+    return original(id, status);
+  };
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  try {
+    await w.ready;
+    const t0 = Date.now();
+    await w.pump(t0);
+    expect(failures).toBe(1);
+    expect(subagents.get(agentA)!.status).toBe("running");
+    // The line after the failed one was still read in the same pass.
+    expect(subagents.get(agentB)!.status).toBe("completed");
+    await w.pump(t0 + 1); // nothing new on disk
+    expect(subagents.get(agentA)!.status).toBe("completed");
+  } finally {
+    subagents.markSettledById = original;
+    w.detach();
+  }
+});
+
 test("subagents.setToolUseId fills only NULL and tool_use_id round-trips through insertIfAbsent", async () => {
   const { subagents } = await import("./db.ts");
   const { taskId, runId } = await seed();
@@ -415,4 +597,23 @@ test("subagents.setToolUseId fills only NULL and tool_use_id round-trips through
     status: "running", startedAt: now, endedAt: null, toolUseId: "toolu_direct",
   });
   expect(subagents.get(idFull)!.toolUseId).toBe("toolu_direct");
+});
+
+test("the watcher's database calls run through its idle wrapper, keep their receiver, and never make a module thenable", async () => {
+  const { __forTest } = await import("./claude-subagents.ts");
+  const { subagents } = await import("./db-async.ts");
+  const wrapped: string[] = [];
+  const wrap = <T,>(p: Promise<T>): Promise<T> => { wrapped.push("call"); return p; };
+  const mod = { base: 2, times(this: { base: number }, n: number) { return Promise.resolve(this.base * n); }, label: "x" };
+  const w = __forTest.callsOutsideLagLabel(mod, wrap);
+  expect(await w.times(21)).toBe(42);
+  expect(wrapped).toEqual(["call"]);
+  expect(w.label).toBe("x");
+  expect(w.base).toBe(2);
+  // A db-async module answers every method name, but not `then`: awaiting the
+  // wrapped module must not call anything.
+  const db = __forTest.callsOutsideLagLabel(subagents, wrap);
+  expect((db as unknown as { then?: unknown }).then).toBeUndefined();
+  expect(await db).toBe(db);
+  expect(wrapped).toEqual(["call"]);
 });

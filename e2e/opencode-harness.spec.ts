@@ -331,14 +331,13 @@ test.describe("OpenCode harness (fake driver + stub CLI)", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, formTaskTitle);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     // The details grid is open (Effort's select is part of it) and the retired
     // Shared/Standalone picker is nowhere in it.
     await expect(panel.getByText("Effort", { exact: true })).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expectNoServerPicker(panel);
-    // Fold Task details back up: expanded, it pushes the composer below the
-    // 720 px viewport.
-    await panel.getByText("Task details", { exact: true }).click();
+    // Back to the conversation to send and read the next turn.
+    await panel.getByRole("tab", { name: "Conversation" }).click();
 
     await sendFollowUp(panel, `third turn ${suffix}`);
     await expect(panel.getByText(`fake response to: third turn ${suffix}`, { exact: true })).toBeVisible({
@@ -419,7 +418,7 @@ test.describe("OpenCode harness (fake driver + stub CLI)", () => {
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
     await expect(panel.getByText(breadcrumb("standalone"))).toHaveCount(1, { timeout: CONVERGE_TIMEOUT });
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     await expect(panel.getByText("Effort", { exact: true })).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expectNoServerPicker(panel);
   });
@@ -512,7 +511,7 @@ test.describe("OpenCode harness (fake driver + stub CLI)", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const effort = panel.getByText("Effort", { exact: true }).locator("xpath=following-sibling::dd[1]").locator("select");
     await expect(effort).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expect(effort).toHaveValue("high");

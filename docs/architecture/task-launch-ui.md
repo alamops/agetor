@@ -9,6 +9,7 @@ One component and style pattern for every surface that starts a task, so they ca
 | New Task panel | `kanban/NewTaskForm.tsx` | resizable sidebar (320–560 px, default 384, `ui/resize-handle.tsx`, persisted), sections |
 | "Work on this with Agetor" (issue) | `kanban/CreateTaskFromIssueDialog.tsx` | `max-w-4xl` dialog, two columns from `md` (768 px), sections |
 | "Resolve with Agetor" (PR conflicts) | `kanban/ResolveConflictsDialog.tsx` | same shell, the Workspace section is the locked variant |
+| "Review with Agetor" (a PR), "Reply with Agetor" (a PR comment), "Fix checks with Agetor" and "Address review comments with Agetor" | `kanban/PullAgentTaskDialog.tsx` | same shell and locked Workspace variant, plus the **Post on the PR** switch under the prompt (**Push the commits to the PR's branch** for the two that change code) |
 | Select projects | `kanban/SelectProjectsDialog.tsx` | Dialog parts, sticky footer |
 | Branch naming | `settings/BranchNamingDialog.tsx` | Dialog parts, sticky footer |
 | Clone → "Explain this repository" | `kanban/CloneProjectDialog.tsx` | `TaskLaunchPickers layout="flat"` inside `<fieldset disabled={busy}>` |
@@ -90,11 +91,11 @@ Layout chrome lives in `localStorage` through `lib/panel-collapse.ts` and `lib/p
 - `agetor:newTaskPanelWidth` — the panel width (px) — the width the user chose; a narrower window clamps what is shown, never the choice, so a wider window gives it back
 - `agetor:newTaskPanelCollapsed` — the whole panel
 
-The two Git dialogs share the `dialog` surface keys.
+The Git dialogs share the `dialog` surface keys.
 
 ## Test ids and the e2e helper layer
 
-`new-task-panel`, `new-task-panel-resize`, `extension-picker-trigger`, `select-projects-search[-clear]`, `agent-profiles-search[-clear]` (Settings → Agents; `agent-profiles-no-matches`), `launch-section-<workspace|agent>[-toggle|-summary]`, `launch-more-<section>[-region|-note]`, `launch-harness-picker` (+ parts; each row's dot is `launch-harness-status` with `data-tone`), `launch-mode` (`data-mode`, `data-kind`; radios `launch-mode-code|plan`), `launch-mode-variant-picker`, `launch-model-picker`, `launch-refresh-models`, `launch-effort-picker`, `launch-speed[-<tier>|-hint|-note]` (RunPanel's own is `task-speed`), `launch-max-mode-toggle`, `launch-pipeline-picker|summary|change|problem|checking`, `launch-pipelines-loading|error`, `launch-agent-unavailable-hint`, `launch-stack-fallback-hint`, `launch-usage-note`, `launch-run`, `launch-backlog`, `launch-cancel`, `launch-run-blocked-reason`; the dialogs keep `issue-task-submit` / `resolve-conflicts-submit`.
+`new-task-panel`, `new-task-panel-resize`, `extension-picker-trigger`, `select-projects-search[-clear]`, `agent-profiles-search[-clear]` (Settings → Agents; `agent-profiles-no-matches`), `launch-section-<workspace|agent>[-toggle|-summary]`, `launch-more-<section>[-region|-note]`, `launch-harness-picker` (+ parts; each row's dot is `launch-harness-status` with `data-tone`), `launch-mode` (`data-mode`, `data-kind`; radios `launch-mode-code|plan`), `launch-mode-variant-picker`, `launch-model-picker`, `launch-refresh-models`, `launch-effort-picker`, `launch-speed[-<tier>|-hint|-note]` (RunPanel's own is `task-speed`), `launch-max-mode-toggle`, `launch-pipeline-picker|summary|change|problem|checking`, `launch-pipelines-loading|error`, `launch-agent-unavailable-hint`, `launch-stack-fallback-hint`, `launch-usage-note`, `launch-run`, `launch-backlog`, `launch-cancel`, `launch-run-blocked-reason`; the dialogs keep `issue-task-submit` / `resolve-conflicts-submit` / `pull-agent-submit` (the review/reply dialog is `pull-agent-dialog`, with `data-purpose`, `pull-agent-comment` and `pull-agent-post-toggle`).
 
 Specs reach a field through `e2e/launch-helpers.ts` (`pickHarness`, `pickModel`, `modelField(scope).expectValue`, `setPrimaryMode`, `pickSpeed`, `openMore`, …) instead of structural XPath; `gotoApp` opens every More options by default (`launchMoreOpen: false` opts out, as `launch-layout.spec.ts` does).
 

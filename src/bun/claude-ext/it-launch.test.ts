@@ -542,12 +542,9 @@ describe.skipIf(WINDOWS_SKIP)("every way to a Claude process", () => {
     try {
       const id = await started(a, dir);
       const first = await currentHost(id);
-      try {
-        driver.setIdleSessionsFollow("tasks"); // what keeps an idle session is off: it is released now
-        await until(async () => !pidAlive(first.pid) && getClaudeExt().sessions.live().every((s) => s.taskId !== id), 30_000, "the idle session to be released");
-      } finally {
-        driver.setIdleSessionsFollow("app");
-      }
+      await tasks.update(id, { column: "done" }); // the idle session of a task in Done is released
+      driver.noteSdkTaskColumnChanged(id);
+      await until(async () => !pidAlive(first.pid) && getClaudeExt().sessions.live().every((s) => s.taskId !== id), 30_000, "the idle session to be released");
       await say(id, "after the idle release");
       await nextLaunch(id);
       const before = (await runs.listForTask(id)).length;

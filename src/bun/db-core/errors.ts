@@ -88,3 +88,12 @@ export class PipelineNameError extends Error {
     this.name = "PipelineNameError";
   }
 }
+
+/** A database call that failed because the database worker crashed and is
+ *  restarting (`DbRestartingError`) or cannot be reached (`DbUnavailableError`;
+ *  both in `db-rpc.ts`), so it says nothing about the request itself. Matched by
+ *  name: a caller needs no import of the database client, and an error rebuilt
+ *  by `reconstructDbError` keeps its name but not its class. */
+export function isDbWorkerError(err: unknown): err is Error {
+  return err instanceof Error && (err.name === "DbRestartingError" || err.name === "DbUnavailableError");
+}

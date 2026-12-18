@@ -46,6 +46,13 @@ beforeAll(() => {
 afterAll(() => void driver.setSdkDriverHooks(before));
 const endedOf = (taskId: string): number => ended.filter((t) => t === taskId).length;
 const idlesOf = (taskId: string): number => idles.filter((t) => t === taskId).length;
+/** The user moves the card to Done: the only column whose idle session ends by itself. */
+async function moveToDone(...taskIds: string[]): Promise<void> {
+  for (const id of taskIds) {
+    await tasks.update(id, { column: "done" });
+    driver.noteSdkTaskColumnChanged(id);
+  }
+}
 const viewOf = (taskId: string) => driver.liveSdkSessionsView().find((s) => s.taskId === taskId);
 
 async function refusal(asked: Promise<unknown>): Promise<string> {
@@ -134,22 +141,18 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
     driver.setSdkExtBusy(working, FAR());
     await waitColumn(working, "review"); // its turn ends under the hold
     const pids = await Promise.all([held, free, lapsed].map((t) => hostPidOf(t.hostId)));
-    try {
-      driver.setIdleSessionsFollow("tasks");
-      await until(async () => !pidAlive(pids[1]!), 30_000, "the session nobody holds to end");
-      expect([pidAlive(pids[0]!), pidAlive(workingPid)]).toEqual([true, true]);
-      // a hold that ran out by the clock: the next review sees it
-      await until(async () => Date.now() > lapse, 5_000, "the hold to run out");
-      await driver.reviewIdleSessions();
-      await until(async () => !pidAlive(pids[2]!), 30_000, "the session whose hold ran out to end");
-      driver.setSdkExtBusy(working, 0);
-      await until(async () => !pidAlive(workingPid), 30_000, "the session that went idle under the hold to end");
-      expect(pidAlive(pids[0]!)).toBe(true);
-      driver.setSdkExtBusy(held.id, 0);
-      await until(async () => !pidAlive(pids[0]!), 30_000, "the held session to end");
-    } finally {
-      driver.setIdleSessionsFollow("app");
-    }
+    await moveToDone(held.id, free.id, lapsed.id, working);
+    await until(async () => !pidAlive(pids[1]!), 30_000, "the session nobody holds to end");
+    expect([pidAlive(pids[0]!), pidAlive(workingPid)]).toEqual([true, true]);
+    // a hold that ran out by the clock: the next review sees it
+    await until(async () => Date.now() > lapse, 5_000, "the hold to run out");
+    await driver.reviewIdleSessions();
+    await until(async () => !pidAlive(pids[2]!), 30_000, "the session whose hold ran out to end");
+    driver.setSdkExtBusy(working, 0);
+    await until(async () => !pidAlive(workingPid), 30_000, "the session that went idle under the hold to end");
+    expect(pidAlive(pids[0]!)).toBe(true);
+    driver.setSdkExtBusy(held.id, 0);
+    await until(async () => !pidAlive(pids[0]!), 30_000, "the held session to end");
     for (const id of [held.id, free.id, lapsed.id, working]) await orchestrator.deleteTask(id);
   }, 150_000);
 
@@ -166,7 +169,7 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
     client.request = () => promise;
     const asked = driver.sdkExtRequest(t.id, "status", undefined, { timeoutMs: 15_000 });
     try {
-      driver.setIdleSessionsFollow("tasks");
+      await moveToDone(t.id, free.id);
       await until(async () => !pidAlive(freePid), 30_000, "the session nobody uses to end");
       expect(pidAlive(pid)).toBe(true);
       release();
@@ -178,21 +181,24 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
       await until(async () => !pidAlive(pid), 30_000, "the session to end once nothing uses it");
     } finally {
       delete (client as { request?: unknown }).request;
-      driver.setIdleSessionsFollow("app");
     }
     expect(driver.useSdkSessionForExt("nobody")).toBeInstanceOf(Function);
     for (const id of [t.id, free.id]) await orchestrator.deleteTask(id);
   }, 90_000);
 
-  test("a quit that keeps the tasks ends a held idle session too", async () => {
+  test("a quit that keeps the tasks ends a held idle session of a task in Done too, and no other", async () => {
     const t = await idleTask("quit");
-    const pid = await hostPidOf(t.hostId);
-    driver.setSdkExtBusy(t.id, FAR());
-    expect(endedOf(t.id)).toBe(0);
-    await driver.releaseIdleSessionsOnQuit();
+    const review = await idleTask("quitreview");
+    const [pid, reviewPid] = await Promise.all([hostPidOf(t.hostId), hostPidOf(review.hostId)]);
+    for (const id of [t.id, review.id]) driver.setSdkExtBusy(id, FAR());
+    await moveToDone(t.id);
+    await driver.reviewIdleSessions();
+    expect([endedOf(t.id), pidAlive(pid)]).toEqual([0, true]);
+    expect(await driver.releaseIdleSessionsOnQuit()).toBe(1);
     await until(async () => !pidAlive(pid), 30_000, "the host to end");
     await until(async () => endedOf(t.id) === 1, 10_000, "sessionEnded");
-    await orchestrator.deleteTask(t.id);
+    expect([endedOf(review.id), pidAlive(reviewPid)]).toEqual([0, true]);
+    for (const id of [t.id, review.id]) await orchestrator.deleteTask(id);
   }, 60_000);
 
   test("a hold never ends a turn, when it is set and when it is cleared", async () => {
@@ -201,16 +207,12 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
     await untilHanging(id);
     const free = await idleTask("control");
     const freePid = await hostPidOf(free.hostId);
-    try {
-      driver.setIdleSessionsFollow("tasks");
-      driver.setSdkExtBusy(id, FAR());
-      driver.setSdkExtBusy(id, 0);
-      await until(async () => !pidAlive(freePid), 30_000, "the idle session to end");
-      expect(pidAlive(pid)).toBe(true);
-      expect(readRecords(DATA, await hostIdOf((await runningRunOf(id))!)).some((r) => r.k === "cmd" && r.type === "stop")).toBe(false);
-    } finally {
-      driver.setIdleSessionsFollow("app");
-    }
+    await moveToDone(id, free.id); // Done is not what keeps the working one
+    driver.setSdkExtBusy(id, FAR());
+    driver.setSdkExtBusy(id, 0);
+    await until(async () => !pidAlive(freePid), 30_000, "the idle session to end");
+    expect(pidAlive(pid)).toBe(true);
+    expect(readRecords(DATA, await hostIdOf((await runningRunOf(id))!)).some((r) => r.k === "cmd" && r.type === "stop")).toBe(false);
     await orchestrator.deleteTask(id);
     await orchestrator.deleteTask(free.id);
   }, 90_000);

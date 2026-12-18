@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
@@ -53,6 +53,27 @@ test("discovers project-level claude-code commands", async () => {
   expect(review!.source).toBe("project");
   expect(review!.kind).toBe("command");
   expect(review!.description).toBe("Review a PR");
+});
+
+test.skipIf(process.platform === "win32")("a commands folder whose symlinks loop back on it stays bounded, and an ordinary symlinked folder still counts", async () => {
+  const project = mkdtempSync(path.join(tmpRoot, "proj-loop-"));
+  const cmds = path.join(project, ".claude", "commands");
+  writeCmd(cmds, "top.md", "top");
+  // Links back to the folder itself: unbounded, the walk would grow as 3^depth.
+  for (const name of ["a", "b", "c"]) symlinkSync(".", path.join(cmds, name));
+  // Listed after the loops, so a walk the loops exhausted would miss it.
+  const shared = path.join(project, "shared-cmds");
+  writeCmd(shared, "linked.md", "linked");
+  symlinkSync(shared, path.join(cmds, "zz-team"));
+
+  const started = performance.now();
+  const all = await listAvailableCommands({ agent: "claude-code", workdir: project });
+  expect(performance.now() - started).toBeLessThan(5000);
+  const names = all.filter((c) => c.source === "project").map((c) => c.name);
+  expect(names).toContain("/top");
+  expect(names).toContain("/zz-team:linked");
+  // Each loop is skipped at its first step, so the only commands are the real ones.
+  expect(names.sort()).toEqual(["/top", "/zz-team:linked"]);
 });
 
 test("discovers project-level claude-code skills via SKILL.md", async () => {
@@ -1797,6 +1818,18 @@ describe("createRepoKeyCache", () => {
     clock.now += 1;
     expect(await get("/a")).toBe("key:/a");
     expect(calls).toEqual(["/a", "/b", "/a"]);
+  });
+
+  test("an answer is kept per Git authority, and the lookup runs under it", async () => {
+    const { currentGitHelperAuthority, withGitHelperAuthority } = await import("./core-spawn.ts");
+    const { calls, get } = harness(async () => (currentGitHelperAuthority() ? "/protected" : null));
+    expect(await get("/a", { gitHelper: true })).toBe("/protected");
+    // What git could read for the app answers no other caller.
+    expect(await get("/a", { gitHelper: false })).toBeNull();
+    expect(await get("/a")).toBeNull();
+    expect(await withGitHelperAuthority(true, () => get("/a"))).toBe("/protected");
+    expect(await withGitHelperAuthority(true, () => get("/a", { gitHelper: false }))).toBeNull();
+    expect(calls).toHaveLength(4);
   });
 
   test("a failed lookup is not kept", async () => {

@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EXT_MIN_CLAUDE, type ClaudeExtOp, type ExtScope } from "../../shared/claude-ext.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import type { SdkSessionView } from "../claude-sdk-driver.ts";
-import { coreSpawn } from "../core-spawn.ts";
+import { coreSpawn, currentGitHelperAuthority } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { extProbeCwd } from "../discovery/probe-cwd.ts";
 import type { ExtSessionConfig, ExtSessionReply, ExtSessionRequest } from "../host/claude-ext-session.ts";
@@ -218,21 +218,32 @@ class Holds {
 
 type Lookup = ConfigRead["resolveRepoRoots"];
 
-/** The repository of a folder, looked up once; asked again later when git named none. `cwd` null: there is none to ask about. */
+interface RepoLook {
+  running: Promise<void> | null;
+  at: number;
+}
+
+/**
+ * The repository of a folder, looked up once; asked again later when git named none. `cwd` null: there is none to ask about.
+ * A lookup that named none counts only for the Git authority it ran with (`currentGitHelperAuthority`): the app's may read a
+ * repository on an external volume that another caller's, or work outside a request, could not. `value` is compared and used
+ * as a key, never answered to a caller.
+ */
 class RepoKey {
   value: string | null = null;
-  private looking: Promise<void> | null = null;
-  private lookedAt = -Infinity;
+  private readonly looks = { app: { running: null, at: -Infinity } as RepoLook, direct: { running: null, at: -Infinity } as RepoLook };
   constructor(private readonly cwd: string | null, private readonly lookup: Lookup, private readonly now: () => number) {}
   async ready(): Promise<void> {
-    if (this.cwd === null || this.value !== null || (this.looking === null && this.now() - this.lookedAt < REPO_RETRY_MS)) return;
+    const look = this.looks[currentGitHelperAuthority() ? "app" : "direct"];
+    if (this.cwd === null || this.value !== null || (look.running === null && this.now() - look.at < REPO_RETRY_MS)) return;
     const { cwd } = this;
-    this.looking ??= (async () => {
-      this.value = (await this.lookup(cwd).catch(() => null))?.main ?? null;
-      this.lookedAt = this.now();
-      this.looking = null;
+    look.running ??= (async () => {
+      const found = (await this.lookup(cwd).catch(() => null))?.main ?? null;
+      this.value ??= found;
+      look.at = this.now();
+      look.running = null;
     })();
-    await this.looking;
+    await look.running;
   }
 }
 

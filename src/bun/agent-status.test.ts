@@ -17,7 +17,7 @@ import { snapshotTestEnv } from "./test-data-dir.ts";
 // Without this, this file (or whichever file `bun test` loads first) can
 // silently open the real ~/.agetor-dev database.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-db-"));
-const { checkHarness, cachedCliVersion, cachedCliVersionOfThisBinary, parseOpencodeAuthList, upgradeHintFor, FX_UPGRADE_NOTICE, INSTALL_HINTS, __testing } = await import("./agent-status.ts");
+const { checkHarness, cachedCliVersion, cachedCliVersionOfThisBinary, parseOpencodeAuthList, upgradeHintFor, FX_UPGRADE_NOTICE, INSTALL_HINTS, installHintsFor, __testing } = await import("./agent-status.ts");
 
 function builtin(kind: AgentKind): Harness {
   return { id: kind, kind, label: kind, isBuiltin: true, home: null, bin: null, env: {}, enabled: true };
@@ -940,7 +940,8 @@ const fixture = (name: string) => readFileSync(path.join(OPENCODE_FIXTURES, name
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode install / upgrade hints", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("install hint is the Homebrew formula", () => {
-    expect(INSTALL_HINTS.opencode).toBe("brew install opencode");
+    expect(installHintsFor("darwin").opencode).toBe("brew install opencode");
+    expect(installHintsFor("linux").opencode).toBe("curl -fsSL https://opencode.ai/install | bash");
   });
   test.skipIf(AGETOR_WINDOWS_SKIP)("a Homebrew install upgrades through brew", () => {
     expect(upgradeHintFor("opencode", "/opt/homebrew/bin/opencode-x")).toBe("brew upgrade opencode");

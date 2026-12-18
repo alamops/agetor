@@ -900,20 +900,29 @@ for (const theme of ["light", "dark"] as const) {
       const roomFor = async (where: string, conversation: number): Promise<void> => {
         await essentials(where);
         expect.soft(await high(panel.getByTestId("transcript-log")), `the conversation ${where}`).toBeGreaterThanOrEqual(conversation);
-        expect.soft(await high(panel.getByTestId("task-details-scroll")), `the details line ${where}`).toBeGreaterThanOrEqual(32);
+        expect.soft(await high(panel.getByTestId("task-panel-tabs")), `the tabs ${where}`).toBeGreaterThanOrEqual(32);
+        await expect.soft(panel.getByTestId("task-panel-waiting"), `the bar of what waits ${where}`).toBeInViewport({ ratio: 1 });
       };
       for (const size of SIZES) {
         await page.setViewportSize(size);
         expect.soft(await high(notice)).toBeLessThanOrEqual(size.height * 0.45 + 1);
         await roomFor(`at ${size.width}px`, 60);
       }
-      // The terminal takes 320 px of a short window; what is left is shared, and the two that matter most come first.
-      await page.setViewportSize({ width: NORMAL.width, height: 800 });
-      await panel.locator('[data-testid="terminals-section"] > summary').click();
-      await expect.poll(() => high(panel.getByTestId("terminals-section"))).toBeGreaterThan(300);
-      await roomFor("beside an open terminal", 30);
-      await page.setViewportSize({ width: NORMAL.width, height: 760 });
-      await essentials("beside an open terminal in a low window");
+      // What a short window has left is shared, and the two that matter most come first.
+      for (const height of [800, 760]) {
+        await page.setViewportSize({ width: NORMAL.width, height });
+        await roomFor(`in a window of ${height}px`, 30);
+      }
+      // On another tab the notice is not there: the count in the header and the bar say that something waits, and the bar leads back.
+      await panel.getByTestId("task-panel-tab-terminal").click();
+      await expect.poll(() => high(panel.getByTestId("terminals-section"))).toBeGreaterThan(100);
+      await expect(notice).toBeHidden();
+      await expect(panel.getByTestId("claude-ext-badge")).toBeInViewport({ ratio: 1 });
+      await expect(panel.getByTestId("send-textarea")).toBeInViewport({ ratio: 1 });
+      await panel.getByTestId("task-panel-waiting-jump").click();
+      await expect(notice).toBeVisible();
+      await expect(notice.getByTestId("claude-ext-notice-ask").first()).toBeInViewport();
+      await essentials("after the way back from the terminal");
       inspector.done(1);
     });
   });

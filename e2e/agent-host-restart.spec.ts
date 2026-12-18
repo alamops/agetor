@@ -287,7 +287,7 @@ test.describe("agent host: a host that does not answer is unknown, never dead", 
       await page.reload();
       await expect(taskCard(page, id)).toBeVisible({ timeout: 30_000 });
       const panel = await openTask(page, id);
-      await expect(panel.getByText("running", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+      await expect(panel.getByTestId("task-panel-status")).toHaveAttribute("data-status", "running", { timeout: 30_000 });
       // Unknown is not dead: still running, still in Running, one run, both processes untouched.
       expect((await runs(request, backend, id)).map((r) => [r.id, r.status])).toEqual([[runId, "running"]]);
       expect(await column(request, backend, id)).toBe("running");

@@ -376,7 +376,7 @@ test.describe("GitHub Copilot harness", () => {
     await expect
       .poll(async () => (await getTask(request, freshBackend, task.id)).column, { timeout: 60_000 })
       .toBe("review");
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const modeValue = panel.locator("dt", { hasText: /^Mode$/ }).locator("xpath=following-sibling::dd[1]");
     await expect
       .poll(async () => modeValue.evaluate((el) => el.querySelector("select")?.value ?? el.textContent?.trim() ?? ""))
