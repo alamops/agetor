@@ -1230,8 +1230,17 @@ export async function checkHarness(
  * each probe times out independently after VERSION_PROBE_TIMEOUT_MS.
  */
 export async function checkAllHarnesses(opts?: { freshAuth?: boolean }): Promise<HarnessStatus[]> {
-  return Promise.all((await harnesses.list()).map((h) => checkHarness(h, opts)));
+  if (!opts?.freshAuth) return Promise.all((await harnesses.list()).map((h) => checkHarness(h)));
+  // A fresh sweep skips every cache, so overlapping requests (any caller of
+  // `GET /harnesses?fresh=1`, the CLI token included) share the one in
+  // flight instead of each starting its own set of probes.
+  if (!freshSweep) {
+    freshSweep = (async () => Promise.all((await harnesses.list()).map((h) => checkHarness(h, { freshAuth: true }))))();
+    void freshSweep.finally(() => { freshSweep = null; }).catch(() => {});
+  }
+  return freshSweep;
 }
+let freshSweep: Promise<HarnessStatus[]> | null = null;
 
 // Exposed for tests: clears the fx auth-status memoization (see
 // `getCachedStatus`/`statusCache` above) so a test isn't left racing a TTL
