@@ -1069,12 +1069,12 @@ function RunPanelBody({
    *  (see `rebuilt-mask.ts`). Null means "use the live streamed events
    *  as normal". */
   const [rebuilt, setRebuilt] = useState<
-    { sessionId: string; events: RunEvent[]; maxLiveEventIdAtSnapshot: number } | null
+    { sessionId: string; events: RunEvent[]; maxLiveEventIdAtSnapshot: number; throughDbId: number | null } | null
   >(null);
   /** The snapshot's mask as the SSE batch flush reads it (see the effect
    *  next to `rebuiltRunIds`). `owner` is the `rebuilt` value it was made for. */
   const rebuiltMaskRef = useRef<
-    { maxLiveEventIdAtSnapshot: number; runIds: Set<string>; owner: object } | null
+    { maxLiveEventIdAtSnapshot: number; throughDbId: number | null; runIds: Set<string>; owner: object } | null
   >(null);
   /** Drop the snapshot, and its mask with it, at once. */
   const clearRebuilt = () => {
@@ -1402,10 +1402,20 @@ function RunPanelBody({
 
   /** Install a rebuild's events as the snapshot, unless output it may not
    *  cover was already received (`arrivedPastRebuildBoundary`). `boundary` is
-   *  the last event id received when the rebuild was asked for. */
-  const installRebuild = (sessionId: string, rebuiltEvents: RunEvent[], boundary: number): boolean => {
-    const snapshot = { maxLiveEventIdAtSnapshot: boundary };
-    const masked = new Set(runsRef.current.filter((r) => r.claudeSessionId === sessionId).map((r) => r.id));
+   *  the last event id received when the rebuild was asked for; `throughDbId`
+   *  the route's `throughEventId`, which covers the saved rows of a replay
+   *  still arriving (`rebuilt-mask.ts`). */
+  const installRebuild = (sessionId: string, rebuiltEvents: RunEvent[], boundary: number, throughDbId: number | undefined): boolean => {
+    const maskedRuns = runsRef.current.filter((r) => r.claudeSessionId === sessionId);
+    const masked = new Set(maskedRuns.map((r) => r.id));
+    // A running run can save a row (its user echo) before its line reaches the
+    // transcript, so `throughDbId` covers only a session with no run in flight
+    // (the auto-rebuild's case); a manual rebuild mid-run keeps the arrival rule.
+    const settled = maskedRuns.every((r) => r.status !== "running");
+    const snapshot = {
+      maxLiveEventIdAtSnapshot: boundary,
+      throughDbId: settled && typeof throughDbId === "number" ? throughDbId : null,
+    };
     if (arrivedPastRebuildBoundary(snapshot, eventsRef.current, masked)) return false;
     const next = { sessionId, events: rebuiltEvents, ...snapshot };
     setRebuilt(next);
@@ -1431,7 +1441,7 @@ function RunPanelBody({
         setRebuildNote(res.reason ?? "no events found in JSONL");
         return;
       }
-      if (!installRebuild(sessionId, res.events, boundary)) {
+      if (!installRebuild(sessionId, res.events, boundary, res.throughEventId)) {
         setRebuildNote("New output arrived during the rebuild, so the live stream is shown. Rebuild again once it is quiet.");
         return;
       }
@@ -1611,7 +1621,7 @@ function RunPanelBody({
         if (mask) {
           const invalidated = batch.some((e) =>
             invalidatesRebuiltSnapshot(
-              { maxLiveEventIdAtSnapshot: mask.maxLiveEventIdAtSnapshot },
+              { maxLiveEventIdAtSnapshot: mask.maxLiveEventIdAtSnapshot, throughDbId: mask.throughDbId },
               e,
               mask.runIds,
             ),
@@ -2113,6 +2123,12 @@ function RunPanelBody({
           const next = [...mapped, ...eventsRef.current];
           eventsRef.current = next;
           setEvents(next);
+          // A JSONL snapshot stands in for every main row of its runs, so it
+          // would hide the older rows just fetched: show the stored rows instead.
+          if (rebuiltMaskRef.current && mapped.some((ev) => !ev.subagentId && rebuiltMaskRef.current!.runIds.has(ev.runId))) {
+            clearRebuilt();
+            setRebuildNote(null);
+          }
         }
         setEarliestId(page.earliestId);
         setHasMoreEarlier(page.hasMore);
@@ -2297,7 +2313,7 @@ function RunPanelBody({
       if (cancelled) return;
       if (res.events.length > 0) {
         // Output received during the rebuild may be missing from it: stay on the live stream.
-        if (!installRebuild(sessionId, res.events, boundary)) return;
+        if (!installRebuild(sessionId, res.events, boundary, res.throughEventId)) return;
         setRebuildNote(`Loaded ${res.events.length} events from session JSONL.`);
         // The rebuild itself has no DB row ids to page from (JSONL events are
         // synthesized, not persisted `run_events` rows), so this only ever

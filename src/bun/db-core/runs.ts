@@ -1376,6 +1376,17 @@ export function makeRuns(conn: Database) {
      *  events after it was swept (a JSONL rebuild of an archived task) is swept
      *  again. `MAX(id)` over the `(run_id, id)` prefix is a single index seek;
      *  pinned with `INDEXED BY` like the other run-scoped probes. */
+    /** The highest `run_events.id` ever assigned (`sqlite_sequence`), 0 for an
+     *  empty table. A row stored later gets a higher id, so the JSONL rebuild
+     *  route reads it before it opens the transcript: the rows at or below it
+     *  were read from the transcript before then (`throughEventId`,
+     *  src/mainview/lib/rebuilt-mask.ts). One-row read; no `run_events` page. */
+    eventIdHighWater(): number {
+      const row = conn
+        .query<{ seq: number }, []>(`SELECT seq FROM sqlite_sequence WHERE name = 'run_events'`)
+        .get();
+      return row?.seq ?? 0;
+    },
     maxEventIdForRun(runId: string): number {
       const row = conn.query<{ m: number | null }, [string]>(
         `SELECT MAX(id) AS m FROM run_events INDEXED BY idx_run_events_run WHERE run_id = ?`,

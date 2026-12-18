@@ -9608,6 +9608,11 @@ export function startApiServer(
           // file as fills the window. The open is no-follow: an agent can
           // replace its own transcript with a symlink into a protected folder;
           // the core must not read through it.
+          // Read before the file is opened: every row stored at or below it
+          // came from a transcript line already written, so the rebuild covers
+          // it. The panel judges the replay rows it is still receiving by it
+          // (src/mainview/lib/rebuilt-mask.ts), not by when they arrive.
+          const throughEventId = await runs.eventIdHighWater();
           let tail: JsonlRebuildResult;
           try {
             tail = hasLimit
@@ -9685,7 +9690,7 @@ export function startApiServer(
             // Older lines exist when the window cut events, or when only the
             // end of the transcript was read.
             const hasMore = start > 0 || tail.startOffset > 0;
-            return json({ events: windowed, hasMore, source: jsonlPath }, { headers: corsHeaders(req) });
+            return json({ events: windowed, hasMore, source: jsonlPath, throughEventId }, { headers: corsHeaders(req) });
           }
           // No `?limit=`: the panel's manual "Rebuild from session JSONL"
           // button and the CLI call the route this way, and both are
@@ -9696,8 +9701,8 @@ export function startApiServer(
           // fires on every panel open): capping here would drop the oldest
           // JSONL-only events with no way to page them back, since "Load
           // earlier" reads the persisted rows, not the JSONL (review finding
-          // on PR #230). Response shape unchanged: `{ events, source }`.
-          return json({ events, source: jsonlPath }, { headers: corsHeaders(req) });
+          // on PR #230). Response shape: `{ events, source, throughEventId }`.
+          return json({ events, source: jsonlPath, throughEventId }, { headers: corsHeaders(req) });
         } catch (e) {
           if (isDbWorkerError(e)) throw e; // the routes layer's 503
           const msg = (e as Error).message ?? String(e);
