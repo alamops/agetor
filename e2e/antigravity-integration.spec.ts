@@ -213,7 +213,7 @@ test.describe("Antigravity question forms", () => {
     const blue = card.getByRole("radio", { name: "Blue" });
     const text = card.getByTestId("ask-questions-custom-0");
     await blue.check();
-    await expect(text).toHaveAttribute("placeholder", "Add a note (optional)");
+    await expect(text).toHaveAttribute("placeholder", /^Add a note \(optional\)/);
     await text.fill("the darker one");
     // Clicking the picked option again unselects it and keeps the note.
     await blue.click();

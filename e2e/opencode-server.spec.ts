@@ -292,7 +292,7 @@ test.describe("OpenCode v2 server driver (fake opencode serve)", () => {
       const card = panel.getByTestId("ask-questions-card");
       await expect(card).toHaveCount(1, { timeout: CONVERGE_TIMEOUT });
       await card.getByText("Blue", { exact: true }).click();
-      await expect(card.getByTestId("ask-questions-custom-0")).toHaveAttribute("placeholder", "Add a note (optional)");
+      await expect(card.getByTestId("ask-questions-custom-0")).toHaveAttribute("placeholder", /^Add a note \(optional\)/);
       await card.getByTestId("ask-questions-custom-0").fill("the darker one");
       await card.getByRole("button", { name: "Review answers →" }).click();
       await card.getByRole("button", { name: "Submit answers" }).click();

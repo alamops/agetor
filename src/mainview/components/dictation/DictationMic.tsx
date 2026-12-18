@@ -147,6 +147,23 @@ const selectEnabled = (): boolean => getDictationSnapshot().enabled;
  * Dictation is on in Settings and this window can record. Reads only the one
  * flag from the store, so a field never re-renders for the timer or a notice.
  */
+/** The words a dictation field's placeholder gains while Space would start voice mode in it (`lib/dictation/shortcut.ts`). */
+export const SPACE_TO_TALK = "Space to talk";
+
+/**
+ * The placeholder of a field that has the mic: the caller's text plus the Space hint, so an empty field (the only time a
+ * placeholder shows, and the only time Space starts dictation) says that Space talks. A field that takes no input
+ * (`editable` false) keeps the caller's text. A multi-line placeholder gets the hint on a line of its own; a field with no
+ * placeholder gets "Press Space to talk".
+ */
+export function dictationPlaceholder(placeholder: string | undefined, editable: boolean): string | undefined {
+  if (!editable) return placeholder;
+  const p = placeholder?.trimEnd() ?? "";
+  if (p === "") return `Press ${SPACE_TO_TALK}`;
+  if (p.includes("\n")) return `${p}\n${SPACE_TO_TALK}`;
+  return `${p} · ${SPACE_TO_TALK}`;
+}
+
 export function useDictationAvailable(): boolean {
   const enabled = React.useSyncExternalStore(subscribeDictation, selectEnabled, selectEnabled);
   return enabled && dictationSupported();
