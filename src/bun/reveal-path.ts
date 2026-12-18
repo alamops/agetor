@@ -61,25 +61,26 @@ export function revealPath(p: string, platform: NodeJS.Platform = process.platfo
       return true;
     }
     const xdgOpen = Bun.which("xdg-open");
-    // Best effort, and also called from a promise callback, so it never throws.
-    const openParent = () => {
+    // Whether xdg-open started. Also called from a promise callback, so it never throws.
+    const openParent = (): boolean => {
+      if (!xdgOpen) return false;
       try {
-        if (xdgOpen) coreSpawn(linuxOpenParentArgv(xdgOpen, p), QUIET);
+        coreSpawn(linuxOpenParentArgv(xdgOpen, p), QUIET);
+        return true;
       } catch {
-        // nothing more to try
+        return false;
       }
     };
     const gdbus = Bun.which("gdbus");
-    if (!gdbus) {
-      if (!xdgOpen) return false;
-      openParent();
-      return true;
-    }
+    if (!gdbus) return openParent();
     const call = coreSpawn(linuxShowItemsArgv(gdbus, p), QUIET);
     // A desktop with no FileManager1 service answers with an error at once.
-    void call.exited.then((code) => {
-      if (code !== 0) openParent();
-    }, openParent);
+    void call.exited.then(
+      (code) => {
+        if (code !== 0) openParent();
+      },
+      () => openParent(),
+    );
     return true;
   } catch {
     return false;
