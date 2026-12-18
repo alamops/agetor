@@ -2195,6 +2195,16 @@ account move and every blocked outcome. The trigger per path is the table under
   as the backup's own and has to be removed there by hand. Where the first account
   and the saved original both have such a part with another value, the saved one
   counts as the backup's own and the one in place as the primary's.
+- **What an earlier version copied and the primary changed since is taken for the
+  backup's own**, once, at the first copy by this version: a plugin option or a
+  sandbox setting with no saved original, whose value is no longer the primary's.
+  It may be the backup's own, so the copy asks before it replaces it and saves it;
+  when the primary drops the option later, or at a Restore, that old value is back
+  on the backup and has to be removed there by hand.
+- **Going back to an earlier version and forward again** can leave a plugin's
+  install record or a marketplace record of the stack on a backup after the primary
+  removed it: the earlier version takes a record whose refresh time moved for an
+  edited one, and saves it as the backup's original. Nothing says so.
 
 ## Risks
 
