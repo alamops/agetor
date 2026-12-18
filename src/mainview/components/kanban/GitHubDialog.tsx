@@ -2515,7 +2515,9 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     // A cached status belongs to the sha it was fetched for: once the head
     // moves (a refresh of the checks), fetch the new head's instead.
     const cached = commitStatus[key];
-    if (commitStatusLoading[key] || (cached && cached.ref === sha) || (!cached && commitStatusErrors[key])) return;
+    // A failed request stays failed until Retry or Refresh clears the error,
+    // whichever sha it was for: no automatic retry loop.
+    if (commitStatusLoading[key] || (cached && cached.ref === sha) || commitStatusErrors[key]) return;
 
     const requestId = ++commitStatusSeq.current;
     loaderLatest.current.set(`status:${key}`, requestId);

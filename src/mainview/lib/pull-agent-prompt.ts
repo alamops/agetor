@@ -219,10 +219,15 @@ function buildReplyPrompt(pull: PullAgentPull, comment: PullAgentComment, post: 
 /** How the agent hands over its commits: pushed to the PR's branch, or left for the user. */
 function pushParagraph(pull: PullAgentPull, push: boolean, what: string): string {
   const abbrev = pullAbbrev(pull.provider);
+  const head = shellQuote(pull.headRef);
   if (push) {
-    return `When ${what}, commit with a clear message and push to the ${abbrev}'s branch: \`git push origin HEAD:${shellQuote(pull.headRef)}\`. First check that \`origin\` is ${pull.repo} (\`git remote get-url origin\`); if it isn't, push to the remote that is instead, and if no remote is, don't push and say so. Never force-push and never push anywhere else. If the push is rejected because the branch moved, run \`git fetch origin ${shellQuote(pull.headRef)}\`, rebase your commits onto \`origin/${pull.headRef}\`, check again and push once more; if that fails too, stop and say so.`;
+    return [
+      `When ${what}, commit with a clear message and push it to the ${abbrev}'s branch.`,
+      `First pick the remote to push to: the one whose push URLs (\`git remote get-url --push --all <remote>\`, which honors \`pushurl\` and \`pushInsteadOf\`) all point at ${pull.repo} on the ${abbrev}'s host. Try \`origin\` first. If no remote qualifies, don't push and say so.`,
+      `Then run \`git push <remote> HEAD:${head}\`. Never force-push and never push anywhere else. If the push is rejected because the branch moved, run \`git fetch <remote> ${head}\`, rebase your commits onto \`FETCH_HEAD\`, check again and push to the same remote once more; if that fails too, stop and say so.`,
+    ].join(" ");
   }
-  const target = pull.crossRepo ? "the fork's branch (the contributor's, not yours to push to)" : `the ${abbrev}'s branch with \`git push origin HEAD:${shellQuote(pull.headRef)}\``;
+  const target = pull.crossRepo ? "the fork's branch (the contributor's, not yours to push to)" : `the ${abbrev}'s branch (\`git push <remote> HEAD:${head}\`, with the remote that points at ${pull.repo})`;
   return `When ${what}, commit with a clear message but don't push: the user decides. End with how to push it to ${target}.`;
 }
 

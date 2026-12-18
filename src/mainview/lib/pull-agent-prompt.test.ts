@@ -157,7 +157,9 @@ describe("fix-checks prompt", () => {
     expect(p).toContain("unit tests (windows) (https://github.com/acme/widgets/runs/1)");
     expect(p).toContain("gh run view <run-id>");
     expect(p).toContain("never skip, disable or loosen a test");
-    expect(p).toContain("git push origin HEAD:'feature/resize'");
+    expect(p).toContain("git push <remote> HEAD:'feature/resize'");
+    expect(p).toContain("git remote get-url --push --all <remote>");
+    expect(p).toContain("rebase your commits onto \`FETCH_HEAD\`");
     expect(p).toContain("Never force-push");
   });
 
