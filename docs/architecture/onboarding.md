@@ -11,11 +11,11 @@ Onboarding is webview-only: no route, no migration. It reads state the board alr
 
   | Group | Step | Done when | Actions |
   |---|---|---|---|
-  | Set up | Connect a coding agent (`harness`) | an enabled harness is available and not logged out | per-harness rows sorted ready → sign in → off → not installed, with the login or install command (Copy, Open Terminal), Turn on…, Check again, Manage harnesses… |
+  | Set up | Connect a coding agent (`harness`) | an enabled harness is available and not logged out | per-harness rows sorted ready → sign in → off → not installed, with the login or install command (Copy, Open Terminal), Turn on…, Check again (asks `GET /harnesses?fresh=1`, which re-probes sign-in past the cache), Manage harnesses… |
   | Set up | Add a project (`project`) | a project is registered | Choose a project… (the New task panel's Select projects, which also clones) |
   | Learn the workflow | Create an agent (`agent`, Recommended) | an agent profile exists | three starters (Implementer, Reviewer, Planner) or Start from scratch, each opening the New agent dialog |
   | Learn the workflow | Create your first task (`task`) | a task exists | Create your first task (focuses Title) |
-  | Learn the workflow | Run it and review (`run`) | a task has left backlog/ready | the card's path and the task panel's tabs, explained |
+  | Learn the workflow | Run it and review (`run`) | a task is running, in review or done (Blocked does not count: a card can be dragged there without running) | the card's path and the task panel's tabs, explained |
   | Go further | Build a pipeline (`pipeline`, Optional) | a pipeline exists | Build a pipeline (the editor, new), Open pipelines; asks for an agent first when there is none |
 
   With no tasks, the full guide (a step rail and the selected step's detail) sits over the empty board. Once tasks exist it is a strip above the columns (progress, a dot per step, the next step) that **Continue setup** expands in place. The guide opens on the first step not done; any step can be picked from the rail, and a done or optional step offers **Next** / **Skip for now**. When every step is done it shows **You're all set** with pointers to the Git workspace, account stacks and pipelines, and **Finish**.

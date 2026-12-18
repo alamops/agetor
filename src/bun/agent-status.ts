@@ -1234,8 +1234,8 @@ export async function checkHarness(
  * `/agents` (legacy) and `/harnesses` (preferred) endpoints. Concurrent;
  * each probe times out independently after VERSION_PROBE_TIMEOUT_MS.
  */
-export async function checkAllHarnesses(): Promise<HarnessStatus[]> {
-  return Promise.all((await harnesses.list()).map((h) => checkHarness(h)));
+export async function checkAllHarnesses(opts?: { freshAuth?: boolean }): Promise<HarnessStatus[]> {
+  return Promise.all((await harnesses.list()).map((h) => checkHarness(h, opts)));
 }
 
 // Exposed for tests: clears the fx auth-status memoization (see

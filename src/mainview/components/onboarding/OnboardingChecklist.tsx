@@ -293,6 +293,15 @@ function HarnessDetail({
             <CommandLine command={s.installHint} />
           </div>
         )}
+        {readiness === "ready" && s.loggedIn === null && s.authHelp && (
+          <div className="space-y-1 pl-6">
+            <Tip>{s.authHelp}</Tip>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-2xs" onClick={() => onOpenTerminal(s.harnessId)}>
+              <Terminal className="size-3.5" />
+              Open Terminal
+            </Button>
+          </div>
+        )}
         {readiness === "ready" && s.kind === "antigravity" && (
           <p className="pl-6 text-2xs">
             <AntigravityTermsLink />
@@ -385,7 +394,7 @@ function ProjectDetail({
       <ul className="space-y-1.5 text-xs text-muted-foreground">
         <li className="flex gap-2">
           <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
-          Each task gets its own worktree and branch, so your checkout stays untouched while agents work.
+          With Isolate on (the default), each task gets its own worktree and branch, so your checkout stays untouched while agents work.
         </li>
         <li className="flex gap-2">
           <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
@@ -735,8 +744,12 @@ function Guide(props: Props & { onCollapse?: () => void }) {
   };
 
   // The step after the one shown that still needs doing, for "Continue".
+  // Never the step on show: with nothing else left, there is no Continue.
   const continueTo =
-    active === "complete" ? null : (steps.find((s, i) => i > steps.findIndex((x) => x.id === active) && !s.done)?.id ?? next);
+    active === "complete"
+      ? null
+      : (steps.find((s, i) => i > steps.findIndex((x) => x.id === active) && !s.done)?.id ??
+        (next !== active ? next : null));
 
   return (
     <div className="flex max-h-full min-h-0 flex-col">

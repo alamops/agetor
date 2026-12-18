@@ -813,9 +813,9 @@ function AppInner() {
     (): Promise<Task[] | null> => taskDeltaRef.current!.refresh(),
     [],
   );
-  const refreshAgents = useCallback(async () => {
+  const refreshAgents = useCallback(async (opts?: { fresh?: boolean }) => {
     try {
-      const payload = await api.listHarnesses();
+      const payload = await api.listHarnesses(opts);
       setHarnesses((prev) => reconcileById(prev, payload.harnesses, (h) => h.id));
       // Reconcile by id like tasks/harnesses: TaskCard's memo and every
       // Column's stack prop depend on an unchanged array staying
@@ -2094,7 +2094,7 @@ function AppInner() {
   // both permanently hide onboarding.
   const dismissOnboarding = useCallback(() => {
     setOnboardingDismissedPref("true");
-    void api.setPreference(ONBOARDING_DISMISSED_PREF, "true").catch(() => {
+    void api.setPreference(ONBOARDING_DISMISSED_PREF, "true", { retry: false }).catch(() => {
       /* best-effort, matching the theme/defaultHarness write idiom elsewhere */
     });
   }, []);
@@ -2105,7 +2105,7 @@ function AppInner() {
   const startOnboarding = useCallback(() => {
     setWelcomeAcknowledged(true);
     setOnboardingDismissedPref("false");
-    void api.setPreference(ONBOARDING_DISMISSED_PREF, "false").catch(() => {
+    void api.setPreference(ONBOARDING_DISMISSED_PREF, "false", { retry: false }).catch(() => {
       /* best-effort: the guide still shows this session (pref unset) */
     });
   }, []);
@@ -2123,7 +2123,7 @@ function AppInner() {
     navigate({ kind: "pipelines", pipelineId: null, editing: true });
   }, [navigate]);
   const onboardingCheckHarnesses = useCallback(async () => {
-    await refreshAgents();
+    await refreshAgents({ fresh: true });
   }, [refreshAgents]);
   const openSettingsHarnesses = useCallback(() => {
     setSettingsInitialSection("harnesses");

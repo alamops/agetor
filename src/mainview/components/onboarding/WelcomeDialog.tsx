@@ -114,7 +114,8 @@ function slides(readyHarnessLabels: string[]): Slide[] {
       body: (
         <div className="space-y-4">
           <Highlight icon={<GitBranch className="size-3.5" />} title="Many agents at once, safely">
-            Every task runs in its own worktree and branch, so agents never step on each other or on your checkout.
+            With Isolate on (the default), every task runs in its own worktree and branch, so agents never step on
+            each other or on your checkout.
           </Highlight>
           <Highlight icon={<Eye className="size-3.5" />} title="Follow every run live">
             Watch the conversation as it happens, answer the agent's questions, approve its plans and review what it

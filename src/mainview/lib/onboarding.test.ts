@@ -121,10 +121,10 @@ test("task step is done once any task exists, whatever its column", () => {
   expect(derive({ tasks: [{ column: "backlog" }] }).task).toBe(true);
 });
 
-test("run step is done once a task has left backlog/ready", () => {
-  const backlogOrReady: ColumnId[] = ["backlog", "ready"];
-  for (const column of backlogOrReady) expect(derive({ tasks: [{ column }] }).run).toBe(false);
-  const ran: ColumnId[] = ["running", "review", "done", "blocked"];
+test("run step is done once a task is running, in review or done; backlog, ready and blocked don't count", () => {
+  const notRun: ColumnId[] = ["backlog", "ready", "blocked"];
+  for (const column of notRun) expect(derive({ tasks: [{ column }] }).run).toBe(false);
+  const ran: ColumnId[] = ["running", "review", "done"];
   for (const column of ran) expect(derive({ tasks: [{ column: "backlog" }, { column }] }).run).toBe(true);
 });
 

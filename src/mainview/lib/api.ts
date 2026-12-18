@@ -747,7 +747,10 @@ export const api = {
   checkForUpdate: () => j<UpdateSnapshot>("/updates/check", { method: "POST" }),
   applyUpdate: () => j<{ ok: true }>("/updates/apply", { method: "POST" }),
   listAgents: () => j<AgentStatus[]>("/agents"),
-  listHarnesses: () => j<HarnessesPayload>("/harnesses"),
+  /** `fresh` re-runs the login probes instead of reading their cache (an
+   *  explicit "Check again"); the polls leave it off. */
+  listHarnesses: (opts?: { fresh?: boolean }) =>
+    j<HarnessesPayload>(opts?.fresh ? "/harnesses?fresh=1" : "/harnesses"),
   listHarnessStacks: () => j<HarnessStacksPayload>("/harness-stacks"),
   getHarnessStack: (id: string) =>
     j<{ stack: HarnessStack; limitStates: HarnessLimitState[] }>(`/harness-stacks/${encodeURIComponent(id)}`),
@@ -1778,11 +1781,14 @@ export const api = {
   deleteGitHubToken: (host: string) =>
     j<{ ok: true }>(`/github/tokens/${encodeURIComponent(host)}`, { method: "DELETE" }),
   listPreferences: () => j<Record<string, string>>("/preferences"),
-  setPreference: (key: string, value: string) =>
-    j<void>(`/preferences/${encodeURIComponent(key)}`, {
-      method: "PUT",
-      body: JSON.stringify({ value }),
-    }),
+  /** `retry: false` where a replay after a lost answer could overwrite a
+   *  newer write of the same key (onboarding's start and dismiss). */
+  setPreference: (key: string, value: string, opts?: { retry?: boolean }) =>
+    j<void>(
+      `/preferences/${encodeURIComponent(key)}`,
+      { method: "PUT", body: JSON.stringify({ value }) },
+      opts?.retry === false ? { retry: false } : undefined,
+    ),
   listClaudeSessions: () => j<ClaudeSessionList>("/claude-sessions"),
   recheckClaudeSessions: () =>
     j<ClaudeSessionList>("/claude-sessions/recheck", { method: "POST" }),

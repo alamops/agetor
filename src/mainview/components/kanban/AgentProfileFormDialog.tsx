@@ -288,7 +288,10 @@ function AgentProfileFormBody({
     };
   }, []);
 
-  const disabled = saving || !form.name.trim();
+  // Also wait for the pickers to load: until then they hold placeholder
+  // values, not the user's default harness, and a starter's prefilled name
+  // would otherwise let Save persist them.
+  const disabled = saving || !form.name.trim() || launch.loading;
 
   // The fieldset below is inert while a save is in flight, but a transcript that
   // was already being transcribed is still delivered into the Instructions box,

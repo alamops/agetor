@@ -42,8 +42,10 @@ export interface OnboardingStep {
   done: boolean;
 }
 
-/** Task columns that count as "the run step is done" — anything that has left backlog/ready. */
-const RUN_DONE_COLUMNS: ReadonlySet<ColumnId> = new Set(["running", "review", "done", "blocked"]);
+/** Task columns that count as "the run step is done". Blocked is left out:
+ *  a task can be moved there by hand without ever running, and the run step
+ *  is one of the core steps the existing-user auto-dismiss reads. */
+const RUN_DONE_COLUMNS: ReadonlySet<ColumnId> = new Set(["running", "review", "done"]);
 
 /** Whether one harness can run a task right now. A harness the CLI itself
  *  reports as logged out isn't usable yet; `loggedIn === null` (no probe for
