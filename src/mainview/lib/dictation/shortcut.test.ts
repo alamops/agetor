@@ -1528,3 +1528,99 @@ describe("Enter while dictating", () => {
     rig.off();
   });
 });
+
+describe("Space toggles voice mode in an empty dictation field", () => {
+  const space = (o: Record<string, unknown> = {}) => keyEv({ key: " ", code: "Space", metaKey: false, ...o });
+
+  test("Space in an empty field starts in tap mode, is prevented, and a second Space stops and transcribes", async () => {
+    const f = new Field("search");
+    const rig = install(f);
+    const ev = rig.win.fire("keydown", space());
+    expect(ev.prevented).toBe(true);
+    expect(rig.targets).toEqual([[f, "search"]]);
+    expect(phase()).toBe("starting");
+    await flush();
+    caps[0]!.hear();
+    // A toggle, not a hold: a long time between press and release does not stop it.
+    await clock.advance(2000);
+    rig.win.fire("keyup", space());
+    expect(phase()).toBe("recording");
+    // The preview's words are in the field by now: the second Space still stops it.
+    f.value = "hello world";
+    const again = rig.win.fire("keydown", space());
+    expect(again.prevented).toBe(true);
+    expect(phase()).toBe("transcribing");
+    expect(caps[0]!.stopCalls).toBe(1);
+    rig.off();
+  });
+
+  test("a second Space while starting cancels; a Space while transcribing is typed", async () => {
+    const f = new Field();
+    const rig = install(f);
+    rig.win.fire("keydown", space());
+    expect(phase()).toBe("starting");
+    expect(rig.win.fire("keydown", space()).prevented).toBe(true);
+    expect(phase()).toBe("idle");
+    rig.win.fire("keydown", space());
+    await flush();
+    caps[1]!.hear();
+    rig.win.fire("keydown", space());
+    expect(phase()).toBe("transcribing");
+    expect(rig.win.fire("keydown", space()).prevented).toBe(false);
+    expect(phase()).toBe("transcribing");
+    rig.off();
+  });
+
+  test("the repeats of a Space acted on are swallowed until it is released", async () => {
+    const f = new Field();
+    const rig = install(f);
+    rig.win.fire("keydown", space());
+    expect(rig.win.fire("keydown", space({ repeat: true })).prevented).toBe(true);
+    rig.win.fire("keyup", space());
+    // A plain repeat with nothing acted on is a space like any other (here: the field is not empty).
+    f.value = "x";
+    rig.off();
+    const rig2 = install(new Field());
+    expect(rig2.win.fire("keydown", space({ repeat: true })).prevented).toBe(false);
+    rig2.off();
+  });
+
+  test("a field with text, a modifier, an IME's Space, an unmarked field and dictation off all type a space", async () => {
+    const f = new Field();
+    f.value = "already typed";
+    const rig = install(f);
+    expect(rig.win.fire("keydown", space()).prevented).toBe(false);
+    f.value = "";
+    for (const o of [{ shiftKey: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      expect(rig.win.fire("keydown", space(o)).prevented).toBe(false);
+    }
+    rig.doc.activeElement = { tagName: "BUTTON", dataset: {} }; // the mic button itself: its own Space is a click
+    expect(rig.win.fire("keydown", space()).prevented).toBe(false);
+    rig.doc.activeElement = { tagName: "TEXTAREA", dataset: {}, disabled: false, readOnly: false, value: "" };
+    expect(rig.win.fire("keydown", space()).prevented).toBe(false);
+    expect(phase()).toBe("idle");
+    rig.off();
+    status = { ...READY, settings: { ...READY.settings, enabled: false } };
+    __resetDictationStoreForTests();
+    await ensureStatus();
+    const rig2 = install(new Field());
+    expect(rig2.win.fire("keydown", space()).prevented).toBe(false);
+    expect(phase()).toBe("idle");
+    rig2.off();
+  });
+
+  test("a Space in another field while a recording runs is typed there and does not stop it", async () => {
+    const a = new Field();
+    const b = new Field();
+    const rig = install(a);
+    rig.win.fire("keydown", space());
+    await flush();
+    caps[0]!.hear();
+    expect(phase()).toBe("recording");
+    rig.doc.activeElement = b;
+    expect(rig.win.fire("keydown", space()).prevented).toBe(false);
+    expect(phase()).toBe("recording");
+    expect(caps.length).toBe(1);
+    rig.off();
+  });
+});

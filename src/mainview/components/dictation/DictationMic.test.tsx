@@ -124,7 +124,7 @@ describe("the mic, by state", () => {
     expect(html).toContain('type="button"');
     expect(html).toContain('data-testid="dictation-mic"');
     expect(html).toContain('aria-label="Dictate"');
-    expect(html).toContain('title="Dictate (Cmd+D)"');
+    expect(html).toContain('title="Dictate (Cmd+D, or Space in an empty field)"');
     expect(html).not.toContain("aria-pressed");
     expect(html).not.toContain("aria-disabled");
     expect(buttonDisabled(html)).toBe(false);
@@ -136,7 +136,7 @@ describe("the mic, by state", () => {
 
   test("off macOS the chord in the title is Ctrl+D", () => {
     setPlatform("Win32");
-    expect(mic()).toContain('title="Dictate (Ctrl+D)"');
+    expect(mic()).toContain('title="Dictate (Ctrl+D, or Space in an empty field)"');
   });
 
   test("starting: Stop dictation with its escape hint, a starting label, the popover marker", () => {

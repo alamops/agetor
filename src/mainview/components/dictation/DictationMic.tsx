@@ -341,7 +341,7 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
         ? escapeCancels
           ? "Transcribing (Escape cancels)"
           : "Transcribing"
-        : `Dictate (${cmd})`;
+        : `Dictate (${cmd}, or Space in an empty field)`;
   const left = recording ? countdownSeconds(rec.seconds) : null;
   const warn = left !== null;
   const Icon = transcribing ? Loader2 : stopMode ? Square : Mic;
