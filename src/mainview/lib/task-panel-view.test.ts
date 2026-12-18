@@ -98,7 +98,7 @@ describe("gitStateLines", () => {
   test("clean and synced", () => {
     expect(gitStateLines({ ...s, hasUpstream: true, remoteSynced: true })).toEqual([
       "No uncommitted changes",
-      "Branch is up to date on the remote",
+      "No local commits left to push",
     ]);
   });
 });

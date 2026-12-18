@@ -130,7 +130,7 @@ export function gitStateLines(status: Pick<TaskGitStatus, "ignored" | "hasChange
     lines.push(`${status.ahead} commit${status.ahead === 1 ? "" : "s"} not pushed yet`);
   }
   if (!status.hasUpstream) lines.push("Branch not pushed to the remote");
-  else if (status.remoteSynced) lines.push("Branch is up to date on the remote");
+  else if (status.remoteSynced) lines.push("No local commits left to push");
   return lines;
 }
 

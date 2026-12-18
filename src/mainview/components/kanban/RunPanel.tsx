@@ -406,7 +406,7 @@ interface Props {
   homeDir: string;
   onClose: () => void;
   /** Open the git diff viewer for the given task. */
-  onShowDiff: (task: Task) => void;
+  onShowDiff: (task: Task, repo?: string | null) => void;
   onArchive: (t: Task) => void;
   onUnarchive: (t: Task) => void;
   /** Open GitHubDialog's New-PR composer prefilled for this task — see the
@@ -1025,7 +1025,7 @@ function RunPanelBody({
    *  `selectedIdRef` is already null. */
   openRef: React.RefObject<boolean>;
   onClose: () => void;
-  onShowDiff: (task: Task) => void;
+  onShowDiff: (task: Task, repo?: string | null) => void;
   onArchive: (t: Task) => void;
   onUnarchive: (t: Task) => void;
   onOpenPullRequest: (prefill: GitHubPullPrefill) => void;
@@ -2645,8 +2645,12 @@ function RunPanelBody({
       e.preventDefault();
       setPanelTab("conversation");
       if (searchOpen) {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        // Another tab may be showing, so the Conversation pane (and the
+        // input in it) is display:none until the tab switch renders.
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
         return;
       }
       setSearchOpen(true);
@@ -7867,6 +7871,8 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
 const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoots }: { text: string; taskId?: string; pathRoots?: readonly (string | null | undefined)[] }) {
   const [expanded, setExpanded] = useState(false);
   const [needsToggle, setNeedsToggle] = useState(false);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const contentRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   // Carries the pre-toggle measurements from the click handler into the
@@ -8019,6 +8025,17 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
       return;
     }
     setNeedsToggle(el.scrollHeight > el.clientHeight + 2);
+    // A bubble that mounts while another panel tab shows sits in a
+    // display:none pane and measures 0 x 0, so measure again once it gains
+    // a size (the tab coming back). Skipped while expanded: the uncapped box
+    // never overflows, and "Show less" must stay.
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (expandedRef.current) return;
+      setNeedsToggle(el.scrollHeight > el.clientHeight + 2);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
     // Keyed on the RENDERED strings, not `text`: the display-only path
     // shortening derives from `pathRoots` too, which changes when a task's
     // worktree materializes — measuring `text` alone left a stale

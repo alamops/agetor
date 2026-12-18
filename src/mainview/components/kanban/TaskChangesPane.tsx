@@ -7,6 +7,9 @@ import { diffTotals, gitStateLines } from "@/lib/task-panel-view";
 import { cn } from "@/lib/utils";
 import type { DiffFile, Task, TaskDiff, TaskGitStatus } from "../../../shared/types.ts";
 
+/** How often the shown Changes tab checks the diff again on its own. */
+export const CHANGES_REFRESH_MS = 15_000;
+
 const STATUS_META: Record<DiffFile["status"], { label: string; icon: typeof FilePlus; cls: string }> = {
   added: { label: "added", icon: FilePlus, cls: "text-success" },
   modified: { label: "modified", icon: FilePen, cls: "text-warning" },
@@ -26,9 +29,11 @@ function splitPath(p: string): { dir: string; name: string } {
  * remote) from the panel's own 5 s git-status poll, passed in.
  *
  * The diff is fetched only while the tab is shown (it is not free on a big
- * worktree, and the webview has a small connection budget: run-panel.md), and
- * again when the git status says something moved. Mounted per task by its
- * call site (`key`), so nothing here needs a reset line.
+ * worktree, and the webview has a small connection budget: run-panel.md),
+ * again when the git status says something moved, and every
+ * `CHANGES_REFRESH_MS` while it stays shown, because an edit inside an
+ * already-dirty checkout changes none of the status facts. Mounted per task
+ * by its call site (`key`), so nothing here needs a reset line.
  */
 export function TaskChangesPane({
   task,
@@ -40,37 +45,53 @@ export function TaskChangesPane({
   /** The repository tab of a multi-repository task, else null. */
   repo: string | null;
   gitStatus: TaskGitStatus | null;
-  onShowDiff: (task: Task) => void;
+  onShowDiff: (task: Task, repo?: string | null) => void;
 }) {
-  const [diff, setDiff] = useState<TaskDiff | null>(null);
+  // Stamped with the repository it belongs to, so picking another repository
+  // never shows the previous one's files beside the new one's state.
+  const [diffState, setDiffState] = useState<{ repo: string | null; data: TaskDiff } | null>(null);
+  const diff = diffState && diffState.repo === repo ? diffState.data : null;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
   const [refreshTick, setRefreshTick] = useState(0);
   // Refetch when the checkout moves: a new commit, new uncommitted work, or a
   // switched branch. The 5 s poll hands a new object every tick, so key on
   // the facts rather than the object.
   const statusKey = gitStatus
-    ? `${gitStatus.hasChanges ? 1 : 0}:${gitStatus.ahead}:${gitStatus.branch ?? ""}:${gitStatus.hasUpstream ? 1 : 0}`
+    ? `${gitStatus.hasChanges ? 1 : 0}:${gitStatus.ahead}:${gitStatus.branch ?? ""}:${gitStatus.hasUpstream ? 1 : 0}:${gitStatus.remoteSynced ? 1 : 0}`
     : "";
 
   useEffect(() => {
     const seq = ++seqRef.current;
+    inFlightRef.current = true;
     setLoading(true);
+    setError(null);
     api.getTaskDiff(task.id, repo)
       .then((d) => {
         if (seq !== seqRef.current) return;
-        setDiff(d);
-        setError(null);
+        setDiffState({ repo, data: d });
       })
       .catch((e: unknown) => {
         if (seq !== seqRef.current) return;
         setError(e instanceof Error ? e.message : "Couldn't load the changes");
       })
       .finally(() => {
-        if (seq === seqRef.current) setLoading(false);
+        if (seq === seqRef.current) {
+          inFlightRef.current = false;
+          setLoading(false);
+        }
       });
   }, [task.id, repo, statusKey, refreshTick]);
+
+  // A bounded refresh while the tab is shown, skipped while a request is out.
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (!inFlightRef.current) setRefreshTick((n) => n + 1);
+    }, CHANGES_REFRESH_MS);
+    return () => clearInterval(id);
+  }, []);
 
   // A late answer for an earlier request must not land after unmount.
   useEffect(() => () => { seqRef.current++; }, []);
@@ -118,7 +139,7 @@ export function TaskChangesPane({
               <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             </Button>
           </Tooltip>
-          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={() => onShowDiff(task)} data-testid="changes-open-diff">
+          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={() => onShowDiff(task, repo)} data-testid="changes-open-diff">
             <GitCompare className="size-3.5" /> Review diff
           </Button>
         </div>
@@ -127,7 +148,7 @@ export function TaskChangesPane({
       {lines.length > 0 && (
         <ul className="space-y-1 border-b border-border/60 px-4 py-2.5 text-xs" data-testid="changes-git-state">
           {lines.map((l) => {
-            const ok = l.startsWith("No uncommitted") || l.startsWith("Branch is up to date");
+            const ok = l.startsWith("No uncommitted") || l.startsWith("No local commits");
             const Icon = ok ? CheckCircle2 : l.startsWith("Uncommitted") ? CircleDot : UploadCloud;
             return (
               <li key={l} className={cn("flex items-center gap-2", ok ? "text-muted-foreground" : "text-foreground")}>
@@ -151,7 +172,7 @@ export function TaskChangesPane({
               <li key={`${f.oldPath ?? ""}→${f.path}`}>
                 <button
                   type="button"
-                  onClick={() => onShowDiff(task)}
+                  onClick={() => onShowDiff(task, repo)}
                   title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
                   className="flex w-full items-center gap-2 px-4 py-1 text-left text-xs hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none"
                 >
