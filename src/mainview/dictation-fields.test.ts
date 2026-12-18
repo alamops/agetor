@@ -78,6 +78,7 @@ const EXPECTED_COMPOSER_DICTATION: Record<string, string[]> = {
   "kanban/RunPanel.tsx": ["sendDictation"],
   "kanban/ResolveConflictsDialog.tsx": ["dictation"],
   "kanban/CreateTaskFromIssueDialog.tsx": ["dictation"],
+  "kanban/PullAgentTaskDialog.tsx": ["dictation"],
 };
 
 /** The only `dictate` expressions that are not a string literal or an object literal with a visible
@@ -1020,6 +1021,7 @@ const TRACKED_SUBMITS: readonly TrackedSubmit[] = [
   { file: "kanban/EditTaskDialog.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save closes the dialog (and its title/prompt fields) after the request" },
   { file: "kanban/ResolveConflictsDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
   { file: "kanban/CreateTaskFromIssueDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
+  { file: "kanban/PullAgentTaskDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
 ];
 
 /** The declaration lines of `head` in `src`. */
@@ -1204,6 +1206,7 @@ describe("R2-M1 the commit wait cannot be bypassed", () => {
     expect(callersOf(/\btrackSubmit\(/)).toEqual([
       "components/kanban/CreateTaskFromIssueDialog.tsx",
       "components/kanban/DiffDialog.tsx",
+      "components/kanban/PullAgentTaskDialog.tsx",
       "components/kanban/ResolveConflictsDialog.tsx",
       "components/kanban/RunPanel.tsx",
       "lib/dictation/submit-scope.ts",

@@ -1,0 +1,387 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { AlertCircle, Info, Loader2, MessageSquareReply, ScanSearch } from "lucide-react";
+import { Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Notice } from "@/components/ui/notice";
+import { Switch } from "@/components/ui/switch";
+import { Field, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
+import { useConfirm } from "@/components/ui/confirm";
+import {
+  buildPullAgentPrompt,
+  canAgentPost,
+  pullAgentBaseRef,
+  pullAgentTaskTitle,
+  pullRef,
+  type PullAgentComment,
+  type PullAgentPull,
+  type PullAgentPurpose,
+} from "@/lib/pull-agent-prompt";
+import { api } from "@/lib/api";
+import type { TaskReference } from "../../../shared/types.ts";
+import { composeLaunchPrompt } from "../../../shared/agent-profile.ts";
+import { promptByteOverage } from "../../../shared/prompt-limits.ts";
+import { createAndStartTask, TaskLaunchPickers, useTaskLaunch } from "./TaskLaunchPickers";
+import { WorkspaceSection } from "./WorkspaceSection";
+import { LaunchFooter } from "./LaunchFooter";
+import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
+import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
+import { launchGate, submitPicks } from "@/lib/launch-state";
+import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
+
+export interface PullAgentTaskContext {
+  purpose: PullAgentPurpose;
+  /** The repository's local folder. */
+  path: string;
+  pull: PullAgentPull;
+  /** The comment to answer (`reply` only). */
+  comment?: PullAgentComment | null;
+}
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  context: PullAgentTaskContext | null;
+  onCreated?: (taskId: string) => void;
+  /** Closes this dialog (after any draft confirmation) and opens the Pipelines page. */
+  onManagePipelines?: () => void;
+  /** Closes this dialog (after any draft confirmation) and opens Settings → Agents. */
+  onManageAgents?: () => void;
+}
+
+/** `createTask`'s answer for a base ref it can't resolve (`base ref "<ref>" not found in <dir>`). */
+export function isMissingBaseRef(error: unknown, ref: string): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes(`base ref "${ref}" not found`);
+}
+
+/** The identity of a launch: a new value re-seeds the prompt and resets the draft. */
+function contextKey(c: PullAgentTaskContext | null): string {
+  if (!c) return "";
+  return [c.purpose, c.path, c.pull.repo, c.pull.number, c.comment?.kind ?? "", c.comment?.id ?? ""].join("\u0000");
+}
+
+/**
+ * "Review with Agetor" (a whole pull request) and "Reply with Agetor" (one of
+ * its comments), opened from the Git dialog's PR detail. The same launch
+ * surface as `ResolveConflictsDialog` (pipeline, agent, harness, model, effort,
+ * the composer with references), with a seeded prompt from
+ * `lib/pull-agent-prompt.ts`.
+ *
+ * The task gets a fresh branch in its own worktree, started at the PR's head on
+ * `origin` (fetched just before the create), not the head branch itself: a PR
+ * opened by an earlier task already has its branch checked out in that task's
+ * worktree, and `existingBranch` refuses a branch another task holds. A fork
+ * PR starts on the base branch and the prompt tells the agent how to fetch it.
+ */
+export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManagePipelines, onManageAgents }: Props) {
+  const launch = useTaskLaunch(open, { withPipelines: true });
+  const confirm = useConfirm();
+  const uid = useId();
+
+  const [prompt, setPrompt] = useState("");
+  const [promptDirty, setPromptDirty] = useState(false);
+  const [references, setReferences] = useState<TaskReference[]>([]);
+  // Post the result on the PR through the user's own `gh`. A reply is what the
+  // user asked the agent to write, so it posts by default; a review is a
+  // comment the user usually wants to read first, so it doesn't.
+  const [post, setPost] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const key = contextKey(context);
+  const purpose = context?.purpose ?? "review";
+  const postable = !!context && canAgentPost(context.pull.provider);
+  const startRef = context ? pullAgentBaseRef(context.pull) : "";
+
+  // `@` file references list the PR's head (the base branch for a fork, which
+  // is what the worktree starts on).
+  const fileScope = useMemo(
+    () => (open && context ? { dir: context.path, ref: context.pull.crossRepo ? context.pull.baseRef : context.pull.headRef } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [open, key],
+  );
+
+  const dictation = useMemo(
+    () => ({ projectWords: dictationProjectWords([projectNameOf(context?.path), context?.pull.headRef, context?.pull.baseRef]) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key],
+  );
+
+  // Reset per launch: a new PR or comment must not inherit the previous draft.
+  // Keyed on the context's identity, not the object, which is rebuilt on every
+  // board poll.
+  useEffect(() => {
+    if (!open) return;
+    setPromptDirty(false);
+    setSubmitError(null);
+    setReferences([]);
+    setPost(context?.purpose === "reply" && postable);
+    launch.setPipelineId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, key]);
+
+  // Seed (and re-seed when the post switch flips) while the user hasn't edited it.
+  useEffect(() => {
+    if (!open || !context || promptDirty) return;
+    setPrompt(buildPullAgentPrompt({ purpose: context.purpose, pull: context.pull, comment: context.comment, post }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, key, post, promptDirty]);
+
+  const overage = launch.overageKind === null
+    ? null
+    : promptByteOverage(launch.overageKind, launch.pipelineId ? prompt : composeLaunchPrompt(launch.selectedProfile, prompt));
+
+  const gate = launchGate({
+    title: "",
+    prompt,
+    requireTitle: false,
+    reposCount: context ? 1 : 0,
+    worktreeValid: true,
+    overage: overage != null,
+    effectiveLaunchable: launch.effectiveLaunchable,
+    effectiveHarnessLabel: launch.harnesses.find((h) => h.id === launch.effectiveAgent)?.label ?? launch.effectiveAgent,
+    effectiveReason: launch.effectiveStatus?.reason ?? null,
+    statusKnown: launch.effectiveStatus !== undefined,
+    pipelineSelected: launch.selectedPipeline !== null,
+    pipelineReady: launch.pipelineReady,
+    pipelineState: launch.pipelineState,
+    pipelineProblem: launch.pipelineProblem,
+  });
+  const canSubmit = !!context && !submitting && gate.canRun;
+  const formShown = !launch.loading && !launch.loadError && !!context;
+  const footerReason = formShown ? gate.runBlockedReason : launch.loading ? "Loading harnesses…" : null;
+
+  const draftDirty = promptDirty || references.length > 0 || launch.pipelineId !== null;
+
+  const leaveForPage = async (destination: string, navigate: (() => void) | undefined) => {
+    if (submitting) return;
+    if (draftDirty) {
+      const ok = await confirm({
+        title: `Discard this task draft and open ${destination}?`,
+        description: "Your prompt edits, references and selections will be lost.",
+        confirmLabel: "Discard draft",
+        variant: "destructive",
+      });
+      if (!ok) return;
+    }
+    onClose();
+    navigate?.();
+  };
+
+  // Run waits for a transcript still landing in the prompt box (see
+  // `ResolveConflictsDialog`'s matching comment).
+  const submit = (): Promise<void> => trackSubmit(dictatedFieldsIn(contentRef.current), submitNow);
+
+  const submitNow = async () => {
+    if (!context || !canSubmit) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      // Bring `origin/<head>` (or the base, for a fork) up to date, so the
+      // worktree starts on what the PR holds now. Best effort: the ref may
+      // already be there, and the create reports a missing one clearly.
+      await api.gitFetch(context.path).catch(() => {});
+      const body = {
+        title: pullAgentTaskTitle({ purpose: context.purpose, pull: context.pull, comment: context.comment }),
+        prompt: prompt.trim(),
+        agent: launch.effectiveAgent,
+        workdir: context.path,
+        isolation: "worktree" as const,
+        baseRef: startRef,
+        references,
+        ...submitPicks({
+          kind: launch.kind,
+          picks: { mode: launch.mode, model: launch.model, effort: launch.effort, speed: launch.speed, maxMode: launch.maxMode },
+          profile: launch.selectedProfile,
+        }),
+        ...(launch.pipelineId ? { pipelineId: launch.pipelineId } : {}),
+        ...(launch.agentProfileId ? { agentProfileId: launch.agentProfileId } : {}),
+        column: "ready" as const,
+      };
+      let created: string;
+      try {
+        created = await createAndStartTask(body);
+      } catch (e) {
+        // Offline, or a remote the fetch can't reach: a same-repository PR's
+        // head may still be a local branch, which is better than no task.
+        const local = context.pull.crossRepo ? null : context.pull.headRef;
+        if (!local || !isMissingBaseRef(e, startRef)) throw e;
+        created = await createAndStartTask({ ...body, baseRef: local });
+      }
+      launch.rememberPicks();
+      onCreated?.(created);
+      onClose();
+    } catch (e) {
+      setSubmitError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const contentRef = useRef<HTMLDivElement>(null);
+  useSubmitShortcut(contentRef, () => void submit(), canSubmit);
+
+  const abbrev = context?.pull.provider === "gitlab" ? "MR" : "PR";
+  const heading = purpose === "review" ? "Review with Agetor" : "Reply with Agetor";
+  const HeadingIcon = purpose === "review" ? ScanSearch : MessageSquareReply;
+  const postId = `${uid}-post`;
+  const postLabel = purpose === "review" ? `Post the review on the ${abbrev}` : `Post the reply on the ${abbrev}`;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      labelledBy="pull-agent-dialog-title"
+      className="flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col p-0 md:h-[min(40rem,calc(100vh-2rem))]"
+    >
+      <div ref={contentRef} data-testid="pull-agent-dialog" data-purpose={purpose} className="contents">
+        <DialogHeader>
+          <div className="min-w-0">
+            <DialogTitle id="pull-agent-dialog-title" className="flex items-center gap-2">
+              <HeadingIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {heading}
+            </DialogTitle>
+            {context && (
+              <DialogDescription className="truncate">
+                {abbrev} {pullRef(context.pull.provider, context.pull.number)} — {context.pull.title}
+              </DialogDescription>
+            )}
+          </div>
+          <DialogClose disabled={submitting} onClick={onClose} title="Close" />
+        </DialogHeader>
+
+        <DialogBody className="p-0 md:overflow-hidden">
+          {launch.loading && (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> Loading harnesses…
+            </div>
+          )}
+
+          {!launch.loading && launch.loadError && (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-danger">
+              <AlertCircle className="size-4" /> {launch.loadError}
+            </div>
+          )}
+
+          {!launch.loading && !launch.loadError && !context && (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+              <AlertCircle className="size-4" /> This pull request is no longer available — close and reopen this dialog.
+            </div>
+          )}
+
+          {formShown && context && (
+            <div className="md:grid md:h-full md:min-h-0 md:grid-cols-[minmax(0,1fr)_22rem]">
+              <div className="space-y-4 px-5 py-4 md:min-h-0 md:overflow-y-auto">
+                <Notice tone="info" icon={<Info className="size-3.5" />}>
+                  {context.pull.crossRepo ? (
+                    <>
+                      The {abbrev} comes from a fork, so the worktree starts on{" "}
+                      <span className="font-mono">origin/{context.pull.baseRef}</span> and the agent fetches the {abbrev}'s
+                      head itself.
+                    </>
+                  ) : (
+                    <>
+                      Runs in its own worktree at the {abbrev}'s head (
+                      <span className="font-mono">origin/{context.pull.headRef}</span>). The agent changes no files and
+                      never pushes.
+                    </>
+                  )}
+                </Notice>
+
+                {purpose === "reply" && context.comment && (
+                  <div data-testid="pull-agent-comment" className="rounded-md border border-border/60 bg-card px-3 py-2 text-xs">
+                    <div className="mb-1 flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                      <span className="font-medium text-foreground">{context.comment.author ?? "unknown"}</span>
+                      {context.comment.kind === "review" && context.comment.path && (
+                        <span className="font-mono">
+                          {context.comment.path}{context.comment.lineLabel ? `:${context.comment.lineLabel}` : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="line-clamp-4 whitespace-pre-wrap break-words text-foreground">{context.comment.body}</div>
+                  </div>
+                )}
+
+                <PromptComposer
+                  value={prompt}
+                  extensionPickerVariant="launch"
+                  onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
+                  agent={launch.effectiveAgent}
+                  references={references}
+                  onReferencesChange={setReferences}
+                  setReferences={setReferences}
+                  fileScope={fileScope}
+                  dictation={dictation}
+                  startingFolder={context.path}
+                  rows={8}
+                  footer={overage && (
+                    <Notice tone="warning">
+                      This prompt is {Math.ceil(overage.bytes / 1024)} KB — {launch.overageLabel}'s one-shot
+                      launch caps prompts at {Math.floor(overage.limit / 1024)} KB. Pick another harness or
+                      trim the prompt.
+                    </Notice>
+                  )}
+                />
+
+                <Field controlId={postId}>
+                  <div
+                    data-testid="pull-agent-post-toggle"
+                    className="flex min-h-9 items-center justify-between gap-3 rounded-md border border-input bg-background px-3"
+                  >
+                    <FieldLabel className="flex-1 cursor-pointer text-sm font-normal text-foreground">{postLabel}</FieldLabel>
+                    <Switch
+                      id={postId}
+                      checked={post && postable}
+                      onCheckedChange={setPost}
+                      disabled={!postable || submitting}
+                      aria-describedby={fieldDescriptionId(postId)}
+                    />
+                  </div>
+                  <p id={fieldDescriptionId(postId)} className="text-2xs text-muted-foreground">
+                    {!postable
+                      ? `The agent can't post on ${context.pull.provider === "gitlab" ? "GitLab" : "Bitbucket"}: it ends with the text for you to post.`
+                      : post
+                        ? `The agent posts it as you with the GitHub CLI (gh)${purpose === "review" ? ", as a comment, never an approval" : ""}.`
+                        : "The agent ends with the text for you to read and post."}
+                    {promptDirty && " The prompt was edited, so this switch no longer changes it."}
+                  </p>
+                </Field>
+              </div>
+
+              <div className="space-y-3 border-t border-border bg-muted/20 px-5 py-4 md:min-h-0 md:overflow-y-auto md:border-l md:border-t-0">
+                <WorkspaceSection
+                  surface="dialog"
+                  locked={{
+                    branch: startRef,
+                    projectPath: context.path,
+                    description: context.pull.crossRepo
+                      ? "The base branch: a fork's head isn't on origin."
+                      : "The PR's head, on a new branch of its own.",
+                  }}
+                />
+
+                <TaskLaunchPickers
+                  launch={launch}
+                  layout="sections"
+                  surface="dialog"
+                  onManagePipelines={onManagePipelines ? () => { void leaveForPage("Pipelines", onManagePipelines); } : undefined}
+                  onManageProfiles={onManageAgents ? () => { void leaveForPage("Settings → Agents", onManageAgents); } : undefined}
+                  disabled={submitting}
+                />
+              </div>
+            </div>
+          )}
+        </DialogBody>
+
+        <DialogFooter className="block">
+          <LaunchFooter
+            reason={footerReason}
+            error={submitError}
+            cancel={{ label: "Cancel", onClick: onClose, disabled: submitting, testId: "launch-cancel" }}
+            primary={{ label: "Run task", onClick: () => void submit(), disabled: !canSubmit, testId: "pull-agent-submit", busy: submitting }}
+          />
+        </DialogFooter>
+      </div>
+    </Dialog>
+  );
+}
