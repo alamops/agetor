@@ -14,8 +14,8 @@ import { initWorkspaceRepo, MAIN_ISSUE, MAIN_PR } from "./git-workspace-fixture"
 const SHOTS_DIR = process.env.AGETOR_GIT_SHOTS_DIR ?? "";
 const CONVERGE = 30_000;
 
-let stub: GitHubStub;
-let projectDir: string;
+let stub: GitHubStub | undefined;
+let projectDir: string | undefined;
 
 test.skip(!SHOTS_DIR, "set AGETOR_GIT_SHOTS_DIR to take the Git workspace screenshots");
 
@@ -35,8 +35,11 @@ test.beforeAll(async ({ backend }) => {
 
 test.afterAll(async () => {
   if (!SHOTS_DIR) return;
-  await stub.close();
-  await rm(projectDir, { recursive: true, force: true });
+  try {
+    if (stub) await stub.close();
+  } finally {
+    if (projectDir) await rm(projectDir, { recursive: true, force: true });
+  }
 });
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -55,7 +58,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(dialog).toBeVisible();
     const projectSelect = dialog.getByRole("combobox", { name: "Project" });
     await expect(projectSelect).toBeVisible({ timeout: CONVERGE });
-    if ((await projectSelect.inputValue()) !== projectDir) await projectSelect.selectOption({ value: projectDir });
+    if ((await projectSelect.inputValue()) !== projectDir) await projectSelect.selectOption({ value: projectDir! });
     await expect(dialog.getByText("Add offline sync for the task queue").first()).toBeVisible({ timeout: CONVERGE });
     await shot(page, `${theme}-1-pr-list`);
 

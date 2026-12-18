@@ -383,7 +383,7 @@ export function GitItemListRow({
         aria-label={externalLabel}
         title={externalLabel}
         onClick={onOpenExternal}
-        className="absolute bottom-2 right-3 hidden rounded p-1 text-muted-foreground hover:bg-background hover:text-foreground focus-visible:block group-hover:block"
+        className="absolute bottom-2 right-3 rounded p-1 text-muted-foreground opacity-0 hover:bg-background hover:text-foreground focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
       >
         <ExternalLink className="size-3.5" />
       </button>
@@ -440,14 +440,22 @@ export function StatusChip({
 }
 
 export function checksChip(summary: ChecksSummary | null, loading: boolean): { tone: ChipTone; icon: React.ReactNode; text: string } {
-  if (!summary) return { tone: "muted", icon: <Loader2 className="animate-spin" />, text: loading ? "Checking CI…" : "Checks unknown" };
+  if (!summary) {
+    return loading
+      ? { tone: "muted", icon: <Loader2 className="animate-spin" />, text: "Checking CI…" }
+      : { tone: "muted", icon: <AlertCircle />, text: "Checks unknown" };
+  }
   switch (summary.overall) {
     case "failed":
       return { tone: "danger", icon: <CircleX />, text: checksSummaryText(summary) };
     case "running":
       return { tone: "info", icon: <Loader2 className="animate-spin" />, text: checksSummaryText(summary) };
     case "passed":
-      return { tone: "success", icon: <CheckCircle2 />, text: `All ${summary.total} checks passed` };
+      return {
+        tone: "success",
+        icon: <CheckCircle2 />,
+        text: summary.passed === summary.total ? `All ${summary.total} checks passed` : checksSummaryText(summary),
+      };
     default:
       return { tone: "muted", icon: <AlertCircle />, text: "No checks" };
   }

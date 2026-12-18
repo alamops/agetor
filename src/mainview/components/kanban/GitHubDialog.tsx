@@ -113,6 +113,7 @@ import {
   compactAge,
   inboxFilters,
   listKeyTarget,
+  pullCheckoutCommand,
   reviewDecisionChip,
   summarizeChecks,
   type InboxPreset,
@@ -782,6 +783,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const reviewsSeq = useRef<Record<string, number>>({});
   const checksSeq = useRef(0);
   const commitStatusSeq = useRef(0);
+  // The latest request per item for the three loaders above. A newer request
+  // for another item supersedes a result (the global seq), but the
+  // superseded item's own loading flag must still clear, or returning to it
+  // finds it "loading" with nothing in flight and never asks again.
+  const loaderLatest = useRef(new Map<string, number>());
   const mergeabilitySeq = useRef(0);
   const commitsSeq = useRef(0);
   const linkedIssuesSeq = useRef(0);
@@ -808,6 +814,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const searchInputRef = useRef<HTMLInputElement>(null);
   // Row elements by item key, so keyboard moves can focus the row they open.
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const detailPaneRef = useRef<HTMLElement | null>(null);
   // Mirrors `view` for the async prefill effect below, which needs to check
   // "has the user navigated away from the list?" from inside a promise
   // continuation — a plain closure over `view` would see the value from the
@@ -895,6 +902,9 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   // True when a PR has more than the first 100 review threads (resolve controls
   // then only cover the first page).
   const [reviewThreadsTruncated, setReviewThreadsTruncated] = useState<Record<string, boolean | undefined>>({});
+  // The thread fetch failed (the list degrades to none): resolution state is
+  // unknown, so no root may count as open for an agent.
+  const [reviewThreadsFailed, setReviewThreadsFailed] = useState<Record<string, boolean | undefined>>({});
   const [reviewCommentsLoading, setReviewCommentsLoading] = useState<Record<string, boolean | undefined>>({});
   const [reviewCommentErrors, setReviewCommentErrors] = useState<Record<string, string | undefined>>({});
   // One invalidation for the whole pull-review surface: the submitted reviews
@@ -915,6 +925,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setReviewCommentsTruncated((cur) => ({ ...cur, [key]: false }));
     setReviewThreads((cur) => ({ ...cur, [key]: undefined }));
     setReviewThreadsTruncated((cur) => ({ ...cur, [key]: false }));
+    setReviewThreadsFailed((cur) => ({ ...cur, [key]: false }));
     setReviewDecisions((cur) => ({ ...cur, [key]: undefined }));
     setReviewUnavailable((cur) => ({ ...cur, [key]: undefined }));
     setReviewCommentsLoading((cur) => ({ ...cur, [key]: false }));
@@ -1318,6 +1329,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setReviewUnavailable({});
     setReviewThreads({});
     setReviewThreadsTruncated({});
+    setReviewThreadsFailed({});
     setReviewCommentsLoading({});
     setReviewCommentErrors({});
     setReviewReplyDrafts({});
@@ -2444,6 +2456,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     if (diffs[key] || diffLoading[key] || diffErrors[key]) return;
 
     const requestId = ++diffSeq.current;
+    loaderLatest.current.set(`diff:${key}`, requestId);
     setDiffLoading((cur) => ({ ...cur, [key]: true }));
     setDiffErrors((cur) => ({ ...cur, [key]: undefined }));
     api.getGitHubPullDiff({ path: expandedItemPath, number })
@@ -2456,7 +2469,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setDiffErrors((cur) => ({ ...cur, [key]: e instanceof Error ? e.message : String(e) }));
       })
       .finally(() => {
-        if (requestId !== diffSeq.current) return;
+        if (loaderLatest.current.get(`diff:${key}`) !== requestId) return;
         setDiffLoading((cur) => ({ ...cur, [key]: false }));
       });
   }, [open, projectPath, expandedItem, diffs, diffLoading, diffErrors]);
@@ -2468,6 +2481,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     if (checks[key] || checksLoading[key] || checksErrors[key]) return;
 
     const requestId = ++checksSeq.current;
+    loaderLatest.current.set(`checks:${key}`, requestId);
     setChecksLoading((cur) => ({ ...cur, [key]: true }));
     setChecksErrors((cur) => ({ ...cur, [key]: undefined }));
     api.getGitHubPullChecks({ path: expandedItemPath, number })
@@ -2480,7 +2494,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setChecksErrors((cur) => ({ ...cur, [key]: e instanceof Error ? e.message : String(e) }));
       })
       .finally(() => {
-        if (requestId !== checksSeq.current) return;
+        if (loaderLatest.current.get(`checks:${key}`) !== requestId) return;
         setChecksLoading((cur) => ({ ...cur, [key]: false }));
       });
   }, [open, projectPath, expandedItem, checks, checksLoading, checksErrors]);
@@ -2498,22 +2512,26 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     const key = itemKey(expandedItem);
     const sha = checks[key]?.sha ?? mergeability[key]?.headSha;
     if (!sha) return;
-    if (commitStatus[key] || commitStatusLoading[key] || commitStatusErrors[key]) return;
+    // A cached status belongs to the sha it was fetched for: once the head
+    // moves (a refresh of the checks), fetch the new head's instead.
+    const cached = commitStatus[key];
+    if (commitStatusLoading[key] || (cached && cached.ref === sha) || (!cached && commitStatusErrors[key])) return;
 
     const requestId = ++commitStatusSeq.current;
+    loaderLatest.current.set(`status:${key}`, requestId);
     setCommitStatusLoading((cur) => ({ ...cur, [key]: true }));
     setCommitStatusErrors((cur) => ({ ...cur, [key]: undefined }));
     api.getGitHubCommitStatus({ path: expandedItemPath, ref: sha })
       .then((payload) => {
         if (requestId !== commitStatusSeq.current) return;
-        setCommitStatus((cur) => ({ ...cur, [key]: payload }));
+        setCommitStatus((cur) => ({ ...cur, [key]: { ...payload, ref: sha } }));
       })
       .catch((e: unknown) => {
         if (requestId !== commitStatusSeq.current) return;
         setCommitStatusErrors((cur) => ({ ...cur, [key]: e instanceof Error ? e.message : String(e) }));
       })
       .finally(() => {
-        if (requestId !== commitStatusSeq.current) return;
+        if (loaderLatest.current.get(`status:${key}`) !== requestId) return;
         setCommitStatusLoading((cur) => ({ ...cur, [key]: false }));
       });
   }, [open, projectPath, expandedItem, expandedItemProvider, checks, mergeability, commitStatus, commitStatusLoading, commitStatusErrors]);
@@ -2767,13 +2785,13 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     const isCurrent = () => reviewCommentSeq.current[key] === requestId;
     setReviewCommentsLoading((cur) => ({ ...cur, [key]: true }));
     setReviewCommentErrors((cur) => ({ ...cur, [key]: undefined }));
-    const noThreads = { threads: [] as GitHubReviewThread[], truncated: false, reviewDecision: null as string | null };
+    const noThreads = { threads: [] as GitHubReviewThread[], truncated: false, reviewDecision: null as string | null, failed: false };
     Promise.all([
       api.listGitHubPullReviewComments({ path: expandedItemPath, number }),
       // Threads are supplementary (resolve controls) — degrade to none on
       // failure, and skip the GitHub-only fetch outright (caps.reviewThreads).
       providerSupports(expandedItemProvider, "reviewThreads")
-        ? api.getGitHubPullReviewThreads({ path: expandedItemPath, number }).catch(() => noThreads)
+        ? api.getGitHubPullReviewThreads({ path: expandedItemPath, number }).then((t) => ({ ...t, failed: false })).catch(() => ({ ...noThreads, failed: true }))
         : Promise.resolve(noThreads),
     ])
       .then(([commentsPayload, threadsPayload]) => {
@@ -2782,6 +2800,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setReviewCommentsTruncated((cur) => ({ ...cur, [key]: commentsPayload.truncated }));
         setReviewThreads((cur) => ({ ...cur, [key]: threadsPayload.threads }));
         setReviewThreadsTruncated((cur) => ({ ...cur, [key]: threadsPayload.truncated }));
+        setReviewThreadsFailed((cur) => ({ ...cur, [key]: threadsPayload.failed }));
         setReviewDecisions((cur) => ({ ...cur, [key]: threadsPayload.reviewDecision ?? null }));
       })
       .catch((e: unknown) => {
@@ -3629,6 +3648,17 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const selectedIndex = showDetail && expandedItem ? items.findIndex((i) => itemKey(i) === itemKey(expandedItem)) : -1;
   // j/k and the arrow keys move through the list (and open the row, like a
   // mail app); `/` jumps to search. Never while typing in a field.
+  // Opens a row from the keyboard and keeps focus on something visible: the
+  // row when the list stays beside the item (from xl), else the item's pane,
+  // as below xl the open item hides the list and the row with it.
+  const openRowFromKeyboard = (item: GitHubListItem) => {
+    openItemDetail(item);
+    if (listBesideDetail()) {
+      rowRefs.current.get(itemKey(item))?.querySelector("button")?.focus();
+    } else {
+      requestAnimationFrame(() => detailPaneRef.current?.focus());
+    }
+  };
   const onWorkspaceKeyDown = (e: React.KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target as HTMLElement;
@@ -3636,15 +3666,19 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     if (isPanelView || isComposeView) return;
     if (e.key === "/") {
       e.preventDefault();
-      searchInputRef.current?.focus();
+      // Below xl an open item hides the list: bring the list back first.
+      if (showDetail && !listBesideDetail()) {
+        closeDetail();
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else {
+        searchInputRef.current?.focus();
+      }
       return;
     }
     const next = listKeyTarget(e.key, selectedIndex, items.length);
     if (next === null || next === selectedIndex) return;
     e.preventDefault();
-    const item = items[next]!;
-    openItemDetail(item);
-    rowRefs.current.get(itemKey(item))?.querySelector("button")?.focus();
+    openRowFromKeyboard(items[next]!);
   };
 
   return (
@@ -3731,7 +3765,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
             <Select
               value={projectPath}
               onChange={(e) => setProjectPath(e.target.value)}
-              title="Project"
+              // A create in flight lands on its item and clears the composer:
+              // switching project under it would show the old project's item
+              // and drop the new project's draft.
+              disabled={newPullSubmitting || newIssueSubmitting}
+              title={newPullSubmitting || newIssueSubmitting ? "Wait for the create to finish" : "Project"}
               aria-label="Project"
               className="h-8 text-xs"
             >
@@ -4042,9 +4080,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
                   }
                   if (e.key === "ArrowDown" && items.length > 0) {
                     e.preventDefault();
-                    const first = items[0]!;
-                    openItemDetail(first);
-                    rowRefs.current.get(itemKey(first))?.querySelector("button")?.focus();
+                    openRowFromKeyboard(items[0]!);
                   }
                 }}
                 placeholder={searchSyntax ? "is:open label:bug sort:updated… then Enter" : "Search title, number, author…"}
@@ -4322,7 +4358,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
           </div>
         </section>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="git-detail-pane" aria-label="Details">
+        <section ref={detailPaneRef} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-testid="git-detail-pane" aria-label="Details">
         {showDetail && expandedItem ? (
           <GitHubItemDetail
             key={itemKey(expandedItem)}
@@ -4428,6 +4464,8 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
             onSubmitReviewReply={(commentId) => { void submitReviewReply(expandedItem, commentId); }}
             reviewThreads={expandedItem.kind === "pulls" ? (reviewThreads[itemKey(expandedItem)] ?? []) : []}
             reviewThreadsTruncated={expandedItem.kind === "pulls" ? !!reviewThreadsTruncated[itemKey(expandedItem)] : false}
+            reviewThreadsReported={providerSupports(expandedItemProvider, "reviewThreads")}
+            reviewThreadsFailed={expandedItem.kind === "pulls" ? !!reviewThreadsFailed[itemKey(expandedItem)] : false}
             onToggleThreadResolved={(thread) => toggleThreadResolved(expandedItem, thread)}
             onEditReviewComment={(commentId, body) => editReviewComment(expandedItem, commentId, body)}
             onDeleteReviewComment={(commentId) => deleteReviewComment(expandedItem, commentId)}
@@ -7099,6 +7137,8 @@ function GitHubItemDetail({
   onSubmitReviewReply,
   reviewThreads,
   reviewThreadsTruncated,
+  reviewThreadsReported,
+  reviewThreadsFailed,
   onToggleThreadResolved,
   onEditReviewComment,
   onDeleteReviewComment,
@@ -7232,6 +7272,10 @@ function GitHubItemDetail({
   onSubmitReviewReply: (commentId: number) => void;
   reviewThreads: GitHubReviewThread[];
   reviewThreadsTruncated: boolean;
+  /** The provider reports thread resolution (GitHub). */
+  reviewThreadsReported: boolean;
+  /** The thread fetch failed, so resolution is unknown. */
+  reviewThreadsFailed: boolean;
   onToggleThreadResolved: (thread: GitHubReviewThread) => Promise<void>;
   onEditReviewComment: (commentId: number, body: string) => Promise<void>;
   onDeleteReviewComment: (commentId: number) => Promise<void>;
@@ -7327,18 +7371,44 @@ function GitHubItemDetail({
   const isPull = item.kind === "pulls";
   const pullOpen = isPull && item.state === "open";
   const [tab, setTab] = useState<PullTab>("conversation");
-  const checksSummary = isPull && (checks || commitStatus) ? summarizeChecks(checks?.checkRuns, commitStatus) : null;
+  // Files changed stays mounted once opened (hidden on the other tabs): the
+  // inline comment being typed and its line live in the diff's own state.
+  const [filesMounted, setFilesMounted] = useState(false);
+  useEffect(() => {
+    if (tab === "files") setFilesMounted(true);
+  }, [tab]);
+  // Only statuses of the head the check runs describe: a status cached for an
+  // older head would count its failures against the new one.
+  const headStatus = commitStatus && checks?.sha && commitStatus.ref !== checks.sha ? undefined : commitStatus;
+  const checksSummary = isPull && (checks || headStatus) ? summarizeChecks(checks?.checkRuns, headStatus) : null;
   const decision = applyReviewDecision(reviewSummary, reviewDecision)?.decision ?? null;
   const decisionChip = reviewDecisionChip(decision);
   const mergeView = pullOpen && mergeability ? mergeabilityView(mergeability) : null;
   // Open review threads: a root comment whose thread isn't resolved (when the
   // provider reports threads), with its replies folded into the body.
-  const openThreads = useMemo(() => (isPull ? openReviewThreadsForAgent(reviewComments, reviewThreads) : []), [isPull, reviewComments, reviewThreads]);
+  const openThreads = useMemo(
+    () => (isPull ? openReviewThreadsForAgent(reviewComments, reviewThreads, reviewThreadsReported) : []),
+    [isPull, reviewComments, reviewThreads, reviewThreadsReported],
+  );
+  // Some threads' state is unknown: they are left out rather than handed to
+  // an agent as open.
+  const threadsPartial = reviewThreadsReported && (reviewThreadsFailed || reviewThreadsTruncated);
   const failedChecks: PullAgentFailedCheck[] = checksSummary?.failedChecks.map((c) => ({ name: c.name, url: c.url })) ?? [];
   const onFixChecks = agentPull && failedChecks.length > 0 ? () => setAgentLaunch({ purpose: "fix-checks", failedChecks }) : undefined;
   const onAddressReviews = agentPull && openThreads.length > 0 ? () => setAgentLaunch({ purpose: "address-reviews", threads: openThreads }) : undefined;
   const headRef = mergeability?.pullNumber === item.number ? mergeability.headRef : "";
   const baseRef = mergeability?.pullNumber === item.number ? mergeability.baseRef : "";
+  const checkoutCommand = headRef && mergeability && provider && provider !== "mixed"
+    ? pullCheckoutCommand({
+        provider,
+        number: item.number,
+        htmlUrl: item.htmlUrl || null,
+        repo: mergeability.repo,
+        headRef,
+        crossRepo: mergeability.crossRepo,
+        headRepo: mergeability.headRepo,
+      })
+    : null;
   const idPrefix = `git-item-${item.number}`;
 
   const pullTabs: Array<DetailTab<PullTab>> = [
@@ -7478,12 +7548,8 @@ function GitHubItemDetail({
           <div className="space-y-1.5 text-xs">
             <div className="truncate font-mono" title={headRef}>{headRef}</div>
             <div className="text-muted-foreground">into <span className="font-mono">{baseRef}</span></div>
-            {!mergeability?.crossRepo && (
-              <CopyButton
-                text={`git fetch origin ${headRef} && git switch ${headRef}`}
-                label="Copy checkout command"
-                testId="git-copy-checkout"
-              />
+            {checkoutCommand && (
+              <CopyButton text={checkoutCommand} label="Copy checkout command" testId="git-copy-checkout" />
             )}
           </div>
         </SidebarSection>
@@ -7668,7 +7734,13 @@ function GitHubItemDetail({
                 className="h-7 text-xs"
                 data-testid="pull-address-reviews-with-agent"
                 disabled={!onAddressReviews}
-                title={onAddressReviews ? "Start an agent task that works through the open review threads" : "Waiting for the branch details…"}
+                title={
+                  !onAddressReviews
+                    ? "Waiting for the branch details…"
+                    : threadsPartial
+                      ? "Some threads' state couldn't be read, so only the threads known to be open are included. Refresh to try again."
+                      : "Start an agent task that works through the open review threads"
+                }
                 onClick={onAddressReviews}
               >
                 <MessagesSquare className="mr-1.5 size-3.5" />
@@ -7829,12 +7901,12 @@ function GitHubItemDetail({
             )}
             <CheckRuns checks={checks} loading={checksLoading} error={checksError} onRetry={onRetryChecks} onRefresh={onRefreshChecks} />
             {caps.commitStatusPanel && (
-              <CommitStatus status={commitStatus} loading={commitStatusLoading} error={commitStatusError} onRetry={onRetryCommitStatus} onRefresh={onRefreshCommitStatus} />
+              <CommitStatus status={headStatus} loading={commitStatusLoading} error={commitStatusError} onRetry={onRetryCommitStatus} onRefresh={onRefreshCommitStatus} />
             )}
           </div>
         )}
-        {isPull && tab === "files" && (
-          <div className="px-6 py-5">
+        {isPull && (tab === "files" || filesMounted) && (
+          <div className="px-6 py-5" hidden={tab !== "files"}>
             {/* `PendingReview` stays glued to the diff: that queue is built by
              *  clicking diff lines, and its "stale" banner refers to it. */}
             <PullDiff diff={diff} loading={diffLoading} error={diffError} onRetry={onRetryDiff} onRefresh={onRefreshDiff} onLineComment={onLineComment} onAddToReview={onAddToReview} pending={pendingReview} allowBatchReview={provider === "github"} blobCtx={blobCtx} />
@@ -7948,16 +8020,27 @@ function CopyButton({ text, label, testId }: { text: string; label: string; test
 
 /**
  * The open review threads as the agent's comments: each thread's root comment,
- * with its replies folded into the body. A thread GitHub reports as resolved is
- * left out; with no thread data (GitLab, Bitbucket) every thread counts.
+ * with its replies folded into the body. Where the provider reports thread
+ * resolution (`threadsReported`, GitHub), only a root whose thread is known to
+ * be unresolved counts: a root with no thread entry (a failed or truncated
+ * thread fetch) is unknown, never open. With no thread data (GitLab,
+ * Bitbucket) every thread counts.
  */
+/** Whether the list stays beside an open item (the `xl` breakpoint the list
+ *  pane's `hidden xl:flex` uses). */
+function listBesideDetail(): boolean {
+  return typeof window === "undefined" || typeof window.matchMedia !== "function" || window.matchMedia("(min-width: 1280px)").matches;
+}
+
 export function openReviewThreadsForAgent(
   comments: GitHubPullLineComment[] | undefined,
   threads: GitHubReviewThread[],
+  threadsReported = false,
 ): PullAgentComment[] {
   if (!comments || comments.length === 0) return [];
+  const open = new Set(threads.filter((t) => !t.isResolved).map((t) => t.rootCommentId));
   const resolved = new Set(threads.filter((t) => t.isResolved).map((t) => t.rootCommentId));
-  const roots = comments.filter((c) => c.inReplyToId == null && !resolved.has(c.id));
+  const roots = comments.filter((c) => c.inReplyToId == null && (threadsReported ? open.has(c.id) : !resolved.has(c.id)));
   return roots.map((root) => {
     const replies = comments.filter((c) => c.inReplyToId === root.id);
     const base = reviewCommentForAgent(root);

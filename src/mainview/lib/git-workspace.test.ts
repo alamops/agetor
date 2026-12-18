@@ -9,6 +9,7 @@ import {
   labelTextColor,
   listKeyTarget,
   loginInitials,
+  pullCheckoutCommand,
   reviewDecisionChip,
   summarizeChecks,
 } from "./git-workspace.ts";
@@ -108,6 +109,10 @@ test("labelTextColor picks a readable color and ignores bad input", () => {
   expect(labelTextColor("fbca04")).toBe("#000000");
   expect(labelTextColor("0e2a16")).toBe("#ffffff");
   expect(labelTextColor("zzz")).toBeUndefined();
+  // Mid gray: black text has the higher contrast (about 5.3:1 against 3.9:1).
+  expect(labelTextColor("808080")).toBe("#000000");
+  expect(labelTextColor("d73a4a")).toBe("#000000");
+  expect(labelTextColor("5319e7")).toBe("#ffffff");
   expect(labelTextColor(null)).toBeUndefined();
 });
 
@@ -115,4 +120,24 @@ test("loginInitials", () => {
   expect(loginInitials("dev-tom")).toBe("DT");
   expect(loginInitials("maria")).toBe("MA");
   expect(loginInitials("dependabot[bot]")).toBe("DE");
+});
+
+describe("pullCheckoutCommand", () => {
+  const base = { number: 128, htmlUrl: "https://gitlab.example.com/acme/rocket/-/merge_requests/128", repo: "acme/rocket", headRef: "feat/offline-sync", crossRepo: false, headRepo: null };
+  test("GitHub lets gh pick the remote, forks included", () => {
+    expect(pullCheckoutCommand({ ...base, provider: "github", crossRepo: true })).toBe("gh pr checkout 128");
+  });
+  test("elsewhere it fetches from the repository URL and checks out detached", () => {
+    expect(pullCheckoutCommand({ ...base, provider: "gitlab" })).toBe(
+      "git fetch https://gitlab.example.com/acme/rocket.git feat/offline-sync && git switch --detach FETCH_HEAD",
+    );
+  });
+  test("a fork's head comes from the fork, and an odd branch name is quoted", () => {
+    expect(pullCheckoutCommand({ ...base, provider: "bitbucket", htmlUrl: "https://bitbucket.org/acme/rocket/pull-requests/1", crossRepo: true, headRepo: "kai/rocket", headRef: "fix it's;rm" })).toBe(
+      "git fetch https://bitbucket.org/kai/rocket.git 'fix it'\\''s;rm' && git switch --detach FETCH_HEAD",
+    );
+  });
+  test("no fork repository known, no command", () => {
+    expect(pullCheckoutCommand({ ...base, provider: "gitlab", crossRepo: true })).toBeNull();
+  });
 });

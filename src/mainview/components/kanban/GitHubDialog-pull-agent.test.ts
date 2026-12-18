@@ -79,6 +79,12 @@ describe("openReviewThreadsForAgent (Address review comments with Agetor)", () =
     expect(out[0]!.replyToId).toBe(1);
   });
 
+  test("where the provider reports threads, a root with no thread entry is unknown, not open", () => {
+    const threads = [{ threadId: "t1", rootCommentId: 1, isResolved: false, isOutdated: false } as GitHubReviewThread];
+    expect(openReviewThreadsForAgent([c(1, "Rename this"), c(3, "Unknown")], threads, true).map((t) => t.id)).toEqual([1]);
+    expect(openReviewThreadsForAgent([c(1, "Rename this")], [], true)).toEqual([]);
+  });
+
   test("no comments, no threads", () => {
     expect(openReviewThreadsForAgent(undefined, [])).toEqual([]);
   });

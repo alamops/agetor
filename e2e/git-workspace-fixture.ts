@@ -295,7 +295,7 @@ export function workspaceRoutes(): StubRoute[] {
             pullRequest: {
               reviewDecision: "CHANGES_REQUESTED",
               closingIssuesReferences: { nodes: [{ number: MAIN_ISSUE, title: ISSUES[0]!.title, state: "OPEN", url: `https://github.com/${REPO}/issues/${MAIN_ISSUE}`, repository: { nameWithOwner: REPO } }] },
-              reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+              reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [{ id: "PRRT_9201", isResolved: false, isOutdated: false, comments: { nodes: [{ databaseId: 9201 }] } }] },
             },
             issue: { isPinned: false },
           },

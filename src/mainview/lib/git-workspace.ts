@@ -205,11 +205,16 @@ export function compactAge(iso: string | null | undefined, now: number = Date.no
 /** A label's text color on its own `#rrggbb` background, picked for contrast. */
 export function labelTextColor(hex: string | null | undefined): "#000000" | "#ffffff" | undefined {
   if (!hex || !/^[0-9a-f]{6}$/i.test(hex)) return undefined;
-  const r = parseInt(hex.slice(0, 2), 16);
-  const g = parseInt(hex.slice(2, 4), 16);
-  const b = parseInt(hex.slice(4, 6), 16);
-  // Relative luminance (sRGB weights), the usual YIQ-style cut-off.
-  return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? "#000000" : "#ffffff";
+  // WCAG relative luminance on linearized sRGB, then the text color with the
+  // higher contrast ratio against it (white wins only when it really does).
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const L = 0.2126 * lin(parseInt(hex.slice(0, 2), 16)) + 0.7152 * lin(parseInt(hex.slice(2, 4), 16)) + 0.0722 * lin(parseInt(hex.slice(4, 6), 16));
+  const contrastWithBlack = (L + 0.05) / 0.05;
+  const contrastWithWhite = 1.05 / (L + 0.05);
+  return contrastWithBlack >= contrastWithWhite ? "#000000" : "#ffffff";
 }
 
 /** Up to two initials for an avatar placeholder: `dev-tom` → `DT`, `maria` → `MA`. */
@@ -218,4 +223,39 @@ export function loginInitials(login: string): string {
   const parts = clean.split(/[-_.\s]+/).filter(Boolean);
   if (parts.length >= 2) return (parts[0]![0]! + parts[1]![0]!).toUpperCase();
   return clean.slice(0, 2).toUpperCase();
+}
+
+/** Shell single-quote a value for a copied command. */
+function shellQuote(value: string): string {
+  return /^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The command the PR sidebar copies to check a PR out locally, or null when
+ * there isn't a safe one. It never names a remote (the project's provider
+ * remote need not be `origin`): on GitHub `gh pr checkout` resolves the remote
+ * and forks itself; elsewhere the head is fetched from the repository's own
+ * URL (the fork's, for a fork) and checked out detached, so an existing local
+ * branch of the same name is neither reused stale nor reset.
+ */
+export function pullCheckoutCommand(pull: {
+  provider: "github" | "gitlab" | "bitbucket";
+  number: number;
+  htmlUrl: string | null;
+  repo: string;
+  headRef: string;
+  crossRepo: boolean;
+  headRepo: string | null;
+}): string | null {
+  if (pull.provider === "github") return `gh pr checkout ${pull.number}`;
+  if (!pull.headRef || !pull.htmlUrl) return null;
+  let origin: string;
+  try {
+    origin = new URL(pull.htmlUrl).origin;
+  } catch {
+    return null;
+  }
+  const source = pull.crossRepo ? pull.headRepo : pull.repo;
+  if (!source) return null;
+  return `git fetch ${origin}/${source}.git ${shellQuote(pull.headRef)} && git switch --detach FETCH_HEAD`;
 }
