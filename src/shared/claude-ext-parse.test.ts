@@ -11,7 +11,8 @@ describe("managerSlashTarget", () => {
     ["/mcp enable x", { tab: "servers", focus: "x", intent: "enable" }],
     ["/mcp disable claude.ai Example", { tab: "servers", focus: "claude.ai Example", intent: "disable" }],
     ["/mcp reconnect", { tab: "servers" }],
-    ["/mcp something else", { tab: "servers" }],
+    // A sentence after the command is a message for Claude, not an argument.
+    ["/mcp something else", null],
     ["/plugin", { tab: "plugins" }],
     ["/plugins", { tab: "plugins" }],
     ["/plugin install a@b", { tab: "plugins", intent: "install", argument: "a@b" }],
@@ -36,8 +37,74 @@ describe("managerSlashTarget", () => {
     ["/", null],
     ["/mcp\nplease fix the first server", null],
     ["/mcp reconnect x\nand then go on", null],
+
+    // Messages that start with a command: each goes to Claude as it is.
+    ["/login page returns 500 after the deploy, fix it", null],
+    ["/status of the deploy?", null],
+    ["/mcp reconnect the thing that broke yesterday", null],
+    ["/mcp reconnect x please", null],
+    ["/mcp why is github failing", null],
+    ["/skills are not loading", null],
+    ["/permissions: why was Bash denied?", null],
+    ["/hooks run twice", null],
+    ["/reload-plugins did nothing", null],
+    ["/plugin install fails with a 404", null],
+    ["/plugin install a@b and then c@d", null],
+    ["/plugin marketplace add is broken", null],
+    ["/plugin uninstall a@b please", null],
+    ["/plugin something else", null],
+    ["/allowed-tools?", null],
+    ["/login\tnow", null],
+
+    // The forms it understands, with blanks around and between the words.
+    ["  /login  ", { tab: "account", intent: "login" }],
+    ["/mcp  reconnect\tgithub ", { tab: "servers", focus: "github", intent: "reconnect" }],
+    ["/mcp enable my_server.v2", { tab: "servers", focus: "my_server.v2", intent: "enable" }],
+    ["/mcp reconnect -x", null],
+    ["/plugin install a", { tab: "plugins", intent: "install", argument: "a" }],
+    ["/plugins install a@b -s user", { tab: "plugins", intent: "install", argument: "a@b" }],
+    ["/plugin install a@b --scope=local", { tab: "plugins", intent: "install", argument: "a@b" }],
+    ["/plugin install a@b --scope team", null],
+    ["/plugin install a@b --force", null],
+    ["/plugin marketplace add owner/repo --scope project", { tab: "plugins", intent: "marketplace-add", argument: "owner/repo" }],
+    ["/plugin marketplace add --scope user https://git.example/o/r.git", { tab: "plugins", intent: "marketplace-add", argument: "https://git.example/o/r.git" }],
+    ["/plugin marketplace add /Users/me/market", { tab: "plugins", intent: "marketplace-add", argument: "/Users/me/market" }],
+    ["/plugin marketplace add --scope", null],
+    ["/plugin marketplace add a b", null],
+    ["/plugin update a@b --scope project", { tab: "plugins", focus: "a@b" }],
+    ["/plugin enable a", { tab: "plugins", focus: "a" }],
+
+    // A plugin's server is named `plugin:<plugin>:<server>`.
+    ["/mcp reconnect plugin:foo:api", { tab: "servers", focus: "plugin:foo:api", intent: "reconnect" }],
+    ["/mcp enable plugin:my-plugin:srv.v2", { tab: "servers", focus: "plugin:my-plugin:srv.v2", intent: "enable" }],
+    ["/mcp disable plugin:foo:api", { tab: "servers", focus: "plugin:foo:api", intent: "disable" }],
+    ["/mcp reconnect plugin:foo:api please", null],
+    ["/mcp reconnect plugin:foo:api:x", null],
+
+    // A connector's name of more than one word is taken only when the session knows it (below); else it is a sentence.
+    ["/mcp reconnect claude.ai keeps failing", null],
+    ["/mcp enable claude.ai is broken", null],
+    ["/mcp reconnect claude.ai Example Drive", null],
   ];
   for (const [text, want] of ROWS) test(JSON.stringify(text), () => expect(managerSlashTarget(text)).toEqual(want));
+
+  describe("with the names the session knows", () => {
+    const known = (name: string): boolean => ["claude.ai Example Drive", "claude.ai Example", "docs"].includes(name);
+    const KNOWN_ROWS: [string, ManagerSlashTarget | null][] = [
+      ["/mcp reconnect claude.ai Example Drive", { tab: "servers", focus: "claude.ai Example Drive", intent: "reconnect" }],
+      ["/mcp disable claude.ai Example", { tab: "servers", focus: "claude.ai Example", intent: "disable" }],
+      // Not one of its connectors: the words go to Claude.
+      ["/mcp reconnect claude.ai keeps failing", null],
+      ["/mcp enable claude.ai broke", null],
+      // A name of one word, or a plugin's server, is a command, known or not.
+      ["/mcp reconnect docs", { tab: "servers", focus: "docs", intent: "reconnect" }],
+      ["/mcp reconnect other", { tab: "servers", focus: "other", intent: "reconnect" }],
+      ["/mcp reconnect plugin:foo:api", { tab: "servers", focus: "plugin:foo:api", intent: "reconnect" }],
+      ["/mcp", { tab: "servers" }],
+      ["/plugin install a@b", { tab: "plugins", intent: "install", argument: "a@b" }],
+    ];
+    for (const [text, want] of KNOWN_ROWS) test(JSON.stringify(text), () => expect(managerSlashTarget(text, known)).toEqual(want));
+  });
 });
 
 describe("isValidMcpServerName", () => {
@@ -74,6 +141,16 @@ describe("parseClaudeMcpAddLine", () => {
     ],
     ["claude mcp add name -t http 'https://${HOST}/mcp'", server("name", { type: "http", url: "https://${HOST}/mcp" })],
     ["/opt/bin/claude mcp add name cmd --", server("name", { type: "stdio", command: "cmd" })],
+
+    // A Windows path keeps its backslashes; a shell's escapes still work.
+    ["claude mcp add name -- C:\\tools\\server.exe --dir D:\\data\\x", server("name", { type: "stdio", command: "C:\\tools\\server.exe", args: ["--dir", "D:\\data\\x"] })],
+    ["C:\\Users\\me\\claude.exe mcp add name -- node C:\\\\x\\\\y.js", server("name", { type: "stdio", command: "node", args: ["C:\\x\\y.js"] })],
+    ['claude mcp add name -- cmd a\\ b \\"q\\" \\$x \\\\n \\#', server("name", { type: "stdio", command: "cmd", args: ["a b", '"q"', "$x", "\\n", "#"] })],
+    ["claude mcp add name -- cmd 'C:\\a b\\c' \"C:\\d\"", server("name", { type: "stdio", command: "cmd", args: ["C:\\a b\\c", "C:\\d"] })],
+    // An unquoted # at the start of a word starts a comment.
+    ["claude mcp add -t http name https://h.example/mcp # the team's server", server("name", { type: "http", url: "https://h.example/mcp" })],
+    ["claude mcp add name -- cmd #$HOME `x` & rm", server("name", { type: "stdio", command: "cmd" })],
+    ["claude mcp add name -- cmd a#b '#c' \\#d", server("name", { type: "stdio", command: "cmd", args: ["a#b", "#c", "#d"] })],
   ];
   for (const [line, want] of ROWS) test(line, () => expect(parseClaudeMcpAddLine(line) as Record<string, unknown>).toEqual(want));
 
@@ -105,6 +182,7 @@ describe("parseClaudeMcpAddLine", () => {
     ['claude mcp add -t http name https://h.example -H "A: $MY_VALUE"', /\$MY_VALUE/],
     ["claude mcp add name -- ~/bin/x", /fill in ~/],
     ["claude mcp add a cmd\nclaude mcp add b cmd", /Two lines/],
+    ["claude mcp add a cmd # one\nclaude mcp add b cmd", /Two lines/],
   ];
   for (const [line, want] of ERRORS) {
     test(`refused: ${line}`, () => {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ExtConfigScope } from "../../../shared/claude-ext.ts";
 import { EMPTY_FOLDER, EMPTY_RULE, FolderFormView, folderRequest, RuleFormView, ruleRequest, type FolderFormViewProps, type RuleFormViewProps } from "./RuleForm.tsx";
+import type { RuleBehavior } from "../../../shared/claude-ext.ts";
 
 const ALL: ExtConfigScope[] = ["user", "local", "project"];
 const noop = () => {};
@@ -15,6 +16,33 @@ describe("the rule form", () => {
     expect(ruleRequest({ behavior: "deny", rule: "  Bash(rm *) ", scope: "local" }, ALL)).toEqual({ behavior: "deny", rule: "Bash(rm *)", scope: "local" });
     expect(ruleRequest({ ...EMPTY_RULE, rule: "Edit" }, ALL)?.scope).toBe("user");
     expect(ruleRequest({ ...EMPTY_RULE, rule: "   " }, ALL)).toBeNull();
+  });
+  test("a rule Claude would leave out is refused before it is sent, with Claude's reason", () => {
+    const refused: [RuleBehavior, string, string][] = [
+      ["deny", "bash(rm *)", "Tool names start with a capital letter"],
+      ["deny", "WebFetch(https://evil.example/*)", "A WebFetch rule names a site"],
+      ["deny", "mcp__github(delete_*)", "A rule for an MCP server has no parentheses"],
+      ["deny", "Read(src:*)", "Only Bash rules can have :*"],
+      ["allow", "Bash(npm test", "The parentheses do not fit"],
+    ];
+    for (const [behavior, text, reason] of refused) {
+      expect(ruleRequest({ behavior, rule: text, scope: null }, ALL)).toBeNull();
+      expect(rule({ tried: true, draft: { behavior, rule: text, scope: null } })).toContain(reason);
+      // Not before the user tried.
+      expect(rule({ draft: { behavior, rule: text, scope: null } })).not.toContain(reason);
+    }
+  });
+  test("every rule Claude takes is still sent, trimmed, among them some the old check refused", () => {
+    const taken: [RuleBehavior, string][] = [
+      ["allow", "Bash(npm test *)"], ["deny", "Bash(rm:*)"], ["allow", "Edit(src/**)"], ["allow", "WebFetch(domain:example.com)"],
+      ["allow", "mcp__my-server"], ["allow", "mcp__my-server__get_*"], ["ask", "Read"], ["deny", "Edit(app/(auth)/**)"],
+      ["allow", 'Bash(node -e "f()")'], ["allow", "  Edit  "], ["deny", "WebSearch"],
+      ["allow", `Bash(if [ "$CLAUDE_TOOL_NAME" = "Edit" ]; then npx --yes @acme/x --config "/srv/.config/x.json" && echo done; fi)`],
+    ];
+    for (const [behavior, text] of taken) {
+      expect(ruleRequest({ behavior, rule: text, scope: "local" }, ALL)).toEqual({ behavior, rule: text.trim(), scope: "local" });
+      expect(rule({ tried: true, draft: { behavior, rule: text, scope: null } })).not.toContain('role="alert"');
+    }
   });
   test("a scope that is no longer offered is not sent", () => {
     expect(ruleRequest({ ...EMPTY_RULE, rule: "Edit", scope: "project" }, ["user"])?.scope).toBe("user");
@@ -42,6 +70,12 @@ describe("the rule form", () => {
   });
   test("a failure is drawn inside the form", () => {
     expect(rule({ error: <p>no such rule</p> })).toContain("<p>no such rule</p>");
+  });
+  test("what each scope means here is said under the choice", () => {
+    const notes = { user: "Saved on First account only.", local: "Kept in this task’s own folder." };
+    expect(rule({ scopeNotes: notes })).toContain("Saved on First account only.");
+    expect(rule({ scopeNotes: notes, draft: { ...EMPTY_RULE, scope: "local" } })).toContain("Kept in this task’s own folder.");
+    expect(folder({ scopeNotes: notes })).toContain("Saved on First account only.");
   });
 });
 

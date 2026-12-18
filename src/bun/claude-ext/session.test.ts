@@ -19,7 +19,7 @@ import type { ExtSession, LaunchHold } from "./types.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN", "CLAUDE_CODE_CHILD_SESSION"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_USE_BEDROCK"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ext-session-")));
 const DATA_DIR = path.join(ROOT, "data");
 process.env.AGETOR_DATA_DIR = DATA_DIR;
@@ -29,7 +29,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 mkdirSync(process.env.HOME, { recursive: true });
 
-const { makeSessions } = await import("./session.ts");
+const { makeSessions, whileChanging } = await import("./session.ts");
 const { ConnectionDownError, ExtError } = await import("./types.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 const { HostRequestLostError, HostRequestTimeoutError, HostUnsupportedError } = await import("../host/client.ts");
@@ -148,12 +148,15 @@ function world(over: Partial<SessionsDeps> & { answer?: Answer } = {}) {
   const holds: LaunchHoldInput[] = [];
   const asked: { taskId: string; op: string; args: unknown; timeoutMs: number }[] = [];
   const busy: [string, number][] = [];
+  const uses: string[] = [];
   const w = {
     clock,
     started,
     holds,
     asked,
     busy,
+    /** `use` and its release, by task, in order: `+t1`, `-t1`. */
+    uses,
     rows: [] as SdkSessionView[],
     tasks: new Map<string, Partial<Task>>(),
     trusted: new Set<string>(),
@@ -182,6 +185,10 @@ function world(over: Partial<SessionsDeps> & { answer?: Answer } = {}) {
         return await w.host(op, asked.length);
       },
       setBusy: (taskId, until) => void busy.push([taskId, until]),
+      use: (taskId) => {
+        uses.push(`+${taskId}`);
+        return () => void uses.push(`-${taskId}`);
+      },
     },
     launchHold: async (a) => {
       holds.push(a);
@@ -673,6 +680,44 @@ describe("the life of a child (§7.3)", () => {
     expect(w.started[0]!.closed).toBe(true);
   });
 
+  test("a child that answered before and then answers nothing, not even a quick read, is ended and the next request gets another", async () => {
+    let silent = false;
+    const w = world({ answer: (op) => (silent ? KEEP : op === "status" ? ROWS : null) });
+    const s = await w.sessions.accountChild(work.id);
+    await s.call("status");
+    silent = true;
+    const asked = refusal(s.call("toggle", { name: "a", enabled: true }));
+    await w.clock.advance(45_000);
+    expect((await asked).code).toBe("ext-not-confirmed");
+    expect(w.started[0]!.ops).toEqual(["status", "toggle", "status"]);
+    expect(w.started[0]!.closed).toBe(false);
+    await w.clock.advance(15_000);
+    expect(w.started[0]!.closed).toBe(true);
+    silent = false;
+    expect(await s.call<McpStatusRow[]>("status")).toEqual(ROWS);
+    expect(w.started).toHaveLength(2);
+  });
+
+  test("one that works on something long but answers a quick read is kept, and so is one that answered anything meanwhile", async () => {
+    const w = world({ answer: (op) => (op === "reconnect" || op === "toggle" ? KEEP : op === "status" ? ROWS : null) });
+    const s = await w.sessions.accountChild(work.id);
+    await s.call("status");
+    const slow = refusal(s.call("reconnect", { name: "a" }));
+    await w.clock.advance(45_000);
+    expect((await slow).code).toBe("ext-not-confirmed");
+    await w.clock.advance(15_000);
+    expect(w.started[0]!.ops).toEqual(["status", "reconnect", "status"]);
+    expect(w.started[0]!.closed).toBe(false);
+    // An answer while the next one waits: it is alive, and nothing is asked to find out.
+    const next = refusal(s.call("toggle", { name: "a", enabled: true }));
+    await w.clock.advance(10_000);
+    w.started[0]!.say({ id: "2", ok: true, data: null });
+    await w.clock.advance(35_000);
+    expect((await next).code).toBe("ext-not-confirmed");
+    expect(w.started[0]!.ops).toEqual(["status", "reconnect", "status", "toggle"]);
+    expect(w.started[0]!.closed).toBe(false);
+  });
+
   test("one that does not leave when its stdin closes is ended", async () => {
     const w = world();
     const s = await w.sessions.accountChild(work.id);
@@ -960,6 +1005,61 @@ describe("staleChildren", () => {
   });
 });
 
+describe("a change in use of a session", () => {
+  test("a task's session is kept from the idle review from its first request until the change ends, also when it throws", async () => {
+    const w = world();
+    trustedTask(w);
+    w.live("t1");
+    const s = await w.sessions.get({ task: "t1" });
+    await s.call("status");
+    expect(w.uses).toEqual([]);
+    await whileChanging(async () => {
+      await s.call("status");
+      expect(w.uses).toEqual(["+t1"]);
+      await s.call("toggle", { name: "a", enabled: false });
+      expect(w.uses).toEqual(["+t1"]);
+    });
+    expect(w.uses).toEqual(["+t1", "-t1"]);
+    w.host = async () => {
+      throw new HostRequestLostError();
+    };
+    expect(await rejectionOf(whileChanging(() => s.call("toggle", { name: "a", enabled: true })))).toBeInstanceOf(ExtError);
+    expect(w.uses).toEqual(["+t1", "-t1", "+t1", "-t1"]);
+  });
+
+  test("a child used by a change is not closed as idle until it ends, and is after", async () => {
+    const w = world();
+    const s = await w.sessions.accountChild(work.id);
+    let end!: () => void;
+    const change = whileChanging(async () => {
+      await s.call("status");
+      await new Promise<void>((resolve) => (end = resolve));
+    });
+    await flush();
+    await w.clock.advance(10 * MINUTE);
+    expect(w.started[0]!.closed).toBe(false);
+    end();
+    await change;
+    await w.clock.advance(2 * MINUTE);
+    expect(w.started[0]!.closed).toBe(true);
+  });
+
+  test("working: while a request is out, but not for a login-wait alone", async () => {
+    const w = world({ answer: (op) => (op === "rules" || op === "login-wait" ? KEEP : null) });
+    const s = await w.sessions.accountChild(work.id);
+    expect(w.sessions.working()).toBe(false);
+    const rules = s.call("rules");
+    await flush();
+    expect(w.sessions.working()).toBe(true);
+    w.started[0]!.say({ id: "1", ok: true, data: "rules" });
+    await rules;
+    expect(w.sessions.working()).toBe(false);
+    void s.call("login-wait").catch(() => {});
+    await flush();
+    expect(w.sessions.working()).toBe(false);
+  });
+});
+
 describe("a sign-in on a live session", () => {
   test("holds it in the driver until the last owner's end, and tells the driver when that is over", async () => {
     const w = world();
@@ -1019,6 +1119,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a real child", () => {
 
   test("starts the host's own ext-session with the account's environment and the folder's hold, answers, and leaves with its claude", async () => {
     process.env.CLAUDE_CODE_CHILD_SESSION = "1";
+    process.env.CLAUDE_CODE_USE_BEDROCK = "1";
     const { w, home, folder, argv, envNames } = real("real-1");
     writeFileSync(path.join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { held: { command: "npx" }, free: { command: "npx" } } }));
     seedStubExt(home, { user: { mine: { type: "http", url: "https://mine.example.invalid/mcp" } } } as never);
@@ -1030,7 +1131,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a real child", () => {
     expect(names).not.toContain("held");
     expect(await s.call<object>("capabilities")).toMatchObject({ held: ["held"], launch: { strict: false } });
     expect(envNames()).toEqual(expect.arrayContaining(["CLAUDE_CONFIG_DIR", "CLAUDE_STUB_LOG"]));
-    expect(envNames()).not.toContain("CLAUDE_CODE_CHILD_SESSION"); // inherited, not the account's
+    expect(envNames()).not.toContain("CLAUDE_CODE_CHILD_SESSION"); // the mark of another session is dropped
+    expect(envNames()).toContain("CLAUDE_CODE_USE_BEDROCK"); // a provider switch is kept, as a task keeps it
     const claude = argv()!;
     expect(pidAlive(claude.pid)).toBe(true);
     await w.sessions.closeForTask("t1", DONE);

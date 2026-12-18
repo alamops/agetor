@@ -12,6 +12,7 @@ import type { Harness, Task } from "../../shared/types.ts";
 import type { ClaudeSeenServer } from "../db-core/ops/claude-ext.ts";
 import { broadcastAppEvent } from "../quit-guard.ts";
 import { connectsLive, pendingServers } from "./approvals.ts";
+import { strictReasonOf } from "./launch-hold.ts";
 import { ExtError, type Approvals, type Census, type ClassifiedEntry, type DriverView, type ExtSession, type ExtSessions, type Notices } from "./types.ts";
 
 /** Servers get this long to connect after a launch before the first look; until then "pending" says nothing. */
@@ -85,8 +86,12 @@ const noFacts = (): SessionFacts => ({
   launchedAt: null, cancelFirstLook: null, rows: null, early: false, scopeKey: "", caps: null, cwd: null, pending: [], shown: new Set(), restart: new Set(), violations: new Set(),
 });
 
-/** The reason shown when several hold: a server that should not run first. All of them end with the same restart. */
-const RESTART_ORDER: readonly RestartReason[] = ["stale-server", "load-approved", "duplicate-found", "signed-in"];
+/**
+ * The reason shown when several hold. All of them end with the same restart, which also stops a server that should not run, and
+ * that one keeps its own row in the servers list. A sign-in comes first: the account tab offers the restart for it alone, right
+ * where the person signed in, and a reason shown in its place would leave them no restart there.
+ */
+const RESTART_ORDER: readonly RestartReason[] = ["signed-in", "stale-server", "load-approved", "duplicate-found"];
 
 const defaultSchedule = (fn: () => void, ms: number): (() => void) => {
   const timer = setTimeout(fn, ms);
@@ -194,7 +199,9 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
         && !dynamic.has(e.name)
         && !loaded.some((r) => r.name === e.name)
         && chain.every((x) => x.name !== e.name || x.state === "approved");
-      if (chain.some(loadsNext)) reasons.add("load-approved");
+      // Started without servers by the account's own arguments, the next process is too: a restart loads nothing.
+      const ownArguments = caps.launch.strict && strictReasonOf(caps.launch) === null;
+      if (!ownArguments && chain.some(loadsNext)) reasons.add("load-approved");
     }
     return RESTART_ORDER.find((r) => reasons.has(r)) ?? null;
   }
@@ -236,14 +243,15 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     if (caps === "unsupported") return base;
 
     const holdOff = caps ? caps.launch.reason === "switched-off" : base.holdOff;
-    const strict = caps?.launch.strict ? (caps.launch.reason === "switched-off" ? "error" : (caps.launch.reason ?? "error")) : null;
+    // None when the account's own arguments asked for it: Agetor has nothing to explain there.
+    const strict = caps ? strictReasonOf(caps.launch) : null;
     // With no session since this core started there is nothing to show, and nothing is started to find out.
     const chain = f.cwd === null || holdOff ? null : await chainOf(f.cwd, harnessId);
     // A folder that cannot be read for a moment does not take a notice away.
     if (chain) f.pending = pendingServers(chain);
     if (live) for (const p of f.pending) f.shown.add(p.name);
-    // Approving cannot connect anything in a session that was started without servers.
-    const pending = holdOff ? [] : strict ? f.pending.map((p) => ({ ...p, liveConnect: false })) : f.pending;
+    // Approving cannot connect anything in a session that was started without servers, whoever asked for it.
+    const pending = holdOff ? [] : caps?.launch.strict ? f.pending.map((p) => ({ ...p, liveConnect: false })) : f.pending;
     return {
       ...base,
       ...(await serverNotices(f, harnessId)),
@@ -291,9 +299,19 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
   }
 
   function changed(harnessId: string, taskId?: string): void {
-    // Always sent: what the caller saw change on the account (a sign-in that ended, a stored server) is in no task's overview,
-    // so a comparison would swallow it.
-    if (taskId === undefined) return send(harnessId);
+    if (taskId === undefined) {
+      // Always sent: what the caller saw change on the account (a sign-in that ended, a stored server) is in no task's
+      // overview, so a comparison would swallow it.
+      send(harnessId);
+      // A connector picked, taken back or checked again changes what the next launch hides. A session that offers a restart
+      // for a duplicate reads its status again, so the offer goes when the restart would no longer help.
+      for (const s of sessions.live()) {
+        if (s.harnessId === harnessId && s.taskId !== undefined && facts.get(s.taskId)?.restart.has("duplicate-found")) {
+          void refresh(s.taskId).catch((e: unknown) => warn("could not read a session's status again", e));
+        }
+      }
+      return;
+    }
     void compare(harnessId, taskId).catch((e: unknown) => {
       if (!(e instanceof ExtError && e.code === "not-found")) warn("could not work out what changed for a task", e);
     });
@@ -326,16 +344,21 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
   async function note(s: ExtSession, rows: McpStatusRow[], f: SessionFacts | null): Promise<void> {
     const parts: [string, Promise<unknown>][] = [["recording connected servers", recordSeen(s, rows)]];
     // A helper session says nothing about the task's own one, and speaks for the task only while that one is not running.
+    let read: StatusRow[] | null = null;
     if (f && (s.kind === "live" || liveOf(s.taskId!) === undefined)) {
-      f.rows = rows.map(({ name, status, scope }) => ({ name, status, scope }));
+      f.rows = read = rows.map(({ name, status, scope }) => ({ name, status, scope }));
       f.early = f.launchedAt !== null && now() - f.launchedAt < FIRST_LOOK_MS;
       f.scopeKey = s.repoKey ?? "";
     }
     if (f && s.kind === "live") {
       parts.push(["looking for held servers that started", findViolations(s, f, rows)]);
       parts.push(["looking for duplicate connectors", deps.census.noteLiveStatus(s, rows).then((runsWithOne) => {
-        // With the hold switched off a launch hides no connector, so a restart would not help.
+        // A later read has the newer answer.
+        if (f.rows !== read) return;
+        // Each read says it anew: a session that runs the plugin's server, or whose connector is gone, has no duplicate. With
+        // the hold switched off a launch hides no connector, so a restart would not help either.
         if (runsWithOne && !deps.holdSwitchedOff()) f.restart.add("duplicate-found");
+        else f.restart.delete("duplicate-found");
       })]);
     }
     // Each on its own: one that fails leaves the others' results.

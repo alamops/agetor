@@ -263,29 +263,29 @@ The function never throws: any failure inside it returns `{strict: true, reason:
 
 ### 3.7 Project-server approval (`claude-ext/approvals.ts`, pinned)
 
-- **Key.** An approval belongs to one file and one name. `fileKey(folder)`: `resolveRepoRoots(cwd)` (`config-read.ts`, a git child) gives the worktree root `W` and the main checkout `M`. A folder at or below `W` has the key `M` + its path below `W`, so the approval follows the repository into every task. A folder above `W`, or with no repository, has the key `taskDirRealpath(folder)`. A lookup that fails makes the entry `pending`.
+- **Key.** An approval belongs to one file and one name. `fileKey(folder)`: `resolveRepoRoots(cwd)` (`config-read.ts`, a git child) gives the worktree root `W` and the main checkout `M`. A folder at or below `W` has the key `M` + its path below `W`, so the approval follows the repository into every task. A folder above `W`, or with no repository, has the key `taskDirRealpath(folder)`; a folder whose `.git` git refuses to read, twice in a row, has the key `folder:` + its real path (`OWN_FOLDER_KEY`, fix round 1), and Claude's own record is not taken over there. A lookup that fails makes the entry `pending`.
 - **Fingerprint.** SHA-256 of `canonicalMcpDefinition(entry)`: the **whole** entry as written in the file, every key, sorted, before any `${VAR}` expansion. A key Agetor does not know (such as `headersHelper`) changes it.
 - **Claude's own record** is read from three places a clone cannot ship: the account's `.claude.json` (`projects.<path>.enabledMcpjsonServers` / `disabledMcpjsonServers`, for `M` and for the working folder's real path), the account's `settings.json`, and the main checkout's `.claude/settings.local.json` **when git does not track it**. A read that fails counts as "nothing recorded there". Rejected in any of them → `rejected`; else approved in any → `approved`.
 
-`classify(fileKey, name, entry)`, first match:
+`classify(rows, fingerprint, own)`, first match. Since fix round 1 (migration 106) Agetor keeps one row per file, name **and fingerprint**: an answer replaces only an answer about the same definition, and the answers about other definitions of the name stay.
 
-| # | Agetor's row for `(fileKey, name)` | Claude's own record | Result |
+| # | Agetor's rows for `(fileKey, name)` | Claude's own record | Result |
 | --- | --- | --- | --- |
-| 1 | approved, same fingerprint | any | `approved` |
-| 2 | rejected, same fingerprint | any | `rejected` (held, listed, no notice) |
-| 3 | any decision, different fingerprint | any | `pending-changed` (held, notice says it changed) |
+| 1 | one is approved for this fingerprint | any | `approved` |
+| 2 | one is rejected for this fingerprint | any | `rejected` (held, listed, no notice) |
+| 3 | some, none for this fingerprint | any | `pending-changed` (held, notice says it changed) |
 | 4 | none | rejected | `rejected` (held, no row written) |
 | 5 | none | approved | insert `approved`, source `terminal`, current fingerprint → `approved` |
 | 6 | none | none or unknown | `pending-new` (held, notice) |
 
 A pending row shows the file's entry as written, values included: the user approves what they can see, and the file is the repository's own.
 
-**`approve(scope, {name, folder, fingerprint})` / `reject(…)`:** re-read the chain for the scope's folder; no entry `(folder, name)` → `not-found`; a fingerprint other than the one the caller was shown → `ext-changed`; write the row; then `reconcileSession` (below) for the acting session, at the user's request. `folder` is only compared with the chain's folders; the core never opens it.
+**`approve(scope, {name, folder, fingerprint})` / `reject(…)`:** re-read the chain for the scope's folder; no entry `(folder, name)` → `not-found`; a fingerprint other than the one the caller was shown → `ext-changed`; write the row for that definition (an answer given during a turn, approval or rejection, is also kept in `claudeExt:asks` until the session has it); then `reconcileSession` (below) for the acting session, at the user's request. `folder` is only compared with the chain's folders; the core never opens it.
 
 **`reconcileSession(session, {userAsked})`** is level-triggered: it compares what should run with what the host says runs, so nothing is lost when the core restarts. It runs after an approve or reject, at every `sessionIdle`, after every guarded reload and on `POST /claude-ext/session/apply`. It never runs while a turn is open.
 
 1. `caps = capabilities`, `status`, the chain and its classification.
-2. For each entry of `caps.dynamic`: Agetor's row is `rejected`, or the name left the chain → `dynamic-remove`.
+2. For each entry of `caps.dynamic`: the definition it runs was rejected, or the name left the chain, or (in the session where it was given) it was rejected just now → `dynamic-remove`. An answer touches only the server it is about (`reconcile(s, userAsked, only?)`, fix round 1).
 3. (As changed by E2, E4 and E5, §11.2.) On a strict session nothing is wanted. Otherwise a name is **wanted** when `status` has no row of that name with scope `project`, exactly one file of the chain defines it, that entry is `approved`, and it holds no `${` (F29: Claude would not expand it). Other approved-but-held names load from the next session, and the overview says "Restart session to load it".
 4. For each wanted name that is not in `caps.dynamic`, or is there with another fingerprint, or is there but absent from `status`: `dynamic-add` with the entry and its fingerprint **when** `userAsked`, or the session has no finished turn yet (nothing is cached). Otherwise it counts in `waitingChanges` until the user picks "Apply now" (owner (grill) D31).
 5. A dynamic entry whose file entry became `pending-changed` is left alone: the approved definition keeps running, and the notice says the file changed.
@@ -309,14 +309,14 @@ A suppressed server with no match is `unidentified`: the manager shows it with a
 
 `runClaudeCli(harness, {args, stdin?, env?, cwd}) → {exitCode, stdout, stderr, json?}` uses `coreSpawn([resolveBin(harness), ...args], {stdin: "pipe", stdout: "pipe", stderr: "pipe", env, cwd})`, bounded at 120 s (a request the user made).
 
-- **Environment.** `childEnv({...harnessEnv(harness), ...env})` with every inherited variable whose name starts with `CLAUDE` removed unless `harnessEnv` set it: `claude` refuses a definition on stdin when it believes it runs inside a Claude Code session (F30).
+- **Environment.** `childEnv({...harnessEnv(harness), ...env})` without the two marks of another Claude session, `CLAUDE_CODE_CHILD_SESSION` and `CLAUDE_CODE_ENTRYPOINT` (`withoutClaudeSessionMarks`, `claudeAccountEnv`): `claude` refuses a definition on stdin when it believes it runs inside a Claude Code session (F30). Fix round 1 (owner decision): every other inherited `CLAUDE*` variable stays, as a terminal keeps it (the Bedrock and Vertex switches, an OAuth token); the build removed them all.
 - **Result.** `json` is the whole stdout when it parses, else its last line that parses. A command failed when the exit code is not 0 **or** `json.outcome === "failed"`.
 - **Folder.** The task's folder only for scope `local` or `project` and only when `isClaudeTrusted(task)`; otherwise the neutral folder.
 - A server definition always goes as `claude mcp add-json <name> - --scope <s>` with the JSON on stdin. Plugin option values go to `plugin configure --values-stdin`. An OAuth client secret goes in `MCP_CLIENT_SECRET` with `--client-secret` (F31). No argument ever holds a header, an environment value or a secret.
 - Never used: `claude mcp list`, `claude mcp get` (F24).
 - **Redaction.** `redactMcpConfig` (`src/shared/claude-ext.ts`): header values and environment values become `•••`; a URL loses its user-info and query; an argument `--…key|token|secret|password…=value` loses its value, and so does the argument after a bare `--…key|token|secret|password…` flag. Applied in `claude-ext-ops.ts` and again in `routes.ts`.
 - **Forwarded text.** Before Claude's stdout or stderr is put in an error, `scrubSecrets(text, values)` removes every secret value the request itself carried and applies the same argument rule. `stdout`, `stderr` and request bodies of these routes are never written to `core.log`.
-- **Editing a server.** `add-json` refuses a name that exists (F31), so an edit is remove then add, restoring the old entry if the add fails. A field the form sends back as `•••`, or omits, keeps its stored value: the core reads the old entry from the account file (no-follow) and merges it in memory.
+- **Editing a server.** `add-json` refuses a name that exists (F31), so an edit is remove then add, restoring the old entry if the add fails. Before the remove, the old entry is written to `<dataDir>/claude-ext-server-edits/` (`server-edit-journal.ts`, fix round 1), and the next start puts back an entry an interrupted edit left removed. A field the form sends back as `•••` keeps its stored value; a field it omits is removed (fix round 1: "omitted keeps" made a key impossible to delete). The core reads the old entry from the account file (no-follow) and merges it in memory (`mergeMaskedDefinition`).
 
 ### 3.10 Editing Claude's settings (`claude-ext/settings-edit.ts`, `settings-files.ts`)
 
@@ -325,9 +325,12 @@ Targets:
 | Target | File | Read / write | Used for |
 | --- | --- | --- | --- |
 | `user` | `<config dir>/settings.json` | `readAccountFileText`, `atomicWriteFile` with `root` | "All my projects" |
-| `local` | `<main checkout>/.claude/settings.local.json` | `readTaskDirFile` / `writeTaskDirFileAtomic` | "Only me, this repository": every add |
-| `local-worktree` | `<worktree>/.claude/settings.local.json` | the same | listing, and removing or changing an entry that is already there (F20: Claude reads both local files) |
-| `project` | `<worktree>/.claude/settings.json` | the same | "Shared with the project" |
+| `own` | a backup account's own `<config dir>/settings.json` | as `user` | listing, changing and removing what only that account has (fix round 1) |
+| `local` | `.claude/settings.local.json` where Claude keeps "Only me" (`settingsFoldersOf`, fix round 1): the main checkout's when it, its `.git` and its `.claude` belong to the user, else the session folder's own | `readClaudeDirFile` / `writeClaudeDirFile` (fix round 1: never through a link at `.claude` or the file) | "Only me, this repository": every add |
+| `local-worktree` | the session folder's own `.claude/settings.local.json` | the same | listing, and removing or changing an entry that is already there (F20: Claude reads both local files) |
+| `project` | `<session folder>/.claude/settings.json` | the same | "Shared with the project" |
+
+Fix round 1: a project or local file whose `.claude` is an account's own settings folder (a task in the home folder) is not offered, and an edit of it is refused (`isAccountSettingsFolder`).
 
 `local`, `local-worktree` and `project` exist only for a single-repository task (owner (grill) D26); a multi-repository task is offered `user` only.
 
@@ -352,16 +355,18 @@ Targets:
 
 | Change | Sessions it concerns | Catch-up action |
 | --- | --- | --- |
-| `config` (server, plugin, marketplace, plugin options) | every live session of the write account and of its stack's other accounts | `guardSession`, then `reload-plugins {holdOnCacheImpact: true}`, then `reconcileSession` |
+| `config` (server, plugin, marketplace, plugin options) | every live session of the write account and of its stack's other accounts; with `own`, that account's only | `guardSession`, then `reload-plugins {holdOnCacheImpact: true}`, then `reconcileSession` |
 | `auth {name}` | live sessions of the **same** account | `guardedReconnect(name)` |
-| `toggle {name, enabled, key}` | live sessions of the same account whose repository is `key` | `toggle` |
+| `toggle {name, enabled, key}` | live sessions of the stack's accounts whose repository is `key` (fix round 1; before: the same account only) | `toggle` |
 | `skills` | live sessions of the write account and its stack | `reload-skills` |
 | `settings` | none (F19) | — |
 | `approval` | every live session, any account | `reconcileSession` (it does nothing for a session whose chain lacks the file) |
 
 A session is caught up when it has no open turn (`turnOpen` of `liveSdkSessionsView()`, not `isIdle()`, which a sign-in hold also makes false): at once if none is open, else at the driver's `sessionIdle` (a turn ended, a host attached, a replay finished). `busy` leaves it stale. `held: true`, or a server waiting under step 4 of `reconcileSession`, leaves it stale and counts it in `waitingChanges`; `POST /claude-ext/session/apply {mode: "now"}` then reloads without the hold and reconciles with `userAsked`, and `{mode: "next-session"}` clears the marks (owner (grill) D31). The acting session takes the same path in the same request. After a core restart every live Claude session is stale for `config` and `approval` once.
 
-**On/off on a stack.** A switch made in a session is stored by Claude in that session's own account (F13). On a backup account the route therefore also applies the same switch to the first account, through a `manager` child of the first account in the same folder, and the mirror (T7) copies it on from there.
+**The replace gate (fix round 1, owner decision).** A change on a stack is made for the whole stack and asked about first: before it, the copy that would follow is worked out dry (`mirrorReplacements`), and what it would take from another account that only that account has is named; the change is refused with `ext-stack-replaces` until the request accepts exactly that list (`acceptReplace`, `withAcceptedReplacements`). A backup's own values are listed and can be changed and removed on that account only (`own`). `mirrored` counts only what the copy left out of the files the change touched.
+
+**On/off on a stack.** A switch made in a session is stored by Claude in that session's own account (F13). Since fix round 1 it reaches the sessions of that repository on every account of the stack: off everywhere, on only where the account has it stored on (`holdsSwitch`). On a backup account the route therefore also applies the same switch to the first account, through a `manager` child of the first account in the same folder, and the mirror (T7) copies it on from there.
 
 ### 3.12 Notices and the overview (`notices.ts`)
 
@@ -396,7 +401,7 @@ Scope is the query parameter `task` or `harness`, exactly one. Handlers live in 
 | `/claude-ext/servers/:name/reconnect` | POST | `guardedReconnect` |
 | `/claude-ext/servers/:name/sign-in`, `/sign-in/callback`, `/sign-in/cancel`, `/sign-out` | POST | cancel ends the release hold |
 | `/claude-ext/connectors` | POST | `claude mcp add --web`; on failure the answer carries the claude.ai connectors page link |
-| `/claude-ext/census` | GET, POST, PUT | read, check again, store a picked connector |
+| `/claude-ext/census` | GET, POST, PUT | read, check again, store a picked connector or clear it (`connector: null`, fix round 1) |
 | `/claude-ext/project-servers/:name/approve`, `/reject` | POST | body `{folder, fingerprint}`; `pathParamsExempt` ("compared with the chain as text, never opened") |
 | `/claude-ext/asks/:id/answer` | POST | |
 | `/claude-ext/plugins` | GET | installed, available, marketplaces |
@@ -425,7 +430,7 @@ Scope is the query parameter `task` or `harness`, exactly one. Handlers live in 
 | `/claude-ext/session/restart` | POST | task scope only; `409 ext-busy` while a turn runs |
 | `/claude-ext/jobs/:id` | GET | the result of a request that answered `pending` |
 
-**Response budget.** The webview has about six connections and three are streams while a task is open (`docs/architecture/run-panel.md`). A route that can run long (plugin install, update and uninstall, marketplace add and update, a skill preview from Git, a census check, an approve or apply that connects a server, the reload) answers within 1.5 s: the result if it finished, else `202 {pending: true, jobId}`. The work continues, its result is kept in memory for ten minutes under the job id, and `claude_ext_changed` tells the app to read it. The CLI polls the job.
+**Response budget.** The webview has about six connections and three are streams while a task is open (`docs/architecture/run-panel.md`). A route that can run long answers within 1.5 s (fix round 1: every route that changes something, the settings edits and the undo included, since any change can wait for a lock, a `claude` command, a stack's copy or a session; the ones that hold the request open are the reads, the start and cancel of a sign-in, the account sign-in and its code, a connector pick, an answer to a server's request and the session restart): the result if it finished, else `202 {pending: true, jobId}`. The work continues, its result is kept in memory for ten minutes under the job id, and `claude_ext_changed` tells the app to read it. The CLI polls the job.
 
 Opening a file or folder reuses the app-only `/open-path` and `/reveal-path`, and a link `/open-external`; the CLI prints the path or link. Error bodies are `{error, code}`:
 
@@ -441,6 +446,7 @@ Opening a file or folder reuses the app-only `/open-path` and `/reveal-path`, an
 | `ext-confirm-command` | an install wants a command confirmed |
 | `ext-claude-failed` | a `claude` command failed; carries Claude's scrubbed message |
 | `ext-settings-unparsable`, `ext-settings-conflict`, `ext-settings-symlink` | §3.10 |
+| `ext-stack-replaces` | fix round 1: the copy after the change would replace what only another account of the stack has; carries `{replaces, accept}` (§3.11) |
 
 ### 3.14 CLI (pinned; `src/cli/commands/claude-ext.ts`)
 
@@ -448,11 +454,11 @@ Opening a file or folder reuses the app-only `/open-path` and `/reveal-path`, an
 
 | Area | Verbs |
 | --- | --- |
-| `mcp` | `ls`, `add --line -`, `add-json <name> -`, `edit <name> -`, `rm`, `on`, `off`, `reconnect`, `login [--callback <url>] [--cancel] [--no-wait]`, `logout`, `approve`, `reject`, `connector-add`, `census [--check] [--hide <connector> --for <server>]` |
-| `plugin` | `ls`, `install`, `update`, `enable`, `disable`, `uninstall`, `options`, `details` |
+| `mcp` | `ls`, `add --line -`, `add-json [<name>] -`, `edit <name> - [--own]`, `rm [--own]`, `on`, `off`, `reconnect`, `login [--callback <url\|->] [--cancel] [--no-wait]`, `logout`, `approve`, `reject`, `connector-add`, `census [--check] [--hide <connector> --for <server>] [--clear --for <server>]` |
+| `plugin` | `ls`, `install`, `update`, `enable`, `disable`, `uninstall`, `options [-] [--clear <key>]…`, `details` |
 | `marketplace` | `ls`, `add`, `rm`, `update` |
-| `skills` | `ls`, `reload`, `set`, `create`, `import` |
-| `permissions` | `ls`, `add`, `rm`, `add-dir`, `rm-dir` |
+| `skills` | `ls`, `reload`, `set`, `create`, `import [--only <name>]… [--show-text]` |
+| `permissions` | `ls`, `add`, `rm [--own]`, `add-dir`, `rm-dir [--own]` |
 | `hooks` | `ls`, `add`, `edit`, `rm` |
 | (none) | `status`, `login`, `reload`, `apply [--next-session]`, `restart`, `undo`, `asks`, `answer <id>` |
 
@@ -681,7 +687,7 @@ Every module under `src/bun/claude-ext/` exports a factory that takes its depend
 
 ### T9 — Account writes, propagation, notices
 **Owns:** `src/bun/claude-ext/account-write.ts`, `propagate.ts`, `notices.ts` and their tests.
-**Acceptance:** `withAccountWrite`: an unstacked account writes itself; a backup redirects to the first member; `fn` receives `{writeAccount, members, mirrorsSettings}`; the mirror runs after the lock is released and once per call; a failing `fn` runs no mirror; `mirrorsSettings` is false for a safe-mode stack. §7.2, every row. `propagate`: every row of the §3.11 table with fake sessions (idle → applied now; busy → stale, applied on `sessionIdle`; `held` → stale and counted, "Apply now" reloads without the hold, "From the next session" clears; `approval` calls `reconcileSession` for every live session and never during an open turn; a session held from release by a sign-in but with no open turn is caught up at once (`turnOpen`, not `isIdle`); a session of another account is untouched for `auth`; a session of another repository is untouched for `toggle`); `guardSession` runs before every reload; after `resetForCoreStart()` every session is stale for `config` and `approval`; `afterChange` runs after the mirror, never inside the account lock; one failing session does not stop the others. `notices`: every row of §7.5 and every field of §3.12's overview; the event is sent with `broadcastAppEvent` and only when the overview's JSON changes; a test fails if `notices.ts` imports `publishGlobalEvent`; `sessionLaunched` does one status read 5 s later (clock injected) and none if the session ended; `noteStatus` writes seen-rows, calls `Census.noteLiveStatus` and records hold violations.
+**Acceptance:** `withAccountWrite`: an unstacked account writes itself; a backup redirects to the first member; `fn` receives `{writeAccount, members, mirrorsSettings}`; the mirror runs after the lock is released and once per call; a failing `fn` runs no mirror; `mirrorsSettings` is false for a safe-mode stack. §7.2, every row. `propagate`: every row of the §3.11 table with fake sessions (idle → applied now; busy → stale, applied on `sessionIdle`; `held` → stale and counted, "Apply now" reloads without the hold, "From the next session" clears; `approval` calls `reconcileSession` for every live session and never during an open turn; a session held from release by a sign-in but with no open turn is caught up at once (`turnOpen`, not `isIdle`); a session of another account is untouched for `auth`; a session of another repository is untouched for `toggle`); `guardSession` runs before every reload; after a core restart every session is stale for `config` and `approval` (fix round 1 removed `resetForCoreStart()`: a session first seen by this core is marked, `propagate.ts`); `afterChange` runs after the mirror, never inside the account lock; one failing session does not stop the others. `notices`: every row of §7.5 and every field of §3.12's overview; the event is sent with `broadcastAppEvent` and only when the overview's JSON changes; a test fails if `notices.ts` imports `publishGlobalEvent`; `sessionLaunched` does one status read 5 s later (clock injected) and none if the session ended; `noteStatus` writes seen-rows, calls `Census.noteLiveStatus` and records hold violations.
 
 ### T11 — Approvals, launch hold, census
 **Owns:** `src/bun/claude-ext/approvals.ts`, `launch-hold.ts`, `census.ts` and their tests.
@@ -857,7 +863,7 @@ The specs use `backendEnv: {AGETOR_E2E_AGENT_HOST: "1", AGETOR_E2E_HARNESS_SEAMS
 | I3.12 The child ran no hook, wrote no session file and sent no prompt (the stub's own record) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.12` |
 | I3.13 An edit that changes only the address keeps the stored header value | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.13` |
 | I3.14 A rule that exists only in the worktree's local file is listed with that file and removed there; removing a rule that is nowhere answers `not-found` | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.14` |
-| I3.15 A slow install answers `pending` within 1.5 s and its job returns the result | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.15` |
+| I3.15 A slow install answers `pending` before its command has ended, and its job returns the result (fix round 1: the test asserts the 202 before anything is installed, not a time) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.15` |
 | I3.16 Deleting and archiving a task close its child before the worktree is removed (the child's pid is gone first) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.16` |
 | I3.17 With `CLAUDECODE` set in the core's environment, adding a server still works (F30) | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.17` |
 | I3.18 A `settings.json` that is a symbolic link is refused and both the link and its target are unchanged | TI3 | pass: `src/bun/claude-ext/it-account.test.ts`, the test named `I3.18` |
@@ -969,7 +975,7 @@ One pull request (owner (grill) D23). Each wave ends in a barrier: `bun run type
 
 ### 7.1 Lifecycle matrix: a project (`.mcp.json`) server
 
-Columns are the state of one entry (one file, one name). Each cell is what the session and the record must be left with. "Held" means in `disabledMcpjsonServers` for that launch. "Live" means connected with `dynamic-add`; "loaded" means Claude started it itself as a project server.
+Columns are the state of one entry (one file, one name). Each cell is what the session and the record must be left with. Fix round 1: an answer is a row per definition (file, name, fingerprint), so "row replaced" below reads "a row written for this definition": an answer about another definition stays, and in another session a live copy is removed only when the definition it runs was rejected or its name left the files. "Held" means in `disabledMcpjsonServers` for that launch. "Live" means connected with `dynamic-add`; "loaded" means Claude started it itself as a project server.
 
 | Mechanism | pending-new | pending-changed | approved | rejected | chain unreadable |
 | --- | --- | --- | --- | --- | --- |
@@ -1008,9 +1014,10 @@ The new input is the account's place in a stack. "First" = the stack's first mem
 | Skill created or imported for the user | account `skills` folder | that account | first | first | yes (today) | by `reload-skills` |
 | Skill switch | `skillOverrides` in `settings.json` | that account | first | first | **new (T7)** | none needed (F19) |
 | Permission rule, extra folder, hook, "All my projects" | account `settings.json` | that account | first | first | full mode: yes (today). Safe mode: no, as that mode promises; the change stays on the first account and the manager says so | none needed (F19) |
-| The same, "Only me, this repository" | the main checkout's `.claude/settings.local.json` | the checkout | the checkout | the checkout | not an account file | none needed (F19, F20) |
+| The same, "Only me, this repository" | where Claude keeps it (`settingsFoldersOf`): the main checkout's `.claude/settings.local.json`, or the session folder's | that folder | that folder | that folder | not an account file | none needed (F19, F20) |
 | The same, "Shared with the project" | the worktree's `.claude/settings.json` | the worktree | the worktree | the worktree | not an account file | none needed |
-| Server on/off (task scope only) | account `.claude.json`, under the source repository | that account | first | that backup (Claude writes it there) **and** the first account (§3.11) | **new (T7)** | same account and repository, by `toggle` |
+| Server on/off (task scope only) | account `.claude.json`, under the source repository | that account | first | that backup (Claude writes it there) **and** the first account (§3.11) | **new (T7)** | that repository's sessions on every account of the stack, by `toggle`: off everywhere, on where the account has it stored on (fix round 1) |
+| A backup's own server, rule, folder or hook (fix round 1) | that backup's `.claude.json` or `settings.json` | — | — | that backup (`own`) | no; a change on the first account that would replace it names it first (§3.11) | that account's |
 | MCP sign-in | the account's own credential store | that account | that account | **that backup** (never redirected) | never | same account, by `reconnect` |
 | Account sign-in | the account's own credential store | that account | that account | that backup | never | "Restart session" offered |
 | Project-server approval | Agetor's table, per file and name | — | — | — | not an account file | every account's sessions whose folder path includes that file, by `reconcileSession` |
@@ -1098,7 +1105,7 @@ Agetor does not choose the state a session is in when the first request arrives.
 
 - **One core per data folder**, so `withAccountWrite` and the propagation marks are in memory. The app and the CLI reach the same core. A second data folder on the same machine (the dev build beside the release build) has its own approval table and edits the same Claude files; the editor's re-read (§3.10 step 5) narrows that race and does not remove it. Claude's own terminal can edit a settings file at the same moment; the same re-read applies. Agetor never writes `.claude.json` for this feature: only `claude` itself does, and the existing mirror. `hook-installer.ts` rewrites the local settings file at every launch; it and the editor share one path lock.
 - **Hosts outlive the core.** A host from an older build answers `ext-unsupported`; nothing else about it changes. A host from this build with an older core: the old core never sends `request`.
-- **Crash between steps.** After `claude mcp …` succeeds and before the other sessions are told: on restart every live session is caught up once. Between a backup and the write: an extra backup, the file intact. Between the remove and the add of an edit: the server is gone and must be added again (`add-json` cannot replace an entry, F31). Between an approval row and the connect: the row stands, and the next `sessionIdle` connects it, because `reconcileSession` compares the rows with what the host runs.
+- **Crash between steps.** After `claude mcp …` succeeds and before the other sessions are told: on restart every live session is caught up once. Between a backup and the write: an extra backup, the file intact. Between the remove and the add of an edit: the server would be gone (`add-json` cannot replace an entry, F31); since fix round 1 the old entry is in `<dataDir>/claude-ext-server-edits/` and the next start puts it back (a launch waits at most 10 s for that, then starts with no MCP server). Between an approval row and the connect: the row stands, and the next `sessionIdle` connects it, because `reconcileSession` compares the rows with what the host runs.
 - **Dependency outage.** `claude` missing or not answering: each tab shows the error; the launch hold falls to strict only when it has something to hold and cannot. The hold adds one file probe per parent folder to every launch; they run together and are bounded by the task-directory helper's own 10 s budget, with no retry after a timeout. Network down: a marketplace or Git command fails with Claude's or git's message.
 - **Kill switch.** `AGETOR_CLAUDE_EXT_HOLD=0` (also `false`, `off`, `no`) turns §3.6 off: no hold, no deny-list, never strict. It is read in `launch-hold.ts` only (`holdSwitchedOff()`, which `guardSession` also asks), logged the first time it is seen and shown in the manager. Nothing else has a switch; an unsupported call already degrades per tab.
 
@@ -1136,14 +1143,14 @@ Agetor does not choose the state a session is in when the first request arrives.
 - A pending server is shown exactly as written in the repository's file, values included, so the user approves what they can see.
 - Approving connects the server to the session in front of the user (with a line about the cost when it has a conversation). Other sessions of the repository with a conversation are asked first ("Apply now" / "From the next session"); ones with none connect by themselves.
 - An approved server whose entry uses `${VAR}` loads after "Restart session", not live (F29).
-- "Only me, this repository" writes the main checkout's `.claude/settings.local.json`, and Agetor adds that file to the repository's `info/exclude` when git does not already ignore it.
-- A `settings.json` that is a symbolic link (a dotfiles setup) is refused with a clear message rather than replaced or written through.
+- "Only me, this repository" writes the `.claude/settings.local.json` Claude reads for it (the main checkout's where Claude keeps it there, fix round 1), and Agetor adds that file to the repository's `info/exclude` when git does not already ignore it.
+- A `settings.json` that is a symbolic link (a dotfiles setup), or whose `.claude` folder is one, is refused with a clear message rather than replaced or written through.
 - On a stack in safe mode a rule, folder or hook change stays on the first account, because that mode promises not to copy them; the manager says so.
-- Server on/off is offered in a task only, not at account level; on a backup account it is also applied to the first account.
+- Server on/off is offered in a task only, not at account level; on a backup account it is also applied to the first account, and it reaches the sessions of every account of the stack (fix round 1).
 - The duplicate check before a first launch covers plugins enabled for the whole account. A plugin enabled for one repository is found from the first running session, and then needs one "Restart session".
 - No field in the manager has a microphone.
 - Backups of edited settings files are kept under the data folder, 0600, the newest 20 per file. A settings file can hold `env` values, so a backup can too.
-- Skill import from a Git address runs `git clone --depth 1` with the user's own git configuration and credential helper; an address that carries a password is refused.
+- Skill import from a Git address runs `git clone --depth 1` with the user's own git configuration and credential helper; an address that carries a user name or a password is refused, except the user `git` (`git@host:…`, fix round 1).
 - A session still running on a host from before this change keeps every server it started; it is told apart only by "Restart session to manage".
 - Notices are current state only; nothing is written to a task's history (K18).
 - Requests that can run long answer "pending" and finish in the background, so the manager never holds one of the webview's few connections.
@@ -1253,7 +1260,7 @@ Done as a separate pass after the plan was saved: two fresh read-only agents rea
 | F17 | T13d "an event not in the catalog is refused" | The catalog comes from a call that may give nothing with hooks off. → static `HOOK_EVENTS` fallback (§3.10); LF12 |
 | F19 | §3.11 `settings` | holds; a list read within 2.5 s of an edit can miss it, and the 5 s poll corrects that |
 | F20, C9 | §3.10 targets | Claude reads two local files and the plan could edit one: removing a rule that lives in the worktree's file would "succeed" and change nothing. → target `local-worktree`; removing an absent entry is `not-found`; case I3.14 |
-| F21, C6 | §3.9, §3.14 | `agetor claude mcp add -H …` would put the header in the CLI's own arguments, the very thing K11 rejects. → the verb refuses those flags and reads from stdin (§3.14). An edit would write the masked `•••` back as the value. → masked or omitted means "keep" (§3.9); case I3.13 |
+| F21, C6 | §3.9, §3.14 | `agetor claude mcp add -H …` would put the header in the CLI's own arguments, the very thing K11 rejects. → the verb refuses those flags and reads from stdin (§3.14). An edit would write the masked `•••` back as the value. → masked or omitted means "keep" (§3.9); case I3.13. Fix round 1: only a mask keeps; an omitted field is removed |
 | F22 | §3.9 "the last stdout line that parses" | Breaks on pretty-printed output. → whole stdout first, then the last line |
 | F23 | T13b | An unknown confirm shape had no outcome. → `ext-claude-failed` with Claude's message |
 | F26 | §3.8 | The comparison used a redacted address on one side (query removed) and a full one on the other, so any address with a query could never match. → both sides compared by scheme, host and path (T1, §3.8) |
@@ -1377,3 +1384,43 @@ No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact g
 | 6 | typecheck and `lint:async` clean; `bun test` on the wave 5 set plus `claude-cards` and the six new integration files: 10041 pass, 2 fail; `task-dir-fs` 62, `scripts` 230 pass; `orchestrator` with the other fake-driver files 639 pass, 1 fail. The failures: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); the guard on in-process `realpath` calls, which did not list `claude-cli.ts` (an edit made after wave 5's barrier, so commit wave 5 has this guard red; it resolves Agetor's own worktrees folder only, and is listed now); and "createTask + startTask runs to completion" at its 5 s limit with the machine's load near 130 (passes alone, three of three). CI's test job limit goes from 20 to 25 minutes, because the six files add about 85 s to each shard. **Owner checkpoint (screenshots of the manager): skipped, nobody was there to look; not approved** | two reviewers, two rounds. Round 1: no must-fix, 6 should-fix and 12 nits. The integration tests had found two product bugs before (a sign-in by pasted address lost its session; a program's error repeated an environment secret). Round 2: everything confirmed fixed, 3 nits more. The coordinator fixed those (which ordinary values stay readable in an error, the heading reads the newest run again on a change) and added the guard's entry; no reviewer read these. Executor changes E31 to E34 |
 | 7 | typecheck and `lint:async` clean. E2E, in Chromium and WebKit, one worker queue: the four `claude-ext-*` specs, `run-panel-header` and `task-card-bounds`, 86 pass, 0 fail (`claude-ext-layout` and `claude-ext-task` again after the last fixes). The whole unit suite with CI's runner (`scripts/test-ci.ts`): 172 of 176 units pass; the four: `lifecycle.it` "A command moved to the background mid-turn" (as on the base); `kill-acp-antigravity.it`, whose port a core of an earlier, stopped run of the coordinator's still held (ended; passes); `server-db-routes` "409 with the running-tasks message" at its 3 s limit under load (the same 16 files pass twice here and on the base); and the phone's inv2 guard, a real one (E35, fixed). A run of every file in ONE process (`bun test`, as in `bun run check`) also found two static guards no earlier barrier had run: `pid-signal-guard` (a local variable named `process` in `claude-ext/session.ts`, renamed) and `test-isolation-guard` (`client.test.ts` did not put the disclaim switch back, fixed). That mode fails on the untouched base too, because some files leave a fake driver on for the real-host tests after them, so CI's runner is the gate. **Live checklist L1 to L7 (owner): not done** | TE4's layout spec found 11 visual defects (contrast, cut text, the notice over the message box), all fixed. One reviewer for the docs (11 corrections, applied) and one for the specs and the fixes, two rounds: no must-fix, 3 should-fix (the notice could become an empty strip; the first fix clipped the task details of every agent kind; a check that could not fail) and 4 nits, all fixed, each new rule seen red when removed. The same reviewer then read the last changes (the heights the layout test asks for, E35 and the two guard fixes) and found two sentences of the docs to correct, nothing else |
 | 8 | On the wave 7 commit: typecheck and `lint:async` clean; the whole unit suite with CI's runner, 932 files: 175 of 176 units pass, and the one is `lifecycle.it` "A command moved to the background mid-turn" (run again on the untouched base: same failure, same message); `test:scripts` and `test:remote-protocol` pass; the six e2e specs of the plan, 86 pass, 0 fail. Beyond the plan, every e2e spec of the app: 951 pass, 10 fail, 16 not run after a failure. Run again on both trees, the failing specs fail in other tests each time and at the same rate on the base (`stop-subagent` in WebKit measures two boxes while the panel slides in: 5 of at most 24 here, 3 of at most 24 there; `claude-ask-queued-send`, `app-bar` and `pipelines-*` likewise), and the others pass. `bun run test:win` not run: no Windows machine. Wiring: 3 exports used by tests only, all in `servers-test-host.ts`. The case ledger has every row done but L1 to L7 | no code changed after wave 7 but one comment |
+
+### 11.5 Fix round 1 (review of `5fcab831`)
+
+The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review.md` and the fixes are mapped in `fix-map.md` beside it. The sections above were corrected where the round made a sentence false; each correction says "fix round 1". `docs/architecture/claude-extensions.md` is the contract.
+
+**Owner decisions (2026-12).**
+
+| # | Decision | Where |
+| --- | --- | --- |
+| O1 | A change made on a backup account of a stack is for the whole stack, and is asked about first: what the copy would replace on another account is named, and the change waits for that list to be accepted (`ext-stack-replaces`) | §3.11, §3.13, §7.2 (R-M7, S16, S25) |
+| O2 | A backup's own values are listed, under "Only on <account>", and can be changed and removed on that account | §3.10, §7.2 |
+| O3 | Inherited provider variables are kept in a `claude` command's environment; only the marks of another Claude session go (`CLAUDE_CODE_CHILD_SESSION`, and `CLAUDE_CODE_ENTRYPOINT`, which the SDK sets only when it is absent) | §3.9 (S10) |
+| O4 | MCP servers declared in a repository's agent files, and a trusted repository's own hooks, are not held: a documented limit | `docs/architecture/security.md` (S23) |
+| O5 | `enableAllProjectMcpServers` in the user's own settings still asks once per server | §3.7 |
+
+**Measured.** X7 on `claude` 2.1.352 (`scripts/claude-ext-facts.ts --only X7`): a command file of the user or the project named `/mcp`, `/plugin`, `/plugins`, `/skills`, `/permissions`, `/allowed-tools`, `/hooks`, `/status`, `/login` or `/reload-plugins` runs. So the run panel sends such a command to Claude instead of opening the manager (`routeManagerSlash`), and the `/` menu lists it in the manager row's place.
+
+**Not measured** (each is built to hold either way, and the stub has a knob for it):
+
+| What | Built as | Stub |
+| --- | --- | --- |
+| S51: which definition Claude's own callback connects when a server's sign-in completes after its definition changed | the sign-in is stopped, and the server is looked at until the sign-in would have expired and switched off while what runs is nothing the user accepted | `CLAUDE_STUB_EXT_AUTH_CONNECTS` (`old`, `current`) |
+| What `plugin configure --values-stdin` does with an empty value (clearing an option) | the empty value is sent; clearing a required option adds a note; an answer whose end was not seen is followed up as a change | `CLAUDE_STUB_EXT_CONFIGURE_BLANK` (`clears`, `refuses-required`) |
+| `updateOutcome: "updated"` of `claude plugin update` (`already_up_to_date` is measured on 2.1.352) | `updated` → `changed: true`; anything else but `already_up_to_date` → unknown, counted as made | the stub answers both |
+
+**Ledger.** I3.15 was rewritten: the slow install answers `pending` before its command has ended, which the test asserts by the 202 arriving before anything is installed, not by a time.
+
+**Re-reviews inside the round.** Two read-only re-reviews followed the first and second fix waves. The second found no new must-fix; its should-fixes and nits were fixed in a third wave:
+
+- **The server-edit journal.** Only the newest file of a server counts. A remove drops the server's files however it ends, and a leftover row offers Remove (the CLI's `mcp rm` finds that row without `--scope`). Helper sessions wait for the recovery too, under the same bound, and once it has ended nothing waits. A folder whose parent is missing (a volume that is not mounted) is not gone. Removing an account drops its files.
+- **The sign-in guard** asks again, right before it switches a server off, whether the server is still unapproved.
+- **A kept secret's destination.** `curl -u :token` is masked. A host after a flag or variable named for a server, proxy, registry, api, remote, upstream or gateway counts as a new address, as does an IP address or a host and port anywhere. Another package, script, module or image under the same launcher counts as another program (`launchedProgram`). `sameEndpoint` reads an entry with no `type` by its keys.
+- **The send box.** Enter decides a manager command with any server name. The Send button and the saved messages use the last list read for the task. The routing hold is keyed by task.
+- **Old transcripts.** Their chips get the list too.
+- **The CLI.** It quotes the marketplace's description and prints one `{added, failed, notTried}` document for a partial `add-json`, which exits 1. It names accounts by label.
+- **A secret plugin option.** On a stack, a save whose end nobody saw says which accounts did not get the secret.
+- **The stack's copy.** Key-level misses are recorded as `<file>:<key>`, and a change counts only the keys it touched.
+- **A skill import.** The shown text comes from the hashed bytes.
+- **The atomic write.** It re-checks the target right before a rename that does not follow a link (`mv -h` on macOS, `mv -T` on Linux).
+- **The "needs a sign-in" strip** counts only servers with an `oauth` block.

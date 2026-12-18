@@ -8,15 +8,30 @@
  */
 
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { SettingsTargetKind } from "../../shared/claude-ext.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
-import { disclaimEnabled } from "../disclaim.ts";
+import { harnesses } from "../db-async.ts";
+import { claudeConfigDirFor } from "../harness-config-root.ts";
 import { atomicWriteFile } from "../harness-file-transfer.ts";
 import { isPlainDirBelow, readAccountFileText, readTextNoFollow } from "../no-follow.ts";
-import { readTaskDirFile, taskDirIsSymlink, taskDirRealpath, writeTaskDirFileAtomic } from "../task-dir-fs.ts";
-import { ExtError, type SettingsTarget } from "./types.ts";
+import { IS_MAC, IS_WINDOWS } from "../platform.ts";
+import {
+  checkClaudeDirFile,
+  readClaudeDirFile,
+  readTaskDirFile,
+  removeClaudeDirFile,
+  taskDirExists,
+  taskDirIsSymlink,
+  taskDirOwners,
+  taskDirRealpath,
+  writeClaudeDirFile,
+  writeTaskDirFileAtomic,
+  type ClaudeDirResult,
+} from "../task-dir-fs.ts";
+import { ExtError, type ConfigRead, type SettingsTarget } from "./types.ts";
 
 /** A real settings file is a few KB; past this it is not one to rewrite. */
 export const SETTINGS_MAX_BYTES = 1024 * 1024;
@@ -28,20 +43,145 @@ export interface SettingsFile {
   path: string;
 }
 
-const PROJECT_FILE_NAMES: Record<Exclude<SettingsTargetKind, "user">, string> = {
+/** The project's files: in `<folder>/.claude`. */
+export type ProjectTarget = Extract<SettingsTarget, { folder: string }>;
+type ProjectKind = ProjectTarget["kind"];
+
+const PROJECT_FILE_NAMES: Record<ProjectKind, string> = {
   local: "settings.local.json",
   "local-worktree": "settings.local.json",
   project: "settings.json",
 };
 
-export function userSettingsFile(configDir: string): SettingsFile {
-  const root = path.resolve(configDir);
-  return { kind: "user", root, path: path.join(root, "settings.json") };
+export function isProjectKind(kind: unknown): kind is ProjectKind {
+  return typeof kind === "string" && Object.hasOwn(PROJECT_FILE_NAMES, kind);
 }
 
-export function projectSettingsFile(target: Exclude<SettingsTarget, { kind: "user" }>): SettingsFile {
+/** An account's own `settings.json`, as `user` (the stack's) or `own` (exactly this account's) target. */
+export function userSettingsFile(configDir: string, kind: "user" | "own" = "user"): SettingsFile {
+  const root = path.resolve(configDir);
+  return { kind, root, path: path.join(root, "settings.json") };
+}
+
+export function projectSettingsFile(target: ProjectTarget): SettingsFile {
   const root = path.resolve(target.folder);
   return { kind: target.kind, root, path: path.join(root, ".claude", PROJECT_FILE_NAMES[target.kind]) };
+}
+
+const isAccountFile = (file: SettingsFile): boolean => file.kind === "user" || file.kind === "own";
+
+/* ── A project folder whose `.claude` is an account's ──────────────────── */
+
+/**
+ * Where Claude accounts keep their settings: `~/.claude`, and the config folder of every Claude account as its sessions get it.
+ * The home folder is `HOME` as it is now, as Claude reads it; Bun keeps the one it started with.
+ */
+export async function claudeAccountFolders(): Promise<string[]> {
+  const accounts = (await harnesses.list()).filter((h) => h.kind === "claude-code");
+  const home = (!IS_WINDOWS && process.env.HOME) || homedir();
+  return [path.join(home, ".claude"), ...accounts.map((h) => claudeConfigDirFor(h))];
+}
+
+/** The real path of `p`; for a part that is not there yet, the real path of what is there with the rest of `p` after it. */
+function plannedRealpath(p: string): string {
+  const abs = path.resolve(p);
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(plannedRealpath(parent), path.basename(abs));
+  }
+}
+
+/** macOS and Windows folders are case-blind by default: one folder can be spelled two ways. */
+const sameFolderKey = (p: string): string => (IS_MAC || IS_WINDOWS ? p.toLowerCase() : p);
+
+/**
+ * Whether `<folder>/.claude` is where a Claude account keeps its own settings (`accounts`, from `claudeAccountFolders`): a task in
+ * the home folder, say. Its `settings.json` is then that account's own file, and an edit of it as the project's would go around
+ * the account's lock, its stack's copy and the copy's gate. Real paths are compared, and a `.claude` that is not there yet by
+ * where a write would make it. Null when the folder could not be looked at.
+ */
+export async function isAccountSettingsFolder(folder: string, accounts: readonly string[]): Promise<boolean | null> {
+  const dir = path.resolve(folder);
+  const real = await taskDirRealpath(path.join(dir, ".claude"));
+  const parent = real === null ? await taskDirRealpath(dir) : null;
+  if (real === null && parent === null) return null;
+  const own = sameFolderKey(real ?? path.join(parent!, ".claude"));
+  return accounts.some((a) => sameFolderKey(plannedRealpath(a)) === own);
+}
+
+/** For a project's file about to be changed: refuses one in an account's own settings folder, and one that could not be told. */
+async function refuseAccountFolder(file: SettingsFile): Promise<void> {
+  const is = await isAccountSettingsFolder(file.root, await claudeAccountFolders());
+  if (is === false) return;
+  if (is === null) {
+    if (!(await taskDirExists(file.root))) throw folderGone(file.path);
+    throw new ExtError("ext-changed", `Agetor could not look at the folder of ${file.path}. Nothing was changed; try again.`);
+  }
+  throw accountFolderError(file.path);
+}
+
+const folderGone = (file: string): ExtError => new ExtError("not-found", `The folder of ${file} is no longer there. Nothing was changed.`);
+
+export function accountFolderError(file: string): ExtError {
+  return new ExtError(
+    "invalid",
+    `${file} is where a Claude account keeps its own settings, so it is not changed as this folder's. Nothing was changed.`,
+  );
+}
+
+/* ── Where Claude reads a working folder's settings ───────────────────── */
+
+/**
+ * The project settings files of a session in `cwd`, as Claude Code finds them (the SDK's settings engine: `projectSettings` and
+ * `localSettings` in `@anthropic-ai/claude-agent-sdk`):
+ * - `project`: `<cwd>/.claude/settings.json`, the working folder's own, also in a sub-folder of a repository;
+ * - `local`: `settings.local.json` in the repository's main checkout, but only where Claude keeps it there: on POSIX, in a real
+ *   checkout with a `.git` entry (not the git folder of a submodule or of `--separate-git-dir`, not a bare repository, not the home
+ *   folder), when the checkout, its `.git` and its `.claude` (if any) belong to the user Agetor runs as. Otherwise the working
+ *   folder's own. Null when that could not be told;
+ * - `ownLocal`: with `local` in the main checkout, the working folder's own `settings.local.json`, which Claude reads too, under it;
+ * - `localInWorktree`: a worktree's task keeps "Only me, this repository" in the worktree, which goes away with it.
+ */
+export interface SettingsFolders {
+  project: string;
+  local: string | null;
+  ownLocal: string | null;
+  localInWorktree: boolean;
+}
+
+export interface SettingsFoldersDeps {
+  resolveRepoRoots: ConfigRead["resolveRepoRoots"];
+  realpath(p: string): Promise<string | null>;
+  owners: typeof taskDirOwners;
+  platform: { windows: boolean; uid: number | null; home: string };
+}
+
+export const realSettingsFoldersDeps = (resolveRepoRoots: ConfigRead["resolveRepoRoots"]): SettingsFoldersDeps => ({
+  resolveRepoRoots,
+  realpath: taskDirRealpath,
+  owners: taskDirOwners,
+  platform: { windows: IS_WINDOWS, uid: typeof process.geteuid === "function" ? process.geteuid() : null, home: homedir() },
+});
+
+/** `worktree`: the session runs in a worktree Agetor made, so an unknown main checkout is not the folder itself. */
+export async function settingsFoldersOf(cwd: string, worktree: boolean, deps: SettingsFoldersDeps): Promise<SettingsFolders> {
+  const here = (local: string | null, inWorktree = false): SettingsFolders =>
+    ({ project: cwd, local, ownLocal: null, localInWorktree: inWorktree && local !== null });
+  const roots = await deps.resolveRepoRoots(cwd);
+  // Outside a repository Claude keeps it in the folder. A worktree's repository that git could not name is unknown.
+  if (!roots) return here(worktree ? null : cwd);
+  const [realMain, realCwd, realHome] = await Promise.all([deps.realpath(roots.main), deps.realpath(cwd), deps.realpath(deps.platform.home)]);
+  if (realMain === null || realCwd === null) return here(null);
+  if (realMain === realCwd) return here(cwd);
+  const inCwd = here(cwd, worktree);
+  if (roots.bare || deps.platform.windows || deps.platform.uid === null || realMain === realHome) return inCwd;
+  const owners = await deps.owners(roots.main);
+  if (owners === null) return here(null);
+  const uid = deps.platform.uid;
+  const mine = owners.root === uid && owners.git === uid && (owners.claude === null || owners.claude === uid);
+  return mine ? { project: cwd, local: roots.main, ownLocal: cwd, localInWorktree: false } : inCwd;
 }
 
 /* ── The path lock ──────────────────────────────────────────────────────── */
@@ -83,10 +223,16 @@ export async function withSettingsPathLock<T>(file: string, fn: () => Promise<T>
 export interface SettingsFileIo {
   /**
    * The file's text, or null when there is none. Throws `ExtError` for a link at an account's file or a file that cannot be
-   * read. A project's file that is a link is followed, as Claude does, so a list still shows what is in force.
+   * read. A project's file reached through a link (at `.claude` or at the file) is followed, as Claude does, so a list still
+   * shows what is in force; `linked` says so, and nothing edits it.
    */
   read(file: SettingsFile): Promise<string | null>;
-  /** The same for a file about to be written or removed: a link is refused whichever file it is. */
+  /** Whether a project's file is reached through a link: true, false, or null when that could not be told. False for an account's. */
+  linked(file: SettingsFile): Promise<boolean | null>;
+  /**
+   * The same as `read` for a file about to be written or removed: a link is refused (`ext-settings-symlink`) whichever file it
+   * is. A project's file is used only where its folder is really `<real project folder>/.claude`, checked again by every write.
+   */
   readForEdit(file: SettingsFile): Promise<string | null>;
   write(file: SettingsFile, text: string): Promise<void>;
   remove(file: SettingsFile): Promise<void>;
@@ -125,16 +271,28 @@ function refuseAccountLink(file: string): "file" | "missing" {
 function isLink(file: string): ExtError {
   return new ExtError(
     "ext-settings-symlink",
-    `${file} is a symbolic link, and Agetor does not edit through links. Edit the file it points to.`,
+    `${file} is, or is reached through, a symbolic link, and Agetor does not edit through links. Edit the file it leads to.`,
     { path: file },
   );
 }
 
-const REMOVE_SCRIPT = `/bin/rm -f -- "$1"`;
+/** What an operation on a project's file in its own `.claude` came to, as the edit's answer. */
+function used(file: SettingsFile, r: ClaudeDirResult): string | null {
+  switch (r.kind) {
+    case "ok":
+      return r.text;
+    case "missing":
+      return null;
+    case "link":
+      throw isLink(file.path);
+    case "error":
+      throw unreadable(file.path, r.message);
+  }
+}
 
 export const settingsFileIo: SettingsFileIo = {
   async read(file) {
-    if (file.kind === "user") {
+    if (isAccountFile(file)) {
       if (refuseAccountLink(file.path) === "missing") return null;
       try {
         return readAccountFileText(file.path, SETTINGS_MAX_BYTES);
@@ -143,32 +301,38 @@ export const settingsFileIo: SettingsFileIo = {
         throw unreadable(file.path, (e as Error).message);
       }
     }
+    const own = await readClaudeDirFile(file.root, path.basename(file.path), SETTINGS_MAX_BYTES);
+    if (own.kind !== "link") return used(file, own);
     const read = await readTaskDirFile(file.path, SETTINGS_MAX_BYTES);
     if (read.kind === "error") throw unreadable(file.path, read.message);
     return read.kind === "ok" ? read.text : null;
   },
 
+  async linked(file) {
+    if (isAccountFile(file)) return false;
+    const r = await checkClaudeDirFile(file.root, path.basename(file.path));
+    return r.kind === "link" ? true : r.kind === "error" ? null : false;
+  },
+
   async readForEdit(file) {
-    if (file.kind !== "user") {
-      const link = await taskDirIsSymlink(file.path);
-      if (link === null) throw unreadable(file.path, "could not tell whether it is a link");
-      if (link) throw isLink(file.path);
-    }
-    return settingsFileIo.read(file);
+    if (isAccountFile(file)) return settingsFileIo.read(file);
+    await refuseAccountFolder(file);
+    return used(file, await readClaudeDirFile(file.root, path.basename(file.path), SETTINGS_MAX_BYTES));
   },
 
   async write(file, text) {
-    if (file.kind === "user") await atomicWriteFile(file.path, text, { root: file.root });
-    else await writeTaskDirFileAtomic(file.path, text, { mkdirParent: true });
+    if (isAccountFile(file)) return atomicWriteFile(file.path, text, { root: file.root });
+    await refuseAccountFolder(file);
+    const wrote = await writeClaudeDirFile(file.root, path.basename(file.path), text);
+    // The project folder itself is gone: nothing was written, and nothing is made in its place.
+    if (wrote.kind === "missing") throw folderGone(file.path);
+    used(file, wrote);
   },
 
   async remove(file) {
-    if (file.kind === "user" || !disclaimEnabled()) {
-      unlinkSync(file.path);
-      return;
-    }
-    const r = await runChild(["/bin/sh", "-c", REMOVE_SCRIPT, "sh", file.path], "/");
-    if (r?.code !== 0) throw new Error(`could not remove ${file.path}`);
+    if (isAccountFile(file)) return unlinkSync(file.path);
+    await refuseAccountFolder(file);
+    used(file, await removeClaudeDirFile(file.root, path.basename(file.path)));
   },
 };
 
@@ -260,7 +424,7 @@ const BACKUP_MAX_BYTES = 8 * SETTINGS_MAX_BYTES;
 const BACKUP_ID = /^([0-9a-f]{32})-(\d{13})$/;
 const BACKUP_FILE = /^(\d{13})\.json$/;
 
-/** A byte order mark is left out: the disclaimed reader drops it, so the same file hashes alike in both modes. */
+/** A byte order mark is left out: a hash saved while a reader dropped it still matches the file it was taken of. */
 export function textHash(text: string): string {
   return createHash("sha256").update(text.replace(/^\uFEFF/, "")).digest("hex");
 }
@@ -322,8 +486,8 @@ export function loadBackup(dataDir: string, id: string): SettingsBackup {
 function isBackup(b: SettingsBackup): boolean {
   const t = b.target as { kind?: unknown; harnessId?: unknown; folder?: unknown } | null | undefined;
   if (typeof b.path !== "string" || typeof b.wrote !== "string" || !(b.before === null || typeof b.before === "string")) return false;
-  if (t?.kind === "user") return typeof t.harnessId === "string";
-  return typeof t?.kind === "string" && Object.hasOwn(PROJECT_FILE_NAMES, t.kind) && typeof t.folder === "string";
+  if (t?.kind === "user" || t?.kind === "own") return typeof t.harnessId === "string";
+  return isProjectKind(t?.kind) && typeof t.folder === "string";
 }
 
 /** Forget the original of an edit whose write failed. Best effort. */

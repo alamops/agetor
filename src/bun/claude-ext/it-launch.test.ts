@@ -381,7 +381,7 @@ describe.skipIf(WINDOWS_SKIP)("a project server at launch", () => {
 /* ── Where nothing can be held by name ──────────────────────────────────── */
 
 describe.skipIf(WINDOWS_SKIP)("a launch that cannot hold by name", () => {
-  test("I2.6 a .mcp.json that cannot be read: no MCP server starts but a pipeline step's own", async () => {
+  test("I2.6 a .mcp.json that cannot be read: no MCP server starts but a pipeline step's own, and the user's stored ones show as not loaded", async () => {
     const a = account("unread");
     const dir = folder("unread");
     // Larger than Agetor reads; Claude starts what is in it.
@@ -389,7 +389,8 @@ describe.skipIf(WINDOWS_SKIP)("a launch that cannot hold by name", () => {
     const id = await started(a, dir);
     expect(sessionsIn(a, dir)).toMatchObject([{ strict: true, held: undefined }]);
     expect(await overviewOf(id)).toMatchObject({ session: "live", strict: "unreadable", pending: [] });
-    expect((await serversOf(id)).servers).toEqual([]);
+    // The session was started with no MCP server, so what the account stores is listed as not loaded, beside the strict notice.
+    expect((await serversOf(id)).servers.map((r) => [r.name, r.scope, r.status])).toEqual([["mine", "user", "not-loaded"]]);
     expect(readStubStarts(a.home)).toEqual([]);
 
     const step = { ...newStep({ name: "one", agentProfileId: "lead", instructions: "" }), subagents: { profileIds: ["p1"], cap: null } };
@@ -410,7 +411,7 @@ describe.skipIf(WINDOWS_SKIP)("a launch that cannot hold by name", () => {
     const session = sessionsIn(a, dir)[1];
     expect(session).toMatchObject({ strict: true });
     expect(await overviewOf(child)).toMatchObject({ strict: "unreadable" });
-    expect((await serversOf(child)).servers).toMatchObject([{ name: PIPELINE_MCP_SERVER_NAME, source: "pipeline", status: "connected" }]);
+    expect((await serversOf(child)).servers).toMatchObject([{ name: PIPELINE_MCP_SERVER_NAME, source: "pipeline", status: "connected" }, { name: "mine", status: "not-loaded" }]);
     expect(startedBy(a, session)).toEqual([PIPELINE_MCP_SERVER_NAME]);
   }, TEST_MS);
 

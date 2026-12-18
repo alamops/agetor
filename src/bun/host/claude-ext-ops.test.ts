@@ -192,6 +192,31 @@ describe("the op table (§3.4)", () => {
     expect(q.callsOf("reloadPlugins")).toEqual([[{ holdOnCacheImpact: false }]]);
   });
 
+  test("a reload asked to refuse while busy passes that on, and a malformed one reaches nothing", async () => {
+    const { q, op } = setup();
+    await op("reload-plugins", { holdOnCacheImpact: true, refuseIfBusy: true });
+    expect(q.callsOf("reloadPlugins")).toEqual([[{ holdOnCacheImpact: true, refuseIfBusy: true }]]);
+    expect((await codeOf(op("reload-plugins", { holdOnCacheImpact: true, refuseIfBusy: "yes" }))).code).toBe("invalid");
+    expect(q.callsOf("reloadPlugins")).toHaveLength(1);
+  });
+
+  test("a sign-in callback, a sign-out and a reload of skills wait for the change before them", async () => {
+    const { q, op } = setup();
+    let open!: () => void;
+    q.gates.reconnectMcpServer = new Promise((r) => (open = r));
+    const first = op("reconnect", { name: "known" });
+    const later = [
+      op("auth-callback", { name: "known", url: "http://localhost:1/callback?code=x" }),
+      op("auth-clear", { name: "known" }),
+      op("reload-skills"),
+    ];
+    await op("status");
+    expect(q.calls.map((c) => c.fn).filter((fn) => ["mcpSubmitOAuthCallbackUrl", "mcpClearAuth", "reloadSkills"].includes(fn))).toEqual([]);
+    open();
+    await Promise.all([first, ...later]);
+    expect(q.calls.map((c) => c.fn).filter((fn) => fn !== "mcpServerStatus")).toEqual(["reconnectMcpServer", "mcpSubmitOAuthCallbackUrl", "mcpClearAuth", "reloadSkills"]);
+  });
+
   test("an answer without the list it is for is a failure, not an empty list", async () => {
     for (const [op, fn] of [["skills", "getSkillsDialog"], ["rules", "listPermissionRules"], ["hooks", "getHooksListing"], ["info", "getStatus"], ["login-start", "claudeAuthenticate"]] as const) {
       const { q, op: run } = setup();

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ExtStackView, McpStatusRow } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
 import { makePropagate, type Propagate } from "./propagate.ts";
+import { changesUnderWay, whileChanging } from "./session.ts";
 import { ExtError, type ClaudeExtOp, type ExtChange, type ExtSession } from "./types.ts";
 
 let warn: ReturnType<typeof spyOn>;
@@ -41,6 +42,8 @@ class FakeSession implements ExtSession {
   fail = new Map<string, Error[]>();
   /** A step that waits until the test lets it go on. */
   gates = new Map<string, Promise<void>>();
+  /** The arguments of every reload asked for. */
+  reloads: unknown[] = [];
 
   constructor(
     readonly taskId: string | undefined,
@@ -67,6 +70,7 @@ class FakeSession implements ExtSession {
         await this.step("status");
         return this.rows as T;
       case "reload-plugins": {
+        this.reloads.push(args);
         await this.step(`reload hold=${a.holdOnCacheImpact}`);
         const held = this.costs && a.holdOnCacheImpact === true;
         if (!held) this.costs = false;
@@ -80,6 +84,13 @@ class FakeSession implements ExtSession {
         return { count: 1 } as T;
       case "toggle":
         await this.step(`toggle ${a.name} ${a.enabled}`);
+        return null as T;
+      // What the approvals send: the hold before a reload, and a reconnect.
+      case "hold":
+        await this.step("guard");
+        return null as T;
+      case "reconnect":
+        await this.step(`reconnect ${a.name}`);
         return null as T;
       default:
         throw new Error(`not asked by propagate: ${op}`);
@@ -105,16 +116,23 @@ interface World {
   /** `forgetRecent` calls, with everything asked and told by then. */
   forgot: number[];
   mayEnable: boolean;
+  /** Called by `mayEnable` before it answers. */
+  onMayEnable?: (s: FakeSession) => void;
+  /** Each account's `.claude.json`. */
+  accounts: Record<string, unknown>;
   now: number;
   p: Propagate;
+  /** A core that started again: a new instance over the same sessions. */
+  restart(): void;
 }
 
 /** A core whose sessions were all started by it, unless `seen: false`. */
 function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?: boolean } = {}): World {
   const w: World = {
-    sessions, stack: o.stack ?? null, told: [], refreshed: [], closed: [], stale: [], forgot: [], mayEnable: true, now: 1_000_000_000, p: undefined as never,
+    sessions, stack: o.stack ?? null, told: [], refreshed: [], closed: [], stale: [], forgot: [], mayEnable: true, accounts: {}, now: 1_000_000_000,
+    p: undefined as never, restart: () => void (w.p = makePropagate(deps)),
   };
-  w.p = makePropagate({
+  const deps: Parameters<typeof makePropagate>[0] = {
     sessions: {
       live: (filter) => w.sessions.filter((s) => s.kind === "live" && (!filter?.harnessIds || filter.harnessIds.includes(s.harnessId))),
       turnOpen: (s) => (s as FakeSession).turnOpen,
@@ -123,7 +141,7 @@ function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?:
         void w.stale.push({ harnessIds, except, asked: [...w.sessions, except as FakeSession | undefined].reduce((n, s) => n + (s?.log.length ?? 0), 0) }),
     },
     approvals: {
-      guardSession: (s) => (s as FakeSession).step("guard"),
+      guardSession: (s) => s.call("hold", { disabledMcpjsonServers: [] }),
       reconcileSession: async (s, { userAsked }) => {
         const f = s as FakeSession;
         if (f.turnOpen) f.log.push("RECONCILE IN A TURN");
@@ -131,8 +149,8 @@ function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?:
         if (userAsked) f.waiting = [];
         return { waiting: f.waiting };
       },
-      guardedReconnect: (s, name) => (s as FakeSession).step(`reconnect ${name}`),
-      mayEnable: async () => w.mayEnable,
+      guardedReconnect: async (s, name) => void (await s.call("reconnect", { name })),
+      mayEnable: async (s) => (w.onMayEnable?.(s as FakeSession), w.mayEnable),
       forgetRecent: () => void w.forgot.push(w.refreshed.length + w.told.length + w.sessions.reduce((n, s) => n + s.log.length, 0)),
     },
     notices: {
@@ -141,8 +159,10 @@ function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?:
     },
     getHarness: async (id) => ({ id: id === "claude-code" ? "first" : id, kind: "claude-code" }) as Harness,
     stackView: async (id) => (w.stack?.members.includes(id) ? w.stack : null),
+    readAccountJson: async (h) => w.accounts[h.id] ?? null,
     now: () => w.now,
-  });
+  };
+  w.p = makePropagate(deps);
   if (o.seen !== false) {
     for (const s of sessions) if (s.taskId !== undefined && s.kind === "live") w.p.sessionLaunched(s.taskId);
   }
@@ -166,11 +186,15 @@ describe("who takes a change (§3.11, §7.2)", () => {
     { name: "config asked on the first account", on: "first", change: CONFIG, stale: STACK.members, expected: { first: RELOADED, backup: RELOADED, otherRepo: RELOADED } },
     { name: "config asked on a backup", on: "backup", change: CONFIG, stale: STACK.members, expected: { first: RELOADED, backup: RELOADED, otherRepo: RELOADED } },
     { name: "config on an account in no stack", on: "elsewhere", change: CONFIG, stale: ["elsewhere"], expected: { otherAccount: RELOADED } },
+    // A backup's own file is never copied: the first account's sessions have nothing new to read.
+    { name: "config of a backup's own file, on that account only", on: "backup", change: { kind: "config", own: true }, stale: ["backup"], expected: { backup: RELOADED } },
     { name: "skills, on the whole stack", on: "backup", change: { kind: "skills" }, stale: STACK.members, expected: { first: ["reload-skills"], backup: ["reload-skills"], otherRepo: ["reload-skills"] } },
     { name: "settings: Claude reads them by itself", on: "first", change: { kind: "settings" }, expected: {} },
     { name: "a sign-in, on its own account only", on: "first", change: { kind: "auth", name: "srv" }, stale: ["first"], expected: { first: ["reconnect srv"], otherRepo: ["reconnect srv"] } },
     { name: "a sign-in on a backup is never the first account's", on: "backup", change: { kind: "auth", name: "srv" }, stale: ["backup"], expected: { backup: ["reconnect srv"] } },
-    { name: "a switch, on its account and repository only", on: "first", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, stale: ["first"], expected: { first: ["toggle srv false"] } },
+    // A change made on a stack is the whole stack's, in the repository it was made for.
+    { name: "a switch, on every account of the stack, in its repository only", on: "first", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, stale: STACK.members, expected: { first: ["toggle srv false"], backup: ["toggle srv false"] } },
+    { name: "a switch on a backup reaches the first account too", on: "backup", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, stale: STACK.members, expected: { first: ["toggle srv false"], backup: ["toggle srv false"] } },
     { name: "an approval, on every account", on: "first", change: { kind: "approval" }, stale: null, expected: {
       first: ["reconcile asked=false"], backup: ["reconcile asked=false"], otherRepo: ["reconcile asked=false"], otherAccount: ["reconcile asked=false"] } },
   ];
@@ -269,6 +293,22 @@ describe("when a session takes it", () => {
     });
   }
 
+  test("what a session takes at its idle moment is a change under way, so the core does not exit in the middle of it", async () => {
+    const s = new FakeSession("t", "first");
+    s.turnOpen = true;
+    const w = world([s]);
+    await w.p.afterChange("first", CONFIG, s);
+    s.turnOpen = false;
+    const gate = Promise.withResolvers<void>();
+    s.gates.set("reload hold=true", gate.promise);
+    const idle = w.p.sessionIdle("t");
+    await until("the reload is sent", () => s.log.includes("reload hold=true"));
+    expect(changesUnderWay()).toBe(true);
+    gate.resolve();
+    await idle;
+    expect(changesUnderWay()).toBe(false);
+  });
+
   test("a turn that opens between two steps stops the rest, which is done at the next idle", async () => {
     const s = new FakeSession("t", "first");
     const gate = Promise.withResolvers<void>();
@@ -283,6 +323,58 @@ describe("when a session takes it", () => {
     s.turnOpen = false;
     await w.p.sessionIdle("t");
     expect(s.changes.at(-1)).toBe("reconcile asked=false");
+  });
+
+  test("a turn that opens after the guard sends no reload; the next idle moment reloads", async () => {
+    const s = new FakeSession("t", "first");
+    const gate = Promise.withResolvers<void>();
+    s.gates.set("guard", gate.promise);
+    const w = world([s]);
+    const change = w.p.afterChange("first", CONFIG, s);
+    await until("the guard is sent", () => s.log.includes("guard"));
+    s.turnOpen = true;
+    gate.resolve();
+    expect(await change).toEqual({ waiting: 1, held: false });
+    s.gates.clear();
+    expect(s.changes).toEqual(["guard"]);
+    s.turnOpen = false;
+    await w.p.sessionIdle("t");
+    expect(s.changes).toEqual(["guard", ...RELOADED]);
+  });
+
+  test("an edited server whose reconnect meets a turn is reconnected at the next idle moment, with no second reload", async () => {
+    const s = new FakeSession("t", "first");
+    s.rows = [row("edited", "connected")];
+    const gate = Promise.withResolvers<void>();
+    s.gates.set("reload hold=true", gate.promise);
+    const w = world([s]);
+    const change = w.p.afterChange("first", { kind: "config", reconnect: ["edited"] }, s);
+    await until("the reload is sent", () => s.log.includes("reload hold=true"));
+    s.turnOpen = true;
+    gate.resolve();
+    await change;
+    s.gates.clear();
+    expect(s.changes).toEqual(["guard", "reload hold=true"]);
+    s.turnOpen = false;
+    await w.p.sessionIdle("t");
+    expect(s.changes).toEqual(["guard", "reload hold=true", "reconnect edited", "reconcile asked=false"]);
+  });
+
+  test("every reload asks Claude to refuse it once a turn has started", async () => {
+    const s = new FakeSession("t", "first");
+    const child = new FakeSession(undefined, "first", null, "child");
+    const w = world([s]);
+    await w.p.afterChange("first", CONFIG, s);
+    await w.p.reload(s);
+    s.costs = true;
+    await w.p.afterChange("first", CONFIG, s);
+    await w.p.apply(s, "now");
+    await w.p.afterChange("first", CONFIG, child);
+    // The child's change reaches the live session of its account too.
+    await until("the live session takes it", () => s.reloads.length === 5);
+    expect(s.reloads.map((r) => (r as { holdOnCacheImpact: boolean }).holdOnCacheImpact)).toEqual([true, true, true, false, true]);
+    expect(child.reloads).toEqual([{ holdOnCacheImpact: false, refuseIfBusy: true }]);
+    expect(s.reloads.every((r) => (r as { refuseIfBusy?: boolean }).refuseIfBusy === true)).toBe(true);
   });
 
   test("a session kept from release by a sign-in but with no open turn is caught up at once", async () => {
@@ -305,6 +397,22 @@ describe("when a session takes it", () => {
     expect(slow.changes).not.toContain("reconcile asked=false");
     gate.resolve();
     await until("the slow one finishes", () => slow.changes.length === 3);
+  });
+
+  test("another session's catch-up started by a route is a change of its own, which outlives the route's", async () => {
+    const acting = new FakeSession("acting", "first");
+    const other = new FakeSession("other", "first");
+    const gate = Promise.withResolvers<void>();
+    other.gates.set("reload hold=true", gate.promise);
+    const w = world([acting, other]);
+    expect(changesUnderWay()).toBe(false);
+    await whileChanging(() => w.p.afterChange("first", CONFIG, acting));
+    await until("the other session is reloading", () => other.log.includes("reload hold=true"));
+    // The route has answered and its change has ended; the other session is still in the middle of its pass.
+    expect(changesUnderWay()).toBe(true);
+    gate.resolve();
+    await until("its pass ends", () => other.changes.length === 3);
+    await until("and its change with it", () => !changesUnderWay());
   });
 
   test("changes made while a session is being caught up are one more pass, not lost and not doubled", async () => {
@@ -447,6 +555,44 @@ describe("switches and sign-ins from another session", () => {
     await until("both looked twice", () => [without, already].every((s) => s.log.filter((l) => l === "status").length === 2));
     await until("told", () => w.told.filter((t) => t === "first").length === 2);
     expect([...without.changes, ...already.changes]).toEqual([]);
+  });
+
+  test("a switch on reaches another account of the stack only when that account holds it on", async () => {
+    const first = new FakeSession("t-first", "first");
+    const backup = new FakeSession("t-backup", "backup");
+    for (const s of [first, backup]) s.rows = [row("srv", "disabled")];
+    const w = world([first, backup], { stack: STACK });
+    const on: ExtChange = { kind: "toggle", name: "srv", enabled: true, key: "/repo" };
+    const takes = async (backupJson: unknown): Promise<boolean> => {
+      w.accounts.backup = backupJson;
+      for (const s of [first, backup]) s.log = [];
+      w.told = [];
+      await w.p.afterChange("first", on);
+      await until("told", () => w.told.includes("first"));
+      expect(first.changes).toEqual(["toggle srv true"]);
+      return backup.changes.includes("toggle srv true");
+    };
+    // The copy to the backup did not happen, or its file cannot be read: it keeps what it has.
+    expect(await takes({ projects: { "/repo": { disabledMcpServers: ["srv"] } } })).toBe(false);
+    expect(await takes(null)).toBe(false);
+    // Another repository's switch says nothing about this one.
+    expect(await takes({ projects: { "/other": { disabledMcpServers: [] }, "/repo": { disabledMcpServers: ["srv", "x"] } } })).toBe(false);
+    expect(await takes({ projects: { "/repo": { disabledMcpServers: ["x"] } } })).toBe(true);
+    expect(await takes({ projects: { "/repo": { disabledMcpServers: ["srv"], enabledMcpServers: ["srv"] } } })).toBe(true);
+  });
+
+  test("a switch is not sent when a turn opens while the approvals are asked; it is at the turn's end", async () => {
+    const s = new FakeSession("t", "first");
+    s.rows = [row("srv", "disabled")];
+    const w = world([s]);
+    w.onMayEnable = () => void (s.turnOpen = true);
+    await w.p.afterChange("first", toggle(true));
+    await until("told", () => w.told.includes("first"));
+    expect(s.changes).toEqual([]);
+    w.onMayEnable = undefined;
+    s.turnOpen = false;
+    await w.p.sessionIdle("t");
+    expect(s.changes).toEqual(["toggle srv true", "reconcile asked=false"]);
   });
 
   test("off then on while the session is busy leaves the last answer only", async () => {
@@ -650,14 +796,14 @@ describe("failures", () => {
 });
 
 describe("restarts and launches", () => {
-  test("after a core restart every live session is stale for config and approvals, once", async () => {
+  test("after a core restart, a new instance, every live session is stale for config and approvals, once", async () => {
     const a = new FakeSession("a", "first");
     const b = new FakeSession("b", "elsewhere");
     const w = world([a, b]);
     await w.p.sessionIdle("a");
     expect(a.changes).toEqual(["reconcile asked=false"]); // the control: started by this core, it missed nothing
     a.log = [];
-    w.p.resetForCoreStart();
+    w.restart();
     for (const s of [a, b]) {
       await w.p.sessionIdle(s.taskId!);
       expect(s.changes).toEqual(RELOADED);

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { ClaudeExtApiError } from "@/lib/api";
+import { __forTest, answerClaudeExtReplace, getClaudeExtState, runClaudeExtAction } from "@/lib/claude-ext-store";
 import { ApiTransitError, ApiUnreachableError } from "@/lib/net-retry";
-import { errorText, failureTitle, freeText, leftToDo, readErrorText, revealPath, settingsFileOf, toastFailure } from "./common.tsx";
+import { errorText, failureTitle, freeText, leftToDo, readErrorText, revealPath, settingsFileOf, subjectText, toastFailure } from "./common.tsx";
 
 const refusal = (code: "ext-settings-symlink" | "ext-settings-unparsable" | "ext-settings-conflict" | "invalid", path?: string) =>
   new ClaudeExtApiError("no", 409, { error: "no", code, ...(path ? { path } : {}) });
@@ -31,6 +32,60 @@ describe("what the tabs say the same way", () => {
     expect(errorText(lost)).toContain("Look at the list");
     expect(readErrorText(lost)).toBe("The connection was lost before the answer came. Try again.");
     for (const e of [lost, new ApiUnreachableError("cannot reach http://127.0.0.1:1")]) expect(errorText(e)).not.toContain("127.0.0.1");
+  });
+
+  test("a change nobody knows the outcome of names what was being changed", () => {
+    const subject = { what: "The allow rule Bash(git *)", done: "added" };
+    const lost = new ApiTransitError("lost");
+    expect(failureTitle("Not added", lost, subject)).toBe("The allow rule Bash(git *) may or may not have been added.");
+    expect(failureTitle("Not added", new ClaudeExtApiError("no", 504, { error: "no", code: "ext-not-confirmed" }), subject)).toBe("The allow rule Bash(git *) may or may not have been added.");
+    // A refusal says it was not done, subject or not.
+    expect(failureTitle("Not added", new Error("no"), subject)).toBe("Not added");
+    const said: string[] = [];
+    toastFailure("Not added", lost, { toast: { error: (title: unknown) => (said.push(String(title)), 1) }, reveal: async () => ({ revealed: true }) }, subject);
+    expect(said).toEqual(["The allow rule Bash(git *) may or may not have been added."]);
+  });
+
+  test("a claude command whose end nobody saw is titled as not known, not as a failure", () => {
+    const unseen = new ClaudeExtApiError("The command was stopped before it ended. The change may have been made.", 502, { error: "x", code: "ext-claude-failed" });
+    const failed = new ClaudeExtApiError("Plugin not found in marketplace", 502, { error: "x", code: "ext-claude-failed" });
+    const subject = { what: "The plugin docs", done: "installed" };
+    expect(failureTitle("Couldn't install it", unseen, subject)).toBe("The plugin docs may or may not have been installed.");
+    expect(failureTitle("Couldn't install it", unseen)).toBe("Agetor does not know whether this was done");
+    expect(failureTitle("Couldn't install it", failed, subject)).toBe("Couldn't install it");
+    const said: string[] = [];
+    const ports = { toast: { error: (title: unknown) => (said.push(String(title)), 1) }, reveal: async () => ({ revealed: true }) };
+    toastFailure("Couldn't install it", unseen, ports, subject);
+    toastFailure("Couldn't install it", failed, ports, subject);
+    expect(said).toEqual(["The plugin docs may or may not have been installed.", "Couldn't install it"]);
+  });
+
+  test("an action called off at the question about the stack's other accounts is not told as a failure", async () => {
+    __forTest.reset();
+    const body = { error: "This would replace what Backup has.", code: "ext-stack-replaces" as const, replaces: [{ harnessId: "b", label: "Backup", kind: "rule" as const, text: "deny Bash(rm:*)" }], accept: "a1" };
+    const action = runClaudeExtAction({ scope: { harness: "h1" }, key: "k", run: async () => { throw new ClaudeExtApiError(body.error, 409, body); } });
+    const caught = action.catch((e: unknown) => e);
+    const deadline = Date.now() + 5_000;
+    while (getClaudeExtState().replace.length === 0) {
+      if (Date.now() > deadline) throw new Error("never asked");
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
+    const declined = await caught;
+    const said: string[] = [];
+    const ports = { toast: { error: (title: unknown) => (said.push(String(title)), 1) }, reveal: async () => ({ revealed: true }) };
+    toastFailure("Not added", declined, ports);
+    expect(said).toEqual([]);
+    // The same refusal nobody called off is told.
+    toastFailure("Not added", new ClaudeExtApiError(body.error, 409, body), ports);
+    expect(said).toEqual(["Not added"]);
+    __forTest.reset();
+  });
+
+  test("text put in such a sentence is written out and cut", () => {
+    expect(subjectText("Bash(a\u202eb)")).toBe("Bash(a\\u202eb)");
+    expect(subjectText("x".repeat(100))).toBe(`${"x".repeat(79)}…`);
+    expect(subjectText("x".repeat(80))).toBe("x".repeat(80));
   });
 
   test("a failure without a form is told until it is read, with its file where there is one", async () => {

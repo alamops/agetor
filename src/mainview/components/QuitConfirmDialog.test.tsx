@@ -30,3 +30,19 @@ describe("QuitConfirmDialog", () => {
     expect(html(request({ backgroundArmed: true }))).not.toContain("Queued messages and next pipeline steps");
   });
 });
+
+describe("its layer", () => {
+  test("with a page to show it on, it goes to the end of document.body, over whatever is open", () => {
+    const g = globalThis as { document?: unknown };
+    const before = g.document;
+    // Just enough of a document for `createPortal`; the server renderer then refuses the portal, which is what shows it is one.
+    g.document = { body: { nodeType: 1 } };
+    try {
+      expect(() => html(request())).toThrow(/Portals/);
+    } finally {
+      if (before === undefined) delete g.document;
+      else g.document = before;
+    }
+    expect(html(request())).toContain("quit-dialog");
+  });
+});

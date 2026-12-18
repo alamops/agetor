@@ -9,51 +9,64 @@ import type { ExtConfigScope, ManagerSlashTarget, McpRemoteDefinition, McpServer
 
 /* ── Slash commands ─────────────────────────────────────────────────────── */
 
+/** A server's name: a plugin's (`plugin:<plugin>:<server>`), a claude.ai connector's, which has spaces ("claude.ai Example Drive"), or one word. */
+const SERVER_NAME = String.raw`(?:plugin:[\w.-]+:[\w.-]+|claude\.ai(?: [\w.-]+){1,4}|[\w.][\w.-]*)`;
+/** A plugin, alone or with its marketplace. */
+const PLUGIN_ID = String.raw`[\w.][\w.-]*(?:@[\w.-]+)?`;
+/** Where the change goes, which the confirmation asks anyway: an install's own question shows the place before anything is done. */
+const SCOPE_OPTION = String.raw`(?:\s+(?:--scope|-s)(?:=|\s+)(?:user|project|local))?`;
+
+/**
+ * Whether a connector's name opens the manager. Words after "claude.ai" may be a sentence ("claude.ai keeps failing"), which
+ * must reach Claude: with the names the session knows, only a known one opens; without them, only a name of one word after it.
+ */
+function connectorOpens(name: string, known: ((name: string) => boolean) | undefined): boolean {
+  if (!name.startsWith("claude.ai ")) return true;
+  return known ? known(name) : !name.slice("claude.ai ".length).includes(" ");
+}
+
+/** Every argument form the manager understands, each with what it opens. Anything else after a command is a message for Claude. */
+const SLASH_FORMS: readonly [RegExp, (m: RegExpExecArray, known?: (name: string) => boolean) => ManagerSlashTarget | null][] = [
+  [/^\/mcp$/, () => ({ tab: "servers" })],
+  [/^\/mcp\s+(?:reconnect|enable|disable)$/, () => ({ tab: "servers" })],
+  [
+    new RegExp(String.raw`^\/mcp\s+(reconnect|enable|disable)\s+(${SERVER_NAME})$`),
+    (m, known) => (connectorOpens(m[2]!, known) ? { tab: "servers", focus: m[2]!, intent: m[1] as "reconnect" | "enable" | "disable" } : null),
+  ],
+  [/^\/plugins?$/, () => ({ tab: "plugins" })],
+  [/^\/plugins?\s+(?:install|marketplace)$/, () => ({ tab: "plugins" })],
+  [new RegExp(String.raw`^\/plugins?\s+install${SCOPE_OPTION}\s+(${PLUGIN_ID})${SCOPE_OPTION}$`), (m) => ({ tab: "plugins", intent: "install", argument: m[1]! })],
+  // An address, `owner/repository` or a folder: one word, never an option.
+  [new RegExp(String.raw`^\/plugins?\s+marketplace\s+add${SCOPE_OPTION}\s+([^\s-]\S*)${SCOPE_OPTION}$`), (m) => ({ tab: "plugins", intent: "marketplace-add", argument: m[1]! })],
+  [new RegExp(String.raw`^\/plugins?\s+(?:enable|disable|update|uninstall)${SCOPE_OPTION}\s+(${PLUGIN_ID})${SCOPE_OPTION}$`), (m) => ({ tab: "plugins", focus: m[1]! })],
+  [/^\/skills$/, () => ({ tab: "skills" })],
+  [/^\/(?:permissions|allowed-tools)$/, () => ({ tab: "permissions" })],
+  [/^\/hooks$/, () => ({ tab: "hooks" })],
+  [/^\/status$/, () => ({ tab: "account" })],
+  [/^\/login$/, () => ({ tab: "account", intent: "login" })],
+  [/^\/reload-plugins$/, () => ({ tab: "plugins", intent: "reload" })],
+];
+
 /**
  * The manager tab a typed message opens, or `null` when the message goes to Claude as it is. Only a message that is nothing but
- * the command counts: one line, with spaces around it ignored.
+ * the command counts, or the command with one of the argument forms of `SLASH_FORMS`: one line, with blanks around it
+ * ignored. `/login page returns 500 after the deploy` and `/mcp reconnect the server that broke` are messages.
+ *
+ * A `--scope` on `/plugin install` or `/plugin marketplace add` is left out: the confirmation that follows asks where, and
+ * shows it, before anything is installed. Any other option makes the line a message.
+ *
+ * `known` answers whether the session has a server or connector of that name. A claude.ai connector's name opens the manager
+ * only when it is known; without `known`, only one of a single word after "claude.ai" does. A name of one word, or a plugin's
+ * server, opens it either way: it reads as a command, not as a sentence.
  */
-export function managerSlashTarget(text: string): ManagerSlashTarget | null {
+export function managerSlashTarget(text: string, known?: (name: string) => boolean): ManagerSlashTarget | null {
   const line = text.trim();
-  if (/[\r\n\u2028\u2029]/.test(line)) return null;
-  const m = /^(\/[a-z-]+)(?:\s+(.*))?$/.exec(line);
-  if (!m) return null;
-  const rest = m[2] ?? "";
-  switch (m[1]) {
-    case "/mcp": {
-      // The name is the rest of the line: a connector's has spaces ("claude.ai Example").
-      const sub = /^(reconnect|enable|disable)\s+(.+)$/.exec(rest);
-      return sub ? { tab: "servers", focus: sub[2]!, intent: sub[1] as "reconnect" | "enable" | "disable" } : { tab: "servers" };
-    }
-    case "/plugin":
-    case "/plugins": {
-      const words = rest.split(/\s+/);
-      if (words[0] === "install") {
-        // The scope is chosen in the confirmation, so `--scope project` is left out.
-        const plugin = words.find((w, i) => i > 0 && !w.startsWith("-") && words[i - 1] !== "--scope" && words[i - 1] !== "-s");
-        if (plugin) return { tab: "plugins", intent: "install", argument: plugin };
-      }
-      const add = /^marketplace\s+add\s+(.+)$/.exec(rest);
-      if (add) return { tab: "plugins", intent: "marketplace-add", argument: add[1]! };
-      const other = /^(?:enable|disable|update|uninstall)\s+(\S+)$/.exec(rest);
-      return other ? { tab: "plugins", focus: other[1]! } : { tab: "plugins" };
-    }
-    case "/skills":
-      return { tab: "skills" };
-    case "/permissions":
-    case "/allowed-tools":
-      return { tab: "permissions" };
-    case "/hooks":
-      return { tab: "hooks" };
-    case "/status":
-      return { tab: "account" };
-    case "/login":
-      return { tab: "account", intent: "login" };
-    case "/reload-plugins":
-      return { tab: "plugins", intent: "reload" };
-    default:
-      return null;
+  if (!line.startsWith("/") || /[\r\n\u2028\u2029]/.test(line)) return null;
+  for (const [form, target] of SLASH_FORMS) {
+    const m = form.exec(line);
+    if (m) return target(m, known);
   }
+  return null;
 }
 
 /* ── Server names ───────────────────────────────────────────────────────── */
@@ -88,7 +101,15 @@ export type McpAddLine =
 type Failure = { ok: false; error: string };
 const fail = (error: string): Failure => ({ ok: false, error });
 
-/** Splits a line the way a POSIX shell would, and refuses what only a running shell can do. */
+/** What a backslash outside quotes escapes. Before anything else (`C:\\Users`) it is the backslash of a Windows path, and stays. */
+const SHELL_SPECIAL = " \t\\'\"`$;|&<>()#*?[]{}~!\r\n";
+
+/**
+ * Splits a line the way a POSIX shell would, and refuses what only a running shell can do. Two differences, both for a line
+ * pasted from Windows or a document: outside quotes a backslash escapes only a character a shell treats as special, so
+ * `C:\\bin\\server.exe` keeps its backslashes while `a\\ b` and `\\"` work as in a shell; and `#` at the start of a word starts
+ * a comment, which ends at the end of the line.
+ */
 function shellWords(line: string): { ok: true; words: string[] } | Failure {
   const words: string[] = [];
   let word: string | null = null;
@@ -103,6 +124,10 @@ function shellWords(line: string): { ok: true; words: string[] } | Failure {
     if (c === "\\") {
       const next = line[i + 1];
       if (next === undefined) return fail("The line ends with a backslash.");
+      if (quote === null && !SHELL_SPECIAL.includes(next)) {
+        word = `${word ?? ""}\\`;
+        continue;
+      }
       i += 1;
       if (next === "\r" && line[i + 1] === "\n") i += 1;
       if (next === "\n" || next === "\r") continue;
@@ -121,7 +146,9 @@ function shellWords(line: string): { ok: true; words: string[] } | Failure {
     if (c === "~" && word === null && /^(?:[\\/\s]|$)/.test(line.slice(i + 1, i + 2))) {
       return fail("A shell would fill in ~. Put the full path of your home folder there.");
     }
-    if (c === "'" || c === '"') {
+    if (c === "#" && word === null) {
+      while (i + 1 < line.length && line[i + 1] !== "\n" && line[i + 1] !== "\r") i += 1;
+    } else if (c === "'" || c === '"') {
       quote = c;
       word ??= "";
     } else if (c === "\n" || c === "\r") {

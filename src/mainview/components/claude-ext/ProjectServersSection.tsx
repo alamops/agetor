@@ -52,17 +52,21 @@ export function FileEntry({ row, entry, testId }: { row: ServerRow; entry: unkno
   );
 }
 
+/** Started and not ended: a server that failed, is off or waits for a sign-in does not run. */
+const runs = (row: Pick<ServerRow, "status">): boolean => row.status === "connected" || row.status === "pending";
+
 /** Why a decision is asked for. */
 function decisionReason(row: ServerRow, holdOff: boolean): string {
   const what = row.project?.state === "changed" ? "Its entry in the file changed after you decided about it." : "This repository adds this server.";
   if (row.violation) return `${what} Claude started it although Agetor held it back.`;
   if (holdOff) return `${what} It starts without your approval, because AGETOR_CLAUDE_EXT_HOLD=0 is set.`;
   if (row.project?.state !== "changed") {
-    return row.status === "held-new" || row.status === "disabled" ? `${what} It is not started before you approve it.` : `${what} It runs already, although you have not approved it.`;
+    if (row.status === "held-new" || row.status === "disabled") return `${what} It is not started before you approve it.`;
+    return runs(row) ? `${what} It runs already, although you have not approved it.` : `${what} Claude started it already, although you have not approved it.`;
   }
-  return row.status === "held-changed"
-    ? "Its entry in the file changed after you decided about it, so it is not started before you approve the new one."
-    : "Its entry in the file changed after you approved it. The approved one keeps running, and the new one is not started before you approve it.";
+  return runs(row)
+    ? "Its entry in the file changed after you approved it. The approved one keeps running, and the new one is not started before you approve it."
+    : "Its entry in the file changed after you decided about it, so it is not started before you approve the new one.";
 }
 
 function DecisionCard({ row, context, holdOff, busy, onApprove, onReject }: {

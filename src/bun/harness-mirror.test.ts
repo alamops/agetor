@@ -1254,6 +1254,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("aliased config roots (review S5)", () => {
     expect(result.warnings.some((w) => w.includes("share a config directory"))).toBe(true);
     expect(result.copied).toEqual([]);
     expect(readFileSync(path.join(primary, "settings.json"), "utf8")).toBe(before);
+    // It reads the primary's own files, so nothing is left out of it: a change to the stack says it reached every account.
+    expect(result.leftOut).toEqual([]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("canonicalRoot resolves a missing tail under a symlinked ancestor", () => {
@@ -2800,6 +2802,40 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a deleted primary merged file propagates k
     rmSync(path.join(backup, "settings.json"));
     await mirror.mirrorStack(stack, {});
     expect(existsSync(path.join(backup, "settings.json"))).toBe(false);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a key the backup edited and the primary dropped is left out by its key, not as the whole settings.json", async () => {
+    const { primary, backup, b, stack } = await claudePair("kept-key-leftout");
+    write(path.join(primary, "settings.json"), JSON.stringify({ env: { FOO: "1", BAR: "2" } }));
+    await mirror.mirrorStack(stack, {});
+    const mirrored = JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8"));
+    mirrored.env.BAR = "edited";
+    writeFileSync(path.join(backup, "settings.json"), JSON.stringify(mirrored));
+    write(path.join(primary, "settings.json"), JSON.stringify({ env: { FOO: "1" }, permissions: { allow: ["Read"] } }));
+
+    const result = await mirror.mirrorStack(stack, {});
+    expect(JSON.parse(readFileSync(path.join(backup, "settings.json"), "utf8")).permissions).toEqual({ allow: ["Read"] });
+    expect(result.leftOut).toEqual([{ harnessId: b, rel: "settings.json:env.BAR" }]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Codex: a config.toml key the backup edited and the primary dropped is left out by its key", async () => {
+    const { pRoot, bRoot, b, stack } = await codexPair("kept-key-leftout-toml");
+    write(path.join(pRoot, "config.toml"), ['model = "gpt-5"', 'approval_policy = "never"', ""].join("\n"));
+    await mirror.mirrorStack(stack, {});
+    const mirrored = readFileSync(path.join(bRoot, "config.toml"), "utf8");
+    writeFileSync(path.join(bRoot, "config.toml"), mirrored.replace('approval_policy = "never"', 'approval_policy = "on-request"'));
+    write(path.join(pRoot, "config.toml"), ['model = "gpt-5"', ""].join("\n"));
+
+    const result = await mirror.mirrorStack(stack, {});
+    expect(readFileSync(path.join(bRoot, "config.toml"), "utf8")).toContain('approval_policy = "on-request"');
+    expect(result.leftOut).toEqual([{ harnessId: b, rel: "config.toml:approval_policy" }]);
+  });
+
+  test("changedSettingsKeys names the keys the mirror owns whose value changed, by the mirror's names", () => {
+    const before = { env: { A: "1", B: "2" }, permissions: { allow: ["Read"] }, model: "opus", skillOverrides: { s: "on" } };
+    const after = { env: { A: "1", C: "3" }, permissions: { allow: ["Read", "Edit"] }, model: "opus" };
+    expect(mirror.changedSettingsKeys(before, after).sort()).toEqual(["env.B", "env.C", "permissions", "skillOverrides.s"]);
+    expect(mirror.changedSettingsKeys(before, structuredClone(before))).toEqual([]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable or missing primary account is not a deletion: nothing is removed", async () => {

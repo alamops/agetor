@@ -19,8 +19,11 @@ import {
   type ExtStackView,
   type InfoOpResult,
 } from "../../shared/claude-ext.ts";
+import path from "node:path";
 import { cutTo, stripControls } from "../../shared/terminal-text.ts";
 import type { Harness, Task } from "../../shared/types.ts";
+import { discoveryFs } from "../discovery-fs.ts";
+import { claudeJsonDirFor } from "../harness-config-root.ts";
 import { ExtError, type Census, type ExtScope, type ExtSession, type ExtSessions, type Notices } from "./types.ts";
 
 /** How long the user has to finish in the browser. After it the child is not used again and the sign-in starts from nothing. */
@@ -43,12 +46,15 @@ export interface AccountDeps {
   seenServers(harnessId: string): Promise<{ serverName: string }[]>;
   /** The address of the account Claude's own files name; null when nobody is signed in. Never a credential. */
   emailOnDisk(harness: Harness): string | null;
-  /** Tests only. */
+  /** Tests only, like `now`. */
+  readAccountJson?: (file: string) => Promise<unknown>;
   now?: () => number;
 }
 
 export interface Account {
   get(scope: ExtScope): Promise<AccountResponse>;
+  /** An account's sign-in is open or starting: a quit or a hand-off ends it. */
+  signInOpen(): boolean;
   /** Replaces a sign-in that is already open for the account; two starts at the same moment get the same addresses. */
   startSignIn(scope: ExtScope): Promise<AccountSignInResponse>;
   /** The code of `manualUrl`. Answers when Claude has taken it; whether the sign-in worked shows in `get`. */
@@ -65,6 +71,26 @@ interface SignIn {
 
 const showable = (text: string, secrets: readonly string[] = []): string =>
   cutTo(stripControls(scrubSecrets(text, secrets), true).trim(), MESSAGE_MAX_CHARS);
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * A server Claude signs in to itself: at an address, with no credential of the user's own in a header. The servers module uses it
+ * too; it lives here because this module loads no database code.
+ */
+export function maySignIn(definition: unknown): boolean {
+  if (!isObj(definition) || typeof definition.url !== "string" || definition.type === "ws" || definition.type === "claudeai-proxy") return false;
+  const headers = isObj(definition.headers) ? definition.headers : {};
+  return !Object.keys(headers).some((k) => k.toLowerCase() === "authorization");
+}
+
+/**
+ * A server whose stored entry says Claude signs in to it on each account: its sign-in is set up (`oauth`, as `claude mcp add
+ * --client-id` stores it). One at an address with nothing of the kind may need no sign-in at all, so it is not said to need one.
+ */
+function setsUpSignIn(definition: unknown): boolean {
+  return maySignIn(definition) && isObj(definition) && isObj(definition.oauth);
+}
 
 const hasCode = (err: unknown, ...codes: ExtError["code"][]): err is ExtError => err instanceof ExtError && codes.includes(err.code);
 
@@ -103,6 +129,7 @@ function parseCode(request: AccountSignInCodeRequest): { code: string; state: st
 export function makeAccount(deps: AccountDeps): Account {
   const now = deps.now ?? Date.now;
   const { sessions, notices, census } = deps;
+  const readAccountJson = deps.readAccountJson ?? ((file: string) => discoveryFs().readJsonCached(file));
   /** The last sign-in of each account. Its answer is the only one reported. */
   const signIns = new Map<string, SignIn>();
   const starting = new Map<string, Promise<AccountSignInResponse>>();
@@ -172,19 +199,36 @@ export function makeAccount(deps: AccountDeps): Account {
     return readStatus(harness.id);
   }
 
+  /**
+   * The servers an account stores (for every repository) whose sign-in through Claude is set up (`setsUpSignIn`). A plugin's
+   * server, a connector and a repository's `.mcp.json` are not in its file, so nothing is known of them here.
+   */
+  async function signingIn(harness: Harness | null | undefined): Promise<Set<string>> {
+    if (!harness) return new Set();
+    const json = await readAccountJson(path.join(claudeJsonDirFor(harness), ".claude.json")).catch(() => null);
+    const servers = (o: unknown): [string, unknown][] => {
+      const at = isObj(o) && Object.hasOwn(o, "mcpServers") ? o.mcpServers : null;
+      return isObj(at) ? Object.entries(at) : [];
+    };
+    const projects = isObj(json) && isObj(json.projects) ? Object.values(json.projects) : [];
+    return new Set([json, ...projects].flatMap(servers).filter(([, d]) => setsUpSignIn(d)).map(([name]) => name));
+  }
+
   async function stackOf(harnessId: string): Promise<AccountResponse["stack"]> {
     const view = await deps.stackView(harnessId);
     if (!view) return null;
     const members = await Promise.all(view.members.map(async (id) => {
       const [harness, seen] = await Promise.all([deps.getHarness(id), deps.seenServers(id)]);
-      return { id, label: harness?.label ?? id, seen: new Set(seen.map((row) => row.serverName)) };
+      return { id, label: harness?.label ?? id, seen: new Set(seen.map((row) => row.serverName)), signsIn: await signingIn(harness) };
     }));
     const everywhere = [...new Set(members.flatMap((m) => [...m.seen]))].sort();
     const accounts = members.map((m): AccountStackMember => ({
       harnessId: m.id,
       label: m.label,
       isWriteAccount: m.id === view.writeAccount,
-      neverConnected: everywhere.filter((name) => !m.seen.has(name)),
+      // Connected on another account and never on this one, which has it with its sign-in set up: one that may need no sign-in
+      // (an address with nothing set up for it) or is not there any more is not said to need one.
+      neverConnected: everywhere.filter((name) => !m.seen.has(name) && m.signsIn.has(name)),
     }));
     return { ...view, accounts };
   }
@@ -266,10 +310,14 @@ export function makeAccount(deps: AccountDeps): Account {
         account: Object.keys(info.account).length > 0 ? info.account : null,
         sections: info.sections,
         stack,
-        signIn: signIn?.state ?? "none",
-        ...(signIn?.error === undefined ? {} : { signInError: signIn.error }),
+        // A start under way has its addresses on their way: "none" would take the link away from the window that asked.
+        ...(starting.has(harness.id) && signIn?.state !== "open"
+          ? { signIn: "open" as const }
+          : { signIn: signIn?.state ?? "none", ...(signIn?.error === undefined ? {} : { signInError: signIn.error }) }),
       };
     },
+
+    signInOpen: () => starting.size > 0 || [...signIns.values()].some((s) => s.state === "open"),
 
     async startSignIn(scope) {
       const { id } = await harnessFor(scope);

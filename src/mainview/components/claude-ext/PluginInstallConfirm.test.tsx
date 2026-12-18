@@ -74,8 +74,23 @@ describe("the install confirmation", () => {
     const lost = failed("install", new ApiTransitError("failed in transit"));
     expect(lost).toContain("does not know whether this was done");
     expect(lost).not.toContain("It was not installed");
-    expect(body({ context: { ...CONTEXT, turnOpen: true } })).toContain("when the turn ends");
     expect(body({ installed: true })).toContain("installed already");
+  });
+
+  test("during a turn it says when the session takes the plugin, true also when the change will be held", () => {
+    const turn = (hasConversation: boolean) => /data-testid="claude-ext-plugins-confirm-turn">([^<]*)</.exec(body({ context: { ...CONTEXT, turnOpen: true, hasConversation } }))?.[1];
+    expect(turn(false)).toBe("Claude is working. The plugin applies in this session when its turn ends.");
+    // A conversation that has started may have the change held for the user's choice: then it is not taken at the turn's end.
+    expect(turn(true)).toBe("Claude is working. The plugin applies in this session when its turn ends, unless it changes the tools of this conversation: then you choose when.");
+    expect(body()).not.toContain("claude-ext-plugins-confirm-turn");
+  });
+
+  test("the marketplace's own description is quoted as its words, and nothing is titled what the plugin contains", () => {
+    const html = body({ contents: { state: "ready", text: "notes@acme\nVersion: 1", source: "acme/plugins", description: "The best notes\u202e ever" } });
+    expect(html).toMatch(/data-testid="claude-ext-plugins-description">The marketplace describes it as: “The best notes\\u202e ever”</);
+    expect(html).not.toContain(">Contains<");
+    expect(html).toContain("What Claude Code shows about it");
+    expect(body()).not.toContain("claude-ext-plugins-description");
   });
 
   test("a 200-character name wraps inside the dialog and is whole", () => {

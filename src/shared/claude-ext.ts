@@ -27,10 +27,12 @@ export type ExtConfigScope = "user" | "local" | "project";
 
 /**
  * A settings file. `local` is the main checkout's `.claude/settings.local.json` (every add goes there), `local-worktree` the
- * worktree's own copy (listed, and edited only where an entry is already there: Claude reads both), `project` the worktree's
- * `.claude/settings.json`.
+ * worktree's own copy (listed, and edited only where an entry is already there: Claude reads both), `project` the working
+ * folder's `.claude/settings.json`. `own` is the `settings.json` of the asked account itself when it is a backup of a stack:
+ * what it holds and the stack's first account does not. It is listed and an entry can be changed or taken out there; nothing is
+ * added to it, because a change made for a stack goes to its first account.
  */
-export type SettingsTargetKind = ExtConfigScope | "local-worktree";
+export type SettingsTargetKind = ExtConfigScope | "local-worktree" | "own";
 
 /* ── Manager window ─────────────────────────────────────────────────────── */
 
@@ -206,7 +208,8 @@ export interface ClaudeExtOpMap {
   "dynamic-remove": { args: { name: string }; result: null };
   /** Replaces the running session's hold list, and adds every name to `CapabilitiesResult.held`. */
   hold: { args: { disabledMcpjsonServers: string[] }; result: null };
-  "reload-plugins": { args: { holdOnCacheImpact: boolean }; result: ReloadPluginsResult };
+  /** `refuseIfBusy`: Claude refuses the reload once a turn has started (`reload_plugins_busy`), so it can wait for the next idle moment. */
+  "reload-plugins": { args: { holdOnCacheImpact: boolean; refuseIfBusy?: boolean }; result: ReloadPluginsResult };
   "reload-skills": { args: undefined; result: { count: number } };
   skills: { args: undefined; result: SkillsOpResult };
   rules: { args: undefined; result: RulesOpResult };
@@ -335,7 +338,8 @@ export interface HooksOpResult {
     editable?: { matcher: string; config: Record<string, unknown> };
   }[];
   eventCatalog: HookEventInfo[];
-  policy?: { disabledByPolicy?: boolean; managedOnly?: boolean; pluginOnly?: boolean; allDisabled?: boolean };
+  /** `policyHookCount`: how many hooks the organization's managed settings define. */
+  policy?: { disabledByPolicy?: boolean; managedOnly?: boolean; pluginOnly?: boolean; allDisabled?: boolean; policyHookCount?: number };
 }
 
 /** A titled block of label and value lines, shown as Claude gives it. */
@@ -385,12 +389,32 @@ const EXT_ERROR_STATUS = {
   "ext-changed": 409,
   /** An install wants a command confirmed. */
   "ext-confirm-command": 409,
+  /** The copy to a stack's other accounts would take away something only they have. Nothing was changed: the user is asked first. */
+  "ext-stack-replaces": 409,
   /** A `claude` command failed; `error` is Claude's own message, scrubbed. */
   "ext-claude-failed": 502,
   "ext-settings-unparsable": 409,
   "ext-settings-conflict": 409,
   "ext-settings-symlink": 409,
 } as const;
+
+/**
+ * Something one account of a stack has of its own, which the copy that follows a change would replace by what the stack's first
+ * account has. `text` is the entry as it is shown: `deny Bash(rm:*)`, a folder, a hook on one line, a skill's name.
+ */
+export interface StackReplacement {
+  harnessId: string;
+  /** The account's name. */
+  label: string;
+  kind: "rule" | "folder" | "hook" | "setting" | "skill";
+  text: string;
+}
+
+/**
+ * The query parameter that repeats a change after `ext-stack-replaces`, with that answer's `accept`. It accepts exactly the list
+ * that was shown: one that has changed since is asked about again. Every route that changes something takes it.
+ */
+export const ACCEPT_REPLACE_PARAM = "acceptReplace";
 
 export type ExtErrorCode = keyof typeof EXT_ERROR_STATUS;
 export const EXT_ERROR_CODES = Object.keys(EXT_ERROR_STATUS) as readonly ExtErrorCode[];
@@ -407,6 +431,7 @@ export interface ExtErrorExtras {
   "ext-held": { cacheImpact?: CacheImpact };
   /** `hash` goes back as `acceptCommand`, which accepts exactly this command. */
   "ext-confirm-command": { command: string; hash: string };
+  "ext-stack-replaces": { replaces: StackReplacement[]; accept: string };
   /** `link` only on `/claude-ext/connectors`: the page where the user can add the connector by hand. */
   "ext-claude-failed": { link?: string };
   "ext-settings-unparsable": { path: string };
@@ -453,6 +478,8 @@ export interface ExtChangeResult extends ExtOk {
   held: boolean;
   /** The change was made, and something about it is left for the user to know. */
   note?: string;
+  /** `false`: it was so already (nothing newer to update to, a switch that stood that way), and nothing was changed. */
+  changed?: boolean;
 }
 
 /** An edit of a settings file: a rule, folder, hook or skill switch. */
@@ -463,7 +490,11 @@ export interface ExtSettingsResult extends ExtChangeResult {
   backupId: string | null;
   /** The file that was edited. */
   path: string;
-  /** False only when the account is in a stack that does not copy this setting: it stayed on `writeAccount`. */
+  /**
+   * True only when every account of the stack has the change now. False for a backup account's own change, for a stack that
+   * keeps this setting on its first account, and when the copy did not bring what the change touched to every account (a
+   * failed copy also carries a note).
+   */
   mirrored: boolean;
   /** The harness id of the account whose file was edited, which for a backup account is the stack's first; null for a repository's file. */
   writeAccount: string | null;
@@ -508,12 +539,19 @@ export interface ExtContext {
   hasConversation: boolean;
   claudeVersion: string | null;
   stack: ExtStackView | null;
+  /** Only with `project: "listed"`: "Only me, this repository" is kept in the task's own folder, because Claude reads it from nowhere
+   *  else there (Windows, a submodule, a repository whose git folder is elsewhere). It goes away with the worktree. */
+  localInWorktree?: true;
 }
 
 /** A settings file that could not be read; the rest of the list is still right. */
 export interface ExtFileProblem {
   path: string;
-  code: "ext-settings-unparsable" | "ext-settings-symlink";
+  /**
+   * `ext-settings-unknown-location`: where Claude keeps "Only me, this repository" for the task could not be told (the
+   * repository's roots could not be read), so its rules may be missing; `path` is the task folder's own local file.
+   */
+  code: "ext-settings-unparsable" | "ext-settings-symlink" | "ext-settings-unknown-location";
 }
 
 /* ── Overview (§3.12) ───────────────────────────────────────────────────── */
@@ -588,10 +626,16 @@ export type ServerRowStatus =
   /** A plugin's server Claude dropped for a connector Agetor could not name; see `candidates`. */
   | "unidentified"
   /** Still running although its entry left the file. */
-  | "removed-from-file";
+  | "removed-from-file"
+  /** Stored, and this session has not loaded it: it was added outside the session, or the session runs another one of its name or none. */
+  | "not-loaded";
 
 export type ServerAction =
-  | "edit" | "remove" | "enable" | "disable" | "reconnect" | "sign-in" | "sign-out" | "approve" | "reject" | "pick-connector";
+  | "edit" | "remove" | "enable" | "disable" | "reconnect" | "sign-in" | "sign-out" | "approve" | "reject"
+  /** Choose the connector to hide: on `unidentified`, and again on a `hidden` row that was picked. */
+  | "pick-connector"
+  /** Take a pick back: the connector is shown again. */
+  | "clear-pick";
 
 /** When an approved project server starts. */
 export type ApprovedConnects =
@@ -601,7 +645,12 @@ export type ApprovedConnects =
   /** After "Apply now": the session has a conversation. */
   | "apply"
   /** After "Restart session", or in the task's next session. */
-  | "restart";
+  | "restart"
+  /**
+   * Not in this session, and not after a restart: the account's own arguments start Claude with `--strict-mcp-config`, so no
+   * project server loads in its sessions. Agetor did not make it strict, and "Restart session" would start it the same way.
+   */
+  | "not-in-session";
 
 /** What Agetor knows about a server from a `.mcp.json`. Present on running rows too. */
 export interface ProjectServerInfo {
@@ -639,8 +688,15 @@ export interface ServerRow {
   project?: ProjectServerInfo;
   /** On `hidden`: the plugin and its server that run instead. `picked`: the user chose this connector. */
   hidden?: { plugin: string; server: string; picked: boolean };
-  /** On `unidentified`: the connectors the user can choose to hide. */
+  /** With `pick-connector`: the connectors the user can choose to hide. */
   candidates?: string[];
+  /**
+   * With `clear-pick`: the plugin servers (`plugin:<plugin>:<server>`) the user chose to hide this connector for, which taking the
+   * pick back names. On a running connector too, which has no `hidden`, so no census read is needed to clear it.
+   */
+  pickedFor?: string[];
+  /** Stored on the asked account only, a backup of a stack: the first account does not have it. Sent back with edit and remove. */
+  own?: true;
   /** Claude started it although it was held. */
   violation?: true;
   /** What may be done with the row now; nothing else is offered. */
@@ -684,10 +740,14 @@ export interface ServerEditRequest {
   definition: McpServerDefinition;
   scope: ExtConfigScope;
   clientSecret?: string;
+  /** The row's `own`: edit the asked account's entry, not the stack's first account's. */
+  own?: boolean;
 }
 /** `DELETE /claude-ext/servers/:name?scope=`. */
 export interface ServerRemoveQuery {
   scope: ExtConfigScope;
+  /** The row's `own`: remove the asked account's entry, not the stack's first account's. */
+  own?: "1";
 }
 export interface ServerToggleRequest {
   enabled: boolean;
@@ -716,6 +776,8 @@ export interface ProjectServerDecisionRequest {
 export interface ProjectServerDecisionResponse extends ExtChangeResult {
   /** When the approved server starts; null after a reject. */
   connects: ApprovedConnects | null;
+  /** With `connects: "now"`: the server's status right after, or null when it could not be read. Only `connected` means it is connected. */
+  status?: McpConnectionStatus | null;
   /** The server was started and did not connect. */
   error?: string;
 }
@@ -732,6 +794,7 @@ export interface CensusHidden {
 }
 /** What the last check for duplicate connectors found on an account. */
 export interface CensusRecord {
+  /** 0: a running session found a duplicate and no check has run yet ("not checked"); the next check replaces it. */
   checkedAt: number;
   hidden: CensusHidden[];
   /** Plugin servers Claude dropped, with no connector at the same address. */
@@ -745,7 +808,8 @@ export interface CensusResponse {
 }
 export interface CensusPickRequest {
   server: string;
-  connector: string;
+  /** Null takes the pick back. Another connector replaces the one picked before. */
+  connector: string | null;
 }
 
 /** The actions of an MCP request. `content` holds a form's fields on `accept`. */
@@ -792,6 +856,15 @@ export interface PluginsResponse {
   installed: PluginRow[];
   available: AvailablePluginRow[];
   marketplaces: MarketplaceRow[];
+  /** Plugins installed for another repository only. Nothing can be done with them from here, but removing their marketplace takes them along. */
+  elsewhere: PluginElsewhere[];
+}
+export interface PluginElsewhere {
+  id: string;
+  marketplace: string | null;
+  scope: ExtConfigScope;
+  /** The folder of the repository it is installed for. */
+  folder: string;
 }
 export interface PluginInstallRequest {
   plugin: string;
@@ -810,6 +883,8 @@ export interface PluginDetailsResponse {
   text: string;
   /** Where it comes from, for the install confirmation. */
   source: string | null;
+  /** The marketplace's own words about the plugin, from its catalog: shown quoted as the marketplace's, never as what Agetor found. */
+  description?: string;
 }
 /** The body of update, enable, disable and uninstall. */
 export interface PluginScopeRequest {
@@ -839,6 +914,8 @@ export interface PluginOptionsResponse {
 export interface PluginOptionsRequest {
   /** Only the options to change: one that is left out keeps its stored value. */
   values: Record<string, PluginOptionValue>;
+  /** Options whose stored value is to be taken away. */
+  clear?: string[];
 }
 export interface PluginOptionsSaveResponse extends ExtChangeResult {
   /**
@@ -866,7 +943,8 @@ export interface SkillRow {
   name: string;
   displayName: string;
   description: string;
-  source: "user" | "project" | "plugin" | "managed" | "builtin";
+  /** `synced`: it comes from the claude.ai account. */
+  source: "user" | "project" | "plugin" | "managed" | "builtin" | "synced";
   sourceLabel: string;
   state: SkillState;
   /** What its description costs in the conversation; null when not known. */
@@ -910,18 +988,33 @@ export interface SkillImportFile {
   /** A script by its name or first line, executable or not. */
   script: boolean;
 }
+/** One skill of an import, with what it can do on its own: shown before anything is installed. */
+export interface SkillImportCandidate {
+  name: string;
+  description: string;
+  /** Its folder, relative to the import's root, with `/`; `""` when the root is the skill. */
+  folder: string;
+  /** The whole `SKILL.md`, as it would be installed. */
+  text: string;
+  /** What its header or text turns on beyond instructions, each as one line: hooks, tools allowed without asking, commands run while it loads. */
+  turnsOn: string[];
+}
 export interface SkillImportPreview {
   /** Names the snapshot the files were copied to: an import installs exactly these files. */
   previewId: string;
   /** The folder or address it was read from. */
   source: string;
-  skills: { name: string; description: string }[];
+  skills: SkillImportCandidate[];
   files: SkillImportFile[];
+  /** Folders that look like a skill and are left out, with the reason (a link, a plugin). */
+  skipped: { folder: string; reason: string }[];
   expiresAt: number;
 }
 export interface SkillImportRequest {
   previewId: string;
   scope: SkillScope;
+  /** The skills to install, by `name`, each one of the preview's. Absent: all of them; an empty list is refused. */
+  names?: string[];
 }
 export interface SkillImportResponse extends ExtChangeResult {
   names: string[];
@@ -1003,8 +1096,11 @@ export interface HooksResponse {
   hooks: HookRow[];
   /** What an added hook may use: the session's catalog, or `HOOK_EVENT_CATALOG`. */
   events: HookEventInfo[];
-  /** `disableAllHooks` is set somewhere: the list is right and nothing runs. */
+  /** `disableAllHooks` is set somewhere: the hooks listed do not run (but see `managedStillRun`). */
   allDisabled: boolean;
+  /** Hooks are switched off outside managed settings, where that leaves the organization's own running: how many still run (0 when
+   *  managed settings switch them off too). Null when hooks are on, or no session said. */
+  managedStillRun: number | null;
   /** A company policy lets only managed hooks, or those and plugins' hooks, run: the user's own are listed and do not. Null: no such policy, or no session said. */
   policyOnly: "managed" | "plugins" | null;
   problems: ExtFileProblem[];
@@ -1113,22 +1209,22 @@ export interface ClaudeExtRoutes {
   "POST /claude-ext/marketplaces/:name/update": { body: undefined; response: ExtReply<ExtChangeResult> };
 
   "GET /claude-ext/skills": { body: undefined; response: SkillsResponse };
-  "POST /claude-ext/skills": { body: SkillCreateRequest; response: SkillCreateResponse };
-  "POST /claude-ext/skills/reload": { body: undefined; response: SkillsReloadResponse };
-  "PUT /claude-ext/skills/:name/state": { body: SkillStateRequest; response: ExtSettingsResult };
+  "POST /claude-ext/skills": { body: SkillCreateRequest; response: ExtReply<SkillCreateResponse> };
+  "POST /claude-ext/skills/reload": { body: undefined; response: ExtReply<SkillsReloadResponse> };
+  "PUT /claude-ext/skills/:name/state": { body: SkillStateRequest; response: ExtReply<ExtSettingsResult> };
   "POST /claude-ext/skills/import/preview": { body: SkillImportPreviewRequest; response: ExtReply<SkillImportPreview> };
   "POST /claude-ext/skills/import": { body: SkillImportRequest; response: ExtReply<SkillImportResponse> };
 
   "GET /claude-ext/rules": { body: undefined; response: RulesResponse };
-  "POST /claude-ext/rules": { body: RuleAddRequest; response: ExtSettingsResult };
-  "POST /claude-ext/rules/remove": { body: RuleRemoveRequest; response: ExtSettingsResult };
-  "POST /claude-ext/folders": { body: FolderAddRequest; response: ExtSettingsResult };
-  "POST /claude-ext/folders/remove": { body: FolderRemoveRequest; response: ExtSettingsResult };
+  "POST /claude-ext/rules": { body: RuleAddRequest; response: ExtReply<ExtSettingsResult> };
+  "POST /claude-ext/rules/remove": { body: RuleRemoveRequest; response: ExtReply<ExtSettingsResult> };
+  "POST /claude-ext/folders": { body: FolderAddRequest; response: ExtReply<ExtSettingsResult> };
+  "POST /claude-ext/folders/remove": { body: FolderRemoveRequest; response: ExtReply<ExtSettingsResult> };
   "GET /claude-ext/hooks": { body: undefined; response: HooksResponse };
-  "POST /claude-ext/hooks": { body: HookAddRequest; response: ExtSettingsResult };
-  "POST /claude-ext/hooks/update": { body: HookUpdateRequest; response: ExtSettingsResult };
-  "POST /claude-ext/hooks/remove": { body: HookRemoveRequest; response: ExtSettingsResult };
-  "POST /claude-ext/settings/undo": { body: SettingsUndoRequest; response: ExtOk };
+  "POST /claude-ext/hooks": { body: HookAddRequest; response: ExtReply<ExtSettingsResult> };
+  "POST /claude-ext/hooks/update": { body: HookUpdateRequest; response: ExtReply<ExtSettingsResult> };
+  "POST /claude-ext/hooks/remove": { body: HookRemoveRequest; response: ExtReply<ExtSettingsResult> };
+  "POST /claude-ext/settings/undo": { body: SettingsUndoRequest; response: ExtReply<ExtOk> };
 
   "GET /claude-ext/account": { body: undefined; response: AccountResponse };
   "POST /claude-ext/account/sign-in": { body: undefined; response: AccountSignInResponse };
@@ -1150,14 +1246,77 @@ export const EXT_MASK = "•••";
 /** `envName`: the variable it is the value of, when it is one's. */
 type OnSecret = (value: string, envName?: string) => void;
 
-const SECRET_WORD_RE = /key|token|secret|password|passwd|credential|authorization/i;
+/** A name whose value is secret has one of these anywhere in it, */
+const SECRET_WORD_RE = /key|token|secret|password|passwd|passphrase|credential|authorization|cookie/i;
+/** or one of these as a word of its own (`--db-pass`, `DB_PWD`, `authPat`), */
+const SECRET_PARTS: ReadonlySet<string> = new Set(["pass", "pwd", "pw", "pat", "auth", "dsn", "sig", "otp", "jwt"]);
+/** unless a word after it says what else the value is (`--auth-url`, `--pass-file`), or the name turns it off (`--no-auth`). */
+const ORDINARY_TAIL: ReadonlySet<string> = new Set([
+  "url", "uri", "file", "path", "dir", "type", "mode", "method", "host", "port", "user", "username", "name", "id", "header", "scheme",
+  "provider", "server", "enabled", "disabled", "required",
+]);
+const OFF_WORDS: ReadonlySet<string> = new Set(["no", "disable", "skip", "without"]);
+
+function isSecretName(name: string): boolean {
+  if (SECRET_WORD_RE.test(name)) return true;
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const at = words.findIndex((w) => SECRET_PARTS.has(w));
+  return at >= 0 && !OFF_WORDS.has(words[0]!) && !words.slice(at + 1).some((w) => ORDINARY_TAIL.has(w));
+}
+
 /** Keys whose every value is secret, whatever it is called. */
 const SECRET_MAP_KEY_RE = /^(?:headers|http_?headers|env|environment)$/i;
 const FLAG_RE = /^--?[\w.-]+$/;
 const HEADER_FLAGS: ReadonlySet<string> = new Set(["-H", "--header"]);
 const ENV_FLAGS: ReadonlySet<string> = new Set(["-e", "--env"]);
+/** `-u user:password`, as curl, git and database tools take it. */
+const USER_FLAGS: ReadonlySet<string> = new Set(["-u", "--user"]);
 
-const isSecretFlag = (flag: string): boolean => FLAG_RE.test(flag) && SECRET_WORD_RE.test(flag);
+const isSecretFlag = (flag: string): boolean => FLAG_RE.test(flag) && isSecretName(flag);
+
+/**
+ * Keys that are secret by their shape alone, wherever they stand: Anthropic and OpenAI (`sk-…`), GitHub, GitLab, Slack, AWS,
+ * Google, Stripe, npm and Hugging Face keys, and a JWT. Each needs its known start and a long tail, so a package called
+ * `sk-tools` is not one. The lookaheads are bounded: a long run of starts takes linear time.
+ */
+const KEY_SHAPES = [
+  "sk-(?=[A-Za-z_-]{0,200}\\d)[\\w-]{20,}",
+  "gh[pousr]_[A-Za-z0-9]{30,}",
+  "github_pat_\\w{30,}",
+  "glpat-[\\w-]{20,}",
+  "xox[abposr]-[A-Za-z0-9-]{10,}",
+  "xapp-[A-Za-z0-9-]{10,}",
+  "(?:AKIA|ASIA)[0-9A-Z]{16}",
+  "AIza[\\w-]{35}",
+  "[rsp]k_live_[0-9A-Za-z]{20,}",
+  "npm_[A-Za-z0-9]{36}",
+  "hf_[A-Za-z0-9]{30,}",
+  "eyJ[\\w-]{8,}\\.eyJ[\\w-]{8,}\\.[\\w-]+",
+].join("|");
+/** The character before is captured, not looked behind at: a lookbehind here costs ten times as much on a long text. */
+const KEY_SHAPE_RE = new RegExp(`(^|[^\\w-])(${KEY_SHAPES})`, "g");
+const KEY_SHAPE_TEST_RE = new RegExp(`(?:^|[^\\w-])(?:${KEY_SHAPES})`);
+
+/**
+ * True when `text` reads as random letters and digits: its digits stand in two places or more, and its runs of small letters
+ * are short. A name in CamelCase has long runs of small letters and its digits at one place (`MyProject2024`).
+ */
+function looksRandom(text: string): boolean {
+  const lower = text.match(/[a-z]+/g) ?? [];
+  const digits = text.match(/\d+/g) ?? [];
+  return /[A-Z]/.test(text) && lower.length > 0 && digits.length >= 2 && lower.join("").length <= lower.length * 3;
+}
+
+/**
+ * A part of an address's path that is a token: a known key shape, or a run of 16 letters and digits or more that
+ * `looksRandom`, as in a webhook's address. A word, a name in CamelCase (`MyProject2024`), a
+ * version, a hexadecimal hash or an id with dashes (`0f8fad5b-d9cb-469f-a165-70867728950e`) is not.
+ */
+function isPathToken(segment: string): boolean {
+  if (KEY_SHAPE_TEST_RE.test(segment)) return true;
+  return segment.length >= 16 && segment.length <= 4096 && /^[\w.~-]+$/.test(segment)
+    && segment.split(/[-_.~]/).some((p) => p.length >= 16 && looksRandom(p));
+}
 
 function mask(value: string, onSecret: OnSecret, envName?: string): string {
   if (value === "" || value === EXT_MASK) return value;
@@ -1165,12 +1324,28 @@ function mask(value: string, onSecret: OnSecret, envName?: string): string {
   return EXT_MASK;
 }
 
-/** `Name: value` with the value masked; all of it when there is no colon, because then what it is cannot be told. */
+/**
+ * `Name: value` with the value masked and the spacing kept, so that masking it again changes nothing; all of it when there is
+ * no colon, because then what it is cannot be told.
+ */
 function maskHeader(text: string, onSecret: OnSecret): string {
   const colon = text.indexOf(":");
   if (colon < 0) return mask(text, onSecret);
-  const value = text.slice(colon + 1).trim();
-  return `${text.slice(0, colon)}: ${mask(value, onSecret)}`;
+  const rest = text.slice(colon + 1);
+  const value = rest.trim();
+  const lead = rest.length - rest.trimStart().length;
+  return text.slice(0, colon + 1) + rest.slice(0, lead) + mask(value, onSecret) + rest.slice(lead + value.length);
+}
+
+/**
+ * `user:password` with the password masked, and `:token` (a token with no user name, as curl takes one) with all after the
+ * colon. `1000:1000` is a user and a group, a text with no colon a user name alone, and `C:\srv\x.py` a Windows path, as after
+ * Python's `-u`.
+ */
+function maskUserPassword(text: string, onSecret: OnSecret): string {
+  const colon = text.indexOf(":");
+  if (colon < 0 || /^\d+:\d+$/.test(text) || /^[A-Za-z]:[\\/]/.test(text)) return text;
+  return `${text.slice(0, colon + 1)}${mask(text.slice(colon + 1), onSecret)}`;
 }
 
 /** `NAME=value` with the value masked; anything else (`-e NAME`, `node -e "…"`) is returned as it is. */
@@ -1228,18 +1403,23 @@ function splitUrl(url: string): UrlParts {
   return { scheme, userInfo, host, path, query, fragment };
 }
 
+/**
+ * An address with its user name and password, its query values, its fragment and every token in its path (`isPathToken`)
+ * masked. The user part stays a mask before the `@`, so an edit that removes it removes it.
+ */
 function maskUrl(url: string, onSecret: OnSecret): string {
   const { scheme, userInfo, host, path, query, fragment } = splitUrl(url);
-  if (userInfo) {
-    onSecret(userInfo);
+  if (userInfo !== null && userInfo !== EXT_MASK) {
     const colon = userInfo.indexOf(":");
     if (colon >= 0 && colon < userInfo.length - 1) onSecret(userInfo.slice(colon + 1));
   }
+  const user = userInfo === null ? "" : `${mask(userInfo, onSecret)}@`;
+  const maskedPath = path.split("/").map((p) => (isPathToken(p) ? mask(p, onSecret) : p)).join("/");
   const maskedQuery = query.slice(1).split("&").map((p) => {
     const eq = p.indexOf("=");
     return eq < 0 ? mask(p, onSecret) : p.slice(0, eq + 1) + mask(p.slice(eq + 1), onSecret);
   }).join("&");
-  return scheme + host + path + (query === "" ? "" : `?${maskedQuery}`) + (fragment.length > 1 ? `#${mask(fragment.slice(1), onSecret)}` : fragment);
+  return scheme + user + host + maskedPath + (query === "" ? "" : `?${maskedQuery}`) + (fragment.length > 1 ? `#${mask(fragment.slice(1), onSecret)}` : fragment);
 }
 
 const VALUE = `"[^"]*"|'[^']*'|[^\\s"'\`]+`;
@@ -1249,11 +1429,18 @@ const SEPARATOR = `=|(?:\\s+|["']\\s*,\\s*["'])(?!--)`;
 const TEXT_URL_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"'`<>]+/gi;
 const TEXT_AUTH_RE = /\b(Bearer|Basic)(\s+)([^\s"'`,]{8,})/gi;
 /** The name must be a secret's before the value is taken: a harmless `a=b;TOKEN=c` would otherwise swallow the next pair. */
-const SECRET_AHEAD = (chars: string): string => `(?=${chars}{0,80}(?:key|token|secret|password|passwd|credential|authorization))`;
+/**
+ * The text rules then read the name whole with `isSecretName`. The words of `SECRET_PARTS` count here only after another
+ * character than a letter, so `PATH` and `COMPAT` are not taken: a name taken and then refused has its value read once more,
+ * and only once.
+ */
+const SECRET_AHEAD = (chars: string): string =>
+  `(?=${chars}{0,80}(?:key|token|secret|password|passwd|passphrase|credential|authorization|cookie)|(?:${chars}{0,80}[^a-zA-Z])?(?:${[...SECRET_PARTS].join("|")})(?![a-zA-Z]))`;
 const TEXT_FLAG_RE = new RegExp(`${BEFORE}(--?${SECRET_AHEAD("[\\w.-]")}[\\w.-]{1,100})(${SEPARATOR})(${VALUE})`, "gi");
 /** `-H` and `-e` may have their value attached: `-HName: v`, `-eNAME=v`. */
 const TEXT_HEADER_RE = new RegExp(`${BEFORE}(-H|--header)(${SEPARATOR}|(?=[\\w-]{1,100}:))(${VALUE})`, "g");
 const TEXT_ENV_RE = new RegExp(`${BEFORE}(-e|--env)(${SEPARATOR}|(?=[A-Za-z_]\\w{0,100}=))((?:[A-Za-z_]\\w{0,100}=)?(?:${VALUE}))`, "g");
+const TEXT_USER_RE = new RegExp(`${BEFORE}(-u|--user)(${SEPARATOR}|(?=[^\\s"'\`-]))(${VALUE})`, "g");
 const TEXT_ASSIGN_RE = new RegExp(`${BEFORE}(${SECRET_AHEAD("\\w")}[A-Za-z_]\\w{0,100})=(${VALUE})`, "gi");
 /** `Name: value`. With no space after the colon only a long value counts: `keycloak:24.0` is an image, not a header. */
 const TEXT_NAMED_RE = new RegExp(
@@ -1270,7 +1457,7 @@ function maskJsonProperties(text: string, onSecret: OnSecret): string {
   let done = 0;
   TEXT_JSON_RE.lastIndex = 0;
   for (let m = TEXT_JSON_RE.exec(text); m; m = TEXT_JSON_RE.exec(text)) {
-    if (!SECRET_WORD_RE.test(m[2]!)) {
+    if (!isSecretName(m[2]!)) {
       // Go on inside the value: it may hold escaped JSON of its own.
       continue;
     }
@@ -1317,32 +1504,42 @@ function inQuotes(value: string, fn: (inner: string) => string): string {
   return (q === '"' || q === "'") && value.length > 1 && value.endsWith(q) ? q + fn(value.slice(1, -1)) + q : fn(value);
 }
 
-/** The argument rule for free text: a shell line, an error message, printed JSON. */
-function maskText(text: string, onSecret: OnSecret): string {
+/**
+ * The argument rule for free text: a shell line, an error message, printed JSON. The text rules find a name by a hint and then
+ * read it whole: when it is no secret's, its value is read again on its own, so that `AUTH_URL=/x;TOKEN=v` still masks `v`.
+ */
+function maskText(text: string, onSecret: OnSecret, nested = false): string {
   const m = (v: string): string => inQuotes(v, (inner) => mask(inner, onSecret));
+  // Once only: values do not overlap, so the second reading stays linear.
+  const again = (v: string): string => (nested ? v : maskText(v, onSecret, true));
   return maskJsonText(maskJsonProperties(text, onSecret), onSecret)
     .replace(TEXT_URL_RE, (url) => maskUrl(url, onSecret))
+    .replace(KEY_SHAPE_RE, (_all, before: string, key: string) => before + mask(key, onSecret))
     .replace(TEXT_HEADER_RE, (_all, before: string, flag: string, sep: string, value: string) =>
       before + flag + sep + inQuotes(value, (inner) => maskHeader(inner, onSecret)))
     // "Basic authentication required" is a sentence; a credential has a digit, a capital or a symbol in it.
     .replace(TEXT_AUTH_RE, (all, scheme: string, space: string, value: string) =>
       /[0-9A-Z=_+/-]/.test(value) ? scheme + space + mask(value, onSecret) : all)
-    .replace(TEXT_FLAG_RE, (_all, before: string, flag: string, sep: string, value: string) => before + flag + sep + m(value))
+    .replace(TEXT_FLAG_RE, (_all, before: string, flag: string, sep: string, value: string) =>
+      before + flag + sep + (isSecretName(flag) ? m(value) : again(value)))
     .replace(TEXT_ENV_RE, (_all, before: string, flag: string, sep: string, value: string) =>
       before + flag + sep + inQuotes(value, (inner) => maskAssignment(inner, onSecret) ?? inner))
-    .replace(TEXT_ASSIGN_RE, (_all, before: string, name: string, value: string) => `${before}${name}=${m(value)}`)
+    .replace(TEXT_USER_RE, (_all, before: string, flag: string, sep: string, value: string) =>
+      before + flag + sep + inQuotes(value, (inner) => maskUserPassword(inner, onSecret)))
+    .replace(TEXT_ASSIGN_RE, (_all, before: string, name: string, value: string) => `${before}${name}=${isSecretName(name) ? m(value) : again(value)}`)
     .replace(TEXT_NAMED_RE, (all, before: string, name: string, sep: string, value: string) =>
-      PROSE_RE.test(value.replace(/^["']|["']$/g, "")) ? all : before + name + sep + m(value));
+      !isSecretName(name) ? before + name + sep + again(value) : PROSE_RE.test(value.replace(/^["']|["']$/g, "")) ? all : before + name + sep + m(value));
 }
 
 function maskArgs(args: readonly unknown[], onSecret: OnSecret): unknown[] {
-  let next: "secret" | "header" | "env" | null = null;
+  let next: "secret" | "header" | "env" | "user" | null = null;
   return args.map((arg) => {
     const expected = next;
     next = null;
     if (typeof arg !== "string") return maskNode(arg, "", onSecret);
     if (expected === "header") return maskHeader(arg, onSecret);
     if (expected === "env") return maskAssignment(arg, onSecret) ?? maskText(arg, onSecret);
+    if (expected === "user") return maskText(maskUserPassword(arg, onSecret), onSecret);
     if (expected === "secret" && !arg.startsWith("--")) return mask(arg, onSecret);
 
     const eq = arg.indexOf("=");
@@ -1356,6 +1553,12 @@ function maskArgs(args: readonly unknown[], onSecret: OnSecret): unknown[] {
       }
       return `${flag}=${header ? maskHeader(value, onSecret) : maskAssignment(value, onSecret) ?? value}`;
     }
+    if (USER_FLAGS.has(flag)) {
+      if (value !== null) return `${flag}=${maskUserPassword(value, onSecret)}`;
+      next = "user";
+      return arg;
+    }
+    if (/^-u(?:[^\s:-][^\s:]*)?:/.test(arg)) return `-u${maskUserPassword(arg.slice(2), onSecret)}`;
     if (isSecretFlag(flag)) {
       if (value !== null) return `${flag}=${mask(value, onSecret)}`;
       next = "secret";
@@ -1385,7 +1588,7 @@ function maskNode(value: unknown, key: string, onSecret: OnSecret): unknown {
   if (/^env/i.test(key) && SECRET_MAP_KEY_RE.test(key) && asRecord(value)) return mapObject(value as object, (v, name) => maskAll(v, onSecret, name));
   if (SECRET_MAP_KEY_RE.test(key)) return maskAll(value, onSecret);
   if (typeof value === "string") {
-    if (SECRET_WORD_RE.test(key)) return mask(value, onSecret);
+    if (isSecretName(key)) return mask(value, onSecret);
     return /url$/i.test(key) ? maskUrl(value, onSecret) : maskText(value, onSecret);
   }
   if (Array.isArray(value)) return key === "args" ? maskArgs(value, onSecret) : value.map((v) => maskNode(v, key, onSecret));
@@ -1400,9 +1603,10 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /**
- * A copy of a server's config with no secret in it: header and environment values, an address's user name, password, query
- * values and fragment, and an argument that a `--…key|token|secret|password…` flag names. Names are kept. A config with none
- * of these comes back equal, and redacting twice changes nothing.
+ * A copy of a server's config with no secret in it: header and environment values; an address's user name and password (a mask
+ * before its `@`), query values, fragment and the tokens in its path; the value of a flag or a key whose name is a secret's
+ * (`isSecretName`); the password of `-u user:password`; and a key known by its shape (`sk-ant-…`, `ghp_…`, a JWT) wherever it
+ * stands. Names are kept. A config with none of these comes back equal, and redacting twice changes nothing.
  */
 export function redactMcpConfig(config: unknown): RedactedMcpConfig {
   return asRecord(maskNode(config, "", ignore)) ?? {};
@@ -1533,10 +1737,7 @@ function withoutMask(text: string, part: string): string {
 
 const queryName = (p: string): string => (p.includes("=") ? p.slice(0, p.indexOf("=")) : "");
 
-/**
- * An edited address with its masked query values and fragment put back by name. A stored user name and password come back too
- * when the edit names none and the scheme and host are the same: they leave no mask, so their absence says nothing.
- */
+/** An edited address with its masked user part, path tokens, query values and fragment put back: each by its place or name. */
 function mergeUrl(stored: string, sent: string, part: string): string {
   if (sent === maskUrl(stored, ignore)) return stored;
   const was = splitUrl(stored);
@@ -1557,10 +1758,44 @@ function mergeUrl(stored: string, sent: string, part: string): string {
     if (was.fragment.length < 2) throw new MaskedValueError(part);
     fragment = was.fragment;
   }
-  const sameHost = (now.scheme + now.host).toLowerCase() === (was.scheme + was.host).toLowerCase();
-  const userInfo = now.userInfo ?? (sameHost ? was.userInfo : null);
-  const before = now.scheme + (userInfo === null ? "" : `${withoutMask(userInfo, part)}@`) + withoutMask(now.host + now.path, part);
+  let userInfo = now.userInfo;
+  if (userInfo === EXT_MASK) {
+    if (was.userInfo === null) throw new MaskedValueError(part);
+    userInfo = was.userInfo;
+  }
+  const path = mergePath(was.path, now.path, part);
+  const before = now.scheme + (userInfo === null ? "" : `${withoutMask(userInfo, part)}@`) + withoutMask(now.host, part) + path;
   return before + (now.query === "" ? "" : `?${query}`) + withoutMask(fragment, part);
+}
+
+/** Masks in an edited path that could each stand for another stored token. */
+class AmbiguousMaskError extends MaskedValueError {
+  constructor(part: string) {
+    super(part);
+    this.message = `The hidden parts of ${part} cannot be matched to the stored ones. Keep them where they were, or type the values.`;
+  }
+}
+
+/**
+ * An edited path with its masked tokens put back. With as many masks as stored tokens, each mask is the token of its rank, so
+ * parts can be added and removed around them. Else a mask is the token at its place counted from the start or from the end,
+ * and is refused when those two are different tokens.
+ */
+function mergePath(stored: string, sent: string, part: string): string {
+  const was = stored.split("/");
+  const now = sent.split("/");
+  const tokens = was.filter((p) => isPathToken(p));
+  const masks = now.filter((p) => p === EXT_MASK).length;
+  let rank = 0;
+  return now.map((p, i) => {
+    if (p !== EXT_MASK) return withoutMask(p, part);
+    rank += 1;
+    if (masks === tokens.length) return tokens[rank - 1]!;
+    const near = [was[i], was[i + was.length - now.length]].filter((t): t is string => t !== undefined && isPathToken(t));
+    if (near.length === 0) throw new MaskedValueError(part);
+    if (near.some((t) => t !== near[0])) throw new AmbiguousMaskError(part);
+    return near[0]!;
+  }).join("/");
 }
 
 /**
@@ -1636,31 +1871,377 @@ function mergeNode(stored: unknown, sent: unknown, key: string, part: string, se
   return sent;
 }
 
-/** Stored keys the edit left out altogether and that hold a secret: a form that cannot show them does not delete them. */
-function keptSecrets(stored: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(stored).filter(([k, v]) =>
-    sent[k] === undefined && !["type", "command", "args", "url"].includes(k) && !sameValue(maskNode(v, k, ignore), v)));
-}
-
 /**
- * The definition to store for an edit that began from `redactMcpConfig(stored)`: every part that still reads as it was shown
- * gets its stored value back (headers, environment, query values, arguments, the address with its user name and password). A
- * `headers` or `env` that is left out altogether is kept; one that is sent holds exactly the names to keep. Throws
- * `MaskedValueError` for a mask with nothing stored behind it, so a mask is never written to a file.
+ * The definition to store for an edit that began from `redactMcpConfig(stored)`. What is sent is what is stored, with one
+ * exception: a mask (`EXT_MASK`) stands for the stored value at its place (a header, a variable, a query value, the address's
+ * user name and password, an argument found by its own text and the flag before it), and nothing else does. A key, header,
+ * variable or argument that is left out is removed. Throws `MaskedValueError` for a mask with nothing stored behind it, so a
+ * mask is never written to a file. A mask keeps its value when the address or command changes: show
+ * `keptSecretsForNewAddress` first.
  */
 export function mergeMaskedDefinition(stored: unknown, sent: McpServerDefinition): McpServerDefinition {
-  const was = asRecord(stored) ?? {};
-  const merged = mergeNode(was, sent, "", "", false) as McpServerDefinition;
-  const sameKind = (typeof was.url === "string") === (typeof sent.url === "string");
-  return sameKind ? { ...keptSecrets(was, sent), ...merged } : merged;
+  // A copy: parts that read as they were shown are the stored objects themselves.
+  return structuredClone(mergeNode(asRecord(stored) ?? {}, sent, "", "", false)) as McpServerDefinition;
 }
 
 /** The same for a hook's object and `redactHookConfig`: only its headers and its address were ever masked. */
 export function mergeMaskedHook(stored: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> {
-  const merged = mapObject(sent, (v, k) =>
-    SECRET_MAP_KEY_RE.test(k) || k === "url" ? mergeNode(stored[k], v, k, k, false) : v);
-  const maps = Object.fromEntries(Object.entries(stored).filter(([k]) => SECRET_MAP_KEY_RE.test(k)));
-  return stored.type === sent.type ? { ...keptSecrets(maps, sent), ...merged } : merged;
+  return structuredClone(mapObject(sent, (v, k) => (SECRET_MAP_KEY_RE.test(k) || k === "url" ? mergeNode(stored[k], v, k, k, false) : v)));
+}
+
+/** Scheme, host and port of an address, without the default port; null when it is none. */
+function origin(url: unknown): string | null {
+  if (typeof url !== "string" || !hasScheme(url)) return null;
+  const { scheme, host } = splitUrl(url);
+  return (scheme + host).toLowerCase().replace(/^(https:\/\/[^/]*):443$|^(http:\/\/[^/]*):80$/, "$1$2");
+}
+
+/** What a mask in an address stands for, each as a phrase. `stored` is the masked address the edit began from, if any. */
+function maskedInUrl(url: string, stored: unknown): string[] {
+  const { userInfo, path, query, fragment } = splitUrl(url);
+  const storedUser = typeof stored === "string" && splitUrl(stored).userInfo !== null;
+  return [
+    ...(userInfo?.includes(EXT_MASK) && storedUser ? ["user name and password in the address"] : []),
+    ...(path.includes(EXT_MASK) ? ["part of the address"] : []),
+    ...query.slice(1).split("&").filter((p) => p.includes(EXT_MASK)).map((p) => (queryName(p) ? `${queryName(p)} value of the address` : "value after the ? of the address")),
+    ...(fragment.includes(EXT_MASK) ? ["value after the # of the address"] : []),
+  ];
+}
+
+/** What a mask among a program's arguments stands for, each as a phrase. */
+function maskedInArgs(args: readonly unknown[]): string[] {
+  return args.flatMap((arg, i) => {
+    if (typeof arg !== "string" || !arg.includes(EXT_MASK)) return [];
+    const prev = i > 0 ? args[i - 1] : null;
+    const named = /^(?:-[eH]|--env=|--header=)?([A-Za-z_][\w-]*)(?:=|\s*:)/.exec(arg)?.[1] ?? /^(--?[\w.-]+)=/.exec(arg)?.[1];
+    if (named !== undefined) return [`${named} argument`];
+    return [typeof prev === "string" && FLAG_RE.test(prev) ? `${prev} argument` : `argument ${i + 1}`];
+  });
+}
+
+/**
+ * Every place of `sent` that holds a mask, each as a phrase. A header, a variable or an address's user part with nothing
+ * stored in `stored` (the masked definition the edit began from) is left out: the save refuses that mask anyway.
+ */
+function maskedPlaces(sent: unknown, stored: unknown, key: string, path: string): string[] {
+  if (typeof sent === "string") {
+    if (!sent.includes(EXT_MASK)) return [];
+    if (/url$/i.test(key) && hasScheme(sent)) return maskedInUrl(sent, stored);
+    return [`${path} value`];
+  }
+  if (Array.isArray(sent)) return key === "args" ? maskedInArgs(sent) : sent.flatMap((v) => maskedPlaces(v, undefined, key, path));
+  const map = asRecord(sent);
+  if (!map) return [];
+  const was = asRecord(stored) ?? {};
+  if (SECRET_MAP_KEY_RE.test(key)) {
+    const what = /^env/i.test(key) ? "variable" : "header";
+    const names = new Set(Object.keys(was).map((n) => (what === "header" ? n.toLowerCase() : n)));
+    return Object.entries(map)
+      .filter(([name, v]) => JSON.stringify(v ?? null).includes(EXT_MASK) && names.has(what === "header" ? name.toLowerCase() : name))
+      .map(([name]) => `${name} ${what}`);
+  }
+  return Object.entries(map).flatMap(([k, v]) => maskedPlaces(v, was[k], k, path === "" ? k : `${path}.${k}`));
+}
+
+/** Words of a name that says its value is an address: `API_BASE_URL`, `--host`, `authServerMetadataUrl`. */
+const ADDRESS_WORDS: ReadonlySet<string> = new Set(["url", "uri", "host", "hostname", "endpoint", "address", "addr", "origin", "domain"]);
+/** Words of a name whose value is an address when it reads as one (`--server h:443`, `HTTPS_PROXY`), and else a word (`--api v2`). */
+const SERVER_WORDS: ReadonlySet<string> = new Set(["server", "proxy", "registry", "api", "remote", "upstream", "gateway"]);
+/** `--flag=value` or `NAME=value`, as one argument. */
+const NAMED_VALUE_RE = /^(--?[\w.-]+|[A-Za-z_]\w*)=(\S*)$/;
+const IP = String.raw`(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:.]+\]`;
+/** A host name with a dot and a top-level name of letters, as `api.example.com`; not a version (`1.2.3`). */
+const HOST_NAME = String.raw`localhost|[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*`;
+/** A bare host, with or without a port. */
+const HOST_RE = new RegExp(`^(?:${IP}|${HOST_NAME})(?::\\d{1,5})?$`, "i");
+/** What is an address wherever it stands: an IP address, or a host name with a port (`10.0.0.1:8080`, `h.example:443`). */
+const BARE_ADDRESS_RE = new RegExp(`^(?:(?:${IP})(?::\\d{1,5})?|(?:${HOST_NAME}):\\d{1,5})$`, "i");
+
+const nameWords = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+
+/**
+ * Where a definition sends to, as texts to compare: the scheme, host and port of every address in any of its values; the
+ * value of an argument, a variable or a key whose name says it is an address (`--host h`, `--host=h`, `API_HOST: h`), or names
+ * a server and holds a host (`--server h:443`, `HTTPS_PROXY: h:3128`); and an IP address or a host and port anywhere. A
+ * masked value counts for none: it is the stored one.
+ */
+function addressesOf(value: unknown, name = ""): string[] {
+  if (typeof value === "string") {
+    const urls = value.match(TEXT_URL_RE) ?? [];
+    if (urls.length > 0) return urls.map((u) => origin(u) ?? u);
+    const named = NAMED_VALUE_RE.exec(value);
+    if (named) return addressesOf(named[2], named[1]);
+    const text = value.trim();
+    if (text === "" || text.includes(EXT_MASK)) return [];
+    const words = nameWords(name);
+    const isAddress = words.some((w) => ADDRESS_WORDS.has(w))
+      || (words.some((w) => SERVER_WORDS.has(w)) && HOST_RE.test(text))
+      || BARE_ADDRESS_RE.test(text);
+    return isAddress ? [text.toLowerCase()] : [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((v, i) => {
+      const prev: unknown = value[i - 1];
+      return addressesOf(v, typeof prev === "string" && FLAG_RE.test(prev) ? prev : name);
+    });
+  }
+  const map = asRecord(value);
+  return map ? Object.entries(map).flatMap(([k, v]) => addressesOf(v, k)) : [];
+}
+
+/** True when `sent` sends to an address that `stored` has nowhere (`addressesOf`). One removed takes nothing anywhere. */
+function hasNewAddress(stored: unknown, sent: unknown): boolean {
+  const before = new Set(addressesOf(stored));
+  return addressesOf(sent).some((a) => !before.has(a));
+}
+
+/**
+ * A command that runs another program, named by its first argument that is no option: a package, a script, a module, an image
+ * or a command. `sub`: words before it, which are not it (`docker run`, `uv tool run`); `value`: options whose value is the next
+ * argument; `names`: options whose value is (part of) what runs (`npx --package p`, a folder: `uv --directory /p`), and of those,
+ * `ends` stand for the whole program (`python -m mod`, `node -e code`). `booleans`: the options with no value, when the lists
+ * are meant to be whole (docker's): an option in none of them may take the next word or not, so both are part of the program.
+ * `command`: its arguments are a command line of its own after its own words, which `own` matches (`cmd /c`, `env A=1`). What
+ * runs may be a launcher itself (`uv run python s.py`), and is read the same way.
+ */
+interface Launcher {
+  sub?: readonly string[];
+  value?: readonly string[];
+  names?: readonly string[];
+  ends?: readonly string[];
+  booleans?: RegExp;
+  command?: true;
+  own?: RegExp;
+}
+/** uv's options with a value, for `uv` and `uvx`, and those that say which folder, package or extra packages run. */
+const UV_VALUE = [
+  "-p", "--python", "--index", "-i", "--index-url", "--default-index", "--extra-index-url", "-f", "--find-links", "--cache-dir", "--config-file", "--env-file",
+  "--color", "--python-preference", "--index-strategy", "--keyring-provider", "--resolution", "--prerelease", "--exclude-newer", "-P", "--upgrade-package",
+  "--reinstall-package", "--refresh-package", "--no-binary-package", "--no-build-package", "-C", "--config-setting", "--link-mode", "--allow-insecure-host",
+  "--extra", "--group", "--only-group", "--no-group",
+];
+const UV_NAMES = ["--directory", "--project", "--package", "--from", "--with", "--with-editable", "--with-requirements"];
+const NPM_EXEC: Launcher = {
+  value: ["--registry", "--cache", "--userconfig"], names: ["-w", "--workspace", "--prefix", "-p", "--package", "-c", "--call"], ends: ["-c", "--call"],
+};
+const LAUNCHERS: Readonly<Record<string, Launcher>> = {
+  npx: NPM_EXEC,
+  npm: { ...NPM_EXEC, sub: ["exec", "x", "run", "run-script"] },
+  pnpm: { sub: ["dlx", "exec", "run"], value: ["--registry", "--reporter", "--loglevel"], names: ["-C", "--dir", "-F", "--filter", "--package"] },
+  yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"] },
+  bunx: { names: ["-p", "--package"] },
+  pnpx: { value: ["--registry", "--cache", "--userconfig"], names: ["--prefix", "-p", "--package", "-c"], ends: ["-c"] },
+  uvx: { value: UV_VALUE, names: UV_NAMES },
+  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES },
+  pipx: { sub: ["run"], value: ["--python", "--pip-args", "--index-url", "-i"], names: ["--spec"] },
+  node: {
+    value: ["-C", "--conditions", "--env-file", "--input-type", "--inspect-port", "--title"],
+    names: ["-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader", "--experimental-loader"],
+    ends: ["-e", "--eval", "-p", "--print"],
+  },
+  python: { value: ["-W", "-X", "--check-hash-based-pycs"], names: ["-m", "-c"], ends: ["-m", "-c"] },
+  bun: { sub: ["run", "x"], value: ["-c", "--config", "--env-file", "--tsconfig-override"], names: ["--cwd", "-r", "--preload"] },
+  deno: { sub: ["run"], value: ["-c", "--config", "--import-map", "-L", "--log-level", "--lock", "--cert", "--location"] },
+  docker: {
+    sub: ["container", "run", "exec"],
+    value: [
+      "--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "--add-host", "--annotation", "-a", "--attach",
+      "--blkio-weight", "--blkio-weight-device", "--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period", "--cpu-quota",
+      "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus", "--cpuset-cpus", "--cpuset-mems", "--detach-keys", "--device", "--device-cgroup-rule",
+      "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops", "--dns", "--dns-option", "--dns-search", "--domainname", "-e",
+      "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd", "--health-interval", "--health-retries", "--health-start-interval",
+      "--health-start-period", "--health-timeout", "-h", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory", "--label", "--label-file",
+      "--link", "--link-local-ip", "--log-driver", "--log-opt", "--mac-address", "-m", "--memory", "--memory-reservation", "--memory-swap",
+      "--memory-swappiness", "--mount", "--name", "--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
+      "--platform", "-p", "--publish", "--pull", "--restart", "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout", "--storage-opt",
+      "--sysctl", "--tmpfs", "--ulimit", "-u", "--user", "--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir",
+    ],
+    names: ["--entrypoint"],
+    booleans: /^(?:-[dDPqit]+|--(?:debug|detach|help|init|interactive|no-healthcheck|oom-kill-disable|privileged|publish-all|quiet|read-only|rm|sig-proxy|tls|tlsverify|tty|use-api-socket|disable-content-trust))$/,
+  },
+  cmd: { command: true, own: /^\/[a-z](?::\w+)?$/i },
+  // `-C` and `-P` say where the command is found; `-S` is a whole command line.
+  env: {
+    command: true,
+    own: /^(?:[A-Za-z_][\w.-]*=|-$|-[i0v]+$|--(?:ignore-environment|null|debug|list-signal-handling)$|--(?:block|default|ignore)-signal(?:=|$))/,
+    value: ["-u", "--unset"], names: ["-C", "--chdir", "-P", "-S", "--split-string"], ends: ["-S", "--split-string"],
+  },
+  sh: {},
+  bash: {},
+  zsh: {},
+  mcp: { sub: ["run", "dev"] },
+  fastmcp: { sub: ["run", "dev"] },
+};
+
+/** The launcher a command is, by its own name: `/usr/bin/python3.12` is `python`, `npx.cmd` is `npx`. */
+function launcherOf(command: string): Launcher | undefined {
+  const base = command.slice(Math.max(command.lastIndexOf("/"), command.lastIndexOf("\\")) + 1).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+  const name = /^python\d*(?:\.\d+)?$/.test(base) ? "python" : base;
+  return Object.hasOwn(LAUNCHERS, name) ? LAUNCHERS[name] : undefined;
+}
+
+/** An option as its flag and the value joined to it, if any: `--a=b`, `-eA=1`, `-mmod`, `-v/a:/b`. */
+function optionOf(arg: string): { flag: string; value: string | undefined } {
+  const eq = arg.indexOf("=");
+  const flag = eq < 0 ? arg : arg.slice(0, eq);
+  if (!flag.startsWith("--") && flag.length > 2) return { flag: arg.slice(0, 2), value: arg.slice(2) };
+  return { flag, value: eq < 0 ? undefined : arg.slice(eq + 1) };
+}
+
+/**
+ * Reads a launcher's own words from `i`, adding what is part of the program to `parts`. Returns where the program it runs is
+ * named, or `list.length` when nothing more names it (an `ends` option, or a command line read whole).
+ */
+function launcherWords(l: Launcher, list: readonly string[], i: number, parts: string[]): number {
+  for (; i < list.length; i += 1) {
+    const arg = list[i]!;
+    if (l.own?.test(arg)) continue;
+    if (arg === "--") return i + 1;
+    if (!arg.startsWith("-") || arg === "-") {
+      if (l.sub?.includes(arg)) continue;
+      return i;
+    }
+    // Before a short option is split: `-it` is two options with no value, `-ie` is not.
+    if (l.booleans?.test(arg.split("=", 1)[0]!)) continue;
+    const option = optionOf(arg);
+    const flag = option.flag;
+    let value = option.value;
+    if (!l.value?.includes(flag) && !l.names?.includes(flag)) {
+      // A command line's own option it does not know: what follows may be its value or the command, so all of it is the program.
+      if (l.command) {
+        parts.push(list.slice(i).join(" "));
+        return list.length;
+      }
+      // An open list: an option it does not list has no value. `--flag=value` holds its own.
+      if (l.booleans === undefined || (flag.startsWith("--") && value !== undefined)) continue;
+      // A whole list: an option in none of them may take the next word or not. Both readings are kept: a change of either is
+      // another program, at the cost of one more press when the next word was the program's own argument.
+      const next = list[i + 1];
+      if (next !== undefined && !next.startsWith("-")) {
+        parts.push(`${arg} ${next}`);
+        i += 1;
+      } else parts.push(arg);
+      continue;
+    }
+    value ??= list[++i] ?? "";
+    if (l.names?.includes(flag)) parts.push(`${flag} ${value}`);
+    if (l.ends?.includes(flag)) return list.length;
+  }
+  return i;
+}
+
+/**
+ * The program a definition runs, as a text to compare: its command and, under a launcher (`LAUNCHERS`), what the launcher
+ * runs (`npx @scope/pkg`, `python -m mod`, `docker ghcr.io/o/img`, `uv --directory /p server.py`). Options and the program's own
+ * arguments are not part of it. Null for a definition with no command.
+ */
+function programOf(command: unknown, args: unknown): string | null {
+  if (typeof command !== "string") return null;
+  const list = Array.isArray(args) ? args.map((a) => (typeof a === "string" ? a : canonicalMcpDefinition(a))) : [];
+  const parts = [command];
+  let l = launcherOf(command);
+  let i = 0;
+  // A loop, not a call of its own: `cmd /c env uv run …` may be long.
+  while (l !== undefined && i < list.length) {
+    i = launcherWords(l, list, i, parts);
+    if (i >= list.length) break;
+    parts.push(list[i]!);
+    l = launcherOf(list[i]!);
+    i += 1;
+  }
+  return parts.join(" ");
+}
+
+/**
+ * A word of a program without its version or tag: `files-mcp` of `files-mcp@2`, `@scope/pkg` of `@scope/pkg@^1.2`, `mcp-tool`
+ * of `mcp-tool==1.4`, `ghcr.io/o/img` of `ghcr.io/o/img:1.2@sha256:…`. Another version of one package is the same program to
+ * keep a secret for. Only a plain version is dropped: `pkg@git+https://…` or `pkg@https://…` takes the package from somewhere
+ * else, and stays as written.
+ */
+function unversioned(word: string): string {
+  const npm = /^((?:@[^/@\s]+\/)?[^@\s/:]+)@[\w.^~<>=*|-]+$/.exec(word);
+  if (npm) return npm[1]!;
+  const pip = /^([A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]\s]*\])?)(?:===?|>=|<=|~=|!=)[\w.*+!-]+$/.exec(word);
+  if (pip) return pip[1]!;
+  const image = /^((?:[^\s/]+\/)*[^\s/:@]+)(?::[\w][\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/.exec(word);
+  return image ? image[1]! : word;
+}
+
+/** Whether two definitions run the same program (`programOf`), whatever version of it each names. */
+function sameProgram(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const key = (d: Record<string, unknown>): string | null => {
+    const program = programOf(d.command, d.args);
+    if (program === null || typeof d.command !== "string") return program;
+    return [d.command, ...(program === d.command ? [] : program.slice(d.command.length + 1).split(" ").map(unversioned))].join(" ");
+  };
+  return key(a) === key(b);
+}
+
+/**
+ * What the launcher of a definition runs, for a sentence: `@scope/pkg` for `npx -y @scope/pkg`, `-m mod` for `python -m mod`,
+ * `ghcr.io/o/img` for `docker run -i ghcr.io/o/img`. Null when its command is no launcher or runs nothing named yet. The same
+ * reading decides when a kept secret goes to another program (`keptSecretsForNewAddress`, `sameEndpoint`).
+ */
+export function launchedProgram(definition: unknown): string | null {
+  const d = asRecord(definition);
+  if (d === null || typeof d.command !== "string") return null;
+  const program = programOf(d.command, d.args);
+  return program === null || program === d.command ? null : program.slice(d.command.length + 1);
+}
+
+/**
+ * True when `sent` goes somewhere else than `stored`: another kind, another address (scheme, host, port), another command or
+ * another program under the same launcher (`programOf`), or an address it did not have anywhere else: among the arguments, in
+ * a variable, in `oauth`.
+ */
+function goesElsewhere(stored: Record<string, unknown>, sent: Record<string, unknown>): boolean {
+  const remote = (d: Record<string, unknown>): boolean => typeof d.url === "string";
+  if (remote(stored) !== remote(sent)) return true;
+  if (remote(sent) ? origin(stored.url) !== origin(sent.url) : !sameProgram(stored, sent)) return true;
+  return hasNewAddress(stored, sent);
+}
+
+/**
+ * The stored secrets an edit keeps (it sends their masks back) while the server they go to changes: another address (scheme,
+ * host or port) for a server at an address, another command for a program or another package, script or image under the same
+ * launcher (`npx @other/mcp`), a server that changes from one to the other, or a new address anywhere else in it: an argument
+ * (`https://other.example`, `--host other.example`, `--proxy 10.0.0.1:3128`), a variable (`API_BASE_URL`, `HTTPS_PROXY`), the
+ * sign-in server's (`oauth.authServerMetadataUrl`). An address removed or left as it was moves nothing.
+ * Empty when nothing moves, and when nothing is stored at a mask's place (the save refuses that mask). Takes the masked stored definition the client holds
+ * (`redactMcpConfig`), so the web form and the CLI can say it before saving: "The stored Authorization header will be sent to
+ * other.example". Each item is a phrase that fits that sentence: `Authorization header`, `API_KEY variable`, `--token argument`,
+ * `argument 3`, `user name and password in the address`, `k value of the address`, `oauth.clientSecret value`.
+ * `mergeMaskedDefinition` keeps exactly these.
+ */
+export function keptSecretsForNewAddress(storedMasked: unknown, sent: McpServerDefinition): string[] {
+  const was = asRecord(storedMasked);
+  return was && goesElsewhere(was, sent) ? maskedPlaces(sent, was, "", "") : [];
+}
+
+/**
+ * The same for a hook and `redactHookConfig`: its headers and address, when its type, its address (scheme, host, port) or its
+ * command changes, or one of its values holds an address it did not have.
+ */
+export function keptHookSecretsForNewAddress(storedMasked: Record<string, unknown>, sent: Record<string, unknown>): string[] {
+  const same = storedMasked.type === sent.type && origin(storedMasked.url) === origin(sent.url) && storedMasked.command === sent.command;
+  if (same && !hasNewAddress(storedMasked, sent)) return [];
+  return Object.entries(sent).flatMap(([k, v]) => (SECRET_MAP_KEY_RE.test(k) || k === "url" ? maskedPlaces(v, storedMasked[k], k, k) : []));
+}
+
+/** A definition's kind. A hand-written entry often has none: it is an address's (`http`) with a `url` and no `command`, else a program's. */
+const kindOf = (d: Record<string, unknown>): unknown =>
+  d.type !== undefined ? d.type : d.url !== undefined && d.command === undefined ? "http" : "stdio";
+
+/**
+ * True when an edited server or hook still goes where it went (the same kind, the same address's scheme, host and port, the same
+ * command and the same program under it), so a kept secret moves only because another of its values names a new address. A note
+ * about it then names no host or program, which would be the unchanged one.
+ */
+export function sameEndpoint(storedMasked: unknown, sent: Record<string, unknown>): boolean {
+  const was = asRecord(storedMasked);
+  if (!was) return false;
+  return kindOf(was) === kindOf(sent) && typeof was.url === typeof sent.url && origin(was.url) === origin(sent.url)
+    && sameProgram(was, sent);
 }
 
 /* ── Identity of a definition and of an address ─────────────────────────── */

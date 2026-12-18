@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiTransitError } from "@/lib/net-retry";
 import type { PluginOption } from "../../../shared/claude-ext.ts";
 import { PluginOptionsBody, optionChanges, type OptionsDraft, type PluginOptionsFormProps } from "./PluginOptionsForm.tsx";
+import { mount, textOf, type Screen } from "./servers-test-host.ts";
 
 const option = (over: Partial<PluginOption> = {}): PluginOption => ({ key: "team", label: "Team", type: "string", required: false, sensitive: false, configured: false, ...over });
 const SECRET = option({ key: "apiToken", label: "API token", sensitive: true, required: true });
@@ -10,9 +11,9 @@ const noop = () => {};
 const form = (options: PluginOption[], over: Partial<PluginOptionsFormProps> & { initialDraft?: OptionsDraft } = {}): string =>
   renderToStaticMarkup(<PluginOptionsBody titleId="t" id="notes@acme" options={{ state: "ready", options }} saving={false} error={null} onSave={noop} onReadAgain={noop} onClose={noop} {...over} />);
 const control = (html: string, key: string): string => new RegExp(`<(?:input|button)[^>]*data-testid="claude-ext-plugins-option-${key}(?:-trigger)?"[^>]*>`).exec(html)![0];
-const changes = (options: PluginOption[], draft: OptionsDraft) => {
-  const { values, errors } = optionChanges(options, draft);
-  return { values: { ...values }, errors: { ...errors } };
+const changes = (options: PluginOption[], draft: OptionsDraft, cleared?: ReadonlySet<string>) => {
+  const { values, clear, errors } = optionChanges(options, draft, cleared);
+  return { values: { ...values }, errors: { ...errors }, ...(clear.length > 0 ? { clear } : {}) };
 };
 
 describe("what is sent", () => {
@@ -37,6 +38,14 @@ describe("what is sent", () => {
     expect(changes([option({ ...stored, required: true, default: "blue" })], { team: "" })).toEqual({ values: { team: "" }, errors: {} });
     expect(changes([option({ required: true, default: "blue" })], {}).errors).toEqual({});
     expect(changes([option()], { team: "" }).values).toEqual({});
+  });
+
+  test("a saved option can be cleared, a secret one too; one is never both set and cleared, and one with nothing saved is not cleared", () => {
+    const saved = [{ ...SECRET, configured: true }, option({ configured: true, value: "red" }), option({ key: "other" })];
+    expect(changes(saved, {}, new Set(["apiToken"]))).toEqual({ values: {}, errors: {}, clear: ["apiToken"] });
+    expect(changes(saved, { apiToken: "typed", team: "blue" }, new Set(["apiToken", "team", "other"]))).toEqual({ values: {}, errors: {}, clear: ["apiToken", "team"] });
+    // A required one is cleared when asked: the answer says it needs a value again.
+    expect(changes([option({ required: true, configured: true, value: "red" })], {}, new Set(["team"]))).toEqual({ values: {}, errors: {}, clear: ["team"] });
   });
 
   test("a number that is none is an error, never dropped", () => {
@@ -101,5 +110,42 @@ describe("the form", () => {
     const lost = form([option()], { error: new ApiTransitError("failed in transit") });
     expect(lost).toContain("does not know whether this was done");
     expect(lost).not.toContain("The options were not saved");
+  });
+});
+
+describe("clearing a saved option", () => {
+  let screen: Screen | null = null;
+  afterEach(async () => {
+    await screen?.unmount();
+    screen = null;
+  });
+
+  test("Clear takes a saved secret away when the form is saved, Keep it undoes that, and typing a value sets it instead", async () => {
+    const saved: [Record<string, unknown>, string[]][] = [];
+    const options = [{ ...SECRET, configured: true }, option({ configured: true, value: "red" })];
+    const s = (screen = await mount(
+      <PluginOptionsBody titleId="t" id="notes@acme" options={{ state: "ready", options }} saving={false} error={null} onSave={(v, c) => void saved.push([{ ...v }, c])} onReadAgain={noop} onClose={noop} />,
+    ));
+    expect(s.has("claude-ext-plugins-option-apiToken-clear")).toBe(true);
+    expect(s.has("claude-ext-plugins-option-team-clear")).toBe(true);
+    await s.press("claude-ext-plugins-option-apiToken-clear");
+    expect(textOf(s.get("claude-ext-plugins-option-apiToken-cleared"))).toBe("Its saved value is cleared when you save.");
+    // A cleared secret no longer says that leaving it empty keeps it.
+    expect(String(s.get("claude-ext-plugins-option-apiToken").props.placeholder ?? "")).not.toContain("Leave empty");
+    await s.submit("claude-ext-plugins-options");
+    expect(saved).toEqual([[{}, ["apiToken"]]]);
+
+    await s.press("claude-ext-plugins-option-apiToken-keep");
+    expect(s.has("claude-ext-plugins-option-apiToken-cleared")).toBe(false);
+    await s.press("claude-ext-plugins-option-team-clear");
+    expect(s.get("claude-ext-plugins-option-team").props.value).toBe("");
+    await s.type("claude-ext-plugins-option-team", "blue");
+    expect(s.has("claude-ext-plugins-option-team-cleared")).toBe(false);
+    await s.submit("claude-ext-plugins-options");
+    expect(saved[1]).toEqual([{ team: "blue" }, []]);
+  });
+
+  test("an option with nothing saved has nothing to clear", () => {
+    expect(form([SECRET, option()])).not.toContain("-clear");
   });
 });

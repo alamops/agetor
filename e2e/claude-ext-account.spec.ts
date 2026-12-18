@@ -253,7 +253,7 @@ test("E2.3 a marketplace is added after its address was shown; a plugin that run
   await press(plugins.getByTestId(`claude-ext-plugins-install-built@${MARKET}`));
   await expect(confirm).toHaveAttribute("data-step", "contents");
   await expect(confirm.getByTestId("claude-ext-plugins-source")).toContainText("touch");
-  await expect(confirm.getByTestId("claude-ext-plugins-contents")).toContainText("Installed by running a command", { timeout: EXT_TIMEOUT });
+  await expect(confirm.getByTestId("claude-ext-plugins-description")).toContainText("Installed by running a command", { timeout: EXT_TIMEOUT });
   await press(confirm.getByTestId("claude-ext-plugins-confirm-install"));
   await expect(confirm).toHaveAttribute("data-step", "command", { timeout: EXT_TIMEOUT });
   const shown = confirm.getByTestId("claude-ext-plugins-command");

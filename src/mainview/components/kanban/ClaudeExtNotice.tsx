@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Clock, ExternalLink, Info, MessageCircleQuestion, Plug } from "lucide-react";
 import { api } from "@/lib/api";
-import { isClaudeExtBusy, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
+import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE } from "@/lib/claude-ext-view";
 import { APPLY_KEY, RESTART_KEY, errorText, freeText, toastFailure, useMountedRef } from "@/components/claude-ext/common";
 import { ExtTextField } from "@/components/claude-ext/fields";
@@ -17,7 +17,7 @@ import { Select } from "@/components/ui/select";
 import type { AskAnswerRequest, ExtChangeResult, ExtOk, ManagerSlashTarget, Overview, ParkedAsk, RestartReason, ServerStatusResponse } from "../../../shared/claude-ext.ts";
 import { mcpFormOptions, type McpFormOption } from "../../../shared/mcp-form.ts";
 import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.ts";
-import { CLAUDE_LINK_LABEL_CONTINUE, CLAUDE_LINK_LABEL_DECLINE } from "../../../shared/tmux-choice-class.ts";
+import { CLAUDE_LINK_LABEL_CONTINUE, CLAUDE_LINK_LABEL_DECLINE, webLinkAddress } from "../../../shared/tmux-choice-class.ts";
 
 /*
  * What a Claude task's MCP servers need from the user, under the run's notes (docs/plans/claude-mcp-plugins-parity.md §3.12,
@@ -51,33 +51,44 @@ export function hasClaudeExtNotice(o: Overview | null): o is Overview {
 
 /* ── A link ─────────────────────────────────────────────────────────────── */
 
-/** "Open link" and "Copy link" for an address an MCP server asks to visit. Also on the link card of an open run. */
+/**
+ * "Open link" and "Copy link" for an address an MCP server asks to visit, with the host it opens beside them, out of the server's
+ * own words above. Only a web address with no user name or password is opened or copied (`webLinkAddress`); for another one the
+ * reason is shown instead. `children` (the answers to the server) are there in both cases.
+ */
 export function ClaudeLinkActions({ url, children }: { url: string; children?: ReactNode }) {
   const [notOpened, setNotOpened] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const open = async () => {
+  const link = webLinkAddress(url);
+  const open = async (to: string) => {
     setNotOpened(null);
     try {
-      if (!(await api.openExternal(url)).opened) setNotOpened("The browser did not open. Copy the link and open it yourself.");
+      if (!(await api.openExternal(to)).opened) setNotOpened("The browser did not open. Copy the link and open it yourself.");
     } catch (e) {
       setNotOpened(`The browser did not open (${errorText(e)}). Copy the link and open it yourself.`);
     }
   };
-  const copy = async () => {
-    if (await copyText(url)) setCopied(true);
+  const copy = async (to: string) => {
+    if (await copyText(to)) setCopied(true);
   };
   return (
     <div className="space-y-1" data-testid="claude-link-actions">
       {notOpened ? <p role="alert" className="break-words text-2xs text-warning">{notOpened}</p> : null}
-      <div className="flex flex-wrap gap-2">
-        {/^https?:\/\//i.test(url) ? (
-          <Button type="button" size="sm" onClick={() => void open()} data-testid="claude-link-open">
-            <ExternalLink aria-hidden className="mr-1 size-3.5" /> Open link
-          </Button>
+      {"refused" in link ? <p className="break-words text-2xs text-warning" data-testid="claude-link-refused">{link.refused}</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {"url" in link ? (
+          <>
+            <Button type="button" size="sm" onClick={() => void open(link.url)} data-testid="claude-link-open">
+              <ExternalLink aria-hidden className="mr-1 size-3.5" /> Open link
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => void copy(link.url)} data-testid="claude-link-copy">
+              {copied ? "Copied" : "Copy link"}
+            </Button>
+            <span className="min-w-0 break-all text-2xs" data-testid="claude-link-host">
+              Opens <span className="font-mono font-medium text-foreground">{link.host}</span>
+            </span>
+          </>
         ) : null}
-        <Button type="button" size="sm" variant="outline" onClick={() => void copy()} data-testid="claude-link-copy">
-          {copied ? "Copied" : "Copy link"}
-        </Button>
         {children}
       </div>
     </div>
@@ -418,7 +429,8 @@ export function ClaudeExtNotice({ taskId, overview, turnOpen, onOpenManager }: {
       done?.(result);
       return true;
     } catch (e) {
-      toastFailure(failure, e);
+      // The user said no to what it would replace on the stack's other accounts: nothing failed.
+      if (!isClaudeExtDeclined(e)) toastFailure(failure, e);
       return false;
     }
   }

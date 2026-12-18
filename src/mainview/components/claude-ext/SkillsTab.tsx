@@ -5,15 +5,15 @@ import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl, type SegmentedItem } from "@/components/ui/segmented-control";
 import { api } from "@/lib/api";
-import { isClaudeExtBusy, runClaudeExtAction, useClaudeExt, useClaudeExtRead, type ClaudeExtTabProps } from "@/lib/claude-ext-store";
+import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt, useClaudeExtRead, type ClaudeExtTabProps } from "@/lib/claude-ext-store";
 import { EXT_TONE_CLASS, PROJECT_ACCESS_NOTE } from "@/lib/claude-ext-view";
 import { cn } from "@/lib/utils";
-import type { ExtConfigScope, ExtFileProblem, ExtScope, SkillRow, SkillState } from "../../../shared/claude-ext.ts";
+import type { ExtConfigScope, ExtContext, ExtFileProblem, ExtScope, ExtSettingsResult, SkillRow, SkillState } from "../../../shared/claude-ext.ts";
 import { escapeControlChars, escapeFreeText } from "../../../shared/terminal-text.ts";
 import { BUSY_BUTTON_CLASS, leftToDo, revealPath, toastFailure } from "./common.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { SkillCreateForm, SkillErrorNotice } from "./SkillCreateForm.tsx";
-import { SkillImportFlow, skillImportProgress } from "./SkillImportFlow.tsx";
+import { SkillImportFlow, useSkillImportProgress } from "./SkillImportFlow.tsx";
 
 export type SkillsTabProps = ClaudeExtTabProps;
 
@@ -39,13 +39,44 @@ const SWITCH_PLACE: Record<ExtConfigScope, string | null> = {
 const LOCKED_REASON: Partial<Record<SkillRow["source"], string>> = {
   plugin: "Comes with a plugin. Switch the plugin on or off in Plugins.",
   managed: "Your organization decides this.",
+  synced: "It comes from your claude.ai account, so it cannot be changed here.",
 };
+
+/** A skill of a folder inside the repository: Claude names it `folder:skill`, and has no switch or folder of it for Agetor. */
+const isNested = (row: SkillRow): boolean => (row.source === "project" || row.source === "user") && row.name.includes(":");
+const NESTED_REASON = "It is in a folder inside the repository, which Agetor cannot switch or open.";
+
+/** Why a row has no switch. */
+const lockedReason = (row: SkillRow): string => (isNested(row) ? NESTED_REASON : (LOCKED_REASON[row.source] ?? "This skill can't be switched here."));
+
+/** An account's name; its id when the list of accounts cannot be read. */
+async function accountName(harnessId: string, context: ExtContext | null): Promise<string> {
+  if (context?.harnessId === harnessId) return context.harnessLabel;
+  try {
+    return (await api.listHarnesses()).harnesses.find((h) => h.id === harnessId)?.label ?? harnessId;
+  } catch {
+    return harnessId;
+  }
+}
+
+/**
+ * A switch asked on a stack's backup account is stored on the stack's first account and copied from there. When the asked account
+ * does not hold it yet (`mirrored: false`), the answer says where it changed and who does not have it. Null: nothing to say.
+ */
+export async function stackSwitchNote(result: Pick<ExtSettingsResult, "mirrored" | "writeAccount">, context: ExtContext | null): Promise<string | null> {
+  if (result.mirrored || result.writeAccount === null) return null;
+  const first = escapeControlChars(await accountName(result.writeAccount, context));
+  const asked = context && context.harnessId !== result.writeAccount ? escapeControlChars(context.harnessLabel) : null;
+  return asked
+    ? `It changed on ${first}, the stack’s first account. ${asked} and the stack’s other accounts do not have it yet.`
+    : `It changed on ${first}. The stack’s other accounts do not have it yet.`;
+}
 
 /**
  * What each skill is switched to, shown from the click on. Arrow keys pass over a choice on their way to the next one, so the
  * control stays usable while a change is stored; changes are stored in the order they were made, and the last one stays.
  */
-export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>) {
+export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>, context: ExtContext | null = null) {
   const [chosen, setChosen] = useState<ReadonlyMap<string, SkillState>>(new Map());
   const turns = useRef(new Map<string, number>());
   const stateOf = (row: SkillRow): SkillState => chosen.get(row.name) ?? row.state;
@@ -57,14 +88,18 @@ export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>) {
     setChosen((m) => new Map(m).set(row.name, state));
     const shownName = escapeControlChars(row.displayName);
     try {
-      const { note } = await runClaudeExtAction({
+      const result = await runClaudeExtAction({
         scope,
         key: `skill-state:${row.name}`,
         run: () => api.setClaudeExtSkillState(scope, row.name, { state, scope: row.stateScope }),
       });
-      if (note) toast.warning(`${shownName}: something is left to do`, { description: escapeFreeText(note) });
+      const stack = await stackSwitchNote(result, context);
+      const parts = [stack, result.note ? escapeFreeText(result.note) : null].filter((p) => p !== null);
+      if (stack) toast.warning(`${shownName} was switched to “${stateLabel(state)}”, but not yet on every account`, { description: parts.join(" "), duration: Infinity });
+      else if (result.note) toast.warning(`${shownName}: something is left to do`, { description: parts.join(" ") });
     } catch (e) {
-      toastFailure(`Couldn't switch ${shownName} to “${stateLabel(state)}”`, e);
+      // "Cancel" to what the stack's other accounts would lose: nothing was changed, as the user chose.
+      if (!isClaudeExtDeclined(e)) toastFailure(`Couldn't switch ${shownName} to “${stateLabel(state)}”`, e);
     }
     // Until the list says it itself, or it would jump back to the old state for a moment.
     await reload();
@@ -99,7 +134,7 @@ export function SkillRowView({ row, state, saving, blocked, highlighted, onState
   const description = escapeFreeText(row.description);
   const canSwitch = row.actions.includes("set-state");
   const path = row.actions.includes("open") ? row.path : null;
-  const under = canSwitch ? SWITCH_PLACE[row.stateScope] : (LOCKED_REASON[row.source] ?? "This skill can't be switched here.");
+  const under = canSwitch ? SWITCH_PLACE[row.stateScope] : lockedReason(row);
   const items: SegmentedItem[] = STATES.map((s) => ({ value: s.value, label: s.label, title: s.title, testId: `claude-ext-skills-state-${row.name}-${s.value}` }));
   return (
     <li
@@ -191,7 +226,9 @@ function FileProblemNotice({ problem }: { problem: ExtFileProblem }) {
       <p>
         {problem.code === "ext-settings-symlink"
           ? "This settings file is a link, which Agetor does not follow. Switches kept in it are not shown."
-          : "This settings file could not be read. Switches kept in it are not shown."}
+          : problem.code === "ext-settings-unknown-location"
+            ? "Agetor could not tell where Claude keeps “Only me, this repository” for this task. Switches kept there may not be shown."
+            : "This settings file could not be read. Switches kept in it are not shown."}
       </p>
       <p className="break-all font-mono text-2xs">{escapeControlChars(problem.path)}</p>
     </Notice>
@@ -202,7 +239,7 @@ function FileProblemNotice({ problem }: { problem: ExtFileProblem }) {
 export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabProps) {
   const read = useClaudeExtRead(scope, "skills", api.listClaudeExtSkills);
   const state = useClaudeExt();
-  const { stateOf, choose } = useSkillSwitches(scope, read.reload);
+  const { stateOf, choose } = useSkillSwitches(scope, read.reload, read.data?.context ?? null);
   const [mode, setMode] = useState<"list" | "create" | "import">("list");
   const [query, setQuery] = useState("");
   const [focused, setFocused] = useState<{ name: string } | null>(null);
@@ -216,7 +253,7 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
   const context = data?.context ?? null;
   const blocked = overview?.supported === false;
   const reloading = isClaudeExtBusy(state, scope, SKILLS_RELOAD_KEY);
-  const importing = skillImportProgress(state, scope);
+  const importing = useSkillImportProgress(scope);
   const skills = data?.skills ?? [];
   const shown = filterSkills(skills, query);
   const projectNote = context ? PROJECT_ACCESS_NOTE[context.project] : null;
@@ -257,7 +294,7 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
       const done = await runClaudeExtAction({ scope, key: SKILLS_RELOAD_KEY, run: () => api.reloadClaudeExtSkills(scope) });
       toast.success(`Claude has ${done.count} ${done.count === 1 ? "skill" : "skills"}`, { description: leftToDo(done) });
     } catch (e) {
-      toastFailure("Couldn't reload the skills", e);
+      if (!isClaudeExtDeclined(e)) toastFailure("Couldn't reload the skills", e);
     }
   }
 

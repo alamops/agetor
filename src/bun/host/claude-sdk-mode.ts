@@ -879,12 +879,16 @@ class ClaudeSdkSession {
   async request(op: ClaudeExtOp, args: unknown): Promise<unknown> {
     const q = this.q;
     if (!q || this.finished || this.stopRequested) throw new ExtOpError("no-session", "the session is ending");
+    // Counted as work: the core may have stopped waiting, but Claude is still changing the session, which must not end under it.
+    this.extRequests += 1;
     try {
       return await runClaudeExtOp(q, op, args, this.ext);
     } catch (e) {
       // Whatever Claude said while the session was being closed, the reason is that it was closed.
       if (this.finished || this.stopRequested) throw new ExtOpError("no-session", "the session ended before it answered");
       throw e;
+    } finally {
+      this.extRequests -= 1;
     }
   }
 
@@ -1037,11 +1041,14 @@ class ClaudeSdkSession {
     while (this.state !== "idle" && !this.finished && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
   }
 
+  /** Requests of the core's extensions manager that Claude has not answered yet (`request`). */
+  private extRequests = 0;
+
   isBusy(): boolean {
     if (this.finished) return false;
     if (!this.ready) return true; // starting
     const live = this.tasks.some((t) => !t.ambient);
-    return this.asks.size > 0 || this.state !== "idle" || this.outstanding.size > 0 || live || this.wakeups.ids.length > 0;
+    return this.asks.size > 0 || this.state !== "idle" || this.outstanding.size > 0 || live || this.wakeups.ids.length > 0 || this.extRequests > 0;
   }
 
   /** May a `stop` with `ifIdle` end this session now: nothing `isBusy` counts, and no background task at all, an ambient one

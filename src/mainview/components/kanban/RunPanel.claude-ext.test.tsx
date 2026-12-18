@@ -6,7 +6,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MANAGER_SLASH_COMMANDS } from "../../../shared/claude-ext.ts";
 import { CLAUDE_LINK_LABEL_CONTINUE, CLAUDE_LINK_LABEL_DECLINE } from "../../../shared/tmux-choice-class.ts";
 import type { AvailableCommand } from "../../../shared/types.ts";
-import { BacklogTray, TmuxPromptCard, claudeExtensionsOf, composerEnterAction, managerSlashOf, withManagerCommands } from "./RunPanel.tsx";
+import {
+  BacklogTray,
+  TmuxPromptCard,
+  capabilitiesTaskOf,
+  claudeExtensionsOf,
+  composerEnterAction,
+  enterManagerSlash,
+  holdSlashRouting,
+  managerSlashOf,
+  ownCommandNames,
+  routeManagerSlash,
+  shownServerNames,
+  withManagerCommands,
+} from "./RunPanel.tsx";
 
 const harnesses = [{ id: "claude-code", kind: "claude-code" as const }, { id: "work", kind: "claude-code" as const }, { id: "codex", kind: "codex" as const }];
 
@@ -33,28 +46,42 @@ describe("claudeExtensionsOf", () => {
   });
 });
 
+describe("capabilitiesTaskOf", () => {
+  const two = [{ name: "api" }, { name: "web" }] as unknown as NonNullable<Parameters<typeof capabilitiesTaskOf>[0]["repositories"]>;
+  test("a Claude task with several repositories is named, also one left with one repository", () => {
+    expect(capabilitiesTaskOf({ id: "t1", repositories: two }, "claude-code")).toBe("t1");
+    expect(capabilitiesTaskOf({ id: "t1", multiRepo: true, repositories: two.slice(0, 1) }, "claude-code")).toBe("t1");
+  });
+  test("a task with one repository, and another agent's task with several, are not", () => {
+    expect(capabilitiesTaskOf({ id: "t1" }, "claude-code")).toBeNull();
+    expect(capabilitiesTaskOf({ id: "t1", multiRepo: false, repositories: two }, "claude-code")).toBeNull();
+    expect(capabilitiesTaskOf({ id: "t1", repositories: two }, "codex")).toBeNull();
+    expect(capabilitiesTaskOf({ id: "t1", multiRepo: true, repositories: two }, "cursor")).toBeNull();
+  });
+});
+
 describe("managerSlashOf", () => {
   test("a bare manager command of a Claude task, with what it asks for", () => {
-    expect(managerSlashOf("yes", " /mcp ", [])).toEqual({ tab: "servers" });
-    expect(managerSlashOf("yes", "/reload-plugins", [])).toEqual({ tab: "plugins", intent: "reload" });
+    expect(managerSlashOf("yes", " /mcp ", [], null)).toEqual({ tab: "servers" });
+    expect(managerSlashOf("yes", "/reload-plugins", [], null)).toEqual({ tab: "plugins", intent: "reload" });
   });
 
   test("another agent's task sends the text", () => {
-    expect(managerSlashOf("no", "/mcp", [])).toBeNull();
+    expect(managerSlashOf("no", "/mcp", [], null)).toBeNull();
   });
 
   test("while the account is not known a manager command waits, and only that", () => {
     const image = { path: "/tmp/a.png", isDirectory: false };
-    expect(managerSlashOf("loading", "/mcp", [])).toBe("wait");
-    expect(managerSlashOf("loading", "/mcp", [image])).toBeNull();
-    expect(managerSlashOf("loading", "fix the build", [])).toBeNull();
+    expect(managerSlashOf("loading", "/mcp", [], null)).toBe("wait");
+    expect(managerSlashOf("loading", "/mcp", [image], null)).toBeNull();
+    expect(managerSlashOf("loading", "fix the build", [], null)).toBeNull();
   });
 
   test("a message with a file, or with more than the command, is a message", () => {
-    expect(managerSlashOf("yes", "/mcp", [{ path: "/tmp/a.png", isDirectory: false }])).toBeNull();
-    expect(managerSlashOf("yes", "/mcp\nand then fix the build", [])).toBeNull();
-    expect(managerSlashOf("yes", "what does /mcp do", [])).toBeNull();
-    expect(managerSlashOf("yes", "/code-review", [])).toBeNull();
+    expect(managerSlashOf("yes", "/mcp", [{ path: "/tmp/a.png", isDirectory: false }], null)).toBeNull();
+    expect(managerSlashOf("yes", "/mcp\nand then fix the build", [], null)).toBeNull();
+    expect(managerSlashOf("yes", "what does /mcp do", [], null)).toBeNull();
+    expect(managerSlashOf("yes", "/code-review", [], null)).toBeNull();
   });
 });
 
@@ -76,16 +103,208 @@ describe("composerEnterAction", () => {
   });
 });
 
-describe("withManagerCommands", () => {
-  test("offers every manager command once, and keeps the agent's own", () => {
-    const own: AvailableCommand[] = [
-      { name: "/review", description: "Review", source: "builtin", kind: "command" },
-      { name: "/mcp", description: "Another one", source: "project", kind: "command" },
-    ];
-    const names = withManagerCommands(own).map((c) => c.name);
-    expect(names).toEqual([...MANAGER_SLASH_COMMANDS.map((c) => c.name), "/review"]);
-    // Each row really opens the manager: none of them may go to Claude.
-    for (const c of MANAGER_SLASH_COMMANDS) expect(managerSlashOf("yes", `${c.name} `, [])).not.toBeNull();
+describe("a sentence that starts with a manager command", () => {
+  // A message about the command, not the command: it goes to Claude as it was typed, like any other message.
+  const sentences = ["/login keeps failing, can you look at why?", "/status of the build is red, fix it", "/mcp servers will not start since the update"];
+  test("is a message", () => {
+    for (const text of sentences) {
+      expect(managerSlashOf("yes", text, [], null)).toBeNull();
+      expect(composerEnterAction({ manager: managerSlashOf("yes", text, [], null), canSend: true, modalPending: false, archived: false })).toBe("send");
+    }
+  });
+
+  test("is sent without reading the command list, and the bare command still opens the manager", async () => {
+    let reads = 0;
+    const readOwn = async () => {
+      reads++;
+      return [];
+    };
+    for (const text of sentences) expect(await routeManagerSlash("yes", text, [], readOwn)).toBeNull();
+    expect(reads).toBe(0);
+    expect(await routeManagerSlash("yes", "/login", [], readOwn)).toEqual({ tab: "account", intent: "login" });
+    expect(reads).toBe(1);
+  });
+});
+
+describe("a claude.ai connector's name", () => {
+  const noOwn = async () => [];
+  const servers = (names: string[] | null | Error) => {
+    const read = { count: 0 };
+    const fn = async () => {
+      read.count++;
+      if (names instanceof Error) throw names;
+      return names;
+    };
+    return { read, fn };
+  };
+
+  test("opens Servers when the task's list, read when it is sent, has that connector; a sentence after claude.ai is sent as text", async () => {
+    const list = servers(["claude.ai Example Drive", "docs"]);
+    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], noOwn, list.fn))
+      .toEqual({ tab: "servers", focus: "claude.ai Example Drive", intent: "reconnect" });
+    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai keeps failing", [], noOwn, list.fn)).toBeNull();
+    // Each decision read the list then.
+    expect(list.read.count).toBe(2);
+  });
+
+  test("the Send button and the saved messages show what the last list read for the task says, and any name before one", () => {
+    const drive = "/mcp reconnect claude.ai Example Drive";
+    const read = { taskId: "t1", names: ["claude.ai Example Drive"] };
+    expect(managerSlashOf("yes", drive, [], null, shownServerNames(read, "t1"))).toEqual({ tab: "servers", focus: "claude.ai Example Drive", intent: "reconnect" });
+    expect(managerSlashOf("yes", "/mcp reconnect claude.ai keeps failing", [], null, shownServerNames(read, "t1"))).toBeNull();
+    // No list read for this task yet, or only another task's: the name may be a connector, and a press reads the list.
+    for (const none of [null, { taskId: "t2", names: [] }]) {
+      expect(managerSlashOf("yes", drive, [], null, shownServerNames(none, "t1"))).toEqual({ tab: "servers", focus: "claude.ai Example Drive", intent: "reconnect" });
+    }
+  });
+
+  test("Enter opens the manager with it where nothing can be sent, before any list was read and after an old one", () => {
+    const states = [{ canSend: false, modalPending: false }, { canSend: true, modalPending: true }, { canSend: false, modalPending: true }];
+    expect(states.length).toBe(3);
+    for (const state of states) {
+      expect(composerEnterAction({ ...state, archived: false, manager: enterManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], null) })).toBe("manager");
+    }
+    // A command of the person's own is still a message, saved where it cannot be sent.
+    const own = new Set(["/mcp"]);
+    expect(composerEnterAction({ canSend: false, modalPending: false, archived: false, manager: enterManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], own) })).toBe("save");
+  });
+
+  test("a saved one opens the manager where nothing can be sent, before any list was read", () => {
+    const html = renderToStaticMarkup(
+      <BacklogTray
+        items={[{ id: "a", text: "/mcp reconnect claude.ai Example Drive", references: [], createdAt: 1 } as unknown as Parameters<typeof BacklogTray>[0]["items"][number]]}
+        canSend={false}
+        busy={false}
+        readOnly={false}
+        startingFolder="/repos/shop"
+        opensManager={(m) => {
+          const manager = managerSlashOf("yes", m.text, m.references, null, shownServerNames(null, "t1"));
+          return manager !== null && manager !== "wait";
+        }}
+        onSend={() => {}}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        onMove={() => {}}
+      />,
+    );
+    const open = /<button[^>]*aria-label="Open the extensions manager"[^>]*>/.exec(html)?.[0];
+    expect(open).toBeDefined();
+    expect(open).not.toContain("disabled=");
+  });
+
+  test("without names, the command alone decides: only a name of one word after claude.ai opens the manager", () => {
+    // What a press decides when the list cannot be read (`routeManagerSlash`).
+    expect(managerSlashOf("yes", "/mcp reconnect claude.ai Example Drive", [], null)).toBeNull();
+    expect(managerSlashOf("yes", "/mcp reconnect claude.ai Drive", [], null)).toEqual({ tab: "servers", focus: "claude.ai Drive", intent: "reconnect" });
+  });
+
+  test("a list that cannot be read decides nothing: only a name of one word after claude.ai opens the manager", async () => {
+    for (const failed of [servers(new Error("down")), servers(null)]) {
+      expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], noOwn, failed.fn)).toBeNull();
+      expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Drive", [], noOwn, failed.fn)).toEqual({ tab: "servers", focus: "claude.ai Drive", intent: "reconnect" });
+      expect(failed.read.count).toBe(2);
+    }
+  });
+
+  test("the list is read only when the name decides, and a command of the person's own still wins", async () => {
+    const list = servers(["claude.ai Example Drive"]);
+    expect(await routeManagerSlash("yes", "/mcp", [], noOwn, list.fn)).toEqual({ tab: "servers" });
+    expect(await routeManagerSlash("yes", "/mcp reconnect docs", [], noOwn, list.fn)).toEqual({ tab: "servers", focus: "docs", intent: "reconnect" });
+    expect(await routeManagerSlash("yes", "/mcp keeps failing", [], noOwn, list.fn)).toBeNull();
+    expect(list.read.count).toBe(0);
+    const own = async (): Promise<AvailableCommand[]> => [{ name: "/mcp", description: "Mine", source: "user", kind: "command" }];
+    expect(await routeManagerSlash("yes", "/mcp reconnect claude.ai Example Drive", [], own, list.fn)).toBeNull();
+    expect(await routeManagerSlash("loading", "/mcp reconnect claude.ai Example Drive", [], noOwn, list.fn)).toBe("wait");
+    expect(await routeManagerSlash("no", "/mcp reconnect claude.ai Example Drive", [], noOwn, list.fn)).toBeNull();
+  });
+});
+
+describe("the routing of a manager command", () => {
+  test("holds a second press of its task, and not a press of the task shown next", () => {
+    const held = new Set<string>();
+    const first = holdSlashRouting(held, "a");
+    expect(first).not.toBeNull();
+    expect(holdSlashRouting(held, "a")).toBeNull();
+    const other = holdSlashRouting(held, "b");
+    expect(other).not.toBeNull();
+    // The first task's read ends while the other's is under way: the other's stays held.
+    first!();
+    expect(holdSlashRouting(held, "b")).toBeNull();
+    expect(holdSlashRouting(held, "a")).not.toBeNull();
+    other!();
+    expect([...held]).toEqual(["a"]);
+  });
+});
+
+describe("a command of the person's own with a manager command's name", () => {
+  const mine = (name: string, source: AvailableCommand["source"], kind: AvailableCommand["kind"] = "command"): AvailableCommand =>
+    ({ name, description: "Mine", source, kind });
+
+  test("a user, project or plugin row counts, a built-in one does not", () => {
+    const own = ownCommandNames([mine("/status", "user"), mine("/hooks", "project", "skill"), mine("/p:mcp", "plugin"), mine("/review", "builtin")]);
+    expect([...own].sort()).toEqual(["/hooks", "/p:mcp", "/status"]);
+  });
+
+  test("is sent to Claude, bare or with arguments; another manager command still opens the manager", () => {
+    const own = ownCommandNames([mine("/mcp", "project"), mine("/status", "user", "skill")]);
+    expect(managerSlashOf("yes", "/mcp", [], own)).toBeNull();
+    expect(managerSlashOf("yes", " /mcp reconnect docs", [], own)).toBeNull();
+    expect(managerSlashOf("yes", "/status", [], own)).toBeNull();
+    expect(managerSlashOf("yes", "/hooks", [], own)).toEqual({ tab: "hooks" });
+    // While the account is not known, a command of its own is not waited for either.
+    expect(managerSlashOf("loading", "/mcp", [], own)).toBeNull();
+  });
+
+  test("takes the manager's row in the / list", () => {
+    const own = [mine("/review", "builtin"), mine("/mcp", "project")];
+    const rows = withManagerCommands(own);
+    expect(rows.map((c) => c.name)).toEqual([...MANAGER_SLASH_COMMANDS.filter((c) => c.name !== "/mcp").map((c) => c.name), "/review", "/mcp"]);
+    expect(rows.filter((c) => c.name === "/mcp")).toEqual([own[1]!]);
+    // Every manager row left really opens the manager: none of them may go to Claude.
+    const shown = ownCommandNames(own);
+    for (const c of MANAGER_SLASH_COMMANDS.filter((m) => !shown.has(m.name))) expect(managerSlashOf("yes", `${c.name} `, [], shown)).not.toBeNull();
+  });
+
+  test("an agent's built-in row of the same name does not take the manager's place", () => {
+    const rows = withManagerCommands([{ ...mine("/status", "builtin"), description: "Agent's" }]).filter((c) => c.name === "/status");
+    expect(rows).toEqual([MANAGER_SLASH_COMMANDS.find((c) => c.name === "/status")!]);
+  });
+
+  test("is decided on the list read when it is sent: own, not own, not readable, and not asked while the account is unknown", async () => {
+    const list = (rows: AvailableCommand[] | null) => async () => rows;
+    expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/mcp", "user")]))).toBeNull();
+    expect(await routeManagerSlash("yes", "/mcp reconnect docs", [], list([mine("/mcp", "user")]))).toBeNull();
+    expect(await routeManagerSlash("yes", "/mcp", [], list([mine("/other", "user")]))).toEqual({ tab: "servers" });
+    // A list that could not be read says nothing of the person's commands: the manager command means what it always did.
+    expect(await routeManagerSlash("yes", "/mcp", [], list(null))).toEqual({ tab: "servers" });
+    expect(await routeManagerSlash("yes", "/mcp", [], () => Promise.reject(new Error("down")))).toEqual({ tab: "servers" });
+    let asked = false;
+    const ask = async () => {
+      asked = true;
+      return [];
+    };
+    expect(await routeManagerSlash("loading", "/mcp", [], ask)).toBe("wait");
+    expect(await routeManagerSlash("no", "/mcp", [], ask)).toBeNull();
+    expect(asked).toBe(false);
+  });
+
+  test("a saved one in the tray is offered as a message", () => {
+    const html = renderToStaticMarkup(
+      <BacklogTray
+        items={[{ id: "a", text: "/mcp", references: [], createdAt: 1 } as unknown as Parameters<typeof BacklogTray>[0]["items"][number]]}
+        canSend
+        busy={false}
+        readOnly={false}
+        startingFolder="/repos/shop"
+        opensManager={(m) => managerSlashOf("yes", m.text, m.references, ownCommandNames([mine("/mcp", "project")])) !== null}
+        onSend={() => {}}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        onMove={() => {}}
+      />,
+    );
+    expect(html).not.toContain('aria-label="Open the extensions manager"');
+    expect(html).toContain('aria-label="Send now"');
   });
 });
 
@@ -105,6 +324,28 @@ describe("the link card", () => {
     expect(html).toContain(CLAUDE_LINK_LABEL_CONTINUE);
   });
 
+  test("says once which host the button opens, outside the box the server's words fill", () => {
+    const long = "Sign in at https://accounts.example.com/ ".repeat(50);
+    const html = card(`docs asks you to open a link\n${long}\nhttps://evil.example/go`, [CLAUDE_LINK_LABEL_CONTINUE, CLAUDE_LINK_LABEL_DECLINE]);
+    expect(html.split('data-testid="claude-link-host"').length - 1).toBe(1);
+    expect(html.split("evil.example").length - 1).toBe(2); // the box's last line, and the host beside the button
+    const host = /<span[^>]*data-testid="claude-link-host"[^>]*>(.*?)<\/span><\/span>/.exec(html)?.[1];
+    expect(host).toContain("evil.example");
+    // After the text box, beside the buttons, and not inside it.
+    expect(html.indexOf('data-testid="claude-link-host"')).toBeGreaterThan(html.indexOf("</pre>"));
+  });
+
+  test("an address with a user name in it is not offered, and the card says why", () => {
+    const html = card("docs asks you to open a link\nhttps://accounts.example.com@evil.example/go", [CLAUDE_LINK_LABEL_CONTINUE, CLAUDE_LINK_LABEL_DECLINE]);
+    expect(html).not.toContain('data-testid="claude-link-open"');
+    expect(html).not.toContain('data-testid="claude-link-copy"');
+    expect(html.split('data-testid="claude-link-refused"').length - 1).toBe(1);
+    expect(html.split("user name or a password").length - 1).toBe(1);
+    expect(html).not.toContain('data-testid="claude-link-host"');
+    // The card's own answers are still there.
+    expect(html).toContain(CLAUDE_LINK_LABEL_DECLINE);
+  });
+
   test("an ordinary permission card that ends in an address gets neither", () => {
     expect(card("Fetch this?\nhttps://example.com", ["Yes", "No"])).not.toContain("claude-link-");
   });
@@ -120,7 +361,7 @@ describe("a saved manager command", () => {
         busy={false}
         readOnly={false}
         startingFolder="/repos/shop"
-        opensManager={(m) => managerSlashOf("yes", m.text, m.references) !== null}
+        opensManager={(m) => managerSlashOf("yes", m.text, m.references, null) !== null}
         onSend={() => {}}
         onEdit={() => {}}
         onDelete={() => {}}

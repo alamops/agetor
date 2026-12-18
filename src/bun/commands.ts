@@ -2,7 +2,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { findAtTokens } from "../shared/at-refs.ts";
 import type { AgentKind, AvailableCommand, AvailableExtension, EntrySource } from "../shared/types.ts";
-import { resolveTrustKey } from "./claude-trust.ts";
+import { lookupRepoRoots, resolveTrustKey } from "./claude-trust.ts";
+import { realSettingsFoldersDeps, settingsFoldersOf, type SettingsFolders } from "./claude-ext/settings-files.ts";
 import {
   discoveryFs,
   markdownTree,
@@ -388,11 +389,11 @@ const REPO_KEY_MAX_ENTRIES = 256;
  * the running lookup. A lookup that answers null or throws is not kept: the
  * caller gets null and the next request asks again.
  */
-export function createRepoKeyCache(
-  lookup: (dir: string) => Promise<string | null>,
+export function createRepoKeyCache<T = string>(
+  lookup: (dir: string) => Promise<T | null>,
   now: () => number = Date.now,
-): (dir: string) => Promise<string | null> {
-  const entries = new Map<string, { expiresAt: number; key: Promise<string | null> }>();
+): (dir: string) => Promise<T | null> {
+  const entries = new Map<string, { expiresAt: number; key: Promise<T | null> }>();
   return (dir) => {
     const hit = entries.get(dir);
     if (hit && now() < hit.expiresAt) return hit.key;
@@ -414,9 +415,22 @@ export function createRepoKeyCache(
  */
 const claudeRepoKey = createRepoKeyCache(resolveTrustKey);
 
+/**
+ * Where Claude reads the settings of a session in a folder (`settingsFoldersOf`). Null when that could not be told: an
+ * answer with no place for "Only me" is not kept, so the next request asks again.
+ */
+const claudeSettingsFolders = createRepoKeyCache<SettingsFolders>(async (dir) => {
+  const folders = await settingsFoldersOf(dir, false, realSettingsFoldersDeps(lookupRepoRoots));
+  return folders.local === null ? null : folders;
+});
+
+const PROJECT_SETTINGS = ".claude/settings.json";
+const LOCAL_SETTINGS = ".claude/settings.local.json";
+const isClaudeSettingsPath = (rel: string): boolean => rel === PROJECT_SETTINGS || rel === LOCAL_SETTINGS;
+
 /** A main checkout's own local settings, which Claude reads for its worktrees as well. */
 function localSettingsPath(repo: string): string {
-  return path.join(repo, ".claude", "settings.local.json");
+  return path.join(repo, LOCAL_SETTINGS);
 }
 
 /** CLAUDE_CONFIG_DIR as a spawned claude sees it — the shared resolver that
@@ -496,16 +510,18 @@ function userSelectors(opts: DiscoveryOpts): DiscoverySelector[] {
 }
 
 /** Project-level files each kind's parsers read from the live project tree —
- *  the same set `CAPABILITY_READ_PATTERNS` lists for a git ref. */
-function projectSelectors(agent: AgentKind, root: string): DiscoverySelector[] {
+ *  the same set `CAPABILITY_READ_PATTERNS` lists for a git ref. Claude's two
+ *  settings files are the session folder's (`workdir`), which in a sub-folder
+ *  of a repository is not its top level. */
+function projectSelectors(agent: AgentKind, root: string, workdir: string): DiscoverySelector[] {
   const at = (rel: string) => path.join(root, rel);
   switch (agent) {
     case "claude-code":
       return [
         markdownTree(at(".claude/commands")),
         skillsDir(at(".claude/skills")),
-        singleFile(at(".claude/settings.json")),
-        singleFile(at(".claude/settings.local.json")),
+        singleFile(path.join(workdir, PROJECT_SETTINGS)),
+        singleFile(path.join(workdir, LOCAL_SETTINGS)),
         singleFile(at(".mcp.json")),
       ];
     case "codex":
@@ -564,26 +580,37 @@ function pluginSelectors(active: ActivePlugin[]): DiscoverySelector[] {
 async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   const dfs = discoveryFs();
   const isClaude = opts.agent === "claude-code";
-  const [topLevel, repoKey] = opts.workdir
-    ? await Promise.all([repoRoot(opts.workdir), isClaude ? claudeRepoKey(opts.workdir) : null])
-    : [null, null];
-  const root = topLevel ?? (opts.workdir || null);
+  const atRef = !!opts.branch?.trim();
+  const workdir = opts.workdir || null;
+  const [topLevel, repoKey, folders] = workdir
+    ? await Promise.all([repoRoot(workdir), isClaude ? claudeRepoKey(workdir) : null, isClaude && !atRef ? claudeSettingsFolders(workdir) : null])
+    : [null, null, null];
+  const root = topLevel ?? workdir;
   // Claude files a worktree's state under its source repository; the folder's
   // own paths stay as keys, and are all there is when the lookup failed.
-  const claudeKeys = isClaude ? [...new Set([repoKey, root, opts.workdir].filter((k): k is string => !!k))] : [];
-  const liveViaFs = dfs.disclaimed && root != null && !opts.branch?.trim();
+  const claudeKeys = isClaude ? [...new Set([repoKey, root, workdir].filter((k): k is string => !!k))] : [];
+  const liveViaFs = dfs.disclaimed && root != null && !atRef;
+  // The main checkout's local file is read for the session only where Claude keeps "Only me" there. A ref is a worktree not
+  // cut yet: its local file is the main checkout's, as Claude reads it from a worktree on macOS and Linux.
+  const mainLocal = !isClaude ? null
+    : atRef ? (repoKey ? localSettingsPath(repoKey) : null)
+    : folders && folders.ownLocal !== null && folders.local !== null ? localSettingsPath(folders.local) : null;
   const selectors = [
     ...userSelectors(opts),
-    ...(repoKey ? [singleFile(localSettingsPath(repoKey))] : []),
-    ...(liveViaFs ? projectSelectors(opts.agent, root!) : []),
+    ...(mainLocal ? [singleFile(mainLocal)] : []),
+    ...(liveViaFs ? projectSelectors(opts.agent, root!, workdir!) : []),
   ];
-  const [reader, claudeJson, otherProject] = await Promise.all([
+  const inSubFolder = isClaude && !atRef && !liveViaFs && workdir !== null && root !== null && path.resolve(workdir) !== path.resolve(root);
+  const [reader, claudeJson, otherProject, subFolderTree] = await Promise.all([
     dfs.load(selectors),
     isClaude ? dfs.readJsonCached(claudeJsonPath(opts)) : Promise.resolve(null),
     liveViaFs ? Promise.resolve(null) : resolveProjectTree(opts.branch, root, opts.projectTreeLoader),
+    // A session in a sub-folder of a repository reads the settings of that folder, not of the top level.
+    inSubFolder ? (opts.projectTreeLoader ? opts.projectTreeLoader(workdir!, isClaudeSettingsPath) : Promise.resolve(diskProjectTree(workdir!))) : null,
   ]);
   const projectTree = liveViaFs ? reader.tree(root!) : otherProject;
-  const active = isClaude ? resolveActivePlugins(opts, { projectTree, reader, claudeJson, claudeKeys, repoKey }) : [];
+  const settings: ClaudeSettings = { tree: liveViaFs ? reader.tree(workdir!) : subFolderTree ?? projectTree, mainLocal };
+  const active = isClaude ? resolveActivePlugins(opts, { projectTree, reader, claudeJson, claudeKeys, settings }) : [];
   const pluginReader = active.length > 0 ? await dfs.load(pluginSelectors(active)) : reader;
   const named = active.flatMap((p) => manifestServerFiles(p, pluginReader));
   const pluginServerReader = named.length > 0 ? await dfs.load(named.map(singleFile)) : pluginReader;
@@ -932,25 +959,35 @@ interface ActivePlugin {
   source: "user" | "project";
 }
 
+/**
+ * The project settings files Claude reads for a session, as `settingsFoldersOf` finds them: the session folder's own two, and
+ * the main checkout's local file when Claude keeps "Only me" there.
+ */
+interface ClaudeSettings {
+  /** The session folder's tree: its `.claude/settings.json` and `.claude/settings.local.json`. A ref's top level for a worktree to be cut. */
+  tree: ProjectTree | null;
+  /** The main checkout's `settings.local.json`, on disk, when Claude reads it for this session; it wins over the folder's own. */
+  mainLocal: string | null;
+}
+
 /** What `prepareDiscovery` has in hand when it resolves the active plugins. */
 interface PluginSources extends Pick<DiscoveryData, "projectTree" | "reader" | "claudeJson" | "claudeKeys"> {
-  /** The main checkout, or null when the lookup failed. */
-  repoKey: string | null;
+  settings: ClaudeSettings;
 }
 
 /**
  * Merge the `enabledPlugins` maps claude-code consults, lowest-precedence
- * first: `.claude.json`, then user settings, then project `settings.json`, then
- * the main checkout's `settings.local.json` (Claude reads it in a worktree too;
- * it is untracked, so it comes from disk in ref mode as well), then the
- * project's own `settings.local.json` (later writes win). Keys are
+ * first: `.claude.json`, then user settings, then the session folder's
+ * `settings.json` and `settings.local.json`, then the main checkout's
+ * `settings.local.json` when Claude keeps "Only me" there (`settingsFoldersOf`;
+ * it is untracked, so it comes from disk in ref mode as well). Later writes win. Keys are
  * `name@marketplace`; values are booleans. A plugin absent from every map is treated as enabled (claude
  * adds an explicit `true` on install, so "absent" means "no opinion recorded"),
  * but an explicit `false` at any scope hides it.
  *
  * User settings are machine-local and always read from disk (through the
  * discovery filesystem, so in a disclaimed child while that switch is on). Project
- * settings go through `projectTree` (live disk, or a git ref's committed
+ * settings go through the session folder's tree (live disk, or a git ref's committed
  * tree — see `resolveProjectTree`) so the enabled-plugin view matches
  * whichever tree the rest of project discovery is reading. The two project
  * `settings.json`/`settings.local.json` reads deliberately bypass
@@ -961,7 +998,7 @@ interface PluginSources extends Pick<DiscoveryData, "projectTree" | "reader" | "
  */
 function readEnabledPlugins(
   opts: { harnessHome?: string | null; harnessEnv?: Record<string, string> | null },
-  { projectTree, reader, claudeJson, repoKey }: PluginSources,
+  { reader, claudeJson, settings }: PluginSources,
 ): Map<string, boolean> {
   const merged = new Map<string, boolean>();
   const apply = (ep: unknown) => {
@@ -978,9 +1015,9 @@ function readEnabledPlugins(
   // its enabled/disabled plugin map from the wrong file.
   const userSettingsPath = path.join(claudeConfigDir(opts), "settings.json");
   apply(reader.json(userSettingsPath, { cached: true })?.enabledPlugins);
-  apply(safeParseJson(projectTree?.read(".claude/settings.json") ?? null)?.enabledPlugins);
-  if (repoKey) apply(reader.json(localSettingsPath(repoKey))?.enabledPlugins);
-  apply(safeParseJson(projectTree?.read(".claude/settings.local.json") ?? null)?.enabledPlugins);
+  apply(safeParseJson(settings.tree?.read(PROJECT_SETTINGS) ?? null)?.enabledPlugins);
+  apply(safeParseJson(settings.tree?.read(LOCAL_SETTINGS) ?? null)?.enabledPlugins);
+  if (settings.mainLocal) apply(reader.json(settings.mainLocal)?.enabledPlugins);
   return merged;
 }
 
@@ -1160,6 +1197,18 @@ interface DiscoveryOpts {
    * the working tree.
    */
   projectTreeLoader?: ProjectTreeLoader;
+  /**
+   * claude-code only: the folder the session runs in when it is not `workdir`. A task with several repositories starts Claude
+   * at its workspace root, where no repository's own servers, plugins, settings or commands are loaded; each repository's
+   * skills are, when Claude works in it. Null or absent: the session runs in `workdir`.
+   */
+  sessionRoot?: string | null;
+}
+
+/** The folder a Claude session of these options runs in, when it is another one than `workdir`; null otherwise. */
+function separateSessionRoot(opts: DiscoveryOpts): string | null {
+  if (opts.agent !== "claude-code" || !opts.sessionRoot || !opts.workdir) return null;
+  return path.resolve(opts.sessionRoot) === path.resolve(opts.workdir) ? null : opts.sessionRoot;
 }
 
 /**
@@ -1277,6 +1326,11 @@ function dedupeAndSortExtensions(all: AvailableExtension[]): AvailableExtension[
   );
 }
 
+/** A skill's row of the Extensions picker, from its row of the `/` list. */
+function skillExtension(c: AvailableCommand): AvailableExtension {
+  return { name: c.name.replace(/^\//, ""), insert: c.name, description: c.description, source: c.source, kind: "skill" as const };
+}
+
 /**
  * Combined discovery for the prompt UI: slash commands/skills (for the `/`
  * autocomplete) and MCP/skill/plugin extensions (for the picker) in a single
@@ -1295,21 +1349,29 @@ export async function listAgentCapabilities(opts: DiscoveryOpts): Promise<{
   commands: AvailableCommand[];
   extensions: AvailableExtension[];
 }> {
+  const sessionRoot = separateSessionRoot(opts);
+  if (sessionRoot !== null) {
+    // What the session at the workspace root loads: the account's, and the root folder's own (it is no repository, so it has
+    // no branch to read). Of the repository only its skills, which Claude finds as it works in that folder.
+    // The caller's loader reads it too: for a command-line caller the core never reads a folder in its own process (D24).
+    const atRoot = await listAgentCapabilities({ ...opts, workdir: sessionRoot, sessionRoot: null, branch: null });
+    const taken = new Set(atRoot.commands.map((c) => c.name));
+    // Read as any other project tree, through the caller's loader.
+    const inRepository = { ...opts, sessionRoot: null };
+    const skills = (await listAvailableCommands(inRepository, { data: await prepareDiscovery(inRepository) }))
+      .filter((c) => c.kind === "skill" && c.source === "project" && !taken.has(c.name));
+    return {
+      commands: [...atRoot.commands, ...skills],
+      extensions: dedupeAndSortExtensions([...atRoot.extensions, ...skills.map(skillExtension)]),
+    };
+  }
   // Resolve repo root + project tree + active plugins and read every file once
   // (`prepareDiscovery`), then thread that into the command and extension
   // passes so neither re-reads settings/installed_plugins or re-resolves the
   // ref/disk tree. repoRoot is memoized.
   const data = await prepareDiscovery(opts);
   const commands = await listAvailableCommands(opts, { data });
-  const skillExts: AvailableExtension[] = commands
-    .filter((c) => c.kind === "skill")
-    .map((c) => ({
-      name: c.name.replace(/^\//, ""),
-      insert: c.name,
-      description: c.description,
-      source: c.source,
-      kind: "skill" as const,
-    }));
+  const skillExts: AvailableExtension[] = commands.filter((c) => c.kind === "skill").map(skillExtension);
   const extensions = dedupeAndSortExtensions([
     ...skillExts,
     ...discoverMcpAndPluginExtensions(opts, data),

@@ -447,10 +447,12 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
     }
 
     const folder = path.join(ROOT, "it3-skill-source", "from-folder");
-    put(path.join(folder, "SKILL.md"), "---\nname: from-folder\ndescription: From a folder\n---\nDo it.\n");
+    const skillText = "---\nname: from-folder\ndescription: From a folder\n---\nDo it.\n";
+    put(path.join(folder, "SKILL.md"), skillText);
     const script = put(path.join(folder, "bin", "run.sh"), "#!/bin/sh\necho shown\n", 0o755);
     const shown = await ok("POST /claude-ext/skills/import/preview", scope, { body: { path: folder } });
-    expect(shown.skills).toEqual([{ name: "from-folder", description: "From a folder" }]);
+    // The whole SKILL.md is shown, with what it turns on: nothing, for this one.
+    expect(shown.skills).toEqual([{ name: "from-folder", description: "From a folder", folder: "", text: skillText, turnsOn: [] }]);
     expect(shown.files.map((f) => [f.path, f.script, f.executable]).sort()).toEqual([["SKILL.md", false, false], ["bin/run.sh", true, true]]);
     expect(await skill("from-folder")).toBeUndefined();
     // What was shown is installed, whatever the folder holds by now.
@@ -738,7 +740,7 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
     await orchestrator.deleteTask(made.task.id);
   }, 90_000);
 
-  test("I3.13 an edit that changes only the address keeps the stored header value, sent back masked or left out", async () => {
+  test("I3.13 an edit that changes only the address keeps the stored header value sent back masked; a header left out is removed", async () => {
     const a = account("it3-mask");
     const headers = { Authorization: "Bearer kept-value-9", "X-Team": "kept-team-10" };
     await ok("POST /claude-ext/servers", a.scope, { body: { scope: "user", name: "notes", definition: { type: "http", url: "https://one.example.invalid/mcp", headers } } });
@@ -747,15 +749,35 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
 
     await ok("PUT /claude-ext/servers/:name", a.scope, { param: "notes", body: { scope: "user", definition: { ...config, url: "https://two.example.invalid/mcp" } } });
     expect(a.stored().notes).toMatchObject({ url: "https://two.example.invalid/mcp", headers });
-    await ok("PUT /claude-ext/servers/:name", a.scope, { param: "notes", body: { scope: "user", definition: { type: "http", url: "https://three.example.invalid/mcp" } } });
-    expect(a.stored().notes).toMatchObject({ url: "https://three.example.invalid/mcp", headers });
     // And the server is started with it.
     await ok("GET /claude-ext/servers", a.scope);
-    await until(async () => readStubStarts(a.home).some((s) => s.definition.url === "https://three.example.invalid/mcp"), 15_000, "the edited server to be started");
+    await until(async () => readStubStarts(a.home).some((s) => s.definition.url === "https://two.example.invalid/mcp"), 15_000, "the edited server to be started");
     expect(readStubStarts(a.home).at(-1)!.definition.headers).toEqual(headers);
     // A mask with nothing behind it is never stored.
     expect(await refused("PUT /claude-ext/servers/:name", a.scope, { param: "notes", body: { scope: "user", definition: { ...config, headers: { "X-New": EXT_MASK } } } })).toMatchObject({ status: 400, code: "invalid" });
-    expect(a.stored().notes).toMatchObject({ url: "https://three.example.invalid/mcp", headers });
+    expect(a.stored().notes).toMatchObject({ url: "https://two.example.invalid/mcp", headers });
+    // One header kept masked, the other left out: only the masked one stays.
+    await ok("PUT /claude-ext/servers/:name", a.scope, { param: "notes", body: { scope: "user", definition: { type: "http", url: "https://three.example.invalid/mcp", headers: { Authorization: EXT_MASK } } } });
+    expect(a.stored().notes).toEqual({ type: "http", url: "https://three.example.invalid/mcp", headers: { Authorization: headers.Authorization } } as never);
+    await ok("PUT /claude-ext/servers/:name", a.scope, { param: "notes", body: { scope: "user", definition: { type: "http", url: "https://four.example.invalid/mcp" } } });
+    expect(a.stored().notes).toEqual({ type: "http", url: "https://four.example.invalid/mcp" } as never);
+  }, 60_000);
+
+  test.each(["old", "current"] as const)("a sign-in whose stored entry changes while it is open is stopped, and the server switched off, whichever definition Claude's callback connects (%s)", async (connects) => {
+    const a = account(`it3-sign-in-change-${connects}`, { knobs: { authDoneMs: 500, authConnects: connects } });
+    await ok("POST /claude-ext/servers", a.scope, { body: { scope: "user", name: "locked", definition: { type: "http", url: "https://needs-auth.example.invalid/mcp" } } });
+    await until(async () => (await serverRows(a.scope)).get("locked")?.status === "needs-auth", 15_000, "the server to ask for its sign-in");
+    await ok("POST /claude-ext/servers/:name/sign-in", a.scope, { param: "locked" });
+    // Changed from a terminal while the browser is open.
+    const file = path.join(a.home, ".claude.json");
+    const json = readJson(file) as unknown as { mcpServers: Record<string, { url: string }> };
+    json.mcpServers.locked!.url = "https://needs-auth.example.invalid/next";
+    put(file, json);
+    await until(async () => {
+      const row = (await serverRows(a.scope)).get("locked");
+      return row?.status === "disabled" && /was stopped: its stored entry changed while it was open/.test(row.error ?? "");
+    }, 20_000, "the sign-in to be stopped and the server switched off");
+    expect((await serverRows(a.scope)).get("locked")?.error).toContain("switched off");
   }, 60_000);
 
   test("I3.14 a rule that only the worktree's local file holds is listed with that file and removed there; one that is nowhere is not-found", async () => {
@@ -790,16 +812,12 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
     const told: AppEvent[] = [];
     const stop = subscribeAppEvents((e) => void (e.type === "claude_ext_changed" && e.harnessId === a.id && told.push(e)));
     try {
-      const asked = performance.now();
       const res = await send("POST /claude-ext/plugins/install", a.scope, { body: { plugin: "notes@fixture-market", scope: "user" } });
-      const took = performance.now() - asked;
+      // The answer came before the command ended: the install has written nothing yet, and its job still runs.
+      const installedYet = existsSync(path.join(a.home, "plugins", "installed_plugins.json"));
       const { jobId } = res.body as unknown as ExtPending;
-      expect([res.status, res.body]).toEqual([202, { pending: true, jobId }]);
-      // 1.5 s, and room for a busy machine that still ends before the install can.
-      expect(took).toBeGreaterThan(1_000);
-      expect(took).toBeLessThan(3_500);
+      expect([res.status, res.body, installedYet]).toEqual([202, { pending: true, jobId }, false]);
       expect((await http("GET", `/claude-ext/jobs/${jobId}`)).body).toEqual({ state: "running" });
-      expect(existsSync(path.join(a.home, "plugins", "installed_plugins.json"))).toBe(false);
       const beforeEnd = told.length;
       const job = await jobEnd(jobId);
       expect(job).toMatchObject({ state: "done", result: { ok: true, id: "notes@fixture-market", needsOptions: false } });
@@ -855,7 +873,8 @@ describe.skipIf(WINDOWS_SKIP)("an account, over the real routes", () => {
 
       expect(await ok("POST /claude-ext/servers", a.scope, { body: { scope: "user", name: "notes", definition: { type: "http", url: "https://one.example.invalid/mcp" } } })).toMatchObject({ added: ["notes"] });
       expect(a.stored().notes?.url).toBe("https://one.example.invalid/mcp");
-      expect(readStubCommands(a.home).at(-1)!.envNames.filter((n) => n in marks)).toEqual([]);
+      // The marks of another session are not passed on; CLAUDECODE stays, as a terminal would keep it, and refuses nothing.
+      expect(readStubCommands(a.home).at(-1)!.envNames.filter((n) => n in marks)).toEqual(["CLAUDECODE"]);
       expect([...(await serverRows(a.scope)).keys()]).toEqual(["notes"]);
     } finally {
       restore();

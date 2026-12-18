@@ -11,7 +11,7 @@ import { api, ClaudeExtApiError } from "../../lib/api.ts";
 import { ApiTransitError } from "../../lib/net-retry.ts";
 import { __forTest, type ClaudeExtReadState } from "../../lib/claude-ext-store.ts";
 import { HookForm, type HookFormProps } from "./HookForm.tsx";
-import { hooksByEvent, HooksPanel, HooksView, type HooksViewProps } from "./HooksTab.tsx";
+import { allDisabledLine, hookRemoveKey, hooksByEvent, HooksPanel, HooksView, type HooksViewProps } from "./HooksTab.tsx";
 
 const SCOPE = { task: "t1" };
 const context: ExtContext = {
@@ -24,7 +24,7 @@ const hook = (over: Partial<HookRow> = {}): HookRow => ({
 });
 const PLUGIN = hook({ source: "plugin", sourceLabel: "Plugin example", path: null, actions: [], event: "Stop", matcher: "", text: "notify" });
 const data = (over: Partial<HooksResponse> = {}): HooksResponse => ({
-  context, hooks: [hook()], allDisabled: false, policyOnly: null, problems: [],
+  context, hooks: [hook()], allDisabled: false, managedStillRun: null, policyOnly: null, problems: [],
   events: [{ name: "PreToolUse", summary: "Before a tool runs", supportsMatcher: true }, { name: "Stop", summary: "", supportsMatcher: false }], ...over,
 });
 const stored = (over: Partial<ExtSettingsResult> = {}): ExtSettingsResult => ({
@@ -78,6 +78,61 @@ describe("what the tab draws", () => {
     expect(line("managed")).toContain("keeps them from running");
     expect(line("managed")).not.toContain("plugins run");
     expect(line("plugins")).toContain("plugins run");
+  });
+
+  test("hooks switched off: whether the organization's still run is said as Claude counts it", () => {
+    const line = (managedStillRun: number | null) => /data-testid="claude-ext-hooks-all-disabled"[^>]*>.*?<\/div>/.exec(tab({ data: data({ allDisabled: true, managedStillRun }) }))![0];
+    expect(line(0)).toContain("none of them runs");
+    expect(line(2)).toContain("Your hooks are listed here and do not run. 2 of your organization’s hooks still run.");
+    expect(line(2)).not.toContain("none of them");
+    expect(line(1)).toContain("One of your organization’s hooks still runs.");
+    expect(line(null)).toContain("The organization’s may still run.");
+    expect(line(null)).not.toContain("none of them");
+    expect(allDisabledLine(3)).toBe("Hooks are switched off (disableAllHooks). Your hooks are listed here and do not run. 3 of your organization’s hooks still run.");
+  });
+
+  test("a backup account's own hook is set apart, said to be on it only, and has its buttons", () => {
+    const own = hook({ source: "own", sourceLabel: "Only Backup", path: "/backup/settings.json" });
+    const markup = tab({ data: data({ hooks: [own] }) });
+    expect(markup).toContain("What is marked “Only Backup” is in this account’s own settings file. It can be changed or removed here");
+    expect(/<li[^>]*data-source="own"[^>]*>/.exec(markup)![0]).toContain("border-dashed");
+    for (const id of ["claude-ext-hooks-row-edit", "claude-ext-hooks-row-remove"]) expect(has(markup, id)).toBe(true);
+  });
+
+  test("a hook of a file read through a link is read-only and says why", () => {
+    const LINKED = "/repo/.claude/settings.json";
+    const markup = tab({ data: data({ problems: [{ path: LINKED, code: "ext-settings-symlink" }], hooks: [hook({ source: "project", path: LINKED, actions: [] })] }) });
+    expect(markup).toContain('title="Reached through a link: Agetor does not change this file."');
+    expect(has(markup, "claude-ext-hooks-row-edit")).toBe(false);
+  });
+
+  test("the same hook in two files: each button has its own name, with the file's label", () => {
+    const markup = tab({ data: data({ hooks: [hook(), hook({ source: "user", sourceLabel: "All my projects", path: "/acct/settings.json" })] }) });
+    const names = [...markup.matchAll(/aria-label="(Edit [^"]+)"/g)].map((m) => m[1]);
+    expect(names).toEqual([
+      "Edit the PreToolUse hook ./check.sh that matches Bash in Only me, this repository",
+      "Edit the PreToolUse hook ./check.sh that matches Bash in All my projects",
+    ]);
+  });
+
+  test("a row keeps its React key when a row above it goes", () => {
+    const keysOf = (hooks: HookRow[]) => {
+      const found = new Map<string, string>();
+      const walk = (node: unknown): void => {
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (!isValidElement(node)) return;
+        const props = node.props as Record<string, unknown>;
+        const row = props.row as HookRow | undefined;
+        if (row && typeof props.onEdit === "function") found.set(row.text, String(node.key));
+        Object.values(props).forEach(walk);
+      };
+      walk(HooksView({ data: data({ hooks }), editable: true, formFor: null, form: null, busy: () => false, onToggleAdd: () => {}, onEdit: () => {}, onRemove: () => {} }));
+      return found;
+    };
+    const [a, b] = [hook({ text: "a", config: { type: "command", command: "a" } }), hook({ text: "b", config: { type: "command", command: "b" } })];
+    const before = keysOf([a, b]);
+    expect(before.size).toBe(2);
+    expect(keysOf([b]).get("b")).toBe(before.get("b")!);
   });
 
   test("a session from an older build: the list stays, and nothing can be changed", () => {
@@ -212,7 +267,7 @@ describe("the tab at work", () => {
     t.unmount();
   });
 
-  test("a lost answer is not called a change that was not made", async () => {
+  test("a lost answer is not called a change that was not made: it names the hook", async () => {
     spies.push(spyOn(api, "addClaudeExtHook").mockImplementation((async () => { throw new ApiTransitError("lost"); }) as never) as never);
     const t = await mount(data());
     t.view().onToggleAdd(opener);
@@ -220,8 +275,56 @@ describe("the tab at work", () => {
     t.form()!.onSubmit(ENTRY, "local");
     await until(() => t.form()!.error);
     const markup = renderToStaticMarkup(<>{t.form()!.error}</>);
-    expect(markup).toContain("Agetor does not know whether this was done");
+    expect(markup).toContain("The Stop hook say done may or may not have been added.");
     expect(markup).not.toContain("were not changed");
+    t.unmount();
+  });
+
+  test("a changed hook that sends a stored header to another address says so in the question, with Cancel first", async () => {
+    const original = hook({ type: "http", text: "https://a.example/hook", config: { type: "http", url: "https://a.example/hook", headers: { Authorization: EXT_MASK } } });
+    const t = await mount(data({ hooks: [original] }));
+    t.view().onEdit(original, opener);
+    await until(t.form);
+    const moved: HookEntry = { event: "PreToolUse", matcher: "Bash", config: { type: "http", url: "https://b.example/hook", headers: { Authorization: EXT_MASK } } };
+    t.form()!.onSubmit(moved, "user");
+    await until(() => said.length === 1);
+    expect(asked[0]!.variant).toBe("destructive");
+    expect(renderToStaticMarkup(<>{asked[0]!.description}</>)).toContain("The stored Authorization header will be sent to b.example.");
+    // The same address: nothing moves, and nothing is said.
+    t.view().onEdit(original, opener);
+    await until(t.form);
+    t.form()!.onSubmit({ ...moved, config: { ...moved.config, url: "https://a.example/other" } }, "user");
+    await until(() => said.length === 2);
+    expect(asked[1]!.variant).toBeUndefined();
+    expect(renderToStaticMarkup(<>{asked[1]!.description}</>)).not.toContain("The stored");
+    t.unmount();
+  });
+
+  test("a backup account's own hook is changed and removed in its own file", async () => {
+    spies.push(spyOn(api, "listHarnesses").mockImplementation((async () => ({ harnesses: [], statuses: [] })) as never) as never);
+    const own = hook({ source: "own", sourceLabel: "Only Work", path: "/h1/settings.json" });
+    const t = await mount(data({ hooks: [own] }));
+    t.view().onEdit(own, opener);
+    await until(t.form);
+    t.form()!.onSubmit(ENTRY, "user");
+    await until(() => said.length === 1);
+    t.view().onRemove(own);
+    await until(() => said.length === 2);
+    expect(sent.map(([name, body]) => [name, (body as { source: string }).source])).toEqual([["updateClaudeExtHook", "own"], ["removeClaudeExtHook", "own"]]);
+    t.unmount();
+  });
+
+  test("a Remove that fails is shown at its row, and announced", async () => {
+    spies.push(spyOn(api, "removeClaudeExtHook").mockImplementation((async () => { throw refusal({ error: "That hook is not what the file holds now.", code: "ext-changed" }); }) as never) as never);
+    const other = hook({ event: "Stop", matcher: "", text: "say done", config: { type: "command", command: "say done" } });
+    const t = await mount(data({ hooks: [hook(), other] }));
+    t.view().onRemove(hook());
+    await until(() => t.view().rowFailure);
+    expect(t.view().rowFailure!.row).toBe(hookRemoveKey(hook()));
+    const rows = renderToStaticMarkup(<HooksView {...t.view()} />).split('data-testid="claude-ext-hooks-row"').slice(1);
+    expect(rows[0]).toContain('role="alert"');
+    expect(rows[0]).toContain("That hook is not what the file holds now.");
+    expect(rows[1]).not.toContain("claude-ext-hooks-failure");
     t.unmount();
   });
 

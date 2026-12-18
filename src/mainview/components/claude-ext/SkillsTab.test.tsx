@@ -9,10 +9,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import type { ExtContext, ExtScope, ExtSettingsResult, Overview, SkillRow, SkillsResponse, SkillState } from "../../../shared/claude-ext.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
-import { __forTest, type ClaudeExtReadState } from "@/lib/claude-ext-store";
+import { __forTest, answerClaudeExtReplace, getClaudeExtState, type ClaudeExtReadState } from "@/lib/claude-ext-store";
 import { ApiTransitError } from "@/lib/net-retry";
 import { mount as mountScreen, until as happens, type Screen } from "./servers-test-host.ts";
-import { filterSkills, SkillRowView, SkillsTab, useSkillSwitches, type SkillRowViewProps } from "./SkillsTab.tsx";
+import { __skillImportsForTest } from "./SkillImportFlow.tsx";
+import { filterSkills, SkillRowView, SkillsTab, stackSwitchNote, useSkillSwitches, type SkillRowViewProps } from "./SkillsTab.tsx";
 
 const TASK: ExtScope = { task: "t1" };
 const context = (over: Partial<ExtContext> = {}): ExtContext => ({
@@ -33,17 +34,26 @@ const overview = (over: Partial<Overview> = {}): Overview => ({
 const toasts = { error: spyOn(toast, "error"), warning: spyOn(toast, "warning"), success: spyOn(toast, "success") };
 const setState = spyOn(api, "setClaudeExtSkillState");
 const reveal = spyOn(api, "revealPath");
+const harnesses = spyOn(api, "listHarnesses");
+const previewImport = spyOn(api, "previewClaudeExtSkillImport");
 beforeEach(() => {
   __forTest.reset();
+  __skillImportsForTest.reset();
+  harnesses.mockReset().mockImplementation(async () => ({ harnesses: [{ id: "h1", label: "Claude" }, { id: "h0", label: "Main" }] }) as unknown as Awaited<ReturnType<typeof api.listHarnesses>>);
   for (const t of Object.values(toasts)) t.mockReset().mockImplementation(() => 0);
   setState.mockReset();
   reveal.mockReset().mockImplementation(async ({ path }) => ({ revealed: true, path }));
 });
-afterEach(() => __forTest.reset());
+afterEach(() => {
+  __forTest.reset();
+  __skillImportsForTest.reset();
+});
 afterAll(() => {
   for (const t of Object.values(toasts)) t.mockRestore();
   setState.mockRestore();
   reveal.mockRestore();
+  harnesses.mockRestore();
+  previewImport.mockRestore();
 });
 
 function tab(read: Partial<ClaudeExtReadState<SkillsResponse>>, o: Overview | null = overview()): string {
@@ -82,6 +92,23 @@ describe("the Skills tab", () => {
     expect(html).toContain("Switch the plugin on or off in Plugins.");
     expect(html).toContain("Your organization decides this.");
     expect(html).not.toContain("claude-ext-skills-open-");
+  });
+
+  test("a skill from the claude.ai account is labelled so, has no switch and no folder, and says why", () => {
+    const html = tab({
+      data: response([skill({ name: "brand", displayName: "brand", source: "synced", sourceLabel: "From your claude.ai account", path: null, actions: [], stateScope: "user" })]),
+    });
+    expect(html).toContain("From your claude.ai account");
+    expect(html).toContain("It comes from your claude.ai account, so it cannot be changed here.");
+    expect(openTag(html, "claude-ext-skills-state-brand-off")).toMatch(/ disabled=""/);
+    expect(html).not.toContain("claude-ext-skills-open-brand");
+  });
+
+  test("a skill in a folder inside the repository says in plain words why it cannot be switched or opened", () => {
+    const html = tab({ data: response([skill({ name: "web:deploy", displayName: "web:deploy", source: "project", sourceLabel: "This repository", path: null, actions: [] })]) });
+    expect(html).toContain("It is in a folder inside the repository, which Agetor cannot switch or open.");
+    expect(html).not.toContain("This skill can&#x27;t be switched here.");
+    expect(openTag(html, "claude-ext-skills-state-web:deploy-off")).toMatch(/ disabled=""/);
   });
 
   test("says where a switch is stored when it is not the account's file", () => {
@@ -133,6 +160,12 @@ describe("the Skills tab", () => {
     expect(tab({ data: response([skill()]) })).not.toContain("Claude did not answer");
   });
 
+  test("a place Agetor could not find is named as unknown, not as a file that could not be read", () => {
+    const html = tab({ data: response([skill()], { problems: [{ path: "/repo/.claude/settings.local.json", code: "ext-settings-unknown-location" }] }) });
+    expect(html).toContain("could not tell where Claude keeps");
+    expect(html).not.toContain("could not be read");
+  });
+
   test("a 200-character name is cut with its whole text in the title, and hidden characters are written out", () => {
     const long = "n".repeat(200);
     const html = tab({ data: response([skill({ name: long, displayName: long })]) });
@@ -140,17 +173,35 @@ describe("the Skills tab", () => {
     expect(tab({ data: response([skill({ displayName: "safe\u202ename" })]) })).toContain("safe\\u202ename");
   });
 
-  test("the import button says what became of an import that was left", () => {
+  test("the import button says what became of an import that was left", async () => {
     expect(tab({ data: response([]) })).toContain("Import…");
-    const job = { id: "j", scope: TASK, key: "skill-import-preview", startedAt: 1 };
-    __forTest.seed({ jobs: new Map([["j", { ...job, state: "done", result: { previewId: "p", source: "/s", skills: [], files: [], expiresAt: Date.now() + 60_000 } }]]) });
-    expect(tab({ data: response([]) })).toContain("Import (files ready)");
-    __forTest.seed({ jobs: new Map([["j", { ...job, state: "done", result: { previewId: "p", source: "/s", skills: [], files: [], expiresAt: Date.now() - 1 } }]]) });
-    expect(tab({ data: response([]) })).toContain("Import…");
-    __forTest.seed({ busy: new Map([["task:t1 skill-import-preview", 1]]), jobs: new Map() });
+    __forTest.seed({ busy: new Map([["task:t1 skill-import-preview", 1]]) });
     expect(tab({ data: response([]) })).toContain("Import (reading files…)");
+    __forTest.seed({ busy: new Map() });
+    // A look that ended while the form was closed.
+    let expiresAt = Date.now() + 60_000;
+    previewImport.mockReset().mockImplementation(async () => ({ previewId: "p", source: "/s", skills: [], skipped: [], files: [], expiresAt }));
+    await lookOnce();
+    expect(tab({ data: response([]) })).toContain("Import (files ready)");
+    __skillImportsForTest.reset();
+    expiresAt = Date.now() - 1;
+    await lookOnce();
+    expect(tab({ data: response([]) })).toContain("Import…");
   });
 });
+
+/** One look at an import of TASK, through the flow, which is then closed. */
+async function lookOnce(): Promise<void> {
+  const { useSkillImport } = await import("./SkillImportFlow.tsx");
+  let flow!: ReturnType<typeof useSkillImport>;
+  function Probe() {
+    flow = useSkillImport(TASK, () => {});
+    return <Text>-</Text>;
+  }
+  const app = render(<Probe />);
+  await flow.look({ path: "/s" });
+  app.unmount();
+}
 
 describe("the search", () => {
   test("every word has to be somewhere in the row: name, description or source", () => {
@@ -279,6 +330,60 @@ describe("switching a skill", () => {
     t.app.unmount();
   });
 
+  test("a switch asked on a backup account that its account does not hold yet says where it changed, and who lacks it", async () => {
+    expect(await stackSwitchNote({ mirrored: true, writeAccount: "h0" }, context())).toBeNull();
+    expect(await stackSwitchNote({ mirrored: false, writeAccount: null }, context())).toBeNull();
+    expect(await stackSwitchNote({ mirrored: false, writeAccount: "h0" }, context())).toBe(
+      "It changed on Main, the stack’s first account. Claude and the stack’s other accounts do not have it yet.",
+    );
+    expect(await stackSwitchNote({ mirrored: false, writeAccount: "h1" }, context())).toBe("It changed on Claude. The stack’s other accounts do not have it yet.");
+    harnesses.mockImplementation(() => Promise.reject(new Error("no list")));
+    expect(await stackSwitchNote({ mirrored: false, writeAccount: "h9" }, context())).toBe(
+      "It changed on h9, the stack’s first account. Claude and the stack’s other accounts do not have it yet.",
+    );
+  });
+
+  test("the toast of a switch the asked account does not hold yet stays until it is closed, with what else is left to do", async () => {
+    setState.mockImplementation(async () => stored({ mirrored: false, writeAccount: "h0", note: "Another file decides" }));
+    const reads: (() => void)[] = [];
+    let hook!: ReturnType<typeof useSkillSwitches>;
+    function Probe() {
+      hook = useSkillSwitches(TASK, () => new Promise<void>((resolve) => void reads.push(resolve)), context());
+      return <Text>-</Text>;
+    }
+    const app = render(<Probe />);
+    const done = hook.choose(skill(), "off");
+    await until(() => reads.length === 1);
+    reads[0]!();
+    await done;
+    const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number }];
+    expect(title).toBe("notes was switched to “Off”, but not yet on every account");
+    expect(options.description).toBe("It changed on Main, the stack’s first account. Claude and the stack’s other accounts do not have it yet. Another file decides");
+    expect(options.duration).toBe(Infinity);
+    app.unmount();
+  });
+
+  test("a switch the user declined, for what the stack's other accounts would lose, is not told", async () => {
+    setState.mockImplementation(() =>
+      Promise.reject(
+        new ClaudeExtApiError("It replaces", 409, {
+          error: "It replaces", code: "ext-stack-replaces", replaces: [{ harnessId: "h2", label: "Second", kind: "skill", text: "notes" }], accept: "a1",
+        }),
+      ),
+    );
+    const t = mount(skill());
+    const done = t.choose("off");
+    await until(() => getClaudeExtState().replace.length > 0);
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
+    await until(() => t.reads.length === 1);
+    t.reads[0]!();
+    await done;
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(toasts.warning).not.toHaveBeenCalled();
+    await until(() => t.shown() === "on");
+    t.app.unmount();
+  });
+
   test("a change that leaves something to do says what", async () => {
     setState.mockImplementation(async () => stored({ note: "Another file decides" }));
     const t = mount(skill());
@@ -296,7 +401,7 @@ describe("the mounted tab", () => {
     list: spyOn(api, "listClaudeExtSkills"),
     create: spyOn(api, "createClaudeExtSkill"),
     reload: spyOn(api, "reloadClaudeExtSkills"),
-    preview: spyOn(api, "previewClaudeExtSkillImport"),
+    preview: previewImport,
     install: spyOn(api, "importClaudeExtSkills"),
   };
   let skills: SkillRow[];
@@ -357,7 +462,7 @@ describe("the mounted tab", () => {
   for (const [picked, scope] of [[null, "user"], ["project", "project"]] as const) {
     test(`an import goes ${picked ? "to the project when that was picked" : "to all projects unless another place was picked"}`, async () => {
       spies.preview.mockImplementation(async () => ({
-        previewId: "p1", source: "/src/notes", skills: [{ name: "kit", description: "" }],
+        previewId: "p1", source: "/src/notes", skills: [{ name: "kit", description: "", folder: "", text: "---\nname: kit\n---\n", turnsOn: [] }], skipped: [],
         files: [{ path: "SKILL.md", size: 1, executable: false, script: false }], expiresAt: Date.now() + 600_000,
       }));
       spies.install.mockImplementation(async () => ({ ok: true, waiting: 0, held: false, names: ["kit"] }));
@@ -370,7 +475,7 @@ describe("the mounted tab", () => {
       expect(spies.install).not.toHaveBeenCalled();
       await s.press("claude-ext-skills-import-submit");
       await happens("the list is back", () => s.has("claude-ext-skills-list"));
-      expect(spies.install.mock.calls).toEqual([[TASK, { previewId: "p1", scope }]]);
+      expect(spies.install.mock.calls).toEqual([[TASK, { previewId: "p1", scope, names: ["kit"] }]]);
     });
   }
 

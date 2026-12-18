@@ -13,15 +13,18 @@ import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
 import { ClaudeExtApiError, api as realApi } from "@/lib/api";
 import {
+  claudeExtHeldOf,
   claudeExtJobOf,
   claudeExtScopeKey,
   dismissClaudeExtJob,
   getClaudeExtState,
   isClaudeExtBusy,
+  isClaudeExtDeclined,
   openClaudeExt,
   runClaudeExtAction,
   useClaudeExt,
   useClaudeExtRead,
+  type ClaudeExtHeldChange,
   type ClaudeExtIntent,
   type ClaudeExtReadState,
   type ClaudeExtState,
@@ -36,6 +39,7 @@ import type {
   ExtReply,
   ExtScope,
   Overview,
+  PluginElsewhere,
   PluginInstallResponse,
   PluginOptionsSaveResponse,
   PluginOptionValue,
@@ -45,7 +49,7 @@ import type {
 } from "../../../shared/claude-ext.ts";
 import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.ts";
 import { MarketplacesSection, type MarketplaceBusy } from "./MarketplacesSection.tsx";
-import { PluginInstallConfirm, type PluginCommand, type PluginContents } from "./PluginInstallConfirm.tsx";
+import { PluginInstallConfirm, afterTurnText, type PluginCommand, type PluginContents } from "./PluginInstallConfirm.tsx";
 import { PluginOptionsForm, type PluginOptionsState } from "./PluginOptionsForm.tsx";
 import { APPLY_KEY, ExactText, freeText, leftToDo, readErrorText, RELOAD_KEY, toastFailure } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
@@ -69,6 +73,8 @@ const PROGRESS: Record<RowVerb, string> = { update: "Updating…", enable: "Swit
 
 /** A name inside a sentence: whole in the row's tooltip, cut here. */
 const named = (name: string): string => `“${escapeCapped(name, 80)}”`;
+/** The plugin's name in its id, which is `<name>@<marketplace>`. */
+const nameOf = (id: string): string => (id.lastIndexOf("@") > 0 ? id.slice(0, id.lastIndexOf("@")) : id);
 
 /** Where a row is installed, when that is not simply the account. */
 const PLACE: Record<PluginRow["scope"], string | null> = {
@@ -77,6 +83,25 @@ const PLACE: Record<PluginRow["scope"], string | null> = {
   project: "This repository, shared",
   managed: "Set by your organization",
 };
+
+/** Ends a row's accessible names: a plugin installed in two places is two rows with the same name. */
+const PLACE_NAME: Record<PluginRow["scope"], string> = {
+  user: "all my projects",
+  local: "only me, this repository",
+  project: "shared with the project",
+  managed: "set by your organization",
+};
+
+/**
+ * The title of an update. Claude says whether there was anything newer only sometimes, and "Updated" is said only when it did.
+ * `what` starts as it would inside a sentence.
+ */
+export function updateTitle(what: string, changed: boolean | undefined): string {
+  if (changed === true) return `Updated ${what}`;
+  const subject = what.charAt(0).toUpperCase() + what.slice(1);
+  if (changed === false) return `${subject} is up to date. Nothing was changed.`;
+  return `Looked for an update of ${what}. Claude Code did not say whether there was one.`;
+}
 
 /** How a change that was made is told: what is left to do or to know comes with it, and stays until it is closed. */
 export function changeTold(result: ExtChangeResult & Pick<PluginOptionsSaveResponse, "notSaved">): { kind: "success" | "warning"; description?: string } {
@@ -107,11 +132,6 @@ type CommandDialog = Exclude<PluginsDialog, OptionsDialog>;
 
 export interface PluginsUiState {
   dialog: PluginsDialog | null;
-  /**
-   * A change the session did not take, from its own answer: true until the overview, which is read again after every change,
-   * says so itself. `seen` is the overview of that moment.
-   */
-  held: { seen: Overview | null; impact?: CacheImpact } | null;
   source: string;
   /** What the last marketplace was refused with; null when it was not. */
   addError: unknown;
@@ -129,8 +149,6 @@ type ToastOptions = NonNullable<Parameters<PluginsToast["error"]>[1]>;
 
 export interface PluginsDeps {
   scope: ExtScope;
-  /** The overview shown now. */
-  overview: () => Overview | null;
   /** The form that adds a marketplace is drawn now: without the list, or in a list that can only be read, there is none. */
   formShown: () => boolean;
   api?: Api;
@@ -141,8 +159,8 @@ type Outcome<T> = { result: T } | { error: unknown };
 
 export type PluginsController = ReturnType<typeof createPluginsController>;
 
-export function createPluginsController({ scope, overview, formShown, api = realApi, toast = realToast }: PluginsDeps) {
-  let state: PluginsUiState = { dialog: null, held: null, source: "", addError: null };
+export function createPluginsController({ scope, formShown, api = realApi, toast = realToast }: PluginsDeps) {
+  let state: PluginsUiState = { dialog: null, source: "", addError: null };
   const listeners = new Set<() => void>();
   /** Somebody looks at `state`. */
   let attached = false;
@@ -163,22 +181,23 @@ export function createPluginsController({ scope, overview, formShown, api = real
   function made(title: string, result: ExtChangeResult, options: ToastOptions = {}): void {
     const { kind, description } = changeTold(result);
     toast[kind](title, {
-      ...(description === undefined ? {} : { description }),
+      // Claude's own lines can be several paragraphs.
+      ...(description === undefined ? {} : { description: <span className="whitespace-pre-line break-words">{description}</span> }),
       ...(kind === "warning" ? { duration: Infinity } : {}),
       ...options,
     });
   }
 
-  async function change<T extends ExtChangeResult>(key: string, run: () => Promise<ExtReply<T>>): Promise<Outcome<T>> {
-    let outcome: Outcome<T>;
+  /**
+   * Null: the user answered "Cancel" when asked about what the stack's other accounts would lose. Nothing was changed, and that
+   * is not told. A change the session holds is kept by the store, with what it would cost (`claudeExtHeldOf`).
+   */
+  async function change<T extends ExtChangeResult>(key: string, run: () => Promise<ExtReply<T>>): Promise<Outcome<T> | null> {
+    let outcome: Outcome<T> | null;
     try {
-      const result = await runClaudeExtAction<T>({ scope, key, run });
-      if (result.held) set({ held: { seen: overview() } });
-      outcome = { result };
+      outcome = { result: await runClaudeExtAction<T>({ scope, key, run }) };
     } catch (error) {
-      const held = error instanceof ClaudeExtApiError ? error.extra("ext-held") : null;
-      if (held) set({ held: { seen: overview(), ...(held.cacheImpact ? { impact: held.cacheImpact } : {}) } });
-      outcome = { error };
+      outcome = isClaudeExtDeclined(error) ? null : { error };
     }
     // It is told by the caller, now: nobody has to find it in the store.
     const job = claudeExtJobOf(getClaudeExtState(), scope, key);
@@ -188,10 +207,15 @@ export function createPluginsController({ scope, overview, formShown, api = real
 
   // -- the dialogs --------------------------------------------------------------
 
-  /** The dialog, while it is open for this install or update. */
-  function commandDialog(kind: CommandDialog["kind"], id: string): CommandDialog | null {
+  /**
+   * The dialog, while it is open for this install or update of the plugin in that place (null: any). A plugin can be installed in
+   * two places, so what is asked or answered about one never lands in the question of the other. An install's dialog has no
+   * place until the user picked one.
+   */
+  function commandDialog(kind: CommandDialog["kind"], id: string, at: ExtConfigScope | null): CommandDialog | null {
     const d = state.dialog;
-    return attached && d !== null && d.kind !== "options" && d.kind === kind && d.id === id ? d : null;
+    if (!attached || d === null || d.kind === "options" || d.kind !== kind || d.id !== id) return null;
+    return at === null || d.scope === null || d.scope === at ? d : null;
   }
   function optionsDialog(id: string): OptionsDialog | null {
     const d = state.dialog;
@@ -205,7 +229,8 @@ export function createPluginsController({ scope, overview, formShown, api = real
     reading = mine;
     let outcome: Outcome<T>;
     try {
-      outcome = { result: await runClaudeExtAction<T>({ scope, key, readOnly: true, run: () => read(mine.signal) as Promise<ExtReply<T>> }) };
+      // A closed or newer dialog drops it while it still waits for its turn.
+      outcome = { result: await runClaudeExtAction<T>({ scope, key, readOnly: true, signal: mine.signal, run: () => read(mine.signal) as Promise<ExtReply<T>> }) };
     } catch (error) {
       outcome = { error };
     }
@@ -213,13 +238,15 @@ export function createPluginsController({ scope, overview, formShown, api = real
   }
 
   async function readContents(id: string): Promise<void> {
-    const open = commandDialog("install", id);
+    const open = commandDialog("install", id, null);
     if (!open) return;
     set({ dialog: { ...open, contents: { state: "loading" } } });
     const read = await look(`details:${id}`, (signal) => api.getClaudeExtPluginDetails(scope, id, { signal }));
-    const now = commandDialog("install", id);
+    const now = commandDialog("install", id, null);
     if (!read || !now) return;
-    set({ dialog: { ...now, contents: "error" in read ? { state: "failed", error: readErrorText(read.error) } : { state: "ready", text: read.result.text, source: read.result.source } } });
+    if ("error" in read) return set({ dialog: { ...now, contents: { state: "failed", error: readErrorText(read.error) } } });
+    const { text, source, description } = read.result;
+    set({ dialog: { ...now, contents: { state: "ready", text, source, ...(description === undefined ? {} : { description }) } } });
   }
 
   async function readOptions(id: string): Promise<void> {
@@ -249,7 +276,7 @@ export function createPluginsController({ scope, overview, formShown, api = real
 
   /** The command is asked about in the dialog it belongs to. Nothing opens over what the user does now: then a toast offers it. */
   function askCommand(kind: CommandDialog["kind"], id: string, at: ExtConfigScope, command: PluginCommand, mayOpen: boolean): void {
-    const open = commandDialog(kind, id);
+    const open = commandDialog(kind, id, at);
     const asked: CommandDialog = { kind, id, scope: at, contents: null, command, error: null };
     if (open) return set({ dialog: { ...open, scope: at, command, error: null } });
     if (mayOpen && attached && state.dialog === null) return show(asked);
@@ -271,13 +298,14 @@ export function createPluginsController({ scope, overview, formShown, api = real
   async function installOrUpdate(kind: CommandDialog["kind"], id: string, at: ExtConfigScope, accept: string | undefined): Promise<void> {
     const key = kind === "install" ? installKey(id) : rowKey("update", { id, scope: at });
     if (busy(key)) return;
-    const asked = commandDialog(kind, id);
+    const asked = commandDialog(kind, id, at);
     if (asked) set({ dialog: { ...asked, scope: at, error: null } });
     const accepted = accept === undefined ? {} : { acceptCommand: accept };
-    const done: Outcome<ExtChangeResult | PluginInstallResponse> = kind === "install"
+    const done: Outcome<ExtChangeResult | PluginInstallResponse> | null = kind === "install"
       ? await change(key, () => api.installClaudeExtPlugin(scope, { plugin: id, scope: at, ...accepted }))
       : await change(key, () => api.updateClaudeExtPlugin(scope, id, { scope: at, ...accepted }));
-    const open = commandDialog(kind, id);
+    if (!done) return;
+    const open = commandDialog(kind, id, at);
 
     if ("error" in done) {
       const command = done.error instanceof ClaudeExtApiError ? done.error.extra("ext-confirm-command") : null;
@@ -288,7 +316,7 @@ export function createPluginsController({ scope, overview, formShown, api = real
     }
     if (open) show(null);
     const { result } = done;
-    if (!("needsOptions" in result) || !result.needsOptions) return made(`${kind === "install" ? "Installed" : "Updated"} ${named(id)}`, result);
+    if (!("needsOptions" in result) || !result.needsOptions) return made(kind === "install" ? `Installed ${named(id)}` : updateTitle(named(id), result.changed), result);
     const installed = result.id;
     // It was in front of the user until now, so its options come next. Else they are offered.
     if (open) openOptions(installed);
@@ -350,15 +378,19 @@ export function createPluginsController({ scope, overview, formShown, api = real
       if (verb === "update") return installOrUpdate("update", id, at, undefined);
       const call = { enable: api.enableClaudeExtPlugin, disable: api.disableClaudeExtPlugin, uninstall: api.uninstallClaudeExtPlugin }[verb];
       const done = await change(rowKey(verb, row), () => call(scope, id, { scope: at }));
+      if (!done) return;
       const words = { enable: ["Switched on", "switch on"], disable: ["Switched off", "switch off"], uninstall: ["Uninstalled", "uninstall"] }[verb];
       if ("error" in done) failed(`Couldn't ${words[1]} ${named(id)}`, done.error);
       else made(`${words[0]} ${named(id)}`, done.result);
     },
-    async saveOptions(values: Record<string, PluginOptionValue>): Promise<void> {
+    /** `clear`: saved options to take away, secret ones included. */
+    async saveOptions(values: Record<string, PluginOptionValue>, clear: readonly string[] = []): Promise<void> {
       if (state.dialog?.kind !== "options" || busy(optionsKey(state.dialog.id))) return;
       const { id } = state.dialog;
       set({ dialog: { ...state.dialog, error: null } });
-      const done = await change<PluginOptionsSaveResponse>(optionsKey(id), () => api.saveClaudeExtPluginOptions(scope, id, { values }));
+      const body = { values, ...(clear.length === 0 ? {} : { clear: [...clear] }) };
+      const done = await change<PluginOptionsSaveResponse>(optionsKey(id), () => api.saveClaudeExtPluginOptions(scope, id, body));
+      if (!done) return;
       const open = optionsDialog(id);
       if ("error" in done) {
         if (open) set({ dialog: { ...open, error: done.error } });
@@ -379,6 +411,7 @@ export function createPluginsController({ scope, overview, formShown, api = real
       }
       set({ addError: null });
       const done = await change(MARKETPLACE_ADD_KEY, () => api.addClaudeExtMarketplace(scope, { source, scope: at }));
+      if (!done) return;
       if ("error" in done) {
         if (from === "form" && attached && formShown()) set({ addError: done.error });
         else failed(`Couldn't add the marketplace ${named(source)}`, done.error);
@@ -391,13 +424,16 @@ export function createPluginsController({ scope, overview, formShown, api = real
       const key = marketplaceKey(verb, name);
       if (busy(key)) return;
       const done = await change(key, () => (verb === "update" ? api.updateClaudeExtMarketplace(scope, name) : api.removeClaudeExtMarketplace(scope, name)));
+      if (!done) return;
       if ("error" in done) failed(`Couldn't ${verb} the marketplace ${named(name)}`, done.error);
-      else made(`${verb === "update" ? "Updated" : "Removed"} the marketplace ${named(name)}`, done.result);
+      // A removal's note is what Claude says it also did: the plugins it uninstalled with it, wherever they were.
+      else made(verb === "update" ? updateTitle(`the marketplace ${named(name)}`, done.result.changed) : `Removed the marketplace ${named(name)}`, done.result);
     },
 
     async reload(): Promise<void> {
       if (busy(RELOAD_KEY)) return;
       const done = await change(RELOAD_KEY, () => api.reloadClaudeExt(scope));
+      if (!done) return;
       if ("result" in done) {
         const errors = done.result.errorCount;
         if (errors === 0) made("Reloaded plugins, skills and MCP servers", done.result);
@@ -410,10 +446,9 @@ export function createPluginsController({ scope, overview, formShown, api = real
     },
     async apply(mode: SessionApplyRequest["mode"]): Promise<void> {
       if (!("task" in scope) || busy(APPLY_KEY)) return;
-      const before = state.held;
       const done = await change(APPLY_KEY, () => api.applyClaudeExtChanges(scope.task, mode));
+      if (!done) return;
       if ("error" in done) return failed("Couldn't apply the waiting changes", done.error);
-      if (state.held === before) set({ held: null });
       if (done.result.held) return;
       made(mode === "now" ? "Applied in this session" : "The waiting changes are left to the next session", done.result);
     },
@@ -438,18 +473,42 @@ export function findPlugins<T extends { id: string; name: string }>(rows: readon
   return same.filter((r, i) => same.findIndex((s) => s.id === r.id) === i);
 }
 
-/** How many changes wait for the user's choice. The overview counts; the answer of a change is older only until that is read again. */
-export function heldChanges(overview: Overview | null, held: PluginsUiState["held"]): number {
+/**
+ * How many changes wait for the user's choice. The overview counts; the store keeps a held change from the answer of the change
+ * itself until an overview read after it says that nothing waits.
+ */
+export function heldChanges(overview: Overview | null, held: ClaudeExtHeldChange | null): number {
   if (overview && overview.waitingChanges > 0) return overview.waitingChanges;
-  return held !== null && held.seen === overview ? 1 : 0;
+  return held === null ? 0 : 1;
 }
 
-/** What removing a marketplace takes with it, and what it leaves. `inRepository`: it runs in the task's folder. */
-export function removeMarketplaceText(name: string, installed: readonly PluginRow[], inRepository: boolean): string {
-  const own = [...new Set(installed.filter((p) => p.marketplace === name).map((p) => p.name))];
-  const gone = own.length === 0
+/**
+ * What the Available list offers: the marketplaces' plugins, and those installed for another repository only, which `claude`
+ * lists as installed and so not as available. Each can be installed here.
+ */
+export function catalogOf(data: Pick<PluginsResponse, "available" | "installed" | "elsewhere">): AvailablePluginRow[] {
+  const known = new Set([...data.available, ...data.installed].map((r) => r.id));
+  const away = data.elsewhere.filter((e, i) => !known.has(e.id) && data.elsewhere.findIndex((o) => o.id === e.id) === i);
+  return [...data.available, ...away.map((e) => ({ id: e.id, name: nameOf(e.id), marketplace: e.marketplace }))];
+}
+
+const few = (list: readonly string[]): string => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ` and ${list.length - 3} more` : ""}`;
+const folderText = (folder: string): string => (folder === "" ? "a repository whose folder Claude Code does not name" : escapeCapped(folder, 160));
+
+/**
+ * What removing a marketplace takes with it, and what it leaves: Claude uninstalls every plugin that came from it, also those
+ * of other repositories. `inRepository`: it runs in the task's folder.
+ */
+export function removeMarketplaceText(name: string, installed: readonly PluginRow[], elsewhere: readonly PluginElsewhere[], inRepository: boolean): string {
+  const here = [...new Set(installed.filter((p) => p.marketplace === name).map((p) => named(p.name)))];
+  const away = [...new Set(elsewhere.filter((p) => p.marketplace === name).map((p) => `${named(nameOf(p.id))} in ${folderText(p.folder)}`))];
+  const gone = here.length + away.length === 0
     ? "Nothing that is installed comes from it."
-    : `What was installed from it is uninstalled too: ${own.slice(0, 3).map(named).join(", ")}${own.length > 3 ? ` and ${own.length - 3} more` : ""}.`;
+    : [
+        "Every plugin installed from it is uninstalled too, with its saved options, secrets and data.",
+        here.length > 0 ? `Here: ${few(here)}.` : null,
+        away.length > 0 ? `For other repositories: ${few(away)}.` : null,
+      ].filter((p) => p !== null).join(" ");
   return `${gone} ${inRepository
     ? "It is removed from every place this task sees, this repository’s shared settings file included."
     : "If a repository declares it too, remove it from a task in that repository."}`;
@@ -481,11 +540,12 @@ export function PluginsView(p: PluginsViewProps) {
   const [limit, setLimit] = useState(LOADED_AT_ONCE);
   const isBusy = (key: string): boolean => isClaudeExtBusy(p.ext, p.scope, key);
   const readOnly = p.overview?.supported === false;
-  const held = "task" in p.scope && !readOnly ? heldChanges(p.overview, p.ui.held) : 0;
+  const heldNow = claudeExtHeldOf(p.ext, p.scope);
+  const held = "task" in p.scope && !readOnly ? heldChanges(p.overview, heldNow) : 0;
 
   const query = p.query.trim();
   const ids = new Set(data?.installed.map((r) => r.id));
-  const offered = (data?.available ?? []).filter((r) => !ids.has(r.id));
+  const offered = (data ? catalogOf(data) : []).filter((r) => !ids.has(r.id));
   const installed = (data?.installed ?? []).filter((r) => matchesPlugin(r, query));
   const available = offered.filter((r) => matchesPlugin(r, query));
   const access = data ? PROJECT_ACCESS_NOTE[data.context.project] : null;
@@ -494,7 +554,7 @@ export function PluginsView(p: PluginsViewProps) {
     <div data-testid="claude-ext-plugins" className="min-w-0 space-y-4">
       {readOnly ? <Notice tone="warning" data-testid="claude-ext-plugins-unsupported">{managerButtonTitle(p.overview)}. Until then this list can only be read.</Notice> : null}
       {held > 0 ? (
-        <HeldNotice count={held} impact={p.ui.held?.seen === p.overview ? p.ui.held?.impact : undefined} turnOpen={data?.context.turnOpen ?? false} busy={isBusy(APPLY_KEY)} onApply={p.onApply} />
+        <HeldNotice count={held} impact={heldNow?.impact} turnOpen={data?.context.turnOpen ?? false} busy={isBusy(APPLY_KEY)} onApply={p.onApply} />
       ) : null}
       {isBusy(RELOAD_KEY) ? <p role="status" className="text-xs text-muted-foreground" data-testid="claude-ext-plugins-reloading">Reloading plugins, skills and MCP servers…</p> : null}
       <Installing ext={p.ext} scope={p.scope} />
@@ -519,7 +579,9 @@ export function PluginsView(p: PluginsViewProps) {
       {data ? (
         <>
           <ExtTextField type="search" hideLabel label="Search plugins" placeholder="Search installed and available plugins" value={p.query} onChange={p.onQuery} testId="claude-ext-plugins-search" />
-          {data.context.turnOpen ? <p className="text-xs text-muted-foreground" data-testid="claude-ext-plugins-busy">Claude is working. What you change now applies in this session when its turn ends.</p> : null}
+          {data.context.turnOpen ? (
+            <p className="text-xs text-muted-foreground" data-testid="claude-ext-plugins-busy">{afterTurnText("What you change now", data.context.hasConversation)}</p>
+          ) : null}
           {access ? <p className="text-xs text-muted-foreground">{access}</p> : null}
           <List title="Installed" testId="claude-ext-plugins-installed" count={installed.length} empty={query && data.installed.length > 0 ? "No installed plugin matches your search." : "No plugin is installed."}>
             {installed.map((row) => (
@@ -532,7 +594,9 @@ export function PluginsView(p: PluginsViewProps) {
             count={available.length}
             empty={offered.length > 0 ? "No available plugin matches your search." : data.marketplaces.length === 0 ? "Add a marketplace below to find plugins." : "Your marketplaces offer nothing that is not installed."}
           >
-            {available.slice(0, limit).map((row) => <AvailableRow key={row.id} row={row} busy={isBusy(installKey(row.id))} readOnly={readOnly} onInstall={p.onInstall} />)}
+            {available.slice(0, limit).map((row) => (
+              <AvailableRow key={row.id} row={row} elsewhere={data.elsewhere.filter((e) => e.id === row.id)} busy={isBusy(installKey(row.id))} readOnly={readOnly} onInstall={p.onInstall} />
+            ))}
           </List>
           {available.length > limit ? (
             <Button type="button" size="sm" variant="outline" onClick={() => setLimit((n) => n + LOADED_AT_ONCE)} data-testid="claude-ext-plugins-more">
@@ -613,12 +677,16 @@ function About({ row, place }: { row: Pick<AvailablePluginRow, "id" | "name" | "
 
 const rowDomId = (row: Pick<PluginRow, "id" | "scope">): string => `claude-ext-plugin-${row.scope}-${row.id}`;
 
+/**
+ * `busy` lasts until the list was read again after the change (the store keeps it so), so a switched row is never offered in its
+ * old state as if nothing were under way.
+ */
 function InstalledRow({ row, busy, saving, readOnly, onAct, onOptions }: { row: PluginRow; busy: RowVerb | null; saving: boolean; readOnly: boolean } & Pick<PluginsViewProps, "onAct" | "onOptions">) {
-  const name = escapeControlChars(row.name);
+  const name = `${escapeControlChars(row.name)} (${PLACE_NAME[row.scope]})`;
   const can = (action: PluginRow["actions"][number]): boolean => !readOnly && row.actions.includes(action);
   const off = busy !== null;
   return (
-    <li id={rowDomId(row)} {...FOCUS_HOME} data-testid={`claude-ext-plugins-row-${row.id}`} data-scope={row.scope} data-enabled={row.enabled} className="flex flex-wrap items-center gap-2 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+    <li id={rowDomId(row)} {...FOCUS_HOME} aria-busy={off || saving || undefined} data-testid={`claude-ext-plugins-row-${row.id}`} data-scope={row.scope} data-enabled={row.enabled} className="flex flex-wrap items-center gap-2 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       <div className="min-w-0 flex-1 basis-56">
         <About row={row} place={PLACE[row.scope]} />
         {row.error ? <p className="line-clamp-4 break-words text-2xs text-danger" title={escapeControlChars(row.error, true)} data-testid="claude-ext-plugins-row-error">It did not load: {escapeControlChars(row.error, true)}</p> : null}
@@ -638,10 +706,14 @@ function InstalledRow({ row, busy, saving, readOnly, onAct, onOptions }: { row: 
   );
 }
 
-function AvailableRow({ row, busy, readOnly, onInstall }: { row: AvailablePluginRow; busy: boolean; readOnly: boolean; onInstall: (id: string) => void }) {
+function AvailableRow({ row, elsewhere, busy, readOnly, onInstall }: { row: AvailablePluginRow; elsewhere: readonly PluginElsewhere[]; busy: boolean; readOnly: boolean; onInstall: (id: string) => void }) {
+  const away = elsewhere.length === 0 ? null : elsewhere.length === 1 ? `Installed for another repository: ${folderText(elsewhere[0]!.folder)}` : `Installed for ${elsewhere.length} other repositories`;
   return (
     <li {...FOCUS_HOME} data-testid={`claude-ext-plugins-available-${row.id}`} className="flex flex-wrap items-center gap-2 p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-      <div className="min-w-0 flex-1 basis-56"><About row={row} place={null} /></div>
+      <div className="min-w-0 flex-1 basis-56">
+        <About row={row} place={null} />
+        {away ? <p className="break-words text-2xs text-muted-foreground" data-testid={`claude-ext-plugins-elsewhere-${row.id}`}>{away}</p> : null}
+      </div>
       {readOnly ? null : (
         <Button type="button" size="sm" variant="outline" className="shrink-0" blocked={busy} aria-label={`Install ${escapeControlChars(row.name)}`} onClick={() => onInstall(row.id)} data-testid={`claude-ext-plugins-install-${row.id}`}>
           {busy ? "Installing…" : "Install…"}
@@ -710,7 +782,7 @@ export function pluginsAsk({ confirm, controller, data, search, scrollTo }: Plug
       if (verb === "remove") {
         const ok = await confirm({
           title: `Remove the marketplace ${named(name)}?`,
-          description: <p className="break-words">{removeMarketplaceText(name, data?.installed ?? [], context?.project === "listed")}</p>,
+          description: <p className="break-words">{removeMarketplaceText(name, data?.installed ?? [], data?.elsewhere ?? [], context?.project === "listed")}</p>,
           confirmLabel: "Remove",
           variant: "destructive",
         });
@@ -724,7 +796,7 @@ export function pluginsAsk({ confirm, controller, data, search, scrollTo }: Plug
       const argument = asked.argument?.trim();
       const focus = asked.focus?.trim();
       if (asked.kind === "install" && argument) {
-        const meant = findPlugins([...(data?.available ?? []), ...(data?.installed ?? [])], argument);
+        const meant = findPlugins([...(data ? catalogOf(data) : []), ...(data?.installed ?? [])], argument);
         // Claude would pick one of them by itself, so a name alone is installed only when it is known to mean one plugin.
         if (meant.length > 1) search(argument, several(argument));
         else if (data === null && argument.lastIndexOf("@") <= 0) {
@@ -755,12 +827,10 @@ export function PluginsTab({ scope, overview, intent, onIntentDone }: PluginsTab
   const confirm = useConfirm();
   const read = useClaudeExtRead(scope, "plugins", realApi.listClaudeExtPlugins);
   const ext = useClaudeExt();
-  const overviewNow = useRef(overview);
-  overviewNow.current = overview;
   const scopeKey = claudeExtScopeKey(scope);
   // `scopeKey` stands for `scope`, which can be a new object on every render.
   const formShown = useRef(false);
-  const controller = useMemo(() => createPluginsController({ scope, overview: () => overviewNow.current, formShown: () => formShown.current }), [scopeKey]);
+  const controller = useMemo(() => createPluginsController({ scope, formShown: () => formShown.current }), [scopeKey]);
   useEffect(() => controller.attach(), [controller]);
   const ui = useSyncExternalStore(controller.subscribe, controller.get, controller.get);
   const { data } = read;
@@ -815,7 +885,8 @@ export function PluginsTab({ scope, overview, intent, onIntentDone }: PluginsTab
       />
       {d !== null && d.kind !== "options" ? (
         <PluginInstallConfirm
-          key={`${d.kind} ${d.id}`}
+          // An update is asked about per place; an install gets its place while its dialog is open.
+          key={d.kind === "update" ? `update ${d.scope ?? ""} ${d.id}` : `install ${d.id}`}
           kind={d.kind}
           id={d.id}
           context={context}
@@ -839,7 +910,7 @@ export function PluginsTab({ scope, overview, intent, onIntentDone }: PluginsTab
           options={d.options}
           saving={isClaudeExtBusy(ext, scope, optionsKey(d.id))}
           error={d.error}
-          onSave={(values) => void controller.saveOptions(values)}
+          onSave={(values, clear) => void controller.saveOptions(values, clear)}
           onReadAgain={controller.readAgain}
           onClose={controller.closeDialog}
         />

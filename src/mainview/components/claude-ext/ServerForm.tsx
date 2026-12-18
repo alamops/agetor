@@ -6,11 +6,14 @@ import { Field, Label } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ClaudeExtApiError, api } from "@/lib/api";
-import { isClaudeExtBusy, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
+import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
 import { allowedScopes } from "@/lib/claude-ext-view";
 import {
   canonicalMcpDefinition,
+  keptSecretsForNewAddress,
+  sameEndpoint,
   mcpDefinitionNote,
+  redactUrl,
   type ExtChangeResult,
   type ExtConfigScope,
   type ExtContext,
@@ -21,6 +24,8 @@ import {
   type ServerAddResponse,
 } from "../../../shared/claude-ext.ts";
 import { isValidMcpServerName, parseMcpJsonPaste } from "../../../shared/claude-ext-parse.ts";
+import { escapeControlChars } from "../../../shared/terminal-text.ts";
+import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
 import { BUSY_BUTTON_CLASS, errorText, ExactText, failureTitle, leftToDo, readErrorText, toastFailure, useMountedRef } from "./common.tsx";
 import { ExtCodeField, ExtSecretField, ExtTextField } from "./fields.tsx";
 import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
@@ -29,7 +34,9 @@ import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
 
 /** Why a request failed, in the core's words, with the page it offers instead. `read`: it was no change, so `title` always holds. */
 export function RequestError({ title, error, read, testId }: { title: string; error: unknown; read?: boolean; testId?: string }) {
-  const link = error instanceof ClaudeExtApiError ? error.extra("ext-claude-failed")?.link : undefined;
+  const given = error instanceof ClaudeExtApiError ? error.extra("ext-claude-failed")?.link : undefined;
+  // Claude's words name the page: where it goes is said beside the button, and an address that hides it is not opened.
+  const link = given === undefined ? null : webLinkAddress(given);
   const open = async (url: string) => {
     try {
       if ((await api.openExternal(url)).opened) return;
@@ -42,10 +49,17 @@ export function RequestError({ title, error, read, testId }: { title: string; er
     <Notice tone="danger" data-testid={testId}>
       <p className="break-words font-medium">{read ? title : failureTitle(title, error)}</p>
       <p className="whitespace-pre-line break-words">{read ? readErrorText(error) : errorText(error)}</p>
-      {link ? (
-        <Button type="button" variant="outline" size="sm" onClick={() => void open(link)} data-testid="claude-ext-servers-open-link">
-          Add it on claude.ai
-        </Button>
+      {link && "url" in link ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => void open(link.url)} data-testid="claude-ext-servers-open-link">
+            Add it on claude.ai
+          </Button>
+          <span className="min-w-0 break-all text-2xs" data-testid="claude-ext-servers-open-link-host">
+            Opens <span className="font-mono font-medium text-foreground">{link.host}</span>
+          </span>
+        </div>
+      ) : link ? (
+        <p className="break-words text-2xs text-warning" data-testid="claude-ext-servers-open-link-refused">{link.refused}</p>
       ) : null}
     </Notice>
   );
@@ -74,6 +88,8 @@ export function useFormRequest(scope: ExtScope, key: string, failure: string) {
     try {
       done(await runClaudeExtAction<T>({ scope, key, run }), mounted.current);
     } catch (e) {
+      // The user said no to what it would replace on the stack's other accounts: the form stays as it was, with nothing to fix.
+      if (isClaudeExtDeclined(e)) return;
       if (mounted.current) setError(e);
       else toastFailure(failure, e);
     }
@@ -237,6 +253,26 @@ export function fitsFields(config: RedactedMcpConfig): boolean {
   return built.ok && canonicalMcpDefinition(built.definition) === canonicalMcpDefinition({ ...config, type: transportOf(config) });
 }
 
+/** "A", "A and B", "A, B and C". */
+const enumerate = (items: readonly string[]): string =>
+  items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]!}`;
+
+/**
+ * Which stored secrets an edit sends somewhere new, in a sentence: "The stored Authorization header will be sent to
+ * other.example." `kept` is `keptSecretsForNewAddress`; each item fits after "The stored".
+ */
+export function movedSecretsNote(kept: readonly string[], definition: McpServerDefinition, stored?: unknown): string {
+  const what = `The stored ${escapeControlChars(enumerate(kept))}`;
+  if (stored !== undefined && sameEndpoint(stored, definition)) return `${what} will be kept while this server’s settings name a new address.`;
+  const { url, command } = definition as { url?: unknown; command?: unknown };
+  // The same launcher (`npx`, `uvx`, `docker`, …) starting another program: its name alone is the one that did not change.
+  const sameCommand = typeof stored === "object" && stored !== null && (stored as { command?: unknown }).command === command;
+  if (typeof url !== "string" && sameCommand) return `${what} will be passed to “${escapeControlChars(String(command))}”, which now starts another program.`;
+  if (typeof url !== "string") return `${what} will be passed to the program “${escapeControlChars(String(command))}”.`;
+  const host = URL.canParse(url) ? new URL(url).host : "";
+  return `${what} will be sent to ${escapeControlChars(host !== "" ? host : redactUrl(url))}.`;
+}
+
 const EMPTY: ServerFields = { transport: "stdio", command: "", args: "", env: "", url: "", headers: "", clientId: "", callbackPort: "" };
 
 /* ── The form ───────────────────────────────────────────────────────────── */
@@ -245,8 +281,11 @@ export interface ServerFormProps {
   scope: ExtScope;
   /** Null until the list was read. */
   context: ExtContext | null;
-  /** The stored server to edit; a new one is added without it. Read once, so a poll never replaces what is being typed. */
-  edit?: { name: string; scope: ExtConfigScope; scopeLabel: string; config: RedactedMcpConfig };
+  /**
+   * The stored server to edit; a new one is added without it. Read once, so a poll never replaces what is being typed. `own`: the
+   * entry a backup account of a stack has of its own, which is edited there.
+   */
+  edit?: { name: string; scope: ExtConfigScope; scopeLabel: string; config: RedactedMcpConfig; own?: true };
   /** Saved, cancelled or closed. */
   onClose: () => void;
 }
@@ -262,6 +301,8 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
   const [picked, setPicked] = useState<ExtConfigScope | null>(null);
   const [moreOpen, setMoreOpen] = useState(fields.clientId !== "" || fields.callbackPort !== "");
   const [errors, setErrors] = useState<ServerFieldErrors & { name?: string; json?: string }>({});
+  /** Stored secrets the definition would send to a new address, said once; saving that same definition again sends it. */
+  const [moving, setMoving] = useState<{ sent: string; note: string; many: boolean } | null>(null);
   const failure = edit ? `“${edit.name}” was not saved` : "The server was not added";
   const request = useFormRequest(scope, edit ? `edit:${edit.scope}:${edit.name}` : "add", failure);
   const testId = edit ? "claude-ext-servers-edit" : "claude-ext-servers-add";
@@ -269,6 +310,7 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
   const remote = fields.transport !== "stdio";
 
   const put = (patch: Partial<ServerFields>) => {
+    setMoving(null);
     setFields((f) => ({ ...f, ...patch }));
     setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !(k in patch))));
   };
@@ -303,8 +345,14 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
       if (mounted) onClose();
     };
     if (edit) {
+      const kept = keptSecretsForNewAddress(edit.config, definition);
+      const sent = canonicalMcpDefinition(definition);
+      if (kept.length > 0 && moving?.sent !== sent) {
+        setMoving({ sent, note: movedSecretsNote(kept, definition, edit.config), many: kept.length > 1 });
+        return;
+      }
       void request.send<ExtChangeResult>(
-        () => api.editClaudeExtServer(scope, edit.name, { definition, scope: edit.scope, ...secret }),
+        () => api.editClaudeExtServer(scope, edit.name, { definition, scope: edit.scope, ...secret, ...(edit.own ? { own: true } : {}) }),
         done(`“${edit.name}” is saved`),
       );
     } else {
@@ -326,7 +374,8 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
     <form onSubmit={submit} noValidate aria-label={edit ? `Edit ${edit.name}` : "Add a server"} className="space-y-3" data-ext-form="" data-testid={`${testId}-form`}>
       {edit ? (
         <p className="break-words text-xs text-muted-foreground">
-          Stored in “{edit.scopeLabel}”. A value shown as ••• keeps what is stored, unless you replace it.
+          Stored in “{edit.scopeLabel}”{edit.own ? ", on this account only" : ""}. A value shown as ••• keeps what is stored, unless you replace it.
+          What you delete is deleted.
         </p>
       ) : (
         <ExtTextField
@@ -351,6 +400,7 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
           rows={10}
           value={json}
           onChange={(v) => {
+            setMoving(null);
             setJson(v);
             setErrors(({ json: _, ...rest }) => rest);
           }}
@@ -409,8 +459,14 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
       )}
 
       {edit ? null : <ScopePicker value={picked} onChange={setPicked} allowed={allowed} testId={`${testId}-scope`} />}
+      {moving ? (
+        <Notice tone="warning" role="alert" data-testid={`${testId}-moved`}>
+          <p className="break-words">{moving.note}</p>
+          <p className="break-words">{moving.many ? "Replace or delete them if they should not go there, or save again to send them." : "Replace or delete it if it should not go there, or save again to send it."}</p>
+        </Notice>
+      ) : null}
       {request.error ? <RequestError title={failure} error={request.error} testId={`${testId}-error`} /> : null}
-      <FormButtons label={edit ? "Save" : "Add server"} busyLabel={edit ? "Saving…" : "Adding…"} busy={request.busy} onCancel={onClose} testId={testId} />
+      <FormButtons label={moving ? "Save anyway" : edit ? "Save" : "Add server"} busyLabel={edit ? "Saving…" : "Adding…"} busy={request.busy} onCancel={onClose} testId={testId} />
     </form>
   );
 }

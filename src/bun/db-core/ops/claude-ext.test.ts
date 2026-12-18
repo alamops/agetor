@@ -1,5 +1,5 @@
 /**
- * The Claude extensions ops (migration 105, docs/plans/claude-mcp-plugins-parity.md
+ * The Claude extensions ops (migrations 105 and 106, docs/plans/claude-mcp-plugins-parity.md
  * 3.16) through `db-async.ts`, in both database modes: on the in-process `db.ts`
  * singleton, and on a real worker thread with its own temp database, the way
  * production runs them.
@@ -82,23 +82,38 @@ for (const mode of ["inprocess", "worker"] as const) {
       if (mode === "worker") await rpc.closeDb({ timeoutMs: 1000 }).catch(() => {});
     });
 
-    test("setApproval records an answer and replaces every field of an earlier one", async () => {
+    test("setApproval replaces every field of an earlier answer about the same definition", async () => {
       const first = approval({ source: "terminal" });
       await db.claudeExt.setApproval(first);
       expect(await db.claudeExt.approvalsFor([first.fileKey])).toEqual([first]);
-      const second = approval({ fileKey: first.fileKey, fingerprint: "fp-2", decision: "rejected", source: "agetor", decidedAt: 2_000 });
+      const second = approval({ fileKey: first.fileKey, decision: "rejected", source: "agetor", decidedAt: 2_000 });
       await db.claudeExt.setApproval(second);
       expect(await db.claudeExt.approvalsFor([first.fileKey])).toEqual([second]);
     });
 
-    test("approvalsFor returns only the asked files, by file then name, for any number of keys", async () => {
+    test("an answer about one definition leaves the answers about the server's other definitions", async () => {
+      // Two worktrees of one repository share the key and may each run another definition.
+      const v1 = approval({ fingerprint: "fp-1" });
+      await db.claudeExt.setApproval(v1);
+      const v2 = approval({ fileKey: v1.fileKey, fingerprint: "fp-2", decision: "rejected", decidedAt: 2_000 });
+      await db.claudeExt.setApproval(v2);
+      expect(await db.claudeExt.approvalsFor([v1.fileKey])).toEqual([v1, v2]);
+      const v2Approved = { ...v2, decision: "approved", decidedAt: 3_000 } as const;
+      await db.claudeExt.setApproval(v2Approved);
+      expect(await db.claudeExt.approvalsFor([v1.fileKey])).toEqual([v1, v2Approved]);
+    });
+
+    test("approvalsFor returns only the asked files, by file, name and definition, for any number of keys", async () => {
       const [a, b, other] = [fresh("/repos/a"), fresh("/repos/b"), fresh("/repos/other")];
-      const rows = [approval({ fileKey: a, serverName: "x" }), approval({ fileKey: a, serverName: "y" }), approval({ fileKey: b, serverName: "x" })];
-      for (const row of [rows[2]!, rows[1]!, approval({ fileKey: other }), rows[0]!]) await db.claudeExt.setApproval(row);
+      const rows = [
+        approval({ fileKey: a, serverName: "x" }), approval({ fileKey: a, serverName: "x", fingerprint: "fp-2" }),
+        approval({ fileKey: a, serverName: "y" }), approval({ fileKey: b, serverName: "x" }),
+      ];
+      for (const row of [rows[3]!, rows[1]!, rows[2]!, approval({ fileKey: other }), rows[0]!]) await db.claudeExt.setApproval(row);
       expect(await db.claudeExt.approvalsFor([b, a, a])).toEqual(rows);
       // More keys than SQLite allows placeholders (32 766).
       const many = Array.from({ length: 40_000 }, (_, i) => `/none/${i}`);
-      expect(await db.claudeExt.approvalsFor([...many, b])).toEqual([rows[2]!]);
+      expect(await db.claudeExt.approvalsFor([...many, b])).toEqual([rows[3]!]);
       expect(await db.claudeExt.approvalsFor([])).toEqual([]);
       expect(await db.claudeExt.approvalsFor(["", "a\0b", fresh("/repos/none")])).toEqual([]);
     });
@@ -110,22 +125,28 @@ for (const mode of ["inprocess", "worker"] as const) {
       expect(await db.claudeExt.approvalsFor([row.fileKey.toUpperCase(), `${row.fileKey}/`])).toEqual([]);
     });
 
-    test("adoptTerminalApproval inserts an approval only when the file and name have no answer", async () => {
+    test("adoptTerminalApproval inserts an approval only when the file and name have no answer at all", async () => {
       const row = { fileKey: fresh("/repos/adopt"), serverName: "docs", fingerprint: "fp-1", decidedAt: 5 };
       const stored = { ...row, decision: "approved", source: "terminal" } as const;
-      expect(await db.claudeExt.adoptTerminalApproval(row)).toEqual(stored);
+      expect(await db.claudeExt.adoptTerminalApproval(row)).toEqual([stored]);
       // The same name in another file, and another name in the same file, are separate.
       const sibling = { ...row, serverName: "other", fingerprint: "fp-9" };
-      expect(await db.claudeExt.adoptTerminalApproval(sibling)).toMatchObject({ serverName: "other", fingerprint: "fp-9" });
-      expect(await db.claudeExt.adoptTerminalApproval({ ...row, fingerprint: "fp-2", decidedAt: 6 })).toEqual(stored);
+      expect(await db.claudeExt.adoptTerminalApproval(sibling)).toMatchObject([{ serverName: "other", fingerprint: "fp-9" }]);
+      // Claude's record names no definition, so once any answer exists for the name it adds nothing.
+      expect(await db.claudeExt.adoptTerminalApproval({ ...row, fingerprint: "fp-2", decidedAt: 6 })).toEqual([stored]);
+      expect(await db.claudeExt.approvalsFor([row.fileKey])).toEqual([stored, { ...sibling, decision: "approved", source: "terminal" }]);
     });
 
-    test("adoptTerminalApproval never overturns a rejection, and returns it", async () => {
+    test("adoptTerminalApproval never overturns a rejection, of this definition or another, and returns every answer", async () => {
       const rejected = approval({ decision: "rejected" });
       await db.claudeExt.setApproval(rejected);
       const { fileKey, serverName, fingerprint } = rejected;
-      expect(await db.claudeExt.adoptTerminalApproval({ fileKey, serverName, fingerprint, decidedAt: 9_999 })).toEqual(rejected);
+      expect(await db.claudeExt.adoptTerminalApproval({ fileKey, serverName, fingerprint, decidedAt: 9_999 })).toEqual([rejected]);
+      expect(await db.claudeExt.adoptTerminalApproval({ fileKey, serverName, fingerprint: "fp-other", decidedAt: 9_999 })).toEqual([rejected]);
       expect(await db.claudeExt.approvalsFor([fileKey])).toEqual([rejected]);
+      const approvedV2 = approval({ fileKey, fingerprint: "fp-2" });
+      await db.claudeExt.setApproval(approvedV2);
+      expect(await db.claudeExt.adoptTerminalApproval({ fileKey, serverName, fingerprint: "fp-3", decidedAt: 1 })).toEqual([rejected, approvedV2]);
     });
 
     test("two concurrent adoptions leave one row, and both callers get it", async () => {
@@ -135,7 +156,8 @@ for (const mode of ["inprocess", "worker"] as const) {
         db.claudeExt.adoptTerminalApproval({ ...row, fingerprint: "fp-b" }),
       ]);
       expect(a).toEqual(b);
-      expect(await db.claudeExt.approvalsFor([row.fileKey])).toEqual([a]);
+      expect(a).toHaveLength(1);
+      expect(await db.claudeExt.approvalsFor([row.fileKey])).toEqual(a);
     });
 
     test("an approval with a bad field is refused and writes nothing", async () => {

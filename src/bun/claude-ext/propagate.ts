@@ -8,8 +8,12 @@
  * waiting until the user picks "Apply now" or "From the next session".
  */
 
-import type { CapabilitiesResult, ExtStackView, McpStatusRow, ReloadPluginsResult, SessionApplyRequest } from "../../shared/claude-ext.ts";
+import path from "node:path";
+import type { CapabilitiesResult, ClaudeExtOp, ExtStackView, McpStatusRow, ReloadPluginsResult, SessionApplyRequest } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
+import { discoveryFs } from "../discovery-fs.ts";
+import { claudeJsonDirFor } from "../harness-config-root.ts";
+import { whileChangingAlone } from "./session.ts";
 import { ExtError, type AfterChange, type Approvals, type ExtChange, type ExtSession, type ExtSessions, type Notices } from "./types.ts";
 
 const CALL_TIMEOUT_MS = 15_000;
@@ -32,6 +36,8 @@ export interface PropagateDeps {
   /** `harnesses.getByIdOrKind`. */
   getHarness(id: string): Promise<Harness | null | undefined>;
   stackView(harnessId: string): Promise<ExtStackView | null>;
+  /** The account's `.claude.json`, where Claude stores a server's switch per repository (F13); null when it cannot be read. */
+  readAccountJson?: (harness: Harness) => Promise<unknown>;
   /** Tests only. */
   now?: () => number;
 }
@@ -57,8 +63,6 @@ export interface Propagate {
   waitingChanges(taskId: string): number;
   /** The task is gone. */
   forgetTask(taskId: string): void;
-  /** Every live session may have missed anything. A new instance starts like this. */
-  resetForCoreStart(): void;
 }
 
 interface Marks {
@@ -66,8 +70,11 @@ interface Marks {
   /** Servers with an edited definition: a reload keeps the old one running (F9), so each is reconnected after it. */
   reconnect: Set<string>;
   skills: boolean;
-  /** Servers whose sign-in changed in another session. */
-  auth: Set<string>;
+  /**
+   * Servers to reconnect as the session has them, with no reload: a sign-in made in another session, or an edited server whose
+   * reconnect after the reload found a turn open.
+   */
+  due: Set<string>;
   toggles: Map<string, boolean>;
   /** Compare the project servers that run with the approvals. */
   reconcile: boolean;
@@ -98,7 +105,7 @@ interface Change {
   at: number;
 }
 
-const noMarks = (): Marks => ({ reload: false, reconnect: new Set(), skills: false, auth: new Set(), toggles: new Map(), reconcile: false });
+const noMarks = (): Marks => ({ reload: false, reconnect: new Set(), skills: false, due: new Set(), toggles: new Map(), reconcile: false });
 
 const newState = (marks: Marks): SessionState => ({
   marks, held: false, waiting: [], dismissed: new Set(), tries: new Map(), tail: Promise.resolve(), nextPass: null, launch: null,
@@ -112,10 +119,28 @@ const unanswered = (e: unknown): boolean =>
 /** Waiting for the session is not a failed try. */
 const notATry = (e: unknown): boolean => e instanceof ExtError && (e.code === "ext-busy" || e.code === "ext-no-session");
 const reason = (e: unknown): string => (e instanceof ExtError ? e.code : e instanceof Error ? e.name : "unknown error");
+/** What a session is asked without changing anything in it. */
+const READS: ReadonlySet<ClaudeExtOp> = new Set(["capabilities", "status"]);
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const member = (o: unknown, key: string): unknown => (isObj(o) && Object.hasOwn(o, key) ? o[key] : undefined);
+const listHas = (list: unknown, name: string): boolean => Array.isArray(list) && list.includes(name);
+
+/** Whether an account's `.claude.json` has `name` switched on for the repository `key`. Null when the file says nothing readable. */
+function storedOn(claudeJson: unknown, key: string, name: string): boolean | null {
+  if (!isObj(claudeJson)) return null;
+  const project = member(member(claudeJson, "projects"), key);
+  return listHas(member(project, "enabledMcpServers"), name) || !listHas(member(project, "disabledMcpServers"), name);
+}
+
+const defaultReadAccountJson = (harness: Harness): Promise<unknown> =>
+  discoveryFs().readJsonCached(path.join(claudeJsonDirFor(harness), ".claude.json")).catch(() => null);
 
 export function makePropagate(deps: PropagateDeps): Propagate {
   const { sessions, approvals, notices } = deps;
   const now = deps.now ?? Date.now;
+  const readAccountJson = deps.readAccountJson ?? defaultReadAccountJson;
   const states = new Map<string, SessionState>();
   /** The changes of the last minute, for a session whose launch is reported after it read its files. */
   let recent: Change[] = [];
@@ -132,7 +157,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
         marks.skills = true;
         break;
       case "auth":
-        marks.auth.add(change.name);
+        marks.due.add(change.name);
         break;
       case "toggle":
         marks.toggles.set(change.name, change.enabled);
@@ -171,6 +196,21 @@ export function makePropagate(deps: PropagateDeps): Propagate {
 
   // -- one session, one step at a time ------------------------------------------
 
+  /**
+   * The session as this module hands it on, to the approvals too: the turn is asked about again right before each change sent,
+   * and one that has opened meanwhile refuses it with `ext-busy`, which leaves the change marked for the next idle moment. A
+   * helper session has no turn.
+   */
+  function idleOnly(s: ExtSession): ExtSession {
+    if (s.kind !== "live") return s;
+    const guarded: ExtSession = Object.create(s) as ExtSession;
+    guarded.call = <T = unknown>(op: ClaudeExtOp, args?: unknown, opts?: { timeoutMs?: number }): Promise<T> => {
+      if (!READS.has(op) && sessions.turnOpen(s)) return Promise.reject(new ExtError("ext-busy", "Claude is working. The change is made when its turn ends."));
+      return s.call<T>(op, args, opts);
+    };
+    return guarded;
+  }
+
   function enqueue<T>(st: SessionState, work: () => Promise<T>): Promise<T> {
     const run = st.tail.then(work);
     st.tail = run.catch(() => {});
@@ -194,33 +234,48 @@ export function makePropagate(deps: PropagateDeps): Propagate {
     return (await s.call<CapabilitiesResult>("capabilities", undefined, { timeoutMs: CALL_TIMEOUT_MS })).launch.strict;
   }
 
-  /** The only reload Agetor makes: what nobody approved is held back first, and a failure to do so means no reload. */
+  /**
+   * The only reload Agetor makes: what nobody approved is held back first, and a failure to do so means no reload. Claude itself
+   * refuses it once a turn has started (F10): a turn can open between the question asked here and the request's arrival.
+   */
   async function guardedReload(s: ExtSession, holdOnCacheImpact: boolean): Promise<ReloadPluginsResult> {
     await approvals.guardSession(s);
-    return s.call<ReloadPluginsResult>("reload-plugins", { holdOnCacheImpact }, { timeoutMs: RELOAD_TIMEOUT_MS });
+    return s.call<ReloadPluginsResult>("reload-plugins", { holdOnCacheImpact, refuseIfBusy: true }, { timeoutMs: RELOAD_TIMEOUT_MS });
   }
 
-  async function reconnectEdited(s: ExtSession, names: Iterable<string>, rows: McpStatusRow[]): Promise<void> {
+  /** Reconnects what was edited. Returns the names a turn kept from it, which are due at the next idle moment. */
+  async function reconnectEdited(s: ExtSession, names: Iterable<string>, rows: McpStatusRow[]): Promise<string[]> {
+    const kept: string[] = [];
     for (const name of names) {
       // Switched off here: there is no old copy to replace.
       if (rows.some((r) => r.name === name && r.status === "disabled")) continue;
       try {
         await approvals.guardedReconnect(s, name);
       } catch (e) {
+        if (notATry(e)) kept.push(name);
         // Refused, or the new definition does not connect: the session's own list shows which.
-        console.warn(`[agetor:claude-ext] an edited MCP server was not reconnected in a running session: ${reason(e)}`);
+        else console.warn(`[agetor:claude-ext] an edited MCP server was not reconnected in a running session: ${reason(e)}`);
       }
     }
+    return kept;
   }
 
   async function reconcile(s: ExtSession, st: SessionState, userAsked: boolean): Promise<void> {
     st.marks.reconcile = false;
+    let waiting: string[];
     try {
-      st.waiting = (await approvals.reconcileSession(s, { userAsked })).waiting;
+      waiting = (await approvals.reconcileSession(s, { userAsked })).waiting;
     } catch (e) {
       if (!cannot(e)) st.marks.reconcile = true;
       throw e;
     }
+    // A turn that opened meanwhile stopped it part way, and what it calls waiting may only have met that turn: the end of the
+    // turn compares again, and until then the last full answer stands.
+    if (sessions.turnOpen(s)) {
+      st.marks.reconcile = true;
+      return;
+    }
+    st.waiting = waiting;
   }
 
   /** Reloads and settles the marks a reload answers. With `hold`, one that would cost the conversation is left waiting. */
@@ -239,13 +294,14 @@ export function makePropagate(deps: PropagateDeps): Propagate {
     }
     st.held = done.held;
     if (done.held) putBack();
-    else await reconnectEdited(s, names, done.servers);
+    else for (const name of await reconnectEdited(s, names, done.servers)) marks.due.add(name);
     marks.reconcile = true;
     return done;
   }
 
   /** Takes everything the session is marked with. Stops where a turn opened; what is left stays marked. Never throws. */
-  async function takeMarks(s: ExtSession, st: SessionState): Promise<void> {
+  async function takeMarks(session: ExtSession, st: SessionState): Promise<void> {
+    const s = idleOnly(session);
     const { marks } = st;
     const closed = (): boolean => !sessions.turnOpen(s);
     let applied = false;
@@ -261,8 +317,11 @@ export function makePropagate(deps: PropagateDeps): Propagate {
           st.tries.delete("reload");
         }
       } catch (e) {
-        if (cannot(e)) marks.reload = false;
-        else if (tryAgain(st, "reload", e)) marks.reload = true;
+        if (cannot(e)) {
+          // Never, so nothing that waits for a reload is left marked.
+          marks.reload = false;
+          marks.reconnect.clear();
+        } else if (tryAgain(st, "reload", e)) marks.reload = true;
         else {
           // Never dropped in silence: it is shown as waiting, and "Apply now" tries once more.
           marks.reload = false;
@@ -280,7 +339,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
         if (unanswered(e) && tryAgain(st, "skills", e)) marks.skills = true;
       }
     }
-    if ((marks.toggles.size > 0 || marks.auth.size > 0) && closed()) applied = (await switchAndReconnect(s, st, closed)) || applied;
+    if ((marks.toggles.size > 0 || marks.due.size > 0) && closed()) applied = (await switchAndReconnect(s, st, closed)) || applied;
     if (marks.reconcile && closed()) {
       try {
         await reconcile(s, st, false);
@@ -292,7 +351,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
     if (applied) notices.changed(s.harnessId);
   }
 
-  /** The switches and sign-ins made in another session. True when one was applied. */
+  /** The switches and sign-ins made in another session, and the reconnects a turn kept back. True when one was applied. */
   async function switchAndReconnect(s: ExtSession, st: SessionState, closed: () => boolean): Promise<boolean> {
     const { marks } = st;
     let rows: McpStatusRow[];
@@ -301,7 +360,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
     } catch (e) {
       if (!(unanswered(e) && tryAgain(st, "status", e))) {
         marks.toggles.clear();
-        marks.auth.clear();
+        marks.due.clear();
       }
       return false;
     }
@@ -324,17 +383,17 @@ export function makePropagate(deps: PropagateDeps): Propagate {
         if (unanswered(e) && tryAgain(st, `toggle ${name}`, e) && !marks.toggles.has(name)) marks.toggles.set(name, enabled);
       }
     }
-    for (const name of [...marks.auth]) {
+    for (const name of [...marks.due]) {
       if (!closed()) return applied;
-      marks.auth.delete(name);
+      marks.due.delete(name);
       const status = statusOf(name);
       if (status === undefined || status === "disabled") continue;
       try {
         await approvals.guardedReconnect(s, name);
         applied = true;
-        st.tries.delete(`sign-in ${name}`);
+        st.tries.delete(`reconnect ${name}`);
       } catch (e) {
-        if (unanswered(e) && tryAgain(st, `sign-in ${name}`, e)) marks.auth.add(name);
+        if (unanswered(e) && tryAgain(st, `reconnect ${name}`, e)) marks.due.add(name);
       }
     }
     return applied;
@@ -367,10 +426,12 @@ export function makePropagate(deps: PropagateDeps): Propagate {
   /** Takes the marks of a session nobody waits for, then reads its status again. Never throws. */
   async function catchUp(s: ExtSession): Promise<void> {
     try {
-      await inBackground(async () => {
+      // As a change of its own, also when a route's change started it: that one ends when the route answers, and would let the
+      // session be released as idle in the middle of this pass (`whileChangingAlone`).
+      await inBackground(() => whileChangingAlone(async () => {
         await pass(s, stateOf(s));
         if (s.taskId !== undefined) await notices.refresh(s.taskId);
-      });
+      }));
     } catch (e) {
       console.warn(`[agetor:claude-ext] catching up a running Claude session failed: ${reason(e)}`);
     }
@@ -378,16 +439,36 @@ export function makePropagate(deps: PropagateDeps): Propagate {
 
   // -- changes ----------------------------------------------------------------------
 
-  /** A config or skill change is copied to the whole stack; everything else belongs to one account, an approval to a file. */
+  /**
+   * Whether the account has the switch stored as the change says. Only one that has is told to switch a server on: a session
+   * that switches it stores it on its own account, which would then hold what the copy of the stack did not give it. Off is the
+   * side that starts nothing, and goes to every account of the stack.
+   */
+  async function holdsSwitch(harnessId: string, change: Extract<ExtChange, { kind: "toggle" }>): Promise<boolean> {
+    if (!change.enabled) return true;
+    const harness = await deps.getHarness(harnessId);
+    return harness ? (storedOn(await readAccountJson(harness).catch(() => null), change.key, change.name) ?? false) : false;
+  }
+
+  /**
+   * A config, skill or switch change made on a stack is the whole stack's; a sign-in belongs to one account, an approval to a
+   * file. A switch on reaches the other accounts that hold it. A change of one account's own file is that account's alone.
+   */
   async function accountsOf(harnessId: string, change: ExtChange): Promise<{ own: string; harnessIds: string[] | null }> {
     let own = harnessId;
     try {
       own = (await deps.getHarness(harnessId))?.id ?? harnessId;
       if (change.kind === "approval") return { own, harnessIds: null };
-      if (change.kind !== "config" && change.kind !== "skills") return { own, harnessIds: [own] };
-      return { own, harnessIds: (await deps.stackView(own))?.members ?? [own] };
+      if ((change.kind !== "config" && change.kind !== "skills" && change.kind !== "toggle") || (change.kind === "config" && change.own)) {
+        return { own, harnessIds: [own] };
+      }
+      const members = (await deps.stackView(own))?.members ?? [own];
+      if (change.kind !== "toggle") return { own, harnessIds: members };
+      const holding = await Promise.all(members.map((id) => (id === own ? Promise.resolve(true) : holdsSwitch(id, change).catch(() => false))));
+      return { own, harnessIds: members.filter((_, i) => holding[i]) };
     } catch (e) {
-      // Which accounts share the change is not known, so every session looks: a reload too many changes nothing.
+      // Which accounts share the change is not known, so every session looks: a reload too many changes nothing. A switch
+      // stays on its own account: another one would store it without knowing whether its copy of the stack has it.
       console.warn(`[agetor:claude-ext] could not read the stack of an account: ${reason(e)}`);
       return { own, harnessIds: change.kind === "config" || change.kind === "skills" || change.kind === "approval" ? null : [own] };
     }
@@ -489,7 +570,7 @@ export function makePropagate(deps: PropagateDeps): Propagate {
         const due = st.marks.reload;
         let done: ReloadPluginsResult;
         try {
-          done = await reloadStep(s, st, s.kind === "live");
+          done = await reloadStep(idleOnly(s), st, s.kind === "live");
         } catch (e) {
           // The user sees this failure; a change the session had not taken before is still due at the next idle moment.
           if (due) st.marks.reload = true;
@@ -519,16 +600,17 @@ export function makePropagate(deps: PropagateDeps): Propagate {
           return;
         }
         refuseOpenTurn(s);
+        const idle = idleOnly(s);
         if (st.held || marks.reload) {
           try {
-            await reloadStep(s, st, false);
+            await reloadStep(idle, st, false);
           } catch (e) {
             st.held = true;
             throw e;
           }
         }
         st.dismissed.clear();
-        await reconcile(s, st, true);
+        await reconcile(idle, st, true);
         await takeMarks(s, st);
       });
       if (s.taskId !== undefined) {
@@ -545,11 +627,6 @@ export function makePropagate(deps: PropagateDeps): Propagate {
 
     forgetTask(taskId) {
       states.delete(taskId);
-    },
-
-    resetForCoreStart() {
-      states.clear();
-      recent = [];
     },
   };
 }

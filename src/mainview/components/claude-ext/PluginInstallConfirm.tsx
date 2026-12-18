@@ -19,11 +19,24 @@ export interface PluginCommand {
   message: string;
 }
 
-/** What `claude plugin details` said, while it is read and when it could not be. */
+/**
+ * What `claude plugin details` said, while it is read and when it could not be. `description` is the marketplace's own words
+ * about the plugin, shown as theirs.
+ */
 export type PluginContents =
   | { state: "loading" }
-  | { state: "ready"; text: string; source: string | null }
+  | { state: "ready"; text: string; source: string | null; description?: string }
   | { state: "failed"; error: string };
+
+/**
+ * When a session that is in a turn takes a change of plugins. One that changes the tools of a conversation that has started is
+ * held for the user's choice instead, which only a session with a conversation can need.
+ */
+export function afterTurnText(what: string, hasConversation: boolean): string {
+  return hasConversation
+    ? `Claude is working. ${what} applies in this session when its turn ends, unless it changes the tools of this conversation: then you choose when.`
+    : `Claude is working. ${what} applies in this session when its turn ends.`;
+}
 
 export interface PluginInstallConfirmProps {
   kind: "install" | "update";
@@ -80,7 +93,7 @@ export function PluginInstallConfirmBody(p: PluginInstallConfirmProps & { titleI
           {p.installed ? <p className="text-xs text-muted-foreground">It is installed already. Installing it again can add it for another place.</p> : null}
           <Contents contents={p.contents ?? { state: "loading" }} onReadAgain={p.onReadAgain} />
           <ScopePicker value={picked} onChange={setPicked} allowed={p.allowed} disabled={p.busy} testId="claude-ext-plugins-install-scope" />
-          {p.context?.turnOpen ? <p className="text-xs text-muted-foreground">Claude is working: this session takes the plugin when the turn ends.</p> : null}
+          {p.context?.turnOpen ? <p className="text-xs text-muted-foreground" data-testid="claude-ext-plugins-confirm-turn">{afterTurnText("The plugin", p.context.hasConversation)}</p> : null}
         </>
       )}
       {p.error != null ? <RequestError title={p.kind === "install" ? "It was not installed" : "It was not updated"} error={p.error} testId="claude-ext-plugins-confirm-error" /> : null}
@@ -140,10 +153,18 @@ function Contents({ contents, onReadAgain }: { contents: PluginContents; onReadA
           {contents.source ? escapeControlChars(contents.source) : "Claude Code does not say where it comes from."}
         </dd>
       </div>
+      {contents.description ? (
+        <div className="space-y-1">
+          <dt className="font-medium text-muted-foreground">In the marketplace’s words</dt>
+          <dd className="break-words" data-testid="claude-ext-plugins-description">
+            The marketplace describes it as: “{escapeControlChars(contents.description, true)}”
+          </dd>
+        </div>
+      ) : null}
       <div className="space-y-1">
-        <dt className="font-medium text-muted-foreground">Contains</dt>
+        <dt className="font-medium text-muted-foreground">What Claude Code shows about it</dt>
         <dd>
-          <ExactText text={contents.text} label="What the plugin contains" testId="claude-ext-plugins-contents" />
+          <ExactText text={contents.text} label="What Claude Code shows about the plugin" testId="claude-ext-plugins-contents" />
         </dd>
       </div>
     </dl>

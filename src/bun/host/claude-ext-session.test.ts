@@ -313,6 +313,28 @@ describe("how it ends", () => {
     expect(await c.reply(asked)).toMatchObject({ ok: false, code: "no-session" });
   }, 60_000);
 
+  t("a claude that does not leave is ended with what it started", async () => {
+    const d = dirs();
+    const bin = path.join(d.root, "wedged-parent");
+    const pidFile = path.join(d.root, "pid");
+    const childFile = path.join(d.root, "child");
+    // The child's pid is written before the parent's, so both are known once the parent's is there.
+    writeFileSync(bin, `#!/bin/sh\nsleep 600 &\necho $! > "${childFile}"\necho $$ > "${pidFile}"\nexec sleep 600\n`, { mode: 0o755 });
+    const c = new ExtChild(d).configure({ bin });
+    c.ask("status");
+    const pid = await waitUntil(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")), 30_000, "the wedged claude");
+    const child = Number(readFileSync(childFile, "utf8"));
+    try {
+      expect(pidAlive(child)).toBe(true);
+      c.eof();
+      expect(await c.proc.exited).toBe(0);
+      expect(pidAlive(pid)).toBe(false);
+      expect(await waitUntil(() => !pidAlive(child), 10_000, "the child claude left").catch(() => false)).toBe(true);
+    } finally {
+      if (pidAlive(child)) process.kill(child, "SIGKILL"); // the script this test wrote started it
+    }
+  }, 60_000);
+
   t("the core dies with a request open: the child and its claude go, though nobody reads the answer", async () => {
     const c = new ExtChild(dirs()).configure();
     await c.call("login-start");
@@ -330,6 +352,8 @@ describe("the source", () => {
     const code = readFileSync(path.join(import.meta.dir, "claude-ext-session.ts"), "utf8").replace(/^\s*\/\/.*$/gm, "");
     expect(code).toContain("spawnThroughCore(");
     expect(code).not.toMatch(/Bun\.spawn|child_process|process\.env|AGETOR_|\.kill\(/);
-    expect(code).toContain("killOwnChild(");
+    // A claude that stays is ended with its descendants, never by a signal to it alone.
+    expect(code).toContain("this.claude.end()");
+    expect(code).not.toContain("killOwnChild(");
   });
 });

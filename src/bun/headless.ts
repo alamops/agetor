@@ -34,6 +34,8 @@ import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
 import { applyQuitTasks, drainQuitCore, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } from "./quit-tasks.ts";
+import { QUIT_CLAUDE_EXT_MS } from "./quit-budget.ts";
+import { claudeExtRecoverAtBoot, claudeExtSettled, claudeExtWorking } from "./claude-ext/index.ts";
 import {
   writeCoreCreds,
   removeCoreCreds,
@@ -110,8 +112,11 @@ async function hasRunningRuns(): Promise<boolean> {
 
 /** Daemon-wide "is anything still working?" — running runs OR running
  *  background agents/workflows (subagent rows started within
- *  `SUBAGENT_HOLD_MAX_MS`). Exported for tests. */
+ *  `SUBAGENT_HOLD_MAX_MS`) OR the Claude extensions manager's work (a change,
+ *  a `claude` command, a request to a session, or an open sign-in, which ends
+ *  by its own ten-minute limit). Exported for tests. */
 export async function hasRunningWork(): Promise<boolean> {
+  if (claudeExtWorking()) return true;
   if (await hasRunningRuns()) return true;
   try {
     return await subagents.hasAnyRunning(Date.now() - SUBAGENT_HOLD_MAX_MS);
@@ -189,6 +194,9 @@ const SHUTDOWN_STOP_TASKS_WAIT_MS = QUIT_STOP_ALL_MAX_MS + QUIT_LEGACY_MAX_MS;
 async function handOffPort(reason: string, code: number): Promise<void> {
   if (handingOff || shuttingDown) return;
   handingOff = true;
+  // No edit of the Claude extensions manager starts now; one under way ends meanwhile (the launch wait below is longer). The
+  // shutdown waits for the same end, so the port is still free within the app's wait for it.
+  void claudeExtSettled(QUIT_CLAUDE_EXT_MS);
   await freezeLaunches();
   const pending = launchesInFlight();
   if (pending > 0) {
@@ -236,6 +244,9 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   const freezing = freezeLaunches().catch((err: unknown) => {
     daemonLog(`freezing launches failed: ${String(err)}`);
   });
+  // An edit of the Claude extensions manager under way gets to its end (bounded; a hand-off started it already), and no new one
+  // starts. It runs beside the steps below, so it adds at most what is left of it after their own wait.
+  const extSettled = claudeExtSettled(QUIT_CLAUDE_EXT_MS);
   // fx-acp.ts's own SIGINT/SIGTERM/SIGHUP handlers always reap `fx acp`
   // children but only call `process.exit` themselves when they're the sole
   // listener for that signal — since this module registers its own
@@ -303,6 +314,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
     Promise.all([freezing, endingTasks, closingDictation]),
     Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
+    .then(() => extSettled)
     .then(() => drainAfterLateStop(() => upgradeToStopTasks))
     .finally(() => process.exit(code));
 }
@@ -516,6 +528,9 @@ export async function runDaemon(): Promise<void> {
     await adoptOpencodeServers();
     // Before the first reconcile query, and so before the gate opens.
     if (!(await dbBoot)) return;
+    // An edit of a server the last core left halfway is finished beside the boot: a reconcile that starts Claude waits for it
+    // in the launch hold, and the gate does not.
+    void claudeExtRecoverAtBoot();
     await preloadPipelineParents();
     await reconcileOrphans();
     // M16: same ordering as index.ts's desktop boot path — reconcile every

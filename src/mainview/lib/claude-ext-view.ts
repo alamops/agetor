@@ -58,6 +58,7 @@ const STATUS_VIEW: Record<Exclude<ServerRowStatus, "approved-waiting">, ExtStatu
   hidden: { tone: "muted", label: "Hidden" },
   unidentified: { tone: "warning", label: "Choose a connector to hide" },
   "removed-from-file": { tone: "warning", label: "Removed from the file, still running" },
+  "not-loaded": { tone: "muted", label: "Not loaded in this session" },
 };
 
 /** Waiting for nobody is muted; waiting for the user is a warning. */
@@ -66,6 +67,8 @@ const APPROVED_VIEW: Record<ApprovedConnects, ExtStatusView> = {
   "turn-end": { tone: "muted", label: "Connects when this turn ends" },
   apply: { tone: "warning", label: "Approved, waits for “Apply now”" },
   restart: { tone: "warning", label: "Approved, loads after “Restart session”" },
+  // The account's own arguments make its sessions strict: a restart would start it the same way, so none is offered.
+  "not-in-session": { tone: "muted", label: "Approved, not loaded in this account’s sessions" },
 };
 
 export function serverStatusView(row: Pick<ServerRow, "status" | "project" | "violation">): ExtStatusView {

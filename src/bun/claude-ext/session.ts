@@ -9,19 +9,20 @@
  * Nothing here ends a task's session. A child ends when its stdin closes, so one is never left behind by a core that died.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EXT_MIN_CLAUDE, type ClaudeExtOp, type ExtScope } from "../../shared/claude-ext.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import type { SdkSessionView } from "../claude-sdk-driver.ts";
-import { childEnv, coreSpawn } from "../core-spawn.ts";
+import { coreSpawn } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { extProbeCwd } from "../discovery/probe-cwd.ts";
-import { claudeConfigDirEnvFor } from "../harness-config-root.ts";
 import type { ExtSessionConfig, ExtSessionReply, ExtSessionRequest } from "../host/claude-ext-session.ts";
 import { HostRequestLostError, HostRequestTimeoutError, HostUnsupportedError } from "../host/client.ts";
 import { resolveHostCommand } from "../host/entry.ts";
 import { ExtOpError } from "../host/mode.ts";
 import { endOwnChild, killOwnChild, readProcIdRetry } from "../host/process-tree.ts";
 import { taskDirExists } from "../task-dir-fs.ts";
+import { claudeAccountEnv } from "./claude-cli.ts";
 import type { LaunchHoldInput } from "./launch-hold.ts";
 import { ConnectionDownError, ExtError, type ConfigRead, type ExtSession, type ExtSessions, type LaunchHold } from "./types.ts";
 
@@ -70,8 +71,10 @@ export interface SessionsDeps {
     view(): SdkSessionView[];
     request(taskId: string, op: ClaudeExtOp, args: unknown, opts: { timeoutMs: number }): Promise<unknown>;
     setBusy(taskId: string, untilMs: number): void;
+    /** `useSdkSessionForExt`: the session is not released as idle until the answer is called. */
+    use?(taskId: string): () => void;
   };
-  /** `makeLaunchHold(…)`. */
+  /** `makeLaunchHold(…)` behind the wait for the boot's recovery of a server edit, as a task's launch has it (`index.ts`). Never throws. */
   launchHold(a: LaunchHoldInput): Promise<LaunchHold>;
   config: Pick<ConfigRead, "resolveRepoRoots">;
   getTask(id: string): Promise<Task | null | undefined>;
@@ -95,11 +98,54 @@ export function preparedFolder(task: Task): string | null {
   return task.worktreePath ?? (task.isolation === "worktree" ? null : task.workdir);
 }
 
-/** The environment of a child and so of its `claude`: the account's, and nothing inherited from a `claude` that started Agetor (as `claude-cli.ts`). */
-function accountEnv(harness: Harness, own: Record<string, string>): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {};
-  for (const key of Object.keys(process.env)) if (key.toUpperCase().startsWith("CLAUDE")) env[key] = undefined;
-  return childEnv({ ...env, ...own, CLAUDE_CONFIG_DIR: claudeConfigDirEnvFor(harness) ?? undefined });
+/** The sessions one change has asked so far, each with how it lets go of it. Closed once the change has ended. */
+interface InUse {
+  open: boolean;
+  held: Map<object, () => void>;
+}
+const changing = new AsyncLocalStorage<InUse>();
+/** The changes under way, a job's included. */
+let changes = 0;
+
+/** A change of the manager is under way: a core that exits now would cut it short (`claudeExtWorking`). */
+export function changesUnderWay(): boolean {
+  return changes > 0;
+}
+
+/**
+ * Runs one change of the extensions manager. Every session it asks is kept from being released as idle until the change has
+ * ended, however it ends (an answer, a throw, a lost connection): a change asks a session more than once, and an idle review
+ * between two of its requests would end the session halfway. Nothing here ends anything by a clock: a change is as long as its
+ * own requests. Nested calls belong to the outer change. While one runs the core does not idle out.
+ */
+export async function whileChanging<T>(work: () => Promise<T>): Promise<T> {
+  if (changing.getStore()?.open) return await work();
+  const inUse: InUse = { open: true, held: new Map() };
+  changes += 1;
+  try {
+    return await changing.run(inUse, work);
+  } finally {
+    changes -= 1;
+    inUse.open = false;
+    for (const release of inUse.held.values()) release();
+    inUse.held.clear();
+  }
+}
+
+/**
+ * As `whileChanging`, but always a change of its own, never part of the one that started it. For work that outlives its request
+ * (a session's catch-up started by a route): joined to the request's change, it would lose the sessions it holds when the request
+ * answers.
+ */
+export function whileChangingAlone<T>(work: () => Promise<T>): Promise<T> {
+  return changing.exit(() => whileChanging(work));
+}
+
+/** The change under way uses `key` (once is enough): `use` keeps it, and what it answers lets go. */
+function usedByChange(key: object, use: () => () => void): void {
+  const inUse = changing.getStore();
+  if (!inUse?.open || inUse.held.has(key)) return;
+  inUse.held.set(key, use());
 }
 
 async function* linesOf(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
@@ -123,7 +169,7 @@ async function startExtSession(harness: Harness): Promise<{ bin: string; process
   // `agents.ts` imports this folder (the launch hold), so it is loaded when a child starts.
   const { harnessEnv, resolveBin } = await import("../agents.ts");
   const { argv } = resolveHostCommand({ dataDir, id: "ext-session", args: ["ext-session"] });
-  const proc = coreSpawn(argv, { cwd: dataDir, env: accountEnv(harness, harnessEnv(harness)), stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const proc = coreSpawn(argv, { cwd: dataDir, env: claudeAccountEnv(harness, harnessEnv(harness)), stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const stdin = proc.stdin as Bun.FileSink;
   // A pipe whose reader has gone fails; the exit says the same to whoever waits.
   const quietly = (work: () => unknown): void => {
@@ -243,6 +289,10 @@ class Child {
   private readonly holds = new Holds();
   private nextId = 0;
   private answered = false;
+  /** How many answers it gave, late ones included: one that said nothing since a request went has said nothing about it. */
+  private answers = 0;
+  /** The read that asks whether it still answers at all, while one is out. */
+  private probing = false;
   private cancelRest: (() => void) | null = null;
   /** What it is kept for: its start, and every open request but `login-wait`, which waits for a person (the sign-in's hold says how long). */
   private busy = 0;
@@ -308,6 +358,7 @@ class Child {
     if (typeof reply !== "object" || reply === null) return;
     // It has no request without an id but the configuration, and answers that only to refuse it.
     if (reply.id === null) return this.finish(reply.ok ? CLOSED : reply.message);
+    this.answers += 1;
     const ask = this.asks.get(reply.id);
     if (!ask) return; // given up on
     this.answered = true;
@@ -338,12 +389,15 @@ class Child {
 
   private ask(process: ExtChildProcess, op: ClaudeExtOp, args: unknown, timeoutMs: number): Promise<unknown> {
     const id = String((this.nextId += 1));
+    const answersBefore = this.answers;
     return new Promise<unknown>((resolve, reject) => {
       const cancel = this.host.timer(() => {
         this.asks.delete(id);
         reject(new HostRequestTimeoutError(op, timeoutMs));
         // One that never answered anything will not answer the next one either.
         if (!this.answered) this.finish("Claude Code did not answer");
+        // One that has said nothing since this went may have stopped, or may only work on something long: a read tells.
+        else if (this.answers === answersBefore) this.askAlive(process);
       }, timeoutMs);
       const done = (): void => {
         this.asks.delete(id);
@@ -362,6 +416,30 @@ class Child {
       });
       process.write(JSON.stringify({ id, op, ...(args === undefined ? {} : { args }) } satisfies ExtSessionRequest));
     });
+  }
+
+  /** Ends it, so the next request gets another one, when it does not answer a quick read either. One that answers it stays. */
+  private askAlive(process: ExtChildProcess): void {
+    if (this.probing || this.over !== null) return;
+    this.probing = true;
+    const answersBefore = this.answers;
+    void this.ask(process, "status", undefined, QUICK_MS)
+      .catch(() => {
+        if (this.answers === answersBefore) this.finish("Claude Code stopped answering");
+      })
+      .finally(() => (this.probing = false));
+  }
+
+  /** A change uses it: it is not closed as idle until the answer is called. */
+  use(): () => void {
+    this.busy += 1;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.busy -= 1;
+      this.rest();
+    };
   }
 
   hold(owner: string, untilMs: number): void {
@@ -492,7 +570,13 @@ class LiveView implements ExtSession {
   }
 }
 
-export function makeSessions(deps: SessionsDeps): ExtSessions {
+/** What the core asks of the sessions as a whole. */
+export interface SessionsWork {
+  /** A request to a helper or a task's session is under way. */
+  working(): boolean;
+}
+
+export function makeSessions(deps: SessionsDeps): ExtSessions & SessionsWork {
   const now = deps.now ?? Date.now;
   const timer = deps.timer ?? ((fn: () => void, ms: number) => {
     const t = setTimeout(fn, ms);
@@ -514,6 +598,17 @@ export function makeSessions(deps: SessionsDeps): ExtSessions {
   const underWay = new Set<{ taskId: string; overtaken: boolean }>();
 
   const keyOf = (harnessId: string, cwd: string): string => JSON.stringify([harnessId, cwd]);
+  /** The requests under way, but a `login-wait`: that one waits for a person, and the sign-in's own limit ends it. */
+  let requests = 0;
+  async function counted<T>(op: ClaudeExtOp, work: () => Promise<T>): Promise<T> {
+    if (op === "login-wait") return await work();
+    requests += 1;
+    try {
+      return await work();
+    } finally {
+      requests -= 1;
+    }
+  }
 
   /* ── What an answer means ─────────────────────────────────────────────── */
 
@@ -657,8 +752,9 @@ export function makeSessions(deps: SessionsDeps): ExtSessions {
         throw noSession("The session this sign-in was started in has ended. Start the sign-in again.");
       }
       await child.repo.ready();
+      usedByChange(child, () => child.use());
       try {
-        const answer = await child.request(op, args, timeoutMs);
+        const answer = await counted(op, () => child.request(op, args, timeoutMs));
         if (BEGINS.has(op)) view.signInChild = child;
         return answer;
       } catch (e) {
@@ -733,8 +829,11 @@ export function makeSessions(deps: SessionsDeps): ExtSessions {
         if (!(await reconnected(live)) && rowOf(live)) throw down;
         continue;
       }
+      // Keyed by the host: the task's next host is another session.
+      const { use } = driver;
+      if (use) usedByChange(live, () => use(live.taskId));
       try {
-        return await driver.request(live.taskId, op, args, { timeoutMs });
+        return await counted(op, () => driver.request(live.taskId, op, args, { timeoutMs }));
       } catch (e) {
         if (e instanceof ExtOpError && e.code === "no-session") {
           live.over = true;
@@ -802,6 +901,7 @@ export function makeSessions(deps: SessionsDeps): ExtSessions {
   return {
     get,
     accountChild,
+    working: () => requests > 0,
 
     async census(harnessId) {
       const child = startChild(await claudeHarness(harnessId), extProbeCwd(), "census", null);

@@ -13,8 +13,11 @@ import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-/** What a Claude session puts into the environment of what it starts (F30), and one knob of the stub that must not get through. */
-const INHERITED = { CLAUDE_CODE_CHILD_SESSION: "1", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_STUB_EXT_CLI_FAIL: "mcp" };
+/**
+ * What a Claude session puts into the environment of what it starts (F30), and what a user's own environment can hold that a
+ * `claude` needs: a provider switch and the Git Bash path.
+ */
+const INHERITED = { CLAUDE_CODE_CHILD_SESSION: "1", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_GIT_BASH_PATH: "/opt/git/bin/bash" };
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN", ...Object.keys(INHERITED)]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-claude-cli-")));
 const DATA_DIR = path.join(ROOT, "data");
@@ -26,7 +29,7 @@ process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 Object.assign(process.env, INHERITED);
 mkdirSync(process.env.HOME, { recursive: true });
 
-const { makeClaudeCli, cliFolderFor } = await import("./claude-cli.ts");
+const { makeClaudeCli, cliFolderFor, withoutClaudeSessionMarks } = await import("./claude-cli.ts");
 const { ExtError } = await import("./types.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 const { dataDir } = await import("../db-path.ts");
@@ -68,13 +71,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run against the stub", () => {
     expect(JSON.parse(readFileSync(path.join(dir, ".claude.json"), "utf8")).mcpServers.acme.headers.Authorization).toBe(`Bearer ${SECRET}`);
   });
 
-  test("no inherited CLAUDE* variable reaches the child; CLAUDE_CONFIG_DIR, what the account sets and the call's own variables do (F30)", async () => {
+  test("only the marks of another Claude session are dropped: the inherited switches, CLAUDE_CONFIG_DIR, what the account sets and the call's own variables reach the child (F30)", async () => {
     const { harness, dir } = account({ env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "9", ACME: "1" } });
     const res = await cli.run(harness, { args: ["mcp", "add-json", "acme", "-", "--scope", "user", "--client-secret"], stdin: definition, env: { MCP_CLIENT_SECRET: "client-1" } });
     expect(res.ok).toBe(true);
     const names = readStubCommands(dir)[0]!.envNames;
-    expect(names.filter((k) => k.startsWith("CLAUDE"))).toEqual(["CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CONFIG_DIR"]);
+    expect(names).toEqual(expect.arrayContaining(["CLAUDECODE", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CONFIG_DIR"]));
+    expect(names).not.toContain("CLAUDE_CODE_CHILD_SESSION");
+    expect(names).not.toContain("CLAUDE_CODE_ENTRYPOINT");
     expect(names).toEqual(expect.arrayContaining(["ACME", "MCP_CLIENT_SECRET", "PATH", "HOME"]));
+  });
+
+  test("a task's claude and the manager's lose the same names, in any case", () => {
+    const env = { CLAUDE_CODE_CHILD_SESSION: "1", claude_code_entrypoint: "cli", CLAUDECODE: "1", CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "p", PATH: "/bin" };
+    expect(Object.keys(withoutClaudeSessionMarks(env)).sort()).toEqual(["ANTHROPIC_VERTEX_PROJECT_ID", "CLAUDECODE", "CLAUDE_CODE_USE_VERTEX", "PATH"]);
   });
 
   test("an account with no folder of its own keeps the config folder Agetor itself was started with, and none when there is none", async () => {
@@ -185,11 +195,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", 
 
   test("a flood is read to its end and not kept: no JSON, not a success, and the child is not left blocked", async () => {
     const res = await run(`i=0; while [ $i -lt 40 ]; do head -c 100000 /dev/zero | tr '\\0' x; i=$((i+1)); done; echo '{"a":1}'`, { stdoutCapBytes: 1000 });
-    expect(res).toMatchObject({ ok: false, exitCode: 0 });
+    // It ran to its end, but what it said is not known, so neither is whether it made its change.
+    expect(res).toMatchObject({ ok: false, exitCode: 0, unknown: true });
     expect(res.json).toBeUndefined();
     expect(res.message).toContain("more than Agetor reads");
     const loud = await run(`head -c 300000 /dev/zero | tr '\\0' e >&2; exit 2`);
     expect(loud.exitCode).toBe(2);
+    // A flood on stderr is cut for the message only: the answer is the exit code.
+    expect(loud.unknown).toBeUndefined();
     expect(loud.message.length).toBeLessThanOrEqual(2000);
   });
 
@@ -197,8 +210,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", 
     const missing = await cli.run({ ...account().harness, bin: path.join(ROOT, "no-such-claude") } as Harness, { args: ["plugin", "list"] });
     expect(missing).toMatchObject({ ok: false, exitCode: -1 });
     expect(missing.message).toContain("could not be started");
+    // Nothing ran, so nothing was changed.
+    expect(missing.unknown).toBeUndefined();
     const early = await cli.run(scripted("exit 5"), { args: ["plugin", "configure", "a", "--values-stdin"], stdin: "x".repeat(2_000_000) });
     expect(early.exitCode).toBe(5);
+    expect(early.unknown).toBeUndefined();
   });
 
   test("something claude left running that holds its output open does not hold the answer", async () => {
@@ -222,7 +238,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", 
         return result;
       },
     }).run(harness, { args: ["plugin", "x"] });
-    expect(res).toMatchObject({ ok: false, exitCode: -1 });
+    expect(res).toMatchObject({ ok: false, exitCode: -1, unknown: true });
     expect(res.message).toContain("did not finish within 2 seconds");
     expect(ended).toHaveLength(1);
     expect(ended[0]!.cmd).toContain(harness.bin!);
@@ -313,7 +329,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () 
     const hung = cli.run(harness, { args: ["mcp", "hang"], cwd, restores: true });
     await until(`${harness.bin}.up`);
     await cli.closeFolder(cwd, open());
-    expect(await hung).toMatchObject({ ok: false, message: "The task was closed before Claude Code had finished, so it was stopped." });
+    expect(await hung).toMatchObject({ ok: false, unknown: true, message: "The task was closed before Claude Code had finished, so it was stopped." });
   }, 20_000);
 
   test("a worktree is one folder by the path the task has and by its real one", async () => {
@@ -349,6 +365,74 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () 
     await Bun.sleep(0);
     expect((await cli.run(harness, { args: ["plugin", "list"], cwd })).ok).toBe(true);
   }, 20_000);
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
+  const until = async (file: string): Promise<void> => {
+    for (let i = 0; !existsSync(file); i += 1) {
+      if (i > 500) throw new Error(`${file} did not come`);
+      await Bun.sleep(10);
+    }
+  };
+  /** Says that it runs, then waits for `go` beside it. */
+  const slow = (): Harness => scripted(`: > "$0.up"; while [ ! -e "$0.go" ]; do sleep 0.02; done`);
+
+  test("an edit under way is waited for and finishes its next command; no other edit or command starts", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    expect(cli.working()).toBe(false);
+    const edit = cli.during(undefined, async () => {
+      const removed = await cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"] });
+      return [removed.ok, (await cli.run(harness, { args: ["mcp", "add-json", "x", "-", "--scope", "user"] })).ok];
+    });
+    await until(`${harness.bin}.up`);
+    expect(cli.working()).toBe(true);
+    let settled = false;
+    const settling = cli.settle(30_000).then(() => void (settled = true));
+    expect(await rejectionOf(cli.during(undefined, async () => 1))).toMatchObject({ code: "ext-no-session" });
+    expect(await rejectionOf(cli.run(harness, { args: ["plugin", "list"] }))).toMatchObject({ code: "ext-no-session" });
+    await Bun.sleep(50);
+    expect(settled).toBe(false);
+    writeFileSync(`${harness.bin}.go`, "");
+    expect(await edit).toEqual([true, true]);
+    await settling;
+    expect(settled).toBe(true);
+    expect(cli.working()).toBe(false);
+  });
+
+  test("work an edit started that outlives it is not part of it: an exit refuses its command", async () => {
+    const cli = makeClaudeCli();
+    const harness = scripted(`echo '{}'`);
+    let later!: () => Promise<unknown>;
+    const fired = new Promise<unknown>((resolve) => {
+      later = () => {
+        const p = cli.run(harness, { args: ["plugin", "list", "--json"] }).catch((e: unknown) => e);
+        resolve(p);
+        return p;
+      };
+    });
+    await cli.during(undefined, async () => {
+      // As a session caught up in the background after a change: it inherits the edit's async context.
+      setTimeout(() => void later(), 30);
+    });
+    void cli.settle(1_000);
+    expect(await (await fired)).toMatchObject({ code: "ext-no-session" });
+  });
+
+  test("the wait is bounded, and a second call waits for the same end", async () => {
+    const cli = makeClaudeCli();
+    const harness = slow();
+    const edit = cli.during(undefined, async () => (await cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"] })).ok);
+    await until(`${harness.bin}.up`);
+    const started = performance.now();
+    const first = cli.settle(200);
+    expect(cli.settle(60_000)).toBe(first);
+    expect(await Promise.race([first.then(() => "ended"), Bun.sleep(2_000).then(() => "still waiting")])).toBe("ended");
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(cli.working()).toBe(true);
+    writeFileSync(`${harness.bin}.go`, "");
+    expect(await edit).toBe(true);
+  });
 });
 
 describe("cliFolderFor", () => {

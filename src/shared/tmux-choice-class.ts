@@ -14,7 +14,7 @@
  * is that card's (`isClaudeTrustCard`): on any other card they stay `unknown`. On the trust card nothing else is accepted,
  * not even "Yes": the card offers exactly two rows.
  *
- * The MCP link card (`isClaudeLinkCard`) is recognised here too, for the webview's "Open link"; its rows stay `unknown` to a phone.
+ * The MCP link card (`claudeLinkCardAddress`) is recognised here too, for the webview's "Open link"; its rows stay `unknown` to a phone.
  * Pure: no imports from either process.
  */
 
@@ -92,24 +92,51 @@ export function isClaudeTrustCard(promptText: string): boolean {
   return lines.slice(1).every((l) => l.startsWith("  ") && CARD_PATH_RE.test(l.slice(2)));
 }
 
+/** An address a link card may open: `url` as it is opened, `host` as it is shown beside the button. */
+export interface ClaudeLinkAddress {
+  url: string;
+  /** The host and port, in ASCII: a name with other letters is shown in its punycode form (`xn--…`), as the browser reaches it. */
+  host: string;
+}
+
 /**
- * The address of an MCP link card, or `null` when the card is not one. The card's title and message are the server's own words,
- * so it is known by its two rows, which no other card has, and the address is its last line. Only `http` and `https` count:
- * any other scheme has nothing a browser should open.
+ * What an MCP link card's address is, or `null` when the card is not one or ends with no address. The card's title and message
+ * are the server's own words, so it is known by its two rows, which no other card has, and the address is its last line. Only an
+ * `http` or `https` address with no user name or password is opened: `https://accounts.example.com@other.example/` goes to
+ * `other.example`, and the part before the `@` is there to mislead. Anything else is `refused`, with the reason to show.
  */
-export function claudeLinkCardUrl(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): string | null {
+export function claudeLinkCardAddress(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): ClaudeLinkAddress | { refused: string } | null {
   const [yes, no] = card.choices;
   if (card.choices.length !== 2 || yes?.label !== CLAUDE_LINK_LABEL_CONTINUE || no?.label !== CLAUDE_LINK_LABEL_DECLINE) return null;
   const lines = card.paneText.split("\n");
   const last = lines[lines.length - 1]!;
-  // Line 0 is always the title; a card with no address ends with that or with the message.
-  if (lines.length < 2 || !/^https?:\/\/\S+$/i.test(last)) return null;
+  // Line 0 is always the title; a card with no address ends with that or with the message, which may end with a colon ("Continue:").
+  if (lines.length < 2 || !/^[a-z][a-z0-9+.-]*:\S+$/i.test(last)) return null;
+  return webLinkAddress(last);
+}
+
+/**
+ * An address somebody else supplied (a server, an agent), as it may be opened in the browser: `http` or `https`, with no user
+ * name or password, which only serve to make one host look like another. Else `refused`, with the reason to show.
+ */
+export function webLinkAddress(raw: string): ClaudeLinkAddress | { refused: string } {
+  if (!/^https?:\/\//i.test(raw)) return { refused: "Only a web address (http or https) is opened from here." };
+  let u: URL;
   try {
-    new URL(last);
-    return last;
+    u = new URL(raw);
   } catch {
-    return null;
+    return { refused: "This address cannot be read, so it is not opened from here." };
   }
+  if (u.username !== "" || u.password !== "") {
+    return { refused: "This address has a user name or a password in it, so it is not opened from here." };
+  }
+  return { url: u.href, host: u.host };
+}
+
+/** The address an MCP link card opens, or `null` when it is not one or has none that is opened (`claudeLinkCardAddress`). */
+export function claudeLinkCardUrl(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): string | null {
+  const address = claudeLinkCardAddress(card);
+  return address !== null && "url" in address ? address.url : null;
 }
 
 /** True for an MCP server's link card with an address that can be opened. */

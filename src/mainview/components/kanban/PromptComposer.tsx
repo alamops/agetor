@@ -216,6 +216,10 @@ const CAPABILITIES_REFRESH_DELAY_MS = 300;
  * repository) on the caller's event stream — see
  * {@link discoverAgentCapabilities}. A single scope never waits.
  *
+ * `opts.task` is the id of a Claude task with several repositories: its
+ * session runs at the task's workspace root, which the core looks up and
+ * reads with each repository.
+ *
  * The lists are read again when the Claude extensions changed
  * (`useClaudeExtVersion`): a server, plugin or skill was added, removed or
  * switched. The old ones stay until then, also when that read fails.
@@ -223,9 +227,10 @@ const CAPABILITIES_REFRESH_DELAY_MS = 300;
 export function useAgentCapabilities(
   agent: string,
   scope: FileScope | FileScope[] | null | undefined,
-  opts?: { enabled?: boolean; awaitReady?: (() => Promise<void>) | null },
+  opts?: { enabled?: boolean; awaitReady?: (() => Promise<void>) | null; task?: string | null },
 ): { commands: AvailableCommand[]; extensions: AvailableExtension[] } {
   const enabled = opts?.enabled ?? true;
+  const task = opts?.task ?? null;
   const [commands, setCommands] = useState<AvailableCommand[]>([]);
   const [extensions, setExtensions] = useState<AvailableExtension[]>([]);
   // A fresh closure every parent render in RunPanel (it binds the task id);
@@ -245,13 +250,14 @@ export function useAgentCapabilities(
   useEffect(() => {
     const targets = scopes.filter((s) => !!s.dir?.trim());
     if (!enabled || targets.length === 0) { askedRef.current = null; shownRef.current = null; setCommands([]); setExtensions([]); return; }
-    const key = `${agent}\0${scopeKey}`;
+    const key = `${agent}\0${task ?? ""}\0${scopeKey}`;
     const refresh = askedRef.current?.key === key && askedRef.current.version !== version;
     askedRef.current = { key, version };
     let cancelled = false;
     const load = () => void discoverAgentCapabilities(agent, targets, {
       awaitReady: awaitReadyRef.current,
       isCurrent: () => !cancelled,
+      task,
     }).then((merged) => {
       if (cancelled || (!merged && shownRef.current === key)) return;
       shownRef.current = merged ? key : null;
@@ -268,7 +274,7 @@ export function useAgentCapabilities(
     // `scope` object, so a fresh-identity scope with equal fields never
     // refetches.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent, scopeKey, enabled, version]);
+  }, [agent, task, scopeKey, enabled, version]);
 
   return { commands, extensions };
 }
@@ -287,11 +293,13 @@ export function useAgentCapabilities(
  *
  * A discovery that could not read any scope resolves `null` too: whether the
  * lists shown until then stay is the hook's to decide.
+ *
+ * `opts.task` goes with every request (`api.listAgentCapabilities`).
  */
 export async function discoverAgentCapabilities(
   agent: string,
   targets: readonly FileScope[],
-  opts: { awaitReady?: (() => Promise<void>) | null; isCurrent?: () => boolean } = {},
+  opts: { awaitReady?: (() => Promise<void>) | null; isCurrent?: () => boolean; task?: string | null } = {},
 ): Promise<{ commands: AvailableCommand[]; extensions: AvailableExtension[] } | null> {
   const isCurrent = opts.isCurrent ?? (() => true);
   const multi = targets.length > 1;
@@ -307,7 +315,7 @@ export async function discoverAgentCapabilities(
     !isCurrent()
       ? Promise.resolve(null)
       : api
-        .listAgentCapabilities({ agent, workdir: s.dir.trim(), branch: s.ref?.trim() || undefined })
+        .listAgentCapabilities({ agent, workdir: s.dir.trim(), branch: s.ref?.trim() || undefined, ...(opts.task ? { task: opts.task } : {}) })
         .catch(() => null),
   );
   if (!isCurrent()) return null;

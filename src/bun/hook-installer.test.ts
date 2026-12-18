@@ -1,4 +1,4 @@
-import { test, expect, beforeEach } from "bun:test";
+import { test, expect, beforeEach, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -172,7 +172,7 @@ test("ensureInstalledMerged: refuses to overwrite a JSON array (must be an objec
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([1, 2, 3]);
 });
 
-test("ensureInstalledMerged: empty file content treated as fresh install", async () => {
+test("ensureInstalledMerged: a blank file is no settings, and with nothing to clean it is left as it is", async () => {
   const { ensureInstalledMerged } = await import("./hook-installer.ts");
   const cwd = makeCwd();
   const dir = path.join(cwd, ".claude");
@@ -181,9 +181,7 @@ test("ensureInstalledMerged: empty file content treated as fresh install", async
 
   const result = await ensureInstalledMerged(cwd);
   expect(result).not.toBeNull();
-  const settings = readSettings(cwd) as { hooks?: { PreToolUse?: unknown[] }; mcpServers?: Record<string, unknown> };
-  expect(settings.hooks?.PreToolUse).toBeUndefined();
-  expect(settings.mcpServers).toBeUndefined();
+  expect(readFileSync(path.join(dir, "settings.local.json"), "utf8")).toBe("   \n  ");
 });
 
 test("ensureInstalledMerged: returns null when the cwd doesn't exist", async () => {
@@ -263,8 +261,9 @@ test("ensureInstalled: strips permission entries claude's parser would reject (o
 
   await ensureInstalled(owned);
 
+  // Only what Claude itself refuses goes: parentheses inside a pattern and a here-document are rules Claude takes.
   const settings = readSettings(owned) as { permissions: { allow: string[] } };
-  expect(settings.permissions.allow).toEqual(["Bash(git status)", "Edit(/repo/src/**)"]);
+  expect(settings.permissions.allow).toEqual(["Bash(git status)", "Bash(echo $((1+1)))", "Bash(cat <<'EOF'\nx\nEOF)", "Edit(/repo/src/**)"]);
 });
 
 test("ensureInstalledMerged / ensureInstalled resolve { settingsFile } pointing at the exact settings.local.json path", async () => {
@@ -279,36 +278,17 @@ test("ensureInstalledMerged / ensureInstalled resolve { settingsFile } pointing 
   expect(r2).toEqual({ settingsFile: path.join(cwd2, ".claude", "settings.local.json") });
 });
 
-test("ensureInstalled (owned worktree): overwrites malformed JSON instead of refusing — the self-heal branch ensureInstalledMerged's refuse path deliberately does NOT take", async () => {
+test("ensureInstalled (owned worktree): a file that is not a JSON object is left as it is, in Agetor's worktrees too", async () => {
   const { ensureInstalled } = await import("./hook-installer.ts");
-  const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", "malformed-task");
-  const dir = path.join(owned, ".claude");
-  require("node:fs").mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "settings.local.json");
-  writeFileSync(file, "{ this is not json");
-
-  const result = await ensureInstalled(owned);
-  expect(result).not.toBeNull();
-  const settings = JSON.parse(readFileSync(file, "utf8")) as {
-    hooks?: { PreToolUse?: unknown[] };
-    mcpServers?: Record<string, unknown>;
-  };
-  expect(settings.hooks?.PreToolUse).toBeUndefined();
-  expect(settings.mcpServers).toBeUndefined();
-});
-
-test("ensureInstalled (owned worktree): overwrites a malformed JSON array too (the non-object shape ensureInstalledMerged refuses on)", async () => {
-  const { ensureInstalled } = await import("./hook-installer.ts");
-  const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", "malformed-array-task");
-  const dir = path.join(owned, ".claude");
-  require("node:fs").mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "settings.local.json");
-  writeFileSync(file, JSON.stringify([1, 2, 3]));
-
-  const result = await ensureInstalled(owned);
-  expect(result).not.toBeNull();
-  const settings = JSON.parse(readFileSync(file, "utf8"));
-  expect(Array.isArray(settings)).toBe(false);
+  for (const bad of ["{ this is not json", JSON.stringify([1, 2, 3]), '{"a": 1, "a": 2}']) {
+    const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", `malformed-${Math.random().toString(36).slice(2)}`);
+    const dir = path.join(owned, ".claude");
+    require("node:fs").mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "settings.local.json");
+    writeFileSync(file, bad);
+    expect(await ensureInstalled(owned)).toBeNull();
+    expect(readFileSync(file, "utf8")).toBe(bad);
+  }
 });
 
 test("writeJsonAtomic leaves exactly one file behind — no leftover *.tmp.<pid>.<random> artifact after a successful install", async () => {
@@ -464,8 +444,99 @@ test("repairClaudeSettings: the clean-up in Agetor's own worktrees keeps rules t
   const { dataDir } = await import("./db-path.ts");
   const owned = path.join(dataDir, "worktrees", `t-mcp-${Date.now()}`);
   require("node:fs").mkdirSync(path.join(owned, ".claude"), { recursive: true });
-  const kept = ["mcp__my-server", "mcp__my-server__get", "mcp__github__*", "Bash(git status)"];
-  writeFileSync(path.join(owned, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash()", ...kept, "mcp__my server"] } }));
+  // Claude takes a server name with a space as it is written (src/shared/claude-permissions.ts).
+  const kept = ["mcp__my-server", "mcp__my-server__get", "mcp__github__*", "Bash(git status)", "mcp__my server"];
+  writeFileSync(path.join(owned, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash()", ...kept] } }));
   await repairClaudeSettings(owned);
   expect(readSettings(owned)).toEqual({ permissions: { allow: kept } });
+});
+
+test("repairClaudeSettings: a file that starts with a byte order mark is cleaned, never replaced, and keeps the mark and its layout", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const { dataDir } = await import("./db-path.ts");
+  const owned = path.join(dataDir, "worktrees", `t-bom-${Date.now()}`);
+  const file = path.join(owned, ".claude", "settings.local.json");
+  require("node:fs").mkdirSync(path.dirname(file), { recursive: true });
+  const body = { permissions: { allow: ["Read"] }, mcpServers: { agetor: { command: "/old" }, mine: { command: "x" } } };
+  writeFileSync(file, `\uFEFF${JSON.stringify(body, null, 4)}\n`);
+  expect(await repairClaudeSettings(owned)).not.toBeNull();
+  expect(readFileSync(file, "utf8")).toBe(`\uFEFF${JSON.stringify({ permissions: { allow: ["Read"] }, mcpServers: { mine: { command: "x" } } }, null, 4)}\n`);
+  // Nothing left to clean: not even rewritten.
+  const clean = `\uFEFF{"permissions": {"allow": ["Read"]}}`;
+  writeFileSync(file, clean);
+  await repairClaudeSettings(owned);
+  expect(readFileSync(file, "utf8")).toBe(clean);
+});
+
+test("repairClaudeSettings: the user's hook in the same group as an old Agetor hook stays", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const cwd = makeCwd();
+  require("node:fs").mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+  const mine = { type: "command", command: "/usr/local/bin/mine.sh" };
+  writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify({
+    hooks: {
+      PreToolUse: [
+        { matcher: ".*", hooks: [{ type: "command", command: "/old/agetor-approval-hook.sh" }, mine] },
+        { matcher: "Bash", hooks: [{ type: "command", command: "/older/agetor-approval-hook.sh" }] },
+      ],
+    },
+  }));
+  await repairClaudeSettings(cwd);
+  expect(readSettings(cwd)).toEqual({ hooks: { PreToolUse: [{ matcher: ".*", hooks: [mine] }] } });
+});
+
+test("repairClaudeSettings: a file with nothing of Agetor's in it is never written, whatever odd shapes it holds", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const { dataDir } = await import("./db-path.ts");
+  for (const cwd of [makeCwd(), path.join(dataDir, "worktrees", `t-same-${Date.now()}`)]) {
+    const file = path.join(cwd, ".claude", "settings.local.json");
+    require("node:fs").mkdirSync(path.dirname(file), { recursive: true });
+    const odd = '{"hooks": {}, "mcpServers": {}, "permissions": {"allow": []},\n "other": {"PreToolUse": []}}';
+    writeFileSync(file, odd);
+    const before = require("node:fs").statSync(file).mtimeMs;
+    await Bun.sleep(5);
+    expect(await repairClaudeSettings(cwd)).not.toBeNull();
+    expect(readFileSync(file, "utf8")).toBe(odd);
+    expect(require("node:fs").statSync(file).mtimeMs).toBe(before);
+  }
+});
+
+test.skipIf(process.platform === "win32")("repairClaudeSettings: a linked .claude or a linked file is left alone, and nothing behind the link changes", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const stale = JSON.stringify({ mcpServers: { agetor: { command: "/old" } } });
+  const elsewhere = makeCwd();
+  writeFileSync(path.join(elsewhere, "settings.local.json"), stale);
+  const linkedDir = makeCwd();
+  symlinkSync(elsewhere, path.join(linkedDir, ".claude"));
+  const linkedFile = makeCwd();
+  require("node:fs").mkdirSync(path.join(linkedFile, ".claude"));
+  symlinkSync(path.join(elsewhere, "settings.local.json"), path.join(linkedFile, ".claude", "settings.local.json"));
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const cwd of [linkedDir, linkedFile]) expect(await repairClaudeSettings(cwd)).toBeNull();
+  } finally {
+    errors.mockRestore();
+  }
+  expect(readFileSync(path.join(elsewhere, "settings.local.json"), "utf8")).toBe(stale);
+});
+
+test.skipIf(process.platform === "win32")("repairClaudeSettings: a clean-up after an edit of the manager makes its Undo refuse, and leaves the cleaned file", async () => {
+  const { repairClaudeSettings } = await import("./hook-installer.ts");
+  const { makeSettingsEdit } = await import("./claude-ext/settings-edit.ts");
+  const cwd = makeCwd();
+  const file = path.join(cwd, ".claude", "settings.local.json");
+  require("node:fs").mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ mcpServers: { agetor: { command: "/old" } } }, null, 2));
+  const never = () => Promise.reject(new Error("no account here"));
+  const edit = makeSettingsEdit({
+    accountWrite: Object.assign(never, { check: never, withCopy: never }) as never,
+    getHarness: async () => null,
+    dataDir: makeCwd(),
+  });
+  const { backupId } = await edit.edit({ kind: "local-worktree", folder: cwd }, { kind: "rule-add", behavior: "allow", rule: "Read" });
+  await repairClaudeSettings(cwd);
+  const cleaned = readFileSync(file, "utf8");
+  expect(JSON.parse(cleaned)).toEqual({ permissions: { allow: ["Read"] } });
+  await expect(edit.undo(backupId!)).rejects.toMatchObject({ code: "ext-settings-conflict" });
+  expect(readFileSync(file, "utf8")).toBe(cleaned);
 });

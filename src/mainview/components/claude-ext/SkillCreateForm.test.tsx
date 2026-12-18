@@ -1,11 +1,13 @@
 // The form as static markup (no DOM), and the rules it checks before it asks the core.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
+import { toast } from "sonner";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ExtContext, ExtScope } from "../../../shared/claude-ext.ts";
-import { ClaudeExtApiError } from "@/lib/api";
-import { __forTest } from "@/lib/claude-ext-store";
+import { api, ClaudeExtApiError } from "@/lib/api";
+import { __forTest, answerClaudeExtReplace, getClaudeExtState } from "@/lib/claude-ext-store";
 import { ApiTransitError } from "@/lib/net-retry";
 import { allowedSkillScopes, SkillCreateForm, skillDraftErrors, SkillErrorNotice, skillScopeChoice } from "./SkillCreateForm.tsx";
+import { mount, until } from "./servers-test-host.ts";
 
 const TASK: ExtScope = { task: "t1" };
 const context = (over: Partial<ExtContext> = {}): ExtContext => ({
@@ -35,6 +37,12 @@ describe("the draft", () => {
     expect(skillDraftErrors(good)).toEqual({});
     expect(skillDraftErrors({ ...good, name: "a".repeat(64), description: "d".repeat(1_024) })).toEqual({});
     expect(skillDraftErrors({ ...good, name: " 9lives " })).toEqual({});
+  });
+  test("the names Claude Code keeps for itself are refused, in any letter case, before anything is sent", () => {
+    for (const name of ["synced", "anthropic-skills", "Synced", "Anthropic-Skills", " SYNCED "]) {
+      expect(skillDraftErrors({ ...good, name }).name).toBe("Claude Code keeps this name for itself and would never load a skill of that name. Choose another one.");
+    }
+    expect(skillDraftErrors({ ...good, name: "synced-notes" })).toEqual({});
   });
   test("others are refused beside the field", () => {
     for (const name of ["", "Release", "a b", "-a", "a/b", "a_b", "a".repeat(65)]) expect(skillDraftErrors({ ...good, name }).name).toBeDefined();
@@ -77,5 +85,41 @@ describe("results and refusals", () => {
     expect(notice(false)).toContain("Agetor does not know whether this was done");
     expect(notice(false)).not.toContain("Not made");
     expect(notice(true)).toContain("Not made");
+  });
+});
+
+describe("a creation the user declined", () => {
+  const create = spyOn(api, "createClaudeExtSkill");
+  const failed = spyOn(toast, "error");
+  afterAll(() => {
+    create.mockRestore();
+    failed.mockRestore();
+  });
+
+  test("for what the stack's other accounts would lose, is neither shown nor told, and the form stays", async () => {
+    failed.mockReset().mockImplementation(() => 0);
+    create.mockReset().mockImplementation(() =>
+      Promise.reject(
+        new ClaudeExtApiError("It replaces", 409, {
+          error: "It replaces", code: "ext-stack-replaces", replaces: [{ harnessId: "h2", label: "Second", kind: "skill", text: "kit" }], accept: "a1",
+        }),
+      ),
+    );
+    let closed = 0;
+    const s = await mount(<SkillCreateForm scope={TASK} context={context()} onClose={() => void closed++} />);
+    await s.type("claude-ext-skills-create-name", "kit");
+    await s.type("claude-ext-skills-create-description", "Builds kits");
+    await s.submit("claude-ext-skills-create-form");
+    await until("it was asked", () => getClaudeExtState().replace.length > 0);
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
+    await until("the creation ended", () => !s.text().includes("Creating…"));
+    // Time for its end to be drawn; typing flushes what is drawn.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await s.type("claude-ext-skills-create-body", "Do it.");
+    expect(s.has("claude-ext-skills-create-error")).toBe(false);
+    expect(failed).not.toHaveBeenCalled();
+    expect(closed).toBe(0);
+    expect(create).toHaveBeenCalledTimes(1);
+    await s.unmount();
   });
 });

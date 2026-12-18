@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
-import { isClaudeExtBusy, runClaudeExtAction, useClaudeExt } from "@/lib/claude-ext-store";
+import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt } from "@/lib/claude-ext-store";
 import { allowedScopes } from "@/lib/claude-ext-view";
 import type { ExtConfigScope, ExtContext, ExtScope, SkillScope } from "../../../shared/claude-ext.ts";
 import { BUSY_BUTTON_CLASS, errorText, failureTitle, leftToDo, readErrorText, revealPath, settingsFileOf, toastFailure, useMountedRef } from "./common.tsx";
@@ -60,11 +60,16 @@ export interface SkillDraft {
 }
 
 const DESCRIPTION_MAX_CHARS = 1_024;
+/** Claude Code keeps these for itself, in any letter case, and never loads a skill of that name. */
+const RESERVED_NAMES: ReadonlySet<string> = new Set(["synced", "anthropic-skills"]);
 
 /** What the core would refuse and can be said beside the field. */
 export function skillDraftErrors(draft: SkillDraft): { name?: string; description?: string } {
   const errors: { name?: string; description?: string } = {};
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(draft.name.trim())) {
+  const name = draft.name.trim();
+  if (RESERVED_NAMES.has(name.toLowerCase())) {
+    errors.name = "Claude Code keeps this name for itself and would never load a skill of that name. Choose another one.";
+  } else if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
     errors.name = "Use a to z, 0 to 9 and -, at most 64 of them, and do not start with -.";
   }
   const description = draft.description.trim();
@@ -117,6 +122,8 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
       });
       if (mounted.current) onClose();
     } catch (err) {
+      // "Cancel" to what the stack's other accounts would lose: nothing was written, as the user chose.
+      if (isClaudeExtDeclined(err)) return;
       if (mounted.current) setError(err);
       else toastFailure(`Couldn't create the skill ${body.name}`, err);
     }

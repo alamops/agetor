@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import type { ExtChangeResult } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
+import { isClaudeExtDeclined } from "@/lib/claude-ext-store";
 import { ApiTransitError, ApiUnreachableError } from "@/lib/net-retry";
 import { cn } from "@/lib/utils";
 
@@ -29,11 +30,37 @@ export function errorText(e: unknown): string {
   return freeText(e instanceof Error ? e.message : String(e)) || "Agetor was given no reason.";
 }
 
-/** The heading over a change that failed; what only read keeps its own heading. An answer that was lost says nothing about the change, so it is not called "not done". */
-export const failureTitle = (title: string, e: unknown): string =>
-  e instanceof ApiTransitError || (e instanceof ClaudeExtApiError && e.code === "ext-not-confirmed")
-    ? "Agetor does not know whether this was done"
-    : title;
+/**
+ * Nobody knows whether the change was made: its answer was lost, the core lost track of it, or the `claude` command ran and
+ * nobody saw how it ended (the core then says it "may have been made").
+ */
+const isUnknownOutcome = (e: unknown): boolean =>
+  e instanceof ApiTransitError
+  || (e instanceof ClaudeExtApiError && (e.code === "ext-not-confirmed" || (e.code === "ext-claude-failed" && /may have been made/i.test(e.message))));
+
+/** What a change was about, for when nobody knows whether it was made. */
+export interface ChangeSubject {
+  /** What was changed, ready to show: "The allow rule Bash(git *)". */
+  what: string;
+  /** What was done to it: "added". */
+  done: string;
+}
+
+/** Text of a file or of the user put in a sentence: what hides or reorders characters written out, and a long one cut. */
+export function subjectText(text: string, max = 80): string {
+  const shown = escapeControlChars(text);
+  return shown.length > max ? `${shown.slice(0, max - 1)}…` : shown;
+}
+
+/** "The allow rule Bash(git *) may or may not have been added." */
+const unknownOutcome = ({ what, done }: ChangeSubject): string => `${what} may or may not have been ${done}.`;
+
+/**
+ * The heading over a change that failed; what only read keeps its own heading. An answer that was lost says nothing about the
+ * change, so it is not called "not done": it names what was being changed, when `subject` says it.
+ */
+export const failureTitle = (title: string, e: unknown, subject?: ChangeSubject): string =>
+  isUnknownOutcome(e) ? (subject ? unknownOutcome(subject) : "Agetor does not know whether this was done") : title;
 
 /** The settings file a refusal is about, for "Show file". */
 export function settingsFileOf(e: unknown): string | null {
@@ -57,10 +84,14 @@ export interface FailurePorts {
 }
 const appFailurePorts: FailurePorts = { toast, reveal: (path) => api.revealPath({ path }) };
 
-/** An action failed and no form is there to show it. It stays until it was read. */
-export function toastFailure(title: string, e: unknown, ports: FailurePorts = appFailurePorts): void {
+/**
+ * An action failed and no form is there to show it. It stays until it was read. `subject` names it when nobody knows the outcome.
+ * An action the user called off at the question about the stack's other accounts did not fail: nothing is said.
+ */
+export function toastFailure(title: string, e: unknown, ports: FailurePorts = appFailurePorts, subject?: ChangeSubject): void {
+  if (isClaudeExtDeclined(e)) return;
   const file = settingsFileOf(e);
-  ports.toast.error(failureTitle(title, e), {
+  ports.toast.error(failureTitle(title, e, subject), {
     description: <span className="whitespace-pre-line break-words">{errorText(e)}</span>,
     duration: Infinity,
     ...(file === null ? {} : { action: { label: "Show file", onClick: () => void revealPath(file, ports) } }),

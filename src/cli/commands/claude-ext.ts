@@ -9,21 +9,34 @@
  * - **Untrusted text.** Names, descriptions, commands and messages come from repositories, plugins and marketplaces. All of it is
  *   printed escaped, and a name inside a suggested command is quoted for the shell as well.
  * - **Jobs.** A request that runs long answers with a job id; the command follows it to its result.
+ * - **Stacks.** A change whose copy to a stack's other accounts would replace what only they have (`ext-stack-replaces`) shows
+ *   that list and is sent again, the same request, with its `accept` once the user said yes (`--yes` says it).
  */
 import * as p from "@clack/prompts";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getClient, type Flags } from "../context.ts";
+import { getClient, getClientIfRunning, type Flags } from "../context.ts";
 import { c, errln, isTTY, out, printJson, table } from "../output.ts";
-import { ApiError, type AgetorClient } from "../api-client.ts";
+import { ApiError, type AgetorClient, type ExtRequestScope } from "../api-client.ts";
 import { flagValue } from "../args.ts";
 import { resolveTask } from "../resolve.ts";
 import { usageError } from "../usage.ts";
 import { printableLines, readStreamText } from "./bundle.ts";
 import { escapeControlChars, escapeFreeText, truncateText } from "../../shared/terminal-text.ts";
-import { isExtPending, mcpDefinitionNote, redactMcpConfig, redactUrl } from "../../shared/claude-ext.ts";
+import {
+  ACCEPT_REPLACE_PARAM,
+  EXT_MASK,
+  isExtPending,
+  keptHookSecretsForNewAddress,
+  keptSecretsForNewAddress,
+  sameEndpoint,
+  launchedProgram,
+  mcpDefinitionNote,
+  redactMcpConfig,
+  redactUrl,
+} from "../../shared/claude-ext.ts";
 import type {
   AccountResponse,
   ApprovedConnects,
@@ -32,6 +45,7 @@ import type {
   ExtChangeResult,
   ExtConfigScope,
   ExtContext,
+  ExtErrorExtras,
   ExtFileProblem,
   ExtJob,
   ExtPending,
@@ -45,13 +59,16 @@ import type {
   McpServerDefinition,
   Overview,
   PluginOption,
+  ProjectServerDecisionResponse,
   RestartReason,
   RuleBehavior,
+  ServerAddResponse,
   ServerRow,
   ServerStatusResponse,
   SettingsTargetKind,
   SignInStartResponse,
   SkillState,
+  StackReplacement,
   StrictReason,
 } from "../../shared/claude-ext.ts";
 import { parseClaudeMcpAddLine, parseMcpJsonPaste } from "../../shared/claude-ext-parse.ts";
@@ -99,6 +116,7 @@ const CONNECTS: Record<ApprovedConnects, string> = {
   "turn-end": "it connects when this turn ends",
   apply: "it waits for 'agetor claude apply'",
   restart: "it loads from the next session, or after 'agetor claude restart'",
+  "not-in-session": "it does not load in this account's sessions, which its own Claude arguments start with --strict-mcp-config",
 };
 
 /* ── Timing ─────────────────────────────────────────────────────────────── */
@@ -111,6 +129,8 @@ const CONNECTOR_POLL_MS = 10_000;
 const POLL_MISSES = 15;
 /** Commands a plugin may ask to run, one after another, before `--yes` stops saying yes. */
 const MAX_CONFIRMED_COMMANDS = 3;
+/** Lists of what a stack's copy would replace, one after another, before `--yes` stops saying yes: one that never stops growing. */
+const MAX_REPLACE_ROUNDS = 3;
 
 /* ── Seams and state of one command ─────────────────────────────────────── */
 
@@ -125,12 +145,19 @@ export interface ClaudeExtDeps {
   readStdin?: () => Promise<string>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * A client with the core's credentials read again, for a wait whose core answered 401: it restarted with a new token. Null when
+   * no core runs now. Default: the core's file, unless the caller gave the client.
+   */
+  renew?: () => Promise<AgetorClient | null>;
 }
 
 interface Args {
   pos: string[];
   has(flag: string): boolean;
   get(flag: string): string | undefined;
+  /** Every value of a flag that may be given several times, in order. */
+  all(flag: string): string[];
 }
 
 interface Run {
@@ -142,17 +169,25 @@ interface Run {
   stdinUsed: boolean;
   /** A change was sent: an answer that gets lost does not mean nothing happened. */
   sent: boolean;
-  client?: AgetorClient;
+  /** A JSON document was printed: `--json` prints one per command, so what goes wrong after it goes to stderr as text. */
+  printed: boolean;
+  /** The `accept` of the last list of `ext-stack-replaces` the user said yes to, sent with every change after it. */
+  acceptReplace?: string;
+  /** Reads the core's credentials again; null when the command cannot know where its core is. */
+  renew: (() => Promise<AgetorClient | null>) | null;
   connect(): Promise<Target>;
 }
 
 /** Who the command is about, once the core was asked. */
 interface Target {
+  /** Replaced when a wait reads the core's credentials again. */
   ext: AgetorClient["claudeExt"];
   scope: ExtScope;
   /** The scope as typed in a suggested command. */
   where: string;
   harnessId: string;
+  /** An account's label, for a sentence about it; its id when it cannot be read. */
+  label(harnessId: string): Promise<string>;
 }
 
 const sleepOf = (run: Run) => run.deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -192,17 +227,25 @@ const jsonBlock = (value: unknown): string[] => block(JSON.stringify(value, null
 
 const when = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/** The one JSON document of a `--json` command. */
+function emit(run: Run, value: unknown): void {
+  run.printed = true;
+  printJson(value);
+}
+
 /* ── Arguments ──────────────────────────────────────────────────────────── */
 
 /**
  * The arguments after a verb. What is not known is refused and not repeated: it can be a secret typed in the wrong place.
  * A value may be attached (`--for=<name>`), the only way to give one that starts with `-`; after `--`, nothing is a flag.
  * `--yes` is known everywhere, since a verb that asks nothing has nothing to skip; every other flag only where it counts.
+ * A flag of `lists` may be given several times.
  */
-function parseArgs(key: string, args: string[], known: { flags?: string[]; values?: string[]; min?: number; max?: number } = {}): Args {
+function parseArgs(key: string, args: string[], known: { flags?: string[]; values?: string[]; lists?: string[]; min?: number; max?: number } = {}): Args {
   const pos: string[] = [];
   const set = new Set<string>();
   const values = new Map<string, string>();
+  const lists = new Map<string, string[]>();
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") {
@@ -215,11 +258,13 @@ function parseArgs(key: string, args: string[], known: { flags?: string[]; value
     }
     const eq = a.startsWith("--") ? a.indexOf("=") : -1;
     const name = eq < 0 ? a : a.slice(0, eq);
-    if (name === "--task" || name === "--harness" || known.values?.includes(name)) {
+    const list = known.lists?.includes(name) === true;
+    if (name === "--task" || name === "--harness" || known.values?.includes(name) || list) {
       if (values.has(name)) throw new Error(`'${name}' is given twice`);
       const value = eq < 0 ? flagValue(args, ++i, name, true) : a.slice(eq + 1);
       if (value === "") throw new Error(`'${name}' needs a value`);
-      values.set(name, value);
+      if (list) lists.set(name, [...(lists.get(name) ?? []), value]);
+      else values.set(name, value);
     } else if (a.startsWith("-") && a !== "-") throw usageError(key);
     else pos.push(a);
   }
@@ -227,7 +272,7 @@ function parseArgs(key: string, args: string[], known: { flags?: string[]; value
   if (values.has("--task") === values.has("--harness")) {
     throw new Error(`say which Claude account: --task <task-id> or --harness <id>, one of them (${usageError(key).message})`);
   }
-  return { pos, has: (flag) => set.has(flag), get: (flag) => values.get(flag) };
+  return { pos, has: (flag) => set.has(flag), get: (flag) => values.get(flag), all: (flag) => lists.get(flag) ?? [] };
 }
 
 function oneOf<T extends string>(flag: string, value: string | undefined, allowed: readonly T[]): T | undefined {
@@ -347,20 +392,22 @@ async function consent(run: Run, facts: () => Promise<string[]> | string[], ques
   return answered(await ask(run, question));
 }
 
-function answered(answer: Answer): boolean {
+/** `cancelled`: what a no leaves, when it is not nothing. */
+function answered(answer: Answer, cancelled = "cancelled, nothing was changed"): boolean {
   if (answer === true) return true;
   if (answer === null) process.exitCode = 130;
-  out(c.dim("cancelled, nothing was changed"));
+  out(c.dim(cancelled));
   return false;
 }
 
 /** What every confirmation says beside the change itself: the account, where it is kept, and what it costs. */
-function placeFacts(context: ExtContext | null, to: ExtConfigScope | null): string[] {
+async function placeFacts(t: Target, context: ExtContext | null, to: ExtConfigScope | null): Promise<string[]> {
   const lines: string[] = [];
   if (context) {
     lines.push(`  account  ${id(context.harnessLabel)}${context.email ? ` (${id(context.email)})` : ""}`);
     if (to !== null && context.stack && context.stack.members.length > 1) {
-      lines.push(`  stack    the change is made on ${id(context.stack.writeAccount)} and copied to the others`);
+      const at = context.stack.writeAccount;
+      lines.push(`  stack    the change is made on ${id(at === context.harnessId ? context.harnessLabel : await t.label(at))} and copied to the others`);
     }
   }
   if (to !== null) lines.push(`  kept in  ${SCOPE_LABELS[to]}`);
@@ -378,8 +425,21 @@ function checkOffered(context: ExtContext | null, to: ExtConfigScope): void {
 
 /* ── Sending, jobs and results ──────────────────────────────────────────── */
 
-/** A look that failed for a moment: no answer, a core that restarts, a session whose connection is down. The next one may work. */
-const isPassing = (err: unknown): boolean => err instanceof ApiError && (err.status === 0 || err.status === 503);
+/**
+ * A look of a wait that failed for a moment, so that the next one may work: no answer, a core that restarts or is busy, a session
+ * whose connection is down, a read that was slow (504). A 401 is a core that restarted with a new token: the next look uses the
+ * one its file has now.
+ */
+async function isPassing(run: Run, t: Target, err: unknown): Promise<boolean> {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 401) {
+    if (run.renew === null) return false;
+    const fresh = await run.renew().catch(() => null);
+    if (fresh) t.ext = fresh.claudeExt;
+    return true;
+  }
+  return err.status === 0 || err.status === 503 || err.status === 504;
+}
 
 async function settle<T>(run: Run, t: Target, reply: ExtReply<T>, quiet = run.json): Promise<T> {
   if (!isExtPending(reply)) return reply as Exclude<typeof reply, ExtPending>;
@@ -391,7 +451,7 @@ async function settle<T>(run: Run, t: Target, reply: ExtReply<T>, quiet = run.js
       job = await t.ext.job(t.scope, reply.jobId);
       misses = 0;
     } catch (err) {
-      if (isPassing(err) && ++misses < POLL_MISSES) continue;
+      if ((await isPassing(run, t, err)) && ++misses < POLL_MISSES) continue;
       if (err instanceof ApiError && err.status === 404) {
         throw new Error("Agetor no longer knows how this ended, perhaps because it was restarted. The change may have been made: look before you try again");
       }
@@ -402,9 +462,53 @@ async function settle<T>(run: Run, t: Target, reply: ExtReply<T>, quiet = run.js
   }
 }
 
-async function change<T>(run: Run, t: Target, send: () => Promise<ExtReply<T>>): Promise<T> {
+/** The user said no to a question a change asked on its way. Nothing was changed, and `answered` has said so. */
+class Declined extends Error {}
+
+const replacesOf = (err: unknown): ExtErrorExtras["ext-stack-replaces"] | null => {
+  if (!(err instanceof ApiError) || err.code !== "ext-stack-replaces") return null;
+  const { replaces, accept } = err.body as { replaces?: unknown; accept?: unknown };
+  return Array.isArray(replaces) && typeof accept === "string" ? { replaces: replaces as StackReplacement[], accept } : null;
+};
+
+/** What the copy to a stack's other accounts would replace, account by account. */
+function replaceLines(err: ApiError, list: StackReplacement[]): string[] {
+  const byAccount = new Map<string, { label: string; items: StackReplacement[] }>();
+  for (const r of list) {
+    const at = byAccount.get(r.harnessId) ?? { label: r.label, items: [] };
+    at.items.push(r);
+    byAccount.set(r.harnessId, at);
+  }
+  return [
+    `${c.yellow("!")} ${say(err.message)}`,
+    ...[...byAccount.values()].flatMap(({ label, items }) => [
+      `  only ${c.bold(id(label))} has:`,
+      ...items.map((r) => `    ${r.kind.padEnd(7)}  ${say(r.text)}`),
+    ]),
+    "  The copy replaces them with what the stack's first account has.",
+  ];
+}
+
+/**
+ * Sends a change and follows it to its result. When its copy to the stack's other accounts would replace what only they have
+ * (`ext-stack-replaces`, in the answer or from its job), that list is shown and, once the user says yes, the same request is sent
+ * again with the list's `accept`; a list that changed meanwhile is asked about again. Throws `Declined` for a no, after saying
+ * `cancelled` (by default, that nothing was changed).
+ */
+async function change<T>(run: Run, t: Target, send: (scope: ExtRequestScope) => Promise<ExtReply<T>>, cancelled?: string): Promise<T> {
   run.sent = true;
-  return settle(run, t, await send());
+  for (let rounds = 1; ; rounds++) {
+    const scope: ExtRequestScope = run.acceptReplace === undefined ? t.scope : { ...t.scope, [ACCEPT_REPLACE_PARAM]: run.acceptReplace };
+    try {
+      return await settle(run, t, await send(scope));
+    } catch (err) {
+      const asked = replacesOf(err);
+      if (!asked || (run.args.has("--yes") ? rounds > MAX_REPLACE_ROUNDS : !canAsk(run))) throw err;
+      if (!run.json) for (const line of replaceLines(err as ApiError, asked.replaces)) out(line);
+      if (!run.args.has("--yes") && !answered(await ask(run, "Make the change, and replace these?"), cancelled)) throw new Declined();
+      run.acceptReplace = asked.accept;
+    }
+  }
 }
 
 /** What a stored change leaves to do or to know. */
@@ -425,18 +529,39 @@ function afterLines(t: Target, result: ExtChangeResult): string[] {
 
 /** Prints a change: the route's body with `--json`, else `done` and what is left to do. */
 function report<T extends ExtChangeResult>(run: Run, t: Target, result: T, done: string): void {
-  if (run.json) return printJson(result);
+  if (run.json) return emit(run, result);
   ok(done);
   for (const line of afterLines(t, result)) out(line);
 }
 
-function reportSettings(run: Run, t: Target, result: ExtSettingsResult, done: string): void {
-  if (run.json) return printJson(result);
+/** `own`: the change was made in a backup account's own entries, which no copy reaches. */
+async function reportSettings(run: Run, t: Target, result: ExtSettingsResult, done: string, own = false): Promise<void> {
+  if (run.json) return emit(run, result);
   if (result.changed) ok(`${done} ${c.dim(`(${id(result.path)})`)}`);
   else out(c.dim(`nothing to change: ${id(result.path)} already says so`));
-  if (!result.mirrored) warn(`kept on ${id(result.writeAccount ?? t.harnessId)}; this stack does not copy rules and hooks`);
+  const notCopied = await notCopiedNote(t, result, own);
+  if (notCopied !== null) warn(notCopied);
   for (const line of afterLines(t, result)) out(line);
   if (result.changed && result.backupId !== null) out(c.dim(`  undo: ${suggest(t, "undo", [result.backupId])}`));
+}
+
+/**
+ * Where a settings change that the stack's other accounts did not get is: on a backup account only (its own entry), or on the
+ * first one, not copied to the others. Null when every account has it. `copied`, when the answer has it, names the accounts that
+ * did get the copy. The stack is read from the rules list, which reads files only; without it the others are not named.
+ */
+async function notCopiedNote(t: Target, result: ExtSettingsResult, own: boolean): Promise<string | null> {
+  const at = result.writeAccount;
+  if (result.mirrored || at === null) return null;
+  if (own) return `Changed on ${id(await t.label(at))} only.`;
+  const context = await t.ext.rules(t.scope).then((body) => body.context, () => null);
+  const name = async (harnessId: string) => id(harnessId === context?.harnessId ? context.harnessLabel : await t.label(harnessId));
+  const stack = context?.stack ?? null;
+  if (stack && stack.writeAccount !== at) return `Changed on ${await name(at)} only.`;
+  const { copied } = result as { copied?: unknown };
+  const got = Array.isArray(copied) ? copied.filter((h): h is string => typeof h === "string") : [];
+  const others = await Promise.all((stack?.members ?? []).filter((m) => m !== at && !got.includes(m)).map(name));
+  return `Saved on ${await name(at)}. It was not copied to ${others.length > 0 ? others.join(", ") : "the stack's other accounts"}.`;
 }
 
 const commandOf = (err: unknown): { command: string; hash: string } | null => {
@@ -449,11 +574,11 @@ const commandOf = (err: unknown): { command: string; hash: string } | null => {
  * Sends an install or update, and again with the hash of the command it wants to run once that one was confirmed. Another
  * command in the next answer is another question. Null: the user said no.
  */
-async function withCommand<T>(run: Run, t: Target, send: (acceptCommand?: string) => Promise<ExtReply<T>>): Promise<T | null> {
+async function withCommand<T>(run: Run, t: Target, send: (scope: ExtRequestScope, acceptCommand?: string) => Promise<ExtReply<T>>): Promise<T | null> {
   let accepted: string | undefined;
   for (let commands = 0; ; commands++) {
     try {
-      return await change(run, t, () => send(accepted));
+      return await change(run, t, (scope) => send(scope, accepted));
     } catch (err) {
       const wants = commandOf(err);
       if (!wants || (run.args.has("--yes") ? commands >= MAX_CONFIRMED_COMMANDS : !canAsk(run))) throw err;
@@ -468,6 +593,7 @@ const commandLines = (err: ApiError, command: string): string[] => [`${c.yellow(
 
 /** A refusal of a `/claude-ext` route, with what to do about it. Anything else goes to the CLI's own printer. */
 function explain(run: Run, err: unknown, t: Target | null): void {
+  if (err instanceof Declined) return;
   if (!(err instanceof ApiError)) throw err;
   if (err.status === 404 && err.code === undefined) {
     throw new Error("the running agetor core is older than this CLI. Update it to use 'agetor claude'");
@@ -477,13 +603,24 @@ function explain(run: Run, err: unknown, t: Target | null): void {
   }
   if (err.code === undefined) throw err;
   process.exitCode = 1;
-  if (run.json) return printJson(err.body);
+  if (run.json && !run.printed) return emit(run, err.body);
+  if (run.json) {
+    // The command printed its document already, and a second one would make the output no JSON at all.
+    for (const line of printableLines(err.message)) errln(line);
+    return;
+  }
 
   const body = err.body as { command?: unknown; link?: unknown; path?: unknown; terminal?: unknown; cacheImpact?: CacheImpact };
   const where = t?.where ?? "";
   if (err.code === "ext-confirm-command" && typeof body.command === "string") {
     for (const line of commandLines(err, body.command)) errln(line);
     errln("  Run it again with --yes to accept this command.");
+    return;
+  }
+  const replaces = replacesOf(err);
+  if (replaces) {
+    for (const line of replaceLines(err, replaces.replaces)) errln(line);
+    errln("  Nothing was changed. Run it again with --yes to make the change and replace them.");
     return;
   }
   for (const line of printableLines(err.message)) errln(c.red(line));
@@ -521,6 +658,7 @@ function statusText(row: ServerRow): string {
     case "hidden": return c.dim("hidden");
     case "unidentified": return c.yellow("hidden by a connector");
     case "removed-from-file": return c.yellow("removed from the file, still running");
+    case "not-loaded": return c.dim("not loaded in this session");
     default: return CONNECTION[row.status];
   }
 }
@@ -540,6 +678,17 @@ function serverNotes(row: ServerRow, t: Target): string[] {
     lines.push(`${c.yellow("!")} ${id(row.name)} does not run, because a claude.ai connector has the same address. Choose the connector to hide:`);
     for (const connector of row.candidates ?? []) lines.push(`    ${suggest(t, "mcp census", [], `${option("--hide", connector)} ${option("--for", row.name)}`)}`);
   }
+  // A connector the user chose to hide: the choice can be changed or taken back.
+  const server = row.hidden?.server;
+  if (row.actions.includes("pick-connector") && server !== undefined) {
+    for (const other of (row.candidates ?? []).filter((n) => n !== row.name)) {
+      lines.push(c.dim(`  hide ${id(other)} instead: ${suggest(t, "mcp census", [], `${option("--hide", other)} ${option("--for", server)}`)}`));
+    }
+  }
+  if (row.actions.includes("clear-pick")) {
+    const again = server === undefined ? `agetor claude mcp census ${t.where}` : suggest(t, "mcp census", [], `--clear ${option("--for", server)}`);
+    lines.push(c.dim(`  show ${id(row.name)} again: ${again}`));
+  }
   return lines;
 }
 
@@ -548,14 +697,67 @@ function contextNotes(context: ExtContext): string[] {
   return note === null ? [] : [c.dim(note)];
 }
 
-/** The definition from stdin, as Claude would take it. Its errors name the part that is wrong, never a value. */
-function oneDefinition(text: string, name: string): McpServerDefinition {
+interface NamedDefinition {
+  name: string;
+  definition: McpServerDefinition;
+}
+
+/**
+ * The servers of the JSON on stdin, as Claude would take them. With `name`, the JSON holds that one server; with none, it names
+ * each of its servers itself. Its errors name the part that is wrong, never a value. `several`: what to do instead when a name was
+ * given and the JSON has more than one.
+ */
+function definitionsOf(text: string, name: string | null, several: string): NamedDefinition[] {
   const read = parseMcpJsonPaste(text);
   if (!read.ok) throw new Error(read.error);
-  if (read.servers.length > 1) throw new Error("The JSON holds several servers. Send one at a time.");
+  if (name === null) {
+    if (read.servers.some((s) => s.name === null)) throw new Error("The JSON does not name its server. Give the name: agetor claude mcp add-json <name> - …");
+    return read.servers.map((s) => ({ name: s.name!, definition: s.definition }));
+  }
+  if (read.servers.length > 1) throw new Error(`The JSON holds several servers. ${several}`);
   const [server] = read.servers;
   if (server!.name !== null && server!.name !== name) throw new Error(`The JSON names the server "${id(server!.name)}", not "${id(name)}".`);
-  return server!.definition;
+  return [{ name, definition: server!.definition }];
+}
+
+/** What a mask stands for, and what a key left out of an edited definition or hook means. */
+const MASK_RULE = `  A value shown as ${EXT_MASK} keeps what is stored there. A key, header, variable or argument left out is removed.`;
+
+/**
+ * What an edited definition or hook takes what it keeps to: its address's host, or its program and what that one runs. Read
+ * from the masked definition, and only one word of each: a value typed on stdin to stay out of view (a token in a shell line,
+ * code after `node -e`) is never printed.
+ */
+function destination(definition: Record<string, unknown>): string {
+  const shown = redactMcpConfig(definition);
+  if (typeof shown.url === "string") {
+    const host = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]+)/i.exec(shown.url)?.[1];
+    return `sent to ${host === undefined || host.includes(EXT_MASK) ? "the new address" : id(host)}`;
+  }
+  if (typeof shown.command !== "string") return "sent to the new server";
+  // A hook's command is a whole shell line: only its first word is the program. A server's command is the program's path.
+  const program = shown.type === "command" ? shown.command.trim().split(/\s+/)[0] ?? "" : shown.command;
+  if (program === "" || program.includes(EXT_MASK)) return "given to the new program";
+  const runs = launchedProgram(shown);
+  if (runs === null) return `given to the program ${id(program)}`;
+  return /^[^\s'"`$]+$/.test(runs) && !runs.includes(EXT_MASK)
+    ? `given to ${id(program)} ${id(runs)}`
+    : `given to ${id(program)}, which now starts another program`;
+}
+
+/**
+ * The stored secrets an edit keeps (it sends their masks back) while they go to another address or program. The same launcher
+ * running another package or script is another program.
+ */
+const keptLines = (kept: string[], to: Record<string, unknown>, from: unknown): string[] =>
+  kept.map((what) =>
+    sameEndpoint(from, to)
+      ? `  ${c.yellow("!")} The stored ${say(what)} will be kept while these settings name a new address.`
+      : `  ${c.yellow("!")} The stored ${say(what)} will be ${destination(to)}.`);
+
+/** With `--yes` nothing is asked, but a stored secret that goes somewhere else is still said. */
+function sayKept(run: Run, lines: string[]): void {
+  if (run.args.has("--yes")) for (const line of lines) (run.json ? errln : out)(line);
 }
 
 /** A definition from stdin, its secrets masked. Not inside `headersHelper`: it is a command, and `KEY=$(…)` would hide a part of it. */
@@ -565,14 +767,27 @@ function definitionFacts(title: string, definition: McpServerDefinition): string
   return [title, ...jsonBlock(shown), `  ${mcpDefinitionNote(definition)}`];
 }
 
-/** The stored row of a name, for a verb that needs its scope. */
-async function storedServer(t: Target, name: string, action: "edit" | "remove", scope: ExtConfigScope | undefined) {
+/**
+ * The stored row of a name, for a verb that needs its scope. A backup account of a stack may hold a name of its own (`own`):
+ * `--own` means that one, and without it either may match.
+ */
+async function storedServer(run: Run, t: Target, name: string, action: "edit" | "remove", scope: ExtConfigScope | undefined) {
   const { servers, context } = await t.ext.servers(t.scope);
   const named = servers.filter((s) => s.name === name);
-  const rows = named.filter((s): s is ServerRow & { scope: ExtConfigScope } => s.actions.includes(action) && s.scope !== null && (scope === undefined || s.scope === scope));
+  // What an edit that stopped half way left (a failed row with no scope that offers Remove) is removed where the edit was made:
+  // the remove drops Agetor's copy of the old entry, so it is not put back at the next start.
+  const leftover = (s: ServerRow): ExtConfigScope | null =>
+    action === "remove" && s.scope === null && s.status === "failed" && (CONFIG_SCOPES as readonly string[]).includes(s.source) ? s.source as ExtConfigScope : null;
+  const rows = named
+    .map((s) => (s.scope === null && leftover(s) !== null ? { ...s, scope: leftover(s) } : s))
+    .filter((s): s is ServerRow & { scope: ExtConfigScope } =>
+      s.actions.includes(action) && s.scope !== null && (scope === undefined || s.scope === scope) && (!run.args.has("--own") || s.own === true));
   const verb = action === "edit" ? "edited" : "removed";
   if (rows.length === 1) return { row: rows[0]!, context };
-  if (rows.length > 1) throw new Error(`"${id(name)}" is stored in ${rows.map((r) => r.scope).join(" and ")}. Say which with --scope`);
+  if (rows.length > 1) {
+    const places = rows.map((r) => (r.own ? `${r.scope} only on ${id(context.harnessLabel)}` : r.scope));
+    throw new Error(`"${id(name)}" is stored in ${places.join(" and ")}. Say which with --scope${rows.some((r) => r.own) ? " or --own" : ""}`);
+  }
   if (named.length > 0) throw new Error(`"${id(name)}" can't be ${verb} here${scope ? ` in "${SCOPE_LABELS[scope]}"` : ""}: it comes from ${id(named[0]!.sourceLabel)}`);
   throw new Error(`there is no server "${id(name)}"`);
 }
@@ -580,13 +795,13 @@ async function storedServer(t: Target, name: string, action: "edit" | "remove", 
 async function mcpLs(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.servers(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   if (body.servers.length === 0) out(c.dim("no MCP servers"));
   else {
     out(table(["name", "status", "from", "scope", "tools"], body.servers.map((s) => [
       c.bold(id(s.displayName ?? s.name)),
       statusText(s),
-      id(s.sourceLabel),
+      s.own ? c.yellow(`only ${id(body.context.harnessLabel)}`) : id(s.sourceLabel),
       s.scope ?? c.dim("-"),
       s.toolCount === null ? "" : String(s.toolCount),
     ])));
@@ -617,56 +832,114 @@ async function mcpAdd(run: Run): Promise<void> {
   const t = await run.connect();
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
-    if (line.kind === "connector") return [`Add the claude.ai connector ${c.bold(id(line.name))}`, ...block(redactUrl(line.url), true), ...placeFacts(context, null)];
+    if (line.kind === "connector") return [`Add the claude.ai connector ${c.bold(id(line.name))}`, ...block(redactUrl(line.url), true), ...(await placeFacts(t, context, null))];
     checkOffered(context, to);
-    return [...definitionFacts(`Add the MCP server ${c.bold(id(line.name))}`, line.definition), ...placeFacts(context, to)];
+    return [...definitionFacts(`Add the MCP server ${c.bold(id(line.name))}`, line.definition), ...(await placeFacts(t, context, to))];
   };
   if (!(await consent(run, facts, `Add ${id(line.name)}?`))) return;
-  await addServers(run, t, { line: text, ...(scope ? { scope } : {}), ...(clientSecret === undefined ? {} : { clientSecret }) });
+  await addServers(run, t, [{ line: text, ...(scope ? { scope } : {}), ...(clientSecret === undefined ? {} : { clientSecret }) }]);
 }
 
+/** `add-json <name> -` adds one server; `add-json -` every server the JSON names, one after another. */
 async function mcpAddJson(run: Run): Promise<void> {
-  needsDash(run, 1);
-  const name = run.args.pos[0]!;
-  const { text, clientSecret } = await readWithSecret(run, "the server's definition as JSON");
-  const definition = oneDefinition(text, name);
+  const named = run.args.pos.length === 2;
+  needsDash(run, named ? 1 : 0);
+  const { text, clientSecret } = await readWithSecret(run, named ? "the server's definition as JSON" : 'the servers as JSON: {"mcpServers": {"<name>": {…}, …}}');
+  const list = definitionsOf(text, named ? run.args.pos[0]! : null, "Leave the name out to add all of them: agetor claude mcp add-json - …");
+  if (list.length > 1 && clientSecret !== undefined) throw new Error("--client-secret is for one server. Add the one that needs it on its own");
   const to = scopeFlag(run.args) ?? "user";
   requireConsent(run);
   const t = await run.connect();
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, to);
-    return [...definitionFacts(`Add the MCP server ${c.bold(id(name))}`, definition), ...placeFacts(context, to)];
+    return [...list.flatMap((s) => definitionFacts(`Add the MCP server ${c.bold(id(s.name))}`, s.definition)), ...(await placeFacts(t, context, to))];
   };
-  if (!(await consent(run, facts, `Add ${id(name)}?`))) return;
-  await addServers(run, t, { name, definition, scope: to, ...(clientSecret === undefined ? {} : { clientSecret }) });
+  const question = list.length === 1 ? `Add ${id(list[0]!.name)}?` : `Add these ${list.length} servers?`;
+  if (!(await consent(run, facts, question))) return;
+  const base = { scope: to, ...(clientSecret === undefined ? {} : { clientSecret }) };
+  await addServers(run, t, list.map((s) => ({ name: s.name, definition: s.definition, ...base })));
 }
 
-async function addServers(run: Run, t: Target, request: Parameters<Target["ext"]["addServer"]>[1]): Promise<void> {
-  const result = await change(run, t, () => t.ext.addServer(t.scope, request));
-  if (result.failed.length > 0) process.exitCode = 1;
-  if (run.json) return printJson(result);
-  for (const name of result.added) ok(`added ${c.bold(id(name))}`);
-  for (const f of result.failed) out(`${c.red("✗")} ${id(f.name)}: ${say(f.error)}`);
-  for (const line of afterLines(t, result)) out(line);
+/**
+ * Sends each add in turn and stops at the first one that fails, so that a server meant to come after another is not added
+ * without it. Says what was added before, and what was not tried; when that is not all of them, the command fails (exit 1),
+ * and with `--json` its one document is `{added, failed, notTried}`.
+ */
+async function addServers(run: Run, t: Target, requests: Parameters<Target["ext"]["addServer"]>[1][]): Promise<void> {
+  const added: string[] = [];
+  let result: ServerAddResponse | null = null;
+  let tried = 0;
+  const notTried = () => requests.slice(tried).flatMap((r) => (r.name === undefined ? [] : [r.name]));
+  for (const request of requests) {
+    tried++;
+    try {
+      // A no to a question on the way leaves the servers before it added.
+      result = await change(run, t, (scope) => t.ext.addServer(scope, request), added.length > 0 ? `cancelled; added before: ${added.map(id).join(", ")}` : undefined);
+    } catch (err) {
+      if (added.length === 0) {
+        const left = notTried();
+        if (left.length > 0) errln(`  not added, because it stopped: ${left.map(id).join(", ")}`);
+        throw err;
+      }
+      if (process.exitCode !== 130) process.exitCode = 1;
+      if (err instanceof Declined) {
+        out(`  not added: ${[...(request.name === undefined ? [] : [request.name]), ...notTried()].map(id).join(", ")}`);
+        for (const line of afterLines(t, result!)) out(line);
+        return;
+      }
+      if (run.json) return emit(run, { added, failed: [{ name: request.name ?? "", ...failureOf(err) }], notTried: notTried() });
+      errln(`${c.yellow("!")} added before it stopped: ${added.map(id).join(", ")}`);
+      const left = notTried();
+      if (left.length > 0) errln(`  not added, because it stopped: ${left.map(id).join(", ")}`);
+      throw err;
+    }
+    added.push(...result.added);
+    if (result.failed.length > 0) break;
+  }
+  const all: ServerAddResponse = { ...result!, added };
+  const left = notTried();
+  if (all.failed.length > 0) process.exitCode = 1;
+  if (run.json) return emit(run, all.failed.length > 0 ? { ...all, notTried: left } : all);
+  for (const name of all.added) ok(`added ${c.bold(id(name))}`);
+  for (const f of all.failed) out(`${c.red("✗")} ${id(f.name)}: ${say(f.error)}`);
+  if (left.length > 0) out(`  not added, because it stopped: ${left.map(id).join(", ")}`);
+  for (const line of afterLines(t, all)) out(line);
 }
 
+/** A failure for a `--json` document that has more to say than the error: its message, and its code when the core gave one. */
+function failureOf(err: unknown): { error: string; code?: string } {
+  if (!(err instanceof ApiError)) return { error: err instanceof Error ? err.message : String(err) };
+  // No answer to a change that was sent: it may have been made.
+  const error = err.status === 0 ? `${err.message}. The change may have been made: look before you try again` : err.message;
+  return { error, ...(err.code === undefined ? {} : { code: err.code }) };
+}
+
+/**
+ * What is sent is what is stored (`mergeMaskedDefinition`): the definition on stdin as the confirmation shows it, where only a
+ * mask keeps a stored value. A kept secret that goes to another address or program is named first.
+ */
 async function mcpEdit(run: Run): Promise<void> {
   needsDash(run, 1);
   const name = run.args.pos[0]!;
   const { text, clientSecret } = await readWithSecret(run, "the server's new definition as JSON");
-  const definition = oneDefinition(text, name);
+  const [{ definition }] = definitionsOf(text, name, "An edit takes one.") as [NamedDefinition];
   requireConsent(run);
   const t = await run.connect();
-  const { row, context } = await storedServer(t, name, "edit", scopeFlag(run.args));
-  const facts = (): string[] => [
-    `Change the MCP server ${c.bold(id(name))} from`,
+  const { row, context } = await storedServer(run, t, name, "edit", scopeFlag(run.args));
+  const kept = keptLines(keptSecretsForNewAddress(row.config, definition), definition, row.config);
+  const facts = async (): Promise<string[]> => [
+    `Change the MCP server ${c.bold(id(name))}${row.own ? `, only on ${id(context.harnessLabel)},` : ""} from`,
     ...jsonBlock(row.config),
     ...definitionFacts("to", definition),
-    ...placeFacts(context, row.scope),
+    MASK_RULE,
+    ...kept,
+    ...(await placeFacts(t, context, row.scope)),
   ];
+  sayKept(run, kept);
   if (!(await consent(run, facts, `Change ${id(name)}?`))) return;
-  const result = await change(run, t, () => t.ext.editServer(t.scope, name, { definition, scope: row.scope, ...(clientSecret === undefined ? {} : { clientSecret }) }));
+  const request = { definition, scope: row.scope, ...(row.own ? { own: true } : {}), ...(clientSecret === undefined ? {} : { clientSecret }) };
+  const result = await change(run, t, (scope) => t.ext.editServer(scope, name, request));
   report(run, t, result, `changed ${c.bold(id(name))}`);
 }
 
@@ -674,23 +947,26 @@ async function mcpRm(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const asked = scopeFlag(run.args);
   const t = await run.connect();
-  const scope = asked ?? (await storedServer(t, name, "remove", undefined)).row.scope;
-  const result = await change(run, t, () => t.ext.removeServer(t.scope, name, { scope }));
-  report(run, t, result, `removed ${c.bold(id(name))} from "${SCOPE_LABELS[scope]}"`);
+  // With --scope the entry is known without a look; --own then names the backup account's own.
+  const { scope, own } = asked === undefined
+    ? await storedServer(run, t, name, "remove", undefined).then(({ row }) => ({ scope: row.scope, own: row.own === true }))
+    : { scope: asked, own: run.args.has("--own") };
+  const result = await change(run, t, (s) => t.ext.removeServer(s, name, { scope, ...(own ? { own: "1" as const } : {}) }));
+  report(run, t, result, `removed ${c.bold(id(name))} from "${SCOPE_LABELS[scope]}"${own ? " on this account only" : ""}`);
 }
 
 const mcpSwitch = (enabled: boolean) => async (run: Run): Promise<void> => {
   taskOnly(run, "a server is switched on and off for one repository");
   const name = run.args.pos[0]!;
   const t = await run.connect();
-  const result = await change(run, t, () => t.ext.toggleServer(t.scope, name, { enabled }));
+  const result = await change(run, t, (s) => t.ext.toggleServer(s, name, { enabled }));
   report(run, t, result, `${c.bold(id(name))} is ${enabled ? "on" : "off"} for this repository on this account, in every task and in the terminal`);
 };
 
 /** The status right after a reconnect or a pasted address. A server that did not come up fails the command. */
 function reportStatus(run: Run, t: Target, name: string, result: ServerStatusResponse): void {
   if (result.status === "failed") process.exitCode = 1;
-  if (run.json) return printJson(result);
+  if (run.json) return emit(run, result);
   const status = result.status === null ? "asked to connect; its status is not known" : CONNECTION[result.status];
   out(`${result.status === "connected" ? c.green("✓") : c.yellow("!")} ${c.bold(id(name))}: ${status}`);
   if (result.error) for (const line of block(result.error)) out(line);
@@ -700,7 +976,7 @@ function reportStatus(run: Run, t: Target, name: string, result: ServerStatusRes
 async function mcpReconnect(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const t = await run.connect();
-  reportStatus(run, t, name, await change(run, t, () => t.ext.reconnectServer(t.scope, name)));
+  reportStatus(run, t, name, await change(run, t, (s) => t.ext.reconnectServer(s, name)));
 }
 
 async function mcpLogin(run: Run): Promise<void> {
@@ -710,16 +986,16 @@ async function mcpLogin(run: Run): Promise<void> {
   if (callback !== undefined) {
     const url = (callback === "-" ? await readInput(run, "the address the browser ended on") : callback).trim();
     const t = await run.connect();
-    return reportStatus(run, t, name, await change(run, t, () => t.ext.signInCallback(t.scope, name, { url })));
+    return reportStatus(run, t, name, await change(run, t, (s) => t.ext.signInCallback(s, name, { url })));
   }
   const t = await run.connect();
   if (run.args.has("--cancel")) {
     const result = await t.ext.signInCancel(t.scope, name);
-    return run.json ? printJson(result) : ok(`the sign-in to ${c.bold(id(name))} is cancelled`);
+    return run.json ? emit(run, result) : ok(`the sign-in to ${c.bold(id(name))} is cancelled`);
   }
 
   const start = await t.ext.signIn(t.scope, name);
-  if (run.json) printJson(start);
+  if (run.json) emit(run, start);
   if (!start.requiresUserAction) {
     if (!run.json) ok(`${c.bold(id(name))} is signed in already`);
     return;
@@ -759,7 +1035,7 @@ async function waitForServer(run: Run, t: Target, name: string, start: SignInSta
     } catch (err) {
       // A turn runs: the server can be connected again when it ends.
       if (err instanceof ApiError && err.code === "ext-busy") continue;
-      if (isPassing(err) && ++misses < POLL_MISSES) continue;
+      if ((await isPassing(run, t, err)) && ++misses < POLL_MISSES) continue;
       throw err;
     }
     if (seen.status === "connected") return;
@@ -773,7 +1049,7 @@ async function waitForServer(run: Run, t: Target, name: string, start: SignInSta
 async function mcpLogout(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const t = await run.connect();
-  report(run, t, await change(run, t, () => t.ext.signOut(t.scope, name)), `signed out of ${c.bold(id(name))}`);
+  report(run, t, await change(run, t, (s) => t.ext.signOut(s, name)), `signed out of ${c.bold(id(name))}`);
 }
 
 /** The row of a repository's server to decide on, with the folder and fingerprint the decision binds to. */
@@ -805,18 +1081,33 @@ async function mcpApprove(run: Run): Promise<void> {
   // The file's own text, values included, because this is what starts. The row's `config` may be another one, which still runs.
   const { entry } = project;
   if (entry === undefined) throw new Error(`Agetor was not given the definition of "${id(name)}", so there is nothing to approve. Try again`);
-  const facts = (): string[] => [
+  const facts = async (): Promise<string[]> => [
     `${c.bold(id(name))} is defined in ${id(path.join(project.folder, ".mcp.json"))}`,
     ...(project.state === "changed" ? [`  ${c.yellow("!")} The definition changed since it was approved.`] : []),
     ...jsonBlock(entry),
     `  ${mcpDefinitionNote(entry)}`,
-    ...placeFacts({ ...context, hasConversation: context.hasConversation && project.liveConnect }, null),
+    ...(await placeFacts(t, { ...context, hasConversation: context.hasConversation && project.liveConnect }, null)),
     ...(project.liveConnect ? (context.turnOpen ? ["  It connects when this turn ends."] : []) : ["  It loads from the next session, or after 'agetor claude restart'."]),
   ];
   if (!(await consent(run, facts, `Approve ${id(name)} for this repository?`))) return;
-  const result = await change(run, t, () => t.ext.approveServer(t.scope, name, { folder: project.folder, fingerprint: project.fingerprint }));
-  report(run, t, result, `approved ${c.bold(id(name))}${result.connects ? `: ${CONNECTS[result.connects]}` : ""}`);
+  const result = await change(run, t, (s) => t.ext.approveServer(s, name, { folder: project.folder, fingerprint: project.fingerprint }));
+  const then = approvedThen(t, name, result);
+  report(run, t, result, `approved ${c.bold(id(name))}${then === "" ? "" : `: ${then}`}`);
   if (result.error && !run.json) warn(`it did not connect: ${say(result.error)}`);
+}
+
+/** What happens to a server once it is approved. "Connected" only when its status says so. */
+function approvedThen(t: Target, name: string, result: ProjectServerDecisionResponse): string {
+  if (result.connects !== "now") return result.connects === null ? "" : CONNECTS[result.connects];
+  switch (result.status) {
+    case "connected": return "it is connected";
+    case "needs-auth": return `it needs a sign-in: ${suggest(t, "mcp login", [name])}`;
+    case "pending": return "it is starting";
+    case "disabled": return "it is switched off";
+    // Said by the warning below, with Claude's reason.
+    case "failed": return "";
+    default: return "it was started in this session; whether it connected is not known";
+  }
 }
 
 async function mcpReject(run: Run): Promise<void> {
@@ -824,14 +1115,14 @@ async function mcpReject(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const t = await run.connect();
   const { row: { project } } = await undecided(run, t, name, "reject");
-  const result = await change(run, t, () => t.ext.rejectServer(t.scope, name, { folder: project.folder, fingerprint: project.fingerprint }));
+  const result = await change(run, t, (s) => t.ext.rejectServer(s, name, { folder: project.folder, fingerprint: project.fingerprint }));
   report(run, t, result, `rejected ${c.bold(id(name))}: it does not start in this repository`);
 }
 
 async function mcpConnectorAdd(run: Run): Promise<void> {
   const [name, url] = run.args.pos as [string, string];
   if (redactUrl(url) !== url) {
-    throw new Error("this address holds a user name, a password or a value after the ? or # sign, which other programs could read here. Add the connector on claude.ai instead");
+    throw new Error("this address holds a user name, a password, a token in its path or a value after the ? or # sign, which other programs could read here. Add the connector on claude.ai instead");
   }
   requireConsent(run);
   const t = await run.connect();
@@ -839,31 +1130,42 @@ async function mcpConnectorAdd(run: Run): Promise<void> {
     `Add the claude.ai connector ${c.bold(id(name))}`,
     ...block(url, true),
     "  It is added to the claude.ai account, so it is there on every device that uses it.",
-    ...placeFacts(await contextFor(t), null),
+    ...(await placeFacts(t, await contextFor(t), null)),
   ];
   if (!(await consent(run, facts, `Add ${id(name)}?`))) return;
-  report(run, t, await change(run, t, () => t.ext.addConnector(t.scope, { name, url })), `added the connector ${c.bold(id(name))}`);
+  report(run, t, await change(run, t, (s) => t.ext.addConnector(s, { name, url })), `added the connector ${c.bold(id(name))}`);
 }
 
+/** `--hide <connector> --for <server>` picks the connector to hide, `--clear --for <server>` takes the pick back. */
 async function mcpCensus(run: Run): Promise<void> {
   const connector = run.args.get("--hide");
   const server = run.args.get("--for");
-  if ((connector === undefined) !== (server === undefined) || (connector !== undefined && run.args.has("--check"))) throw usageError(run.key);
+  const clear = run.args.has("--clear");
+  const picks = connector !== undefined || clear;
+  if ((connector !== undefined && clear) || picks !== (server !== undefined) || (picks && run.args.has("--check"))) throw usageError(run.key);
   const t = await run.connect();
-  const body = connector !== undefined && server !== undefined
-    ? await change(run, t, () => t.ext.pickConnector(t.scope, { connector, server }))
-    : run.args.has("--check") ? await change(run, t, () => t.ext.checkCensus(t.scope)) : await t.ext.census(t.scope);
-  if (run.json) return printJson(body);
+  const body = server !== undefined
+    ? await change(run, t, (s) => t.ext.pickConnector(s, { connector: connector ?? null, server }))
+    : run.args.has("--check") ? await change(run, t, (s) => t.ext.checkCensus(s)) : await t.ext.census(t.scope);
+  if (run.json) return emit(run, body);
+  if (clear) ok(`the connector chosen for ${c.bold(id(server!))} is shown again`);
   if (!body.census) return out(c.dim(`not checked yet: agetor claude mcp census --check ${t.where}`));
   for (const line of censusLines(body.census, t)) out(line);
 }
 
 function censusLines(census: CensusRecord, t: Target): string[] {
-  const lines = [c.dim(`checked ${new Date(census.checkedAt).toLocaleString()}`)];
-  for (const h of census.hidden) lines.push(`${c.bold(id(h.connector))} is hidden: the plugin ${id(h.plugin)} has the same server, ${id(h.server)}${h.picked ? c.dim(" (your choice)") : ""}`);
+  // 0: a running session found a duplicate before any check ran.
+  const lines = [c.dim(census.checkedAt === 0 ? `not checked yet: agetor claude mcp census --check ${t.where}` : `checked ${new Date(census.checkedAt).toLocaleString()}`)];
+  const free = census.connectors.filter((n) => !census.hidden.some((h) => h.connector === n));
+  for (const h of census.hidden) {
+    lines.push(`${c.bold(id(h.connector))} is hidden: the plugin ${id(h.plugin)} has the same server, ${id(h.server)}${h.picked ? c.dim(" (your choice)") : ""}`);
+    if (!h.picked) continue;
+    for (const other of free) lines.push(c.dim(`    hide ${id(other)} instead: ${suggest(t, "mcp census", [], `${option("--hide", other)} ${option("--for", h.server)}`)}`));
+    lines.push(c.dim(`    show it again: ${suggest(t, "mcp census", [], `--clear ${option("--for", h.server)}`)}`));
+  }
   for (const u of census.unidentified) {
     lines.push(`${c.yellow("!")} ${id(u.server)} does not run, because a claude.ai connector has the same address. Choose the connector to hide:`);
-    for (const connector of census.connectors) lines.push(`    ${suggest(t, "mcp census", [], `${option("--hide", connector)} ${option("--for", u.server)}`)}`);
+    for (const connector of free) lines.push(`    ${suggest(t, "mcp census", [], `${option("--hide", connector)} ${option("--for", u.server)}`)}`);
   }
   if (census.hidden.length === 0 && census.unidentified.length === 0) lines.push("no connector stands in for a plugin's server");
   return lines;
@@ -874,7 +1176,7 @@ function censusLines(census: CensusRecord, t: Target): string[] {
 async function pluginLs(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.plugins(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   if (body.installed.length === 0) out(c.dim("no plugins installed"));
   else {
     out(table(["plugin", "state", "version", "scope", "description"], body.installed.map((r) => [
@@ -894,6 +1196,10 @@ async function pluginLs(run: Run): Promise<void> {
   }
   for (const line of contextNotes(body.context)) out(line);
 }
+
+/** The marketplace's own words about a plugin, quoted as theirs and never as what Agetor found in it. */
+const marketplaceWords = (description: string | undefined): string[] =>
+  description ? ["  In the marketplace's words:", `  ${c.dim("│")} “${say(description)}”`] : [];
 
 /** Where an installed plugin is, for the verbs that act there. */
 async function pluginScope(run: Run, t: Target, plugin: string): Promise<ExtConfigScope> {
@@ -926,13 +1232,17 @@ async function pluginInstall(run: Run): Promise<void> {
       `Install the plugin ${c.bold(id(plugin))}`,
       ...(details instanceof ApiError
         ? [`  ${c.yellow("!")} Where this plugin comes from and what it contains could not be read:`, ...block(details.message)]
-        : [`  from     ${details.source === null ? "Claude Code does not say where it comes from" : id(details.source)}`, ...block(details.text)]),
+        : [
+          `  from     ${details.source === null ? "Claude Code does not say where it comes from" : id(details.source)}`,
+          ...marketplaceWords(details.description),
+          ...block(details.text),
+        ]),
       `  ${PLUGIN_WARNING}`,
-      ...placeFacts(context, to),
+      ...(await placeFacts(t, context, to)),
     ];
   };
   if (!(await consent(run, facts, `Install ${id(plugin)}?`))) return;
-  const result = await withCommand(run, t, (acceptCommand) => t.ext.installPlugin(t.scope, { plugin, scope: to, ...(acceptCommand ? { acceptCommand } : {}) }));
+  const result = await withCommand(run, t, (s, acceptCommand) => t.ext.installPlugin(s, { plugin, scope: to, ...(acceptCommand ? { acceptCommand } : {}) }));
   if (result === null) return;
   report(run, t, result, `installed ${c.bold(id(result.id))}`);
   if (result.needsOptions && !run.json) warn(`it has options that need a value: ${suggest(t, "plugin options", [result.id])}`);
@@ -942,15 +1252,19 @@ async function pluginUpdate(run: Run): Promise<void> {
   const plugin = run.args.pos[0]!;
   const t = await run.connect();
   const scope = await pluginScope(run, t, plugin);
-  const result = await withCommand(run, t, (acceptCommand) => t.ext.updatePlugin(t.scope, plugin, { scope, ...(acceptCommand ? { acceptCommand } : {}) }));
-  if (result !== null) report(run, t, result, `updated ${c.bold(id(plugin))}`);
+  const result = await withCommand(run, t, (s, acceptCommand) => t.ext.updatePlugin(s, plugin, { scope, ...(acceptCommand ? { acceptCommand } : {}) }));
+  if (result === null) return;
+  const shown = c.bold(id(plugin));
+  // Absent: Claude Code ran the update and did not say whether there was a newer version.
+  const done = result.changed === true ? `updated ${shown}` : result.changed === false ? `${shown} is already up to date` : `ran the update of ${shown}; whether a newer version was installed is not known`;
+  report(run, t, result, done);
 }
 
 const pluginAct = (route: "enablePlugin" | "disablePlugin" | "uninstallPlugin", done: string) => async (run: Run): Promise<void> => {
   const plugin = run.args.pos[0]!;
   const t = await run.connect();
   const scope = await pluginScope(run, t, plugin);
-  report(run, t, await change(run, t, () => t.ext[route](t.scope, plugin, { scope })), `${done} ${c.bold(id(plugin))}`);
+  report(run, t, await change(run, t, (s) => t.ext[route](s, plugin, { scope })), `${done} ${c.bold(id(plugin))}`);
 };
 
 function optionLines(o: PluginOption): string[] {
@@ -964,24 +1278,37 @@ function optionLines(o: PluginOption): string[] {
   ];
 }
 
+/** `-` sets options from a JSON object on stdin; `--clear <key>`, given once per option, takes a stored value away. */
 async function pluginOptions(run: Run): Promise<void> {
   const plugin = run.args.pos[0]!;
-  if (run.args.pos.length === 1) {
+  const clear = [...new Set(run.args.all("--clear"))];
+  if (run.args.pos.length === 1 && clear.length === 0) {
     const t = await run.connect();
     const body = await t.ext.pluginOptions(t.scope, plugin);
-    if (run.json) return printJson(body);
+    if (run.json) return emit(run, body);
     if (body.options.length === 0) return out(c.dim(`${id(body.id)} has no options`));
     for (const o of body.options) for (const line of optionLines(o)) out(line);
-    return out(c.dim(`set some with a JSON object on stdin: ${suggest(t, "plugin options", [plugin, "-"])}`));
+    out(c.dim(`set some with a JSON object on stdin: ${suggest(t, "plugin options", [plugin, "-"])}`));
+    const stored = body.options.find((o) => o.configured);
+    if (stored) out(c.dim(`take a stored value away: ${suggest(t, "plugin options", [plugin], option("--clear", stored.key))}`));
+    return;
   }
-  needsDash(run, 1);
-  const what = 'a JSON object with the options to change, as {"<option>": <value>}';
-  const values = parseJsonObject(await readInput(run, what), what);
-  const wrong = Object.entries(values).find(([, v]) => !["string", "number", "boolean"].includes(typeof v) && !(Array.isArray(v) && v.every((x) => typeof x === "string")));
-  if (wrong) throw new Error(`the value of "${id(wrong[0])}" must be text, a number, true or false, or a list of texts`);
+  let values: Record<string, string | number | boolean | string[]> = {};
+  if (run.args.pos.length === 2) {
+    needsDash(run, 1);
+    const what = 'a JSON object with the options to change, as {"<option>": <value>}';
+    const read = parseJsonObject(await readInput(run, what), what);
+    const wrong = Object.entries(read).find(([, v]) => !["string", "number", "boolean"].includes(typeof v) && !(Array.isArray(v) && v.every((x) => typeof x === "string")));
+    if (wrong) throw new Error(`the value of "${id(wrong[0])}" must be text, a number, true or false, or a list of texts`);
+    values = read as typeof values;
+  }
+  const both = clear.find((key) => Object.hasOwn(values, key));
+  if (both !== undefined) throw new Error(`"${id(both)}" is both set and cleared. Say one of them`);
   const t = await run.connect();
-  const result = await change(run, t, () => t.ext.savePluginOptions(t.scope, plugin, { values: values as Record<string, string | number | boolean | string[]> }));
-  report(run, t, result, `saved ${plural(Object.keys(values).length, "option")} of ${c.bold(id(plugin))}`);
+  const result = await change(run, t, (s) => t.ext.savePluginOptions(s, plugin, { values, ...(clear.length > 0 ? { clear } : {}) }));
+  const saved = Object.keys(values).length;
+  const what = [...(saved > 0 ? [`saved ${plural(saved, "option")}`] : []), ...(clear.length > 0 ? [`cleared ${clear.map(id).join(", ")}`] : [])];
+  report(run, t, result, `${what.join(" and ")} of ${c.bold(id(plugin))}`);
   if (run.json) return;
   for (const n of result.notSaved ?? []) warn(`${id(n.label)} did not take the secret values, so set them there too (${option("--harness", n.harnessId)}): ${say(n.message)}`);
 }
@@ -989,8 +1316,9 @@ async function pluginOptions(run: Run): Promise<void> {
 async function pluginDetails(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.pluginDetails(t.scope, run.args.pos[0]!);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   out(`${c.bold(id(body.id))}${body.source === null ? "" : c.dim(`  from ${id(body.source)}`)}`);
+  for (const line of marketplaceWords(body.description)) out(line);
   for (const line of printableLines(body.text.replace(/\s+$/, ""))) out(line);
 }
 
@@ -1004,7 +1332,7 @@ function refuseCredentials(source: string): void {
 async function marketplaceLs(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.plugins(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   if (body.marketplaces.length === 0) return out(c.dim("no marketplaces"));
   out(table(["marketplace", "source", "updated"], body.marketplaces.map((m) => [
     c.bold(id(m.name)), id(m.source), m.updatedAt === undefined ? "" : new Date(m.updatedAt).toLocaleDateString(),
@@ -1022,37 +1350,68 @@ async function marketplaceAdd(run: Run): Promise<void> {
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, to);
-    return ["Add the marketplace at", ...block(source, true), "  Plugins from it can then be installed. Adding it installs nothing.", ...placeFacts(context, to)];
+    return ["Add the marketplace at", ...block(source, true), "  Plugins from it can then be installed. Adding it installs nothing.", ...(await placeFacts(t, context, to))];
   };
   if (!(await consent(run, facts, "Add this marketplace?"))) return;
-  const result = await change(run, t, () => t.ext.addMarketplace(t.scope, { source, scope: to }));
+  const result = await change(run, t, (s) => t.ext.addMarketplace(s, { source, scope: to }));
   report(run, t, result, `added the marketplace ${c.bold(id(result.name ?? source))}`);
 }
 
+/**
+ * Claude Code uninstalls a marketplace's plugins with it, here and for other repositories, and their saved options, secrets and
+ * data go too. Those are named and asked about first; when they could not be read, that is said and asked about instead.
+ */
 async function marketplaceRm(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const t = await run.connect();
-  report(run, t, await change(run, t, () => t.ext.removeMarketplace(t.scope, name)), `removed the marketplace ${c.bold(id(name))}`);
+  const list = await t.ext.plugins(t.scope).catch((err: unknown) => {
+    if (err instanceof ApiError && err.status !== 401 && err.status !== 404) return null;
+    throw err;
+  });
+  const here = list?.installed.filter((r) => r.marketplace === name) ?? [];
+  const elsewhere = list?.elsewhere.filter((r) => r.marketplace === name) ?? [];
+  if (list === null || here.length + elsewhere.length > 0) {
+    requireConsent(run);
+    const facts = (): string[] => [
+      `Remove the marketplace ${c.bold(id(name))}`,
+      ...(list === null
+        ? [`  ${c.yellow("!")} Which installed plugins come from it could not be read. Claude Code uninstalls those with it.`]
+        : [
+          "  Claude Code uninstalls these plugins with it:",
+          ...here.map((r) => `    ${c.bold(id(r.id))}  ${r.scope === "managed" ? "your organization" : SCOPE_LABELS[r.scope]}`),
+          ...elsewhere.map((r) => `    ${c.bold(id(r.id))}  ${SCOPE_LABELS[r.scope]}, for ${r.folder === "" ? "a repository whose folder Claude Code does not name" : id(r.folder)}`),
+        ]),
+      "  Their saved options, secrets and data go with them.",
+    ];
+    if (!(await consent(run, facts, `Remove ${id(name)}${list === null ? "" : " and these plugins"}?`))) return;
+  }
+  report(run, t, await change(run, t, (s) => t.ext.removeMarketplace(s, name)), `removed the marketplace ${c.bold(id(name))}`);
 }
 
 async function marketplaceUpdate(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const t = await run.connect();
-  report(run, t, await change(run, t, () => t.ext.updateMarketplace(t.scope, name)), `updated the marketplace ${c.bold(id(name))}`);
+  report(run, t, await change(run, t, (s) => t.ext.updateMarketplace(s, name)), `updated the marketplace ${c.bold(id(name))}`);
 }
 
 /* ── Skills ─────────────────────────────────────────────────────────────── */
 
 function printProblems(problems: ExtFileProblem[]): void {
   for (const f of problems) {
-    warn(f.code === "ext-settings-symlink" ? `${id(f.path)} is a symbolic link, so Agetor does not change it` : `${id(f.path)} is not valid JSON, so what it holds is not listed`);
+    warn(
+      f.code === "ext-settings-symlink"
+        ? `${id(f.path)} is reached through a link to another place, so a change could land in another file; Agetor lists it and does not change it`
+        : f.code === "ext-settings-unknown-location"
+          ? `Agetor could not tell where Claude keeps "Only me, this repository" for this task, so what it holds may be missing here`
+          : `${id(f.path)} is not valid JSON, so what it holds is not listed`,
+    );
   }
 }
 
 async function skillsLs(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.skills(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   if (body.skills.length === 0) out(c.dim("no skills"));
   else {
     out(table(["skill", "state", "from", "tokens", "description", "folder"], body.skills.map((s) => [
@@ -1070,7 +1429,7 @@ async function skillsLs(run: Run): Promise<void> {
 
 async function skillsReload(run: Run): Promise<void> {
   const t = await run.connect();
-  const result = await change(run, t, () => t.ext.reloadSkills(t.scope));
+  const result = await change(run, t, (s) => t.ext.reloadSkills(s));
   report(run, t, result, `reloaded: ${plural(result.count, "skill")}`);
 }
 
@@ -1086,7 +1445,7 @@ async function skillsSet(run: Run): Promise<void> {
     return row.stateScope;
   };
   const scope = asked ?? (await stateScope());
-  reportSettings(run, t, await change(run, t, () => t.ext.setSkillState(t.scope, name, { state, scope })), `${c.bold(id(name))} is ${state} in "${SCOPE_LABELS[scope]}"`);
+  await reportSettings(run, t, await change(run, t, (s) => t.ext.setSkillState(s, name, { state, scope })), `${c.bold(id(name))} is ${state} in "${SCOPE_LABELS[scope]}"`);
 }
 
 async function skillsCreate(run: Run): Promise<void> {
@@ -1097,15 +1456,21 @@ async function skillsCreate(run: Run): Promise<void> {
   const scope = oneOf("--scope", run.args.get("--scope"), SKILL_SCOPES) ?? "user";
   const body = await readInput(run, "the skill's text");
   const t = await run.connect();
-  const result = await change(run, t, () => t.ext.createSkill(t.scope, { name, description, body, scope }));
+  const result = await change(run, t, (s) => t.ext.createSkill(s, { name, description, body, scope }));
   report(run, t, result, `created the skill ${c.bold(id(result.name))} ${c.dim(`(${id(result.path)})`)}`);
 }
 
 const size = (bytes: number): string => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
+/**
+ * Shows each skill with what it turns on beyond instructions (hooks, tools allowed without asking, commands run as it loads),
+ * every file, and the folders left out with why; `--show-text` adds each `SKILL.md` whole. `--only <name>`, once per skill,
+ * imports those alone.
+ */
 async function skillsImport(run: Run): Promise<void> {
   const typed = run.args.pos[0]!;
   const scope = oneOf("--scope", run.args.get("--scope"), SKILL_SCOPES) ?? "user";
+  const only = [...new Set(run.args.all("--only"))];
   refuseCredentials(typed);
   requireConsent(run);
   const t = await run.connect();
@@ -1113,20 +1478,34 @@ async function skillsImport(run: Run): Promise<void> {
   const git = /^[a-z][a-z0-9+.-]*:\/\//i.test(typed) || /^[\w.-]+@[\w.-]+:/.test(typed);
   // Copies the files into a snapshot of Agetor's own. Nothing of the account or the repository changes yet.
   const preview = await settle(run, t, await t.ext.previewSkillImport(t.scope, git ? { git: typed } : { path: fullPath(typed) }));
+  const missing = only.filter((n) => !preview.skills.some((s) => s.name === n));
+  if (missing.length > 0) {
+    const has = preview.skills.length === 0 ? "none" : preview.skills.map((s) => id(s.name)).join(", ");
+    throw new Error(`${id(preview.source)} has no skill ${missing.map((n) => `"${id(n)}"`).join(", ")}. Its skills: ${has}`);
+  }
+  const chosen = only.length === 0 ? preview.skills : preview.skills.filter((s) => only.includes(s.name));
+  const inChosen = (file: string): boolean => chosen.some((s) => s.folder === "" || file === s.folder || file.startsWith(`${s.folder}/`));
+  const files = preview.files.filter((f) => inChosen(f.path));
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, scope);
     return [
-      `Import ${plural(preview.skills.length, "skill")} from ${id(preview.source)}`,
-      ...preview.skills.map((s) => `  ${c.bold(id(s.name))}  ${say(s.description)}`),
-      `  ${plural(preview.files.length, "file")}:`,
-      ...preview.files.map((f) => `  ${c.dim("│")} ${id(f.path)}  ${c.dim(size(f.size))}${f.executable || f.script ? c.yellow("  can run") : ""}`),
+      `Import ${plural(chosen.length, "skill")} from ${id(preview.source)}`,
+      ...chosen.flatMap((s) => [
+        `  ${c.bold(id(s.name))}  ${say(s.description)}`,
+        ...s.turnsOn.map((on) => `    ${c.yellow("!")} ${say(on)}`),
+        ...(run.args.has("--show-text") ? block(s.text) : [c.dim(`    its SKILL.md: ${plural(s.text.split("\n").length, "line")}, shown with --show-text`)]),
+      ]),
+      `  ${plural(files.length, "file")}:`,
+      ...files.map((f) => `  ${c.dim("│")} ${id(f.path)}  ${c.dim(size(f.size))}${f.executable || f.script ? c.yellow("  can run") : ""}`),
+      ...(preview.skipped.length > 0 ? ["  left out:", ...preview.skipped.map((k) => `    ${id(k.folder)}: ${say(k.reason)}`)] : []),
       "  Claude follows what a skill says and may run its scripts. Read them first.",
-      ...placeFacts(context, scope),
+      ...(await placeFacts(t, context, scope)),
     ];
   };
-  if (!(await consent(run, facts, `Import ${preview.skills.map((s) => id(s.name)).join(", ")}?`))) return;
-  const result = await change(run, t, () => t.ext.importSkills(t.scope, { previewId: preview.previewId, scope }));
+  if (!(await consent(run, facts, `Import ${chosen.map((s) => id(s.name)).join(", ")}?`))) return;
+  const request = { previewId: preview.previewId, scope, ...(only.length > 0 ? { names: chosen.map((s) => s.name) } : {}) };
+  const result = await change(run, t, (s) => t.ext.importSkills(s, request));
   report(run, t, result, `imported ${result.names.map(id).join(", ")}`);
 }
 
@@ -1135,8 +1514,8 @@ async function skillsImport(run: Run): Promise<void> {
 async function permissionsLs(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.rules(t.scope);
-  if (run.json) return printJson(body);
-  const from = (row: { source: string; path: string | null; sourceLabel: string }): string[] => [row.source, row.path === null ? id(row.sourceLabel) : c.dim(id(row.path))];
+  if (run.json) return emit(run, body);
+  const from = (row: { source: string; path: string | null; sourceLabel: string }): string[] => [scopeCell(row), row.path === null ? id(row.sourceLabel) : c.dim(id(row.path))];
   if (body.rules.length === 0) out(c.dim("no permission rules"));
   else {
     const tone = { allow: c.green, ask: c.yellow, deny: c.red };
@@ -1152,6 +1531,9 @@ async function permissionsLs(run: Run): Promise<void> {
   for (const line of contextNotes(body.context)) out(line);
 }
 
+/** An entry only a backup account of a stack has is marked so: a change made for the stack does not reach it. */
+const scopeCell = (row: { source: string; sourceLabel: string }): string => (row.source === "own" ? c.yellow(id(row.sourceLabel)) : row.source);
+
 const behaviorArg = (run: Run): RuleBehavior => oneOf("<behavior>", run.args.pos[0], BEHAVIORS)!;
 
 async function permissionsAdd(run: Run): Promise<void> {
@@ -1159,18 +1541,27 @@ async function permissionsAdd(run: Run): Promise<void> {
   const rule = run.args.pos[1]!;
   const scope = scopeFlag(run.args) ?? "user";
   const t = await run.connect();
-  reportSettings(run, t, await change(run, t, () => t.ext.addRule(t.scope, { behavior, rule, scope })), `${behavior} ${c.bold(id(rule))} in "${SCOPE_LABELS[scope]}"`);
+  await reportSettings(run, t, await change(run, t, (s) => t.ext.addRule(s, { behavior, rule, scope })), `${behavior} ${c.bold(id(rule))} in "${SCOPE_LABELS[scope]}"`);
 }
 
-/** The one file an entry is in. `--scope` says which when there are several. */
+/** The one file an entry is in. `--scope` says which when there are several, `--own` a backup account's own file. */
 function entryTarget(rows: { source: string; actions: readonly string[]; sourceLabel: string }[], what: string): SettingsTargetKind {
   const editable = rows.filter((r) => r.actions.includes("remove")).map((r) => r.source as SettingsTargetKind);
   if (editable.length === 1) return editable[0]!;
-  if (editable.length > 1) throw new Error(`${what} is in ${editable.join(" and ")}. Say which with --scope`);
+  if (editable.length > 1) {
+    const own = editable.includes("own");
+    throw new Error(`${what} is in ${editable.map((k) => (k === "own" ? "this account's own settings" : k)).join(" and ")}. Say which with --scope${own ? " or --own" : ""}`);
+  }
   throw new Error(rows.length > 0 ? `${what} can't be removed here: it comes from ${id(rows[0]!.sourceLabel)}` : `there is no ${what}`);
 }
 
-const targetFlag = (run: Run): SettingsTargetKind | undefined => oneOf("--scope", run.args.get("--scope"), SETTINGS_TARGETS);
+/** `--own`: the entry only this backup account of a stack has. */
+function targetFlag(run: Run): SettingsTargetKind | undefined {
+  const scope = oneOf("--scope", run.args.get("--scope"), SETTINGS_TARGETS);
+  if (!run.args.has("--own")) return scope;
+  if (scope !== undefined) throw usageError(run.key);
+  return "own";
+}
 
 async function permissionsRm(run: Run): Promise<void> {
   const behavior = behaviorArg(run);
@@ -1178,14 +1569,14 @@ async function permissionsRm(run: Run): Promise<void> {
   const asked = targetFlag(run);
   const t = await run.connect();
   const source = asked ?? entryTarget((await t.ext.rules(t.scope)).rules.filter((r) => r.behavior === behavior && r.rule === rule), `${behavior} rule "${id(rule)}"`);
-  reportSettings(run, t, await change(run, t, () => t.ext.removeRule(t.scope, { behavior, rule, source })), `removed ${behavior} ${c.bold(id(rule))}`);
+  await reportSettings(run, t, await change(run, t, (s) => t.ext.removeRule(s, { behavior, rule, source })), `removed ${behavior} ${c.bold(id(rule))}`, source === "own");
 }
 
 async function permissionsAddDir(run: Run): Promise<void> {
   const folder = fullPath(run.args.pos[0]!);
   const scope = scopeFlag(run.args) ?? "user";
   const t = await run.connect();
-  reportSettings(run, t, await change(run, t, () => t.ext.addFolder(t.scope, { folder, scope })), `Claude may also work in ${c.bold(id(folder))}`);
+  await reportSettings(run, t, await change(run, t, (s) => t.ext.addFolder(s, { folder, scope })), `Claude may also work in ${c.bold(id(folder))}`);
 }
 
 async function permissionsRmDir(run: Run): Promise<void> {
@@ -1196,7 +1587,7 @@ async function permissionsRmDir(run: Run): Promise<void> {
   // As the file has it first: an entry may be `~/notes` or relative, and is removed by its own text.
   const folder = folders.some((f) => f.folder === typed) ? typed : fullPath(typed);
   const scope = asked ?? entryTarget(folders.filter((f) => f.folder === folder), `extra folder "${id(folder)}"`);
-  reportSettings(run, t, await change(run, t, () => t.ext.removeFolder(t.scope, { folder, scope })), `removed ${c.bold(id(folder))}`);
+  await reportSettings(run, t, await change(run, t, (s) => t.ext.removeFolder(s, { folder, scope })), `removed ${c.bold(id(folder))}`, scope === "own");
 }
 
 /* ── Hooks ──────────────────────────────────────────────────────────────── */
@@ -1209,7 +1600,7 @@ export function hookId(row: HookEntry & { source: string }): string {
 async function hooksLs(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.hooks(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   if (body.hooks.length === 0) out(c.dim("no hooks"));
   else {
     out(table(["id", "event", "matcher", "type", "scope", "runs"], body.hooks.map((h) => [
@@ -1217,11 +1608,14 @@ async function hooksLs(run: Run): Promise<void> {
       c.bold(id(h.event)),
       id(h.matcher),
       id(h.type),
-      h.source === "plugin" ? id(h.sourceLabel) : h.source,
+      h.source === "plugin" ? id(h.sourceLabel) : scopeCell(h),
       say(truncateText(h.text, 120)),
     ])));
   }
-  if (body.allDisabled) warn("hooks are switched off (disableAllHooks): they are listed and none runs");
+  if (body.allDisabled) {
+    const still = body.managedStillRun ?? 0;
+    warn(`hooks are switched off (disableAllHooks): they are listed and ${still > 0 ? `${plural(still, "hook")} of your organization still ${still === 1 ? "runs" : "run"}` : "none runs"}`);
+  }
   if (body.policyOnly) warn(`your organization lets only ${body.policyOnly === "managed" ? "its own hooks" : "its own and plugins' hooks"} run`);
   printProblems(body.problems);
   for (const line of contextNotes(body.context)) out(line);
@@ -1254,10 +1648,10 @@ async function hooksAdd(run: Run): Promise<void> {
   const facts = async (): Promise<string[]> => {
     const context = await contextFor(t);
     checkOffered(context, scope);
-    return [...hookFacts("Add this hook", hook), "  A hook runs on this computer with your permissions, without asking.", ...placeFacts(context && { ...context, hasConversation: false }, scope)];
+    return [...hookFacts("Add this hook", hook), "  A hook runs on this computer with your permissions, without asking.", ...(await placeFacts(t, context && { ...context, hasConversation: false }, scope))];
   };
   if (!(await consent(run, facts, "Add this hook?"))) return;
-  reportSettings(run, t, await change(run, t, () => t.ext.addHook(t.scope, { ...hook, scope })), `added a hook on ${c.bold(id(hook.event))}`);
+  await reportSettings(run, t, await change(run, t, (s) => t.ext.addHook(s, { ...hook, scope })), `added a hook on ${c.bold(id(hook.event))}`);
 }
 
 async function storedHook(t: Target, wanted: string, action: "edit" | "remove"): Promise<{ row: HookRow & { source: SettingsTargetKind }; context: ExtContext }> {
@@ -1275,21 +1669,28 @@ async function hooksEdit(run: Run): Promise<void> {
   requireConsent(run);
   const t = await run.connect();
   const { row, context } = await storedHook(t, run.args.pos[0]!, "edit");
-  const facts = (): string[] => [
+  // What is sent is what is stored (`mergeMaskedHook`): only a mask keeps a stored header or address.
+  const kept = keptLines(keptHookSecretsForNewAddress(row.config, next.config), next.config, row.config);
+  const facts = async (): Promise<string[]> => [
     ...hookFacts("Change this hook", entryOf(row)),
     ...hookFacts("to", next),
+    MASK_RULE,
+    ...kept,
     "  A hook runs on this computer with your permissions, without asking.",
-    ...placeFacts({ ...context, hasConversation: false }, null),
+    ...(await placeFacts(t, { ...context, hasConversation: false }, null)),
     `  kept in  ${id(row.path ?? row.sourceLabel)}`,
   ];
+  sayKept(run, kept);
   if (!(await consent(run, facts, "Change this hook?"))) return;
-  reportSettings(run, t, await change(run, t, () => t.ext.updateHook(t.scope, { source: row.source, expect: entryOf(row), next })), `changed the hook on ${c.bold(id(next.event))}`);
+  const result = await change(run, t, (s) => t.ext.updateHook(s, { source: row.source, expect: entryOf(row), next }));
+  await reportSettings(run, t, result, `changed the hook on ${c.bold(id(next.event))}`, row.source === "own");
 }
 
 async function hooksRm(run: Run): Promise<void> {
   const t = await run.connect();
   const { row } = await storedHook(t, run.args.pos[0]!, "remove");
-  reportSettings(run, t, await change(run, t, () => t.ext.removeHook(t.scope, { source: row.source, expect: entryOf(row) })), `removed the hook on ${c.bold(id(row.event))}`);
+  const result = await change(run, t, (s) => t.ext.removeHook(s, { source: row.source, expect: entryOf(row) }));
+  await reportSettings(run, t, result, `removed the hook on ${c.bold(id(row.event))}`, row.source === "own");
 }
 
 /* ── Account and session ────────────────────────────────────────────────── */
@@ -1299,7 +1700,7 @@ const accountName = (a: Pick<AccountResponse, "label" | "account">): string => `
 async function status(run: Run): Promise<void> {
   const t = await run.connect();
   const body = await t.ext.account(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   const plan = [body.account?.organization, body.account?.subscriptionType].flatMap((v) => (v ? [id(v)] : []));
   out(`${c.bold(accountName(body))}${plan.length > 0 ? c.dim(`  ${plan.join(", ")}`) : ""}`);
   if (body.account === null) warn(`nobody is signed in: agetor claude login ${t.where}`);
@@ -1316,7 +1717,9 @@ async function status(run: Run): Promise<void> {
       out(`  ${id(a.label)}${a.isWriteAccount ? c.dim(" (changes are made here and copied to the others)") : ""}`);
       if (a.neverConnected.length > 0) out(c.yellow(`    never connected here, may need a sign-in: ${a.neverConnected.map(id).join(", ")}`));
     }
-    if (!body.stack.mirrorsSettings) out(c.dim(`  rules and hooks stay on ${id(body.stack.writeAccount)}; this stack does not copy them`));
+    const { accounts, writeAccount } = body.stack;
+    const first = accounts.find((a) => a.harnessId === writeAccount)?.label ?? writeAccount;
+    if (!body.stack.mirrorsSettings) out(c.dim(`  rules and hooks stay on ${id(first)}; this stack does not copy them`));
   }
   if (body.signIn === "open") warn("a sign-in is open");
   if (body.signIn === "failed") warn(`the last sign-in failed: ${say(body.signInError ?? "no reason was given")}`);
@@ -1356,10 +1759,10 @@ async function login(run: Run): Promise<void> {
   const t = await run.connect();
   if (pasted !== null) {
     const result = await t.ext.accountSignInCode(t.scope, { code: pasted.trim() });
-    if (run.json) printJson(result);
+    if (run.json) emit(run, result);
   } else {
     const start = await t.ext.accountSignIn(t.scope);
-    if (run.json) printJson(start);
+    if (run.json) emit(run, start);
     else {
       out("Open this address in a browser on this computer to sign in to Claude:");
       out(`  ${id(start.automaticUrl)}`);
@@ -1378,7 +1781,7 @@ async function login(run: Run): Promise<void> {
       body = await t.ext.account(t.scope);
       misses = 0;
     } catch (err) {
-      if (isPassing(err) && ++misses < POLL_MISSES) continue;
+      if ((await isPassing(run, t, err)) && ++misses < POLL_MISSES) continue;
       throw err;
     }
     if (body.signIn === "open") continue;
@@ -1393,7 +1796,7 @@ async function login(run: Run): Promise<void> {
 
 async function reload(run: Run): Promise<void> {
   const t = await run.connect();
-  const result = await change(run, t, () => t.ext.reload(t.scope));
+  const result = await change(run, t, (s) => t.ext.reload(s));
   report(run, t, result, "reloaded plugins, skills and MCP servers");
   if (result.errorCount > 0 && !run.json) warn(`${plural(result.errorCount, "thing")} did not load: agetor claude plugin ls ${t.where}`);
 }
@@ -1402,7 +1805,7 @@ async function apply(run: Run): Promise<void> {
   taskOnly(run, "changes wait in a task's session");
   const later = run.args.has("--next-session");
   const t = await run.connect();
-  const result = await change(run, t, () => t.ext.applyChanges(t.scope, { mode: later ? "next-session" : "now" }));
+  const result = await change(run, t, (s) => t.ext.applyChanges(s, { mode: later ? "next-session" : "now" }));
   // Its note says that there was no session to apply them to.
   if (result.note && !run.json) {
     for (const line of afterLines(t, result)) out(line);
@@ -1416,15 +1819,14 @@ async function restart(run: Run): Promise<void> {
   const t = await run.connect();
   run.sent = true;
   const result = await t.ext.restartSession(t.scope);
-  if (run.json) return printJson(result);
+  if (run.json) return emit(run, result);
   ok("the running Claude process and its background commands were ended. The conversation continues with your next message");
 }
 
 async function undo(run: Run): Promise<void> {
   const t = await run.connect();
-  run.sent = true;
-  const result = await t.ext.undoSettings(t.scope, { backupId: run.args.pos[0]! });
-  if (run.json) return printJson(result);
+  const result = await change(run, t, (s) => t.ext.undoSettings(s, { backupId: run.args.pos[0]! }));
+  if (run.json) return emit(run, result);
   ok("the settings file is as it was before that change");
 }
 
@@ -1432,7 +1834,7 @@ async function asks(run: Run): Promise<void> {
   taskOnly(run, "only a task's session has requests");
   const t = await run.connect();
   const body = await t.ext.overview(t.scope);
-  if (run.json) return printJson(body);
+  if (run.json) return emit(run, body);
   if (body.asks.length === 0) return out(c.dim("no request of an MCP server is waiting"));
   for (const a of body.asks) {
     out(`${c.bold(id(a.id))}  ${id(a.server)}`);
@@ -1468,7 +1870,7 @@ async function answer(run: Run): Promise<void> {
   }
   run.sent = true;
   const result = await t.ext.answerAsk(t.scope, askId, { action, ...(content ? { content } : {}) });
-  if (run.json) return printJson(result);
+  if (run.json) return emit(run, result);
   ok(`answered: ${action}`);
 }
 
@@ -1480,6 +1882,7 @@ interface Verb {
   max?: number;
   flags?: string[];
   values?: string[];
+  lists?: string[];
 }
 
 const SCOPE = ["--scope"];
@@ -1487,9 +1890,9 @@ const SCOPE = ["--scope"];
 const VERBS: Record<string, Verb> = {
   "mcp ls": { run: mcpLs },
   "mcp add": { run: mcpAdd, flags: ["--client-secret"], values: [...SCOPE, "--line"] },
-  "mcp add-json": { run: mcpAddJson, min: 2, flags: ["--client-secret"], values: SCOPE },
-  "mcp edit": { run: mcpEdit, min: 2, flags: ["--client-secret"], values: SCOPE },
-  "mcp rm": { run: mcpRm, min: 1, values: SCOPE },
+  "mcp add-json": { run: mcpAddJson, min: 1, max: 2, flags: ["--client-secret"], values: SCOPE },
+  "mcp edit": { run: mcpEdit, min: 2, flags: ["--client-secret", "--own"], values: SCOPE },
+  "mcp rm": { run: mcpRm, min: 1, flags: ["--own"], values: SCOPE },
   "mcp on": { run: mcpSwitch(true), min: 1 },
   "mcp off": { run: mcpSwitch(false), min: 1 },
   "mcp reconnect": { run: mcpReconnect, min: 1 },
@@ -1498,14 +1901,14 @@ const VERBS: Record<string, Verb> = {
   "mcp approve": { run: mcpApprove, min: 1, values: ["--folder"] },
   "mcp reject": { run: mcpReject, min: 1, values: ["--folder"] },
   "mcp connector-add": { run: mcpConnectorAdd, min: 2 },
-  "mcp census": { run: mcpCensus, flags: ["--check"], values: ["--hide", "--for"] },
+  "mcp census": { run: mcpCensus, flags: ["--check", "--clear"], values: ["--hide", "--for"] },
   "plugin ls": { run: pluginLs },
   "plugin install": { run: pluginInstall, min: 1, values: SCOPE },
   "plugin update": { run: pluginUpdate, min: 1, values: SCOPE },
   "plugin enable": { run: pluginAct("enablePlugin", "switched on"), min: 1, values: SCOPE },
   "plugin disable": { run: pluginAct("disablePlugin", "switched off"), min: 1, values: SCOPE },
   "plugin uninstall": { run: pluginAct("uninstallPlugin", "uninstalled"), min: 1, values: SCOPE },
-  "plugin options": { run: pluginOptions, min: 1, max: 2 },
+  "plugin options": { run: pluginOptions, min: 1, max: 2, lists: ["--clear"] },
   "plugin details": { run: pluginDetails, min: 1 },
   "marketplace ls": { run: marketplaceLs },
   "marketplace add": { run: marketplaceAdd, min: 1, values: SCOPE },
@@ -1515,12 +1918,12 @@ const VERBS: Record<string, Verb> = {
   "skills reload": { run: skillsReload },
   "skills set": { run: skillsSet, min: 2, values: SCOPE },
   "skills create": { run: skillsCreate, min: 2, values: [...SCOPE, "--description"] },
-  "skills import": { run: skillsImport, min: 1, values: SCOPE },
+  "skills import": { run: skillsImport, min: 1, flags: ["--show-text"], values: SCOPE, lists: ["--only"] },
   "permissions ls": { run: permissionsLs },
   "permissions add": { run: permissionsAdd, min: 2, values: SCOPE },
-  "permissions rm": { run: permissionsRm, min: 2, values: SCOPE },
+  "permissions rm": { run: permissionsRm, min: 2, flags: ["--own"], values: SCOPE },
   "permissions add-dir": { run: permissionsAddDir, min: 1, values: SCOPE },
-  "permissions rm-dir": { run: permissionsRmDir, min: 1, values: SCOPE },
+  "permissions rm-dir": { run: permissionsRmDir, min: 1, flags: ["--own"], values: SCOPE },
   "hooks ls": { run: hooksLs },
   "hooks add": { run: hooksAdd, min: 1, values: SCOPE },
   "hooks edit": { run: hooksEdit, min: 2 },
@@ -1564,15 +1967,24 @@ export async function cmdClaudeExt(args: string[], flags: Flags, client?: Agetor
     deps,
     stdinUsed: false,
     sent: false,
+    printed: false,
+    // A client the caller gave comes from where this command cannot know: its credentials are not read again.
+    renew: deps.renew ?? (client ? null : () => getClientIfRunning(flags)),
     async connect() {
       const api = client ?? (await getClient(flags));
+      const labels = new Map<string, Promise<string>>();
+      const label = (harnessId: string): Promise<string> => {
+        const known = labels.get(harnessId) ?? api.getHarness(harnessId).then((h) => h.label || harnessId, () => harnessId);
+        labels.set(harnessId, known);
+        return known;
+      };
       const taskRef = run.args.get("--task");
       if (taskRef !== undefined) {
         const task = await resolveTask(api, taskRef);
-        target = { ext: api.claudeExt, scope: { task: task.id }, where: `--task ${task.id.slice(0, 8)}`, harnessId: task.agent };
+        target = { ext: api.claudeExt, scope: { task: task.id }, where: `--task ${task.id.slice(0, 8)}`, harnessId: task.agent, label };
       } else {
         const harness = run.args.get("--harness")!;
-        target = { ext: api.claudeExt, scope: { harness }, where: option("--harness", harness), harnessId: harness };
+        target = { ext: api.claudeExt, scope: { harness }, where: option("--harness", harness), harnessId: harness, label };
       }
       return target;
     },

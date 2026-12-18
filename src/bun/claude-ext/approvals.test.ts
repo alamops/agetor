@@ -2,7 +2,7 @@
  * approvals.ts (docs/plans/claude-mcp-plugins-parity.md §3.7, §7.1, E2 to E5 of §11.2) over the real approval table, real git
  * repositories for the keys, and a stand-in for a Claude session that obeys F5, F6, F8, F9, F29 and what §11.3 measured of holds.
  */
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,7 +14,7 @@ import type { ExtSession } from "./types.ts";
 
 const WINDOWS = process.platform === "win32";
 
-const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_CORE_WORKER_ENTRY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-approvals-")));
 const DATA_DIR = path.join(ROOT, "data");
 process.env.AGETOR_DATA_DIR = DATA_DIR;
@@ -23,8 +23,10 @@ process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude-default");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.GIT_CONFIG_GLOBAL = path.join(ROOT, "gitconfig-none");
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.AGETOR_CORE_WORKER_ENTRY = path.join(import.meta.dir, "../core-worker.ts");
 
-const { claudeExt, preferences } = await import("../db-async.ts");
+const { claudeExt, preferences, createDbAsync, createDbRpc } = await import("../db-async.ts");
+const { createCoreWorker } = await import("../worker-entry.ts");
 const { classify, connectsLive, heldNames, makeApprovals, mcpFingerprint, pendingServers } = await import("./approvals.ts");
 const { makeConfigRead } = await import("./config-read.ts");
 const { ExtError } = await import("./types.ts");
@@ -103,6 +105,8 @@ class FakeClaude implements ExtSession {
   turn = false;
   conversation = false;
   strict = false;
+  /** Why it is strict; none when the account's own arguments asked for it. */
+  strictReason?: "unreadable" | "claude-too-old" | "error" | "switched-off";
   launch: string[] = [];
   hold: string[] | null = null;
   user: Record<string, unknown> = {};
@@ -162,7 +166,7 @@ class FakeClaude implements ExtSession {
       case "capabilities":
         return {
           ops: {} as CapabilitiesResult["ops"], claudeVersion: "2.1.350",
-          launch: { disabledMcpjsonServers: this.launch, deniedMcpServers: [], strict: this.strict },
+          launch: { disabledMcpjsonServers: this.launch, deniedMcpServers: [], strict: this.strict, ...(this.strictReason ? { reason: this.strictReason } : {}) },
           dynamic: [...this.dynamic].map(([name, d]) => ({ name, fingerprint: d.fingerprint })),
           held: [...new Set([...this.launch, ...(this.hold ?? [])])], hold: this.hold,
         } satisfies CapabilitiesResult;
@@ -200,13 +204,17 @@ class FakeClaude implements ExtSession {
 describe("classify", () => {
   const row = (decision: "approved" | "rejected", fingerprint = "fp") => ({ decision, fingerprint });
   const cases: [string, Parameters<typeof classify>[0], "approved" | "rejected" | null, ReturnType<typeof classify>][] = [
-    ["1 approved, same definition, Claude says rejected", row("approved"), "rejected", "approved"],
-    ["2 rejected, same definition, Claude says approved", row("rejected"), "approved", "rejected"],
-    ["3 approved, another definition, Claude says approved", row("approved", "old"), "approved", "pending-changed"],
-    ["3 rejected, another definition, Claude says rejected", row("rejected", "old"), "rejected", "pending-changed"],
-    ["4 no answer, Claude says rejected", undefined, "rejected", "rejected"],
-    ["5 no answer, Claude says approved", undefined, "approved", "adopt"],
-    ["6 no answer anywhere", undefined, null, "pending-new"],
+    ["1 approved, same definition, Claude says rejected", [row("approved")], "rejected", "approved"],
+    ["2 rejected, same definition, Claude says approved", [row("rejected")], "approved", "rejected"],
+    ["3 approved, another definition, Claude says approved", [row("approved", "old")], "approved", "pending-changed"],
+    ["3 rejected, another definition, Claude says rejected", [row("rejected", "old")], "rejected", "pending-changed"],
+    ["4 no answer, Claude says rejected", [], "rejected", "rejected"],
+    ["5 no answer, Claude says approved", [], "approved", "adopt"],
+    ["6 no answer anywhere", [], null, "pending-new"],
+    // Each answer is about its own definition, so the others on record say nothing about this one.
+    ["1 approved here, another definition rejected", [row("rejected", "other"), row("approved")], null, "approved"],
+    ["2 rejected here, another definition approved", [row("approved", "other"), row("rejected")], null, "rejected"],
+    ["3 answers about two other definitions, Claude says approved", [row("approved", "a"), row("rejected", "b")], "approved", "pending-changed"],
   ];
   test.each(cases)("%s", (_label, r, own, expected) => {
     expect(classify(r, "fp", own)).toBe(expected);
@@ -356,15 +364,49 @@ describe.skipIf(WINDOWS)("the key of a file", () => {
     expect(await keysOf(dir)).toEqual({ alone: [dir, "approved"] });
   });
 
-  test("git cannot say: no key, and pending although Claude's record approves it", async () => {
+  test("git that may answer next time: no key, and pending although Claude's record approves it", async () => {
     const main = repo();
     put(main, "top");
-    expect(await keysOf(main, { config: { ...config, resolveRepoRoots: async () => null, readClaudeOwnApprovals: async () => own }, io: { lookupChild: async () => null } }))
-      .toEqual({ top: [null, "pending-new"] });
+    const noRoots = { config: { ...config, resolveRepoRoots: async () => null, readClaudeOwnApprovals: async () => own } };
+    // Slow to fail: it waited on something.
+    let clock = 0;
+    const slow = { ...noRoots, now: () => clock, io: { lookupChild: async () => ((clock += 2_000), null) } };
+    expect(await keysOf(main, slow)).toEqual({ top: [null, "pending-new"] });
+    // Once quick and once slow, or one of the two questions answered.
+    let calls = 0;
+    const onceQuick = { ...noRoots, now: () => clock, io: { lookupChild: async () => ((calls += 1) > 2 && (clock += 2_000), null) } };
+    expect(await keysOf(main, onceQuick)).toEqual({ top: [null, "pending-new"] });
+    const half = { ...noRoots, io: { lookupChild: async (argv: string[]) => (argv.includes("rev-parse") ? `${main}\n` : null) } };
+    expect(await keysOf(main, half)).toEqual({ top: [null, "pending-new"] });
+    // A repository after all: the first look failed, and a key from this one would differ from the next.
+    expect(await keysOf(main, { ...noRoots })).toEqual({ top: [null, "pending-new"] });
     // The folder's own path cannot be told either.
     const dir = fresh();
     put(dir, "alone");
     expect(await keysOf(dir, { io: { taskDirRealpath: async () => null } })).toEqual({ alone: [null, "pending-new"] });
+  });
+
+  test("a .git git refuses to read: the folder's own key, never a repository's, and a record that holds names only is not believed", async () => {
+    const main = repo();
+    put(main, "top");
+    const w = world();
+    // An answer kept while the repository was whole.
+    await claudeExt.setApproval({ fileKey: main, serverName: "top", fingerprint: mcpFingerprint(stdio("top")), decision: "approved", source: "agetor", decidedAt: 1 });
+    writeFileSync(path.join(main, ".git", "HEAD"), "not a ref\n");
+    expect(await config.resolveRepoRoots(main)).toBeNull();
+    const ownKey = `folder:${main}`;
+    expect(await keysOf(main)).toEqual({ top: [ownKey, "pending-new"] });
+    // It can be answered about there, and the answer is kept under that key only.
+    const { io: _io, ...rest } = w.deps;
+    const s = w.session();
+    s.cwd = main;
+    const approvals = makeApprovals({ ...rest, config: { ...config, readClaudeOwnApprovals: async () => own } });
+    await approvals.reject({ task: s.taskId }, { name: "top", folder: main, fingerprint: mcpFingerprint(stdio("top")) });
+    expect(await keysOf(main)).toEqual({ top: [ownKey, "rejected"] });
+    expect((await claudeExt.approvalsFor([main, ownKey])).map((r) => [r.fileKey, r.decision])).toEqual([[main, "approved"], [ownKey, "rejected"]]);
+    // Whole again: the repository's answer counts, the folder's does not.
+    writeFileSync(path.join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    expect(await keysOf(main)).toEqual({ top: [main, "approved"] });
   });
 
   test("a submodule: its own path, and a record that holds names only is not believed there", async () => {
@@ -539,6 +581,83 @@ describe("approve and reject", () => {
     expect(s.changes()).toEqual(["dynamic-add docs"]);
   });
 
+  test("approving one server in a conversation connects that one only; another approved since keeps waiting for Apply now", async () => {
+    const w = world();
+    Object.assign(w.servers, { asked: stdio("a"), other: stdio("b") });
+    const s = w.session({ conversation: true }).start(["asked", "other"]);
+    await w.decide("other", "approved");
+    expect((await w.approvals.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(1);
+    await w.approvals.approve({ task: s.taskId }, seen(w, "asked"));
+    expect(s.changes()).toEqual(["dynamic-add asked"]);
+    expect((await w.approvals.reconcileSession(s, { userAsked: false })).waiting).toEqual([JSON.stringify(["other", mcpFingerprint(stdio("b"))])]);
+    expect(s.changes()).toEqual([]);
+    // Rejecting one leaves the other's live copy too.
+    await w.approvals.reconcileSession(s, { userAsked: true });
+    s.changes();
+    await w.approvals.reject({ task: s.taskId }, seen(w, "asked"));
+    expect(s.changes()).toEqual(["dynamic-remove asked"]);
+    expect([...s.dynamic.keys()]).toEqual(["other"]);
+  });
+
+  test("the turn is asked about before each step: one that opens after the hold sends no reconnect, and the next idle does", async () => {
+    const w = world();
+    w.servers.docs = stdio("v1");
+    await w.decide("docs", "approved");
+    const s = w.session({ conversation: true }).start();
+    w.servers.docs = stdio("v2");
+    await w.approvals.guardSession(s);
+    s.changes();
+    s.before = (op) => {
+      if (op === "hold") s.turn = true;
+    };
+    await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
+    expect(s.changes()).toEqual(["hold "]);
+    expect(s.running("docs")).toEqual(stdio("v1"));
+    s.before = undefined;
+    s.turn = false;
+    expect((await w.approvals.reconcileSession(s, { userAsked: false })).waiting).toHaveLength(0);
+    expect(s.changes()).toEqual(["reconnect docs"]);
+    expect(s.running("docs")).toEqual(stdio("v2"));
+  });
+
+  test("a rejection in this session takes the live copy away though it runs an older definition; one in another session does not", async () => {
+    for (const here of [true, false]) {
+      const w = world();
+      w.servers.docs = stdio("v1");
+      const s = w.session({ conversation: true }).start(["docs"]);
+      const other = w.session({ conversation: true }).start(["docs"]);
+      await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
+      w.servers.docs = stdio("v2");
+      s.changes();
+      await w.approvals.reject({ task: (here ? s : other).taskId }, seen(w, "docs"));
+      expect(s.changes()).toEqual(here ? ["dynamic-remove docs"] : []);
+      await w.approvals.reconcileSession(s, { userAsked: true });
+      expect(s.changes()).toEqual([]);
+      expect(s.running("docs")).toEqual(here ? undefined : stdio("v1"));
+    }
+  });
+
+  test("a rejection during a turn takes the live copy away at the next idle, also after the core restarted", async () => {
+    const w = world();
+    w.servers.docs = stdio("v1");
+    const s = w.session({ conversation: true }).start(["docs"]);
+    await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
+    w.servers.docs = stdio("v2");
+    s.changes();
+    s.turn = true;
+    await w.approvals.reject({ task: s.taskId }, seen(w, "docs"));
+    expect(s.changes()).toEqual([]);
+    s.turn = false;
+    await makeApprovals(w.deps).reconcileSession(s, { userAsked: false });
+    expect(s.changes()).toEqual(["dynamic-remove docs"]);
+    // Done with: approving another definition later is not undone by it.
+    w.servers.docs = stdio("v3");
+    await w.approvals.approve({ task: s.taskId }, seen(w, "docs"));
+    expect(s.changes()).toEqual(["dynamic-add docs"]);
+    await w.approvals.reconcileSession(s, { userAsked: true });
+    expect(s.changes()).toEqual([]);
+  });
+
   test("the answer stands when the session cannot follow", async () => {
     for (const code of ["ext-no-session", "ext-unsupported", "ext-not-confirmed"] as const) {
       const w = world();
@@ -552,6 +671,63 @@ describe("approve and reject", () => {
     }
   });
 });
+
+for (const mode of ["inprocess", "worker"] as const) {
+  describe.skipIf(mode === "worker" && WINDOWS)(`two worktrees of one repository, ${mode}`, () => {
+    let store: ApprovalsDeps["store"];
+    let prefs: ApprovalsDeps["preferences"];
+    let close = async (): Promise<void> => {};
+    beforeAll(async () => {
+      if (mode === "inprocess") {
+        [store, prefs] = [claudeExt, preferences];
+        return;
+      }
+      const dir = mkdtempSync(path.join(ROOT, "worker-"));
+      const rpc = createDbRpc({ mode, dbPath: path.join(dir, "agetor.sqlite"), workerFactory: (p) => createCoreWorker("db", { dbPath: p }) });
+      await rpc.dbReady();
+      const db = createDbAsync(() => rpc);
+      [store, prefs] = [db.claudeExt, db.preferences];
+      close = () => rpc.closeDb({ timeoutMs: 1000 }).catch(() => {});
+    });
+    afterAll(() => close());
+
+    test("v1 approved in A, v2 rejected then approved in B: A keeps running v1, and launches with it", async () => {
+      const a = world({ store, preferences: prefs });
+      const b = world({ store, preferences: prefs });
+      // B is another worktree of A's repository: its `.mcp.json` has A's key.
+      const inB = makeApprovals({ ...b.deps, config: { ...b.deps.config, resolveRepoRoots: async () => ({ top: b.top, main: a.main, bare: false }) } });
+      a.servers.docs = stdio("v1");
+      b.servers.docs = stdio("v2");
+      const [v1, v2] = [{ name: "docs", folder: a.top, fingerprint: mcpFingerprint(stdio("v1")) }, { name: "docs", folder: b.top, fingerprint: mcpFingerprint(stdio("v2")) }];
+      const sa = a.session({ conversation: true }).start(["docs"]);
+      const sb = b.session({ conversation: true }).start(["docs"]);
+      const launchHolds = async () => {
+        const chain = await a.approvals.chainFor(a.top, HARNESS);
+        if (chain === "unknown") throw new Error("unknown");
+        return heldNames(chain);
+      };
+      await a.approvals.approve({ task: sa.taskId }, v1);
+      expect(sa.running("docs")).toEqual(stdio("v1"));
+
+      await inB.reject({ task: sb.taskId }, v2);
+      expect(await a.states()).toEqual(["docs:approved"]);
+      expect(await launchHolds()).toEqual([]);
+      expect((await a.approvals.reconcileSession(sa, { userAsked: true })).waiting).toHaveLength(0);
+      expect(sa.running("docs")).toEqual(stdio("v1"));
+
+      await inB.approve({ task: sb.taskId }, v2);
+      expect(sb.running("docs")).toEqual(stdio("v2"));
+      expect(await a.approvals.chainFor(a.top, HARNESS).then((c) => (c === "unknown" ? c : c.map((e) => e.state)))).toEqual(["approved"]);
+      expect(await launchHolds()).toEqual([]);
+      await a.approvals.reconcileSession(sa, { userAsked: true });
+      expect(sa.changes()).toEqual(["dynamic-add docs"]);
+      expect(sa.running("docs")).toEqual(stdio("v1"));
+      expect((await store.approvalsFor([a.main])).map((r) => [r.fingerprint, r.decision])).toEqual(
+        [[v1.fingerprint, "approved"], [v2.fingerprint, "approved"]].sort(([x], [y]) => x!.localeCompare(y!)),
+      );
+    });
+  });
+}
 
 describe("reconcileSession", () => {
   const live = async (names: string[], o: Partial<FakeClaude> = {}) => {
@@ -773,6 +949,20 @@ describe("guardSession", () => {
     s.strict = true;
     expect(await codeOf(w.approvals.guardSession(s))).toBe("ext-not-trusted");
     expect(s.changes()).toEqual([]);
+  });
+
+  test("on a strict session, the refusal says who made it so: Agetor's hold, or the account's own arguments", async () => {
+    const w = world();
+    const s = w.session({ strict: true }).start();
+    const message = (p: Promise<unknown>) => p.then(() => "ok", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+    for (const reason of ["unreadable", "claude-too-old", "error"] as const) {
+      s.strictReason = reason;
+      expect(await message(w.approvals.guardSession(s))).toBe("This session was started with no MCP servers. Use \"Restart session\" to load them.");
+    }
+    for (const reason of [undefined, "switched-off"] as const) {
+      s.strictReason = reason;
+      expect(await message(w.approvals.guardSession(s))).toBe("This account's own arguments start Claude without project servers, so a reload cannot load them.");
+    }
   });
 });
 

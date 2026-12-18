@@ -4,7 +4,7 @@
  * server at all. The one place that decides it, for a task's launch and for a manager child alike.
  */
 
-import { EXT_MIN_CLAUDE } from "../../shared/claude-ext.ts";
+import { EXT_MIN_CLAUDE, type CapabilitiesResult, type StrictReason } from "../../shared/claude-ext.ts";
 import { cliVersionSatisfies, parseCliVersion } from "../../shared/cli-version.ts";
 import type { Harness } from "../../shared/types.ts";
 import { heldNames, pendingServers } from "./approvals.ts";
@@ -13,7 +13,7 @@ import type { Approvals, Census, ConfigRead, LaunchHold } from "./types.ts";
 
 /** How long a first launch waits for the duplicate-connector check. */
 const CENSUS_WAIT_MS = 8_000;
-/** How long a launch waits for `claude --version`, asked only when nothing is cached and something would be held. */
+/** How long a launch waits for the version of the `claude` it starts, asked only when something would be held. */
 const VERSION_WAIT_MS = 5_000;
 /** A wait longer than this makes the files read before it old. */
 const OLD_AFTER_MS = 100;
@@ -25,11 +25,24 @@ export function holdSwitchedOff(env: Record<string, string | undefined> = proces
   return OFF_VALUES.has((env.AGETOR_CLAUDE_EXT_HOLD ?? "").trim().toLowerCase());
 }
 
+/**
+ * Why a session runs with no MCP server, as Agetor explains it: the one place that says so for the overview, the servers list
+ * and a refused reload. Null when the session is not strict, and when the account's own arguments (`--strict-mcp-config` in
+ * them) asked for it: Agetor did nothing there, and a restart would start it the same way. The kill switch never makes a
+ * launch strict, so a strict session that names it got there by those arguments too.
+ */
+export function strictReasonOf(launch: Pick<CapabilitiesResult["launch"], "strict" | "reason">): StrictReason | null {
+  return launch.strict && launch.reason !== undefined && launch.reason !== "switched-off" ? launch.reason : null;
+}
+
 export interface LaunchHoldInput {
   harness: Harness;
   cwd: string;
-  /** The cached version; null when nothing has asked yet. */
-  claudeVersion: string | null;
+  /**
+   * The version the caller saw last, from a cache that does not look at the binary. Never what decides: the `claude` about to
+   * run may have been upgraded or downgraded since, so `askVersion` is asked.
+   */
+  claudeVersion?: string | null;
   taskId?: string;
   /** `run` for a task's launch, `stored` for a manager child, `none` for the census child itself. */
   census: "run" | "stored" | "none";
@@ -39,7 +52,10 @@ export interface LaunchHoldDeps {
   approvals: Pick<Approvals, "chainFor">;
   census: Pick<Census, "stored" | "run">;
   config: Pick<ConfigRead, "readPluginServersOnDisk">;
-  /** Asks the account's `claude` for its version (`cachedCliVersion`); null when it does not say. */
+  /**
+   * The version of the account's `claude` as it is on disk now (`cachedCliVersion`, which answers from its cache only while the
+   * binary is the one it read and the cache is young, and runs `claude --version` otherwise); null when it does not say.
+   */
   askVersion(harness: Harness): Promise<string | null>;
   censusWaitMs?: number;
   versionWaitMs?: number;
@@ -71,12 +87,16 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
   const clock = deps.clock ?? (() => performance.now());
   let offLogged = false;
 
-  /** Holding by name is measured from `EXT_MIN_CLAUDE` on; on anything older it could silently hold nothing. */
-  async function canHold(harness: Harness, cached: string | null): Promise<boolean> {
-    if (parseCliVersion(cached)) return cliVersionSatisfies(cached, EXT_MIN_CLAUDE) === true;
-    // Right after a boot nothing is cached, and the day's first task would start with no servers for no reason.
+  /**
+   * Holding by name is measured from `EXT_MIN_CLAUDE` on; on anything older it could silently hold nothing. The version is the
+   * one of the binary about to run: a remembered one from before a downgrade would hold by name on a `claude` that ignores it.
+   * One that does not come in time, or says nothing, starts the session strict too, but as a check that could not be made: a
+   * slow `claude --version` under load says nothing about how old it is. A pre-release of `EXT_MIN_CLAUDE` comes before it.
+   */
+  async function canHold(harness: Harness): Promise<"yes" | "too-old" | "unknown"> {
     const asked = await within(deps.askVersion(harness), deps.versionWaitMs ?? VERSION_WAIT_MS);
-    return asked !== "late" && cliVersionSatisfies(asked, EXT_MIN_CLAUDE) === true;
+    if (asked === "late" || parseCliVersion(asked) === null) return "unknown";
+    return cliVersionSatisfies(asked, EXT_MIN_CLAUDE) === true ? "yes" : "too-old";
   }
 
   /** The connectors to hide. Missing one costs a duplicate, so a check that fails or is late never holds a launch up. */
@@ -103,7 +123,7 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
       offLogged = true;
       return { settings: {}, strict: false, pending: [], reason: "switched-off" };
     }
-    let holds: boolean | undefined;
+    let holds: "yes" | "too-old" | "unknown" | undefined;
     let denied: string[] | undefined;
     // What is returned comes from files read after the last wait: a server added to one meanwhile would start unapproved.
     // Each round that starts over has settled one of the two questions above, so there are three at most.
@@ -114,10 +134,13 @@ export function makeLaunchHold(deps: LaunchHoldDeps): (a: LaunchHoldInput) => Pr
       const held = heldNames(chain);
       if (held.length > 0) {
         if (holds === undefined) {
-          holds = await canHold(a.harness, a.claudeVersion);
+          holds = await canHold(a.harness);
           if (clock() - readAt > OLD_AFTER_MS) continue;
         }
-        if (!holds) return { settings: {}, strict: true, pending: pendingServers(chain), reason: "claude-too-old" };
+        if (holds !== "yes") {
+          // `error` is the reason of a check that could not be made: Agetor could not tell which servers may start.
+          return { settings: {}, strict: true, pending: pendingServers(chain), reason: holds === "too-old" ? "claude-too-old" : "error" };
+        }
       }
       if (denied === undefined) {
         denied = await deniedConnectors(a);

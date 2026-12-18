@@ -142,6 +142,7 @@ import m102 from "./102_trusted_repositories.sql" with { type: "text" };
 import m103 from "./103_trusted_repositories_not_imported.sql" with { type: "text" };
 import m104 from "./104_message_authorship.sql" with { type: "text" };
 import m105 from "./105_claude_ext.sql" with { type: "text" };
+import m106 from "./106_claude_mcp_approvals_by_definition.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -267,4 +268,5 @@ export const migrations: Migration[] = [
   { id: "103_trusted_repositories_not_imported", sql: m103 },
   { id: "104_message_authorship", sql: m104 },
   { id: "105_claude_ext", sql: m105 },
+  { id: "106_claude_mcp_approvals_by_definition", sql: m106 },
 ];

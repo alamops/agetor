@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AppEvent } from "../../shared/types.ts";
 import { setupClaudeSdkSuite } from "../claude-sdk-driver-test-util.ts";
@@ -19,6 +19,7 @@ const { snapshotTestTasks } = await import("../test-data-dir.ts");
 const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { claudeExtCensusKey } = await import("../db-core/ops/claude-ext.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
+const { openServerEdit, SERVER_EDITS_DIR } = await import("./server-edit-journal.ts");
 const {
   claudeExtAccountSwitchedOff, claudeExtCloseForTask, claudeExtForgetHarness, claudeExtLaunchHold, claudeExtSessionIdle, claudeExtSessionLaunched, claudeExtTaskChanged, getClaudeExt,
 } = await import("./index.ts");
@@ -159,11 +160,22 @@ describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
     expect(claudePids().filter(pidAlive)).toHaveLength(1);
     store.markSeen("ext-gone", "", ["notes"], 1);
     preferences.set(claudeExtCensusKey("ext-gone"), "{}");
+    // An edit of its server stopped half way: the copy holds the entry's secrets.
+    const edit = async (harnessId: string) => {
+      const e = await openServerEdit({ dataDir: DATA }, { harnessId, scope: "user", cwd: undefined, name: "notes", old: { url: "https://notes.example.invalid", headers: { Authorization: "Bearer not-a-real-secret" } } });
+      e.left();
+      return path.basename(e.file);
+    };
+    await edit("ext-gone");
+    const other = await edit("ext-a");
+    const copies = (): string[] => readdirSync(path.join(DATA, SERVER_EDITS_DIR)).filter((f) => f.endsWith(".json"));
     db.run("DELETE FROM harnesses WHERE id = 'ext-gone'");
     await claudeExtForgetHarness("ext-gone");
     expect(claudePids().filter(pidAlive)).toEqual([]);
     expect(store.seen("ext-gone")).toEqual([]);
     expect(preferences.get(claudeExtCensusKey("ext-gone"))).toBeNull();
+    expect(copies()).toEqual([other]);
+    rmSync(path.join(DATA, SERVER_EDITS_DIR, other));
     // The row is gone by then: what is left behind is no reason to report the removal as failed.
     const close = spyOn(ext.sessions, "closeForHarness").mockRejectedValueOnce(new Error("boom"));
     try {
@@ -256,6 +268,72 @@ describe.skipIf(WINDOWS_SKIP)("a task", () => {
     await claudeExtCloseForTask(task, Promise.resolve());
     expect(pids.filter(pidAlive)).toEqual([]);
   }, 60_000);
+
+  test("a launch waits for an interrupted server edit, and one that does not end in time starts with no server at all", async () => {
+    const { __setClaudeExtRecoveryForTest } = await import("./index.ts");
+    account("ext-rec");
+    const launch = { harness: harnesses.get("ext-rec")!, cwd: workdir("rec"), claudeVersion: "2.1.350", census: "none" as const };
+    try {
+      __setClaudeExtRecoveryForTest(new Promise<void>(() => {}), 50);
+      expect(await claudeExtLaunchHold(launch)).toEqual({ settings: {}, strict: true, pending: [], reason: "error" });
+      let finish = (): void => {};
+      __setClaudeExtRecoveryForTest(new Promise<void>((r) => (finish = r)), 5_000);
+      const held = claudeExtLaunchHold(launch);
+      setTimeout(finish, 20);
+      expect((await held).strict).toBe(false);
+    } finally {
+      __setClaudeExtRecoveryForTest(null);
+    }
+  });
+
+  test("a helper session of the manager waits for an interrupted server edit too, and one that does not end in time starts with no server at all", async () => {
+    const { __setClaudeExtRecoveryForTest } = await import("./index.ts");
+    account("ext-rec-child");
+    const launched = async () => {
+      const caps = await (await ext.sessions.accountChild("ext-rec-child")).call<{ launch: { strict: boolean; reason?: string } }>("capabilities");
+      await ext.sessions.closeForHarness("ext-rec-child");
+      return caps.launch;
+    };
+    try {
+      __setClaudeExtRecoveryForTest(new Promise<void>(() => {}), 50);
+      expect(await launched()).toMatchObject({ strict: true, reason: "error" });
+      let finish = (): void => {};
+      __setClaudeExtRecoveryForTest(new Promise<void>((r) => (finish = r)), 15_000);
+      setTimeout(finish, 20);
+      expect((await launched()).strict).toBe(false);
+    } finally {
+      __setClaudeExtRecoveryForTest(null);
+    }
+  }, 60_000);
+
+  test("once the recovery has ended a launch waits for nothing, and a wait that ended leaves no timer behind", async () => {
+    const { __setClaudeExtRecoveryForTest } = await import("./index.ts");
+    account("ext-rec-timer");
+    const launch = { harness: harnesses.get("ext-rec-timer")!, cwd: workdir("rec-timer"), claudeVersion: "2.1.350", census: "none" as const };
+    // Long enough to tell this wait's timer from any other.
+    const WAIT = 61_234;
+    const sleep = spyOn(Bun, "sleep");
+    const set = spyOn(globalThis, "setTimeout");
+    const clear = spyOn(globalThis, "clearTimeout");
+    const waits = (): number => sleep.mock.calls.filter(([ms]) => ms === WAIT).length + set.mock.calls.filter(([, ms]) => ms === WAIT).length;
+    try {
+      let finish = (): void => {};
+      __setClaudeExtRecoveryForTest(new Promise<void>((r) => (finish = r)), WAIT);
+      const held = claudeExtLaunchHold(launch);
+      await until(async () => waits() === 1, 5_000, "the launch to wait");
+      finish();
+      expect((await held).strict).toBe(false);
+      expect((await claudeExtLaunchHold(launch)).strict).toBe(false);
+      expect(waits()).toBe(1);
+      const timer: unknown = set.mock.results[set.mock.calls.findIndex(([, ms]) => ms === WAIT)]?.value;
+      expect(clear.mock.calls.some(([t]) => t === timer)).toBe(true);
+    } finally {
+      sleep.mockRestore();
+      set.mockRestore();
+      clear.mockRestore();
+      __setClaudeExtRecoveryForTest(null);
+    }
+  });
 
   test("a launch that cannot be judged starts no server at all", async () => {
     expect(await claudeExtLaunchHold(null as never)).toEqual({ settings: {}, strict: true, pending: [], reason: "error" });

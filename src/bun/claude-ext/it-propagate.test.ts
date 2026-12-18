@@ -342,7 +342,8 @@ describe.skipIf(WINDOWS_SKIP)("a change reaches the other sessions", () => {
 
     // The core is gone and knows nothing afterwards; meanwhile a server is added in a terminal, which tells nobody.
     driver.__disposeSdkDriverForTest();
-    ext.propagate.resetForCoreStart();
+    // A new core knows nothing of these sessions: what the old one had worked out for them goes.
+    for (const s of [a, b, c]) ext.propagate.forgetTask(s.id);
     for (const x of accounts) writeFileSync(path.join(x.home, ".claude.json"), JSON.stringify({ ...x.claudeJson(), mcpServers: { notes: http("notes.example.invalid") } }));
     await restartCore();
 
@@ -421,6 +422,8 @@ describe.skipIf(WINDOWS_SKIP)("a stack", () => {
     for (const s of [onFirst, onSecond]) await untilStatus(s, "notes", "needs-auth", "the config change reaches the whole stack");
     await ask<ExtChangeResult>(onFirst, "POST", "servers/notes/toggle", { enabled: false });
     expect(off()).toEqual([["notes"], ["notes"]]);
+    // A switch made on a stack is the whole stack's: the backup's running session takes it too.
+    await untilStatus(onSecond, "notes", "disabled", "the switch reaches the backup's session");
     const back = await ask<ExtChangeResult>(onFirst, "POST", "servers/notes/toggle", { enabled: true });
     expect([back.note, off()]).toEqual([undefined, [[], []]]);
     const onBackup = await ask<ExtChangeResult>(onSecond, "POST", "servers/notes/toggle", { enabled: false });

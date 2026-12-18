@@ -187,7 +187,7 @@ import { modelDisplayName } from "../../../shared/model-display.ts";
 import { parseIssueUrl } from "../../../shared/issue-task.ts";
 import { MANAGER_SLASH_COMMANDS, type ManagerSlashTarget } from "../../../shared/claude-ext.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
-import { claudeLinkCardUrl } from "../../../shared/tmux-choice-class.ts";
+import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
 import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation/controller";
@@ -217,7 +217,7 @@ import {
   ReferencesPicker,
   captureDroppedOrPastedItems,
 } from "./ReferencesPicker";
-import { PromptComposer, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
+import { PromptComposer, discoverAgentCapabilities, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
 import { MessageHistoryPicker } from "./MessageHistoryPicker";
 import { TerminalView } from "./TerminalView";
 import { deriveTodoProgress } from "@/lib/todo-progress";
@@ -270,21 +270,122 @@ export function claudeExtensionsOf(task: Pick<Task, "agent" | "pipelineId">, har
 }
 
 /**
- * The manager tab a message opens instead of being sent: a Claude task's, with nothing but the command in it. `wait` while it
- * is not known whether the task is one: the same text is a message for another agent.
+ * The commands and skills of the person, the repository and the plugins, by their `/name`. Claude has no built-in `/mcp`,
+ * `/status`, `/login` and the like under the SDK, so one of these with such a name is what Claude runs.
  */
-export function managerSlashOf(extensions: "yes" | "no" | "loading", text: string, references: readonly TaskReference[]): ManagerSlashTarget | "wait" | null {
-  const target = extensions !== "no" && references.length === 0 ? managerSlashTarget(text) : null;
+export function ownCommandNames(commands: readonly AvailableCommand[]): ReadonlySet<string> {
+  return new Set(commands.filter((c) => c.source !== "builtin").map((c) => c.name));
+}
+
+/**
+ * The manager tab a message opens instead of being sent: a Claude task's, with nothing but the command in it, or one of the
+ * argument forms `managerSlashTarget` understands. `wait` while it is not known whether the task is one: the same text is a
+ * message for another agent. A command of that name in `own` (`ownCommandNames`) is the person's, and goes to Claude; `own`
+ * null is a list that could not be read, and the manager takes the command as it did before there was a list. `known` answers
+ * whether the task's session has a server or connector of a name (`managerSlashTarget`).
+ */
+export function managerSlashOf(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  own: ReadonlySet<string> | null,
+  known?: (name: string) => boolean,
+): ManagerSlashTarget | "wait" | null {
+  const target = extensions !== "no" && references.length === 0 ? managerSlashTarget(text, known) : null;
+  if (target !== null && own?.has(/^\S+/.exec(text.trim())![0])) return null;
   return target !== null && extensions === "loading" ? "wait" : target;
+}
+
+/**
+ * The task the `/` list's discovery names (`api.listAgentCapabilities`): a Claude task with several repositories, whose session
+ * runs at the task's workspace root, which the core reads too. Any other task's list is its folders' alone.
+ */
+export function capabilitiesTaskOf(task: Pick<Task, "id" | "multiRepo" | "repositories">, kind: AgentKind): string | null {
+  return kind === "claude-code" && isMultiRepoTask(task) ? task.id : null;
 }
 
 /** Said when a manager command was kept in the box, see `managerSlashOf`. */
 export const ACCOUNTS_LOADING_HINT = "The accounts are still loading. Try again in a moment.";
 
-/** The slash list of a Claude task: the manager's commands first, then what the agent has, without a second row of the same name. */
+/**
+ * The slash list of a Claude task: the manager's commands first, then what the agent has, without a second row of the same name.
+ * A command of the person's, the repository's or a plugin's own with a manager command's name is listed in its place.
+ */
 export function withManagerCommands(commands: readonly AvailableCommand[]): AvailableCommand[] {
-  const own = new Set(MANAGER_SLASH_COMMANDS.map((c) => c.name));
-  return [...MANAGER_SLASH_COMMANDS, ...commands.filter((c) => !own.has(c.name))];
+  const own = ownCommandNames(commands);
+  const manager = MANAGER_SLASH_COMMANDS.filter((c) => !own.has(c.name));
+  const names = new Set(manager.map((c) => c.name));
+  return [...manager, ...commands.filter((c) => !names.has(c.name))];
+}
+
+/**
+ * Every name may be a server of the task's session: what a press asks before it reads the list, so a connector's name the
+ * list has not been read for yet still reaches `routeManagerSlash`, which decides on the list read then.
+ */
+const anyServerName = (): boolean => true;
+
+/** `known` of `managerSlashOf` for the names of a server list (`ServerRow.name`). */
+function knownServerNames(names: readonly string[]): (name: string) => boolean {
+  const set = new Set(names);
+  return (name) => set.has(name);
+}
+
+/**
+ * The names the Send button, the saved messages and the earlier turns show a manager command with: the task's servers as last
+ * read for a message, or any name while none was read for this task, since a press reads the list then (`routeManagerSlash`).
+ */
+export function shownServerNames(read: { taskId: string; names: readonly string[] } | null, taskId: string): (name: string) => boolean {
+  return read !== null && read.taskId === taskId ? knownServerNames(read.names) : anyServerName;
+}
+
+/**
+ * What Enter takes for a manager command: any name may be a server, as `send()` asks, so a connector added since the last read
+ * still opens the manager where nothing can be sent. A press reads the list, and a name it does not have is a message then.
+ */
+export function enterManagerSlash(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  own: ReadonlySet<string> | null,
+): ManagerSlashTarget | "wait" | null {
+  return managerSlashOf(extensions, text, references, own, anyServerName);
+}
+
+/**
+ * Holds the routing of a manager command for its task (`routeManagerSlash`): a second press of that task does not act twice,
+ * and another task's press is not held by it. Null when the task's routing is already under way; else what lets go of it.
+ */
+export function holdSlashRouting(held: Set<string>, taskId: string): (() => void) | null {
+  if (held.has(taskId)) return null;
+  held.add(taskId);
+  return () => void held.delete(taskId);
+}
+
+/**
+ * Where a message that may be a manager command goes, asked right before it goes: the command list of the task's folders is
+ * read again then, so a command the person added a moment ago counts, and a list that was still loading or belongs to another
+ * task does not decide it. A list that cannot be read is `null` to `managerSlashOf`.
+ *
+ * When a connector's name decides it (`/mcp reconnect claude.ai Example Drive` and not `… claude.ai keeps failing`), the
+ * names of the task's servers are read then too (`readServers`). A list that cannot be read leaves `known` out, and only a name
+ * of one word after "claude.ai" opens the manager.
+ */
+export async function routeManagerSlash(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  readOwn: () => Promise<readonly AvailableCommand[] | null>,
+  readServers?: () => Promise<readonly string[] | null>,
+): Promise<ManagerSlashTarget | "wait" | null> {
+  const candidate = managerSlashOf(extensions, text, references, null, anyServerName);
+  if (candidate === null || candidate === "wait") return candidate;
+  const nameDecides = managerSlashOf(extensions, text, references, null, () => false) === null;
+  const [commands, servers] = await Promise.all([
+    readOwn().catch(() => null),
+    nameDecides && readServers ? readServers().catch(() => null) : Promise.resolve(null),
+  ]);
+  const known = servers === null ? undefined : knownServerNames(servers);
+  return managerSlashOf(extensions, text, references, commands === null ? null : ownCommandNames(commands), known);
 }
 
 /**
@@ -1410,6 +1511,9 @@ function RunPanelBody({
     setSending(false);
     setSendHint(null);
     setBacklogBusy(false);
+    // A slash command still routed for the task before does not hold this task's box, and the server names read for it are not this task's.
+    setRoutingSlash(false);
+    setKnownServers(null);
     setRebuildBusy(false);
     // fx-only busy flags (Resume / Cancel auto-resume buttons) — same per-task
     // scope as `sending`: a click on task A must not leave B's button disabled.
@@ -3446,6 +3550,7 @@ function RunPanelBody({
   // `isMultiRepoTask`, never a count: a multi task left with one repository
   // (after a removal) keeps its tab, per-repo status/PR and workspace root.
   const multiRepo = isMultiRepoTask(task);
+  const discoveryTask = capabilitiesTaskOf(task, kind);
   const activeRepoName = selectedRepositoryName(task, repoTab);
   const activeRepo = multiRepo
     ? ((task.repositories ?? []).find((r) => r.name === activeRepoName) ?? null)
@@ -3886,22 +3991,71 @@ function RunPanelBody({
   // submit: a transcript that lands meanwhile waits for it and is placed after
   // the clear instead of being wiped by it (R-M2). With nothing dictated this
   // costs nothing: `sendNow` starts at once.
-  const send = (): Promise<void> => interceptManagerSlash() ? Promise.resolve() : trackComposerSubmit(task.id, sendRef.current, sendNow);
+  // Every send of the box is this one tracked submit; a possible manager command is routed first (`interceptManagerSlash`).
+  const sendTyped = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
+  const send = (): Promise<void> => (managerSlashOf(extensions, input, sendRefs, null, anyServerName) === null ? sendTyped() : interceptManagerSlash());
+  /** What Enter does with the text once it is known to be a message: the latest render's state decides. */
+  const deliverTypedRef = useRef<() => void>(() => {});
+  deliverTypedRef.current = () => {
+    const action = composerEnterAction({ manager: null, canSend, modalPending, archived });
+    if (action === "send") void sendTyped();
+    else if (action === "save") void saveForLater();
+  };
+  // Held while the command list is read for one message, so a second press does not act twice. Kept by task
+  // (`holdSlashRouting`): a read still under way for the task shown before holds nothing of this one.
+  const [routingSlash, setRoutingSlash] = useState(false);
+  const routingSlashRef = useRef(new Set<string>());
+  /** The task's own commands, read now (`routeManagerSlash`). */
+  const readOwnCommands = async (): Promise<readonly AvailableCommand[] | null> => {
+    const targets = (multiScopesOrNull(multiRepoScopes) ?? [fileScope]).filter((sc) => !!sc.dir?.trim());
+    return (await discoverAgentCapabilities(task.agent, targets, { task: discoveryTask }))?.commands ?? null;
+  };
+  // The names of the task's servers, as last read for a message (`readServerNames`): what the Send button, the saved messages
+  // and the earlier turns show they would do with a connector's name. Kept with the task it was read for, so another task's
+  // list is never used (`shownServerNames`).
+  const [knownServers, setKnownServers] = useState<{ taskId: string; names: readonly string[] } | null>(null);
+  const shownKnownServers = useMemo(() => shownServerNames(knownServers, task.id), [knownServers, task.id]);
+  /** The names of the task's servers and connectors, read now (`routeManagerSlash`). */
+  const readServerNames = async (): Promise<readonly string[]> => {
+    const taskId = task.id;
+    const names = (await api.listClaudeExtServers({ task: taskId })).servers.map((s) => s.name);
+    setKnownServers({ taskId, names });
+    return names;
+  };
 
   // `/mcp`, `/plugin` and the like open the extensions manager on a Claude
   // task: Claude itself answers that they are not available here. Nothing is
   // sent and nothing is saved, so none of the gates of a send apply; the box is
-  // emptied the way a delivered send empties it, saved draft included.
-  const managerSlash = managerSlashOf(extensions, input, sendRefs);
-  const interceptManagerSlash = (): boolean => {
-    if (!managerSlash || sending || backlogBusy) return false;
-    if (managerSlash === "wait") {
-      setSendHint(ACCOUNTS_LOADING_HINT);
-      return true;
-    }
+  // emptied the way a delivered send empties it, saved draft included. A
+  // command of the person's own with that name is sent instead, and the text
+  // stays in the box until it is known which it is.
+  const interceptManagerSlash = async (): Promise<void> => {
+    if (sending || backlogBusy) return;
+    const text = input;
+    const refs = sendRefs;
     const taskId = task.id;
+    const release = holdSlashRouting(routingSlashRef.current, taskId);
+    if (release === null) return;
+    setRoutingSlash(true);
+    let target: ManagerSlashTarget | "wait" | null;
+    try {
+      target = await routeManagerSlash(extensions, text, refs, readOwnCommands, readServerNames);
+    } finally {
+      release();
+      if (currentTaskIdRef.current === taskId) setRoutingSlash(false);
+    }
+    // The box changed meanwhile, or another task is shown: what was pressed is not there any more.
+    if (currentTaskIdRef.current !== taskId || sendRef.current?.value !== text) return;
+    if (target === "wait") {
+      setSendHint(ACCOUNTS_LOADING_HINT);
+      return;
+    }
+    if (target === null) {
+      deliverTypedRef.current();
+      return;
+    }
     // Back to the box, not to the Send button, which is disabled once the box is empty.
-    openManager(managerSlash, sendRef.current);
+    openManager(target, sendRef.current);
     void trackComposerSubmit(taskId, sendRef.current, async (clears) => {
       onComposerChange("");
       setSendHint(null);
@@ -3911,7 +4065,6 @@ function RunPanelBody({
       draftPristineRef.current = false;
       clears.push(clearDraftTracked(taskId));
     });
-    return true;
   };
   useEffect(() => {
     if (extensions !== "loading") setSendHint((hint) => (hint === ACCOUNTS_LOADING_HINT ? null : hint));
@@ -4065,17 +4218,34 @@ function RunPanelBody({
   // composer's `send()` so a backlog send is indistinguishable from a typed
   // one — same run row, streamed events, scroll-to-bottom. Only removes the
   // item once the send is actually accepted.
-  const sendBacklogItem = async (item: BacklogMessage) => {
-    // A saved manager command is not for Claude either: it opens the manager and is used up.
-    const manager = managerSlashOf(extensions, item.text, item.references);
-    if (manager === "wait") {
+  const sendBacklogItem = async (item: BacklogMessage, routed = false): Promise<void> => {
+    // A saved manager command is not for Claude either: it opens the manager and is used up. One of the person's own commands
+    // with that name is sent like any other message; the item stays until it is known which it is.
+    const candidate = routed ? null : managerSlashOf(extensions, item.text, item.references, null, anyServerName);
+    if (candidate === "wait") {
       setSendHint(ACCOUNTS_LOADING_HINT);
       return;
     }
-    if (manager && !sending && !backlogBusy) {
-      openManager(manager);
-      await removeBacklogItem(item.id);
-      return;
+    if (candidate && !sending && !backlogBusy) {
+      const routedTaskId = task.id;
+      const release = holdSlashRouting(routingSlashRef.current, routedTaskId);
+      if (release === null) return;
+      setRoutingSlash(true);
+      let manager: ManagerSlashTarget | "wait" | null;
+      try {
+        manager = await routeManagerSlash(extensions, item.text, item.references, readOwnCommands, readServerNames);
+      } finally {
+        release();
+        if (currentTaskIdRef.current === routedTaskId) setRoutingSlash(false);
+      }
+      if (currentTaskIdRef.current !== routedTaskId) return;
+      if (manager !== null && manager !== "wait") {
+        openManager(manager);
+        await removeBacklogItem(item.id);
+        return;
+      }
+      // Sent as a message: the latest state decides whether it can be, as a press after the read would.
+      return sendBacklogItemRef.current(item, true);
     }
     if (!resumableRunId || sending || backlogBusy || modalPending) return;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
@@ -4128,6 +4298,9 @@ function RunPanelBody({
       }
     }
   };
+
+  const sendBacklogItemRef = useRef(sendBacklogItem);
+  sendBacklogItemRef.current = sendBacklogItem;
 
   const editBacklogItem = async (
     itemId: string,
@@ -4600,7 +4773,7 @@ function RunPanelBody({
   const capabilities = useAgentCapabilities(
     task.agent,
     multiScopesOrNull(multiRepoScopes) ?? fileScope,
-    { awaitReady: () => awaitStreamReady(task.id) },
+    { awaitReady: () => awaitStreamReady(task.id), task: discoveryTask },
   );
   // The manager's slash commands are offered where `interceptManagerSlash`
   // takes them: in a Claude task's message box, not in New Task.
@@ -4610,6 +4783,10 @@ function RunPanelBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [claudeTask, capabilities.commands, capabilities.extensions],
   );
+  // What the Send button and the saved messages show they would do; Enter takes any connector's name (`enterManagerSlash`). The
+  // lists may still be loading, be another folder's or be old, so a press asks again before anything is done (`routeManagerSlash`).
+  const shownOwnCommands = useMemo(() => ownCommandNames(capabilities.commands), [capabilities.commands]);
+  const managerSlash = managerSlashOf(extensions, input, sendRefs, shownOwnCommands, shownKnownServers);
   const savedPromptsState = useSavedPrompts();
   // Stable identity for RunEventList/UserMessageBlock's display-only path
   // shortening (see the `pathRoots` prop doc) — both are memoized, so a
@@ -5484,6 +5661,8 @@ function RunPanelBody({
                   onOpenPlan={onOpenPlan}
                   agentKind={kind}
                   claudeExt={claudeTask}
+                  ownCommands={shownOwnCommands}
+                  knownServers={shownKnownServers}
                 />
               </HandoffViewContext.Provider>
             </TranscriptContent>
@@ -5524,11 +5703,11 @@ function RunPanelBody({
           fileScopes={multiRepoScopes}
           items={backlogItems}
           canSend={canSend && !modalPending}
-          busy={sending || backlogBusy}
+          busy={sending || backlogBusy || routingSlash}
           readOnly={archived}
           startingFolder={task.worktreePath ?? task.workdir}
           opensManager={(item) => {
-            const manager = managerSlashOf(extensions, item.text, item.references);
+            const manager = managerSlashOf(extensions, item.text, item.references, shownOwnCommands, shownKnownServers);
             return manager !== null && manager !== "wait";
           }}
           onSend={sendBacklogItem}
@@ -5806,7 +5985,7 @@ function RunPanelBody({
               >
                 <Button
                   onClick={() => void send()}
-                  disabled={sending || backlogBusy || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0)))}
+                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0)))}
                   aria-label="Send"
                   className="shrink-0 gap-1.5 px-3"
                 >
@@ -5876,7 +6055,7 @@ function RunPanelBody({
                 // tasks can't stash drafts (server freezes the backlog) —
                 // swallow Enter instead of surfacing a 400. A manager
                 // command goes first: `send()` opens the manager with it.
-                const action = composerEnterAction({ manager: managerSlash, canSend, modalPending, archived });
+                const action = composerEnterAction({ manager: enterManagerSlash(extensions, input, sendRefs, shownOwnCommands), canSend, modalPending, archived });
                 if (action === "save") void saveForLater();
                 else if (action !== "nothing") void send();
               }
@@ -6890,6 +7069,8 @@ const RunEventList = memo(function RunEventList({
   onOpenPlan,
   agentKind,
   claudeExt = false,
+  ownCommands,
+  knownServers,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -6958,6 +7139,10 @@ const RunEventList = memo(function RunEventList({
   agentKind?: AgentKind;
   /** The task has the extensions manager (`claudeExtensionsOf`): an earlier `/mcp`-family message gets an "Open" action. */
   claudeExt?: boolean;
+  /** The person's, the repository's and the plugins' own commands (`ownCommandNames`): one of these that was sent gets none. */
+  ownCommands?: ReadonlySet<string>;
+  /** Whether the task has a server or connector of a name (`shownServerNames`): a connector's name of several words decides. */
+  knownServers?: (name: string) => boolean;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -6966,7 +7151,10 @@ const RunEventList = memo(function RunEventList({
   // runs renders as ugly prefixed text while only the in-flight events get
   // proper cards.
   const normalised = useMemo(() => events.map(normalizeLegacyEvent), [events]);
-  const managerCommands = useMemo(() => (claudeExt ? managerCommandLines(normalised) : null), [claudeExt, normalised]);
+  const managerCommands = useMemo(
+    () => (claudeExt ? managerCommandLines(normalised, ownCommands, knownServers) : null),
+    [claudeExt, normalised, ownCommands, knownServers],
+  );
 
   // Formatted handoff usage (`docs/plans/formatted-handoff.md` D21): for an
   // assistant event holding a real `<handoff>` block, whether the runner
@@ -10592,7 +10780,8 @@ export function TmuxPromptCard({
     );
   }
 
-  const linkUrl = claudeLinkCardUrl(req);
+  // The card's last line is its address when it is a link card (`claudeLinkCardAddress`); the actions judge it again themselves.
+  const linkAddress = claudeLinkCardAddress(req) === null ? null : req.paneText.split("\n").at(-1)!;
   return (
     <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
       <div className="mb-2 flex items-center justify-between">
@@ -10603,8 +10792,9 @@ export function TmuxPromptCard({
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
         {cleanPromptPane(req.paneText)}
       </pre>
-      {/* An MCP server asks to visit an address: the text above cannot be clicked. */}
-      {linkUrl && <div className="mt-2"><ClaudeLinkActions url={linkUrl} /></div>}
+      {/* An MCP server asks to visit an address: the text above cannot be clicked. The actions say where it goes, or why it is
+          not opened, out of the box above, which the server's own words can fill. */}
+      {linkAddress !== null && <div className="mt-2"><ClaudeLinkActions url={linkAddress} /></div>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         {req.choices.map((c) => {
           // Visual hint only: dim out the "negative" choice so it doesn't

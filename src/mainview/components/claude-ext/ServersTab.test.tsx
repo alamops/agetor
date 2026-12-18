@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest, publishClaudeExtChanged, type ClaudeExtIntent } from "../../lib/claude-ext-store.ts";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE, SERVER_SWITCH_NOTE } from "../../lib/claude-ext-view.ts";
-import type { ExtChangeResult, ExtScope, Overview, ServersResponse } from "../../../shared/claude-ext.ts";
-import { FOLDER, confirms, context, fakeConfirm, fakeDocument, fakeToasts, focus, mount, overview, pendingRow, response, row, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
+import type { ExtChangeResult, ExtScope, Overview, ServerRow, ServersResponse } from "../../../shared/claude-ext.ts";
+import { FOLDER, confirms, context, fakeConfirm, fakeDocument, fakeToasts, focus, mount, overview, declineStackQuestion, pendingRow, response, row, stackReplaces, textOf, toastActions, toasts, until, type Screen } from "./servers-test-host.ts";
 
 fakeConfirm();
 const { ServersTab, findServer, strictNote } = await import("./ServersTab.tsx");
@@ -38,7 +38,7 @@ beforeEach(() => {
   });
   for (const name of [
     "toggleClaudeExtServer", "reconnectClaudeExtServer", "removeClaudeExtServer", "signOutClaudeExtServer", "editClaudeExtServer", "addClaudeExtServer",
-    "startClaudeExtServerSignIn", "cancelClaudeExtServerSignIn", "approveClaudeExtProjectServer", "rejectClaudeExtProjectServer", "applyClaudeExtChanges", "restartClaudeExtSession", "pickClaudeExtConnector", "checkClaudeExtCensus",
+    "startClaudeExtServerSignIn", "cancelClaudeExtServerSignIn", "approveClaudeExtProjectServer", "rejectClaudeExtProjectServer", "applyClaudeExtChanges", "restartClaudeExtSession", "pickClaudeExtConnector", "checkClaudeExtCensus", "getClaudeExtCensus",
   ] as const) {
     put(name, async (...args: unknown[]) => {
       sent.push([name.replace("ClaudeExt", ""), ...args]);
@@ -212,7 +212,7 @@ describe("the repository's own servers", () => {
     expect(textOf(s.get("claude-ext-servers-decision-folder"))).toBe(FOLDER);
     expect(JSON.parse(textOf(s.get("claude-ext-servers-decision-entry")))).toEqual({ command: "node", args: ["srv.js"], env: { TOKEN: "plain-in-file" } });
     expect(textOf(s.get("claude-ext-servers-decision-when"))).toBe("Once approved, it connects at once.");
-    reply = () => ({ ...CHANGED, connects: "now" });
+    reply = () => ({ ...CHANGED, connects: "now", status: "connected" });
     await s.press("claude-ext-servers-approve", s.row("docs"));
     expect(confirms.asked).toEqual([]);
     expect(sent).toEqual([["approveProjectServer", TASK, "docs", { folder: FOLDER, fingerprint: "fp-docs" }]]);
@@ -220,6 +220,38 @@ describe("the repository's own servers", () => {
     reply = () => ({ ...CHANGED, connects: null });
     await s.press("claude-ext-servers-reject", s.row("docs"));
     expect(sent[1]).toEqual(["rejectProjectServer", TASK, "docs", { folder: FOLDER, fingerprint: "fp-docs" }]);
+  });
+  test("an approval that starts the server at once is called connected only when its status says so", async () => {
+    const cases = [
+      [{ status: "connected" }, ["success", "“docs” is approved and connected"]],
+      [{ status: "pending" }, ["success", "“docs” is approved. It is starting"]],
+      [{ status: "disabled" }, ["success", "“docs” is approved. It is switched off, so it does not start"]],
+      [{ status: "failed", error: "spawn node ENOENT" }, ["error", "“docs” is approved, but did not connect"]],
+      [{ status: "failed" }, ["error", "“docs” is approved, but did not connect"]],
+      [{ status: "needs-auth" }, ["warning", "“docs” is approved. It needs a sign-in"]],
+      [{ status: null }, ["info", "“docs” is approved"]],
+      [{}, ["info", "“docs” is approved"]],
+    ] as const;
+    for (const [answer, told] of cases) {
+      const s = await open({ list: response([pendingRow("docs")]) });
+      toasts.length = 0;
+      reply = () => ({ ...CHANGED, connects: "now", ...answer });
+      await s.press("claude-ext-servers-approve");
+      expect([toasts[0]?.kind, toasts[0]?.title]).toEqual([...told]);
+      await s.unmount();
+      __forTest.reset();
+    }
+    screen = null;
+  });
+  test("approved, it needs a sign-in: the toast stays and its Sign in begins the sign-in in the row", async () => {
+    const s = await open({ list: response([pendingRow("docs")]) });
+    reply = (name) => (name === "approveClaudeExtProjectServer" ? { ...CHANGED, connects: "now", status: "needs-auth" } : { authUrl: "https://auth.example.com/a", callbackExpected: true, requiresUserAction: true, expiresAt: Date.now() + 60_000 });
+    await s.press("claude-ext-servers-approve");
+    expect(toasts[0]).toMatchObject({ kind: "warning", stays: true });
+    expect(toastActions.map((a) => a.label)).toEqual(["Sign in"]);
+    toastActions[0]!.press();
+    await until("the sign-in began", () => sent.some(([n]) => n === "startServerSignIn"));
+    expect(sent.at(-1)).toEqual(["startServerSignIn", TASK, "docs"]);
   });
   test("the same name in two folders: the decision is about the folder it was taken on", async () => {
     const s = await open({ list: response([pendingRow("docs"), pendingRow("docs", { folder: "/repos", fingerprint: "fp-parent" })]) });
@@ -249,6 +281,13 @@ describe("the repository's own servers", () => {
     // It changes nothing in this conversation, so there is no price to agree to.
     expect(confirms.asked).toEqual([]);
     expect(toasts[0]!.title).toContain("It loads after “Restart session”");
+  });
+  test("one whose account's own arguments keep project servers out says so, and offers no restart", async () => {
+    const s = await open({ list: response([pendingRow("vars", { liveConnect: false })]) });
+    reply = () => ({ ...CHANGED, connects: "not-in-session" });
+    await s.press("claude-ext-servers-approve");
+    expect(toasts[0]!.title).toBe("“vars” is approved. It does not load in this account’s sessions: their Claude arguments start them with no project servers");
+    expect(toasts[0]!.title).not.toContain("Restart");
   });
   test("on a session with a conversation the confirmation names the price, and No sends nothing", async () => {
     const s = await open({ list: response([pendingRow("docs")], { context: context({ hasConversation: true }) }) });
@@ -358,7 +397,7 @@ describe("actions", () => {
     await s.press("claude-ext-servers-remove");
     expect(confirms.asked[0]).toMatchObject({ title: "Remove “notes”?", destructive: true });
     expect(confirms.asked[0]!.text).toContain("Only me, this repository");
-    expect(sent).toEqual([["removeServer", TASK, "notes", "local"]]);
+    expect(sent).toEqual([["removeServer", TASK, "notes", "local", false]]);
   });
   describe("forms", () => {
     const stored = (name: string) => row(name, { config: { command: name }, actions: ["edit"] });
@@ -490,12 +529,218 @@ describe("actions", () => {
     await s.press("claude-ext-servers-pick");
     expect(sent).toEqual([["pickConnector", TASK, { server: "plugin:kit:docs", connector: "claude.ai B" }]]);
   });
+  test("while the choice is saved, the connector list keeps the keyboard focus and takes no other choice", async () => {
+    const s = await open({ list: response([row("plugin:kit:docs", { source: "plugin", sourceLabel: "kit", status: "unidentified", candidates: ["claude.ai A", "claude.ai B"], actions: ["pick-connector"] })]) });
+    await s.type("claude-ext-servers-pick-select", "claude.ai B");
+    let answer!: (v: unknown) => void;
+    reply = () => new Promise((ok) => (answer = ok));
+    await s.press("claude-ext-servers-pick");
+    await until("the choice is being saved", () => textOf(s.get("claude-ext-servers-pick")) === "Saving…");
+    const select = () => s.get("claude-ext-servers-pick-select").props;
+    expect([select().disabled, select()["aria-disabled"]]).toEqual([undefined, true]);
+    await s.type("claude-ext-servers-pick-select", "claude.ai A");
+    expect(select().value).toBe("claude.ai B");
+    answer({ census: null });
+    await until("it was saved", () => toasts.length === 1);
+    expect(select()["aria-disabled"]).toBeUndefined();
+  });
   test("the duplicate check says what it found", async () => {
     const s = await open({ list: response([]) });
     expect(textOf(s.get("claude-ext-servers-census"))).toContain("were not compared with your plugins yet");
     reply = () => ({ census: { checkedAt: 1, hidden: [{}], unidentified: [], connectors: [] } });
     await s.press("claude-ext-servers-census-check");
     expect(toasts[0]!.title).toBe("One duplicate connector is hidden");
+  });
+});
+
+describe("a connector hidden for a plugin's server", () => {
+  const census = (hidden: { connector: string; server: string; picked: boolean }[]) => ({ census: { checkedAt: 1, hidden: hidden.map((h) => ({ plugin: "kit", ...h })), unidentified: [], connectors: [] } });
+  const picked = (over: Partial<ServerRow> = {}) =>
+    row("claude.ai A", { source: "claudeai", sourceLabel: "claude.ai connector", scope: null, status: "hidden", hidden: { plugin: "kit", server: "plugin:kit:docs", picked: true }, candidates: ["claude.ai A", "claude.ai B"], actions: ["pick-connector", "clear-pick"], ...over });
+
+  test("another connector is hidden instead: the choice is about the plugin's server, not the connector's row", async () => {
+    const s = await open({ list: response([picked()]) });
+    expect(textOf(s.get("claude-ext-servers-pick"))).toBe("Hide that one instead");
+    // The one hidden now is no new choice.
+    expect(s.get("claude-ext-servers-pick").props["aria-disabled"]).toBe(true);
+    await s.type("claude-ext-servers-pick-select", "claude.ai B");
+    reply = () => ({ census: null });
+    await s.press("claude-ext-servers-pick");
+    expect(sent).toEqual([["pickConnector", TASK, { server: "plugin:kit:docs", connector: "claude.ai B" }]]);
+    expect(toasts.map((t) => t.title)).toEqual(["“claude.ai B” is hidden from the next session"]);
+  });
+  test("another connector hidden instead of one picked for several plugin servers moves every one of them", async () => {
+    const s = await open({ list: response([picked({ pickedFor: ["plugin:kit:docs", "plugin:desk:api"] })]) });
+    await s.type("claude-ext-servers-pick-select", "claude.ai B");
+    reply = () => ({ census: null });
+    await s.press("claude-ext-servers-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(sent.map(([n, , b]) => [n, b])).toEqual([
+      ["pickConnector", { server: "plugin:kit:docs", connector: "claude.ai B" }],
+      ["pickConnector", { server: "plugin:desk:api", connector: "claude.ai B" }],
+    ]);
+    expect(toasts[0]).toMatchObject({ kind: "success", title: "“claude.ai B” is hidden from the next session" });
+  });
+  test("a move that stops part way says so", async () => {
+    const s = await open({ list: response([picked({ pickedFor: ["plugin:kit:docs", "plugin:desk:api"] })]) });
+    await s.type("claude-ext-servers-pick-select", "claude.ai B");
+    reply = () => (sent.length === 2 ? refusal("ext-failed", "No.") : { census: null });
+    await s.press("claude-ext-servers-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(sent.length).toBe(2);
+    expect(toasts[0]).toMatchObject({ kind: "error", title: "The choice was saved for some of the plugin servers only", text: "No." });
+  });
+  test("Show it again takes the choice back, for the plugin's server it was made for", async () => {
+    const s = await open({ list: response([picked()]) });
+    reply = () => ({ census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await until("it was sent", () => toasts.length === 1);
+    expect(sent).toEqual([["pickConnector", TASK, { server: "plugin:kit:docs", connector: null }]]);
+    expect(toasts[0]).toMatchObject({ kind: "success", title: "“claude.ai A” is shown again from the next session" });
+  });
+  test("a connector still running that the user chose to hide: said, and taken back for every server the check names", async () => {
+    const running = row("claude.ai A", { source: "claudeai", sourceLabel: "claude.ai connector", scope: null, actions: ["disable", "clear-pick"] });
+    const s = await open({ list: response([running]) });
+    expect(textOf(s.get("claude-ext-servers-picked-running"))).toContain("You chose to hide this connector");
+    expect(s.has("claude-ext-servers-pick")).toBe(false);
+    reply = (name) => (name === "getClaudeExtCensus"
+      ? census([{ connector: "claude.ai A", server: "plugin:kit:docs", picked: true }, { connector: "claude.ai A", server: "plugin:kit:mail", picked: false }, { connector: "claude.ai B", server: "plugin:kit:wiki", picked: true }])
+      : { census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(sent.map(([n, , b]) => [n, b ?? null])).toEqual([["getCensus", null], ["pickConnector", { server: "plugin:kit:docs", connector: null }]]);
+    expect(toasts[0]!.title).toBe("“claude.ai A” is shown again from the next session");
+  });
+  test("a running connector's row names the servers it was picked for: each is taken back, and the check is not read", async () => {
+    const running = row("claude.ai A", { source: "claudeai", sourceLabel: "claude.ai connector", scope: null, actions: ["disable", "clear-pick"], pickedFor: ["plugin:kit:docs", "plugin:desk:api"] });
+    const s = await open({ list: response([running]) });
+    // A check that would name another server: it is not what decides.
+    reply = (name) => (name === "getClaudeExtCensus" ? census([{ connector: "claude.ai A", server: "plugin:kit:wiki", picked: true }]) : { census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(sent.map(([n, , b]) => [n, b ?? null])).toEqual([
+      ["pickConnector", { server: "plugin:kit:docs", connector: null }],
+      ["pickConnector", { server: "plugin:desk:api", connector: null }],
+    ]);
+    expect(toasts[0]).toMatchObject({ kind: "success", title: "“claude.ai A” is shown again from the next session" });
+  });
+  test("a choice the check does not name is not called taken back", async () => {
+    const s = await open({ list: response([row("claude.ai A", { source: "claudeai", scope: null, actions: ["clear-pick"] })]) });
+    reply = (name) => (name === "getClaudeExtCensus" ? census([]) : { census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(sent.map(([n]) => n)).toEqual(["getCensus"]);
+    expect(toasts[0]).toMatchObject({ kind: "info", title: "No choice to hide “claude.ai A” was found" });
+  });
+  test("taking it back that failed says it is still hidden", async () => {
+    const s = await open({ list: response([picked()]) });
+    reply = () => refusal("ext-failed", "No.");
+    await s.press("claude-ext-servers-clear-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(toasts[0]).toMatchObject({ kind: "error", title: "“claude.ai A” is still hidden", text: "No." });
+  });
+  test("the duplicate check does not say none were found while Claude dropped servers it could not match", async () => {
+    const s = await open({ list: response([]) });
+    const unidentified = [{ plugin: "kit", server: "plugin:kit:docs" }];
+    for (const [hidden, title] of [[[], "No duplicate connector could be named"], [[{}], "One duplicate connector is hidden"]] as const) {
+      toasts.length = 0;
+      reply = () => ({ census: { checkedAt: 1, hidden, unidentified, connectors: [] } });
+      await s.press("claude-ext-servers-census-check");
+      expect(toasts[0]).toMatchObject({ kind: "warning", title });
+      expect(toasts[0]!.text).toContain("Claude dropped one plugin server for a connector Agetor could not name");
+    }
+    toasts.length = 0;
+    reply = () => ({ census: { checkedAt: 1, hidden: [], unidentified: [], connectors: [] } });
+    await s.press("claude-ext-servers-census-check");
+    expect(toasts[0]).toMatchObject({ kind: "success", title: "No duplicate connector was found" });
+  });
+});
+
+describe("rows the session does not run", () => {
+  test("a stored server the session did not load says so, can be edited and removed, and the list is not called empty", async () => {
+    const stored = row("later", { status: "not-loaded", toolCount: null, actions: ["edit", "remove"] });
+    const s = await open({ list: response([stored]) });
+    expect(textOf(s.get("claude-ext-servers-status"))).toBe("Not loaded in this session");
+    expect(textOf(s.get("claude-ext-servers-not-loaded"))).toContain("It may have been added after the session started");
+    expect(["edit", "remove", "reconnect", "sign-in"].map((v) => s.has(`claude-ext-servers-${v}`))).toEqual([true, true, false, false]);
+    expect(s.has("claude-ext-servers-empty")).toBe(false);
+    await s.unmount();
+    const strict = await open({ list: response([stored], { strict: "unreadable" }) });
+    expect(textOf(strict.get("claude-ext-servers-not-loaded"))).toBe("Stored, and not loaded: this session was started with no MCP servers.");
+  });
+  test("a backup account's own entries are their own group, marked, and edited as its own", async () => {
+    const own = row("notes", { own: true, sourceLabel: "All my projects", actions: ["edit", "remove"], config: { command: "node" } });
+    const s = await open({ list: response([row("notes", { actions: ["edit", "remove"] }), own], { context: context({ harnessLabel: "Backup" }) }) });
+    const groups = s.all("claude-ext-servers-group").map((g) => [g.props["data-source"], s.all("claude-ext-servers-row", g).length]);
+    expect(groups).toEqual([["user", 1], ["own", 1]]);
+    const ownGroup = s.all("claude-ext-servers-group")[1]!;
+    expect(textOf(s.get("claude-ext-servers-own-note", ownGroup))).toContain("Stored on this account only");
+    expect(textOf(s.get("claude-ext-servers-own", ownGroup))).toBe("Only on Backup");
+    await s.press("claude-ext-servers-edit", s.all("claude-ext-servers-row", ownGroup)[0]);
+    await s.submitAround("claude-ext-servers-edit-submit");
+    await until("it was sent", () => sent.length === 1);
+    expect(sent[0]![0]).toBe("editServer");
+    expect(sent[0]![sent[0]!.length - 1]).toMatchObject({ own: true });
+  });
+  test("Remove on a backup account's own entry sends own, and Remove on the first account's entry of that name does not", async () => {
+    const own = row("notes", { own: true, sourceLabel: "All my projects", actions: ["edit", "remove"] });
+    const s = await open({ list: response([row("notes", { actions: ["edit", "remove"] }), own], { context: context({ harnessLabel: "Backup" }) }) });
+    const [first, ownGroup] = s.all("claude-ext-servers-group");
+    expect(s.has("claude-ext-servers-remove", s.all("claude-ext-servers-row", ownGroup)[0])).toBe(true);
+    await s.press("claude-ext-servers-remove", s.all("claude-ext-servers-row", ownGroup)[0]);
+    await until("it was sent", () => sent.length === 1);
+    expect(confirms.asked[0]).toMatchObject({ title: "Remove “notes”?", destructive: true });
+    expect(confirms.asked[0]!.text).toContain("“All my projects” on Backup is deleted");
+    expect(sent[0]).toEqual(["removeServer", TASK, "notes", "user", true]);
+    await until("the row is free again", () => !s.get("claude-ext-servers-row", ownGroup).props["aria-busy"]);
+    await s.press("claude-ext-servers-remove", s.all("claude-ext-servers-row", first)[0]);
+    await until("it was sent", () => sent.length === 2);
+    expect(sent[1]).toEqual(["removeServer", TASK, "notes", "user", false]);
+  });
+  test("what an edit left of an old entry is shown with its error beside the server of that name", async () => {
+    const left = row("notes", { scope: null, config: null, status: "failed", actions: ["remove"], error: "An earlier edit left a copy in ~/.claude.json." });
+    const s = await open({ list: response([row("notes", { actions: ["edit"] }), left]) });
+    const rows = s.all("claude-ext-servers-row");
+    expect(rows).toHaveLength(2);
+    expect(textOf(s.get("claude-ext-servers-row-error", rows[1]))).toBe("An earlier edit left a copy in ~/.claude.json.");
+    expect(s.has("claude-ext-servers-edit", rows[1])).toBe(false);
+  });
+  test("Remove on what an edit left drops Agetor's copy where the edit was made, a backup's own one on that account", async () => {
+    const left = row("notes", { source: "project", sourceLabel: "This repository (.mcp.json)", scope: null, config: null, status: "failed", actions: ["remove"], error: "left" });
+    const ownLeft = row("docs", { source: "user", sourceLabel: "All my projects", scope: null, config: null, status: "failed", actions: ["remove"], own: true, error: "left" });
+    const s = await open({ list: response([left, ownLeft], { context: context({ harnessLabel: "Backup" }) }) });
+    await s.press("claude-ext-servers-remove", s.row("notes"));
+    await until("it was sent", () => sent.length === 1);
+    expect(confirms.asked[0]).toMatchObject({ title: "Remove “notes”?", destructive: true });
+    expect(confirms.asked[0]!.text).toContain("Agetor’s copy of its old entry is deleted, so it is not put back when Agetor starts again.");
+    expect(sent[0]).toEqual(["removeServer", TASK, "notes", "project", false]);
+    await until("the row is free again", () => !s.row("notes").props["aria-busy"]);
+    await s.press("claude-ext-servers-remove", s.row("docs"));
+    await until("it was sent", () => sent.length === 2);
+    expect(confirms.asked[1]!.text).toContain("“All my projects” on Backup");
+    expect(sent[1]).toEqual(["removeServer", TASK, "docs", "user", true]);
+  });
+  test("a running row with no scope is no leftover: it offers no Remove", async () => {
+    const s = await open({ list: response([row("notes", { source: "project", scope: null, config: null, status: "failed", actions: [] })]) });
+    expect(s.has("claude-ext-servers-remove")).toBe(false);
+  });
+  test("rows of one name and group are told apart: a backup's own entry and an edit's leftover each have their own key", async () => {
+    const said = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const left = row("notes", { scope: null, config: null, status: "failed", actions: ["remove"], error: "left" });
+      await open({ list: response([row("notes"), row("notes", { own: true }), left]) });
+      expect(said.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("same key"))).toEqual([]);
+    } finally {
+      said.mockRestore();
+    }
+  });
+  test("a change the user cancelled when asked what the stack's other accounts would lose is not told as a failure", async () => {
+    const s = await open({ list: response([row("notes", { actions: ["reconnect"] })]) });
+    reply = () => stackReplaces();
+    await s.press("claude-ext-servers-reconnect");
+    await declineStackQuestion();
+    await until("the row is free", () => s.get("claude-ext-servers-reconnect").props["aria-disabled"] === undefined);
+    expect(toasts).toEqual([]);
   });
 });
 

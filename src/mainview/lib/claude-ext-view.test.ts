@@ -33,7 +33,7 @@ describe("serverStatusView", () => {
   }
 
   test("an approved server that does not run yet says when it will", () => {
-    const at = (connects?: "now" | "turn-end" | "apply" | "restart") =>
+    const at = (connects?: "now" | "turn-end" | "apply" | "restart" | "not-in-session") =>
       serverStatusView({
         status: "approved-waiting",
         project: { folder: "/r", fingerprint: "f", state: "approved", liveConnect: true, ...(connects ? { connects } : {}) },
@@ -43,6 +43,8 @@ describe("serverStatusView", () => {
     expect(at("apply").tone).toBe("warning");
     expect(at("restart").label).toContain("Restart session");
     expect(at()).toEqual(at("restart"));
+    // A session strict by its account's own arguments: no restart would load it, so none is named.
+    expect(at("not-in-session")).toEqual({ tone: "muted", label: "Approved, not loaded in this account’s sessions" });
   });
 
   test("a server that runs although it was held is a danger, connected or not", () => {

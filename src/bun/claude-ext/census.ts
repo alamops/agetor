@@ -32,6 +32,8 @@ export interface CensusDeps {
   settleMs?: number;
   refreshDelayMs?: number;
   log?: (line: string) => void;
+  /** `notices.changed`: a check nobody asked for found something else, and the windows that show it read again. */
+  changed?: (harnessId: string) => void;
 }
 
 type PluginServer = { plugin: string; server: string; url?: string };
@@ -83,6 +85,16 @@ function parseRecord(text: string | null): CensusRecord | null {
     unidentified: v.unidentified.filter((u) => names(u, "plugin", "server")).map((u: PluginServer) => ({ plugin: u.plugin, server: u.server })),
     connectors: v.connectors.filter((c): c is string => typeof c === "string"),
   };
+}
+
+/** Two records say the same, whenever they were checked. */
+function sameFindings(a: CensusRecord | null, b: CensusRecord): boolean {
+  const findings = (r: CensusRecord | null): string => JSON.stringify(r && [
+    r.hidden.map((h) => JSON.stringify([h.connector, h.plugin, h.server, h.picked, h.address ?? null])).sort(),
+    r.unidentified.map((u) => JSON.stringify([u.plugin, u.server])).sort(),
+    [...r.connectors].sort(),
+  ]);
+  return findings(a) === findings(b);
 }
 
 export function makeCensus(deps: CensusDeps): Census {
@@ -171,13 +183,16 @@ export function makeCensus(deps: CensusDeps): Census {
       const hidden = unjudged(before, servers);
       const unidentified: CensusRecord["unidentified"] = [];
       for (const { plugin, server, hidden: matches } of found) {
-        const picks = (before?.hidden ?? []).filter((h) => h.picked && h.server === server && connectors.includes(h.connector));
+        // A pick stays while its server is dropped, also when its connector is not listed: a launch may have hidden it.
+        const picks = (before?.hidden ?? []).filter((h) => h.picked && h.server === server);
         if (matches.length > 0) hidden.push(...matches);
         else if (picks.length > 0) hidden.push(...picks);
         // With no connector there is none it could have been dropped for.
         else if (connectors.length > 0) unidentified.push({ plugin, server });
       }
-      return { checkedAt: now(), hidden, unidentified, connectors };
+      // The picked ones stay in the list, so the picker can show them.
+      const listed = [...new Set([...connectors, ...hidden.filter((h) => h.picked).map((h) => h.connector)])];
+      return { checkedAt: now(), hidden, unidentified, connectors: listed };
     });
   }
 
@@ -204,7 +219,8 @@ export function makeCensus(deps: CensusDeps): Census {
       if (last?.rows === seen && age >= 0 && age < NOTED_MS) return last.duplicate;
       const before = forgotten;
       const servers = await deps.config.readPluginServersOnDisk(await harnessOf(s.harnessId), s.cwd);
-      const found = dropped(servers, rows).flatMap((d) => d.hidden);
+      const lost = dropped(servers, rows);
+      const found = lost.flatMap((d) => d.hidden);
       if (found.length > 0) await update(s.harnessId, (before) => {
         const same = (h: CensusHidden, f: CensusHidden): boolean => h.server === f.server && h.connector === f.connector;
         const fresh = found.filter((f) => !before?.hidden.some((h: CensusHidden) => same(h, f) && (h.picked || h.address === f.address)));
@@ -218,7 +234,11 @@ export function makeCensus(deps: CensusDeps): Census {
           unidentified: record.unidentified.filter((u) => !fresh.some((f) => f.server === u.server)),
         };
       });
-      const duplicate = found.length > 0;
+      // A server with no address of its own is hidden by the next launch only while the user's pick names a connector this
+      // session runs: a pick taken back hides nothing, so a restart would not help.
+      const picked = found.length > 0 ? [] : ((await stored(s.harnessId))?.hidden ?? []).filter((h) =>
+        h.picked && lost.some((d) => d.server === h.server) && rows.some((r) => isConnector(r) && r.name === h.connector));
+      const duplicate = found.length > 0 || picked.length > 0;
       if (forgotten === before) {
         noted.delete(key);
         noted.set(key, { id: s.harnessId, taskId: s.taskId, at: now(), rows: seen, duplicate });
@@ -234,6 +254,15 @@ export function makeCensus(deps: CensusDeps): Census {
       await update(id, (before) => {
         const entry = before?.unidentified.find((u) => u.server === server) ?? before?.hidden.find((h) => h.server === server && h.picked);
         if (!before || !entry) throw new ExtError("not-found", "No connector has to be chosen for that server. Check again.");
+        if (connector === null) {
+          // Taken back: the server is one Claude dropped for a connector nobody named, as before the pick.
+          if (!before.hidden.some((h) => h.server === server && h.picked)) return null;
+          return {
+            ...before,
+            hidden: before.hidden.filter((h) => h.server !== server),
+            unidentified: [...before.unidentified.filter((u) => u.server !== server), { plugin: entry.plugin, server }],
+          };
+        }
         if (!before.connectors.includes(connector)) throw new ExtError("invalid", "That is not one of the connectors the last check saw");
         return {
           ...before,
@@ -252,7 +281,10 @@ export function makeCensus(deps: CensusDeps): Census {
         void (async () => {
           // One that is running may have read the plugins before the change.
           await running.get(id)?.catch(() => {});
-          await run(id);
+          const before = await stored(id).catch(() => null);
+          const after = await run(id);
+          // Nobody waits for this one, so a window that shows duplicates learns of it only here: fewer of them too.
+          if (deps.changed && !sameFindings(before, after)) deps.changed(id);
         })().catch((err: unknown) => {
           // What is stored stays, and the manager checks again when it is a day old.
           log(`[claude-ext] could not check an account for duplicate connectors: ${err instanceof Error ? err.name : "unknown error"}`);

@@ -3,7 +3,7 @@ import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
 import { RESTART_SESSION_NOTE } from "../../lib/claude-ext-view.ts";
 import type { ExtContext, ExtScope, ServerRowStatus, SignInStartResponse } from "../../../shared/claude-ext.ts";
-import { confirms, context, fakeConfirm, fakeDocument, fakeToasts, focus, mount, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
+import { confirms, context, declineStackQuestion, fakeConfirm, fakeDocument, fakeToasts, focus, mount, stackReplaces, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
 
 fakeConfirm();
 const { SignInFlow, useSignIns } = await import("./SignInFlow.tsx");
@@ -133,6 +133,53 @@ describe("signing in to a server", () => {
     await s.press(`${id}-cancel`);
     expect(s.has(id)).toBe(false);
     await until("the core was told", () => calls.includes("cancelServerSignIn docs"));
+  });
+  test("Cancel while the address is asked for ends the sign-in that start opens, and its late answer is not shown", async () => {
+    let answer!: (r: SignInStartResponse) => void;
+    answers.startClaudeExtServerSignIn = () => new Promise((ok) => (answer = ok));
+    const { s } = await begin();
+    expect(s.text()).toContain("Asking for the sign-in address");
+    await s.press(`${id}-cancel`);
+    expect(s.has(id)).toBe(false);
+    answer(start());
+    await until("the core was told", () => calls.includes("cancelServerSignIn docs"));
+    expect(calls).toEqual(["startServerSignIn docs", "cancelServerSignIn docs"]);
+    await Bun.sleep(5);
+    expect(s.has(id)).toBe(false);
+  });
+  test("a server that failed is not waited for: it says so, and Start again asks for a new link", async () => {
+    const { s, status } = await begin();
+    await status("failed");
+    expect(textOf(s.get(`${id}-failed`))).toContain("“docs” did not connect. Start the sign-in again for a new link.");
+    expect(s.text()).not.toContain("Waiting until you finish in the browser");
+    await s.press(`${id}-again`);
+    await until("a new start", () => calls.filter((c) => c === "startServerSignIn docs").length === 2);
+  });
+  test("a web address names the host it opens; one that is not is shown, and neither opened nor copied", async () => {
+    const { s } = await begin();
+    expect(textOf(s.get(`${id}-host`))).toBe("Opens auth.example.com");
+    expect(s.has(`${id}-refused`)).toBe(false);
+    await s.unmount();
+    answers.startClaudeExtServerSignIn = () => start({ authUrl: "https://user:pw@auth.example.com/authorize" });
+    const other = await begin();
+    expect(textOf(other.s.get(`${id}-refused`))).toBe("This address has a user name or a password in it, so it is not opened from here.");
+    expect([`${id}-open`, `${id}-copy`, `${id}-host`].map((t) => other.s.has(t))).toEqual([false, false, false]);
+    expect(other.s.has(`${id}-cancel`)).toBe(true);
+  });
+  test("a bidi or control character in the address is shown as an escape, and the address is still the server's", async () => {
+    const tricky = "https://auth.example.com/authorize?state=1\u202Eexe.txt\u0007";
+    answers.startClaudeExtServerSignIn = () => start({ authUrl: tricky });
+    const { s } = await begin();
+    expect(textOf(s.get(`${id}-link`))).toBe("https://auth.example.com/authorize?state=1\\u202eexe.txt\\u0007");
+    await s.press(`${id}-copy`);
+    expect(copied).toEqual([tricky]);
+  });
+  test("a start the user cancelled when asked what the stack's other accounts would lose closes without a word", async () => {
+    answers.startClaudeExtServerSignIn = () => stackReplaces();
+    const { s } = await begin();
+    await declineStackQuestion();
+    await until("the flow closed", () => !s.has(id));
+    expect(toasts).toEqual([]);
   });
   test("an address that ran out offers a new one, and the old one is gone", async () => {
     answers.startClaudeExtServerSignIn = () => start({ expiresAt: Date.now() - 1 });

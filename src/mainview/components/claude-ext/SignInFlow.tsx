@@ -6,7 +6,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { Disclosure } from "@/components/ui/disclosure";
 import { copyText } from "@/components/handoff/HandoffArtifactChips";
 import { ClaudeExtApiError, api } from "@/lib/api";
-import { isClaudeExtBusy, runClaudeExtAction, useClaudeExt } from "@/lib/claude-ext-store";
+import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt } from "@/lib/claude-ext-store";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE } from "@/lib/claude-ext-view";
 import type {
   ExtChangeResult,
@@ -20,6 +20,7 @@ import type {
   SignInStartResponse,
 } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
+import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
 import { APPLY_KEY, BUSY_BUTTON_CLASS, errorText, freeText, RELOAD_KEY, RESTART_KEY, toastFailure, useMountedRef } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ExtTextField } from "./fields.tsx";
@@ -35,7 +36,7 @@ export interface SignInState {
 
 export interface SignIns {
   of(name: string): SignInState | null;
-  /** Asks for an address; a second call replaces the first one's. */
+  /** Asks for an address; a second call replaces the first one's, and a close drops it: its answer is not shown. */
   begin(name: string): Promise<void>;
   close(name: string): void;
 }
@@ -44,8 +45,11 @@ export interface SignIns {
 export function useSignIns(scope: ExtScope): SignIns {
   const [open, setOpen] = useState<ReadonlyMap<string, SignInState>>(new Map());
   const mounted = useMountedRef();
+  /** The start each name waits for now; an answer to another one is about a flow that was closed or started again. */
+  const asked = useRef(new Map<string, object>());
   const put = (s: SignInState) => setOpen((m) => new Map(m).set(s.name, s));
   const close = useCallback((name: string) => {
+    asked.current.delete(name);
     setOpen((m) => {
       if (!m.has(name)) return m;
       const next = new Map(m);
@@ -57,6 +61,9 @@ export function useSignIns(scope: ExtScope): SignIns {
     of: (name) => open.get(name) ?? null,
     close,
     async begin(name) {
+      const mine = {};
+      asked.current.set(name, mine);
+      const current = (): boolean => asked.current.get(name) === mine;
       put({ name, start: null, error: null });
       try {
         const start = await runClaudeExtAction<SignInStartResponse>({
@@ -64,6 +71,7 @@ export function useSignIns(scope: ExtScope): SignIns {
           key: `sign-in:${name}`,
           run: () => api.startClaudeExtServerSignIn(scope, name),
         });
+        if (!current()) return;
         if (!start.requiresUserAction) {
           toast.success(`“${escapeControlChars(name)}” is signed in already`);
           close(name);
@@ -73,6 +81,9 @@ export function useSignIns(scope: ExtScope): SignIns {
           put({ name, start, error: null });
         }
       } catch (error) {
+        if (!current()) return;
+        // Nothing was started, as the user chose: there is no address to wait for.
+        if (isClaudeExtDeclined(error)) return close(name);
         if (mounted.current) put({ name, start: null, error });
         else toastFailure(`The sign-in to “${escapeControlChars(name)}” could not start`, error);
       }
@@ -181,6 +192,8 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
       keepFocus.current = focused();
       done(result);
     } catch (error) {
+      // The user said no to what it would replace on the stack's other accounts: nothing failed.
+      if (isClaudeExtDeclined(error)) return;
       if (!mounted.current) {
         // Signed in meanwhile, nothing is left to do about a step that failed.
         if (!ended.current) toastFailure(title, error);
@@ -240,8 +253,10 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
       notYet(r);
     });
   const cancel = () => {
-    // Only lets go of the session that is kept for it; that it failed changes nothing for the user.
-    if (start) void runClaudeExtAction<ExtOk>({ scope, key: `cancel:${name}`, readOnly: true, run: () => api.cancelClaudeExtServerSignIn(scope, name) }).catch(() => {});
+    // A change, not a look: on the action lane it is sent after a start that is still under way, so it ends the sign-in that
+    // start opens. Without a start there is nothing to end. It only lets go of the session kept for the sign-in, which is also
+    // let go by itself after 10 minutes, so a failure leaves the user nothing to do.
+    if (start || starting) void runClaudeExtAction<ExtOk>({ scope, key: `cancel:${name}`, run: () => api.cancelClaudeExtServerSignIn(scope, name) }).catch(() => {});
     close();
   };
   const openTerminal = async () => {
@@ -278,15 +293,22 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
             </div>
           </>
         ) : (
-          <p role="status" className="flex items-center gap-2 text-muted-foreground">
-            <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" /> Asking for the sign-in address…
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="status" className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" /> Asking for the sign-in address…
+            </p>
+            <Button type="button" size="sm" variant="ghost" onClick={cancel} data-testid={`${testId}-cancel`}>Cancel</Button>
+          </div>
         )}
       </div>
     );
   }
 
   const url = start.authUrl!;
+  // The address is Claude's and the server's: where it goes is said beside the button, and one that hides it is not opened.
+  const link = webLinkAddress(url);
+  // Claude's callback ended with the server failed: nothing comes any more to wait for. A connector's hand-made steps go on.
+  const failed = status === "failed" && start.callbackExpected;
   const inTask = "task" in scope;
   return (
     <div ref={root} {...FOCUS_HOME} className="space-y-2 rounded-md border border-border p-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" role="group" aria-label={`Sign in to ${shown}`} data-testid={testId} data-step={expired ? "expired" : step}>
@@ -303,21 +325,37 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
         <>
           {notOpened ? <p role="alert" className="break-words text-warning" data-testid={`${testId}-not-opened`}>{notOpened}</p> : null}
           <code className="block max-h-20 select-all overflow-y-auto break-all rounded bg-muted/50 px-2 py-1 font-mono text-2xs" tabIndex={0} aria-label="Sign-in link" data-testid={`${testId}-link`}>
-            {url}
+            {/* The address is the server's: a bidi or control character in it is shown, not obeyed. */}
+            {escapeControlChars(url)}
           </code>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant={step === "browser" ? "default" : "outline"} onClick={() => void openLink(url)} data-testid={`${testId}-open`}>
-              <ExternalLink aria-hidden className="size-3.5" /> Open in browser
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => void copyLink(url)} data-testid={`${testId}-copy`}>
-              {copied ? "Copied" : "Copy link"}
-            </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {"url" in link ? (
+              <>
+                <Button type="button" size="sm" variant={step === "browser" ? "default" : "outline"} onClick={() => void openLink(link.url)} data-testid={`${testId}-open`}>
+                  <ExternalLink aria-hidden className="size-3.5" /> Open in browser
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => void copyLink(url)} data-testid={`${testId}-copy`}>
+                  {copied ? "Copied" : "Copy link"}
+                </Button>
+              </>
+            ) : null}
             <Button type="button" size="sm" variant="ghost" onClick={cancel} data-testid={`${testId}-cancel`}>Cancel</Button>
+            {"url" in link ? (
+              <span className="min-w-0 break-all text-2xs" data-testid={`${testId}-host`}>
+                Opens <span className="font-mono font-medium text-foreground">{link.host}</span>
+              </span>
+            ) : null}
           </div>
+          {"refused" in link ? <p role="alert" className="break-words text-warning" data-testid={`${testId}-refused`}>{link.refused}</p> : null}
 
           {outcome ? <p role="status" className="break-words" data-testid={`${testId}-outcome`}>{outcome}</p> : null}
 
-          {start.callbackExpected ? (
+          {failed ? (
+            <div className="space-y-1" data-testid={`${testId}-failed`}>
+              <p role="status" className="break-words">“{shown}” did not connect. Start the sign-in again for a new link.</p>
+              <Button type="button" size="sm" blocked={starting} onClick={again} data-testid={`${testId}-again`}>Start again</Button>
+            </div>
+          ) : start.callbackExpected ? (
             <>
               <p role="status" className="flex items-center gap-2 text-muted-foreground">
                 <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" /> Waiting until you finish in the browser. This closes by itself.

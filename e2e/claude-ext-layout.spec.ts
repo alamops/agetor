@@ -294,6 +294,7 @@ const REALISTIC: Answers = {
       { id: "db-inspector@acme-tools", name: "db-inspector", marketplace: "acme-tools", description: "Looks at a database schema without changing it.", version: "1.1.0", category: "database" },
       { id: "diagram-maker@acme-tools", name: "diagram-maker", marketplace: "acme-tools", description: "Draws diagrams from a description.", category: "design" },
     ],
+    elsewhere: [],
     marketplaces: [{ name: "acme-tools", source: "acme/claude-plugins", updatedAt: FIXED_TIME, actions: ["update", "remove"] }],
   },
   details: { id: "test-runner@acme-tools", source: "https://github.example.com/acme/claude-plugins", text: "test-runner 2.0.1\n\nSkills:\n  run-changed-tests\nHooks:\n  PostToolUse (Edit)\nMCP servers:\n  none" },
@@ -313,8 +314,9 @@ const REALISTIC: Answers = {
   },
   preview: {
     previewId: "p1", source: "https://git.example.com/acme/skills.git", expiresAt: Date.now() + 600_000,
-    skills: [{ name: "release-notes", description: "Writes release notes from the commits since the last tag." }],
+    skills: [{ name: "release-notes", description: "Writes release notes from the commits since the last tag.", folder: "release-notes", text: "---\nname: release-notes\n---\nWrite release notes.\n", turnsOn: [] }],
     files: [{ path: "release-notes/SKILL.md", size: 2_310, executable: false, script: false }, { path: "release-notes/scripts/collect.sh", size: 640, executable: true, script: true }],
+    skipped: [],
   },
   rules: {
     context: context({}), managedOnly: false, problems: [],
@@ -326,7 +328,7 @@ const REALISTIC: Answers = {
     folders: [{ folder: "/Users/me/Projects/shared-assets", source: "local", sourceLabel: "Only me, this repository", path: "/Users/me/Projects/shop/.claude/settings.local.json", actions: ["remove"] }],
   },
   hooks: {
-    context: context({}), events: EVENTS, allDisabled: false, policyOnly: null, problems: [],
+    context: context({}), events: EVENTS, allDisabled: false, policyOnly: null, problems: [], managedStillRun: null,
     hooks: [
       { event: "PostToolUse", matcher: "Edit|Write", type: "command", text: "npx prettier --write \"$FILE\"", config: { type: "command", command: "npx prettier --write \"$FILE\"" }, source: "project", sourceLabel: "Shared with the project", path: "/Users/me/Projects/shop/.claude/settings.json", actions: ["edit", "remove"] },
       { event: "Stop", matcher: "", type: "command", text: "say done", config: { type: "command", command: "say done" }, source: "user", sourceLabel: "All my projects", path: "/Users/me/.claude/settings.json", actions: ["edit", "remove"] },
@@ -420,6 +422,11 @@ const WORST: Answers = {
       { id: `shared-${PLUGIN}@${MARKET}`, name: `shared-${PLUGIN}`, marketplace: MARKET, version: null, scope: "project", enabled: false, actions: ["update", "enable", "uninstall", "options"] },
     ],
     available: Array.from({ length: 70 }, (_, i) => ({ id: `${PLUGIN}-${i}@${MARKET}`, name: `${PLUGIN}-${i}`, marketplace: MARKET, description: i % 2 ? `${SENTENCE} ${WORD}` : undefined, version: "10.20.30-beta.40", category: `category ${WORD}` })),
+    // One plugin of the first page of Available installed for another repository, and one installed only there.
+    elsewhere: [
+      { id: `${PLUGIN}-1@${MARKET}`, marketplace: MARKET, scope: "local", folder: FOLDER },
+      { id: `${WORD}@${WORD}`, marketplace: WORD, scope: "project", folder: FOLDER },
+    ],
     marketplaces: [
       { name: MARKET, source: ADDRESS, updatedAt: FIXED_TIME, actions: ["update", "remove"] },
       { name: WORD, source: FOLDER, actions: ["update", "remove"] },
@@ -443,8 +450,16 @@ const WORST: Answers = {
   },
   preview: {
     previewId: "p1", source: ADDRESS, expiresAt: Date.now() + 600_000,
-    skills: [{ name: WORD, description: `${SENTENCE} ${WORD}` }, { name: "second", description: "" }],
+    skills: [
+      { name: WORD, description: `${SENTENCE} ${WORD}`, folder: `${WORD}/${WORD}`, text: `---\nname: ${WORD}\n---\n${SENTENCE.repeat(40)}\n`, turnsOn: [`hooks: PostToolUse runs ${COMMAND}`, `allowed-tools: Bash(${COMMAND})`] },
+      { name: "second", description: "", folder: "second", text: "", turnsOn: [] },
+    ],
     files: Array.from({ length: 30 }, (_, i) => ({ path: `${WORD}/scripts/${WORD}-${i}.sh`, size: 9_876_543, executable: true, script: i % 2 === 0 })),
+    skipped: [
+      { folder: `${WORD}/${WORD}-plugin`, reason: "This is a plugin, not a skill: it has a .claude-plugin folder, and Claude Code would load it with all its parts. Add it from the Plugins tab" },
+      { folder: `${WORD}/oversized-${WORD}`, reason: `${SENTENCE} ${WORD}` },
+      { folder: "linked", reason: "linked/LICENSE is a symbolic link. Agetor does not import links, because they can lead out of the skill." },
+    ],
   },
   rules: {
     context: worstContext, managedOnly: true, problems: worstProblems,
@@ -458,7 +473,7 @@ const WORST: Answers = {
     ],
   },
   hooks: {
-    context: worstContext, events: EVENTS, allDisabled: true, policyOnly: "plugins", problems: worstProblems,
+    context: worstContext, events: EVENTS, allDisabled: true, policyOnly: "plugins", problems: worstProblems, managedStillRun: 2,
     hooks: [
       { event: "PreToolUse", matcher: `Edit|Write|mcp__${WORD}__.*`, type: "command", text: COMMAND, config: { type: "command", command: COMMAND, timeout: 600, statusMessage: SENTENCE }, source: "user", sourceLabel: "All my projects", path: `${FOLDER}/.claude/settings.json`, actions: ["edit", "remove"] },
       { event: "PostToolUse", matcher: "", type: "http", text: ADDRESS, config: { type: "http", url: ADDRESS, headers: { [WORD]: "•••" } }, source: "local", sourceLabel: "Only me, this repository", path: `${FOLDER}/.claude/settings.local.json`, actions: ["edit", "remove"] },
@@ -667,6 +682,8 @@ for (const theme of ["light", "dark"] as const) {
           await expect(content.getByTestId("claude-ext-servers-row")).toHaveCount(60);
           await serverRow(page, `user_${WORD}`).getByTestId("claude-ext-servers-details").click();
         }
+        // A folder that long is cut, with an ellipsis, in the text itself.
+        if (tab === "plugins") await expect(content.getByTestId(`claude-ext-plugins-elsewhere-${PLUGIN}-1@${MARKET}`)).toContainText(`Installed for another repository: ${FOLDER.slice(0, 80)}`);
         await inspector.look(`tab ${tab}`, topDialog(page));
       }
       inspector.done(MANAGER_TABS.length);
@@ -740,10 +757,20 @@ for (const theme of ["light", "dark"] as const) {
       await id("skills-import-kind-git").click();
       await id("skills-import-git").fill("https://git.example.com/skills.git");
       await id("skills-import-look").click();
-      await expect(id("skills-import-review")).toBeVisible();
+      const review = id("skills-import-review");
+      await expect(review).toBeVisible();
+      // What a skill turns on, its whole SKILL.md, the folders left out and the way to the Plugins tab, all at once.
+      await expect(id(`skills-import-turns-on-${WORD}`).getByRole("listitem")).toHaveCount(2);
+      await id(`skills-import-read-${WORD}`).click();
+      await expect(id(`skills-import-text-${WORD}`)).toContainText(SENTENCE);
+      await expect(id("skills-import-skipped-row")).toHaveCount(3);
+      await expect(id("skills-import-open-plugins")).toBeVisible();
       await id("skills-import-submit").click();
       await expect(id("skills-import-error")).toBeVisible();
       await look("files of an import, refused");
+      for (const name of [WORD, "second"]) await id(`skills-import-choose-${name}`).click();
+      await expect(id("skills-import-none")).toBeVisible();
+      await look("files of an import, none chosen");
       await id("skills-import-cancel").click();
 
       await openTab(page, "permissions");
@@ -780,7 +807,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(id("account-code-form").getByRole("alert")).toBeVisible();
       await look("sign in to the account");
 
-      inspector.done(18);
+      inspector.done(19);
     });
 
     test(`E4.1 the dialogs over the manager fit, scroll and keep their buttons, ${theme}`, async ({ page, request, backend }) => {
@@ -838,6 +865,11 @@ for (const theme of ["light", "dark"] as const) {
       await id("plugins-marketplace-add").click();
       await look("confirm a marketplace", "Add marketplace");
       await cancel();
+      // It names the plugin installed from it for another repository.
+      await id(`plugins-marketplace-remove-${WORD}`).click();
+      await expect(confirmDialog(page)).toContainText(`For other repositories: “${WORD.slice(0, 40)}`);
+      await look("remove a marketplace", "Remove");
+      await cancel();
 
       await openTab(page, "hooks");
       await id("hooks-row-edit").first().click();
@@ -848,7 +880,7 @@ for (const theme of ["light", "dark"] as const) {
         open: () => id("hooks-form-event-trigger").click(),
       });
 
-      inspector.done(10);
+      inspector.done(11);
     });
 
     test(`E4.1 the notice of a task holds every request and warning, ${theme}`, async ({ page, request, backend }) => {

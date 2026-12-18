@@ -251,8 +251,12 @@ const OPS: { readonly [O in ClaudeExtOp]: OpDef<O> } = {
       return out;
     },
   },
+  // A callback, a sign-out and a reload of skills change what the session runs, so they wait for the change before them like every
+  // other change. None of them waits on a sign-in: `auth-start` is not a change and answers with the address at once, and the
+  // sign-in it opens ends inside Claude, not in a queued op.
   "auth-callback": {
     methods: ["mcpSubmitOAuthCallbackUrl"],
+    change: true,
     run: async (q, args) => {
       await q.mcpSubmitOAuthCallbackUrl(text(args, "name"), text(args, "url"));
       return null;
@@ -260,6 +264,7 @@ const OPS: { readonly [O in ClaudeExtOp]: OpDef<O> } = {
   },
   "auth-clear": {
     methods: ["mcpClearAuth"],
+    change: true,
     run: async (q, args) => {
       await q.mcpClearAuth(text(args, "name"));
       return null;
@@ -291,7 +296,11 @@ const OPS: { readonly [O in ClaudeExtOp]: OpDef<O> } = {
     methods: ["reloadPlugins"],
     change: true,
     run: async (q, args, state) => {
-      const r = rec(await q.reloadPlugins({ holdOnCacheImpact: flag(args, "holdOnCacheImpact") }));
+      // `refuseIfBusy` is for a request that may arrive after a turn started: Claude then reloads nothing and answers busy, which
+      // the caller asks again when the session is idle. Absent means as before.
+      const options: { holdOnCacheImpact: boolean; refuseIfBusy?: boolean } = { holdOnCacheImpact: flag(args, "holdOnCacheImpact") };
+      if (rec(args).refuseIfBusy !== undefined) options.refuseIfBusy = flag(args, "refuseIfBusy");
+      const r = rec(await q.reloadPlugins(options));
       const impact = rec(r.cache_impact);
       const out: ReloadPluginsResult = {
         held: r.held === true,
@@ -310,6 +319,7 @@ const OPS: { readonly [O in ClaudeExtOp]: OpDef<O> } = {
   },
   "reload-skills": {
     methods: ["reloadSkills"],
+    change: true,
     run: async (q) => ({ count: list(rec(await q.reloadSkills()).skills).length }),
   },
   skills: {

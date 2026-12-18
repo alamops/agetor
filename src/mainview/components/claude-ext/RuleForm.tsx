@@ -1,14 +1,15 @@
 /**
- * The two forms of the Permissions tab: a permission rule and an extra folder. What was typed stays until the change is stored;
- * what a rule may look like is checked by the core, whose sentence comes back in `error`.
+ * The two forms of the Permissions tab: a permission rule and an extra folder. What was typed stays until the change is stored.
+ * A rule Claude would leave out is refused here with Claude's reason (`checkPermissionRule`); the core checks the same.
  */
 import { useState, type FormEvent, type ReactNode } from "react";
 import type { ExtConfigScope, FolderAddRequest, RuleAddRequest, RuleBehavior } from "../../../shared/claude-ext.ts";
+import { checkPermissionRule } from "../../../shared/claude-permissions.ts";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, Label } from "@/components/ui/field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ExtTextField } from "./fields.tsx";
-import { ScopePicker, scopeChoice } from "./ScopePicker.tsx";
+import { ScopePicker, scopeChoice, type ScopeNotes } from "./ScopePicker.tsx";
 
 /** In the order the tab lists them. */
 export const RULE_BEHAVIORS: readonly { value: RuleBehavior; label: string; description: string }[] = [
@@ -24,6 +25,8 @@ interface SettingsFormProps {
   busy: boolean;
   /** Why the last try failed, ready to show. */
   error?: ReactNode;
+  /** What each scope means here: the account a change goes to, where "Only me" is kept (`settingsScopeNotes`). */
+  scopeNotes?: ScopeNotes;
   onCancel(): void;
 }
 
@@ -37,10 +40,17 @@ export interface RuleDraft {
 }
 export const EMPTY_RULE: RuleDraft = { behavior: "allow", rule: "", scope: null };
 
-/** The request, or null while there is nothing to add. */
-export function ruleRequest(draft: RuleDraft, allowed: readonly ExtConfigScope[]): RuleAddRequest | null {
+/** Why the rule cannot be added as it is written, or null. Claude leaves out a rule it does not take, so a Deny would protect nothing. */
+export function ruleProblem(draft: Pick<RuleDraft, "behavior" | "rule">): string | null {
   const rule = draft.rule.trim();
-  return rule ? { behavior: draft.behavior, rule, scope: scopeChoice(draft.scope, allowed) } : null;
+  if (rule === "") return "Write the rule first.";
+  const check = checkPermissionRule(rule, draft.behavior);
+  return check.ok ? null : check.reason;
+}
+
+/** The request, or null while there is nothing Claude would take. */
+export function ruleRequest(draft: RuleDraft, allowed: readonly ExtConfigScope[]): RuleAddRequest | null {
+  return ruleProblem(draft) === null ? { behavior: draft.behavior, rule: draft.rule.trim(), scope: scopeChoice(draft.scope, allowed) } : null;
 }
 
 export interface RuleFormViewProps extends SettingsFormProps {
@@ -51,7 +61,7 @@ export interface RuleFormViewProps extends SettingsFormProps {
   onSubmit(): void;
 }
 
-export function RuleFormView({ draft, tried, allowed, busy, error, onChange, onSubmit, onCancel }: RuleFormViewProps) {
+export function RuleFormView({ draft, tried, allowed, busy, error, scopeNotes, onChange, onSubmit, onCancel }: RuleFormViewProps) {
   return (
     <FormShell testId="claude-ext-permissions-rule-form" title="Add a rule" submitLabel="Add rule" busy={busy} error={error} onSubmit={onSubmit} onCancel={onCancel}>
       <Field>
@@ -78,12 +88,13 @@ export function RuleFormView({ draft, tried, allowed, busy, error, onChange, onS
         onChange={(rule) => onChange({ rule })}
         placeholder="Bash(npm test *)"
         description="A tool, or a tool with a pattern: Bash(npm test *), Edit(src/**), WebFetch(domain:example.com), mcp__my-server."
-        error={tried && !draft.rule.trim() ? "Write the rule first." : null}
+        error={tried ? ruleProblem(draft) : null}
         testId="claude-ext-permissions-rule-text"
       />
       <ScopePicker
         value={draft.scope}
         allowed={allowed}
+        notes={scopeNotes}
         disabled={busy}
         onChange={(scope) => onChange({ scope })}
         testId="claude-ext-permissions-rule-scope"
@@ -134,7 +145,7 @@ export interface FolderFormViewProps extends SettingsFormProps {
   onSubmit(): void;
 }
 
-export function FolderFormView({ draft, tried, allowed, busy, error, onChange, onSubmit, onCancel }: FolderFormViewProps) {
+export function FolderFormView({ draft, tried, allowed, busy, error, scopeNotes, onChange, onSubmit, onCancel }: FolderFormViewProps) {
   return (
     <FormShell testId="claude-ext-permissions-folder-form" title="Add a folder" submitLabel="Add folder" busy={busy} error={error} onSubmit={onSubmit} onCancel={onCancel}>
       <ExtTextField
@@ -153,6 +164,7 @@ export function FolderFormView({ draft, tried, allowed, busy, error, onChange, o
       <ScopePicker
         value={draft.scope}
         allowed={allowed}
+        notes={scopeNotes}
         disabled={busy}
         onChange={(scope) => onChange({ scope })}
         testId="claude-ext-permissions-folder-scope"

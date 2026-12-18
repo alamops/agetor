@@ -129,15 +129,26 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readProjectMcpChain", () => {
       expect(await chain(low)).toEqual([{ folder: top, servers: mcp("outer").mcpServers }]);
     });
 
-    test(`a file over 1 MB, or one that is no file, makes the whole answer unknown (${mode})`, async () => {
+    test(`a file over 1 MB, or a pipe, makes the whole answer unknown; a folder is no file, as for Claude (${mode})`, async () => {
       if (mode === "disclaimed") disclaimWith();
       put(path.join(low, ".mcp.json"), mcp("near"));
       const big = put(path.join(top, ".mcp.json"), JSON.stringify({ ...mcp("outer"), pad: "x".repeat(1024 * 1024) }));
       expect(await chain(low)).toBe("unknown");
       writeFileSync(big, JSON.stringify(mcp("outer")));
       expect(await chain(low)).not.toBe("unknown"); // the size was the reason
+      // Claude cannot read a folder as a file and loads nothing from it: the other files still count.
       mkdirSync(path.join(mid, ".mcp.json"));
-      expect(await chain(low)).toBe("unknown");
+      expect(await chain(low)).toEqual([
+        { folder: low, servers: mcp("near").mcpServers },
+        { folder: top, servers: mcp("outer").mcpServers },
+      ]);
+      // What a pipe gives is decided when it is opened, so it is never opened here (the answer comes at once) and stays unknown.
+      const pipe = path.join(low, "pipe-holder");
+      mkdirSync(pipe);
+      expect(Bun.spawnSync(["/usr/bin/mkfifo", path.join(pipe, ".mcp.json")]).exitCode).toBe(0);
+      const started = Date.now();
+      expect(await chain(pipe)).toBe("unknown");
+      expect(Date.now() - started).toBeLessThan(4000);
     });
   }
 
@@ -456,6 +467,25 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readPluginServersOnDisk", () => {
     put(path.join(main, ".claude", "settings.local.json"), { enabledPlugins: { "three@market": false } });
     expect(await plugins(wt)).toEqual(["two"]);
     expect(await plugins()).toEqual(["one", "three"]);
+  });
+
+  test("in a sub-folder: the project's file is the folder's own, and its own local file is read under the main checkout's", async () => {
+    const main = repo();
+    const sub = path.join(main, "pkg");
+    mkdirSync(sub);
+    const { harness, dir } = account();
+    for (const id of ["one", "two"]) install(dir, `${id}@market`, { ".mcp.json": { s: url(id) } });
+    const plugins = async () => (await read.readPluginServersOnDisk(harness, sub)).map((r) => r.plugin).sort();
+    // Claude reads the project's file of the working folder, not of the repository's top.
+    put(path.join(main, ".claude", "settings.json"), { enabledPlugins: { "one@market": false } });
+    expect(await plugins()).toEqual(["one", "two"]);
+    put(path.join(sub, ".claude", "settings.json"), { enabledPlugins: { "two@market": false } });
+    expect(await plugins()).toEqual(["one"]);
+    put(path.join(sub, ".claude", "settings.local.json"), { enabledPlugins: { "two@market": true } });
+    expect(await plugins()).toEqual(["one", "two"]);
+    // The main checkout's local file is where Claude keeps "Only me": it is read over the folder's own.
+    put(path.join(main, ".claude", "settings.local.json"), { enabledPlugins: { "two@market": false } });
+    expect(await plugins()).toEqual(["one"]);
   });
 
   test("a plugin installed for one repository counts in that repository and its worktrees only", async () => {

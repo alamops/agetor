@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import {
@@ -3262,12 +3263,18 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onOpenPipelines={openPipelinesFromGit}
         onOpenSettingsAgents={openSettingsAgentsFromGit}
       />
+      {/* Portals to the end of <body> itself: it is the top layer over anything, the extensions manager included. */}
       <QuitConfirmDialog request={quitRequest} onClose={() => setQuitRequest(null)} />
-      <ImportSessionsDialog
-        open={importSessionsOpen}
-        onClose={() => setImportSessionsOpen(false)}
-        onImported={() => { void refresh(); }}
-      />
+      {/* A toast's "Review" opens it, also while the extensions manager is open: portaled to the end of <body> when it opens, it
+          comes over the manager, whose form stays as it was underneath. */}
+      {createPortal(
+        <ImportSessionsDialog
+          open={importSessionsOpen}
+          onClose={() => setImportSessionsOpen(false)}
+          onImported={() => { void refresh(); }}
+        />,
+        document.body,
+      )}
       <WorktreesDialog
         open={worktreesOpen}
         onClose={() => setWorktreesOpen(false)}
@@ -3281,7 +3288,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           openTask(t);
         }}
       />
-      <SettingsDialog
+      {/* Over the extensions manager when a toast's "Settings" opens it (the manager's form stays underneath), and under the
+          manager when the manager is opened from here: each portals to the end of <body> as it opens. */}
+      {createPortal(<SettingsDialog
         open={settingsOpen}
         usage={usage}
         stickyUserMessages={stickyUserMessages}
@@ -3340,7 +3349,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         initialAgentProfileId={settingsInitialAgentId}
         initialStackHistoryId={settingsInitialStackHistoryId}
         onOpenPipelines={onSettingsOpenPipelines}
-      />
+      />, document.body)}
       <WelcomeDialog
         open={onboardingVisibility.showWelcome}
         onAcknowledge={() => setWelcomeAcknowledged(true)}

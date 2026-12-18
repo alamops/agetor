@@ -45,7 +45,7 @@ import type {
   TmuxPromptAnswerBody,
 } from "../shared/types.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-types.ts";
-import type { ClaudeExtRoute, ClaudeExtRoutes, ExtScope } from "../shared/claude-ext.ts";
+import type { ACCEPT_REPLACE_PARAM, ClaudeExtRoute, ClaudeExtRoutes, ExtScope } from "../shared/claude-ext.ts";
 import type { NotificationKind } from "../shared/os-notification.ts";
 import type { DiscoveredModel } from "../shared/model-options.ts";
 import type { BundleExportResponse } from "../shared/bundle.ts";
@@ -143,8 +143,14 @@ const CLAUDE_EXT_TIMEOUT_MS = 4 * 60_000;
 type ExtBody<R extends ClaudeExtRoute> = ClaudeExtRoutes[R]["body"];
 type ExtAnswer<R extends ClaudeExtRoute> = Promise<ClaudeExtRoutes[R]["response"]>;
 
+/**
+ * The scope of a `/claude-ext` request. A change may also carry `ACCEPT_REPLACE_PARAM`: after `ext-stack-replaces`, the same
+ * request is sent again with that answer's `accept`.
+ */
+export type ExtRequestScope = ExtScope & Partial<Record<typeof ACCEPT_REPLACE_PARAM, string>>;
+
 /** The scope of a `/claude-ext` request, and its other query fields. */
-function extQuery(scope: ExtScope, more?: Record<string, string>): string {
+function extQuery(scope: ExtRequestScope, more?: Record<string, string>): string {
   return `?${new URLSearchParams({ ...scope, ...more }).toString()}`;
 }
 
@@ -302,118 +308,118 @@ export class AgetorClient {
    * `route-policy.test.ts` reads them from here.
    */
   readonly claudeExt = {
-    overview: (scope: ExtScope): ExtAnswer<"GET /claude-ext/overview"> =>
+    overview: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/overview"> =>
       this.req("GET", `/claude-ext/overview${extQuery(scope)}`),
 
-    servers: (scope: ExtScope): ExtAnswer<"GET /claude-ext/servers"> =>
+    servers: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/servers"> =>
       this.req("GET", `/claude-ext/servers${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    addServer: (scope: ExtScope, body: ExtBody<"POST /claude-ext/servers">): ExtAnswer<"POST /claude-ext/servers"> =>
+    addServer: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/servers">): ExtAnswer<"POST /claude-ext/servers"> =>
       this.req("POST", `/claude-ext/servers${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    editServer: (scope: ExtScope, name: string, body: ExtBody<"PUT /claude-ext/servers/:name">): ExtAnswer<"PUT /claude-ext/servers/:name"> =>
+    editServer: (scope: ExtRequestScope, name: string, body: ExtBody<"PUT /claude-ext/servers/:name">): ExtAnswer<"PUT /claude-ext/servers/:name"> =>
       this.req("PUT", `/claude-ext/servers/${extName(name)}${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    removeServer: (scope: ExtScope, name: string, query: ClaudeExtRoutes["DELETE /claude-ext/servers/:name"]["query"]): ExtAnswer<"DELETE /claude-ext/servers/:name"> => {
-      const qs = extQuery(scope, { scope: query.scope });
+    removeServer: (scope: ExtRequestScope, name: string, query: ClaudeExtRoutes["DELETE /claude-ext/servers/:name"]["query"]): ExtAnswer<"DELETE /claude-ext/servers/:name"> => {
+      const qs = extQuery(scope, { scope: query.scope, ...(query.own ? { own: query.own } : {}) });
       return this.req("DELETE", `/claude-ext/servers/${extName(name)}${qs}`, undefined, CLAUDE_EXT_TIMEOUT_MS);
     },
-    toggleServer: (scope: ExtScope, name: string, body: ExtBody<"POST /claude-ext/servers/:name/toggle">): ExtAnswer<"POST /claude-ext/servers/:name/toggle"> =>
+    toggleServer: (scope: ExtRequestScope, name: string, body: ExtBody<"POST /claude-ext/servers/:name/toggle">): ExtAnswer<"POST /claude-ext/servers/:name/toggle"> =>
       this.req("POST", `/claude-ext/servers/${extName(name)}/toggle${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    reconnectServer: (scope: ExtScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/reconnect"> =>
+    reconnectServer: (scope: ExtRequestScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/reconnect"> =>
       this.req("POST", `/claude-ext/servers/${extName(name)}/reconnect${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    signIn: (scope: ExtScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/sign-in"> =>
+    signIn: (scope: ExtRequestScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/sign-in"> =>
       this.req("POST", `/claude-ext/servers/${extName(name)}/sign-in${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    signInCallback: (scope: ExtScope, name: string, body: ExtBody<"POST /claude-ext/servers/:name/sign-in/callback">): ExtAnswer<"POST /claude-ext/servers/:name/sign-in/callback"> =>
+    signInCallback: (scope: ExtRequestScope, name: string, body: ExtBody<"POST /claude-ext/servers/:name/sign-in/callback">): ExtAnswer<"POST /claude-ext/servers/:name/sign-in/callback"> =>
       this.req("POST", `/claude-ext/servers/${extName(name)}/sign-in/callback${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    signInCancel: (scope: ExtScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/sign-in/cancel"> =>
+    signInCancel: (scope: ExtRequestScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/sign-in/cancel"> =>
       this.req("POST", `/claude-ext/servers/${extName(name)}/sign-in/cancel${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    signOut: (scope: ExtScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/sign-out"> =>
+    signOut: (scope: ExtRequestScope, name: string): ExtAnswer<"POST /claude-ext/servers/:name/sign-out"> =>
       this.req("POST", `/claude-ext/servers/${extName(name)}/sign-out${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    addConnector: (scope: ExtScope, body: ExtBody<"POST /claude-ext/connectors">): ExtAnswer<"POST /claude-ext/connectors"> =>
+    addConnector: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/connectors">): ExtAnswer<"POST /claude-ext/connectors"> =>
       this.req("POST", `/claude-ext/connectors${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    census: (scope: ExtScope): ExtAnswer<"GET /claude-ext/census"> =>
+    census: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/census"> =>
       this.req("GET", `/claude-ext/census${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    checkCensus: (scope: ExtScope): ExtAnswer<"POST /claude-ext/census"> =>
+    checkCensus: (scope: ExtRequestScope): ExtAnswer<"POST /claude-ext/census"> =>
       this.req("POST", `/claude-ext/census${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    pickConnector: (scope: ExtScope, body: ExtBody<"PUT /claude-ext/census">): ExtAnswer<"PUT /claude-ext/census"> =>
+    pickConnector: (scope: ExtRequestScope, body: ExtBody<"PUT /claude-ext/census">): ExtAnswer<"PUT /claude-ext/census"> =>
       this.req("PUT", `/claude-ext/census${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    approveServer: (scope: ExtScope, name: string, body: ExtBody<"POST /claude-ext/project-servers/:name/approve">): ExtAnswer<"POST /claude-ext/project-servers/:name/approve"> =>
+    approveServer: (scope: ExtRequestScope, name: string, body: ExtBody<"POST /claude-ext/project-servers/:name/approve">): ExtAnswer<"POST /claude-ext/project-servers/:name/approve"> =>
       this.req("POST", `/claude-ext/project-servers/${extName(name)}/approve${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    rejectServer: (scope: ExtScope, name: string, body: ExtBody<"POST /claude-ext/project-servers/:name/reject">): ExtAnswer<"POST /claude-ext/project-servers/:name/reject"> =>
+    rejectServer: (scope: ExtRequestScope, name: string, body: ExtBody<"POST /claude-ext/project-servers/:name/reject">): ExtAnswer<"POST /claude-ext/project-servers/:name/reject"> =>
       this.req("POST", `/claude-ext/project-servers/${extName(name)}/reject${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    answerAsk: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/asks/:id/answer">): ExtAnswer<"POST /claude-ext/asks/:id/answer"> =>
+    answerAsk: (scope: ExtRequestScope, id: string, body: ExtBody<"POST /claude-ext/asks/:id/answer">): ExtAnswer<"POST /claude-ext/asks/:id/answer"> =>
       this.req("POST", `/claude-ext/asks/${extName(id)}/answer${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
 
-    plugins: (scope: ExtScope): ExtAnswer<"GET /claude-ext/plugins"> =>
+    plugins: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/plugins"> =>
       this.req("GET", `/claude-ext/plugins${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    installPlugin: (scope: ExtScope, body: ExtBody<"POST /claude-ext/plugins/install">): ExtAnswer<"POST /claude-ext/plugins/install"> =>
+    installPlugin: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/plugins/install">): ExtAnswer<"POST /claude-ext/plugins/install"> =>
       this.req("POST", `/claude-ext/plugins/install${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    pluginDetails: (scope: ExtScope, id: string): ExtAnswer<"GET /claude-ext/plugins/:id"> =>
+    pluginDetails: (scope: ExtRequestScope, id: string): ExtAnswer<"GET /claude-ext/plugins/:id"> =>
       this.req("GET", `/claude-ext/plugins/${extName(id)}${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    updatePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/update">): ExtAnswer<"POST /claude-ext/plugins/:id/update"> =>
+    updatePlugin: (scope: ExtRequestScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/update">): ExtAnswer<"POST /claude-ext/plugins/:id/update"> =>
       this.req("POST", `/claude-ext/plugins/${extName(id)}/update${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    enablePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/turn-on">): ExtAnswer<"POST /claude-ext/plugins/:id/turn-on"> =>
+    enablePlugin: (scope: ExtRequestScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/turn-on">): ExtAnswer<"POST /claude-ext/plugins/:id/turn-on"> =>
       this.req("POST", `/claude-ext/plugins/${extName(id)}/turn-on${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    disablePlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/turn-off">): ExtAnswer<"POST /claude-ext/plugins/:id/turn-off"> =>
+    disablePlugin: (scope: ExtRequestScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/turn-off">): ExtAnswer<"POST /claude-ext/plugins/:id/turn-off"> =>
       this.req("POST", `/claude-ext/plugins/${extName(id)}/turn-off${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    uninstallPlugin: (scope: ExtScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/uninstall">): ExtAnswer<"POST /claude-ext/plugins/:id/uninstall"> =>
+    uninstallPlugin: (scope: ExtRequestScope, id: string, body: ExtBody<"POST /claude-ext/plugins/:id/uninstall">): ExtAnswer<"POST /claude-ext/plugins/:id/uninstall"> =>
       this.req("POST", `/claude-ext/plugins/${extName(id)}/uninstall${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    pluginOptions: (scope: ExtScope, id: string): ExtAnswer<"GET /claude-ext/plugins/:id/options"> =>
+    pluginOptions: (scope: ExtRequestScope, id: string): ExtAnswer<"GET /claude-ext/plugins/:id/options"> =>
       this.req("GET", `/claude-ext/plugins/${extName(id)}/options${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    savePluginOptions: (scope: ExtScope, id: string, body: ExtBody<"PUT /claude-ext/plugins/:id/options">): ExtAnswer<"PUT /claude-ext/plugins/:id/options"> =>
+    savePluginOptions: (scope: ExtRequestScope, id: string, body: ExtBody<"PUT /claude-ext/plugins/:id/options">): ExtAnswer<"PUT /claude-ext/plugins/:id/options"> =>
       this.req("PUT", `/claude-ext/plugins/${extName(id)}/options${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    addMarketplace: (scope: ExtScope, body: ExtBody<"POST /claude-ext/marketplaces">): ExtAnswer<"POST /claude-ext/marketplaces"> =>
+    addMarketplace: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/marketplaces">): ExtAnswer<"POST /claude-ext/marketplaces"> =>
       this.req("POST", `/claude-ext/marketplaces${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    removeMarketplace: (scope: ExtScope, name: string): ExtAnswer<"DELETE /claude-ext/marketplaces/:name"> =>
+    removeMarketplace: (scope: ExtRequestScope, name: string): ExtAnswer<"DELETE /claude-ext/marketplaces/:name"> =>
       this.req("DELETE", `/claude-ext/marketplaces/${extName(name)}${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    updateMarketplace: (scope: ExtScope, name: string): ExtAnswer<"POST /claude-ext/marketplaces/:name/update"> =>
+    updateMarketplace: (scope: ExtRequestScope, name: string): ExtAnswer<"POST /claude-ext/marketplaces/:name/update"> =>
       this.req("POST", `/claude-ext/marketplaces/${extName(name)}/update${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
 
-    skills: (scope: ExtScope): ExtAnswer<"GET /claude-ext/skills"> =>
+    skills: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/skills"> =>
       this.req("GET", `/claude-ext/skills${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    createSkill: (scope: ExtScope, body: ExtBody<"POST /claude-ext/skills">): ExtAnswer<"POST /claude-ext/skills"> =>
+    createSkill: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/skills">): ExtAnswer<"POST /claude-ext/skills"> =>
       this.req("POST", `/claude-ext/skills${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    reloadSkills: (scope: ExtScope): ExtAnswer<"POST /claude-ext/skills/reload"> =>
+    reloadSkills: (scope: ExtRequestScope): ExtAnswer<"POST /claude-ext/skills/reload"> =>
       this.req("POST", `/claude-ext/skills/reload${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    setSkillState: (scope: ExtScope, name: string, body: ExtBody<"PUT /claude-ext/skills/:name/state">): ExtAnswer<"PUT /claude-ext/skills/:name/state"> =>
+    setSkillState: (scope: ExtRequestScope, name: string, body: ExtBody<"PUT /claude-ext/skills/:name/state">): ExtAnswer<"PUT /claude-ext/skills/:name/state"> =>
       this.req("PUT", `/claude-ext/skills/${extName(name)}/state${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    previewSkillImport: (scope: ExtScope, body: ExtBody<"POST /claude-ext/skills/import/preview">): ExtAnswer<"POST /claude-ext/skills/import/preview"> =>
+    previewSkillImport: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/skills/import/preview">): ExtAnswer<"POST /claude-ext/skills/import/preview"> =>
       this.req("POST", `/claude-ext/skills/import/preview${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    importSkills: (scope: ExtScope, body: ExtBody<"POST /claude-ext/skills/import">): ExtAnswer<"POST /claude-ext/skills/import"> =>
+    importSkills: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/skills/import">): ExtAnswer<"POST /claude-ext/skills/import"> =>
       this.req("POST", `/claude-ext/skills/import${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
 
-    rules: (scope: ExtScope): ExtAnswer<"GET /claude-ext/rules"> =>
+    rules: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/rules"> =>
       this.req("GET", `/claude-ext/rules${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    addRule: (scope: ExtScope, body: ExtBody<"POST /claude-ext/rules">): ExtAnswer<"POST /claude-ext/rules"> =>
+    addRule: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/rules">): ExtAnswer<"POST /claude-ext/rules"> =>
       this.req("POST", `/claude-ext/rules${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    removeRule: (scope: ExtScope, body: ExtBody<"POST /claude-ext/rules/remove">): ExtAnswer<"POST /claude-ext/rules/remove"> =>
+    removeRule: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/rules/remove">): ExtAnswer<"POST /claude-ext/rules/remove"> =>
       this.req("POST", `/claude-ext/rules/remove${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    addFolder: (scope: ExtScope, body: ExtBody<"POST /claude-ext/folders">): ExtAnswer<"POST /claude-ext/folders"> =>
+    addFolder: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/folders">): ExtAnswer<"POST /claude-ext/folders"> =>
       this.req("POST", `/claude-ext/folders${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    removeFolder: (scope: ExtScope, body: ExtBody<"POST /claude-ext/folders/remove">): ExtAnswer<"POST /claude-ext/folders/remove"> =>
+    removeFolder: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/folders/remove">): ExtAnswer<"POST /claude-ext/folders/remove"> =>
       this.req("POST", `/claude-ext/folders/remove${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    hooks: (scope: ExtScope): ExtAnswer<"GET /claude-ext/hooks"> =>
+    hooks: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/hooks"> =>
       this.req("GET", `/claude-ext/hooks${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    addHook: (scope: ExtScope, body: ExtBody<"POST /claude-ext/hooks">): ExtAnswer<"POST /claude-ext/hooks"> =>
+    addHook: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/hooks">): ExtAnswer<"POST /claude-ext/hooks"> =>
       this.req("POST", `/claude-ext/hooks${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    updateHook: (scope: ExtScope, body: ExtBody<"POST /claude-ext/hooks/update">): ExtAnswer<"POST /claude-ext/hooks/update"> =>
+    updateHook: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/hooks/update">): ExtAnswer<"POST /claude-ext/hooks/update"> =>
       this.req("POST", `/claude-ext/hooks/update${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    removeHook: (scope: ExtScope, body: ExtBody<"POST /claude-ext/hooks/remove">): ExtAnswer<"POST /claude-ext/hooks/remove"> =>
+    removeHook: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/hooks/remove">): ExtAnswer<"POST /claude-ext/hooks/remove"> =>
       this.req("POST", `/claude-ext/hooks/remove${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    undoSettings: (scope: ExtScope, body: ExtBody<"POST /claude-ext/settings/undo">): ExtAnswer<"POST /claude-ext/settings/undo"> =>
+    undoSettings: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/settings/undo">): ExtAnswer<"POST /claude-ext/settings/undo"> =>
       this.req("POST", `/claude-ext/settings/undo${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
 
-    account: (scope: ExtScope): ExtAnswer<"GET /claude-ext/account"> =>
+    account: (scope: ExtRequestScope): ExtAnswer<"GET /claude-ext/account"> =>
       this.req("GET", `/claude-ext/account${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    accountSignIn: (scope: ExtScope): ExtAnswer<"POST /claude-ext/account/sign-in"> =>
+    accountSignIn: (scope: ExtRequestScope): ExtAnswer<"POST /claude-ext/account/sign-in"> =>
       this.req("POST", `/claude-ext/account/sign-in${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    accountSignInCode: (scope: ExtScope, body: ExtBody<"POST /claude-ext/account/sign-in/code">): ExtAnswer<"POST /claude-ext/account/sign-in/code"> =>
+    accountSignInCode: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/account/sign-in/code">): ExtAnswer<"POST /claude-ext/account/sign-in/code"> =>
       this.req("POST", `/claude-ext/account/sign-in/code${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    reload: (scope: ExtScope): ExtAnswer<"POST /claude-ext/reload"> =>
+    reload: (scope: ExtRequestScope): ExtAnswer<"POST /claude-ext/reload"> =>
       this.req("POST", `/claude-ext/reload${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    applyChanges: (scope: ExtScope, body: ExtBody<"POST /claude-ext/session/apply">): ExtAnswer<"POST /claude-ext/session/apply"> =>
+    applyChanges: (scope: ExtRequestScope, body: ExtBody<"POST /claude-ext/session/apply">): ExtAnswer<"POST /claude-ext/session/apply"> =>
       this.req("POST", `/claude-ext/session/apply${extQuery(scope)}`, body, CLAUDE_EXT_TIMEOUT_MS),
-    restartSession: (scope: ExtScope): ExtAnswer<"POST /claude-ext/session/restart"> =>
+    restartSession: (scope: ExtRequestScope): ExtAnswer<"POST /claude-ext/session/restart"> =>
       this.req("POST", `/claude-ext/session/restart${extQuery(scope)}`, undefined, CLAUDE_EXT_TIMEOUT_MS),
-    job: (scope: ExtScope, id: string): ExtAnswer<"GET /claude-ext/jobs/:id"> =>
+    job: (scope: ExtRequestScope, id: string): ExtAnswer<"GET /claude-ext/jobs/:id"> =>
       this.req("GET", `/claude-ext/jobs/${extName(id)}${extQuery(scope)}`),
   };
 
@@ -1212,14 +1218,18 @@ export class AgetorClient {
   }
 
   // ── agent discovery (slash commands + extensions) ──────────────────────────
+  /** `task`: the id of a task with several repositories, whose Claude session runs at its workspace root; the server looks
+   *  that folder up itself. */
   agentDiscovery(
     agent: string,
     workdir: string | null,
     branch: string | null,
+    task?: string | null,
   ): Promise<{ commands: AvailableCommand[]; extensions: AvailableExtension[] }> {
     const params = new URLSearchParams({ agent });
     if (workdir) params.set("workdir", workdir);
     if (branch) params.set("branch", branch);
+    if (task) params.set("task", task);
     return this.req("GET", `/agent-discovery?${params.toString()}`);
   }
   /** Kind-level discovered model catalog (fx's row is the built-in fx

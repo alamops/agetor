@@ -70,6 +70,19 @@ describe("the section", () => {
     }
     expect(html([pendingRow("docs", {}, { status: "connected" })])).toContain("It runs already, although you have not approved it.");
   });
+  test("a server that does not run is never said to run or to keep running", () => {
+    for (const status of ["failed", "needs-auth"] as const) {
+      const changed = html([pendingRow("docs", { state: "changed" }, { status })]);
+      expect(changed).toContain("Its entry in the file changed after you decided about it, so it is not started before you approve the new one.");
+      expect(changed).not.toContain("keeps running");
+      const added = html([pendingRow("docs", {}, { status })]);
+      expect(added).toContain("Claude started it already, although you have not approved it.");
+      expect(added).not.toContain("runs already");
+    }
+    for (const status of ["connected", "pending"] as const) {
+      expect(html([pendingRow("docs", { state: "changed" }, { status })])).toContain("The approved one keeps running");
+    }
+  });
   test("the card says what the entry runs, also when an address runs a program", () => {
     expect(html([pendingRow("docs")])).toContain("It is a program that runs on this computer with your permissions.");
     expect(html([pendingRow("docs", { entry: { type: "http", url: "https://a.example", headersHelper: "./x.sh" } })])).toContain("runs the program in “headersHelper” on this computer");

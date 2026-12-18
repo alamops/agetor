@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { stripControls, cutTo } from "../../shared/terminal-text.ts";
 import {
+  ACCEPT_REPLACE_PARAM,
   isExtPending,
   mcpSecretValues,
   redactHookConfig,
@@ -26,7 +27,9 @@ import {
 } from "../../shared/claude-ext.ts";
 import type { AppEvent } from "../../shared/types.ts";
 import { isDbWorkerError } from "../route-policy.ts";
+import { withAcceptedReplacements } from "./account-write.ts";
 import type { ClaudeExt } from "./index.ts";
+import { whileChanging } from "./session.ts";
 import { ExtError, type ExtSession } from "./types.ts";
 
 /** Every preference with this prefix is the manager's own: never listed, and refused in `PUT /preferences/:key`. */
@@ -150,7 +153,7 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
       run: ({ ext, scope, param, query }) => {
         const from = query.get("scope");
         if (from !== "user" && from !== "local" && from !== "project") throw invalid("Say where the server is stored: scope is user, local or project");
-        return ext.servers.remove(scope, param, from);
+        return ext.servers.remove(scope, param, from, query.get("own") === "1");
       },
     },
     "POST /claude-ext/servers/:name/toggle": {
@@ -190,7 +193,9 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
     "PUT /claude-ext/census": {
       body: true,
       run: async ({ ext, harnessId, body }) => {
-        if (typeof body.server !== "string" || typeof body.connector !== "string") throw invalid("Name the server and the connector");
+        if (typeof body.server !== "string" || (body.connector !== null && typeof body.connector !== "string")) {
+          throw invalid("Name the server, and the connector or null to show it again");
+        }
         await ext.census.pick(harnessId, body.server, body.connector);
         ext.notices.changed(harnessId);
         return { census: await ext.census.stored(harnessId) };
@@ -237,22 +242,24 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
     "POST /claude-ext/marketplaces/:name/update": { long: true, run: ({ ext, scope, param }) => ext.plugins.updateMarketplace(scope, param) },
 
     "GET /claude-ext/skills": { run: ({ ext, scope }) => ext.skills.list(scope) },
-    "POST /claude-ext/skills": { body: true, run: ({ ext, scope, body }) => ext.skills.create(scope, body) },
-    "POST /claude-ext/skills/reload": { run: ({ ext, scope }) => ext.skills.reload(scope) },
-    "PUT /claude-ext/skills/:name/state": { body: true, run: ({ ext, scope, param, body }) => ext.skills.setState(scope, param, body) },
+    // Every change below can wait for a lock, a copy to the stack's other accounts and a reload: an answer or a job by 1.5 s.
+    "POST /claude-ext/skills": { long: true, body: true, run: ({ ext, scope, body }) => ext.skills.create(scope, body) },
+    "POST /claude-ext/skills/reload": { long: true, run: ({ ext, scope }) => ext.skills.reload(scope) },
+    "PUT /claude-ext/skills/:name/state": { long: true, body: true, run: ({ ext, scope, param, body }) => ext.skills.setState(scope, param, body) },
     "POST /claude-ext/skills/import/preview": { long: true, body: true, run: ({ ext, scope, body }) => ext.skills.previewImport(scope, body) },
     "POST /claude-ext/skills/import": { long: true, body: true, run: ({ ext, scope, body }) => ext.skills.importPreviewed(scope, body) },
 
     "GET /claude-ext/rules": { run: ({ ext, scope }) => ext.rules.list(scope) },
-    "POST /claude-ext/rules": { body: true, run: ({ ext, scope, body }) => ext.rules.add(scope, body) },
-    "POST /claude-ext/rules/remove": { body: true, run: ({ ext, scope, body }) => ext.rules.remove(scope, body) },
-    "POST /claude-ext/folders": { body: true, run: ({ ext, scope, body }) => ext.rules.addFolder(scope, body) },
-    "POST /claude-ext/folders/remove": { body: true, run: ({ ext, scope, body }) => ext.rules.removeFolder(scope, body) },
+    "POST /claude-ext/rules": { long: true, body: true, run: ({ ext, scope, body }) => ext.rules.add(scope, body) },
+    "POST /claude-ext/rules/remove": { long: true, body: true, run: ({ ext, scope, body }) => ext.rules.remove(scope, body) },
+    "POST /claude-ext/folders": { long: true, body: true, run: ({ ext, scope, body }) => ext.rules.addFolder(scope, body) },
+    "POST /claude-ext/folders/remove": { long: true, body: true, run: ({ ext, scope, body }) => ext.rules.removeFolder(scope, body) },
     "GET /claude-ext/hooks": { run: ({ ext, scope }) => ext.hooks.list(scope), again: hooksAgain },
-    "POST /claude-ext/hooks": { body: true, run: ({ ext, scope, body }) => ext.hooks.add(scope, body) },
-    "POST /claude-ext/hooks/update": { body: true, run: ({ ext, scope, body }) => ext.hooks.update(scope, body) },
-    "POST /claude-ext/hooks/remove": { body: true, run: ({ ext, scope, body }) => ext.hooks.remove(scope, body) },
+    "POST /claude-ext/hooks": { long: true, body: true, run: ({ ext, scope, body }) => ext.hooks.add(scope, body) },
+    "POST /claude-ext/hooks/update": { long: true, body: true, run: ({ ext, scope, body }) => ext.hooks.update(scope, body) },
+    "POST /claude-ext/hooks/remove": { long: true, body: true, run: ({ ext, scope, body }) => ext.hooks.remove(scope, body) },
     "POST /claude-ext/settings/undo": {
+      long: true,
       body: true,
       run: async ({ ext, harnessId, body }) => {
         const account = ext.accountOfBackup(body.backupId) ?? harnessId;
@@ -340,11 +347,30 @@ const nameOf = (err: unknown): string => (err instanceof Error ? err.name : "unk
 /** What a failed request answers. Only an `ExtError` was written to be shown: any other message can quote a definition or Claude's output. */
 function failureOf(route: string, err: unknown, secrets: readonly string[]): Failure {
   if (err instanceof ExtError) {
-    return { status: err.status, body: { ...err.extra, error: showable(err.message, secrets), code: err.code } as ExtErrorBody };
+    return { status: err.status, body: { ...extrasOf(err, secrets), error: showable(err.message, secrets), code: err.code } as ExtErrorBody };
   }
   console.error(`[agetor:claude-ext] ${route} failed: ${nameOf(err)}`);
   // No code: the list of codes is closed, and none of them says this.
   return { status: 500, body: { error: "Something went wrong in Agetor. Try again." } as ExtErrorBody };
+}
+
+/**
+ * What an error carries beside its message, as it may be shown. What another account of a stack holds is the user's own text
+ * (a rule, a hook's command, a folder): it is scrubbed and cut like any other text from a settings file. The `accept` token is
+ * only ids.
+ */
+function extrasOf(err: ExtError, secrets: readonly string[]): object {
+  const extra: unknown = err.extra;
+  if (err.code !== "ext-stack-replaces" || !isObject(extra)) return isObject(extra) ? extra : {};
+  const replaces = Array.isArray(extra.replaces) ? extra.replaces : [];
+  return {
+    ...extra,
+    replaces: replaces.filter(isObject).map((r) => ({
+      ...r,
+      label: typeof r.label === "string" ? showable(r.label, secrets) : "",
+      text: typeof r.text === "string" ? showable(r.text, secrets) : "",
+    })),
+  };
 }
 
 /** The routes layer's own 503 (`applyRoutePolicy`) for a job, whose request was answered long before. */
@@ -456,8 +482,10 @@ export function makeClaudeExtRoutes(deps: ClaudeExtRoutesDeps): ClaudeExtRouter 
       return answer(req, (await reading) as object);
     }
 
-    // A read that began before the change ended may show the state before it: the next one does not join it.
-    const change = work().finally(() => shared.clear());
+    // A read that began before the change ended may show the state before it: the next one does not join it. The sessions it
+    // asks stay until it ends, the core does not idle out under it, and what it would replace on a stack's other accounts is
+    // what the request accepted, also in a job.
+    const change = whileChanging(() => withAcceptedReplacements(query.get(ACCEPT_REPLACE_PARAM), work)).finally(() => shared.clear());
     if (!spec.long) return answer(req, await change);
     const result = await withinBudget(change, budgetMs - (performance.now() - started), (err) => jobFailureOf(route, err, secrets), () => {
       deps.tell({ type: "claude_ext_changed", harnessId, ...("task" in scope ? { taskId: scope.task } : {}) });

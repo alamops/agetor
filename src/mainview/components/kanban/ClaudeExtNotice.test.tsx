@@ -5,7 +5,7 @@ import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE } from "../../lib/claude-ext-view.ts";
 import type { ManagerSlashTarget, Overview, ParkedAsk, PendingServer } from "../../../shared/claude-ext.ts";
-import { confirms, fakeConfirm, fakeDocument, fakeToasts, mount, overview, textOf, toasts, until, type Screen } from "../claude-ext/servers-test-host.ts";
+import { confirms, declineStackQuestion, fakeConfirm, fakeDocument, fakeToasts, mount, overview, stackReplaces, textOf, toasts, until, type Screen } from "../claude-ext/servers-test-host.ts";
 
 fakeConfirm();
 const { ClaudeExtNotice, askContent, askFields, hasClaudeExtNotice } = await import("./ClaudeExtNotice.tsx");
@@ -144,10 +144,30 @@ describe("requests of servers", () => {
     await until("the hint", () => s.text().includes("The browser did not open."));
   });
 
-  test("an address that is no web page is never opened, only shown and copied", async () => {
+  test("an address that is no web page is shown with the reason, and neither opened nor copied", async () => {
     const s = await show({ asks: [{ ...link, url: "file:///etc/hosts" }] });
+    expect(s.text()).toContain("file:///etc/hosts");
+    expect(textOf(s.get("claude-link-refused"))).toBe("Only a web address (http or https) is opened from here.");
     expect(s.has("claude-link-open")).toBe(false);
-    expect(s.has("claude-link-copy")).toBe(true);
+    expect(s.has("claude-link-copy")).toBe(false);
+  });
+
+  test("a web address names the host it opens; one with a password in it is refused", async () => {
+    const s = await show({ asks: [link, { ...link, id: "a2", url: "https://me:secret@auth.example.com/go" }] });
+    expect(s.all("claude-link-host").map(textOf)).toEqual(["Opens auth.example.com"]);
+    expect(s.all("claude-link-open")).toHaveLength(1);
+    expect(s.all("claude-link-copy")).toHaveLength(1);
+    expect(textOf(s.get("claude-link-refused"))).toBe("This address has a user name or a password in it, so it is not opened from here.");
+  });
+
+  test("an answer the user cancelled when asked what the stack's other accounts would lose is not told as a failure", async () => {
+    reply = () => stackReplaces();
+    const s = await show({ asks: [link] });
+    await s.press("claude-ext-notice-ask-decline");
+    await declineStackQuestion();
+    await until("the action ended", () => s.get("claude-ext-notice-ask-decline").props["aria-disabled"] === undefined);
+    expect(sent).toHaveLength(1);
+    expect(toasts).toEqual([]);
   });
 
   test("Decline declines, and a refused answer is told and can be tried again", async () => {

@@ -4,7 +4,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { describe, test, expect, afterAll, beforeEach, afterEach, setSystemTime } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentKind, Harness } from "../shared/types.ts";
@@ -17,7 +17,7 @@ import { snapshotTestEnv } from "./test-data-dir.ts";
 // Without this, this file (or whichever file `bun test` loads first) can
 // silently open the real ~/.agetor-dev database.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-db-"));
-const { checkHarness, cachedCliVersion, parseOpencodeAuthList, upgradeHintFor, FX_UPGRADE_NOTICE, INSTALL_HINTS, __testing } = await import("./agent-status.ts");
+const { checkHarness, cachedCliVersion, cachedCliVersionOfThisBinary, parseOpencodeAuthList, upgradeHintFor, FX_UPGRADE_NOTICE, INSTALL_HINTS, __testing } = await import("./agent-status.ts");
 
 function builtin(kind: AgentKind): Harness {
   return { id: kind, kind, label: kind, isBuiltin: true, home: null, bin: null, env: {}, enabled: true };
@@ -1207,6 +1207,29 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
       // version wins on the very next call.
       writeFileSync(bin, "#!/bin/sh\necho opencode v2.1.3\n", { mode: 0o755 });
       expect(await cachedCliVersion(harness)).toBe("opencode v2.1.3");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("for a check that fails closed, a failed probe of a replaced binary is unknown, never the old binary's version", async () => {
+    const bin = path.join(dir, "replaced");
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.352\n", { mode: 0o755 });
+    const harness = opencodeHarness(bin, "replaced");
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    // Another binary now, of another size, that does not answer: what the old one said does not stand for it.
+    writeFileSync(bin, "#!/bin/sh\n# an older build that fails its version probe\nexit 1\n", { mode: 0o755 });
+    expect(await cachedCliVersionOfThisBinary(harness)).toBeNull();
+    // The same binary (same size and time on disk) failing once after its entry expired keeps its own answer.
+    const at = new Date(1_700_000_000_000);
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.352\n", { mode: 0o755 });
+    utimesSync(bin, at, at);
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    setSystemTime(new Date(Date.now() + 61_000));
+    try {
+      writeFileSync(bin, "#!/bin/sh\nexit 1\n#####\n", { mode: 0o755 });
+      utimesSync(bin, at, at);
+      expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
     } finally {
       setSystemTime();
     }

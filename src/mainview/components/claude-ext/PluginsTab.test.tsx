@@ -7,7 +7,19 @@ import { useState, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ConfirmOptions } from "@/components/ui/confirm";
 import { ClaudeExtApiError, api as realApi } from "@/lib/api";
-import { __forTest, getClaudeExtState, isClaudeExtBusy, type ClaudeExtIntent, type ClaudeExtReadState } from "@/lib/claude-ext-store";
+import {
+  __forTest,
+  answerClaudeExtReplace,
+  claudeExtHeldOf,
+  createClaudeExtReader,
+  getClaudeExtState,
+  isClaudeExtBusy,
+  runClaudeExtAction,
+  setClaudeExtStreamReady,
+  watchClaudeExtOverview,
+  type ClaudeExtIntent,
+  type ClaudeExtReadState,
+} from "@/lib/claude-ext-store";
 import { ApiTransitError } from "@/lib/net-retry";
 import {
   extErrorStatus,
@@ -22,7 +34,7 @@ import {
 import { confirms, fakeConfirm, fakeToasts, mount, textOf, toasts, until, type HostNode, type Screen } from "./servers-test-host.ts";
 
 fakeConfirm();
-const { PluginsTab, PluginsView, changeTold, createPluginsController, findPlugins, heldChanges, matchesPlugin, pluginsAsk, removeMarketplaceText } = await import("./PluginsTab.tsx");
+const { PluginsTab, PluginsView, catalogOf, changeTold, createPluginsController, findPlugins, heldChanges, matchesPlugin, pluginsAsk, removeMarketplaceText, updateTitle } = await import("./PluginsTab.tsx");
 type Deps = Parameters<typeof createPluginsController>[0];
 type ViewProps = Parameters<typeof PluginsView>[0];
 
@@ -40,6 +52,7 @@ const list = (over: Partial<PluginsResponse> = {}): PluginsResponse => ({
   installed: [row()],
   available: [{ id: "maps@acme", name: "Maps", marketplace: "acme", description: "Draws maps", category: "geo" }],
   marketplaces: [{ name: "acme", source: "acme/plugins", actions: ["update", "remove"] }],
+  elsewhere: [],
   ...over,
 });
 const overview = (over: Partial<Overview> = {}): Overview => ({
@@ -78,10 +91,9 @@ const tell = (kind: string) => (title: string, { description, ...o }: { descript
 const toast = { success: tell("success"), warning: tell("warning"), error: tell("error") } as unknown as NonNullable<Deps["toast"]>;
 
 let timers: (() => void)[] = [];
-let seen: Overview | null = null;
 let formShown = true;
 function tab(scope: ExtScope = TASK) {
-  const c = createPluginsController({ scope, overview: () => seen, formShown: () => formShown, api, toast });
+  const c = createPluginsController({ scope, formShown: () => formShown, api, toast });
   return { c, detach: c.attach() };
 }
 /** The core's job ended; the store looks at it again. */
@@ -94,7 +106,7 @@ async function end(id: string, job: ExtJob): Promise<void> {
 beforeEach(() => {
   __forTest.reset();
   answers = { getClaudeExtPluginDetails: [{ id: "maps@acme", text: "Skills: 1", source: "acme/plugins" }] };
-  [called, told, timers, jobs, seen, formShown] = [[], [], [], {}, null, true];
+  [called, told, timers, jobs, formShown] = [[], [], [], {}, true];
   __forTest.setApi({ getClaudeExtOverview: async () => overview(), getClaudeExtJob: async (_s, id) => jobs[id] ?? { state: "running" } });
   __forTest.setSchedule((fn, ms) => {
     // The limit of a read is not what these tests wait for.
@@ -276,6 +288,28 @@ describe("installing", () => {
     expect(c.get().dialog).toMatchObject({ contents: { state: "loading" } });
   });
 
+  test("a look whose dialog was closed while it waited for its turn is never sent", async () => {
+    const { c } = tab();
+    let free!: () => void;
+    const other = runClaudeExtAction({ scope: TASK, key: "other", readOnly: true, run: () => new Promise<typeof OK>((resolve) => void (free = () => resolve(OK))) });
+    await until("the other look is sent", () => free !== undefined);
+    c.openInstall("maps@acme");
+    await settle();
+    c.closeDialog();
+    free();
+    await other;
+    for (let i = 0; i < 5; i++) await settle();
+    expect(called).toEqual([]);
+  });
+
+  test("the marketplace's own words are passed on beside what Claude Code shows", async () => {
+    const { c } = tab();
+    answers.getClaudeExtPluginDetails = [{ id: "maps@acme", text: "maps@acme\nVersion: 1", source: "acme/plugins", description: "The best maps" }];
+    c.openInstall("maps@acme");
+    await settle();
+    expect(c.get().dialog).toMatchObject({ contents: { state: "ready", text: "maps@acme\nVersion: 1", description: "The best maps" } });
+  });
+
   test("contents that cannot be read can be read again", async () => {
     const { c } = tab();
     answers.getClaudeExtPluginDetails = [new Error("no answer"), { id: "maps@acme", text: "A", source: null }];
@@ -293,7 +327,7 @@ describe("installing", () => {
 describe("changes to what is installed", () => {
   test("each is made in the scope of its row, and told", async () => {
     const { c } = tab();
-    answers = { disableClaudeExtPlugin: [OK], enableClaudeExtPlugin: [OK], uninstallClaudeExtPlugin: [refusal({ code: "ext-claude-failed", error: "not installed" })], updateClaudeExtPlugin: [OK] };
+    answers = { disableClaudeExtPlugin: [OK], enableClaudeExtPlugin: [OK], uninstallClaudeExtPlugin: [refusal({ code: "ext-claude-failed", error: "not installed" })], updateClaudeExtPlugin: [{ ...OK, changed: true }] };
     for (const verb of ["disable", "enable", "uninstall", "update"] as const) await c.act(verb, row({ scope: "project" }));
     expect(called.map(([m, id, body]) => [m, id, body])).toEqual(["disable", "enable", "uninstall", "update"].map((v) => [`${v}ClaudeExtPlugin`, "notes@acme", { scope: "project" }]));
     expect(told.map((t) => [t.kind, t.title])).toEqual([
@@ -313,6 +347,90 @@ describe("changes to what is installed", () => {
     await c.acceptCommand(hash);
     expect(called[1]).toEqual(["updateClaudeExtPlugin", "notes@acme", { scope: "user", acceptCommand: hash }]);
     expect(c.get().dialog).toBeNull();
+  });
+
+  test("an update says \"Updated\" only when Claude said something newer was installed", async () => {
+    const { c } = tab();
+    answers = {
+      updateClaudeExtPlugin: [{ ...OK, changed: true }, { ...OK, changed: false }, OK],
+      updateClaudeExtMarketplace: [{ ...OK, changed: false }, OK],
+    };
+    for (let i = 0; i < 3; i++) await c.act("update", row());
+    await c.marketplace("update", "acme");
+    await c.marketplace("update", "acme");
+    expect(told.map((t) => t.title)).toEqual([
+      "Updated “notes@acme”",
+      "“notes@acme” is up to date. Nothing was changed.",
+      "Looked for an update of “notes@acme”. Claude Code did not say whether there was one.",
+      "The marketplace “acme” is up to date. Nothing was changed.",
+      "Looked for an update of the marketplace “acme”. Claude Code did not say whether there was one.",
+    ]);
+    expect(updateTitle("the marketplace “acme”", true)).toBe("Updated the marketplace “acme”");
+  });
+
+  test("a plugin in two places: what is asked about one stays its own, and the other's question is offered beside it", async () => {
+    const { c } = tab();
+    const [one, two] = ["1".repeat(64), "2".repeat(64)];
+    answers = { updateClaudeExtPlugin: [refusal(wantsCommand("make user", one)), refusal(wantsCommand("make project", two)), OK] };
+    await c.act("update", row({ scope: "user" }));
+    await c.act("update", row({ scope: "project" }));
+    expect(c.get().dialog).toMatchObject({ kind: "update", scope: "user", command: { command: "make user", hash: one } });
+    expect(told).toMatchObject([{ kind: "warning", title: "“notes@acme” wants to run a command first" }]);
+    // The project's hash cannot run the user's question.
+    await c.acceptCommand(two);
+    expect(changes()).toHaveLength(2);
+    await c.acceptCommand(one);
+    expect(changes()[2]).toEqual(["updateClaudeExtPlugin", "notes@acme", { scope: "user", acceptCommand: one }]);
+  });
+
+  test("an update of one place that ends leaves the open question of the other place alone", async () => {
+    const { c } = tab();
+    const hash = "5".repeat(64);
+    answers = { updateClaudeExtPlugin: [refusal(wantsCommand("make project", hash)), { ...OK, changed: true }] };
+    await c.act("update", row({ scope: "project" }));
+    expect(c.get().dialog).toMatchObject({ scope: "project", command: { hash } });
+    await c.act("update", row({ scope: "user" }));
+    expect(c.get().dialog).toMatchObject({ scope: "project", command: { hash } });
+    expect(told).toMatchObject([{ kind: "success", title: "Updated “notes@acme”" }]);
+  });
+
+  test("a change the user cancelled when asked what the stack's other accounts would lose is not told", async () => {
+    const { c } = tab();
+    const replaces = [{ harnessId: "h2", label: "Backup", kind: "setting" as const, text: "enabledPlugins" }];
+    answers = { enableClaudeExtPlugin: [refusal({ code: "ext-stack-replaces", error: "It would replace what Backup has.", replaces, accept: "a1" })] };
+    const done = c.act("enable", row({ enabled: false }));
+    await until("the question is asked", () => getClaudeExtState().replace.length === 1);
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
+    await done;
+    expect(told).toEqual([]);
+  });
+
+  test("an outcome Claude Code could not confirm is shown in its words, and the list is read again", async () => {
+    const { c } = tab();
+    let reads = 0;
+    const error = "Claude Code did not finish within 120 seconds and was stopped. The change may have been made: check before you try again.";
+    answers = { uninstallClaudeExtPlugin: [refusal({ code: "ext-claude-failed", error })] };
+    const reader = createClaudeExtReader(async () => (reads++, list()));
+    const halt = reader.start();
+    await until("the list was read", () => reads === 1);
+    await c.act("uninstall", row());
+    await until("the list was read again", () => reads === 2);
+    halt();
+    expect(told).toMatchObject([{ kind: "error", description: error }]);
+  });
+
+  test("options can be cleared, and what the answer leaves to know is told", async () => {
+    const { c } = tab();
+    answers = {
+      getClaudeExtPluginOptions: [{ id: "notes@acme", options: [] }],
+      saveClaudeExtPluginOptions: [{ ...OK, note: "notes@acme needs \"API token\" to work. Set it again before you use it." }],
+    };
+    c.openOptions("notes@acme");
+    await settle();
+    await c.saveOptions({ team: "red" }, ["apiToken"]);
+    expect(called.at(-1)).toEqual(["saveClaudeExtPluginOptions", "notes@acme", { values: { team: "red" }, clear: ["apiToken"] }]);
+    expect(told).toMatchObject([{ kind: "warning", duration: Infinity }]);
+    expect(told[0]!.description).toContain("Set it again");
   });
 
   test("options are read when asked for; a refused save keeps the form and says why; a saved one names the accounts that did not take it", async () => {
@@ -396,34 +514,59 @@ describe("changes to what is installed", () => {
 /* ── A change that waits ────────────────────────────────────────────────── */
 
 describe("a change the session did not take", () => {
+  /** The overview of the task is read as the window reads it, so the store can say when nothing waits any more. */
+  function watched(waiting: () => number): () => void {
+    __forTest.setApi({ getClaudeExtOverview: async () => overview({ waitingChanges: waiting() }), getClaudeExtJob: async (_s, id) => jobs[id] ?? { state: "running" } });
+    setClaudeExtStreamReady(true);
+    return watchClaudeExtOverview("t1");
+  }
+  const heldNow = () => claudeExtHeldOf(getClaudeExtState(), TASK);
+
   test("a held reload shows the choice and what it would change, not an error; Apply now and From the next session answer it", async () => {
     const impact = { serversAdded: ["plugin:maps:m"], serversRemoved: [], lspToolChange: null };
     for (const mode of ["now", "next-session"] as const) {
+      __forTest.reset();
+      let waiting = 0;
+      const stop = watched(() => waiting);
+      await settle();
       const { c } = tab();
       answers = { reloadClaudeExt: [refusal({ code: "ext-held", error: "held", cacheImpact: impact })], applyClaudeExtChanges: [OK] };
       [called, told] = [[], []];
+      waiting = 1;
       await c.reload();
       expect(told).toEqual([]);
-      const html = view({}, { ui: c.get() });
+      const html = view();
       expect(html).toContain('data-testid="claude-ext-plugins-apply-now"');
       expect(html).toContain('data-testid="claude-ext-plugins-apply-next"');
       expect(html).toContain("Servers it adds: “plugin:maps:m”");
+      waiting = 0;
       await c.apply(mode);
       expect(called.at(-1)).toEqual(["applyClaudeExtChanges", mode]);
-      expect(view({}, { ui: c.get() })).not.toContain("claude-ext-plugins-apply-now");
+      await until("the overview says nothing waits", () => heldNow() === null);
+      expect(view()).not.toContain("claude-ext-plugins-apply-now");
       expect(told.map((t) => t.kind)).toEqual(["success"]);
+      stop();
     }
+  });
+
+  test("what Apply now would cost stays when the overview is read again", async () => {
+    const impact = { serversAdded: [], serversRemoved: ["github"], lspToolChange: null };
+    const { c } = tab();
+    answers = { reloadClaudeExt: [refusal({ code: "ext-held", error: "held", cacheImpact: impact })] };
+    await c.reload();
+    // The overview read after the change counts it; it is another object than the one shown when the change was held.
+    expect(view({}, { overview: overview({ waitingChanges: 1 }) })).toContain("Servers it removes: “github”");
+    expect(view({}, { overview: overview({ waitingChanges: 2 }) })).toContain("Servers it removes: “github”");
   });
 
   test("a change that is held shows the same choice at once; the overview takes over when it is read again", async () => {
     const { c } = tab();
-    seen = overview();
     answers = { enableClaudeExtPlugin: [{ ok: true, waiting: 1, held: true }] };
     await c.act("enable", row());
     expect(told[0]!.description).toContain("Apply now");
-    expect(heldChanges(seen, c.get().held)).toBe(1);
-    expect(heldChanges(overview({ waitingChanges: 3 }), c.get().held)).toBe(3);
-    expect(heldChanges(overview(), c.get().held)).toBe(0);
+    expect(heldChanges(overview(), heldNow())).toBe(1);
+    expect(heldChanges(overview({ waitingChanges: 3 }), heldNow())).toBe(3);
+    expect(heldChanges(overview(), null)).toBe(0);
     expect(heldChanges(null, null)).toBe(0);
   });
 
@@ -433,9 +576,9 @@ describe("a change the session did not take", () => {
     await c.act("enable", row());
     await c.apply("now");
     expect(told.at(-1)).toMatchObject({ kind: "error", description: "Claude is working." });
-    expect(heldChanges(null, c.get().held)).toBe(1);
+    expect(heldChanges(null, heldNow())).toBe(1);
     await c.apply("now");
-    expect(heldChanges(null, c.get().held)).toBe(1);
+    expect(heldChanges(null, heldNow())).toBe(1);
   });
 
   test("a reload that works, one with errors, and one during a turn", async () => {
@@ -495,10 +638,29 @@ describe("what is asked first", () => {
     expect(no.asked).toHaveLength(2);
   });
 
-  test("removing a marketplace says what goes with it, and which declarations stay", () => {
+  test("removing a marketplace says what goes with it, here and in other repositories, and which declarations stay", () => {
     const installed = ["a", "b", "c", "d"].map((n) => row({ id: `${n}@acme`, name: n })).concat(row({ id: "z@other", name: "z", marketplace: "other" }));
-    expect(removeMarketplaceText("acme", installed, true)).toBe("What was installed from it is uninstalled too: “a”, “b”, “c” and 1 more. It is removed from every place this task sees, this repository’s shared settings file included.");
-    expect(removeMarketplaceText("none", installed, false)).toBe("Nothing that is installed comes from it. If a repository declares it too, remove it from a task in that repository.");
+    const away = [
+      { id: "far@acme", marketplace: "acme", scope: "local" as const, folder: "/work/other-repo" },
+      { id: "far@far", marketplace: "far", scope: "project" as const, folder: "" },
+    ];
+    expect(removeMarketplaceText("acme", installed, away, true)).toBe(
+      "Every plugin installed from it is uninstalled too, with its saved options, secrets and data. Here: “a”, “b”, “c” and 1 more. For other repositories: “far” in /work/other-repo. It is removed from every place this task sees, this repository’s shared settings file included.",
+    );
+    // Nothing of it here, but a plugin of another repository: that one is named, never "nothing".
+    const far = removeMarketplaceText("far", installed, away, false);
+    expect(far).toBe("Every plugin installed from it is uninstalled too, with its saved options, secrets and data. For other repositories: “far” in a repository whose folder Claude Code does not name. If a repository declares it too, remove it from a task in that repository.");
+    expect(far).not.toContain("Nothing that is installed");
+    expect(removeMarketplaceText("none", installed, away, false)).toBe("Nothing that is installed comes from it. If a repository declares it too, remove it from a task in that repository.");
+  });
+
+  test("the question about removing a marketplace names the plugins of other repositories that go with it", async () => {
+    const no = asking(false, list({ installed: [], elsewhere: [{ id: "far@acme", marketplace: "acme", scope: "local", folder: "/work/other-repo" }] }));
+    await no.ask.marketplace("remove", "acme");
+    const said = text(no.asked[0]!);
+    expect(said).toContain("“far” in /work/other-repo");
+    expect(said).toContain("saved options, secrets and data");
+    expect(said).not.toContain("Nothing that is installed comes from it");
   });
 
   test("only a list read in the task's folder says that the repository's own settings are changed", async () => {
@@ -563,7 +725,7 @@ function view(read: Partial<ClaudeExtReadState<PluginsResponse>> = {}, over: Par
   return renderToStaticMarkup(
     <PluginsView
       scope={TASK} overview={null} read={{ data: list(), error: null, loading: false, ...read }} ext={getClaudeExtState()}
-      ui={{ dialog: null, held: null, source: "", addError: null }} query="" note={null} onQuery={noop} onReload={noop} onInstall={noop} onAct={noop} onOptions={noop}
+      ui={{ dialog: null, source: "", addError: null }} query="" note={null} onQuery={noop} onReload={noop} onInstall={noop} onAct={noop} onOptions={noop}
       onSource={noop} onAddMarketplace={noop} onMarketplace={noop} onApply={noop} {...over}
     />,
   );
@@ -596,6 +758,36 @@ describe("what the tab draws", () => {
     const html = view({ data: list({ installed: [row(), row({ scope: "project" })] }) });
     expect(html.match(/data-testid="claude-ext-plugins-row-notes@acme"/g)).toHaveLength(2);
     expect(html).toContain("This repository, shared");
+  });
+
+  test("twin rows have controls a reader can tell apart: each name says its place", () => {
+    const html = view({ data: list({ installed: [row(), row({ scope: "project" })] }) });
+    const names = [...html.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]!).filter((n) => /Notes/.test(n));
+    expect(names).toEqual([
+      "Options of Notes (all my projects)", "Update Notes (all my projects)", "Uninstall Notes (all my projects)", "Use Notes (all my projects)",
+      "Options of Notes (shared with the project)", "Update Notes (shared with the project)", "Uninstall Notes (shared with the project)", "Use Notes (shared with the project)",
+    ]);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  test("a plugin installed only for another repository can be found, says so, and can be installed here", () => {
+    const elsewhere = [{ id: "far@acme", marketplace: "acme", scope: "local" as const, folder: "/work/other-repo" }];
+    const html = view({ data: list({ elsewhere }) }, { query: "far" });
+    expect(has(html, "claude-ext-plugins-available-far@acme")).toBe(true);
+    expect(html).toContain("Installed for another repository: /work/other-repo");
+    expect(has(html, "claude-ext-plugins-install-far@acme")).toBe(true);
+    // Listed by the marketplace too: one row, with the same note.
+    const both = view({ data: list({ available: [{ id: "far@acme", name: "Far", marketplace: "acme" }], elsewhere: [...elsewhere, { ...elsewhere[0]!, folder: "" }] }) });
+    expect(both.match(/data-testid="claude-ext-plugins-available-far@acme"/g)).toHaveLength(1);
+    expect(both).toContain("Installed for 2 other repositories");
+    expect(catalogOf(list({ elsewhere: [...elsewhere, elsewhere[0]!] })).map((r) => r.id)).toEqual(["maps@acme", "far@acme"]);
+  });
+
+  test("during a turn, the sentence about when a change applies is true whether or not it may be held", () => {
+    const fresh = view({ data: list({ context: { ...CONTEXT, turnOpen: true, hasConversation: false } }) });
+    expect(fresh).toContain("Claude is working. What you change now applies in this session when its turn ends.");
+    const talking = view({ data: list({ context: { ...CONTEXT, turnOpen: true, hasConversation: true } }) });
+    expect(talking).toContain("unless it changes the tools of this conversation: then you choose when.");
   });
 
   test("a plugin that is installed is not offered again; one that did not load says why", () => {
@@ -651,7 +843,8 @@ describe("what the tab draws", () => {
   });
 
   test("an account has no session to apply anything in", () => {
-    const html = view({ data: list({ context: { ...CONTEXT, project: "account", scopes: ["user"], taskId: null } }) }, { scope: { harness: "h1" }, ui: { dialog: null, held: { seen: null }, source: "", addError: null } });
+    __forTest.seed({ held: new Map([["t1", {}]]) });
+    const html = view({ data: list({ context: { ...CONTEXT, project: "account", scopes: ["user"], taskId: null } }) }, { scope: { harness: "h1" } });
     expect(has(html, "claude-ext-plugins-held")).toBe(false);
     expect(html).toContain("Open this from a task to see what its repository adds.");
   });
@@ -676,6 +869,8 @@ describe("what the tab draws", () => {
 
 describe("the mounted tab", () => {
   let listed: PluginsResponse | Error;
+  /** While set, a read of the list waits for it. */
+  let hold: Promise<void> | null;
   let screen: Screen | null;
   let restore: (() => void)[];
   /** What the dialogs are portaled into. */
@@ -683,7 +878,7 @@ describe("the mounted tab", () => {
   let focused: string[];
 
   beforeEach(() => {
-    [listed, screen, focused] = [list(), null, []];
+    [listed, hold, screen, focused] = [list(), null, null, []];
     [confirms.asked.length, confirms.answer] = [0, true];
     restore = [fakeToasts()];
     // The real `Dialog` and `createPortal` need this much of a page.
@@ -704,6 +899,7 @@ describe("the mounted tab", () => {
       restore.push(() => void (methods[name] = was));
     };
     put("listClaudeExtPlugins", async () => {
+      if (hold) await hold;
       if (listed instanceof Error) throw listed;
       return structuredClone(listed);
     });
@@ -833,6 +1029,33 @@ describe("the mounted tab", () => {
     expect(called).toEqual([]);
     await s.type("claude-ext-plugins-search", "x");
     expect(s.has("claude-ext-plugins-note")).toBe(false);
+  });
+
+  test("a switched row waits, its switch blocked, until the list was read again", async () => {
+    answers = { enableClaudeExtPlugin: [OK] };
+    listed = list({ installed: [row({ enabled: false, actions: ["enable", "options"] })] });
+    const { s } = await open();
+    let release!: () => void;
+    hold = new Promise<void>((resolve) => void (release = resolve));
+    await s.press("claude-ext-plugins-switch-notes@acme");
+    await until("it was switched", () => changes().length === 1 && toasts.length === 1);
+    const switched = () => s.get("claude-ext-plugins-switch-notes@acme");
+    expect(switched().props["aria-disabled"]).toBe(true);
+    expect(switched().props["aria-checked"]).toBe(false);
+    expect(s.text()).toContain("Switching on…");
+    listed = list({ installed: [row({ enabled: true })] });
+    release();
+    await until("the list says it is on", () => switched().props["aria-checked"] === true);
+    expect(switched().props["aria-disabled"]).toBeUndefined();
+    expect(s.text()).not.toContain("Switching on…");
+  });
+
+  test("a plugin installed for another repository is found by the focus of a slash command", async () => {
+    listed = list({ elsewhere: [{ id: "far@acme", marketplace: "acme", scope: "project", folder: "/work/other-repo" }] });
+    const { s } = await open({ kind: "focus", focus: "far" });
+    await until("it is searched for", () => searched(s) === "far");
+    expect(s.has("claude-ext-plugins-available-far@acme")).toBe(true);
+    expect(textOf(s.get("claude-ext-plugins-elsewhere-far@acme"))).toBe("Installed for another repository: /work/other-repo");
   });
 
   test("a focus moves to the plugin's row", async () => {

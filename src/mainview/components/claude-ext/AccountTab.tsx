@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { copyText } from "@/components/handoff/HandoffArtifactChips";
@@ -6,10 +6,19 @@ import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm";
 import { Notice } from "@/components/ui/notice";
 import { api as realApi, ClaudeExtApiError } from "@/lib/api";
-import { isClaudeExtBusy, runClaudeExtAction, useClaudeExt, useClaudeExtRead, type ClaudeExtReadState, type ClaudeExtTabProps } from "@/lib/claude-ext-store";
+import {
+  isClaudeExtBusy,
+  isClaudeExtDeclined,
+  runClaudeExtAction,
+  useClaudeExt,
+  useClaudeExtRead,
+  type ClaudeExtReadState,
+  type ClaudeExtTabProps,
+} from "@/lib/claude-ext-store";
 import { intentConfirm, RESTART_SESSION_NOTE, type IntentConfirm } from "@/lib/claude-ext-view";
 import type { AccountResponse, AccountSignInResponse, AccountSignInState, ExtOk, ExtScope, StatusSection } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
+import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
 import { errorText, failureTitle, freeText, readErrorText, RESTART_KEY, toastFailure, useMountedRef } from "./common.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { accountSummary, hasStackStrip, StackStrip } from "./StackStrip.tsx";
@@ -69,7 +78,10 @@ export interface AccountSignInInput {
 /** The sign-in's state and steps, without what is drawn. */
 export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, api = realApi }: AccountSignInInput) {
   const store = useClaudeExt();
-  const [started, setStarted] = useState<Started | null>(null);
+  /** The addresses of the start made here, and the account's answer as it stood when they came. */
+  const [started, setStarted] = useState<{ addresses: AccountSignInResponse; before: AccountResponse | null } | null>(null);
+  const latest = useRef(read.data);
+  latest.current = read.data;
   const [problem, setProblem] = useState<SignInProblem | null>(null);
   /** What to say when the browser did not open, or may not have. */
   const [openFailed, setOpenFailed] = useState<string | null>(null);
@@ -78,11 +90,24 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
   const [codeSent, setCodeSent] = useState(false);
   const mounted = useMountedRef();
 
+  // The read gives a new answer only when something changed, so a new one came after the start, which the core answers with
+  // "open" from its beginning. One that was sent earlier, or a read that was replaced and ended with nothing, changes nothing.
+  const reread = started !== null && read.data !== started.before;
+  const addresses = useMemo<Started | null>(() => (started ? { ...started.addresses, reread } : null), [started, reread]);
+  const phase = signInPhase(addresses, read);
+
   // Its addresses lead nowhere once it ended, and another sign-in may be opened elsewhere.
-  const ended = started !== null && signInPhase(started, read) !== "open";
+  const ended = addresses !== null && phase !== "open";
   useEffect(() => {
     if (ended) setStarted(null);
   }, [ended]);
+
+  // An error of one of its steps (a code, the start) is old once the sign-in ended well.
+  const phaseBefore = useRef(phase);
+  useEffect(() => {
+    if (phase === "done" && phaseBefore.current !== "done") setProblem(null);
+    phaseBefore.current = phase;
+  }, [phase]);
 
   const starting = isClaudeExtBusy(store, scope, SIGN_IN_KEY);
   const sendingCode = isClaudeExtBusy(store, scope, SIGN_IN_CODE_KEY);
@@ -112,16 +137,18 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
     setCodeError(null);
     setCodeSent(false);
     setOpenFailed(null);
-    let addresses: AccountSignInResponse;
+    let given: AccountSignInResponse;
     try {
-      addresses = await runClaudeExtAction<AccountSignInResponse>({ scope, key: SIGN_IN_KEY, run: () => api.startClaudeExtAccountSignIn(scope) });
+      given = await runClaudeExtAction<AccountSignInResponse>({ scope, key: SIGN_IN_KEY, run: () => api.startClaudeExtAccountSignIn(scope) });
     } catch (e) {
+      if (isClaudeExtDeclined(e)) return;
       return fail("The sign-in was not started", e);
     }
-    const mine: Started = { automaticUrl: addresses.automaticUrl, manualUrl: addresses.manualUrl, reread: false };
-    setStarted(mine);
-    void read.reload().then(() => setStarted((now) => (now === mine ? { ...mine, reread: true } : now)));
-    await openPage(addresses.automaticUrl);
+    setStarted({ addresses: { automaticUrl: given.automaticUrl, manualUrl: given.manualUrl }, before: latest.current });
+    void read.reload();
+    // One that is not opened is shown with the reason, beside the link.
+    const page = webLinkAddress(given.automaticUrl);
+    if ("url" in page) await openPage(page.url);
   }
 
   function setCode(text: string): void {
@@ -140,6 +167,7 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
       setCodeText("");
       setCodeSent(true);
     } catch (e) {
+      if (isClaudeExtDeclined(e)) return;
       if (mounted.current && e instanceof ClaudeExtApiError && e.code === "invalid") setCodeError(errorText(e));
       else fail("The code was not sent", e);
     }
@@ -169,8 +197,8 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
   }, [intent, read.loading]);
 
   return {
-    phase: signInPhase(started, read),
-    addresses: started,
+    phase,
+    addresses,
     problem,
     openFailed,
     code,
@@ -200,6 +228,10 @@ async function copyLink(url: string): Promise<void> {
 function OpenSignIn({ flow }: { flow: AccountSignIn }) {
   const { addresses } = flow;
   const canSend = flow.code.trim() !== "" && !flow.sendingCode;
+  // Claude's addresses: where the browser goes is said beside the button, and one that hides it is not opened or copied.
+  const page = addresses ? webLinkAddress(addresses.automaticUrl) : null;
+  const manual = addresses ? webLinkAddress(addresses.manualUrl) : null;
+  const refused = [...new Set([page, manual].flatMap((link) => (link && "refused" in link ? [link.refused] : [])))];
   return (
     <div data-testid="claude-ext-account-open-sign-in" className="min-w-0 space-y-3 rounded-md border p-3">
       <p role="status" className="text-xs">
@@ -216,15 +248,25 @@ function OpenSignIn({ flow }: { flow: AccountSignIn }) {
               {flow.openFailed}. Try “Open in browser” again, or use the link below.
             </Notice>
           ) : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="outline" data-testid="claude-ext-account-open-browser" onClick={() => void flow.openPage(addresses.automaticUrl)}>
-              <ExternalLink aria-hidden className="size-3.5" />
-              Open in browser
-            </Button>
-            <Button type="button" size="sm" variant="outline" data-testid="claude-ext-account-copy-link" onClick={() => void copyLink(addresses.manualUrl)}>
-              Copy link
-            </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {page && "url" in page ? (
+              <Button type="button" size="sm" variant="outline" data-testid="claude-ext-account-open-browser" onClick={() => void flow.openPage(page.url)}>
+                <ExternalLink aria-hidden className="size-3.5" />
+                Open in browser
+              </Button>
+            ) : null}
+            {manual && "url" in manual ? (
+              <Button type="button" size="sm" variant="outline" data-testid="claude-ext-account-copy-link" onClick={() => void copyLink(addresses.manualUrl)}>
+                Copy link
+              </Button>
+            ) : null}
+            {page && "url" in page ? (
+              <span className="min-w-0 break-all text-2xs" data-testid="claude-ext-account-open-host">
+                Opens <span className="font-mono font-medium text-foreground">{page.host}</span>
+              </span>
+            ) : null}
           </div>
+          {refused.map((why) => <p key={why} role="alert" className="break-words text-2xs text-warning" data-testid="claude-ext-account-link-refused">{why}</p>)}
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">The link also works on another device or in another browser. It ends with a code to paste here.</p>
             <code data-testid="claude-ext-account-link" className="block max-h-20 select-all overflow-y-auto break-all rounded bg-muted px-2 py-1 text-2xs">
@@ -310,7 +352,7 @@ function SignInSection({ data, flow }: { data: AccountResponse | null; flow: Acc
         <OpenSignIn flow={flow} />
       ) : (
         <>
-          {flow.phase === "done" ? (
+          {flow.phase === "done" && !flow.problem ? (
             <p role="status" data-testid="claude-ext-account-sign-in-done" className="text-xs text-success">The sign-in is complete.</p>
           ) : null}
           {flow.phase === "failed" && !flow.problem ? (
@@ -364,7 +406,7 @@ function RestartForSignIn({ taskId }: { taskId: string }) {
       toast.success("The session has ended", { description: "Your next message continues the conversation in a new one." });
     } catch (e) {
       // `ext-busy` says itself that the turn has to end first.
-      toastFailure("The session was not restarted", e);
+      if (!isClaudeExtDeclined(e)) toastFailure("The session was not restarted", e);
     }
   }
   return (
@@ -417,7 +459,7 @@ export function AccountTabView({ scope, overview, read, flow }: AccountTabViewPr
         </Notice>
       ) : null}
       <SignInSection data={data} flow={flow} />
-      {"task" in scope && overview?.restart === "signed-in" ? <RestartForSignIn taskId={scope.task} /> : null}
+      {"task" in scope && overview?.session === "live" && overview.restart === "signed-in" ? <RestartForSignIn taskId={scope.task} /> : null}
       {data && hasStackStrip(data.stack) ? (
         <StackStrip accounts={data.stack.accounts} currentHarnessId={data.harnessId} onChecked={() => void read.reload()} />
       ) : null}

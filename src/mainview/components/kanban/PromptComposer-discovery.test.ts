@@ -97,6 +97,41 @@ describe("discoverAgentCapabilities", () => {
   });
 });
 
+describe("the task of a Claude session with several repositories", () => {
+  test("goes with every request of the discovery, and with none when it is not given", async () => {
+    const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => caps("x")) as typeof api.listAgentCapabilities);
+    spies.push(spy);
+    await discoverAgentCapabilities("claude-code", dirs(3), { task: "t-multi" });
+    expect(spy.mock.calls.map(([o]) => o.task)).toEqual(["t-multi", "t-multi", "t-multi"]);
+    spy.mockClear();
+    await discoverAgentCapabilities("claude-code", dirs(2), { task: null });
+    await discoverAgentCapabilities("claude-code", dirs(1));
+    expect(spy.mock.calls.length).toBe(3);
+    for (const [o] of spy.mock.calls) expect(o).not.toHaveProperty("task");
+  });
+
+  test("useAgentCapabilities sends it, and reads again when it changes for the same folders", async () => {
+    const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => caps("x")) as typeof api.listAgentCapabilities);
+    spies.push(spy);
+    __forTest.reset();
+    const Probe = ({ task }: { task: string | null }) => {
+      useAgentCapabilities("claude-code", dirs(2), { task });
+      return null;
+    };
+    const screen = await mount(createElement(Probe, { task: null }));
+    try {
+      await until("the first read", () => spy.mock.calls.length === 2);
+      expect(spy.mock.calls.map(([o]) => o.task ?? null)).toEqual([null, null]);
+      await screen.render(createElement(Probe, { task: "t-multi" }));
+      await until("the read with the task", () => spy.mock.calls.length === 4);
+      expect(spy.mock.calls.slice(2).map(([o]) => o.task)).toEqual(["t-multi", "t-multi"]);
+    } finally {
+      await screen.unmount();
+      __forTest.reset();
+    }
+  });
+});
+
 describe("a refresh of lists that are shown", () => {
   test("a discovery that could read nothing says so", async () => {
     const spy = spyOn(api, "listAgentCapabilities").mockImplementation((async () => { throw new Error("offline"); }) as typeof api.listAgentCapabilities);

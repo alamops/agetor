@@ -9,8 +9,8 @@
  * with the core, however the core ended.
  */
 
-import { cachedCliVersion, peekCachedCliVersion } from "../agent-status.ts";
-import { answerParkedAsk, liveSdkSessionsView, parkedAsksOf, sdkExtRequest, setSdkExtBusy } from "../claude-sdk-driver.ts";
+import { cachedCliVersionOfThisBinary, peekCachedCliVersion } from "../agent-status.ts";
+import { answerParkedAsk, liveSdkSessionsView, parkedAsksOf, sdkExtRequest, setSdkExtBusy, useSdkSessionForExt } from "../claude-sdk-driver.ts";
 import { isClaudeTrusted } from "../claude-trust.ts";
 import { listAgentCapabilities } from "../commands.ts";
 import { claudeExt as store, harnesses, preferences, tasks } from "../db-async.ts";
@@ -25,6 +25,7 @@ import { makeAccountWrite, makeStackView } from "./account-write.ts";
 import { makeApprovals } from "./approvals.ts";
 import { makeCensus } from "./census.ts";
 import { makeClaudeCli } from "./claude-cli.ts";
+import { dropHarnessServerEdits, recoverServerEdits } from "./server-edit-journal.ts";
 import { makeConfigRead } from "./config-read.ts";
 import { makeContext, type ContextOf } from "./context.ts";
 import { makeHooks, type Hooks } from "./hooks.ts";
@@ -34,7 +35,7 @@ import { makePlugins, type Plugins } from "./plugins.ts";
 import { makePropagate, type Propagate } from "./propagate.ts";
 import { makeRules, type Rules } from "./rules.ts";
 import { makeServers, type Servers } from "./servers.ts";
-import { makeSessions } from "./session.ts";
+import { changesUnderWay, makeSessions, type SessionsWork } from "./session.ts";
 import { makeSettingsEdit } from "./settings-edit.ts";
 import { loadBackup } from "./settings-files.ts";
 import { makeSkills, type Skills } from "./skills.ts";
@@ -73,22 +74,41 @@ export interface ClaudeExt {
   accountOfBackup(backupId: string): string | null;
 }
 
+const getHarness = (id: string): Promise<Harness | null | undefined> => harnesses.getByIdOrKind(id);
+
+/**
+ * The one runner of `claude` commands, built apart from the rest: the boot's recovery of a server edit uses it before anything
+ * else of the manager is built, and an exit waits for the edits of both on it.
+ */
+let cliBuilt: ReturnType<typeof makeClaudeCli> | null = null;
+const sharedCli = (): ReturnType<typeof makeClaudeCli> => (cliBuilt ??= makeClaudeCli());
+
+/** What the core asks of the parts that work in the background; set by `build`. */
+type WorkingParts = { sessions: SessionsWork; servers: Pick<Servers, "signInOpen">; account: Pick<Account, "signInOpen"> };
+let working: WorkingParts | null = null;
+
+/** Test seam: the parts `claudeExtWorking` asks, without building the manager. Null puts back what `build` set, or nothing. */
+export function __setClaudeExtWorkingForTest(parts: WorkingParts | null): void {
+  working = parts;
+}
+
 function build(): ClaudeExt {
   const getTask = (id: string): Promise<Task | null> => tasks.get(id);
-  const getHarness = (id: string): Promise<Harness | null | undefined> => harnesses.getByIdOrKind(id);
   const stackView = makeStackView();
   const accountWrite = makeAccountWrite();
   const config = makeConfigRead();
-  const cli = makeClaudeCli();
+  const cli = sharedCli();
   const asks: DriverView = { parkedAsksOf, answerParkedAsk };
 
   // A child session starts with a launch hold, which needs these two, which ask sessions.
   const approvals = makeApprovals({ config, sessions: () => sessions, getHarness, store, preferences, holdSwitchedOff });
-  const census = makeCensus({ sessions: () => sessions, config, getHarness, preferences });
-  const launchHold = makeLaunchHold({ approvals, census, config, askVersion: cachedCliVersion });
-  const sessions: ExtSessions = makeSessions({
-    driver: { view: liveSdkSessionsView, request: sdkExtRequest, setBusy: setSdkExtBusy },
-    launchHold,
+  // A scheduled check that found something else tells the windows (`notices` is made below, so it is reached when called).
+  const census = makeCensus({ sessions: () => sessions, config, getHarness, preferences, changed: (id) => notices.changed(id) });
+  const launchHold = makeLaunchHold({ approvals, census, config, askVersion: cachedCliVersionOfThisBinary });
+  const sessions: ExtSessions & SessionsWork = makeSessions({
+    driver: { view: liveSdkSessionsView, request: sdkExtRequest, setBusy: setSdkExtBusy, use: useSdkSessionForExt },
+    // A helper session is a launch of Claude like a task's: it waits for the boot's recovery too.
+    launchHold: (a) => holdAfterRecovery(a, launchHold),
     config,
     getTask,
     getHarness,
@@ -132,27 +152,33 @@ function build(): ClaudeExt {
     return { harnessId: harness.id, accounts: (await stackView(harness.id))?.members ?? [harness.id] };
   }
 
+  const servers = makeServers({
+    sessions, approvals, census, notices, config, cli, accountWrite, afterChange, claimServerSwitch, getTask, getHarness, context, dataDir,
+    childOnAccount: sessions.childOnAccount,
+    lockAccount: withAccountConfigLock,
+    isTrusted: isClaudeTrusted,
+  });
+  const account = makeAccount({ sessions, notices, census, getTask, getHarness, stackView, seenServers: (id) => store.seen(id), emailOnDisk });
+  working = { sessions, servers, account };
+
   return {
     context, settings, sessions, approvals, census, notices, propagate, asks, launchHold, accountsOf, closeFolder: cli.closeFolder,
     accountOfBackup: (backupId) => {
       const { target } = loadBackup(dataDir, backupId);
-      return target.kind === "user" ? target.harnessId : null;
+      // A backup of an account's own file belongs to that account as much as one of its stack's.
+      return "harnessId" in target ? target.harnessId : null;
     },
-    servers: makeServers({
-      sessions, approvals, census, notices, config, cli, accountWrite, afterChange, claimServerSwitch, getTask, getHarness, context,
-      childOnAccount: sessions.childOnAccount,
-      isTrusted: isClaudeTrusted,
-    }),
+    servers,
     plugins: makePlugins({
       cli, accountWrite, afterChange, census, sessions, getTask, getHarness, context,
       lockAccount: withAccountConfigLock,
       configRead: config,
       isTrusted: isClaudeTrusted,
     }),
-    skills: makeSkills({ ...settingsTab, accountWrite, listCapabilities: listAgentCapabilities, dataDir }),
+    skills: makeSkills({ ...settingsTab, accountWrite, listCapabilities: listAgentCapabilities, dataDir, during: cli.during }),
     rules: makeRules(settingsTab),
     hooks: makeHooks(settingsTab),
-    account: makeAccount({ sessions, notices, census, getTask, getHarness, stackView, seenServers: (id) => store.seen(id), emailOnDisk }),
+    account,
   };
 }
 
@@ -169,14 +195,98 @@ function behind(what: string, work: () => Promise<unknown>): void {
   });
 }
 
-/** What a Claude process may start (`launch-hold.ts`), for a task's launch. Never throws: what cannot be judged starts no MCP server. */
-export async function claudeExtLaunchHold(a: LaunchHoldInput): Promise<LaunchHold> {
+/**
+ * Something of the manager is under way that an exit of the core would cut short: a request that changes something (a job's
+ * included), a `claude` command or an edit, a request to a session, or a sign-in the user has open (a server's or the
+ * account's). A sign-in nobody finishes ends by its own limit (ten minutes), and with it this. Builds nothing: before the
+ * manager was first used only a recovery at boot can be under way.
+ */
+export function claudeExtWorking(): boolean {
+  if (changesUnderWay() || (cliBuilt?.working() ?? false)) return true;
+  if (!working) return false;
+  return working.sessions.working() || working.servers.signInOpen() || working.account.signInOpen();
+}
+
+/**
+ * The core is about to exit (a quit, `daemon stop`, a hand-off, an idle exit): no edit of a server or a settings file starts
+ * from now on, and the ones under way are waited for, up to `ms`. Only the recovery file covers a crash. Never rejects.
+ */
+export function claudeExtSettled(ms: number): Promise<void> {
+  if (!cliBuilt) return Promise.resolve();
+  return cliBuilt.settle(ms).catch(() => undefined);
+}
+
+let recovering: Promise<void> | null = null;
+/** `recovering` has ended: a launch no longer waits for it. */
+let recovered = false;
+/** How long a launch waits for an interrupted server edit to be finished before it starts strict. */
+let recoveryWaitMs = 10_000;
+
+function setRecovering(p: Promise<void> | null): void {
+  recovering = p;
+  recovered = false;
+  void p?.then(() => {
+    if (recovering === p) recovered = true;
+  }, () => {});
+}
+
+/** Test seam: the boot recovery a launch waits for, and how long it waits. */
+export function __setClaudeExtRecoveryForTest(p: Promise<void> | null, waitMs = 10_000): void {
+  setRecovering(p);
+  recoveryWaitMs = waitMs;
+}
+
+/**
+ * Finishes, at boot, an edit of a server that the last core left halfway (its entry removed and not yet added back): it starts
+ * a `claude` command only when the recovery file says so. Call it once the database is ready; nobody needs to wait for it but a
+ * launch of Claude, which does (`claudeExtLaunchHold`). Never rejects.
+ */
+export function claudeExtRecoverAtBoot(): Promise<void> {
+  // A server put back is news to that account's open tasks: their notices and lists are read again.
+  const p = recovering ?? recoverServerEdits({ dataDir, cli: sharedCli(), getHarness, onRestored: (id) => getClaudeExt().notices.changed(id) }).catch((e: unknown) => {
+    console.warn(`[agetor:claude-ext] recovering an interrupted server edit failed: ${e instanceof Error ? e.name : "unknown error"}`);
+  });
+  if (p !== recovering) setRecovering(p);
+  return p;
+}
+
+/** Whether the boot's recovery has ended, waiting for it at most `recoveryWaitMs`. Rejects when it does. */
+async function recoveryEnded(): Promise<boolean> {
+  const p = recovering;
+  if (!p || recovered) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), recoveryWaitMs);
+  });
   try {
-    return await getClaudeExt().launchHold(a);
+    return await Promise.race([p.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * `hold`, once the boot's recovery has ended. A session started before an interrupted edit was finished would run without that
+ * server. A put-back that hangs (each `claude` command has its own limit, one file after another) does not hold a launch for
+ * minutes: past `recoveryWaitMs` the session starts with no MCP server at all, since a server added back while it starts could
+ * load without having been judged. Recovery itself goes on. Never throws: what cannot be judged starts no MCP server.
+ */
+async function holdAfterRecovery(a: LaunchHoldInput, hold: (a: LaunchHoldInput) => Promise<LaunchHold>): Promise<LaunchHold> {
+  try {
+    if (!(await recoveryEnded())) {
+      console.warn("[agetor:claude-ext] an interrupted server edit is still being finished; this session starts with no MCP server");
+      return { settings: {}, strict: true, pending: [], reason: "error" };
+    }
+    return await hold(a);
   } catch (e) {
     console.warn(`[agetor:claude-ext] the launch hold could not be asked: ${e instanceof Error ? e.name : "unknown error"}`);
     return { settings: {}, strict: true, pending: [], reason: "error" };
   }
+}
+
+/** What a Claude process may start (`launch-hold.ts`), for a task's launch. Never throws: what cannot be judged starts no MCP server. */
+export function claudeExtLaunchHold(a: LaunchHoldInput): Promise<LaunchHold> {
+  return holdAfterRecovery(a, (input) => getClaudeExt().launchHold(input));
 }
 
 /**
@@ -197,9 +307,13 @@ export function claudeExtTaskChanged(taskId: string): void {
   });
 }
 
-/** The driver's `sessionIdle`: no turn is open, or a request with no card came or went. The second must not wait for the first's work. */
+/**
+ * The driver's `sessionIdle`: no turn is open, or a request with no card came or went (a turn may be open then). The second must
+ * not wait for the first's work, and changes wait for no turn: they are caught up only when the session is idle.
+ */
 export function claudeExtSessionIdle(taskId: string): void {
   claudeExtTaskChanged(taskId);
+  if (liveSdkSessionsView().find((s) => s.taskId === taskId)?.turnOpen) return;
   behind("catching up a session", () => getClaudeExt().propagate.sessionIdle(taskId));
 }
 
@@ -244,11 +358,13 @@ export function claudeExtAccountSwitchedOff(harnessId: string): void {
 }
 
 /**
- * An account was removed: ends its helper sessions, a check for duplicate connectors included, and forgets what was kept for it.
- * Call it after the harness row is deleted, or a check that is still under way writes its record back. It waits for a request
- * under way. Never rejects.
+ * An account was removed: ends its helper sessions, a check for duplicate connectors included, and forgets what was kept for it,
+ * the copies of its servers' entries an edit left included. Call it after the harness row is deleted, or a check that is still
+ * under way writes its record back. It waits for a request under way. Never rejects.
  */
 export async function claudeExtForgetHarness(harnessId: string): Promise<void> {
+  // First: they hold secrets, and its configuration, which they belonged to, is gone.
+  dropHarnessServerEdits(dataDir, harnessId);
   try {
     await built?.sessions.closeForHarness(harnessId);
     await store.forgetHarness(harnessId);

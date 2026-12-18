@@ -10,7 +10,8 @@ import { freeText, readErrorText } from "./common.tsx";
 
 /*
  * The accounts of a stack and which of them still need a sign-in. The list itself starts nothing: it says which servers another
- * account of the stack connected and this one never did. "Check" asks one account, which starts a Claude helper for it.
+ * account of the stack connected and this one stores, signs in to through Claude and never connected. "Check" asks one account,
+ * which starts a Claude helper for it.
  */
 
 /**
@@ -61,7 +62,8 @@ export function memberLines(member: Pick<AccountStackMember, "neverConnected">, 
       : [{ tone: "muted", text: "No missing sign-in is known", names: [] }];
   }
   const named = (...statuses: ServerRow["status"][]): string[] => check.servers.filter((s) => statuses.includes(s.status)).map((s) => s.name);
-  const listed = new Set(check.servers.map((s) => s.name));
+  // A server the helper did not load says nothing of its sign-in, as one it does not list.
+  const listed = new Set(check.servers.filter((s) => s.status !== "not-loaded").map((s) => s.name));
   const lines: MemberLine[] = [
     { tone: "warning", text: "Needs a sign-in", names: named("needs-auth") },
     { tone: "danger", text: "Failed to connect", names: named("failed") },

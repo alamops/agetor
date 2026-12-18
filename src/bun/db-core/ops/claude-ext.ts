@@ -1,10 +1,13 @@
 // The Claude extensions ops (docs/plans/claude-mcp-plugins-parity.md, 3.7, 3.12
-// and 3.16, migration 105).
+// and 3.16, migrations 105 and 106).
 //
-// `claude_mcp_approvals` holds the user's answer about one server of one
-// `.mcp.json` file, bound to the fingerprint of the definition they answered
-// about. Nothing here compares fingerprints: a row says what was answered, and
-// `claude-ext/approvals.ts` decides whether the file still matches it.
+// `claude_mcp_approvals` holds the user's answers about the servers of one
+// `.mcp.json` file, one per definition they answered about (its fingerprint).
+// Two worktrees of one repository share the file's key and may run different
+// definitions of a server, so an answer about one definition never replaces an
+// answer about another. Nothing here compares fingerprints: a row says what was
+// answered, and `claude-ext/approvals.ts` picks the row of the definition the
+// file holds now. Rows are never pruned (migration 106 says why).
 // `claude_ext_seen_servers` holds which servers have connected on an account.
 //
 // Every op runs whole inside the database worker. `makeClaudeExtApi` is the typed
@@ -91,8 +94,9 @@ interface SeenDbRow {
 }
 
 export const claudeExtOps = {
-  /** Every answer recorded for these files, by file then name. The keys travel as
-   *  one JSON parameter, so their number never meets SQLite's placeholder limit. */
+  /** Every answer recorded for these files, by file, name and definition (the
+   *  primary key's order). The keys travel as one JSON parameter, so their number
+   *  never meets SQLite's placeholder limit. */
   "claudeExt.approvalsFor": defineOp({
     tx: false,
     run: ({ conn }, fileKeys: string[]): ClaudeMcpApproval[] => {
@@ -102,22 +106,22 @@ export const claudeExtOps = {
         .query<ApprovalDbRow, [string]>(
           `SELECT ${APPROVAL_COLUMNS} FROM claude_mcp_approvals
             WHERE file_key IN (SELECT value FROM json_each(?))
-            ORDER BY file_key, server_name`,
+            ORDER BY file_key, server_name, fingerprint`,
         )
         .all(JSON.stringify(keys))
         .map(toApproval);
     },
   }),
 
-  /** Record the user's answer, replacing any earlier one for the same file and name. */
+  /** Record the user's answer, replacing only an earlier answer about the same
+   *  definition of that server in that file. */
   "claudeExt.setApproval": defineOp({
     tx: false,
     run: ({ conn }, row: ClaudeMcpApproval): void => {
       conn.run(
         `INSERT INTO claude_mcp_approvals (${APPROVAL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (file_key, server_name) DO UPDATE SET
-           fingerprint = excluded.fingerprint, decision = excluded.decision,
-           source = excluded.source, decided_at = excluded.decided_at`,
+         ON CONFLICT (file_key, server_name, fingerprint) DO UPDATE SET
+           decision = excluded.decision, source = excluded.source, decided_at = excluded.decided_at`,
         [
           checkField("fileKey", row.fileKey),
           checkField("serverName", row.serverName),
@@ -132,29 +136,38 @@ export const claudeExtOps = {
 
   /**
    * Record an approval found in Claude's own record, only when there is no answer
-   * for that file and name yet. Returns the row that now stands, which is an
-   * earlier or concurrent answer when there was one: it may be a rejection, or an
-   * approval of another definition, so the caller reads the result and never
-   * assumes its own row was written.
+   * at all for that file and name, about any definition. Claude's record holds a
+   * name and no definition, so it cannot say whether it is about the definition a
+   * person here answered about or another one: believing it next to any answer of
+   * ours could approve a definition that person refused. The cost of not adopting
+   * is one more question; the cost of a wrong adoption is a program started.
+   *
+   * Returns every answer for the file and name after the call, an earlier or
+   * concurrent one included, so the caller reads the result and never assumes
+   * its own row was written.
    */
   "claudeExt.adoptTerminalApproval": defineOp({
     tx: true,
-    run: ({ conn }, row: ClaudeTerminalApproval): ClaudeMcpApproval => {
+    run: ({ conn }, row: ClaudeTerminalApproval): ClaudeMcpApproval[] => {
       const fileKey = checkField("fileKey", row.fileKey);
       const serverName = checkField("serverName", row.serverName);
+      const fingerprint = checkField("fingerprint", row.fingerprint);
+      const decidedAt = checkTime("decidedAt", row.decidedAt);
       // Not INSERT OR IGNORE: that would also swallow a failed CHECK or NOT NULL.
+      // The op is a transaction, so the NOT EXISTS and the insert see one state.
       conn.run(
-        `INSERT INTO claude_mcp_approvals (${APPROVAL_COLUMNS}) VALUES (?, ?, ?, 'approved', 'terminal', ?)
-         ON CONFLICT (file_key, server_name) DO NOTHING`,
-        [fileKey, serverName, checkField("fingerprint", row.fingerprint), checkTime("decidedAt", row.decidedAt)],
+        `INSERT INTO claude_mcp_approvals (${APPROVAL_COLUMNS})
+         SELECT ?, ?, ?, 'approved', 'terminal', ?
+          WHERE NOT EXISTS (SELECT 1 FROM claude_mcp_approvals WHERE file_key = ? AND server_name = ?)`,
+        [fileKey, serverName, fingerprint, decidedAt, fileKey, serverName],
       );
       const stored = conn
         .query<ApprovalDbRow, [string, string]>(
-          `SELECT ${APPROVAL_COLUMNS} FROM claude_mcp_approvals WHERE file_key = ? AND server_name = ?`,
+          `SELECT ${APPROVAL_COLUMNS} FROM claude_mcp_approvals WHERE file_key = ? AND server_name = ? ORDER BY fingerprint`,
         )
-        .get(fileKey, serverName);
-      if (!stored) throw new Error("claudeExt: the approval is missing right after its insert");
-      return toApproval(stored);
+        .all(fileKey, serverName);
+      if (stored.length === 0) throw new Error("claudeExt: the approval is missing right after its insert");
+      return stored.map(toApproval);
     },
   }),
 

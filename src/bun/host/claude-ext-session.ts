@@ -12,13 +12,12 @@
 //
 // Wired by `host/main.ts`, the only place that loads this file (and with it the SDK).
 
-import { query as sdkQuery, type Query, type SDKUserMessage, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import { query as sdkQuery, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { scrubSecrets, type ClaudeExtOp, type ClaudeExtOpError, type LaunchHoldReason } from "../../shared/claude-ext.ts";
 import { createClaudeExtState, runClaudeExtOp, type ClaudeExtState } from "./claude-ext-ops.ts";
-import { spawnThroughCore } from "./claude-usage.ts";
+import { spawnThroughCore, type OwnSpawnedProcess } from "./claude-usage.ts";
 import { ExtOpError } from "./mode.ts";
 import { errText } from "./pipe-mode.ts";
-import { killOwnChild } from "./process-tree.ts";
 import { isClaudeExtOp } from "./protocol.ts";
 
 /** The first line on stdin. */
@@ -121,7 +120,7 @@ class PromptlessSession {
   private readonly state: ClaudeExtState;
   private readonly abort = new AbortController();
   private q: Query | null = null;
-  private claude: SpawnedProcess | null = null;
+  private claude: OwnSpawnedProcess | null = null;
   private claudeExited: Promise<void> = Promise.resolve();
   /** Why there is no session to ask; null while there is one. */
   private goneReason: string | null = null;
@@ -204,12 +203,12 @@ class PromptlessSession {
     return new ExtOpError("no-session", scrubSecrets(this.goneReason ?? "the session has ended", []));
   }
 
-  /** Close Claude's stdin and wait for it to leave; one that does not is ended. */
+  /** Close Claude's stdin and wait for it to leave; one that does not is ended, with what it started. */
   async close(): Promise<void> {
     this.goneReason ??= "the session was closed";
     this.q?.close();
     if (!(await settlesWithin(CLOSE_WAIT_MS, this.claudeExited)) && this.claude) {
-      killOwnChild(this.claude);
+      await this.claude.end();
       await this.claudeExited;
     }
     this.abort.abort();

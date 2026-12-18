@@ -273,6 +273,19 @@ describe("the notice table (§7.5)", () => {
     });
   }
 
+  for (const reason of [undefined, "switched-off"] as const) {
+    test(`a launch the account's own arguments made strict (${reason ?? "no reason"}): no notice, no restart to load, and approving cannot connect at once`, async () => {
+      const w = world();
+      w.session!.caps.launch = { disabledMcpjsonServers: [], deniedMcpServers: [], strict: true, ...(reason ? { reason } : {}) };
+      w.session!.caps.held = ["srv"];
+      w.chain = [entry("fresh", "pending-new"), entry("srv", "approved", { entry: "not a definition" })];
+      await w.note([]);
+      const o = await w.view();
+      expect([o.strict, o.restart, o.holdOff]).toEqual([null, null, reason === "switched-off"]);
+      expect(o.pending.map((p) => [p.name, p.liveConnect])).toEqual(reason === "switched-off" ? [] : [["fresh", false]]);
+    });
+  }
+
   test("a host of an older build cannot answer: only that is said", async () => {
     const w = world();
     w.chain = [entry("fresh", "pending-new")];
@@ -418,16 +431,53 @@ describe("why a restart is offered", () => {
     });
   }
 
-  test("a sign-in to the account: signed-in, until the next launch; a server that should not run comes first", async () => {
+  test("a sign-in to the account: signed-in until the next launch, before any other reason, so the account still offers the restart", async () => {
     const w = world();
     w.n.setRestart("t", "signed-in");
     expect((await w.view()).restart).toBe("signed-in");
     w.chain = [entry("srv", "rejected")];
+    w.duplicate = true;
+    await w.note([row("srv", "connected", "project"), row("Docs", "connected", "claudeai")]);
+    expect((await w.view()).restart).toBe("signed-in");
+    w.n.sessionLaunched("t");
     await w.note([row("srv", "connected", "project")]);
     expect((await w.view()).restart).toBe("stale-server");
     w.chain = [];
     w.n.sessionLaunched("t");
     expect((await w.view()).restart).toBeNull();
+  });
+
+  test("a duplicate's restart goes when a status read no longer finds one: the connector gone, or the plugin's server running", async () => {
+    const w = world();
+    w.duplicate = true;
+    await w.note([row("Docs", "connected", "claudeai")]);
+    expect((await w.view()).restart).toBe("duplicate-found");
+    w.duplicate = false;
+    await w.note([]);
+    expect((await w.view()).restart).toBeNull();
+    // A check that fails says nothing either way.
+    w.duplicate = true;
+    await w.note([row("Docs", "connected", "claudeai")]);
+    w.duplicateFails = true;
+    await w.note([row("Docs", "connected", "claudeai")]);
+    expect((await w.view()).restart).toBe("duplicate-found");
+  });
+
+  test("a connector picked or taken back on the account: a session that offers a restart for a duplicate reads its status again", async () => {
+    const w = world();
+    w.duplicate = true;
+    await w.note([row("Docs", "connected", "claudeai")]);
+    w.session!.calls.length = 0;
+    w.duplicate = false;
+    w.n.changed("acc");
+    await until("the status is read again", () => w.session!.calls.includes("status"));
+    await until("the restart is no longer offered", () => w.events.some((e) => "taskId" in e && e.taskId === "t"));
+    expect((await w.view()).restart).toBeNull();
+    // Nothing is read for a session with nothing to take back.
+    w.session!.calls.length = 0;
+    w.n.changed("acc");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(w.session!.calls).toEqual([]);
   });
 
   test("a duplicate is each running session's own matter: a second one hears of it, and the first one after a core restart", async () => {

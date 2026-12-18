@@ -17,21 +17,32 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { disclaimEnabled, getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
 import {
+  CLAUDE_DIR_SCRIPT_FOR_TESTS,
+  checkClaudeDirFile,
+  claudeDirStat,
+  noFollowMove,
   copyTreeIntoTaskDir,
+  readClaudeDirFile,
   readTaskDirFile,
+  removeClaudeDirFile,
+  taskDirOwners,
   resolveAtPathsInTaskDir,
   taskDirExists,
   taskDirIsSymlink,
   taskDirRealpath,
+  writeClaudeDirFile,
   writeTaskDirFileAtomic,
+  WRITE_SCRIPT_FOR_TESTS,
 } from "./task-dir-fs.ts";
 
 let root: string;
@@ -532,6 +543,252 @@ for (const mode of ["in-process", "disclaimed"] as const) {
     });
   });
 }
+
+for (const mode of ["in-process", "disclaimed"] as const) {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)(`a folder's own .claude (${mode})`, () => {
+    const NAME = "settings.local.json";
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("read, write and remove a file of the real .claude folder, which a write makes when it is missing", async () => {
+      useMode(mode);
+      const d = freshDir("cd");
+      expect(await readClaudeDirFile(d, NAME, 1024)).toEqual({ kind: "missing" });
+      expect(await checkClaudeDirFile(d, NAME)).toEqual({ kind: "missing" });
+      expect(await writeClaudeDirFile(d, NAME, "{}\n")).toEqual({ kind: "ok", text: "" });
+      expect(readFileSync(path.join(d, ".claude", NAME), "utf8")).toBe("{}\n");
+      expect(await readClaudeDirFile(d, NAME, 1024)).toEqual({ kind: "ok", text: "{}\n" });
+      expect(await readClaudeDirFile(d, NAME, 2)).toMatchObject({ kind: "error" });
+      chmodSync(path.join(d, ".claude", NAME), 0o600);
+      await writeClaudeDirFile(d, NAME, "{\"a\": 1}\n");
+      expect(statSync(path.join(d, ".claude", NAME)).mode & 0o777).toBe(0o600);
+      expect(await removeClaudeDirFile(d, NAME)).toEqual({ kind: "ok", text: "" });
+      expect(existsSync(path.join(d, ".claude", NAME))).toBe(false);
+      expect(await removeClaudeDirFile(d, NAME)).toEqual({ kind: "ok", text: "" });
+      expect(readdirSync(path.join(d, ".claude"))).toEqual([]);
+    });
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a .claude or a file that is a link is refused by every operation, and nothing behind it changes", async () => {
+      useMode(mode);
+      const elsewhere = freshDir("elsewhere");
+      writeFileSync(path.join(elsewhere, NAME), "theirs");
+      const linkedDir = freshDir("cd-link");
+      symlinkSync(elsewhere, path.join(linkedDir, ".claude"));
+      const linkedFile = freshDir("cd-file");
+      mkdirSync(path.join(linkedFile, ".claude"));
+      symlinkSync(path.join(elsewhere, NAME), path.join(linkedFile, ".claude", NAME));
+      for (const d of [linkedDir, linkedFile]) {
+        expect(await readClaudeDirFile(d, NAME, 1024)).toEqual({ kind: "link" });
+        expect(await checkClaudeDirFile(d, NAME)).toEqual({ kind: "link" });
+        expect(await writeClaudeDirFile(d, NAME, "ours")).toEqual({ kind: "link" });
+        expect(await removeClaudeDirFile(d, NAME)).toEqual({ kind: "link" });
+      }
+      expect(readFileSync(path.join(elsewhere, NAME), "utf8")).toBe("theirs");
+      expect(readdirSync(elsewhere)).toEqual([NAME]);
+    });
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a folder reached through a link is fine: only .claude itself must be the folder's own", async () => {
+      useMode(mode);
+      const d = freshDir("cd-real");
+      const via = path.join(freshDir("cd-via"), "via");
+      symlinkSync(d, via);
+      expect(await writeClaudeDirFile(via, NAME, "x")).toEqual({ kind: "ok", text: "" });
+      expect(readFileSync(path.join(d, ".claude", NAME), "utf8")).toBe("x");
+    });
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a .claude that is a file, a target that is a folder, a missing folder and a bad name are errors or missing", async () => {
+      useMode(mode);
+      const asFile = freshDir("cd-asfile");
+      writeFileSync(path.join(asFile, ".claude"), "x");
+      expect(await writeClaudeDirFile(asFile, NAME, "y")).toMatchObject({ kind: "error" });
+      const asDir = freshDir("cd-asdir");
+      mkdirSync(path.join(asDir, ".claude", NAME), { recursive: true });
+      expect(await writeClaudeDirFile(asDir, NAME, "y")).toMatchObject({ kind: "error" });
+      expect(await readClaudeDirFile(asDir, NAME, 1024)).toMatchObject({ kind: "error" });
+      expect(await readClaudeDirFile(path.join(asDir, "gone"), NAME, 1024)).toEqual({ kind: "missing" });
+      for (const bad of ["", "..", "a/b"]) expect(await writeClaudeDirFile(asDir, bad, "y")).toMatchObject({ kind: "error", message: "invalid path" });
+    });
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("owners: the folder's, and its .git and .claude entries, null for one that is not there", async () => {
+      useMode(mode);
+      const d = freshDir("own");
+      const me = process.getuid!();
+      expect(await taskDirOwners(d)).toEqual({ root: me, git: null, claude: null });
+      mkdirSync(path.join(d, ".git"));
+      symlinkSync(d, path.join(d, ".claude"));
+      expect(await taskDirOwners(d)).toEqual({ root: me, git: me, claude: me });
+      expect(await taskDirOwners(path.join(d, "gone"))).toBeNull();
+    });
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a byte order mark is read as it is in the file", async () => {
+      useMode(mode);
+      const d = freshDir("bom");
+      mkdirSync(path.join(d, ".claude"));
+      const text = '\uFEFF{"model": "x"}\n';
+      writeFileSync(path.join(d, ".claude", NAME), text);
+      expect(await readClaudeDirFile(d, NAME, 1024)).toEqual({ kind: "ok", text });
+      expect(await readTaskDirFile(path.join(d, ".claude", NAME), 1024)).toEqual({ kind: "ok", text });
+    });
+
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a read of a folder says it is one, apart from other errors", async () => {
+      useMode(mode);
+      const d = freshDir("isdir");
+      mkdirSync(path.join(d, "x.json"));
+      expect(await readTaskDirFile(path.join(d, "x.json"), 1024)).toMatchObject({ kind: "error", folder: true });
+      expect(await readTaskDirFile(path.join(d, "missing.json"), 1024)).toEqual({ kind: "missing" });
+      writeFileSync(path.join(d, "big.json"), "12345");
+      expect(await readTaskDirFile(path.join(d, "big.json"), 2)).not.toHaveProperty("folder");
+    });
+  });
+}
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the .claude script's stat", () => {
+  const GNU_STAT = ["/opt/homebrew/bin/gstat", "/usr/bin/stat"].find((p) => p !== "/usr/bin/stat" || process.platform === "linux");
+  const gnu = GNU_STAT !== undefined && existsSync(GNU_STAT) ? GNU_STAT : null;
+  const NAME = "settings.local.json";
+
+  /** The script as `claudeDirOp` runs it, with `stat` given. */
+  function run(folder: string, op: "r" | "w", extra: string, stat: string[], stdin = "", mv: string[] = noFollowMove()): string {
+    const r = Bun.spawnSync(["/bin/sh", "-c", CLAUDE_DIR_SCRIPT_FOR_TESTS, "sh", folder, NAME, op, extra, ...stat, ...mv], {
+      stdin: Buffer.from(stdin),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return r.stdout.toString();
+  }
+
+  test("BSD's on macOS, GNU's on Linux, where /bin/stat stands in for a missing /usr/bin/stat", () => {
+    expect(claudeDirStat("darwin")).toEqual(["/usr/bin/stat", "-f", "%Lp %z %HT"]);
+    expect(claudeDirStat("linux", () => true)).toEqual(["/usr/bin/stat", "-c", "%a %s %F"]);
+    expect(claudeDirStat("linux", (p) => p !== "/usr/bin/stat")).toEqual(["/bin/stat", "-c", "%a %s %F"]);
+  });
+
+  test.skipIf(gnu === null)("with GNU's, a write keeps a 0600 file's mode and a read its size limit", () => {
+    const stat = [gnu!, "-c", "%a %s %F"];
+    const d = freshDir("gnu");
+    mkdirSync(path.join(d, ".claude"));
+    const file = path.join(d, ".claude", NAME);
+    writeFileSync(file, "{}\n");
+    chmodSync(file, 0o600);
+    expect(run(d, "w", `${NAME}.tmp.1`, stat, '{"a": 1}\n')).toBe("O\n");
+    expect([readFileSync(file, "utf8"), statSync(file).mode & 0o777]).toEqual(['{"a": 1}\n', 0o600]);
+    expect(run(d, "r", "1024", stat)).toBe('O\n{"a": 1}\n');
+    expect(run(d, "r", "3", stat)).toStartWith("E\nfile is 9 bytes");
+    writeFileSync(file, "");
+    expect(run(d, "r", "1024", stat)).toBe("O\n");
+  });
+
+  test("a folder put in the file's place before the move takes nothing in, and the write says it failed", () => {
+    // A `stat` that makes the folder: it runs after the script's own check and before the move.
+    const swap = path.join(root, "swap-stat.sh");
+    writeFileSync(swap, '#!/bin/sh\n/bin/mkdir -- "$4"\nexit 1\n', { mode: 0o755 });
+    const d = freshDir("swap");
+    expect(run(d, "w", `${NAME}.tmp.2`, [swap, "-f", "x"], "{}\n")).toBe("E\nis a directory\n");
+    expect(readdirSync(path.join(d, ".claude", NAME))).toEqual([]);
+    expect(readdirSync(path.join(d, ".claude"))).toEqual([NAME]);
+  });
+});
+
+/**
+ * Runs a write script whose content is held back until `swap` has run: the script has made its temp file and checked the target
+ * by then, so `swap` lands between the check and the move, as a program racing the write would.
+ */
+async function racedWrite(argv: string[], temp: string, swap: () => void): Promise<{ code: number; stdout: string; stderr: string }> {
+  const p = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  while (!existsSync(temp) && p.exitCode === null) await Bun.sleep(2);
+  swap();
+  await p.stdin.write("{\"a\": 1}\n");
+  await p.stdin.end();
+  const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code, stdout, stderr };
+}
+
+/** A folder whose last change is long past, so that a file moved in and out again shows in its time. */
+function untouchedFolder(name: string): { dir: string; touched: () => boolean } {
+  const dir = path.join(root, name);
+  mkdirSync(dir);
+  const past = new Date(2_000_000_000);
+  utimesSync(dir, past, past);
+  return { dir, touched: () => statSync(dir).mtimeMs !== past.getTime() };
+}
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a link to a folder put in the file's place during a write", () => {
+  test("noFollowMove: BSD's -h on macOS, GNU's -T on Linux, where /usr/bin/mv stands in for a missing /bin/mv", () => {
+    expect(noFollowMove("darwin")).toEqual(["/bin/mv", "-h"]);
+    expect(noFollowMove("linux", () => true)).toEqual(["/bin/mv", "-T"]);
+    expect(noFollowMove("linux", (p) => p !== "/bin/mv")).toEqual(["/usr/bin/mv", "-T"]);
+  });
+
+  test("the atomic write takes nothing into the link's folder, leaves no temp file and fails", async () => {
+    const d = freshDir("raced-write");
+    const outside = untouchedFolder("raced-write-outside");
+    const target = path.join(d, "settings.json");
+    writeFileSync(target, "{}\n");
+    const temp = `${target}.tmp.1`;
+    const r = await racedWrite(["/bin/sh", "-c", WRITE_SCRIPT_FOR_TESTS, "sh", target, temp, "", ...noFollowMove()], temp, () => {
+      rmSync(target);
+      symlinkSync(outside.dir, target);
+    });
+    expect([r.code, r.stderr]).toEqual([14, "is a directory\n"]);
+    expect(outside.touched()).toBe(false);
+    expect(readdirSync(outside.dir)).toEqual([]);
+    expect(readdirSync(d)).toEqual(["settings.json"]);
+  });
+
+  test("the .claude write refuses it as a link, takes nothing into its folder and leaves no temp file", async () => {
+    const d = freshDir("raced-claude");
+    const outside = untouchedFolder("raced-claude-outside");
+    const name = "settings.local.json";
+    mkdirSync(path.join(d, ".claude"));
+    writeFileSync(path.join(d, ".claude", name), "{}\n");
+    const temp = `${name}.tmp.1`;
+    const argv = ["/bin/sh", "-c", CLAUDE_DIR_SCRIPT_FOR_TESTS, "sh", d, name, "w", temp, ...claudeDirStat(), ...noFollowMove()];
+    const r = await racedWrite(argv, path.join(d, ".claude", temp), () => {
+      rmSync(path.join(d, ".claude", name));
+      symlinkSync(outside.dir, path.join(d, ".claude", name));
+    });
+    expect(r.stdout).toBe("L\n");
+    expect(outside.touched()).toBe(false);
+    expect(readdirSync(path.join(d, ".claude"))).toEqual([name]);
+  });
+
+  const GNU_MV = process.platform === "linux" ? "/bin/mv" : "/opt/homebrew/bin/gmv";
+  const movers: [string, string][] = [noFollowMove(), ...(process.platform !== "linux" && existsSync(GNU_MV) ? [[GNU_MV, "-T"] as [string, string]] : [])];
+  for (const [mv, flag] of movers) {
+    test(`with ${mv} ${flag}, a link put there after the last check is replaced by the file; its folder is never entered`, () => {
+      const d = freshDir("late-link");
+      const outside = untouchedFolder(`late-link-outside-${path.basename(mv)}`);
+      const name = "settings.local.json";
+      mkdirSync(path.join(d, ".claude"));
+      // An `mv` that puts the link in place first: nothing can come later than that.
+      const late = path.join(root, `late-link-${path.basename(mv)}.sh`);
+      writeFileSync(late, `#!/bin/sh\n/bin/ln -s '${outside.dir}' '${path.join(d, ".claude", name)}'\nexec '${mv}' "$@"\n`, { mode: 0o755 });
+      const r = Bun.spawnSync(["/bin/sh", "-c", CLAUDE_DIR_SCRIPT_FOR_TESTS, "sh", d, name, "w", `${name}.tmp.1`, ...claudeDirStat(), late, flag], {
+        stdin: Buffer.from("{}\n"),
+        stdout: "pipe",
+      });
+      expect(r.stdout.toString()).toBe("O\n");
+      expect(outside.touched()).toBe(false);
+      expect(statSync(path.join(d, ".claude", name)).isFile()).toBe(true);
+      expect(readdirSync(path.join(d, ".claude"))).toEqual([name]);
+    });
+
+    test(`with ${mv} ${flag}, a folder put there after the last check keeps nothing of the write, which fails`, () => {
+      const d = freshDir("late-folder");
+      const name = "settings.local.json";
+      mkdirSync(path.join(d, ".claude"));
+      const late = path.join(root, `late-folder-${path.basename(mv)}.sh`);
+      writeFileSync(late, `#!/bin/sh\n/bin/mkdir '${path.join(d, ".claude", name)}'\nexec '${mv}' "$@"\n`, { mode: 0o755 });
+      const r = Bun.spawnSync(["/bin/sh", "-c", CLAUDE_DIR_SCRIPT_FOR_TESTS, "sh", d, name, "w", `${name}.tmp.1`, ...claudeDirStat(), late, flag], {
+        stdin: Buffer.from("{}\n"),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      // GNU's -T refuses the folder; BSD's -h moves the file into it, and the script takes it out again.
+      expect(r.stdout.toString()).toBe(flag === "-T" ? "E\ncannot replace the file\n" : "E\nis a directory\n");
+      expect(readdirSync(path.join(d, ".claude", name))).toEqual([]);
+      expect(readdirSync(path.join(d, ".claude"))).toEqual([name]);
+    });
+  }
+});
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("task-dir-fs (disclaimed, helper failure)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a missing helper fails safe: resolve null, exists false, read error, write throws", async () => {

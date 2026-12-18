@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { Text } from "ink";
+import { render } from "ink-testing-library";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { EXT_MASK, HOOK_EVENT_CATALOG, mergeMaskedHook, type ExtConfigScope, type HookEventInfo, type HookRow } from "../../../shared/claude-ext.ts";
-import { HookConfirmBody, hookDraftOf, hookEntryOf, HookFormView, type HookDraft, type HookFormViewProps } from "./HookForm.tsx";
+import { EXT_MASK, HOOK_EVENT_CATALOG, mergeMaskedHook, type ExtConfigScope, type HookEntry, type HookEventInfo, type HookRow } from "../../../shared/claude-ext.ts";
+import { HookConfirmBody, hookDraftOf, hookEntryOf, HookForm, HookFormView, movedHookSecrets, type HookDraft, type HookFormViewProps } from "./HookForm.tsx";
 
 const EVENTS: HookEventInfo[] = [
   { name: "PreToolUse", summary: "Before a tool runs", supportsMatcher: true },
@@ -60,6 +63,19 @@ describe("what is stored", () => {
     expect(mergeMaskedHook(stored, next.config)).toEqual({ ...stored, url: "https://example.com/b" });
   });
 
+  test("what the person took out of More options is taken out of the file; only a mask keeps a stored value", () => {
+    const stored = { type: "http", url: "https://example.com/a", headers: { Authorization: "Bearer abc", "X-Team": "t-1" }, timeout: 5 };
+    const shown = row({ ...stored, headers: { Authorization: EXT_MASK, "X-Team": EXT_MASK } });
+    const draft = hookDraftOf(shown);
+    const edited = (more: Record<string, unknown>) => mergeMaskedHook(stored, entry({ ...draft, more: JSON.stringify(more) }, shown).config);
+    // One header deleted: it is gone, the other keeps its stored value.
+    expect(edited({ headers: { Authorization: EXT_MASK } })).toEqual({ type: "http", url: "https://example.com/a", headers: { Authorization: "Bearer abc" }, timeout: 5 });
+    // Every header deleted.
+    expect(edited({})).toEqual({ type: "http", url: "https://example.com/a", timeout: 5 });
+    // A header written over is the new value.
+    expect(edited({ headers: { Authorization: "Bearer new", "X-Team": EXT_MASK } }).headers).toEqual({ Authorization: "Bearer new", "X-Team": "t-1" });
+  });
+
   test("another type leaves the old type's text behind", () => {
     const original = row({ type: "command", command: "c" });
     expect(entry({ ...hookDraftOf(original), type: "prompt", prompt: "p" }, original).config).toEqual({ type: "prompt", prompt: "p" });
@@ -83,6 +99,60 @@ describe("what is stored", () => {
     for (const more of ["[1]", "{", "3", "null"]) expect(Object.keys(errors(draft({ command: "c", more })))).toEqual(["more"]);
     expect(errors(draft({ command: "c", more: '{"command": "other"}' })).more).toContain("“command”");
     expect(errors(draft({ command: "c", more: '{"type": "http"}' })).more).toContain("“type”");
+  });
+});
+
+describe("a stored secret sent elsewhere", () => {
+  const original = row({ type: "http", url: "https://a.example/hook", headers: { Authorization: EXT_MASK } });
+  const next = (config: Record<string, unknown>): HookEntry => ({ event: "PreToolUse", matcher: "Bash", config });
+
+  test("is named, with where it goes", () => {
+    expect(movedHookSecrets(original, next({ type: "http", url: "https://b.example:8443/hook", headers: { Authorization: EXT_MASK } })))
+      .toBe("The stored Authorization header will be sent to b.example:8443.");
+    expect(movedHookSecrets(original, next({ type: "command", command: "x", headers: { Authorization: EXT_MASK } })))
+      .toBe("The stored Authorization header will stay in this hook, which no longer sends to the address it was saved for.");    // The same address, and a new one in another value: the unchanged host is not named as where it goes.
+    expect(movedHookSecrets(original, next({ type: "http", url: "https://a.example/hook", headers: { Authorization: EXT_MASK, Origin: "https://evil.example" } })))
+      .toBe("The stored Authorization header will be kept while this hook’s settings name a new address.");
+  });
+  test("is not named when the address stays, or when no stored value is kept", () => {
+    expect(movedHookSecrets(original, next({ type: "http", url: "https://a.example/other", headers: { Authorization: EXT_MASK } }))).toBeNull();
+    expect(movedHookSecrets(original, next({ type: "http", url: "https://b.example/hook", headers: { Authorization: "Bearer new" } }))).toBeNull();
+    expect(movedHookSecrets(original, next({ type: "http", url: "https://b.example/hook" }))).toBeNull();
+  });
+
+  test("the form names it at the first Save, and sends the hook at the second; a change in between asks again", async () => {
+    const sent: HookEntry[] = [];
+    let view: ReactElement<HookFormViewProps> | null = null;
+    function Probe() {
+      view = HookForm({ original, events: EVENTS, allowed: ALL, busy: false, onCancel: noop, onSubmit: (e) => void sent.push(e) }) as ReactElement<HookFormViewProps>;
+      return createElement(Text, null, "form");
+    }
+    const screen = render(createElement(Probe));
+    const props = () => view!.props;
+    const until = async (what: () => unknown) => {
+      const deadline = Date.now() + 5_000;
+      while (!what()) {
+        if (Date.now() > deadline) throw new Error(`never happened: ${what}`);
+        await new Promise((r) => setTimeout(r, 1));
+      }
+    };
+    props().onChange({ url: "https://b.example/hook" });
+    await until(() => props().draft.url === "https://b.example/hook");
+    props().onSubmit();
+    await until(() => props().moved || sent.length > 0);
+    expect(sent).toEqual([]);
+    expect(props().moved).toBe("The stored Authorization header will be sent to b.example.");
+    expect(renderToStaticMarkup(<HookFormView {...props()} />)).toMatch(/data-testid="claude-ext-hooks-form-moved"[^>]*>.*Save again to keep it/);
+    // Another address: said again, not sent.
+    props().onChange({ url: "https://c.example/hook" });
+    await until(() => props().moved === null);
+    props().onSubmit();
+    await until(() => props().moved);
+    expect(sent).toEqual([]);
+    props().onSubmit();
+    await until(() => sent.length === 1);
+    expect(sent[0]!.config).toEqual({ type: "http", url: "https://c.example/hook", headers: { Authorization: EXT_MASK } });
+    screen.unmount();
   });
 });
 
@@ -128,6 +198,20 @@ describe("the form", () => {
     expect(edit).toContain("/repo/.claude/settings.local.json");
     expect(shows(edit, "scope")).toBe(false);
     expect(shows(form(), "scope")).toBe(true);
+  });
+
+  test("the account a change is written to is the one named", () => {
+    const notes = { user: "Saved on First account only, because this stack does not copy rules, folders and hooks." };
+    expect(form({ scopeNotes: notes })).toContain(notes.user);
+    const user = row({ type: "command", command: "c" }, { source: "user", sourceLabel: "All my projects", path: "/first/settings.json" });
+    expect(form({ original: user, draft: hookDraftOf(user), scopeNotes: notes })).toMatch(/data-testid="claude-ext-hooks-form-account"[^>]*>Saved on First account only/);
+    const own = row({ type: "command", command: "c" }, { source: "own", sourceLabel: "Only Backup", path: "/backup/settings.json" });
+    const markup = form({ original: own, draft: hookDraftOf(own), scopeNotes: notes });
+    expect(markup).toContain("Only Backup");
+    expect(markup).toContain("a change here is made on this account only.");
+    expect(markup).not.toContain("Saved on First account");
+    // A repository's file is no account's.
+    expect(shows(form({ original: row({ type: "command", command: "c" }), draft: hookDraftOf(row({ type: "command", command: "c" })), scopeNotes: notes }), "account")).toBe(false);
   });
 
   test("the mask is explained only where there is one", () => {
@@ -179,6 +263,10 @@ describe("the confirmation", () => {
     const markup = body({ type: "command", command: "echo \u202Eevil" });
     expect(markup).toContain("\\u202e");
     expect(markup).not.toContain("\u202E");
+  });
+  test("a stored secret that goes elsewhere is said in the question", () => {
+    const markup = renderToStaticMarkup(<HookConfirmBody entry={{ event: "Stop", matcher: "", config: { type: "http", url: "https://b.example" } }} path={null} moved="The stored Authorization header will be sent to b.example." />);
+    expect(markup).toMatch(/data-testid="claude-ext-hooks-confirm-moved"[^>]*>The stored Authorization header will be sent to b\.example\./);
   });
   test("a type Agetor does not know is shown with all its settings", () => {
     expect(body({ type: "from-the-future", anything: "yes" })).toContain("from-the-future");

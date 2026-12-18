@@ -491,6 +491,37 @@ describe("MCP sign-in (F14)", () => {
   });
 });
 
+describe("which definition a finished MCP sign-in connects (not measured: a knob)", () => {
+  const next = { type: "http", url: "https://needs-auth.example.invalid/next" };
+  for (const [knob, wanted] of [[undefined, "https://needs-auth.example.invalid/mcp"], ["old", "https://needs-auth.example.invalid/mcp"], ["current", next.url]] as const) {
+    t(`${knob ?? "by default"}: the definition changed while the sign-in was open, and ${wanted.endsWith("/next") ? "the one the files give now" : "the one it was started for"} connects`, async () => {
+      const d = dirs();
+      mcpJson(d.cwd, { locked: remote("needs-auth.example.invalid") });
+      const s = session(d, { ext: { authDoneMs: 150 }, ...(knob === undefined ? {} : { extraEnv: { CLAUDE_STUB_EXT_AUTH_CONNECTS: knob } }) });
+      await reaches(s, "locked", "needs-auth");
+      expect((await s.request("mcp_authenticate", { serverName: "locked" })).response).toMatchObject({ callbackExpected: true });
+      mcpJson(d.cwd, { locked: next });
+      await reaches(s, "locked", "connected");
+      expect(startsOf(d, "locked").at(-1)).toBe(wanted);
+    });
+  }
+
+  t("current: a name the files no longer give is not connected", async () => {
+    const d = dirs();
+    mcpJson(d.cwd, { locked: remote("needs-auth.example.invalid") });
+    const s = session(d, { ext: { authDoneMs: 20 }, extraEnv: { CLAUDE_STUB_EXT_AUTH_CONNECTS: "current" } });
+    await reaches(s, "locked", "needs-auth");
+    const before = startsOf(d, "locked").length;
+    await s.request("mcp_authenticate", { serverName: "locked" });
+    mcpJson(d.cwd, {});
+    const seed = path.join(d.configDir, ".stub-ext.json");
+    await until("the sign-in to finish", () => existsSync(seed) && (readJson(seed).auth as Msg | undefined)?.locked === "in");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(startsOf(d, "locked")).toHaveLength(before);
+    expect((await row(s, "locked"))?.status).toBe("needs-auth");
+  });
+});
+
 describe("listings and settings", () => {
   t("F16, F19, F20: rules of the worktree and the main checkout, read again on every call", async () => {
     const d = dirs();
@@ -785,6 +816,74 @@ describe("claude plugin", () => {
     expect(await update()).toContain("already at the latest"); // the account has its own copy of the catalog
     expect((await cli(d, ["plugin", "marketplace", "update", "fixture-market", "--json"])).json).toMatchObject({ command: "marketplace-update", outcome: "ok" });
     expect(await update()).toContain("from 1.0.0 to 1.1.0");
+  });
+
+  t("update says whether there was something newer: updateOutcome already_up_to_date, as 2.1.352 reports it, then updated (NOT MEASURED)", async () => {
+    const d = dirs();
+    const market = path.join(d.root, "market");
+    cpSync(STUB_MARKETPLACE, market, { recursive: true });
+    await cli(d, ["plugin", "marketplace", "add", market]);
+    await cli(d, ["plugin", "install", "notes@fixture-market"]);
+    const update = async (): Promise<Msg> => (await cli(d, ["plugin", "update", "notes@fixture-market", "--json"])).json;
+    expect(await update()).toMatchObject({ outcome: "ok", updateOutcome: "already_up_to_date", oldVersion: "1.0.0", newVersion: "1.0.0" });
+    const manifest = path.join(market, "plugins", "notes", ".claude-plugin", "plugin.json");
+    write(manifest, { ...readJson(manifest), version: "1.1.0" });
+    expect(await update()).toMatchObject({ outcome: "ok", updateOutcome: "updated", oldVersion: "1.0.0", newVersion: "1.1.0" });
+    expect(await update()).toMatchObject({ updateOutcome: "already_up_to_date" });
+  });
+
+  t("marketplace remove takes every plugin from it along, another repository's too, with their options and secrets, and says so in Claude's words", async () => {
+    const d = dirs();
+    const other = path.join(d.root, "other-repo");
+    write(path.join(other, "x"), "");
+    await withPlugins(d, "notes");
+    expect((await cli(d, ["plugin", "install", "reports@fixture-market", "--scope", "project", "--json"], { cwd: other })).code).toBe(0);
+    const configure = (stdin: string) => cli(d, ["plugin", "configure", "reports@fixture-market", "--values-stdin", "--json"], { stdin, cwd: other });
+    expect((await configure(JSON.stringify({ region: "north", apiToken: "planted-secret" }))).code).toBe(0);
+    const removed = await cli(d, ["plugin", "marketplace", "remove", "fixture-market", "--json"]);
+    expect(removed.json).toMatchObject({ outcome: "ok" });
+    expect(removed.json.message).toBe([
+      "Successfully removed marketplace: fixture-market",
+      "Also uninstalled 2 plugins from this marketplace:",
+      "  notes@fixture-market",
+      "  reports@fixture-market",
+      "The removal also deletes their saved options, secrets and data where it can.",
+      "To use a plugin again, add the marketplace back and reinstall the plugin.",
+    ].join("\n"));
+    expect(readJson(path.join(d.configDir, "settings.json")).pluginConfigs).toEqual({});
+    expect(readJson(path.join(d.configDir, ".stub-ext.json")).pluginSecrets).toEqual({});
+    expect((await cli(d, ["plugin", "list", "--json"], { cwd: other })).json).toHaveLength(2); // the two built-in rows
+  });
+
+  t("configure: an empty value takes the saved one away, a secret one and a required one too (configureBlank clears, NOT MEASURED)", async () => {
+    const d = dirs();
+    await withPlugins(d, "reports");
+    const configure = (stdin?: string, env?: Record<string, string>): Promise<Cli> =>
+      cli(d, ["plugin", "configure", "reports@fixture-market", ...(stdin === undefined ? [] : ["--values-stdin"]), "--json"], { stdin, env });
+    await configure(JSON.stringify({ region: "north", apiToken: "planted-secret" }));
+    expect((await configure(JSON.stringify({ apiToken: "" }))).json).toMatchObject({ saved: ["apiToken"], unconfigured: ["apiToken"] });
+    expect((await configure()).json).toMatchObject({ inputs: { region: "north" }, configured: ["region"] });
+    // Region is required: by default it goes like any other.
+    expect(await configure(JSON.stringify({ region: "" }), { CLAUDE_STUB_EXT_CONFIGURE_BLANK: "clears" })).toMatchObject({ code: 0, json: { unconfigured: ["region", "apiToken"] } });
+    expect((await configure()).json).toMatchObject({ inputs: { region: "" }, configured: [] });
+    expect(readJson(path.join(d.configDir, "settings.json")).pluginConfigs).toEqual({ "reports@fixture-market": { options: {} } });
+  });
+
+  t("configure with configureBlank refuses-required: an empty required value refuses the whole save, an optional one still goes (NOT MEASURED)", async () => {
+    const d = dirs();
+    await withPlugins(d, "reports");
+    const env = { CLAUDE_STUB_EXT_CONFIGURE_BLANK: "refuses-required" };
+    const configure = (stdin?: string): Promise<Cli> =>
+      cli(d, ["plugin", "configure", "reports@fixture-market", ...(stdin === undefined ? [] : ["--values-stdin"]), "--json"], { stdin, env });
+    await configure(JSON.stringify({ region: "north", apiToken: "planted-secret" }));
+    const refused = await configure(JSON.stringify({ region: "", apiToken: "" }));
+    expect(refused).toMatchObject({ code: 1, json: { outcome: "failed", failureCode: "invalid_stdin" } });
+    expect(refused.stderr).toContain("region is required");
+    expect((await configure()).json).toMatchObject({ inputs: { region: "north" }, configured: ["region", "apiToken"] });
+    expect(await configure(JSON.stringify({ apiToken: "" }))).toMatchObject({ code: 0, json: { unconfigured: ["apiToken"] } });
+    // The same knob from the seed file.
+    seedStubExt(d.configDir, { knobs: { configureBlank: "refuses-required" } });
+    expect((await cli(d, ["plugin", "configure", "reports@fixture-market", "--values-stdin", "--json"], { stdin: JSON.stringify({ region: "" }) })).code).toBe(1);
   });
 
   t("F21, F22: options are read from stdin, and a sensitive one never comes back", async () => {

@@ -18,7 +18,7 @@ process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude-default");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 delete process.env.AGETOR_CLAUDE_EXT_HOLD;
 
-const { holdSwitchedOff, makeLaunchHold } = await import("./launch-hold.ts");
+const { holdSwitchedOff, makeLaunchHold, strictReasonOf } = await import("./launch-hold.ts");
 const { makeCensus } = await import("./census.ts");
 
 afterAll(() => {
@@ -69,6 +69,21 @@ describe("step 0, the kill switch", () => {
   });
 });
 
+describe("why a session runs with no MCP server", () => {
+  test.each([
+    [{ strict: false }, null],
+    [{ strict: false, reason: "switched-off" }, null],
+    [{ strict: true, reason: "unreadable" }, "unreadable"],
+    [{ strict: true, reason: "claude-too-old" }, "claude-too-old"],
+    [{ strict: true, reason: "error" }, "error"],
+    // The account's own arguments asked for it: nothing to explain, with the kill switch on or off.
+    [{ strict: true }, null],
+    [{ strict: true, reason: "switched-off" }, null],
+  ] as const)("%o: %p", (launch, expected) => {
+    expect(strictReasonOf(launch)).toBe(expected);
+  });
+});
+
 describe("steps 1 to 4, project servers", () => {
   test("a file that cannot be read starts the session strict, and no check is started", async () => {
     const t = setup({ chain: "unknown" });
@@ -98,21 +113,37 @@ describe("steps 1 to 4, project servers", () => {
   });
 
   const held = [entry("new", "pending-new")];
-  test.each(["2.1.347", "2.1.347 (Claude Code)", "2.1.348-beta.1", "1.9.999"])("something to hold on %p is strict, with the pending list", async (claudeVersion) => {
-    const t = setup({ chain: held });
-    const got = await t.hold({ claudeVersion });
+  test.each(["2.1.347", "2.1.347 (Claude Code)", "2.1.348-beta.1", "1.9.999"])("something to hold on %p is strict, with the pending list", async (version) => {
+    const t = setup({ chain: held, askVersion: async () => (t.calls.push("version"), version) });
+    const got = await t.hold();
     expect([got.strict, got.reason, got.settings, got.pending.map((p) => p.name)]).toEqual([true, "claude-too-old", {}, ["new"]]);
-    expect(t.calls).toEqual(["chain"]);
+    expect(t.calls).toEqual(["chain", "version"]);
   });
 
-  test("an unknown version is asked for once, and only a good answer holds by name", async () => {
+  test("the version of the binary about to run decides, not the one the caller saw last", async () => {
+    // Downgraded since the last look: a hold by name would hold nothing.
+    const older = setup({ chain: held, askVersion: async () => "2.1.347 (Claude Code)" });
+    expect(await older.hold({ claudeVersion: "2.1.350 (Claude Code)" })).toMatchObject({ strict: true, reason: "claude-too-old" });
+    // Upgraded since: no reason to start without servers.
+    const newer = setup({ chain: held, askVersion: async () => "2.1.350 (Claude Code)" });
+    expect(await newer.hold({ claudeVersion: "2.1.100 (Claude Code)", census: "none" })).toEqual({
+      settings: { disabledMcpjsonServers: ["new"] }, strict: false, pending: expect.any(Array),
+    });
+  });
+
+  test("the version is asked once a launch, and only a good answer in time holds by name", async () => {
     const good = setup({ chain: held });
     expect((await good.hold({ claudeVersion: null, census: "none" })).settings).toEqual({ disabledMcpjsonServers: ["new"] });
     expect(good.calls).toEqual(["chain", "version"]);
-    for (const askVersion of [async () => "2.1.347", async () => null, async () => "no number", () => never<string>()]) {
+    const old = setup({ chain: held, askVersion: async () => "2.1.347", versionWaitMs: 20 });
+    expect(await old.hold({ claudeVersion: "2.1.350" })).toMatchObject({ strict: true, reason: "claude-too-old" });
+  });
+
+  test("a version that does not come in time, or says nothing, is a check that could not be made, never a claude too old", async () => {
+    for (const askVersion of [async () => null, async () => "no number", () => never<string>()]) {
       const t = setup({ chain: held, askVersion, versionWaitMs: 20 });
-      const got = await t.hold({ claudeVersion: null });
-      expect([got.strict, got.reason]).toEqual([true, "claude-too-old"]);
+      const got = await t.hold({ claudeVersion: "2.1.350" });
+      expect([got.strict, got.reason, got.pending.map((p) => p.name)]).toEqual([true, "error", ["new"]]);
     }
   });
 });

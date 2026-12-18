@@ -1,9 +1,11 @@
 /** account-write.ts (docs/plans/claude-mcp-plugins-parity.md §3.11, §7.2): which account a change is made on, and the copy after it. */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { StackReplacement } from "../../shared/claude-ext.ts";
 import type { Harness, HarnessStack } from "../../shared/types.ts";
+import type { MirrorReplacement, MirrorResult } from "../harness-mirror.ts";
 import type { AccountWrite } from "./types.ts";
 import { rejectionMessage } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
@@ -16,8 +18,9 @@ process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude-default");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 
-const { makeAccountWrite, makeStackView } = await import("./account-write.ts");
+const { acceptToken, assertReplacements, describeReplacements, makeAccountWrite, makeStackView, withAcceptedReplacements, withSettingsChange } = await import("./account-write.ts");
 const { withAccountConfigLock } = await import("../harness-mirror.ts");
+const { ExtError } = await import("./types.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
 const { harnesses } = await import("../db.ts");
 const { snapshotHarnessState } = await import("../test-harness-state.ts");
@@ -36,12 +39,20 @@ const stackOf = (members: string[], mirrorMode: HarnessStack["mirrorMode"] = "fu
 });
 
 /** The module over a stack that a test may change, with a log of what ran in which order. */
-function setup(stack: HarnessStack | null, o: { mirrorFails?: boolean } = {}) {
+function setup(stack: HarnessStack | null, o: { mirrorFails?: boolean; mirrored?: Partial<MirrorResult> } = {}) {
   const log: string[] = [];
   const lockedNow = new Set<string>();
-  const w: { stack: HarnessStack | null; log: string[]; locked: () => string[]; write: AccountWrite } = {
+  const w: {
+    stack: HarnessStack | null;
+    log: string[];
+    locked: () => string[];
+    write: AccountWrite;
+    /** What the gate is told the copy would replace; a function throws. */
+    replaces: MirrorReplacement[] | (() => never);
+  } = {
     stack,
     log,
+    replaces: [],
     locked: () => [...lockedNow],
     write: makeAccountWrite({
       // "claude-code" is how a task names the built-in account.
@@ -60,11 +71,30 @@ function setup(stack: HarnessStack | null, o: { mirrorFails?: boolean } = {}) {
       mirror: async (s) => {
         log.push(`mirror ${s.members.map((m) => m.harnessId).join(",")} ${s.mirrorMode}${lockedNow.size > 0 ? " UNDER A LOCK" : ""}`);
         if (o.mirrorFails) throw new Error("disk full");
-        return { copied: [], warnings: [] };
+        return { copied: [], warnings: [], ...o.mirrored };
+      },
+      replacements: async (s) => {
+        log.push(`gate ${s.members.map((m) => m.harnessId).join(",")}${lockedNow.size > 0 ? "" : " OUTSIDE THE LOCK"}`);
+        return typeof w.replaces === "function" ? w.replaces() : w.replaces;
       },
     }),
   };
   return w;
+}
+
+/** What the mirror reports for a backup's own `permissions` that the copy would replace. */
+const ownRules = (allow: string[], harnessId = "backup"): MirrorReplacement => ({
+  harnessId, label: harnessId, file: "settings.json", key: "permissions", own: { allow }, next: { allow: ["Read"] }, before: null,
+});
+
+async function refused(work: Promise<unknown>): Promise<InstanceType<typeof ExtError>> {
+  try {
+    await work;
+  } catch (e) {
+    if (e instanceof ExtError) return e;
+    throw e;
+  }
+  throw new Error("expected a refusal");
 }
 
 describe("withAccountWrite", () => {
@@ -82,7 +112,7 @@ describe("withAccountWrite", () => {
         return c;
       });
       expect(ctx).toEqual({ writeAccount: "first", members: ["first", "backup"], mirrorsSettings: true });
-      expect(w.log).toEqual(["lock first", "change", "unlock first", "mirror first,backup full"]);
+      expect(w.log).toEqual(["lock first", "gate first,backup", "change", "unlock first", "mirror first,backup full"]);
     });
   }
 
@@ -101,7 +131,7 @@ describe("withAccountWrite", () => {
   test("a change that fails copies nothing, is reported as it is, and leaves the lock free", async () => {
     const w = setup(stackOf(["first", "backup"]));
     expect(await rejectionMessage(w.write("backup", async () => { throw new Error("refused"); }))).toContain("refused");
-    expect(w.log).toEqual(["lock first", "unlock first"]);
+    expect(w.log).toEqual(["lock first", "gate first,backup", "unlock first"]);
     expect(await w.write("first", async () => "next")).toBe("next");
   });
 
@@ -117,6 +147,7 @@ describe("withAccountWrite", () => {
         await copied.promise;
         return { copied: [], warnings: [] };
       },
+      replacements: async () => [],
     });
     let answered = false;
     const change = write("backup", async () => {}).then(() => void (answered = true));
@@ -182,13 +213,74 @@ describe("withAccountWrite", () => {
     expect(safe.log.at(-1)).toBe("mirror first,backup safe");
     const gone = setup(stackOf(["first", "backup"]));
     await gone.write("first", async () => void (gone.stack = null));
-    expect(gone.log).toEqual(["lock first", "unlock first"]);
+    expect(gone.log).toEqual(["lock first", "gate first,backup", "unlock first"]);
   });
 
   test("an account that was removed is refused before anything runs", async () => {
     const w = setup(null);
     await expect(w.write("gone", async () => {})).rejects.toMatchObject({ code: "not-found" });
     expect(w.log).toEqual([]);
+  });
+});
+
+describe("what a request started and outlives it", () => {
+  /** Runs `later` once the request has answered, as a timer the request set would. */
+  const afterwards = <T>(later: () => Promise<T>): { done: Promise<T>; start: () => void } => {
+    let start!: () => void;
+    const done = new Promise<T>((resolve, reject) => {
+      start = () => {
+        setTimeout(() => void later().then(resolve, reject), 0);
+      };
+    });
+    return { done, start };
+  };
+
+  test("does not take the request's accepted list", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = [ownRules(["Edit"])];
+    const accept = acceptToken(describeReplacements(w.replaces));
+    const later = afterwards(() => w.write("backup", async () => "late"));
+    expect(await withAcceptedReplacements(accept, async () => {
+      later.start();
+      return w.write("backup", async () => "now");
+    })).toBe("now");
+    expect((await refused(later.done)).code).toBe("ext-stack-replaces");
+  });
+
+  test("does not skip a gate the request passed", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    const later = afterwards(() => w.write("backup", async () => "late"));
+    await withAcceptedReplacements(null, async () => {
+      await w.write.check("backup");
+      later.start();
+    });
+    // Something of the backup's own came up after the request: the later write is asked about it.
+    w.replaces = [ownRules(["Edit"])];
+    expect((await refused(later.done)).code).toBe("ext-stack-replaces");
+  });
+
+  test("is no settings change", async () => {
+    const edits: boolean[] = [];
+    const write = makeAccountWrite({
+      getHarness: async (id) => harness(id),
+      stackOf: async () => stackOf(["first", "backup"]),
+      withLock: (id, fn) => withAccountConfigLock(`test-later:${id}`, fn),
+      mirror: async () => ({ copied: [], warnings: ["x"], leftOut: [{ harnessId: "backup", rel: "skills/notes" }] }),
+      replacements: async (_s, edit) => (edits.push(edit !== undefined), []),
+    });
+    const later = afterwards(() => write.withCopy("backup", async () => "late"));
+    await withSettingsChange((doc) => doc, async () => {
+      expect((await write.withCopy("backup", async () => "now")).copied).toBe(true);
+      later.start();
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Not judged as the settings change: its gate gets no edit, and what is left out counts in full.
+      expect((await later.done).copied).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(edits).toEqual([true, false]);
   });
 });
 
@@ -228,5 +320,307 @@ describe("with the real stacks and the real mirror", () => {
       expect(copied.skillOverrides).toEqual(change.skillOverrides);
       expect(copied.permissions).toEqual(mode === "full" ? change.permissions : undefined);
     }
+  });
+});
+
+describe("what the copy would replace", () => {
+  test("a list stops the change before it runs, with the list and its token; nothing is written or copied", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = [ownRules(["Read", "Bash(make *)"])];
+    const err = await refused(withAcceptedReplacements(null, () => w.write("backup", async () => void w.log.push("change"))));
+    expect(err.code).toBe("ext-stack-replaces");
+    expect(err.message).toBe("Copying this change to the other accounts of the stack would replace 1 entry that only backup has. Nothing was changed.");
+    const replaces: StackReplacement[] = [{ harnessId: "backup", label: "backup", kind: "rule", text: "allow Bash(make *)" }];
+    expect(err.extra).toEqual({ replaces, accept: acceptToken(replaces) });
+    expect(w.log).toEqual(["lock first", "gate first,backup", "unlock first"]);
+    // Outside a request nothing is ever accepted.
+    expect((await refused(w.write("first", async () => {}))).code).toBe("ext-stack-replaces");
+  });
+
+  test("the token lets exactly that list through; a list that grew, or another token, asks again", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = [ownRules(["Bash(make *)", "Edit"])];
+    const asked = await refused(withAcceptedReplacements(null, () => w.write("backup", async () => {})));
+    const accept = (asked.extra as { accept: string }).accept;
+    expect(await withAcceptedReplacements(accept, () => w.write("backup", async () => "done"))).toBe("done");
+    w.replaces = [ownRules(["Bash(make *)", "Edit", "Write"])];
+    const again = await refused(withAcceptedReplacements(accept, () => w.write("backup", async () => "done")));
+    expect((again.extra as { replaces: StackReplacement[] }).replaces.map((r) => r.text)).toEqual(["allow Bash(make *)", "allow Edit", "allow Write"]);
+    for (const bad of ["", "x", "!!!!!!!!!!", `${accept}z`]) {
+      expect((await refused(withAcceptedReplacements(bad, () => w.write("backup", async () => {})))).code).toBe("ext-stack-replaces");
+    }
+  });
+
+  test("no stack, or nothing to replace, asks nothing", async () => {
+    const alone = setup(null);
+    alone.replaces = [ownRules(["Edit"])];
+    expect(await alone.write("alone", async () => "done")).toBe("done");
+    expect(alone.log).not.toContain("gate alone");
+    const w = setup(stackOf(["first", "backup"]));
+    expect(await w.write("backup", async () => "done")).toBe("done");
+  });
+
+  test("an answer that could not be had refuses the change: unknown is never nothing", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = () => {
+      throw new Error("disk gone");
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const err = await refused(withAcceptedReplacements(null, () => w.write("backup", async () => void w.log.push("change"))));
+      expect(err.code).toBe("ext-changed");
+      expect(w.log).not.toContain("change");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("check() asks the same question without a change, and a later write in the request is not asked again halfway", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = [ownRules(["Edit"])];
+    expect((await refused(withAcceptedReplacements(null, () => w.write.check("backup")))).code).toBe("ext-stack-replaces");
+    const accept = acceptToken(describeReplacements(w.replaces));
+    const done = await withAcceptedReplacements(accept, async () => {
+      await w.write.check("backup");
+      w.replaces = [ownRules(["Edit", "Write"])];
+      return w.write("backup", async () => "done");
+    });
+    expect(done).toBe("done");
+  });
+
+  test("assertReplacements inside the write, after the gate: the second question lists both parts", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    w.replaces = [ownRules(["Edit"])];
+    const skill: StackReplacement = { harnessId: "backup", label: "backup", kind: "skill", text: "notes" };
+    const gateOnly = acceptToken(describeReplacements(w.replaces));
+    const err = await refused(withAcceptedReplacements(gateOnly, () => w.write("backup", async () => assertReplacements([skill]))));
+    const both = (err.extra as { replaces: StackReplacement[] }).replaces;
+    expect(both.map((r) => r.text)).toEqual(["allow Edit", "notes"]);
+    expect(await withAcceptedReplacements(acceptToken(both), () => w.write("backup", async () => {
+      assertReplacements([skill]);
+      return "done";
+    }))).toBe("done");
+  });
+
+  test("the copy counts as made only when the mirror brought everything", async () => {
+    const answer = async (mirrored: Partial<MirrorResult> | "fails") => {
+      const w = setup(stackOf(["first", "backup"]), mirrored === "fails" ? { mirrorFails: true } : { mirrored });
+      return (await w.write.withCopy("backup", async () => "x")).copied;
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await answer({})).toBe(true);
+      expect(await answer({ warnings: ["skipped 2 entries (symlink, never-copy cache)"], leftOut: [] })).toBe(true);
+      expect(await answer({ warnings: ["settings.json is a symbolic link"], leftOut: [{ harnessId: "backup", rel: "settings.json" }] })).toBe(false);
+      expect(await answer({ warnings: [], leftOut: [{ harnessId: "backup", rel: null }] })).toBe(false);
+      // A mirror that does not say what it left out: its warnings count.
+      expect(await answer({ warnings: ["something"] })).toBe(false);
+      expect(await answer("fails")).toBe(false);
+      expect((await setup(null).write.withCopy("alone", async () => "x")).copied).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a settings change counts what the copy left out of settings.json, or of a whole account, and nothing else", async () => {
+    const answer = async (leftOut: MirrorResult["leftOut"]) => {
+      const w = setup(stackOf(["first", "backup"]), { mirrored: { warnings: ["something was left out"], leftOut } });
+      return (await withSettingsChange((doc) => doc, () => w.write.withCopy("backup", async () => "x"))).copied;
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Left out at every copy, and nothing this change wrote: the backup's own skill folder, the plugin cache over its budget.
+      expect(await answer([{ harnessId: "backup", rel: "skills/notes" }, { harnessId: "backup", rel: "plugins/cache" }])).toBe(true);
+      expect(await answer([{ harnessId: "backup", rel: "skills/notes" }, { harnessId: "backup", rel: "settings.json" }])).toBe(false);
+      expect(await answer([{ harnessId: "backup", rel: null }])).toBe(false);
+      // A write that does not say which file it changed: everything left out counts.
+      const w = setup(stackOf(["first", "backup"]), { mirrored: { warnings: ["x"], leftOut: [{ harnessId: "backup", rel: "skills/notes" }] } });
+      expect((await w.write.withCopy("backup", async () => "x")).copied).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a settings change counts a key left out only when it is a key the change touched", async () => {
+    /** The first account's settings as the gate's dry run reads them; null: the run never applies the change. */
+    const answer = async (rel: string, first: Record<string, unknown> | null, change: (doc: Record<string, unknown>) => Record<string, unknown> | null) => {
+      const write = makeAccountWrite({
+        getHarness: async (id) => harness(id),
+        stackOf: async () => stackOf(["first", "backup"]),
+        withLock: (id, fn) => withAccountConfigLock(`test-keys:${id}`, fn),
+        mirror: async () => ({ copied: [], warnings: ["x"], leftOut: [{ harnessId: "backup", rel }] }),
+        replacements: async (_s, edit) => {
+          if (first && edit) edit(structuredClone(first));
+          return [];
+        },
+      });
+      return (await withSettingsChange(change, () => write.withCopy("backup", async () => "x"))).copied;
+    };
+    const addRule = (doc: Record<string, unknown>) => ({ ...doc, permissions: { allow: ["Read", "Edit"] } });
+    const dropBar = (doc: Record<string, unknown>) => ({ ...doc, env: { FOO: "1" } });
+    const first = { env: { FOO: "1", BAR: "2" }, permissions: { allow: ["Read"] } };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // A key the backup edited and the first account dropped long ago: left out at every copy, nothing to do with this change.
+      expect(await answer("settings.json:env.OLD", first, addRule)).toBe(true);
+      expect(await answer("settings.json:permissions", first, addRule)).toBe(false);
+      expect(await answer("settings.json:env.BAR", first, dropBar)).toBe(false);
+      expect(await answer("settings.json:permissions", first, dropBar)).toBe(true);
+      // The gate never saw the change applied: its keys are unknown, and no key left out counts.
+      expect(await answer("settings.json:permissions", null, addRule)).toBe(true);
+      expect(await answer("settings.json", null, addRule)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("with the real mirror, a rule change is copied although the backup kept a key the first account dropped", async () => {
+    const homes = ["first", "backup"].map((m) => {
+      const home = path.join(ROOT, `kept-key-${m}`);
+      mkdirSync(home, { recursive: true });
+      harnesses.insert({ id: `kept-key-${m}`, kind: "claude-code", label: m, home, env: {} });
+      return { id: `kept-key-${m}`, settings: path.join(home, "settings.json") };
+    });
+    const [first, backup] = homes as [(typeof homes)[0], (typeof homes)[0]];
+    await harnessStacks.create({ label: "kept-key", kind: "claude-code", members: [first.id, backup.id], mirrorMode: "full" });
+    const write = makeAccountWrite();
+    const save = (doc: Record<string, unknown>) => writeFileSync(first.settings, JSON.stringify(doc));
+    await write(first.id, async () => save({ env: { FOO: "1", BAR: "2" } }));
+    // The backup edits a copied key, and the first account drops it: the next copy keeps it on the backup and stops copying it.
+    writeFileSync(backup.settings, JSON.stringify({ ...JSON.parse(readFileSync(backup.settings, "utf8")), env: { FOO: "1", BAR: "mine" } }));
+    save({ env: { FOO: "1" } });
+
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const addRule = (doc: Record<string, unknown>) => ({ ...doc, permissions: { allow: ["Read"] } });
+      const added = await withSettingsChange(addRule, () => write.withCopy(backup.id, async () => save(addRule({ env: { FOO: "1" } }))));
+      expect(JSON.parse(readFileSync(backup.settings, "utf8")).permissions).toEqual({ allow: ["Read"] });
+      expect(added.copied).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("the list never holds a value: a hook's header and address secrets are masked, a variable is named only", () => {
+    const list = describeReplacements([
+      {
+        harnessId: "backup", label: "Backup", file: "settings.json", key: "hooks", before: null, next: {},
+        own: { Stop: [{ matcher: "Bash", hooks: [{ type: "http", url: "https://user:PASSWORD1@hooks.example/x?token=TOKEN2", headers: { Authorization: "Bearer HEADER3" } }] }] },
+      },
+      { harnessId: "backup", label: "Backup", file: "settings.json", key: "env.API_KEY", own: "ENVVALUE4", next: "other", before: null },
+      { harnessId: "backup", label: "Backup", file: ".claude.json", key: "mcpServers.files", own: { command: "x", env: { K: "SERVER5" } }, next: {}, before: null },
+      { harnessId: "backup", label: "Backup", file: "settings.json", key: "model", own: "opus", next: "sonnet", before: null },
+      // What the first account held before the change goes for every account: it is not the backup's own.
+      { harnessId: "backup", label: "Backup", file: "settings.json", key: "env.SAME", own: "a", next: "b", before: { value: "a" } },
+    ]);
+    expect(list.map((r) => [r.kind, r.text.replace(/https:\S+/, "<url>")])).toEqual([
+      ["hook", "Stop Bash: <url>"],
+      ["setting", "env API_KEY"],
+      ["setting", "MCP server files"],
+      ["setting", "model"],
+    ]);
+    const shown = JSON.stringify(list);
+    for (const secret of ["PASSWORD1", "TOKEN2", "HEADER3", "ENVVALUE4", "SERVER5"]) expect(shown).not.toContain(secret);
+  });
+});
+
+describe("the gate against the real mirror", () => {
+  let n = 0;
+  async function pair(mirrorMode: HarnessStack["mirrorMode"], first: unknown, backup: unknown) {
+    const name = `gate-${++n}-${mirrorMode}`;
+    const homes = ["first", "backup"].map((m) => {
+      const home = path.join(ROOT, `${name}-${m}`);
+      mkdirSync(home, { recursive: true });
+      const id = `${name}-${m}`;
+      harnesses.insert({ id, kind: "claude-code", label: id, home, env: {} });
+      return { id, settings: path.join(home, "settings.json") };
+    });
+    writeFileSync(homes[0]!.settings, JSON.stringify(first));
+    writeFileSync(homes[1]!.settings, JSON.stringify(backup));
+    await harnessStacks.create({ label: name, kind: "claude-code", members: homes.map((h) => h.id), mirrorMode });
+    return { first: homes[0]!, backup: homes[1]! };
+  }
+  const listed = (e: InstanceType<typeof ExtError>) => (e.extra as { replaces: StackReplacement[] }).replaces;
+  const BACKUP_OWN = {
+    permissions: { allow: ["Read", "Bash(own *)"], additionalDirectories: ["/own"] },
+    hooks: { Stop: [{ hooks: [{ type: "command", command: "own-hook" }] }] },
+    env: { SHARED: "backup-value", ONLY_BACKUP: "kept" },
+  };
+
+  test.skipIf(process.platform === "win32")("full mode: what only the backup has is listed, not the first account's own, and the token lets the copy replace it", async () => {
+    const firstHooks = { Stop: [{ hooks: [{ type: "command", command: "first-hook" }] }] };
+    const { first, backup } = await pair("full", { permissions: { allow: ["Read"] }, hooks: firstHooks, env: { SHARED: "first-value" } }, BACKUP_OWN);
+    const write = makeAccountWrite();
+    const err = await refused(withAcceptedReplacements(null, () => write(backup.id, async () => {})));
+    expect(listed(err).map((r) => [r.harnessId, r.kind, r.text])).toEqual([
+      [backup.id, "rule", "allow Bash(own *)"],
+      [backup.id, "folder", "/own"],
+      [backup.id, "hook", "Stop: own-hook"],
+      [backup.id, "setting", "env SHARED"],
+    ]);
+    expect(err.message).toContain(`4 entries that only ${backup.id} has`);
+    expect(JSON.stringify(err.extra)).not.toContain("backup-value");
+    expect(JSON.parse(readFileSync(backup.settings, "utf8"))).toEqual(BACKUP_OWN);
+    await withAcceptedReplacements((err.extra as { accept: string }).accept, () => write(backup.id, async () => {}));
+    const copied = JSON.parse(readFileSync(backup.settings, "utf8"));
+    expect(copied.permissions).toEqual({ allow: ["Read"] });
+    expect(copied.hooks).toEqual(firstHooks);
+    expect(copied.env).toEqual({ SHARED: "first-value", ONLY_BACKUP: "kept" });
+    // What the copy wrote is the stack's now: the next change asks nothing, also when it changes those entries.
+    expect(await write(backup.id, async () => {
+      writeFileSync(first.settings, JSON.stringify({ permissions: { allow: ["Edit"] }, env: { SHARED: "newer" } }));
+      return "done";
+    })).toBe("done");
+  });
+
+  test.skipIf(process.platform === "win32")("safe mode leaves rules and hooks alone, so they are never listed", async () => {
+    const { backup } = await pair("safe", { permissions: { allow: ["Read"] } }, { permissions: BACKUP_OWN.permissions, hooks: BACKUP_OWN.hooks });
+    expect(await makeAccountWrite()(backup.id, async () => "done")).toBe("done");
+    expect(JSON.parse(readFileSync(backup.settings, "utf8")).permissions).toEqual(BACKUP_OWN.permissions);
+  });
+
+  test.skipIf(process.platform === "win32")("an account the copy refuses is not listed, and the copy is not counted as made", async () => {
+    const { backup } = await pair("full", { permissions: { allow: ["Read"] } }, {});
+    const elsewhere = path.join(ROOT, `elsewhere-${n}.json`);
+    writeFileSync(elsewhere, JSON.stringify(BACKUP_OWN));
+    rmSync(backup.settings);
+    symlinkSync(elsewhere, backup.settings);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { copied } = await makeAccountWrite().withCopy(backup.id, async () => {});
+      expect(copied).toBe(false);
+      expect(JSON.parse(readFileSync(elsewhere, "utf8"))).toEqual(BACKUP_OWN);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("a change that adds the first rule, or removes one, is judged by the file it leaves", async () => {
+    const { makeSettingsEdit } = await import("./settings-edit.ts");
+    const { backup } = await pair("full", { env: { A: "1" } }, { permissions: { allow: ["Bash(own *)"] } });
+    const edit = makeSettingsEdit({ accountWrite: makeAccountWrite(), getHarness: async (id) => harnesses.getByIdOrKind(id), dataDir: DATA_DIR });
+    // The copy as it is now touches no `permissions`: only the change makes it replace the backup's.
+    const err = await refused(withAcceptedReplacements(null, () => edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-add", behavior: "allow", rule: "Read" })));
+    expect(listed(err).map((r) => r.text)).toEqual(["allow Bash(own *)"]);
+    const accepted = await withAcceptedReplacements((err.extra as { accept: string }).accept, () =>
+      edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-add", behavior: "allow", rule: "Read" }));
+    expect(accepted).toMatchObject({ changed: true, copied: true });
+    // The backup gets an entry of its own again; removing the stack's rule would replace it too.
+    writeFileSync(backup.settings, JSON.stringify({ env: { A: "1" }, permissions: { allow: ["Read", "Edit"] } }));
+    const removing = await refused(withAcceptedReplacements(null, () => edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-remove", behavior: "allow", rule: "Read" })));
+    expect(listed(removing).map((r) => r.text)).toEqual(["allow Edit"]);
+  });
+
+  test.skipIf(process.platform === "win32")("asked before the write, the backup's skill folder and the copy's part are one question", async () => {
+    const { backup } = await pair("full", { permissions: { allow: ["Read"] } }, { permissions: { allow: ["Bash(own *)"] } });
+    const skill: StackReplacement = { harnessId: backup.id, label: backup.id, kind: "skill", text: "notes" };
+    const write = makeAccountWrite();
+    const work = () => {
+      assertReplacements([skill]);
+      return write(backup.id, async () => "done");
+    };
+    const err = await refused(withAcceptedReplacements(null, async () => work()));
+    expect(listed(err).map((r) => r.text).sort()).toEqual(["allow Bash(own *)", "notes"]);
+    expect(await withAcceptedReplacements((err.extra as { accept: string }).accept, async () => work())).toBe("done");
   });
 });

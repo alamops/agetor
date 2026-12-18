@@ -690,12 +690,14 @@ async function getCachedVersion(
   harness: Harness,
   binPath: string,
   env: Record<string, string>,
-  opts?: { fallbackToStale?: boolean; fresh?: boolean },
+  opts?: { fallbackToStale?: boolean | "same-binary"; fresh?: boolean },
 ): Promise<string | null> {
   const key = `${harness.id}:${binPath}`;
   const statKey = binStatKey(binPath);
   const envKey = probeEnvKey(env);
-  const hit = versionCache.get(key);
+  const cached = versionCache.get(key);
+  // "same-binary": a version another binary reported (one replaced on disk since) never stands in for this one.
+  const hit = opts?.fallbackToStale === "same-binary" && cached?.statKey !== statKey ? undefined : cached;
   // `fresh` skips the read (a run-minting gate must judge the CLI installed
   // now, and a version-manager shim can switch versions without its own
   // mtime/size changing) but still refreshes the entry for the polls.
@@ -810,6 +812,17 @@ export async function cachedCliVersion(harness: Harness): Promise<string | null>
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
   return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: true });
+}
+
+/**
+ * As `cachedCliVersion`, except that a failed probe falls back only to a version the same binary reported (same mtime and
+ * size). For a check that must fail closed: the launch hold of a Claude session (`claude-ext/launch-hold.ts`), where an old
+ * version of a replaced binary would claim support the binary about to run may not have.
+ */
+export async function cachedCliVersionOfThisBinary(harness: Harness): Promise<string | null> {
+  const path = resolveBinPath(resolveBin(harness));
+  if (!path) return null;
+  return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: "same-binary" });
 }
 
 type CommandOutput = { code: number; stdout: string; stderr: string };

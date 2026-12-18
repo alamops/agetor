@@ -60,6 +60,8 @@ let w: {
   session: (() => ExtSession) | null;
   live: ExtSession[];
   afterChange: SettingsTabDeps["afterChange"];
+  /** Whether the stand-in's copy to the stack was made. */
+  copied: boolean;
 };
 /** Calls in order. */
 let log: string[];
@@ -87,6 +89,7 @@ beforeEach(() => {
       changes.push({ harnessId, change, acting: acting?.taskId });
       return { waiting: 0, held: false };
     },
+    copied: true,
   };
 });
 
@@ -106,8 +109,13 @@ const getHarness = async (id: string): Promise<Harness | null> =>
   id === "first" || id === "second" ? ({ id, kind: "claude-code", label: id, home: path.join(dir, id), env: {} } as unknown as Harness) : null;
 
 function deps(over: Partial<SettingsTabDeps> = {}): SettingsTabDeps {
-  const accountWrite: AccountWrite = (harnessId, fn) =>
+  const run = <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
     fn({ writeAccount: w.stack?.writeAccount ?? harnessId, members: w.stack?.members ?? [], mirrorsSettings: w.stack?.mirrorsSettings ?? true });
+  const accountWrite: AccountWrite = Object.assign(run, {
+    check: async () => {},
+    withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
+      ({ result: await run(harnessId, fn), copied: w.copied }),
+  });
   const settings = makeSettingsEdit({ accountWrite, getHarness, dataDir: path.join(dir, "data") });
   return {
     settings: {
@@ -254,12 +262,13 @@ describe("the list", () => {
     expect((await rules().add(TASK, { behavior: "allow", rule: "Read", scope: "local" })).path).toBe(file.worktree());
   });
 
-  test("a worktree whose repository cannot be told: the local file is a problem and nothing is written to the worktree instead", async () => {
+  test("a worktree whose repository cannot be told: the place is named as unknown, no file is called unreadable, Claude's own rows have no place, and nothing is written to the worktree instead", async () => {
     put(file.worktree(), { ask: ["Edit"] });
+    w.session = answering([{ rule: "Grep", behavior: "allow", source: "localSettings" } as SessionRule]);
     const r = rules({ resolveRepoRoots: async () => null });
     const got = await r.list(TASK);
-    expect(got.problems).toEqual([{ path: file.local(), code: "ext-settings-unparsable" }]);
-    expect(got.rules.map((x) => x.source)).toEqual(["local-worktree"]);
+    expect(got.problems.map((p) => [p.code, path.basename(p.path)])).toEqual([["ext-settings-unknown-location", "settings.local.json"]]);
+    expect(got.rules.map((x) => [x.source, x.rule, x.path])).toEqual([["local-worktree", "Edit", file.worktree()], ["local", "Grep", null]]);
     expect((await refusal(r.add(TASK, { behavior: "allow", rule: "Read", scope: "local" }))).code).toBe("not-found");
     expect(permissions(file.worktree())).toEqual({ ask: ["Edit"] });
     expect(log).not.toContain("rule-add local");
@@ -372,22 +381,171 @@ describe("a backup account of a stack (§7.2)", () => {
     expect(got).toMatchObject({ path: file.user("first"), mirrored: true, writeAccount: "first" });
   });
 
-  test("safe mode: the change stays on the first account and says so; the backup's own rules are listed read-only", async () => {
+  test("safe mode: the change stays on the first account and says so; the backup's own rules are its own, and can be removed", async () => {
     w.stack!.mirrorsSettings = false;
     put(file.user("first"), { allow: ["Read"] });
-    put(file.user("second"), { deny: ["WebFetch"] });
-    // The session runs with the backup's own file.
+    put(file.user("second"), { allow: ["Read"], deny: ["WebFetch"] });
+    // The session runs with the backup's own file, which the stack's copy never replaces in this mode: all of it is its own.
     w.session = answering([{ behavior: "deny", source: "userSettings", rule: "WebFetch" }]);
     expect((await rules().list(TASK)).rules.map((r) => [r.source, r.sourceLabel, r.rule, r.path, r.actions])).toEqual([
       ["user", "All my projects", "Read", file.user("first"), ["remove"]],
-      ["session", "Only Account second", "WebFetch", file.user("second"), []],
+      ["own", "Only Account second", "Read", file.user("second"), ["remove"]],
+      ["own", "Only Account second", "WebFetch", file.user("second"), ["remove"]],
     ]);
+    const removed = await rules().remove(TASK, { behavior: "deny", rule: "WebFetch", source: "own" });
+    expect(removed).toMatchObject({ changed: true, path: file.user("second"), mirrored: false, writeAccount: "second" });
+    expect(permissions(file.user("second"))).toEqual({ allow: ["Read"], deny: [] });
+    expect(changes.at(-1)).toMatchObject({ harnessId: "second", change: { kind: "settings" } });
     const got = await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "user" });
     expect(got).toMatchObject({ changed: true, path: file.user("first"), mirrored: false, writeAccount: "first" });
     expect(permissions(file.user("first"))).toEqual({ allow: ["Read", "Glob"] });
-    expect(permissions(file.user("second"))).toEqual({ deny: ["WebFetch"] });
+    expect(permissions(file.user("second"))).toEqual({ allow: ["Read"], deny: [] });
     // A repository's file belongs to no account.
     expect(await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "project" })).toMatchObject({ mirrored: true, writeAccount: null });
+  });
+});
+
+describe("a backup account's own entries", () => {
+  beforeEach(() => {
+    w.harnessId = "second";
+    w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+  });
+
+  test("full mode: what the first account's file lacks is listed as the backup's own, removable there, and never added to", async () => {
+    put(file.user("first"), { allow: ["Read"], additionalDirectories: ["/shared"] });
+    put(file.user("second"), { allow: ["Read", "Bash(own *)"], additionalDirectories: ["/shared", "/mine"] });
+    const got = await rules().list(TASK);
+    expect(got.rules.map((r) => [r.source, r.sourceLabel, r.rule, r.path, r.actions])).toEqual([
+      ["user", "All my projects", "Read", file.user("first"), ["remove"]],
+      ["own", "Only Account second", "Bash(own *)", file.user("second"), ["remove"]],
+    ]);
+    expect(got.folders.map((f) => [f.source, f.folder])).toEqual([["user", "/shared"], ["own", "/mine"]]);
+    expect(await rules().removeFolder(TASK, { folder: "/mine", scope: "own" })).toMatchObject({ changed: true, mirrored: false, writeAccount: "second" });
+    expect(await rules().remove(TASK, { behavior: "allow", rule: "Bash(own *)", source: "own" })).toMatchObject({ path: file.user("second") });
+    expect(permissions(file.user("second"))).toEqual({ allow: ["Read"], additionalDirectories: ["/shared"] });
+    expect(permissions(file.user("first"))).toEqual({ allow: ["Read"], additionalDirectories: ["/shared"] });
+    expect(changes.map((c) => c.harnessId)).toEqual(["second", "second"]);
+    for (const add of [
+      () => rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "own" as never }),
+      () => rules().addFolder(TASK, { folder: "/x", scope: "own" as never }),
+    ]) expect((await refusal(add())).code).toBe("invalid");
+  });
+
+  test("the first account has no rows of its own, and a copy that was not made is not called mirrored", async () => {
+    w.harnessId = "first";
+    put(file.user("first"), { allow: ["Read"] });
+    expect((await rules().list(TASK)).rules.map((r) => r.source)).toEqual(["user"]);
+    expect((await refusal(rules().remove(TASK, { behavior: "allow", rule: "Read", source: "own" }))).code).toBe("invalid");
+    w.copied = false;
+    expect(await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "user" })).toMatchObject({ changed: true, mirrored: false });
+  });
+
+  test("a copy that did not work says so; a stack that keeps rules on its first account says nothing more", async () => {
+    w.harnessId = "first";
+    w.copied = false;
+    const failed = await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "user" });
+    expect([failed.mirrored, failed.note]).toEqual([false, "Copying it to the stack's other accounts did not work this time, so they do not have it yet."]);
+    w.stack!.mirrorsSettings = false;
+    const kept = await rules().add(TASK, { behavior: "allow", rule: "Grep", scope: "user" });
+    expect([kept.mirrored, kept.note]).toEqual([false, undefined]);
+    w.copied = true;
+    expect((await rules().add(TASK, { behavior: "allow", rule: "Find", scope: "user" })).note).toBeUndefined();
+  });
+});
+
+describe("a folder whose .claude is where an account keeps its settings", () => {
+  test("a task in the home folder: ~/.claude is not this project's, so it is not listed as such and no edit reaches it", async () => {
+    const home = process.env.HOME!;
+    mkdirSync(home, { recursive: true });
+    put(path.join(home, ".claude", "settings.json"), { allow: ["DefaultAccount"] });
+    put(file.user(), { allow: ["Read"] });
+    w.task = { workdir: home, worktreePath: null };
+    const got = await rules().list(TASK);
+    expect(got.rules.map((r) => [r.source, r.rule])).toEqual([["user", "Read"]]);
+    for (const scope of ["project", "local"] as const) {
+      const refused = await refusal(rules().add(TASK, { behavior: "allow", rule: "Glob", scope }));
+      expect(refused.code).toBe("invalid");
+      expect(refused.message).toContain("where a Claude account keeps its own settings");
+    }
+    expect((await refusal(rules().remove(TASK, { behavior: "allow", rule: "DefaultAccount", source: "project" }))).code).toBe("invalid");
+    expect(permissions(path.join(home, ".claude", "settings.json"))).toEqual({ allow: ["DefaultAccount"] });
+    expect(existsSync(path.join(home, ".claude", "settings.local.json"))).toBe(false);
+    // Refused before the editor was asked: no edit was tried.
+    expect(log.filter((l) => l !== "session")).toEqual([]);
+  });
+
+  test("a worktree whose .claude is an account's config folder: that one is left out, the main checkout's local file is still this project's", async () => {
+    put(file.project(), { deny: ["WebFetch"] });
+    put(file.local(), { ask: ["Edit"] });
+    const r = rules({ accountFolders: async () => [path.join(tree, ".claude")] });
+    expect((await r.list(TASK)).rules.map((x) => [x.source, x.rule])).toEqual([["local", "Edit"]]);
+    expect((await refusal(r.add(TASK, { behavior: "allow", rule: "Glob", scope: "project" }))).code).toBe("invalid");
+    expect((await r.add(TASK, { behavior: "allow", rule: "Grep", scope: "local" })).path).toBe(file.local());
+    expect(permissions(file.project())).toEqual({ deny: ["WebFetch"] });
+  });
+});
+
+describe("which files Claude reads for the session's folder", () => {
+  test("a task in a sub-folder: the project's file is the folder's own, and its own local file is listed under the main checkout's", async () => {
+    const sub = path.join(main, "pkg");
+    mkdirSync(sub);
+    w.task = { workdir: sub, worktreePath: null };
+    put(path.join(main, ".claude", "settings.json"), { allow: ["NotRead"] });
+    put(path.join(sub, ".claude", "settings.json"), { deny: ["WebFetch"] });
+    put(path.join(sub, ".claude", "settings.local.json"), { ask: ["Edit"] });
+    const got = await rules().list(TASK);
+    expect(got.rules.map((r) => [r.source, r.rule, r.path])).toEqual([
+      ["project", "WebFetch", path.join(sub, ".claude", "settings.json")],
+      ["local-worktree", "Edit", path.join(sub, ".claude", "settings.local.json")],
+    ]);
+    expect(got.context.localInWorktree).toBeUndefined();
+    await rules().add(TASK, { behavior: "allow", rule: "Glob", scope: "project" });
+    await rules().add(TASK, { behavior: "allow", rule: "Grep", scope: "local" });
+    expect(permissions(path.join(sub, ".claude", "settings.json"))).toEqual({ deny: ["WebFetch"], allow: ["Glob"] });
+    expect(permissions(file.local())).toEqual({ allow: ["Grep"] });
+    expect(permissions(path.join(main, ".claude", "settings.json"))).toEqual({ allow: ["NotRead"] });
+  });
+
+  test("a worktree of a repository whose git folder is elsewhere: Claude keeps the local file in the worktree, and the context says so", async () => {
+    const repo = path.join(dir, "sep");
+    mkdirSync(repo);
+    git(["init", "--separate-git-dir", path.join(dir, "sep.git")], repo);
+    git(["commit", "--allow-empty", "-m", "init"], repo);
+    const wt = path.join(dir, "sep-tree");
+    git(["worktree", "add", "-b", "sep-task", wt], repo);
+    w.task = { workdir: repo, worktreePath: wt };
+    const got = await rules().list(TASK);
+    expect(got.context.localInWorktree).toBe(true);
+    await rules().add(TASK, { behavior: "allow", rule: "Grep", scope: "local" });
+    expect(permissions(path.join(wt, ".claude", "settings.local.json"))).toEqual({ allow: ["Grep"] });
+    expect(existsSync(path.join(repo, ".claude"))).toBe(false);
+  });
+
+  test("on Windows, or when the main checkout is someone else's, the same: the local file is the worktree's", async () => {
+    const { settingsFoldersOf, realSettingsFoldersDeps } = await import("./settings-files.ts");
+    const real = realSettingsFoldersDeps(makeConfigRead().resolveRepoRoots);
+    for (const platform of [{ ...real.platform, windows: true }, { ...real.platform, uid: (process.getuid?.() ?? 0) + 1 }]) {
+      const settingsFolders = (folder: string, worktree: boolean) => settingsFoldersOf(folder, worktree, { ...real, platform });
+      const got = await rules({ settingsFolders }).list(TASK);
+      expect(got.context.localInWorktree).toBe(true);
+      await rules({ settingsFolders }).add(TASK, { behavior: "allow", rule: "Grep", scope: "local" });
+      expect(permissions(file.worktree())).toEqual({ allow: ["Grep"] });
+      expect(existsSync(file.local())).toBe(false);
+      await rules({ settingsFolders }).remove(TASK, { behavior: "allow", rule: "Grep", source: "local" });
+    }
+  });
+
+  test.skipIf(WIN)("a project file reached through a linked .claude is listed read-only, with the problem named", async () => {
+    const shared = path.join(dir, "shared");
+    put(path.join(shared, "settings.json"), { deny: ["WebFetch"] });
+    symlinkSync(shared, path.join(tree, ".claude"));
+    const got = await rules().list(TASK);
+    expect(got.rules.map((r) => [r.source, r.rule, r.actions])).toEqual([["project", "WebFetch", []]]);
+    expect(got.problems).toEqual([
+      { path: file.project(), code: "ext-settings-symlink" },
+      { path: file.worktree(), code: "ext-settings-symlink" },
+    ]);
+    expect((await refusal(rules().remove(TASK, { behavior: "deny", rule: "WebFetch", source: "project" }))).code).toBe("ext-settings-symlink");
   });
 });
 

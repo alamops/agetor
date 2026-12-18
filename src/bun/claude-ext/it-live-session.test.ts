@@ -595,7 +595,7 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
 
     await forceDisconnect(t.id);
     await restartCore();
-    ext.propagate.resetForCoreStart();
+    ext.propagate.forgetTask(t.id); // the marks of a core are in its memory
     await until(() => viewOf(t)?.connected && viewOf(t)?.turnOpen === false, "the new connection");
     expect(driver.__sdkSessionForTest(t.id)!.client).not.toBe(before.client);
 
@@ -643,7 +643,7 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     await openTurn(t);
     expect((await decide(t, "late", "approve")).connects).toBe("turn-end");
     await restartCore();
-    ext.propagate.resetForCoreStart(); // the marks of a core are in its memory
+    ext.propagate.forgetTask(t.id); // the marks of a core are in its memory
     await untilQuestion(t);
     expect(await liveNames(t)).toEqual(["two"]);
     await endTurn(t);

@@ -138,12 +138,14 @@ export interface Census {
   run(harnessId: string): Promise<CensusRecord>;
   /**
    * True: this session runs without a plugin's server because a connector has its address, so "Restart session" helps. Whether
-   * the record knew of it already does not matter. One that is new is added to the record.
+   * the record knew of it already does not matter. One that is new is added to the record. Also true when the user's pick names a
+   * connector this session runs for a plugin's server it dropped; a pick taken back counts no more.
    */
   noteLiveStatus(s: ExtSession, rows: McpStatusRow[]): Promise<boolean>;
   /** The task has a new process, or is gone: what was worked out for its session before says nothing about it. */
   forgetSession(taskId: string): void;
-  pick(harnessId: string, server: string, connector: string): Promise<void>;
+  /** Null takes the user's pick for that server back. */
+  pick(harnessId: string, server: string, connector: string | null): Promise<void>;
   scheduleRefresh(harnessId: string): void;
 }
 
@@ -168,13 +170,15 @@ export interface ClaudeCli {
   /**
    * Runs one `claude` subcommand for an account. `secrets` are removed from `message` and `text`, which are safe to show.
    * `text`: what a command that worked printed, when `args` asks for no `--json`; `message` is a short version of it.
+   * `unknown`: the command ran but nobody saw how it ended (it was stopped at the time limit or by a closing folder, or printed
+   * more than is read), so it may have made its change. Never set for one that could not start.
    */
   run(harness: Harness, a: {
     args: string[]; stdin?: string; env?: Record<string, string>; cwd?: string; secrets?: string[];
     /** Puts back what an earlier step of the same `during` took away: it runs also when a closing folder has ended that step. */
     restores?: boolean;
   })
-    : Promise<{ ok: boolean; exitCode: number; json?: any; message: string; text?: string }>;
+    : Promise<{ ok: boolean; exitCode: number; json?: any; message: string; text?: string; unknown?: true }>;
 }
 
 /** What keeps a `claude` command from writing into a worktree that is being removed, which would bring the folder back. */
@@ -189,11 +193,12 @@ export interface CliFolders {
 
 /**
  * A settings file to read or edit. An edit of `user` goes through `AccountWrite`, so a backup account's id lands on its stack's
- * first account. `folder` is the main checkout for `local` (the checkout itself when the repository is bare), and the worktree's root for the other two.
+ * first account. `own` is the file of exactly that account, under its own lock and never copied: what a stack's backup holds of
+ * its own. `folder` is the main checkout for `local` (the checkout itself when the repository is bare), and the worktree's root for the other two.
  */
 export type SettingsTarget =
-  | { kind: Extract<SettingsTargetKind, "user">; harnessId: string }
-  | { kind: Exclude<SettingsTargetKind, "user">; folder: string };
+  | { kind: Extract<SettingsTargetKind, "user" | "own">; harnessId: string }
+  | { kind: Exclude<SettingsTargetKind, "user" | "own">; folder: string };
 
 /** The typed edits; there is no generic write. An update or remove carries the stored entry it expects, unredacted. */
 export type SettingsEditOp =
@@ -205,10 +210,12 @@ export type SettingsEditOp =
   | { kind: "hook-remove"; expect: HookEntry };
 
 export interface SettingsEdit {
-  edit(target: SettingsTarget, edit: SettingsEditOp): Promise<{ backupId: string | null; changed: boolean }>;
+  /** `copied`: every account the change is for has it now. False when the stack's copy was refused, failed, or left settings alone. */
+  edit(target: SettingsTarget, edit: SettingsEditOp): Promise<{ backupId: string | null; changed: boolean; copied: boolean }>;
   undo(backupId: string): Promise<void>;
   /** `json` is null when the file exists and is not strict JSON. */
-  read(target: SettingsTarget): Promise<{ exists: boolean; json: Record<string, unknown> | null; path: string }>;
+  /** `linked`: read through a link, so it is shown and never edited (`ext-settings-symlink`). */
+  read(target: SettingsTarget): Promise<{ exists: boolean; json: Record<string, unknown> | null; path: string; linked?: true }>;
 }
 
 /* ── Other sessions and accounts (notices.ts, propagate.ts, account-write.ts) ── */
@@ -231,8 +238,11 @@ export interface DriverView {
 }
 
 export type ExtChange =
-  /** `reconnect`: servers whose definition was edited. A reload alone keeps the old one running, so each is reconnected after it. */
-  | { kind: "config"; reconnect?: string[] }
+  /**
+   * `reconnect`: servers whose definition was edited. A reload alone keeps the old one running, so each is reconnected after it.
+   * `own`: made in the asked account's own file (a stack's backup, under its own lock and never copied), so only its sessions take it.
+   */
+  | { kind: "config"; reconnect?: string[]; own?: true }
   | { kind: "skills" }
   | { kind: "settings" }
   | { kind: "approval" }
@@ -247,6 +257,15 @@ export type AfterChange = (harnessId: string, change: ExtChange, acting?: ExtSes
 export interface AccountWrite {
   /** Runs `fn` under the write account's lock, then mirrors the stack. All accounts are harness ids. */
   <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T>;
+  /**
+   * Throws `ext-stack-replaces` when the copy that follows a change on this account's stack would take something away that only
+   * another account of it has, and the request did not accept exactly that (`account-write.ts`, `withAcceptedReplacements`). A
+   * change that goes through this function asks it by itself, before `fn`. Call it first where something is changed before.
+   */
+  check(harnessId: string): Promise<void>;
+  /** As the plain call, with whether the copy to the stack's other accounts was made. True when there is nobody to copy to. */
+  withCopy<T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>)
+    : Promise<{ result: T; copied: boolean }>;
 }
 
 /**

@@ -19,21 +19,30 @@ import {
   type PendingServer,
 } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
-import { lookupChild } from "../claude-trust.ts";
+import { lookupChild, parseWorktreeList } from "../claude-trust.ts";
 import type { ClaudeMcpApproval, ClaudeTerminalApproval } from "../db-core/ops/claude-ext.ts";
 import { taskDirLexists, taskDirRealpath } from "../task-dir-fs.ts";
+import { strictReasonOf } from "./launch-hold.ts";
 import { ExtError, type Approvals, type ClassifiedEntry, type ConfigRead, type ExtScope, type ExtSession, type ExtSessions } from "./types.ts";
 
 /** Claude answers `setMcpServers` only when the server connected or 30 s have passed (F29). */
 const CONNECT_TIMEOUT_MS = 45_000;
 /** The longest name the approval table keeps. */
 const NAME_MAX_CHARS = 4096;
-/** Approvals waiting for a session's turn to end, over all tasks. One that is dropped waits for "Apply now" instead. */
+/** Answers waiting for a session's turn to end, over all tasks. An approval that is dropped waits for "Apply now" instead. */
 const MAX_ASKS = 200;
 /** Folders whose last read is kept for `recentMs`. */
 const MAX_RECENT_READS = 64;
 /** The server-managed preference holding them. */
 const ASKS_KEY = "claudeExt:asks";
+/** git that failed faster than this refused at once; a slower failure waited on something, and may answer next time. */
+const QUICK_ERROR_MS = 2_000;
+/**
+ * Before the real path of a folder git refuses to read (a broken `.git`). No other key starts so: a repository's key and a
+ * plain folder's are absolute paths. An answer given while git refuses is never taken for one about the repository, and the
+ * other way round.
+ */
+const OWN_FOLDER_KEY = "folder:";
 
 type Decision = ClaudeMcpApproval["decision"];
 type State = ClassifiedEntry["state"];
@@ -48,7 +57,8 @@ export interface ApprovalsDeps {
   store: {
     approvalsFor(fileKeys: string[]): Promise<ClaudeMcpApproval[]>;
     setApproval(row: ClaudeMcpApproval): Promise<void>;
-    adoptTerminalApproval(row: ClaudeTerminalApproval): Promise<ClaudeMcpApproval>;
+    /** Every answer for the file and name after the call. */
+    adoptTerminalApproval(row: ClaudeTerminalApproval): Promise<ClaudeMcpApproval[]>;
   };
   /** `preferences` of `db-async.ts`. */
   preferences: { get(key: string): Promise<string | null>; set(key: string, value: string): Promise<unknown> };
@@ -65,8 +75,11 @@ interface FolderIo {
   lookupChild: typeof lookupChild;
 }
 
-/** An entry with the answer on record for it, whatever definition that was about. */
-type Judged = ClassifiedEntry & { decision: Decision | null };
+/**
+ * An entry with the fingerprints of its file's server the user rejected, whichever definition the file holds now: another
+ * worktree of the repository may run one of them.
+ */
+type Judged = ClassifiedEntry & { refused: readonly string[] };
 type Chain = Judged[] | "unknown";
 
 /* ── Pure rules ─────────────────────────────────────────────────────────── */
@@ -76,11 +89,14 @@ export function mcpFingerprint(entry: unknown): string {
 }
 
 /**
- * The table of §3.7, first match. `adopt`: Claude's own record approves it and Agetor has no answer yet. A change of the
- * definition beats that record, which holds a name only and would approve whatever the file says today.
+ * The table of §3.7, first match, over every answer on record for the file and name: each is about one definition. `adopt`:
+ * Claude's own record approves it and Agetor has no answer at all yet. An answer about another definition beats that record,
+ * which holds a name only and would approve whatever the file says today.
  */
-export function classify(row: Pick<ClaudeMcpApproval, "decision" | "fingerprint"> | undefined, fingerprint: string, own: Decision | null): State | "adopt" {
-  if (row) return row.fingerprint === fingerprint ? row.decision : "pending-changed";
+export function classify(rows: readonly Pick<ClaudeMcpApproval, "decision" | "fingerprint">[], fingerprint: string, own: Decision | null): State | "adopt" {
+  const exact = rows.find((r) => r.fingerprint === fingerprint);
+  if (exact) return exact.decision;
+  if (rows.length > 0) return "pending-changed";
   if (own === "rejected") return "rejected";
   return own === "approved" ? "adopt" : "pending-new";
 }
@@ -142,13 +158,15 @@ const UNREADABLE = "A .mcp.json in this folder or one above it could not be read
 
 /* ── The module ─────────────────────────────────────────────────────────── */
 
-/** An approval the user gave in a live session, kept until that session has caught up, also over a core restart. */
+/** An answer the user gave in a live session, kept until that session has caught up, also over a core restart. */
 interface Ask {
   task: string;
   name: string;
   fingerprint: string;
   /** A definition of before may run in the session, also where its status row cannot show the difference. */
   reconnect: boolean;
+  /** The user rejected the server in this session: its live copy goes, whichever definition it runs. */
+  rejected?: true;
 }
 
 export function makeApprovals(deps: ApprovalsDeps): Approvals {
@@ -172,24 +190,48 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
   /* ── the chain ── */
 
   /**
+   * What git says of a folder with a `.git` that `resolveRepoRoots` named no repository for, asked again. `elsewhere`: the
+   * `.git` points at a repository the folder is no worktree of (a submodule, a `gitdir:` line). `refuses`: git failed on it at
+   * once, twice in a row, as it does on a broken `.git`. Null: what may be otherwise next time (a slow failure, one answer of
+   * the two, or a repository after all), so no answer may be kept under a key worked out from it.
+   */
+  async function askGit(cwd: string): Promise<"elsewhere" | "refuses" | null> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const startedAt = now();
+      const [listed, shown] = await Promise.all([
+        io.lookupChild(["git", "worktree", "list", "--porcelain", "-z"], cwd),
+        io.lookupChild(["git", "rev-parse", "--show-toplevel"], cwd),
+      ]);
+      if (listed !== null && shown !== null) {
+        const worktrees = parseWorktreeList(listed);
+        const top = path.resolve(shown.endsWith("\n") ? shown.slice(0, -1) : shown);
+        return worktrees !== null && !worktrees.includes(top) ? "elsewhere" : null;
+      }
+      if (listed !== null || shown !== null || now() - startedAt >= QUICK_ERROR_MS) return null;
+    }
+    return "refuses";
+  }
+
+  /**
    * The key of each folder's file. A folder of the repository is named after its main checkout, so an answer follows the
-   * repository into every task; any other goes by its real path. Null: not known, so nothing can be decided on.
-   * `named`: Claude's own record, which holds names only, may be believed.
+   * repository into every task; any other goes by its real path, and one git refuses to read by `OWN_FOLDER_KEY` and its real
+   * path. Null: not known, so nothing can be decided on. `named`: Claude's own record, which holds names only, may be believed.
    */
   async function fileKeys(cwd: string, folders: readonly string[]): Promise<{ keys: Map<string, string | null>; main: string | null; named: boolean }> {
     const roots = await deps.config.resolveRepoRoots(cwd);
     let named = true;
+    let prefix = "";
     if (roots === null) {
       // "Not in a repository" and "git could not say" look the same. A failure taken for the first would lose the user's
       // rejections and bind their approvals to the wrong file.
       const real = await io.taskDirRealpath(cwd);
       const marks = real === null ? [null] : await Promise.all(withParents(real).map((dir) => io.taskDirLexists(path.join(dir, ".git"))));
       if (!marks.every((m) => m === false)) {
-        // git answers, and this is no worktree of the repository it names: a submodule, or a `.git` that points elsewhere.
-        if ((await io.lookupChild(["git", "rev-parse", "--show-toplevel"], cwd)) === null) {
-          return { keys: new Map(folders.map((f) => [f, null])), main: null, named: false };
-        }
-        named = false;
+        const git = await askGit(cwd);
+        // Claude's record cannot say for which repository it holds a name, so it is not believed in either case.
+        if (git === "elsewhere") named = false;
+        else if (git === "refuses" && !marks.includes(null)) [named, prefix] = [false, OWN_FOLDER_KEY];
+        else return { keys: new Map(folders.map((f) => [f, null])), main: null, named: false };
       }
     }
     const keys = await Promise.all(
@@ -198,7 +240,8 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
           const below = path.relative(roots.top, folder);
           if (below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below)) return [folder, path.join(roots.main, below)];
         }
-        return [folder, await io.taskDirRealpath(folder)];
+        const real = await io.taskDirRealpath(folder);
+        return [folder, real === null ? null : prefix + real];
       }),
     );
     return { keys: new Map(keys), main: roots?.main ?? null, named };
@@ -215,14 +258,19 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     const { keys, main, named } = await fileKeys(cwd, [...new Set(found.map((e) => e.folder))]);
     const rowKey = (fileKey: string, name: string): string => JSON.stringify([fileKey, name]);
     const known = [...new Set([...keys.values()].filter((k): k is string => k !== null))];
-    const rows = new Map((known.length > 0 ? await deps.store.approvalsFor(known) : []).map((r) => [rowKey(r.fileKey, r.serverName), r]));
-    const rowOf = (e: { folder: string; name: string }): ClaudeMcpApproval | undefined => {
+    /** Every answer of a file and name, one per definition answered about. */
+    const rows = new Map<string, ClaudeMcpApproval[]>();
+    for (const r of known.length > 0 ? await deps.store.approvalsFor(known) : []) {
+      const key = rowKey(r.fileKey, r.serverName);
+      rows.set(key, [...(rows.get(key) ?? []), r]);
+    }
+    const rowsOf = (e: { folder: string; name: string }): ClaudeMcpApproval[] => {
       const key = keys.get(e.folder);
-      return key ? rows.get(rowKey(key, e.name)) : undefined;
+      return key ? (rows.get(rowKey(key, e.name)) ?? []) : [];
     };
     // Claude's record is asked for only where Agetor has no answer. `enableAllProjectMcpServers` in the user's own settings is
     // left out on purpose: it approves servers nobody has looked at, so those are asked about once.
-    const own = found.some((e) => keys.get(e.folder) && !rowOf(e))
+    const own = found.some((e) => keys.get(e.folder) && rowsOf(e).length === 0)
       ? await deps.config.readClaudeOwnApprovals(harness, { main, cwd })
       : { approved: new Set<string>(), rejected: new Set<string>() };
     const ownDecision = (name: string): Decision | null => (own.rejected.has(name) ? "rejected" : named && own.approved.has(name) ? "approved" : null);
@@ -231,18 +279,18 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     for (const e of found) {
       const fileKey = keys.get(e.folder) ?? null;
       if (fileKey === null) {
-        out.push({ ...e, fileKey, state: "pending-new", decision: null });
+        out.push({ ...e, fileKey, state: "pending-new", refused: [] });
         continue;
       }
-      let row = rowOf(e);
-      let state = classify(row, e.fingerprint, ownDecision(e.name));
+      let answers = rowsOf(e);
+      let state = classify(answers, e.fingerprint, ownDecision(e.name));
       if (state === "adopt") {
-        // The row that stands may be another caller's, with another answer or definition.
-        row = await deps.store.adoptTerminalApproval({ fileKey, serverName: e.name, fingerprint: e.fingerprint, decidedAt: now() }).finally(dropReads);
-        rows.set(rowKey(fileKey, e.name), row);
-        state = classify(row, e.fingerprint, null) as State;
+        // What stands may be another caller's answer, about this definition or another.
+        answers = await deps.store.adoptTerminalApproval({ fileKey, serverName: e.name, fingerprint: e.fingerprint, decidedAt: now() }).finally(dropReads);
+        rows.set(rowKey(fileKey, e.name), answers);
+        state = classify(answers, e.fingerprint, null) as State;
       }
-      out.push({ ...e, fileKey, state, decision: row?.decision ?? null });
+      out.push({ ...e, fileKey, state, refused: answers.filter((r) => r.decision === "rejected").map((r) => r.fingerprint) });
     }
     return out;
   }
@@ -291,7 +339,9 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     const text = await deps.preferences.get(ASKS_KEY);
     try {
       const list: unknown = JSON.parse(text ?? "[]");
-      return Array.isArray(list) ? list.filter((a): a is Ask => isObj(a) && typeof a.task === "string" && typeof a.name === "string" && typeof a.fingerprint === "string") : [];
+      return Array.isArray(list)
+        ? list.filter((a): a is Ask => isObj(a) && typeof a.task === "string" && typeof a.name === "string" && typeof a.fingerprint === "string" && (a.rejected === undefined || a.rejected === true))
+        : [];
     } catch {
       return [];
     }
@@ -335,15 +385,26 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
 
   /* ── reconcile ── */
 
-  /** Compares what should run with what the host says runs, and sends the difference. Nothing is remembered between two calls but the asks. */
-  async function reconcile(s: ExtSession, userAsked: boolean): Promise<{ waiting: string[] }> {
+  /**
+   * Compares what should run with what the host says runs, and sends the difference. Nothing is remembered between two calls
+   * but the asks. `only`: the answer just given, whose server alone is looked at; the others approved meanwhile keep waiting
+   * for "Apply now". The host sends Claude its whole set of live servers each time (F6), and that set is what runs now plus or
+   * minus this one.
+   */
+  async function reconcile(s: ExtSession, userAsked: boolean, only?: Ask): Promise<{ waiting: string[] }> {
     const sessions = deps.sessions();
     if (sessions.turnOpen(s)) return { waiting: [] };
     const [caps, rows, chain] = await Promise.all([s.call<CapabilitiesResult>("capabilities"), s.call<ClaudeExtOpResult<"status">>("status"), chainOf(s)]);
     // A file that cannot be read says nothing about what runs already.
     if (chain === "unknown") return { waiting: [] };
-    const asks = s.kind === "live" && s.taskId !== undefined ? (await readAsks()).filter((a) => a.task === s.taskId) : [];
-    const askOf = (e: Judged): Ask | undefined => asks.find((a) => a.name === e.name && a.fingerprint === e.fingerprint);
+    const live = s.kind === "live" && s.taskId !== undefined;
+    const stored = live ? (await readAsks()).filter((a) => a.task === s.taskId) : [];
+    const asks = only === undefined ? stored : live ? stored.filter((a) => a.name === only.name) : [only];
+    const ours = (name: string): boolean => only === undefined || name === only.name;
+    const askOf = (e: Judged): Ask | undefined => asks.find((a) => a.rejected !== true && a.name === e.name && a.fingerprint === e.fingerprint);
+    /** The answer the ask was about still stands in the files read. */
+    const holds = (a: Ask): boolean =>
+      chain.some((e) => e.name === a.name && e.fingerprint === a.fingerprint && e.state === (a.rejected === true ? "rejected" : "approved"));
     const atOnce = userAsked || !sessions.hasConversation(s);
 
     const dynamic = new Map(caps.dynamic.map((d) => [d.name, d.fingerprint]));
@@ -352,11 +413,13 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     /** Asks that could not be carried out now: kept for the next time. */
     const left = new Set<Ask>();
     const waiting: string[] = [];
-    /** One change. A turn that has opened meanwhile stops them all; a failure stops only its own. */
-    const send = async (change: () => Promise<unknown>): Promise<boolean> => {
-      if (sessions.turnOpen(s)) return false;
+    /** One change, in steps. The turn is asked about before each: one that has opened meanwhile stops them all; a failure stops only its own. */
+    const send = async (steps: (() => Promise<unknown>)[]): Promise<boolean> => {
       try {
-        await change();
+        for (const step of steps) {
+          if (sessions.turnOpen(s)) return false;
+          await step();
+        }
         return true;
       } catch (err) {
         failures.push(err);
@@ -364,39 +427,43 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       }
     };
 
-    for (const name of [...dynamic.keys()]) {
+    for (const [name, runs] of [...dynamic]) {
+      if (!ours(name)) continue;
       const entries = chain.filter((e) => e.name === name);
-      // A changed entry is left alone: the copy that runs is the approved one.
-      if (entries.length > 0 && !entries.some((e) => e.decision === "rejected")) continue;
-      if (await send(() => s.call("dynamic-remove", { name }))) dynamic.delete(name);
+      // Taken away only when the definition it runs is a rejected one, its name left the files, or the user rejected it in this
+      // session. A definition that changed since, or that another worktree of the repository was answered about, leaves the
+      // copy that runs alone: that one is approved.
+      const away = entries.length === 0 || entries.some((e) => e.refused.includes(runs)) || asks.some((a) => a.rejected === true && a.name === name && holds(a));
+      if (!away) continue;
+      if (await send([() => s.call("dynamic-remove", { name })])) dynamic.delete(name);
     }
 
     for (const e of chain) {
-      if (caps.launch.strict || e.state !== "approved" || !connectsLive(chain, e)) continue;
+      if (!ours(e.name) || caps.launch.strict || e.state !== "approved" || !connectsLive(chain, e)) continue;
       const ask = askOf(e);
       const row = statusOf.get(e.name);
-      let change: (() => Promise<unknown>) | null = null;
+      let change: (() => Promise<unknown>)[] | null = null;
       if (row?.scope === "project") {
         // Claude loaded it. One it was told to hold at launch cannot be reconnected on this session (F5), and neither can one
         // that is switched off: switching it on starts what the file says by then.
         if (row.status !== "disabled" && (ask?.reconnect || runsAnother(row, e.entry)) && !caps.launch.disabledMcpjsonServers.includes(e.name)) {
-          change = async () => {
-            await ensureHold(s, caps, holdList(chain, dynamic.keys()));
-            await s.call("reconnect", { name: e.name }, { timeoutMs: CONNECT_TIMEOUT_MS }).catch((err: unknown) => {
+          change = [
+            () => ensureHold(s, caps, holdList(chain, dynamic.keys())),
+            () => s.call("reconnect", { name: e.name }, { timeoutMs: CONNECT_TIMEOUT_MS }).catch((err: unknown) => {
               // Sent, whether the new definition connected, did not, or has yet to: its status row tells the next time.
               // Taken for a failure, a slow server would be started again at every idle.
               if (!(err instanceof ExtError && (err.code === "ext-claude-failed" || err.code === "ext-not-confirmed"))) throw err;
-            });
-          };
+            }),
+          ];
         }
       } else if (row === undefined || row.scope === "user" || dynamic.has(e.name)) {
         // Any other scope (`local`, managed, a pipeline step's own) comes before the project's for Claude too.
         if (row === undefined || dynamic.get(e.name) !== e.fingerprint) {
           const args = { name: e.name, definition: e.entry as McpServerDefinition, fingerprint: e.fingerprint };
-          change = async () => {
+          change = [async () => {
             await s.call("dynamic-add", args, { timeoutMs: CONNECT_TIMEOUT_MS });
             dynamic.set(e.name, e.fingerprint);
-          };
+          }];
         }
       }
       if (change === null) continue;
@@ -405,9 +472,9 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       if (ask) left.add(ask);
     }
 
-    // Only one whose approval is in the chain read above: it may have been written since, and its turn is the next.
-    const approved = (a: Ask): boolean => chain.some((e) => e.state === "approved" && e.name === a.name && e.fingerprint === a.fingerprint);
-    const done = new Set(asks.filter((a) => !left.has(a) && approved(a)).map((a) => JSON.stringify(a)));
+    // An approval only when it is in the chain read above: it may have been written since, and its turn is the next. A
+    // rejection once its live copy is gone, or when it no longer stands.
+    const done = new Set(asks.filter((a) => (a.rejected === true ? !holds(a) || !dynamic.has(a.name) : !left.has(a) && holds(a))).map((a) => JSON.stringify(a)));
     if (done.size > 0) {
       await editAsks((list) => list.filter((a) => !done.has(JSON.stringify(a))));
     }
@@ -428,15 +495,16 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     if (entry.fileKey === null) throw new ExtError("ext-not-trusted", "git could not say which repository this folder belongs to, so your answer has nothing to be kept under. Try again.");
 
     const task = s.kind === "live" ? s.taskId : undefined;
+    const ask: Ask = decision === "approved"
+      ? { task: task ?? "", name: a.name, fingerprint: a.fingerprint, reconnect: entry.state === "pending-changed" || entry.state === "rejected" }
+      : { task: task ?? "", name: a.name, fingerprint: a.fingerprint, reconnect: false, rejected: true };
     if (task !== undefined) {
-      // Before the answer, so a core that ends in between still knows which session to connect it in.
-      const old = entry.state === "pending-changed" || entry.state === "rejected";
-      const ask: Ask = { task, name: a.name, fingerprint: a.fingerprint, reconnect: old };
-      await editAsks((list) => [...list.filter((x) => x.task !== task || x.name !== a.name), ...(decision === "approved" ? [ask] : [])]);
+      // Before the answer, so a core that ends in between still knows which session to carry it out in.
+      await editAsks((list) => [...list.filter((x) => x.task !== task || x.name !== a.name), ask]);
     }
     await deps.store.setApproval({ fileKey: entry.fileKey, serverName: a.name, fingerprint: a.fingerprint, decision, source: "agetor", decidedAt: now() }).finally(dropReads);
     try {
-      await inTurn(keyOf(s), () => reconcile(s, true));
+      await inTurn(keyOf(s), () => reconcile(s, true, ask));
     } catch (err) {
       // The answer stands, and the session catches up at its next idle or the next launch does: it may have ended, be busy,
       // or be from an older build.
@@ -449,7 +517,7 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
 
     async chainFor(cwd, harness, o) {
       const chain = await (o?.recentMs === undefined ? readChain(cwd, harness) : recentChain(cwd, harness, o.recentMs));
-      return chain === "unknown" ? chain : chain.map(({ decision: _decision, ...e }) => e);
+      return chain === "unknown" ? chain : chain.map(({ refused: _refused, ...e }) => e);
     },
     approve: (scope, a) => answer(scope, a, "approved"),
     reject: (scope, a) => answer(scope, a, "rejected"),
@@ -459,7 +527,12 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
       if (deps.holdSwitchedOff()) return;
       const [caps, chain] = await Promise.all([s.call<CapabilitiesResult>("capabilities"), chainOf(s)]);
       if (chain === "unknown") throw new ExtError("ext-not-trusted", `${UNREADABLE} Nothing was reloaded.`);
-      if (caps.launch.strict) throw new ExtError("ext-not-trusted", "This session was started with no MCP servers. Use \"Restart session\" to load them.");
+      if (caps.launch.strict) {
+        throw new ExtError("ext-not-trusted", strictReasonOf(caps.launch) === null
+          // Nothing Agetor did, and a restart would start it the same way.
+          ? "This account's own arguments start Claude without project servers, so a reload cannot load them."
+          : "This session was started with no MCP servers. Use \"Restart session\" to load them.");
+      }
       await s.call("hold", { disabledMcpjsonServers: holdList(chain, caps.dynamic.map((d) => d.name)) });
     }),
 

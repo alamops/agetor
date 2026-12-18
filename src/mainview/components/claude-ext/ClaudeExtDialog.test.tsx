@@ -2,10 +2,19 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test, type Mock } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MANAGER_TABS, type ExtScope, type ManagerTab, type Overview, type ServersResponse } from "../../../shared/claude-ext.ts";
+import { MANAGER_TABS, type ExtScope, type ManagerTab, type Overview, type ServersResponse, type StackReplacement } from "../../../shared/claude-ext.ts";
 import type { Run, Task } from "../../../shared/types.ts";
-import { api, type HarnessesPayload } from "../../lib/api.ts";
-import { __forTest, CLAUDE_EXT_POLL_MS, closeClaudeExt, getClaudeExtState, openClaudeExt, type ClaudeExtOpen } from "../../lib/claude-ext-store.ts";
+import { api, ClaudeExtApiError, type HarnessesPayload } from "../../lib/api.ts";
+import {
+  __forTest,
+  CLAUDE_EXT_POLL_MS,
+  closeClaudeExt,
+  getClaudeExtState,
+  isClaudeExtDeclined,
+  openClaudeExt,
+  runClaudeExtAction,
+  type ClaudeExtOpen,
+} from "../../lib/claude-ext-store.ts";
 import * as realFocusHome from "./focus-home.ts";
 import { confirms, context, fakeConfirm, focus, mount, overview, response, row, textOf, until, type HostNode, type Screen } from "./servers-test-host.ts";
 
@@ -15,7 +24,7 @@ const focusHomeSnapshot = { ...realFocusHome };
 let focusHome: HostNode | null = null;
 void mock.module("./focus-home.ts", () => ({ ...focusHomeSnapshot, focusHomeRef: (n: HostNode | null) => void (focusHome = n ?? focusHome) }));
 afterAll(() => void mock.module("./focus-home.ts", () => focusHomeSnapshot));
-const { ClaudeExtDialog, ClaudeExtWindow } = await import("./ClaudeExtDialog.tsx");
+const { ClaudeExtDialog, ClaudeExtWindow, replacementsByAccount } = await import("./ClaudeExtDialog.tsx");
 
 const T1: ExtScope = { task: "t1" };
 const T2: ExtScope = { task: "t2" };
@@ -26,6 +35,8 @@ const ACCOUNT: ExtScope = { harness: "claude-work" };
 type Key = { key: string; shiftKey: boolean; defaultPrevented: boolean; preventDefault(): void };
 let body: HostNode & { nodeType: 1; style: { overflow: string } };
 let onKeys: Set<(e: Key) => void>;
+let onVisibility: Set<() => void>;
+let visibility: "visible" | "hidden";
 const opener = { focus: () => void (focus.on = opener as never) };
 const realDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
 
@@ -62,6 +73,8 @@ beforeEach(() => {
   confirms.asked.length = 0;
   focus.on = opener as never;
   onKeys = new Set();
+  onVisibility = new Set();
+  visibility = "visible";
   body = { type: "body", props: {}, children: [], nodeType: 1, style: { overflow: "" } };
   Object.defineProperty(globalThis, "document", {
     configurable: true,
@@ -71,8 +84,9 @@ beforeEach(() => {
       get activeElement() { return focus.on; },
       contains: () => true,
       querySelector: () => null,
-      addEventListener: (_: string, fn: (e: Key) => void) => void onKeys.add(fn),
-      removeEventListener: (_: string, fn: (e: Key) => void) => void onKeys.delete(fn),
+      get visibilityState() { return visibility; },
+      addEventListener: (type: string, fn: (e: Key) => void) => void (type === "keydown" ? onKeys : onVisibility).add(fn),
+      removeEventListener: (type: string, fn: (e: Key) => void) => void (type === "keydown" ? onKeys : onVisibility).delete(fn),
     },
   });
 
@@ -117,11 +131,11 @@ describe("opening", () => {
   test("nothing is drawn, polled or listened to while it is closed", async () => {
     await open();
     expect(body.children).toHaveLength(0);
-    expect([ticks.size, onKeys.size, asked.length]).toEqual([0, 0, 0]);
+    expect([ticks.size, onKeys.size, onVisibility.size, asked.length]).toEqual([0, 0, 0, 0]);
     // And the same window does open.
     openClaudeExt({ scope: T1 });
     await listed(T1);
-    expect([ticks.size, onKeys.size]).toEqual([1, 1]);
+    expect([ticks.size, onKeys.size, onVisibility.size]).toEqual([1, 1, 1]);
   });
 
   test("it has the sizes of Settings, its name and description, and one tab per part of the manager", async () => {
@@ -240,7 +254,102 @@ describe("polling", () => {
 
     closeClaudeExt();
     await until("the window to go", () => find("claude-ext-dialog") === null);
-    expect([ticks.size, onKeys.size]).toEqual([0, 0]);
+    expect([ticks.size, onKeys.size, onVisibility.size]).toEqual([0, 0, 0]);
+  });
+
+  test("nothing is read while the app cannot be seen, and the tab is read once when it can be again", async () => {
+    await open();
+    openClaudeExt({ scope: T1 });
+    await listed(T1);
+    const tick = (): void => [...ticks.values()].forEach((fn) => fn());
+    const settled = asked.length;
+    visibility = "hidden";
+    onVisibility.forEach((fn) => fn());
+    tick();
+    tick();
+    await screen!.render(<ClaudeExtDialog />);
+    expect(asked).toHaveLength(settled);
+    visibility = "visible";
+    onVisibility.forEach((fn) => fn());
+    await until("the read on coming back", () => asked.length === settled + 1);
+    await screen!.render(<ClaudeExtDialog />);
+    expect(asked).toHaveLength(settled + 1);
+  });
+
+  test("opened while the app cannot be seen, it reads what is shown and polls nothing until it can be", async () => {
+    visibility = "hidden";
+    await open();
+    openClaudeExt({ scope: T1 });
+    await listed(T1);
+    const settled = asked.length;
+    [...ticks.values()].forEach((fn) => fn());
+    await screen!.render(<ClaudeExtDialog />);
+    expect(asked).toHaveLength(settled);
+  });
+});
+
+describe("what a change on a stack would replace", () => {
+  const replaces: StackReplacement[] = [
+    { harnessId: "h2", label: "Account B", kind: "rule", text: "Bash(rm:*)" },
+    { harnessId: "h3", label: "Account C", kind: "skill", text: "release-notes" },
+    { harnessId: "h2", label: "Account B", kind: "hook", text: "Stop: notify\u001b[31m" },
+  ];
+  /** A change the core answers with the question once, then with `ok`; what each sending carried. */
+  function change(): { sends: number; done: Promise<unknown> } {
+    const made = { sends: 0, done: Promise.resolve() as Promise<unknown> };
+    made.done = runClaudeExtAction({
+      scope: T1,
+      key: "rule",
+      run: async () => {
+        if (made.sends++ > 0) return { ok: true };
+        throw new ClaudeExtApiError("would replace", 409, { error: "would replace", code: "ext-stack-replaces", replaces, accept: "A1" });
+      },
+    }).catch((e: unknown) => e);
+    return made;
+  }
+  const asked = (): Promise<void> => until("the question", () => find("claude-ext-replace-question") !== null);
+
+  test("groups by account, in the order given", () => {
+    expect(replacementsByAccount(replaces).map((g) => [g.label, g.items.map((r) => r.kind)])).toEqual([["Account B", ["rule", "hook"]], ["Account C", ["skill"]]]);
+  });
+
+  test("is asked above everything, names the accounts and each thing in plain words, and starts on Cancel", async () => {
+    await open();
+    openClaudeExt({ scope: T1 });
+    await listed(T1);
+    const made = change();
+    await asked();
+    // Over the manager: later in the page, with the keyboard.
+    expect(find("claude-ext-replace-question", body.children[body.children.length - 1] as HostNode)).not.toBeNull();
+    expect(find("claude-ext-dialog", body.children[0] as HostNode)).not.toBeNull();
+    const text = textOf(get("claude-ext-replace-question"));
+    expect(text).toContain("This also replaces settings on Account B and Account C");
+    expect(text).toContain("Rule: Bash(rm:*)");
+    expect(text).toContain("Skill: release-notes");
+    // A control character the core passed on is shown, not obeyed.
+    expect(text).not.toContain("\u001b");
+    expect(focus.on).toBe(get("claude-ext-replace-cancel"));
+    press(get("claude-ext-replace-accept"));
+    expect(await made.done).toEqual({ ok: true });
+    expect(made.sends).toBe(2);
+    await until("the question to go", () => find("claude-ext-replace-question") === null);
+  });
+
+  test("Cancel, or Escape, changes nothing and ends the change as declined", async () => {
+    await open();
+    const escape = (): void => {
+      // No popover is open in the question's panel.
+      for (const overlay of body.children) Object.assign((overlay as HostNode).children[0]!, { querySelector: () => null });
+      key("Escape");
+    };
+    for (const answer of [() => press(get("claude-ext-replace-cancel")), escape]) {
+      const made = change();
+      await asked();
+      answer();
+      expect(isClaudeExtDeclined(await made.done)).toBe(true);
+      expect(made.sends).toBe(1);
+      await until("the question to go", () => find("claude-ext-replace-question") === null);
+    }
   });
 });
 

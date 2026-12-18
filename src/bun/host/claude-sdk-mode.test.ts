@@ -865,6 +865,24 @@ describe("requests about the session (docs/plans/claude-mcp-plugins-parity.md §
     await s.h.stop();
   });
 
+  test("a request Claude has not answered keeps the session from being idle, however it ends", async () => {
+    const s = setup();
+    s.q.feed(init());
+    s.q.feed(state("idle"));
+    await waitUntil(() => !s.h.isBusy());
+    s.q.wedged.add("mcpServerStatus");
+    const open = s.h.request!("status", undefined);
+    expect(s.h.isBusy()).toBe(true);
+    expect(s.h.idleForRelease!()).toBe(false);
+    s.q.rejectStatus!(new Error("Connection reset"));
+    expect(await codeOf(open)).toBe("failed");
+    expect(s.h.isBusy()).toBe(false);
+    s.q.wedged.delete("mcpServerStatus");
+    await s.h.request!("status", undefined);
+    expect(s.h.idleForRelease!()).toBe(true);
+    await s.h.stop();
+  });
+
   test("no-session: after Stop began, after the end, and for a request that was open when the session ended", async () => {
     const s = setup({ interruptSettleMs: 5_000 });
     s.q.feed(init());

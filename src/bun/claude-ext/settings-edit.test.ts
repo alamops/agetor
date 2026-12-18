@@ -96,15 +96,31 @@ beforeEach(() => {
 });
 afterEach(() => disclaim(false));
 
-const accountWrite: AccountWrite = async (harnessId, fn) => {
+/** What the stand-in's copy to the stack answers, and whether the stack copies settings. */
+let copyMade: boolean;
+let mirrorsSettings: boolean;
+beforeEach(() => {
+  copyMade = true;
+  mirrorsSettings = true;
+});
+
+async function locked<T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> {
   const writeAccount = writeAccountOf[harnessId] ?? harnessId;
   accountLog.push(`lock ${writeAccount}`);
   try {
-    return await fn({ writeAccount, members: [], mirrorsSettings: true });
+    return await fn({ writeAccount, members: [], mirrorsSettings });
   } finally {
     accountLog.push(`mirror ${writeAccount}`);
   }
-};
+}
+const accountWrite: AccountWrite = Object.assign(
+  <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) => locked(harnessId, fn),
+  {
+    check: async () => {},
+    withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
+      ({ result: await locked(harnessId, fn), copied: copyMade }),
+  },
+);
 
 function harness(id: string): Harness | null {
   if (id === "first") return { id, kind: "claude-code", home: account, env: {} } as unknown as Harness;
@@ -280,21 +296,50 @@ describe.skipIf(WIN)("reading strictly", () => {
       }
     });
 
-    test(`a linked .claude folder is edited where it leads, and a project file keeps its permission bits (disclaim ${on ? "on" : "off"})`, async () => {
+    test(`a linked .claude folder is refused by edit, undo and remove, the file it leads to is left alone, and read follows it (disclaim ${on ? "on" : "off"})`, async () => {
+      const e = editor();
+      const local = target("local");
+      const { backupId } = await e.edit(local, ALLOW("Read"));
       const shared = path.join(dir, "shared");
       mkdirSync(shared);
-      symlinkSync(shared, path.join(project, ".claude"));
       const file = path.join(shared, "settings.local.json");
-      const before = seed(file, { a: 1 });
-      chmodSync(file, 0o600);
+      const before = seed(file, { permissions: { allow: ["Read"] } });
+      rmSync(path.join(project, ".claude"), { recursive: true });
+      symlinkSync(shared, path.join(project, ".claude"));
       disclaim(on);
-      const { backupId } = await editor().edit(target("local"), ALLOW("mcp__my-server__*"));
-      expect(json(file)).toEqual({ a: 1, permissions: { allow: ["mcp__my-server__*"] } });
-      expect(statSync(file).mode & 0o777).toBe(0o600);
-      await editor().undo(backupId!);
+      for (const work of [
+        () => e.edit(local, ALLOW("Bash")),
+        () => e.edit(local, { kind: "rule-remove", behavior: "allow", rule: "Read" }),
+        () => e.undo(backupId!),
+      ]) {
+        const err = await refusal(work());
+        expect(err.code).toBe("ext-settings-symlink");
+        expect(err.extra).toEqual({ path: localFile() });
+      }
       expect(text(file)).toBe(before);
-      expect(statSync(file).mode & 0o777).toBe(0o600);
-      expect(lstatSync(path.join(project, ".claude")).isSymbolicLink()).toBe(true);
+      expect(readdirSync(shared)).toEqual(["settings.local.json"]);
+      // `linked` is not on the shared type yet: rules.ts reads it where it is given.
+      expect((await e.read(local)) as unknown).toEqual({ exists: true, json: { permissions: { allow: ["Read"] } }, path: localFile(), linked: true });
+      // The project's file in the same folder is behind the same link.
+      expect((await refusal(e.edit(target("project"), ALLOW("Bash")))).code).toBe("ext-settings-symlink");
+      expect(existsSync(path.join(shared, "settings.json"))).toBe(false);
+    });
+
+    test(`a project folder reached through a link is edited, and a project file keeps its permission bits (disclaim ${on ? "on" : "off"})`, async () => {
+      // As /tmp on macOS: the link is above the folder, and `.claude` is the real folder's own.
+      const via = path.join(dir, "via");
+      symlinkSync(dir, via);
+      const linked = { kind: "local", folder: path.join(via, "project") } as const;
+      const before = seed(localFile(), { a: 1 });
+      chmodSync(localFile(), 0o600);
+      disclaim(on);
+      const { backupId } = await editor().edit(linked, ALLOW("mcp__my-server__*"));
+      expect(json(localFile())).toEqual({ a: 1, permissions: { allow: ["mcp__my-server__*"] } });
+      expect(statSync(localFile()).mode & 0o777).toBe(0o600);
+      expect((await editor().read(linked)) as { linked?: boolean }).not.toHaveProperty("linked");
+      await editor().undo(backupId!);
+      expect(text(localFile())).toBe(before);
+      expect(statSync(localFile()).mode & 0o777).toBe(0o600);
     });
   }
 
@@ -438,7 +483,7 @@ describe.skipIf(WIN)("rules, folders and skills", () => {
       { kind: "hook-add", entry: same },
       { kind: "hook-update", expect: same, next: same },
     ] as SettingsEditOp[]) {
-      expect(await editor().edit(USER, op)).toEqual({ backupId: null, changed: false });
+      expect(await editor().edit(USER, op)).toEqual({ backupId: null, changed: false, copied: true });
     }
     expect(text(userFile())).toBe(before);
     expect(backups()).toEqual([]);
@@ -464,6 +509,15 @@ describe.skipIf(WIN)("rules, folders and skills", () => {
     }
     expect(accountLog).toEqual([]);
     expect(existsSync(userFile())).toBe(false);
+  });
+
+  test("a refused rule says why Claude would not take it, and a rule with parentheses inside its pattern is taken", async () => {
+    const err = await refusal(editor().edit(USER, ALLOW("Bash()")));
+    expect(err.message).toBe("Claude would not accept that rule. The parentheses are empty. Write a pattern in them, or the tool's name alone.");
+    for (const rule of ["Bash(echo $((1+1)))", "Bash(npm run (build))"]) {
+      expect((await editor().edit(USER, ALLOW(rule))).changed).toBe(true);
+    }
+    expect(json(userFile())).toEqual({ permissions: { allow: ["Bash(echo $((1+1)))", "Bash(npm run (build))"] } });
   });
 
   test("removing something that is not there is not-found, in an existing file and in a missing one", async () => {
@@ -512,6 +566,68 @@ describe.skipIf(WIN)("rules, folders and skills", () => {
       expect((await refusal(editor().edit(USER, op))).code).toBe("ext-settings-unparsable");
       expect(text(userFile())).toBe(before);
     }
+  });
+});
+
+describe.skipIf(WIN)("a backup account's own file, and the stack's copy", () => {
+  const OWN: SettingsTarget = { kind: "own", harnessId: "second" };
+  const ownFile = () => path.join(dir, "account-2", "settings.json");
+  const hook = { event: "Stop", matcher: "", config: { type: "command", command: "own-hook" } };
+
+  function ownEditor(locks: string[]) {
+    return makeSettingsEdit({
+      accountWrite,
+      getHarness: async (id) => harness(id),
+      dataDir,
+      lockAccount: async (id, fn) => {
+        locks.push(`lock ${id}`);
+        try {
+          return await fn();
+        } finally {
+          locks.push(`unlock ${id}`);
+        }
+      },
+    });
+  }
+
+  test("an entry is removed or changed in the account's own file, in its own lock, with no copy, and undone there", async () => {
+    const before = seed(ownFile(), { permissions: { allow: ["Read", "Bash(own *)"] }, hooks: { Stop: [{ hooks: [hook.config] }] }, skillOverrides: {} });
+    const locks: string[] = [];
+    const e = ownEditor(locks);
+    const removed = await e.edit(OWN, { kind: "rule-remove", behavior: "allow", rule: "Bash(own *)" });
+    expect(removed).toMatchObject({ changed: true, copied: true });
+    const next = { ...hook, config: { type: "command", command: "changed" } };
+    const updated = await e.edit(OWN, { kind: "hook-update", expect: hook, next });
+    const skill = await e.edit(OWN, { kind: "skill-state", name: "notes", state: "off" });
+    expect(json(ownFile())).toEqual({ permissions: { allow: ["Read"] }, hooks: { Stop: [{ hooks: [next.config] }] }, skillOverrides: { notes: "off" } });
+    expect(accountLog).toEqual([]);
+    expect(locks).toEqual(["lock second", "unlock second", "lock second", "unlock second", "lock second", "unlock second"]);
+    for (const b of [skill, updated, removed]) await e.undo(b.backupId!);
+    expect(text(ownFile())).toBe(before);
+    expect(locks.length).toBe(12);
+    expect(accountLog).toEqual([]);
+  });
+
+  test("nothing is added to one account of a stack alone", async () => {
+    const before = seed(ownFile(), { permissions: { allow: ["Read"] } });
+    const locks: string[] = [];
+    for (const op of [ALLOW("Edit"), { kind: "folder-add", folder: "/x" }, { kind: "hook-add", entry: hook }] as SettingsEditOp[]) {
+      expect((await refusal(ownEditor(locks).edit(OWN, op))).code).toBe("invalid");
+    }
+    expect(text(ownFile())).toBe(before);
+    expect(locks).toEqual([]);
+  });
+
+  test("copied is true only when the copy to the stack was made, and safe mode copies skill switches alone", async () => {
+    expect((await editor().edit(USER, ALLOW("Read"))).copied).toBe(true);
+    copyMade = false;
+    expect((await editor().edit(USER, ALLOW("Edit"))).copied).toBe(false);
+    copyMade = true;
+    mirrorsSettings = false;
+    expect((await editor().edit(USER, ALLOW("Write"))).copied).toBe(false);
+    expect((await editor().edit(USER, { kind: "skill-state", name: "notes", state: "off" })).copied).toBe(true);
+    // A repository's file belongs to no account.
+    expect((await editor().edit(target("project"), ALLOW("Read"))).copied).toBe(true);
   });
 });
 

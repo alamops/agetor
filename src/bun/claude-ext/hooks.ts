@@ -40,8 +40,8 @@ const invalid = (message: string): ExtError => new ExtError("invalid", message);
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-/** What a (redacted) hook runs, on one line. */
-function textOf(config: Json): string {
+/** What a (redacted) hook runs, on one line. Pass it redacted: the text is shown. */
+export function hookText(config: Json): string {
   switch (config.type) {
     case "prompt":
     case "agent":
@@ -113,6 +113,19 @@ function catalogOf(answer: HooksOpResult | undefined): HookEventInfo[] | null {
   return given.length > 0 ? given.map((e) => ({ name: e.name, summary: str(e.summary), supportsMatcher: e.supportsMatcher !== false })) : null;
 }
 
+/**
+ * How many of the organization's hooks still run while hooks are switched off, or null when that is not known or not asked
+ * (hooks are on). Claude's `disableAllHooks` in the user's or a repository's file leaves the hooks of managed settings running;
+ * only the one in managed settings stops them all.
+ */
+export function managedHooksRunning(policy: HooksOpResult["policy"], allDisabled: boolean): number | null {
+  if (!allDisabled) return null;
+  if (policy?.disabledByPolicy === true) return 0;
+  // The count comes from the session's managed settings, which do not depend on whether that session runs its own hooks.
+  const count = policy?.policyHookCount;
+  return typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : null;
+}
+
 export function makeHooks(deps: SettingsTabDeps): Hooks {
   const tab = makeSettingsTab(deps);
   const askHooks = (scope: ExtScope) => tab.ask<HooksOpResult>(scope, "hooks", (r) => Array.isArray(r?.hooks));
@@ -125,6 +138,7 @@ export function makeHooks(deps: SettingsTabDeps): Hooks {
 
   /** The stored hook a masked row stands for. */
   async function storedHook(at: SettingsPlace, target: SettingsTarget, shown: HookEntry): Promise<HookEntry> {
+    // `own` is read as it is: a backup account's own entry is changed in its own file.
     const { json, path } = await deps.settings.read(target.kind === "user" ? { kind: "user", harnessId: at.writeAccount } : target);
     if (json === null) {
       throw new ExtError("ext-settings-unparsable", `Agetor did not change ${path}: it is not valid JSON. Fix it by hand, then try again.`, { path });
@@ -154,7 +168,7 @@ export function makeHooks(deps: SettingsTabDeps): Hooks {
             sourceLabel: f.label,
             path: f.path,
             type: str(config.type) || "command",
-            text: textOf(config),
+            text: hookText(config),
             actions: f.editable && editable ? ["edit", "remove"] : [],
           };
         }));
@@ -184,14 +198,16 @@ export function makeHooks(deps: SettingsTabDeps): Hooks {
       const policy = asked?.answer.policy;
       const allDisabled = policy?.disabledByPolicy === true || ((asked?.kind === "live" ? policy?.allDisabled : undefined) ?? inFiles);
 
-      return {
+      const answer: HooksResponse = {
         context: { ...at.context, answeredBy: asked?.kind ?? "files" },
         hooks,
         events: catalogOf(asked?.answer) ?? [...HOOK_EVENT_CATALOG],
         allDisabled,
+        managedStillRun: managedHooksRunning(policy, allDisabled),
         policyOnly: policy?.managedOnly === true ? "managed" : policy?.pluginOnly === true ? "plugins" : null,
         problems,
       };
+      return answer;
     },
 
     async add(scope, { scope: to, ...request }) {

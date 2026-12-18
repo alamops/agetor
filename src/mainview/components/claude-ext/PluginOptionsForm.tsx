@@ -19,14 +19,26 @@ const lineOf = (value: PluginOptionValue | undefined): string => (value === unde
 const drafted = (draft: OptionsDraft, key: string): string | boolean | undefined => (Object.hasOwn(draft, key) ? draft[key] : undefined);
 
 /**
- * What to send: the options whose value changed, and what is wrong with the others. A secret that is left empty is not sent, so
- * the saved one stays. An optional value that is emptied is sent as "", which clears it.
+ * What to send: the options whose value changed, the saved ones to clear, and what is wrong with the others. A secret that is left
+ * empty is not sent, so the saved one stays; "Clear" is the way to take it away. An optional value that is emptied is sent as "",
+ * which clears it. An option is never both set and cleared: one in `cleared` is cleared whatever was typed, and only a saved one
+ * is (there is nothing else to take away).
  */
-export function optionChanges(options: readonly PluginOption[], draft: OptionsDraft): { values: Record<string, PluginOptionValue>; errors: Record<string, string> } {
+export function optionChanges(
+  options: readonly PluginOption[],
+  draft: OptionsDraft,
+  cleared: ReadonlySet<string> = new Set(),
+): { values: Record<string, PluginOptionValue>; clear: string[]; errors: Record<string, string> } {
   // No prototype: a key comes from the plugin and can be "__proto__".
   const values = Object.create(null) as Record<string, PluginOptionValue>;
   const errors = Object.create(null) as Record<string, string>;
+  const clear: string[] = [];
   for (const o of options) {
+    // A required one may be cleared too: the answer then says it needs a value again.
+    if (cleared.has(o.key) && o.configured) {
+      clear.push(o.key);
+      continue;
+    }
     const typed = drafted(draft, o.key);
     const missing = o.required && o.default === undefined;
     if (typed === undefined || (o.sensitive && typed === "")) {
@@ -50,7 +62,7 @@ export function optionChanges(options: readonly PluginOption[], draft: OptionsDr
     }
     if (o.sensitive || typed !== lineOf(o.value) || !o.configured) values[o.key] = typed;
   }
-  return { values, errors };
+  return { values, clear, errors };
 }
 
 export type PluginOptionsState =
@@ -64,7 +76,7 @@ export interface PluginOptionsFormProps {
   saving: boolean;
   /** What the last save failed with; null when it did not. */
   error: unknown;
-  onSave: (values: Record<string, PluginOptionValue>) => void;
+  onSave: (values: Record<string, PluginOptionValue>, clear: string[]) => void;
   onReadAgain: () => void;
   onClose: () => void;
 }
@@ -72,10 +84,11 @@ export interface PluginOptionsFormProps {
 /** The inside of the dialog. `initialDraft` is for tests. */
 export function PluginOptionsBody({ id, options, saving, error, onSave, onReadAgain, onClose, titleId, initialDraft = {} }: PluginOptionsFormProps & { titleId: string; initialDraft?: OptionsDraft }) {
   const [draft, setDraft] = useState<OptionsDraft>(initialDraft);
+  const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
   const [tried, setTried] = useState(false);
   const rows = options.state === "ready" ? options.options : [];
-  const { values, errors } = optionChanges(rows, draft);
-  const unchanged = Object.keys(values).length === 0;
+  const { values, clear, errors } = optionChanges(rows, draft, cleared);
+  const unchanged = Object.keys(values).length === 0 && clear.length === 0;
   const invalid = Object.keys(errors).length > 0;
   const name = escapeControlChars(id);
   return (
@@ -87,7 +100,7 @@ export function PluginOptionsBody({ id, options, saving, error, onSave, onReadAg
       onSubmit={(e) => {
         e.preventDefault();
         setTried(true);
-        if (!saving && !invalid && !unchanged) onSave(values);
+        if (!saving && !invalid && !unchanged) onSave(values, clear);
       }}
     >
       <h2 id={titleId} title={name} className="line-clamp-3 break-all text-sm font-semibold">Options of “{name}”</h2>
@@ -104,7 +117,16 @@ export function PluginOptionsBody({ id, options, saving, error, onSave, onReadAg
           key={o.key}
           option={o}
           draft={drafted(draft, o.key)}
-          onChange={(value) => setDraft((d) => ({ ...d, [o.key]: value }))}
+          cleared={cleared.has(o.key)}
+          onChange={(value) => {
+            // What is typed is set, so it is no longer cleared.
+            setCleared((c) => withoutKey(c, o.key));
+            setDraft((d) => ({ ...d, [o.key]: value }));
+          }}
+          onClear={(on) => {
+            setCleared((c) => (on ? new Set(c).add(o.key) : withoutKey(c, o.key)));
+            setDraft((d) => withoutDraft(d, o.key));
+          }}
           // An option nobody touched is not called wrong before the user tried to save.
           error={tried || drafted(draft, o.key) !== undefined ? (errors[o.key] ?? null) : null}
           disabled={saving}
@@ -128,16 +150,55 @@ export function PluginOptionsBody({ id, options, saving, error, onSave, onReadAg
   );
 }
 
-function OptionField({ option: o, draft, onChange, error, disabled }: {
+const withoutKey = (set: ReadonlySet<string>, key: string): ReadonlySet<string> => {
+  if (!set.has(key)) return set;
+  const next = new Set(set);
+  next.delete(key);
+  return next;
+};
+const withoutDraft = (draft: OptionsDraft, key: string): OptionsDraft => {
+  const next = Object.assign(Object.create(null), draft) as Record<string, string | boolean>;
+  delete next[key];
+  return next;
+};
+
+/** A saved value can be taken away, a secret one too, whose value is never shown. */
+function ClearSaved({ label, testId, cleared, disabled, onClear }: { label: string; testId: string; cleared: boolean; disabled: boolean; onClear: (on: boolean) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {cleared ? (
+        <p role="status" className="min-w-0 flex-1 text-2xs text-warning" data-testid={`${testId}-cleared`}>Its saved value is cleared when you save.</p>
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="h-6 px-2 text-2xs"
+        blocked={disabled}
+        aria-label={cleared ? `Keep the saved value of ${label}` : `Clear the saved value of ${label}`}
+        onClick={() => onClear(!cleared)}
+        data-testid={`${testId}-${cleared ? "keep" : "clear"}`}
+      >
+        {cleared ? "Keep it" : "Clear"}
+      </Button>
+    </div>
+  );
+}
+
+function OptionField({ option: o, draft, cleared, onChange, onClear, error, disabled }: {
   option: PluginOption;
   draft: string | boolean | undefined;
+  /** Its saved value goes when the form is saved. */
+  cleared: boolean;
   onChange: (value: string | boolean) => void;
+  onClear: (on: boolean) => void;
   error: string | null;
   disabled: boolean;
 }) {
   const controlId = `claude-ext-option-${useId()}`;
   const label = escapeControlChars(o.label, true);
   const testId = `claude-ext-plugins-option-${o.key}`;
+  const clearing = o.configured ? <ClearSaved label={label} testId={testId} cleared={cleared} disabled={disabled} onClear={onClear} /> : null;
   const standard = o.sensitive || o.default === undefined ? null : typeof o.default === "boolean" ? (o.default ? "On" : "Off") : escapeControlChars(lineOf(o.default));
   const help = [
     o.description && escapeControlChars(o.description, true),
@@ -147,11 +208,16 @@ function OptionField({ option: o, draft, onChange, error, disabled }: {
   const field = { id: controlId, testId, label, error, locked: disabled, required: o.required, description: help };
 
   if (o.sensitive) {
-    return <ExtSecretField {...field} saved={o.configured} value={typeof draft === "string" ? draft : ""} onChange={onChange} />;
+    return (
+      <div className="space-y-1">
+        <ExtSecretField {...field} saved={o.configured && !cleared} value={typeof draft === "string" ? draft : ""} onChange={onChange} />
+        {clearing}
+      </div>
+    );
   }
   const errorText = error ? <p role="alert" className="break-words text-2xs text-danger">{error}</p> : null;
   if (o.type === "boolean") {
-    const value = draft ?? o.value;
+    const value = draft ?? (cleared ? undefined : o.value);
     return (
       <Field controlId={controlId}>
         <Label id={`${controlId}-label`} className="block">{label}{o.required ? <span className="font-normal"> (required)</span> : null}</Label>
@@ -167,10 +233,11 @@ function OptionField({ option: o, draft, onChange, error, disabled }: {
         />
         {help ? <FieldDescription className="break-words">{help}</FieldDescription> : null}
         {errorText}
+        {clearing}
       </Field>
     );
   }
-  const text = typeof draft === "string" ? draft : lineOf(o.value);
+  const text = typeof draft === "string" ? draft : cleared ? "" : lineOf(o.value);
   if (o.choices) {
     return (
       <Field controlId={controlId}>
@@ -192,10 +259,16 @@ function OptionField({ option: o, draft, onChange, error, disabled }: {
         />
         {help ? <FieldDescription className="break-words">{help}</FieldDescription> : null}
         {errorText}
+        {clearing}
       </Field>
     );
   }
-  return <ExtTextField {...field} mono={o.type === "file" || o.type === "directory"} value={text} onChange={onChange} />;
+  return (
+    <div className="space-y-1">
+      <ExtTextField {...field} mono={o.type === "file" || o.type === "directory"} value={text} onChange={onChange} />
+      {clearing}
+    </div>
+  );
 }
 
 /** Portaled like the install confirmation. A click beside it does not throw away what was typed. */

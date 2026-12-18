@@ -3,6 +3,7 @@ import { resolveTask } from "../resolve.ts";
 import { c, out, printJson } from "../output.ts";
 import { usageError } from "../usage.ts";
 import { discoveryScopesForTask } from "../../shared/file-scope.ts";
+import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 import { mergeAgentCapabilities } from "../../shared/agent-capabilities.ts";
 
 /**
@@ -18,13 +19,15 @@ export async function cmdCommands(args: string[], flags: Flags): Promise<void> {
   const client = await getClient(flags);
   const task = await resolveTask(client, ref);
   const agent = task.agent;
+  // A Claude session of a task with several repositories runs at its workspace root: the core reads that root for it.
+  const sessionTask = isMultiRepoTask(task) ? task.id : null;
   // One call per repository; a failed repository contributes nothing so a
   // single broken worktree doesn't hide the others' project-level entries.
   // If every scope fails, surface the first failure (the command's contract
   // before multi support: a discovery error is an error).
   const settled = await Promise.allSettled(
     discoveryScopesForTask(task).map(({ workdir, branch }) =>
-      client.agentDiscovery(agent, workdir, branch),
+      client.agentDiscovery(agent, workdir, branch, sessionTask),
     ),
   );
   const results = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));

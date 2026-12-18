@@ -15,7 +15,8 @@ import { discoveryFs } from "../discovery-fs.ts";
 import { claudeConfigDirFor, claudeJsonDirFor } from "../harness-config-root.ts";
 import { isPlainDirBelow, readTextNoFollow } from "../no-follow.ts";
 import { IS_WINDOWS } from "../platform.ts";
-import { readTaskDirFile, taskDirRealpath } from "../task-dir-fs.ts";
+import { readTaskDirFile, taskDirOwners, taskDirRealpath } from "../task-dir-fs.ts";
+import { realSettingsFoldersDeps, settingsFoldersOf, type SettingsFoldersDeps } from "./settings-files.ts";
 import { ExtError, type ConfigRead } from "./types.ts";
 
 /** The most of one `.mcp.json`, settings file or plugin file. */
@@ -36,6 +37,9 @@ export interface ConfigReadDeps {
   lookupRepoRoots: typeof lookupRepoRoots;
   lookupChild: typeof lookupChild;
   now: () => number;
+  /** Who owns a checkout's folders, for where Claude keeps "Only me" (`settingsFoldersOf`). */
+  taskDirOwners: typeof taskDirOwners;
+  platform: SettingsFoldersDeps["platform"];
 }
 
 type Obj = Record<string, unknown>;
@@ -79,7 +83,23 @@ const samePath = (a: string, b: string): boolean => {
 const serversOfFile = (json: Obj | null): Obj => (json === null ? {} : isObj(json.mcpServers) ? json.mcpServers : json);
 
 export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigRead {
-  const deps: ConfigReadDeps = { readTaskDirFile, taskDirRealpath, lookupRepoRoots, lookupChild, now: Date.now, ...overrides };
+  const deps: ConfigReadDeps = {
+    readTaskDirFile,
+    taskDirRealpath,
+    lookupRepoRoots,
+    lookupChild,
+    now: Date.now,
+    taskDirOwners,
+    platform: realSettingsFoldersDeps(lookupRepoRoots).platform,
+    ...overrides,
+  };
+  /** The files Claude reads settings from for a session in `cwd` (`settings-files.ts`). */
+  const settingsFolders = (cwd: string) => settingsFoldersOf(cwd, false, {
+    resolveRepoRoots: deps.lookupRepoRoots,
+    realpath: deps.taskDirRealpath,
+    owners: deps.taskDirOwners,
+    platform: deps.platform,
+  });
 
   type McpFile = { folder: string; servers: Obj };
 
@@ -88,8 +108,10 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     const file = path.join(folder, ".mcp.json");
     const startedAt = deps.now();
     let res = await deps.readTaskDirFile(file, FILE_MAX_BYTES);
-    if (res.kind === "error" && deps.now() - startedAt < QUICK_ERROR_MS) res = await deps.readTaskDirFile(file, FILE_MAX_BYTES);
-    if (res.kind === "missing") return null;
+    if (res.kind === "error" && !res.folder && deps.now() - startedAt < QUICK_ERROR_MS) res = await deps.readTaskDirFile(file, FILE_MAX_BYTES);
+    // Claude cannot read a folder as a file and loads nothing from it. A pipe or a device stays unknown: what it gives is decided
+    // when Claude opens it, and it is never opened here.
+    if (res.kind === "missing" || (res.kind === "error" && res.folder)) return null;
     if (res.kind === "error") return "unknown";
     const servers = member(parseObject(res.text), "mcpServers");
     return Object.keys(servers).length > 0 ? { folder, servers } : null;
@@ -146,10 +168,14 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     return readFolderJson(file);
   }
 
-  /** The user's own local settings for a session in `cwd`: the main checkout's, or the worktree's when the repository is bare. */
+  /**
+   * The user's own local settings for a session in `cwd`, where Claude keeps them: the main checkout's when Claude reads it there,
+   * else the working folder's. Claude also reads the working folder's own file under the main checkout's; an approval there is
+   * not counted, so the hold keeps that server off.
+   */
   async function readUserLocalSettings(main: string, cwd: string): Promise<Obj | null> {
-    const roots = await deps.lookupRepoRoots(cwd);
-    return readOwnLocalSettings(roots?.bare === true ? roots.top : main);
+    const { local } = await settingsFolders(cwd);
+    return readOwnLocalSettings(local ?? main);
   }
 
   async function readClaudeOwnApprovals(harness: Harness, roots: { main: string | null; cwd: string }) {
@@ -171,21 +197,31 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
   }
 
   /**
-   * The plugins Claude loads for the account, or for a session in `cwd`: bare name and install folder. The same rules as
-   * `resolveActivePlugins` and `readEnabledPlugins` in `commands.ts`, so the two never disagree about a plugin.
+   * The plugins Claude loads for the account, or for a session in `cwd`: bare name and install folder. The settings files are
+   * the ones Claude reads for that folder (`settingsFoldersOf`), as `readEnabledPlugins` in `commands.ts` reads them for the
+   * command picker: the session folder's settings, then its own local file, then the main checkout's local file where Claude
+   * keeps "Only me" there.
    */
   async function activePlugins(harness: Harness, cwd?: string): Promise<{ name: string; installPath: string }[]> {
     const configDir = claudeConfigDirFor(harness);
-    const [installed, claudeJson, userSettings, here] = await Promise.all([
+    const given = cwd === undefined ? undefined : path.resolve(cwd);
+    const [installed, claudeJson, userSettings, here, settings] = await Promise.all([
       readAccountJson(path.join(configDir, "plugins", "installed_plugins.json")),
       readAccountJson(path.join(claudeJsonDirFor(harness), ".claude.json")),
       readAccountJson(path.join(configDir, "settings.json")),
-      cwd === undefined ? null : foldersOf(path.resolve(cwd)),
+      given === undefined ? null : foldersOf(given),
+      given === undefined ? null : settingsFolders(given),
     ]);
     // Lowest first; a later layer wins.
     const layers = [claudeJson, userSettings];
-    if (here) {
-      const files = [path.join(here.top, PROJECT_SETTINGS), path.join(here.local, LOCAL_SETTINGS), path.join(here.top, LOCAL_SETTINGS)];
+    if (here && settings) {
+      // The project's file is the working folder's. The working folder's own local file is read under the one Claude keeps
+      // "Only me" in; when that place could not be told, the main checkout's is taken, as git names it.
+      const files = [
+        path.join(settings.project, PROJECT_SETTINGS),
+        ...(settings.ownLocal === null ? [] : [path.join(settings.ownLocal, LOCAL_SETTINGS)]),
+        path.join(settings.local ?? here.local, LOCAL_SETTINGS),
+      ];
       layers.push(...(await Promise.all([...new Set(files)].map(readFolderJson))));
     }
     const enabled = new Map<string, boolean>();

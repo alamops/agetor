@@ -11,7 +11,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSy
 import path from "node:path";
 import { STUB_MARKETPLACE, readStubCommands, readStubStarts, seedStubExt, type StubExtSeed } from "../../bun/fixtures/claude/index.ts";
 import { setupClaudeSdkSuite } from "../../bun/claude-sdk-driver-test-util.ts";
-import { EXT_MASK, isExtPending, type ClaudeExtRoute, type ClaudeExtRoutes, type ExtScope } from "../../shared/claude-ext.ts";
+import { EXT_MASK, isExtPending, type ClaudeExtRoute, type ClaudeExtRoutes, type ExtPending, type ExtScope } from "../../shared/claude-ext.ts";
 
 const WINDOWS_SKIP = process.platform === "win32";
 const CLI = path.resolve(import.meta.dir, "..", "index.ts");
@@ -508,7 +508,9 @@ describe.skipIf(WINDOWS_SKIP)("agetor claude against a real core", () => {
     const [notes] = startsOf("notes");
     expect((await route("GET /claude-ext/servers", { task })).context.answeredBy).toBe("live");
     expect(await statusOfServer({ task }, "notes")).toBe("connected");
-    expect([await statusOfServer({ task }, "later"), startsOf("later")]).toEqual([undefined, []]);
+    // Stored but not in the running session: listed as not loaded, and not started.
+    expect([await statusOfServer({ task }, "later"), startsOf("later")]).toEqual(["not-loaded", []]);
+    expect(await works(["mcp", "ls", ...on])).toContain("not loaded in this session");
     expect(await works(["reload", ...on])).toContain("reloaded plugins, skills and MCP servers");
     await until(async () => (await statusOfServer({ task }, "later")) === "connected", 20_000, "the new server in the session");
     expect(startsOf("later").map((s) => s.pid)).toEqual([notes!.pid]);
@@ -570,7 +572,7 @@ describe.skipIf(WINDOWS_SKIP)("agetor claude against a real core", () => {
       t = { task: await taskIn(repository({ "repo-tool": { command: "node" } }), a.id) };
     });
 
-    async function ended<T>(reply: T): Promise<T> {
+    async function ended<T>(reply: T | ExtPending): Promise<T> {
       if (!isExtPending(reply)) return reply;
       for (;;) {
         const job = await client.claudeExt.job(h, reply.jobId);
@@ -652,7 +654,8 @@ describe.skipIf(WINDOWS_SKIP)("agetor claude against a real core", () => {
       removeHook: {
         status: 200,
         call: async (x) => {
-          state.backupId = (await x.removeHook(h, { source: "user", expect: { ...HOOK, matcher: "Write" } })).backupId!;
+          // A settings change can answer with a job too.
+          state.backupId = (await ended(await x.removeHook(h, { source: "user", expect: { ...HOOK, matcher: "Write" } }))).backupId!;
         },
       },
       undoSettings: { status: 200, call: (x) => x.undoSettings(h, { backupId: state.backupId }) },

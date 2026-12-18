@@ -213,6 +213,30 @@ describe("pick", () => {
     expect((await w.census.run(w.id)).hidden).toEqual(hidden("claude.ai Vars"));
   });
 
+  test("taken back, the server is one nobody named again; with no pick there is nothing to take back", async () => {
+    const w = await unidentified();
+    const before = await w.raw();
+    await w.census.pick(w.id, "plugin:vars:api", null);
+    expect(await w.raw()).toBe(before);
+    await w.census.pick(w.id, "plugin:vars:api", "claude.ai Vars");
+    await w.census.pick(w.id, "plugin:vars:api", null);
+    expect(await w.census.stored(w.id)).toMatchObject({ hidden: [], unidentified: [{ plugin: "vars", server: "plugin:vars:api" }] });
+    expect(await w.census.run(w.id)).toMatchObject({ hidden: [], unidentified: [{ plugin: "vars", server: "plugin:vars:api" }] });
+  });
+
+  test("stays while its server is dropped, also when its connector is not listed, and the list still names that connector", async () => {
+    const w = await unidentified();
+    await w.census.pick(w.id, "plugin:vars:api", "claude.ai Vars");
+    // A launch kept the picked connector out, so the session lists only the other one, and the plugin's server is still dropped.
+    w.connectors = { "claude.ai Other": "https://other.invalid/mcp" };
+    const ownRows = w.deps.sessions;
+    const found = await makeCensus({ ...w.deps, sessions: () => ({ ...ownRows(), census: async (harnessId) => {
+      const child = await ownRows().census(harnessId);
+      return { ...child, call: async <T>(op: Parameters<ExtSession["call"]>[0]): Promise<T> => (op === "status" ? (await child.call<McpStatusRow[]>(op)).filter((r) => r.name !== "plugin:vars:api") as T : child.call<T>(op)) };
+    } }) }).run(w.id);
+    expect(found).toMatchObject({ hidden: hidden("claude.ai Vars"), unidentified: [], connectors: ["claude.ai Other", "claude.ai Vars"] });
+  });
+
   test("an unknown server or connector, or no check yet, is refused", async () => {
     const w = await unidentified();
     const before = await w.raw();
@@ -255,6 +279,26 @@ describe("noteLiveStatus", () => {
     expect(await w.raw()).toBeNull();
     expect(await w.census.noteLiveStatus(w.session, w.liveRows())).toBe(true);
     expect(await w.census.stored(w.id)).toMatchObject({ checkedAt: 0, hidden: [{ connector: "claude.ai Maps" }] });
+    // 0 means no check has run: the next check stores the time it ran.
+    expect((await w.census.run(w.id)).checkedAt).toBe(777);
+  });
+});
+
+describe("noteLiveStatus and a pick", () => {
+  test("a server with no address of its own counts while the user's pick names a connector the session runs, and not once it is taken back", async () => {
+    const w = world();
+    w.plugins = [plugin("vars", "https://${HOST}/mcp")];
+    w.connectors = { "claude.ai Vars": "https://vars.invalid/mcp", "claude.ai Other": "https://other.invalid/mcp" };
+    await w.census.run(w.id);
+    expect(await w.census.noteLiveStatus(w.session, w.liveRows())).toBe(false);
+    await w.census.pick(w.id, "plugin:vars:api", "claude.ai Vars");
+    expect(await w.census.noteLiveStatus(w.session, w.liveRows())).toBe(true);
+    await w.census.pick(w.id, "plugin:vars:api", null);
+    expect(await w.census.noteLiveStatus(w.session, w.liveRows())).toBe(false);
+    // A pick of a connector this session does not run: the next launch hides it, and this session has no duplicate of it.
+    await w.census.pick(w.id, "plugin:vars:api", "claude.ai Other");
+    const withoutOther = w.liveRows().filter((r) => r.name !== "claude.ai Other");
+    expect(await w.census.noteLiveStatus(w.session, withoutOther)).toBe(false);
   });
 });
 
@@ -413,6 +457,28 @@ describe("scheduleRefresh", () => {
     await until(() => w.closed === 2);
     expect(order).toEqual(["start 1", "end 1", "start 2", "end 2"]);
     expect(w.logged).toEqual([]);
+  });
+
+  test("tells the windows when what it found changed, fewer duplicates too, and not when only the time of the check did", async () => {
+    const changed: string[] = [];
+    let clock = 1;
+    const w = world({ changed: (id) => void changed.push(id), now: () => (clock += 1) });
+    w.plugins = [plugin("maps", "https://maps.invalid/mcp")];
+    w.connectors = { "claude.ai Maps": "https://maps.invalid/mcp" };
+    const refresh = async (closed: number): Promise<void> => {
+      w.census.scheduleRefresh(w.id);
+      await until(() => w.closed === closed);
+      // The comparison and the notice come after the session is closed.
+      await new Promise((r) => setTimeout(r, 10));
+    };
+    await refresh(1);
+    expect(changed).toEqual([w.id]);
+    await refresh(2);
+    expect(changed).toEqual([w.id]);
+    w.connectors = {};
+    await refresh(3);
+    expect(changed).toEqual([w.id, w.id]);
+    expect((await w.census.stored(w.id))?.hidden).toEqual([]);
   });
 
   test("a failed one is logged by kind only and leaves the record", async () => {

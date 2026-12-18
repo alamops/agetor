@@ -6,7 +6,7 @@
 //   bun scripts/claude-ext-facts.ts --bin <path> [--only LF3,LF8] [--json] [--verbose]
 //
 //   --bin      the executable to measure: an installed `claude`, or the repository's stub
-//   --only     run these cases only (comma separated; LF1 to LF14, X1 to X5)
+//   --only     run these cases only (comma separated; LF1 to LF14, X1 to X5, X7)
 //   --json     print one JSON document on stdout and nothing else there
 //   --verbose  print the observed value of passing checks in full too
 //
@@ -119,6 +119,8 @@ interface LocalServers {
   port: number;
   /** Requests to `/v1/messages` that Claude is waiting on now. None is ever answered. */
   openMessages: () => number;
+  /** What Claude sent to the model address, oldest first. It never leaves this process. */
+  messageBodies: () => string[];
   /** Hosts Claude tried to reach through the refusing proxy. */
   blocked: () => string[];
   env: Record<string, string>;
@@ -128,6 +130,7 @@ interface LocalServers {
 /** One HTTP server for the model address (never answers) and for the test MCP servers, and one refusing proxy. */
 async function startLocalServers(): Promise<LocalServers> {
   let openMessages = 0;
+  const messageBodies: string[] = [];
   const blocked = new Set<string>();
   const enc = new TextEncoder();
   const sse = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
@@ -147,6 +150,7 @@ async function startLocalServers(): Promise<LocalServers> {
       const url = new URL(req.url);
       if (url.pathname.startsWith("/v1/messages")) {
         openMessages++;
+        messageBodies.push(await req.text());
         return new Promise<Response>((resolve) => {
           const ended = (): void => {
             openMessages--;
@@ -200,6 +204,7 @@ async function startLocalServers(): Promise<LocalServers> {
   return {
     port,
     openMessages: () => openMessages,
+    messageBodies: () => [...messageBodies],
     blocked: () => [...blocked],
     env: {
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
@@ -1330,6 +1335,35 @@ const CASES: Case[] = [
       c.check("F1, X5", "a name in both of them: which definition runs", "manifest", both, both === "manifest");
     },
   },
+  {
+    id: "X7",
+    title: "a user's or repository's own command with the name of one the manager answers",
+    run: async (c) => {
+      // Only the real program reads a person's command files: the stub answers none of them.
+      if (c.isStub) return c.skipped("X7, R-S40", "which of them run the person's own file", "skipped on a stub: it reads no command files");
+      // Every name `managerSlashTarget` answers. A file of the same name is a command the person wrote.
+      const commands = ["mcp", "plugin", "plugins", "skills", "permissions", "allowed-tools", "hooks", "status", "login", "reload-plugins"];
+      const runs: Record<string, string> = {};
+      for (const where of ["user", "project"] as const) {
+        for (const name of commands) {
+          const p = c.profile();
+          const repo = p.repo("repo");
+          const marker = `own-command-text-${where}-${name}`;
+          p.write(path.join(where === "user" ? "config" : repo, where === "user" ? "" : ".claude", "commands", `${name}.md`), `---\ndescription: A fixture command\n---\n${marker}\n`);
+          const s = await p.open({ cwd: repo });
+          const before = s.messages.length;
+          s.say(`/${name}`);
+          const sent = (): boolean => c.local.messageBodies().some((b) => b.includes(marker));
+          const answered = (): boolean => s.messages.slice(before).some((m) => m.type === "result");
+          await until(`/${name} to be sent or answered`, () => sent() || answered());
+          runs[`${where} ${name}`] = sent() ? "own" : "built-in";
+          await s.close();
+        }
+      }
+      const own = Object.entries(runs).filter(([, v]) => v === "own").map(([k]) => k);
+      c.info("X7, R-S40", "which of them run the person's own file", { own, builtIn: Object.keys(runs).filter((k) => !own.includes(k)) });
+    },
+  },
 ];
 
 // ── Run and report ───────────────────────────────────────────────────────────
@@ -1402,7 +1436,8 @@ async function main(): Promise<number> {
     } finally {
       await probe.dispose();
     }
-    const isStub = /stub/i.test(version);
+    // The repository's stub reports a real version (`CLAUDE_STUB_VERSION`), so its path says it too. Either only skips cases.
+    const isStub = /stub/i.test(version) || /(?:^|[\\/])claude-stub\.ts$/.test(args.bin);
     if (!args.json) console.log(`${args.bin}\n${version}`);
     const results: CaseResult[] = [];
     for (const def of CASES) {

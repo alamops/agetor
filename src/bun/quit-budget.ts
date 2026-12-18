@@ -4,6 +4,8 @@
 // The steps, in the order `index.ts` runs them (`runQuitSequence`: the effects, then the drain):
 //
 //   freeze        the follow-ups a freeze moved to the trays are written before the worker closes   QUIT_FREEZE_WAIT_MS
+//   extensions    an edit of the Claude extensions manager under way ends (no new one starts);    QUIT_CLAUDE_EXT_MS
+//                 started with the freeze, beside it, the gateway and dictation, so it adds nothing to their sum
 //   gateway       the Companion's sessions end and the relay link closes                            QUIT_GATEWAY_STOP_MS
 //   dictation     model downloads stop and the dictation helper closes                              QUIT_DICTATION_MS
 //   tasks         `applyQuitTasks`: a keeping pass, and the "Stop all" that may follow it            QUIT_KEEP_PASS_MAX_MS
@@ -31,6 +33,15 @@ export const QUIT_GATEWAY_STOP_MS = 1_000;
 export const QUIT_DRAIN_MAX_MS = 5_000;
 /** The wait for voice dictation to close (a helper slower than this is killed by its own timer, or sees EOF when the core goes). */
 export const QUIT_DICTATION_MS = 2_000;
+/**
+ * The wait for an edit of the Claude extensions manager that is under way: a server's entry taken out and not yet stored again
+ * is two `claude mcp` commands of a second or two each. Shorter than `FOLDER_WAIT_MS` (10 s), which waits for every command in
+ * a task's folder: here only an edit halfway is worth the wait, and the recovery file puts back one cut short. It begins with
+ * the freeze and runs beside the freeze, gateway and dictation steps, so while it is no longer than those three together it
+ * adds nothing to the cap (`quit-budget.test.ts`). The headless core starts it at the same moment of its shutdown, and at the
+ * start of a hand-off, where the launch wait (8 s) covers it.
+ */
+export const QUIT_CLAUDE_EXT_MS = 5_000;
 /** Asking the idle Claude sessions to end on a quit that keeps the tasks (the hosts acknowledge; the working ones go on). */
 export const QUIT_IDLE_RELEASE_MAX_MS = 1_500;
 /** A keeping pass of `applyQuitTasks`: the idle Claude sessions are asked to end, then the old build's sessions. A "Stop

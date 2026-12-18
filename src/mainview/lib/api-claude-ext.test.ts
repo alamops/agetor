@@ -1,7 +1,7 @@
 /** The `/claude-ext` methods of `api`, against a stubbed `fetch`: what each sends, what is sent twice, and how a refusal arrives. */
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ClaudeExtRoute, ExtScope, PluginInstallResponse } from "../../shared/claude-ext.ts";
-import { api, ApiError, ClaudeExtApiError } from "./api.ts";
+import { api, ApiError, ClaudeExtApiError, withClaudeExtAcceptReplace } from "./api.ts";
 import { __forTest, createClaudeExtReader, getClaudeExtState, publishClaudeExtChanged, runClaudeExtAction, setClaudeExtStreamReady, watchClaudeExtOverview } from "./claude-ext-store.ts";
 import { ApiTransitError } from "./net-retry.ts";
 
@@ -252,6 +252,35 @@ test("a name the URL parser would resolve away is refused and nothing is sent", 
   expect(sent).toEqual([]);
   await api.reconnectClaudeExtServer(TASK, "...");
   expect(sent.map((r) => r.path)).toEqual(["/claude-ext/servers/.../reconnect"]);
+});
+
+test("a census pick can be taken back", async () => {
+  const sent = stubFetch(() => Response.json({ rows: [] }));
+  await api.pickClaudeExtConnector(TASK, { server: "docs", connector: null });
+  expect(sent.map((r) => [r.method, r.path, r.body])).toEqual([["PUT", "/claude-ext/census", { server: "docs", connector: null }]]);
+});
+
+test("a backup account's own server is removed with own=1, and another one without it", async () => {
+  const sent = stubFetch();
+  await api.removeClaudeExtServer(TASK, NAME, "user", true);
+  await api.removeClaudeExtServer(TASK, NAME, "user", false);
+  await api.removeClaudeExtServer(TASK, NAME, "user");
+  expect(sent.map((r) => [r.method, r.query])).toEqual([
+    ["DELETE", { task: "t 1", scope: "user", own: "1" }],
+    ["DELETE", { task: "t 1", scope: "user" }],
+    ["DELETE", { task: "t 1", scope: "user" }],
+  ]);
+});
+
+test("the answer to what a change would replace rides the change made inside it, and nothing else", async () => {
+  const sent = stubFetch();
+  await withClaudeExtAcceptReplace("A1", () => Promise.all([api.reloadClaudeExt(TASK), api.listClaudeExtServers(TASK)]));
+  await api.reloadClaudeExt(TASK);
+  expect(sent.map((r) => [r.method, r.path, r.query.acceptReplace])).toEqual([
+    ["POST", "/claude-ext/reload", "A1"],
+    ["GET", "/claude-ext/servers", undefined],
+    ["POST", "/claude-ext/reload", undefined],
+  ]);
 });
 
 test("a method that may answer with a job resolves through runClaudeExtAction as its plain result", async () => {

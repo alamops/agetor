@@ -12,7 +12,7 @@ import { claudeStubPath, readStubCommands, seedStubExt, STUB_MARKETPLACE } from 
 import { rejectionOf } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { PluginsDeps } from "./plugins.ts";
-import type { ClaudeCli, ExtSession } from "./types.ts";
+import type { AccountWrite, ClaudeCli, ExtSession } from "./types.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
@@ -36,6 +36,14 @@ afterAll(() => {
 });
 
 const MARKET = "fixture-market";
+
+/** An account write of a test: the plain call, with the other two ways in made of it. */
+function accountWriteOf(write: (harnessId: string, fn: Parameters<AccountWrite>[1]) => Promise<unknown>): AccountWrite {
+  return Object.assign(write, {
+    check: async () => {},
+    withCopy: async (harnessId: string, fn: Parameters<AccountWrite>[1]) => ({ result: await write(harnessId, fn), copied: true }),
+  }) as AccountWrite;
+}
 let n = 0;
 
 interface Setup {
@@ -73,13 +81,13 @@ function setup(o: Setup = {}) {
         return cli.run(harness, a);
       },
     },
-    accountWrite: async (harnessId, fn) => {
+    accountWrite: accountWriteOf(async (harnessId, fn) => {
       events.push(["lock", harnessId]);
       const value = await fn({ writeAccount: first.harness.id, members: o.members ?? (o.backup ? [first.harness.id, asked.harness.id] : [asked.harness.id]), mirrorsSettings: true });
       o.mirror?.(first.dir, asked.dir);
       events.push(["mirrored"]);
       return value;
-    },
+    }),
     lockAccount: async (harnessId, fn) => {
       events.push(["lock-other", harnessId]);
       return fn();
@@ -188,7 +196,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the list", () => {
     });
     const list = await s.plugins.list(s.harness);
     expect(list.marketplaces).toMatchObject([
-      { name: "one", source: "https://git.example.invalid/m.git?token=•••" },
+      { name: "one", source: "https://•••@git.example.invalid/m.git?token=•••" },
       { name: "two", source: "acme/market", updatedAt: Date.UTC(2026, 0, 2) },
     ]);
     expect(list.installed).toEqual([{ id: "a@one", name: "a", marketplace: "one", version: null, scope: "managed", enabled: true, error: "no file\nAPI_TOKEN=••• refused", actions: [] }]);
@@ -200,7 +208,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the list", () => {
 /** The deps of a second `makePlugins` on the same account, with another task folder. */
 function noDeps(s: Env): Omit<PluginsDeps, "cli"> {
   return {
-    accountWrite: () => Promise.reject(new Error("not here")),
+    accountWrite: accountWriteOf(() => Promise.reject(new Error("not here"))),
     lockAccount: () => Promise.reject(new Error("not here")),
     afterChange: () => Promise.reject(new Error("not here")),
     census: { scheduleRefresh: () => {} },
@@ -574,7 +582,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("options", () => {
             return real.run(h, a).finally(() => seedStubExt(s.asked.dir, {}));
           },
         },
-        accountWrite: (id, fn) => fn({ writeAccount: id, members: [id], mirrorsSettings: true }),
+        accountWrite: accountWriteOf((id, fn) => fn({ writeAccount: id, members: [id], mirrorsSettings: true })),
       });
     };
     const set = (message: string, apiToken: string) => rejectionOf(read(message).setOptions(s.harness, REPORTS, { values: { region: "north", apiToken } }));
@@ -649,19 +657,186 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("details", () => {
     expect(notes).toMatchObject({ id: `notes@${MARKET}`, source: STUB_MARKETPLACE });
     expect(notes.text).toContain("Version: 1.0.0");
     expect(s.argvs().filter((a) => a[1] === "details")).toEqual([["plugin", "details", `notes@${MARKET}`]]);
-    expect(await s.plugins.details(s.harness, `tickets@${MARKET}`)).toEqual({
+    // The marketplace's own description is a field of its own, to be quoted as its words, never among what Agetor found.
+    expect((await s.plugins.details(s.harness, `tickets@${MARKET}`)) as unknown).toEqual({
       id: `tickets@${MARKET}`,
-      text: `tickets@${MARKET}\nAn HTTP MCP server with the address a connector can have too`,
+      text: `tickets@${MARKET}`,
+      description: "An HTTP MCP server with the address a connector can have too",
       source: `${STUB_MARKETPLACE} (./plugins/tickets)`,
     });
     // The command an install will run is its source.
     expect((await s.plugins.details(s.harness, `built@${MARKET}`)).source).toBe('echo "$PWD/plugins/built"');
-    expect(await s.plugins.details(s.harness, "cc-plugin-verbs@builtin")).toMatchObject({ text: expect.stringContaining("The words beside the spinner"), source: "Built in" });
+    expect(await s.plugins.details(s.harness, "cc-plugin-verbs@builtin")).toMatchObject({ description: expect.stringContaining("The words beside the spinner"), source: "Built in" });
     expect(await rejectionOf(s.plugins.details(s.harness, `nothing@${MARKET}`))).toMatchObject({ code: "ext-claude-failed", message: expect.stringContaining("not installed") });
   }, 40_000);
 
   test("a list that cannot be read does not hide the text", async () => {
     const s = setup({ cli: { run: async (_h, a) => (a.args[1] === "details" ? { ok: true, exitCode: 0, message: "the text, cut", text: "the text, whole" } : refused({})) } });
     expect(await s.plugins.details(s.harness, "a@m")).toEqual({ id: "a@m", text: "the text, whole", source: null });
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("plugins of other repositories", () => {
+  test("are listed apart with their folder, and removing their marketplace passes on what Claude says it uninstalled", async () => {
+    const s = setup();
+    await addMarket(s);
+    await s.plugins.install(s.task, { plugin: `notes@${MARKET}`, scope: "project" });
+    // Asked of the account, the repository's install is elsewhere: no action on it works from here.
+    const list = await s.plugins.list(s.harness);
+    expect(list.installed.filter((r) => r.marketplace !== "builtin")).toEqual([]);
+    expect(list.elsewhere).toEqual([{ id: `notes@${MARKET}`, marketplace: MARKET, scope: "project", folder: s.cwd }]);
+    // From a task there, it is here.
+    expect((await s.plugins.list(s.task)).elsewhere).toEqual([]);
+    const removed = await s.plugins.removeMarketplace(s.harness, MARKET);
+    expect(removed.note).toContain(`Also uninstalled 1 plugin from this marketplace:\n  notes@${MARKET}`);
+    expect((await s.plugins.list(s.harness)).elsewhere).toEqual([]);
+  }, 40_000);
+
+  test("Claude's own lines after the first are the note; a removal that took nothing along has none", async () => {
+    const answer = (message: string) => {
+      const s = setup({ cli: { run: async () => ran({ json: {}, message }) } });
+      return s.plugins.removeMarketplace(s.task, "m");
+    };
+    expect((await answer("Successfully removed marketplace: m")).note).toBeUndefined();
+    const said = await answer("Successfully removed marketplace: m\nAlso uninstalled 2 plugins from this marketplace:\n  a@m\n  b@m");
+    expect(said.note).toBe("Also uninstalled 2 plugins from this marketplace:\n  a@m\n  b@m");
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a command whose end nobody saw", () => {
+  const stopped = { ok: false, exitCode: -1, message: "Claude Code did not finish within 120 seconds and was stopped. The change may have been made: check before you try again." };
+  const closed = { ok: false, exitCode: -1, message: "The task was closed before Claude Code had finished, so it was stopped." };
+  const tooLong = { ok: false, exitCode: 0, message: "Claude Code printed more than Agetor reads, so its answer is not known." };
+
+  test("is followed up as a change that may have been made, and the answer says so", async () => {
+    for (const res of [stopped, closed, tooLong]) {
+      const s = setup({ backup: true, cli: { run: async () => res } });
+      const err = await rejectionOf(s.plugins.install(s.harness, { plugin: "a@m", scope: "user" }));
+      expect(err).toMatchObject({ code: "ext-claude-failed", message: expect.stringContaining("The change may have been made") });
+      expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude", "mirrored", "afterChange", "census", "census"]);
+    }
+  });
+
+  test("but one that could not start, or that Claude refused, changed nothing and nobody is told", async () => {
+    for (const res of [{ ok: false, exitCode: -1, message: "Claude Code could not be started: no such file" }, refused({})]) {
+      const s = setup({ cli: { run: async () => res } });
+      expect(await rejectionOf(s.plugins.install(s.harness, { plugin: "a@m", scope: "user" }))).toMatchObject({ code: "ext-claude-failed" });
+      expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude"]);
+    }
+  });
+
+  test("a secret option whose save was not seen to end is not sent to the other accounts", async () => {
+    const s = setup({
+      backup: true,
+      cli: { run: async (_h, a) => (a.stdin === undefined ? ran({ json: { schema: { key: { type: "string", sensitive: true } }, inputs: {}, configured: [] } }) : stopped) },
+    });
+    expect(await rejectionOf(s.plugins.setOptions(s.harness, "a@m", { values: { key: "tok-abcd-1234" } }))).toMatchObject({ code: "ext-claude-failed" });
+    expect((s.events as string[][]).map((e) => e[0])).not.toContain("lock-other");
+  });
+
+  test("a secret option whose save was not seen to end says which accounts of the stack did not get it, and how to give it", async () => {
+    const schema = ran({ json: { schema: { key: { type: "string", sensitive: true }, plain: { type: "string" } }, inputs: {}, configured: [] } });
+    const run: ClaudeCli["run"] = async (_h, a) => (a.stdin === undefined ? schema : stopped);
+    const messageOf = async (s: Env, values: Record<string, string>) => ((await rejectionOf(s.plugins.setOptions(s.harness, "a@m", { values }))) as Error).message;
+    // `asked` is the backup account here, labelled with its name.
+    const stacked = await messageOf(setup({ backup: true, cli: { run } }), { key: "tok-abcd-1234" });
+    expect(stacked).toContain("The change may have been made");
+    expect(stacked).toContain("The stack's other accounts (asked) were not given the secret values. Save them again to give them these values.");
+    expect(stacked).not.toContain("tok-abcd-1234");
+    expect(await messageOf(setup({ backup: true, cli: { run } }), { key: "" }))
+      .toContain("The stack's other accounts (asked) still have the secret values you cleared. Clear them again to clear them there too.");
+    // Nothing secret: the mirror carries it. One account alone: there is no other one.
+    expect(await messageOf(setup({ backup: true, cli: { run } }), { plain: "north" })).not.toContain("other accounts");
+    expect(await messageOf(setup({ cli: { run } }), { key: "tok-abcd-1234" })).not.toContain("other accounts");
+  });
+
+  test("options whose save was not seen to end are followed up as a change that may have been made", async () => {
+    const schema = ran({ json: { schema: { key: { type: "string" } }, inputs: {}, configured: [] } });
+    for (const res of [stopped, closed, tooLong]) {
+      const s = setup({ cli: { run: async (_h, a) => (a.stdin === undefined ? schema : res) } });
+      const err = await rejectionOf(s.plugins.setOptions(s.harness, "a@m", { values: { key: "plain" } }));
+      expect(err).toMatchObject({ code: "ext-claude-failed", message: expect.stringContaining("The change may have been made") });
+      expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude", "claude", "mirrored", "afterChange", "census"]);
+    }
+  });
+
+  test("a question whose answer nobody saw changed nothing: it never says a change may have been made, and nobody is told", async () => {
+    for (const res of [stopped, closed, tooLong]) {
+      const s = setup({ cli: { run: async () => res } });
+      for (const asked of [s.plugins.list(s.harness), s.plugins.options(s.harness, "a@m"), s.plugins.details(s.harness, "a@m")]) {
+        const err = (await rejectionOf(asked)) as Error & { code?: string };
+        expect([err.code, err.message.includes("Nothing was changed; try again."), err.message.includes("may have been made")])
+          .toEqual(["ext-claude-failed", true, false]);
+      }
+      // The form's own read before a save: nothing was saved, so nothing follows.
+      s.events.length = 0;
+      const err = await rejectionOf(s.plugins.setOptions(s.harness, "a@m", { values: { key: "plain" } }));
+      expect((err as Error).message).not.toContain("may have been made");
+      expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude"]);
+    }
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("an update", () => {
+  test("says when nothing was newer, and then tells no session; a newer version is changed: true", async () => {
+    const market = ownMarket(() => {});
+    const s = setup();
+    await addMarket(s, market.folder);
+    await s.plugins.install(s.harness, { plugin: `notes@${MARKET}`, scope: "user" });
+    s.events.length = 0;
+    expect(await s.plugins.update(s.harness, `notes@${MARKET}`, { scope: "user" })).toEqual({ ok: true, waiting: 0, held: false, changed: false });
+    expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude", "mirrored"]);
+    const manifest = path.join(market.folder, "plugins", "notes", ".claude-plugin", "plugin.json");
+    writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), version: "2.0.0" }));
+    expect(await s.plugins.update(s.harness, `notes@${MARKET}`, { scope: "user" })).toEqual({ ok: true, waiting: 2, held: true, changed: true });
+  }, 40_000);
+
+  test("the answer of claude 2.1.352 when nothing was newer, already_up_to_date, changes nothing too", async () => {
+    const s = setup({ cli: { run: async () => ran({ json: { updateOutcome: "already_up_to_date" } }) } });
+    expect(await s.plugins.update(s.harness, "a@m", { scope: "user" })).toEqual({ ok: true, waiting: 0, held: false, changed: false });
+    expect((s.events as string[][]).map((e) => e[0])).toEqual(["lock", "claude", "mirrored"]);
+  });
+
+  test("an answer that does not say leaves it unknown", async () => {
+    const s = setup({ cli: { run: async () => ran({ json: { updateOutcome: "something new" } }) } });
+    expect(await s.plugins.update(s.harness, "a@m", { scope: "user" })).toEqual({ ok: true, waiting: 2, held: true });
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("clearing options", () => {
+  const REPORTS = `reports@${MARKET}`;
+  const SECRET = "tok-abcd-1234";
+
+  test("clear takes a saved value away, a secret one too, on every account; a required one cleared is named in the answer", async () => {
+    const sent: [string, unknown][] = [];
+    const real = makeClaudeCli();
+    const mirror = (from: string, to: string): void => {
+      for (const part of ["plugins", "settings.json"]) cpSync(path.join(from, part), path.join(to, part), { recursive: true });
+    };
+    const s = setup({ backup: true, mirror, cli: { run: (h, a) => (a.stdin !== undefined && sent.push([h.id, JSON.parse(a.stdin)]), real.run(h, a)) } });
+    await addMarket(s);
+    await s.plugins.install(s.harness, { plugin: REPORTS, scope: "user" });
+    await s.plugins.setOptions(s.harness, REPORTS, { values: { region: "north", apiToken: SECRET } });
+    sent.length = 0;
+    const [asked, first] = [s.asked.harness.id, s.first.harness.id];
+    const done = await s.plugins.setOptions(s.harness, REPORTS, { values: {}, clear: ["apiToken", "region"] });
+    expect(sent).toEqual([[first, { apiToken: "", region: "" }], [asked, { apiToken: "" }]]);
+    expect(done).toEqual({ ok: true, waiting: 2, held: true, note: `${REPORTS} needs "Region" to work. Set it again before you use it.` });
+    expect(JSON.stringify(done)).not.toContain(SECRET);
+    // Without values at all.
+    expect(await s.plugins.setOptions(s.harness, REPORTS, { clear: ["apiToken"] } as never)).toMatchObject({ ok: true });
+  }, 40_000);
+
+  test("an option both set and cleared, one the plugin does not have, and a clear that is no list are refused before anything is saved", async () => {
+    const s = setup({ cli: { run: async (_h, a) => ran({ json: a.stdin === undefined ? { schema: { region: { type: "string" }, key: { type: "string" } }, inputs: {}, configured: [] } : {} }) } });
+    const cases: [object, string][] = [
+      [{ values: { region: "x" }, clear: ["region"] }, 'An option cannot be set and cleared at once: "region".'],
+      [{ values: {}, clear: ["nope"] }, 'a@m has no option "nope".'],
+      [{ values: {}, clear: "region" }, "clear must be a list of option names."],
+      [{ values: {}, clear: [3] }, "clear must be a list of option names."],
+      [{ values: {}, clear: [] }, "There is no option to change."],
+    ];
+    for (const [body, message] of cases) expect(await rejectionOf(s.plugins.setOptions(s.harness, "a@m", body as never))).toMatchObject({ code: "invalid", message });
+    expect(s.events.filter((e) => (e as string[])[0] === "claude" && JSON.stringify(e).includes("configure")).length).toBeLessThanOrEqual(1);
   });
 });

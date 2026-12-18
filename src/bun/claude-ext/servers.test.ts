@@ -4,7 +4,7 @@
  * real runner and reader against the Claude stub.
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -25,6 +25,7 @@ import type { Harness, Task } from "../../shared/types.ts";
 import { claudeStubPath, readStubCommands, seedStubExt } from "../fixtures/claude/index.ts";
 import { rejectionOf } from "../rejection-test-util.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
+import type { ProcessTable } from "../host/process-tree.ts";
 import type { ClassifiedEntry, ExtChange, ExtErrorCode, ExtScope, ExtSession } from "./types.ts";
 
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN"]);
@@ -38,6 +39,15 @@ process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
 mkdirSync(process.env.HOME, { recursive: true });
 
 const { makeServers, MCP_SIGN_IN_MS } = await import("./servers.ts");
+const { leftoverServerEdits, openServerEdit, recoverServerEdits, SERVER_EDITS_DIR } = await import("./server-edit-journal.ts");
+/** Every server-edit file on disk, whatever the list makes of it. */
+const journalFiles = (dataDir: string): string[] => {
+  try {
+    return readdirSync(path.join(dataDir, SERVER_EDITS_DIR)).filter((f) => f.endsWith(".json")).sort().map((f) => path.join(dataDir, SERVER_EDITS_DIR, f));
+  } catch {
+    return [];
+  }
+};
 type ServersDeps = import("./servers.ts").ServersDeps;
 const { ConnectionDownError, ExtError } = await import("./types.ts");
 const { makeClaudeCli } = await import("./claude-cli.ts");
@@ -50,6 +60,25 @@ afterAll(() => {
 });
 
 /* ── The model ──────────────────────────────────────────────────────────── */
+
+/** The processes alive, by pid: this one, unless a test ends it. */
+function fakeTable(): ProcessTable & { alive: Map<number, { start: string; cmd: string }> } {
+  const alive = new Map([[process.pid, { start: "2026-12-17T00:00:00Z", cmd: "bun test" }]]);
+  return {
+    alive,
+    read: async (pid) => {
+      const p = alive.get(pid);
+      return p ? { pid, ppid: 1, ...p } : null;
+    },
+    list: async () => [...alive].map(([pid, p]) => ({ pid, ppid: 1, ...p })),
+    signal: () => {
+      throw new Error("a test signals nothing");
+    },
+    killTree: async () => {
+      throw new Error("a test ends nothing");
+    },
+  };
+}
 
 const SECRET = "hdr-secret-value-1";
 const TREE = "/work/tree";
@@ -176,6 +205,8 @@ interface CliRun {
   restores?: boolean;
 }
 
+let worlds = 0;
+
 class World {
   accounts = new Map<string, Account>();
   projectFile: Record<string, unknown> = {};
@@ -184,6 +215,12 @@ class World {
   project: ExtContext["project"] = "listed";
   /** The first account of the stack "a" is a backup of. */
   first: string | null = null;
+  /** The copy to the stack would take away what only a backup has. */
+  replaces = false;
+  /** No process is alive but this one, which wrote every edit file. */
+  table = fakeTable();
+  /** Its own, so what an edit leaves there is this test's only. */
+  dataDir = path.join(ROOT, `data-${(worlds += 1)}`);
   session = new Session();
   child = new Session({ kind: "child", harnessId: "first" });
   turnOpen = false;
@@ -192,10 +229,10 @@ class World {
   census: CensusRecord | null = null;
   notApproved = new Set<string>();
   runs: CliRun[] = [];
-  /** A command this returns something for fails with it; `done`: after Claude did it. */
   /** The folder and the number of commands of every group a closing waits for as a whole. */
   together: [string | undefined, number][] = [];
-  cliFail: (run: CliRun) => { exitCode: number; message: string; done?: boolean } | undefined = () => undefined;
+  /** A command this returns something for fails with it; `done`: after Claude did it; `unknown`: nobody saw how it ended. */
+  cliFail: (run: CliRun) => { exitCode: number; message: string; done?: boolean; unknown?: true } | undefined = () => undefined;
   changes: { harnessId: string; change: ExtChange; acting: ExtSession | undefined }[] = [];
   log: string[] = [];
   /** Open holds by owner. */
@@ -245,6 +282,7 @@ class World {
         turnOpen: () => this.turnOpen,
         hasConversation: () => this.conversation,
         holdOpen: (_s, until, owner) => void (until === 0 ? this.holds.delete(owner) : this.holds.set(owner, until)),
+        live: () => [this.session],
       },
       childOnAccount: async (id) => {
         this.log.push(`child ${id}`);
@@ -262,7 +300,10 @@ class World {
         mayEnable: async (_s, name) => !this.notApproved.has(name),
       },
       census: { stored: async () => this.census, scheduleRefresh: (id) => void this.log.push(`census ${id}`) },
-      notices: { noteStatus: async (_s, rows) => void this.log.push(`noted ${rows.length}`) },
+      notices: {
+        noteStatus: async (_s, rows) => void this.log.push(`noted ${rows.length}`),
+        changed: (id) => void this.log.push(`changed ${id}`),
+      },
       config: {
         readStoredServer: async (harness, scope, name) => {
           const servers = this.stored(harness.id, scope);
@@ -283,16 +324,31 @@ class World {
           this.runs.push(run);
           const failure = this.cliFail(run);
           const result = failure && !failure.done ? null : this.claude(run);
-          return failure ? { ok: false, exitCode: failure.exitCode, message: failure.message } : result!;
+          return failure ? { ok: false, exitCode: failure.exitCode, message: failure.message, ...(failure.unknown ? { unknown: true as const } : {}) } : result!;
         },
       },
-      accountWrite: async (id, fn) => {
-        const writeAccount = this.first ?? id;
-        this.log.push(`lock ${writeAccount}`);
-        const result = await fn({ writeAccount, members: [...new Set([writeAccount, id])], mirrorsSettings: true });
-        this.log.push("mirror");
-        return result;
+      accountWrite: Object.assign(
+        async <T>(id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> => {
+          const writeAccount = this.first ?? id;
+          this.log.push(`lock ${writeAccount}`);
+          const result = await fn({ writeAccount, members: [...new Set([writeAccount, id])], mirrorsSettings: true });
+          this.log.push("mirror");
+          return result;
+        },
+        {
+          check: async (id: string) => {
+            this.log.push(`check ${id}`);
+            if (this.replaces) throw new ExtError("ext-stack-replaces", "the copy would replace", { replaces: [], accept: "x" });
+          },
+          withCopy: () => Promise.reject(new Error("not used here")),
+        },
+      ),
+      lockAccount: async (id, fn) => {
+        this.log.push(`own lock ${id}`);
+        return fn();
       },
+      dataDir: this.dataDir,
+      processTable: this.table,
       afterChange: async (harnessId, change, acting) => {
         this.log.push("after");
         this.changes.push({ harnessId, change, acting });
@@ -357,6 +413,9 @@ const entry = (name: string, state: ClassifiedEntry["state"], over: Partial<Clas
   folder: TREE, fileKey: REPO, name, entry: { command: "npx", args: [name] }, fingerprint: `fp-${name}`, state, ...over,
 });
 const named = (rows: ServerRow[], name: string): ServerRow[] => rows.filter((r) => r.name === name);
+/** What `ClaudeCli.run` says of a command it stopped, short of the sentence that tells the person to check. */
+const UNSEEN = "Claude Code did not finish within 120 seconds and was stopped.";
+const CHECK_FIRST = "The change may have been made: check before you try again.";
 const one = (rows: ServerRow[], name: string): ServerRow => {
   const found = named(rows, name);
   expect(found.map((r) => r.name)).toEqual([name]);
@@ -454,6 +513,20 @@ describe("list", () => {
     expect(await connects()).toBe("restart");
   });
 
+  test("a strict launch: Agetor's loads it after a restart; the account's own --strict-mcp-config loads it in no session", async () => {
+    w.chain = [entry("yes", "approved")];
+    const connects = async () => one((await servers.list(TASK)).servers, "yes").project!.connects;
+    w.session.caps = caps({}, { strict: true, reason: "unreadable" });
+    expect(await connects()).toBe("restart");
+    // The user's own flag: a restart would start it the same way, so "Restart session" is not offered for it.
+    w.session.caps = caps({}, { strict: true });
+    expect(await connects()).toBe("not-in-session");
+    w.session.caps = caps({}, { strict: true, reason: "switched-off" });
+    expect(await connects()).toBe("not-in-session");
+    w.session.kind = "child";
+    expect(await connects()).toBe("not-in-session");
+  });
+
   test("a running project server: approved, changed underneath, held yet started, gone from its file, connected live", async () => {
     const row = (name: string, over: Partial<RawRow> = {}): RawRow => ({ name, status: "connected", scope: "project", source: "project", config: { command: "npx" }, ...over });
     w.session.caps = caps({ dynamic: [{ name: "live", fingerprint: "fp-live" }] }, { disabledMcpjsonServers: ["sneaky"] });
@@ -519,6 +592,40 @@ describe("list", () => {
     expect((await servers.list(TASK)).servers.map((r) => r.status)).toEqual(["connected", "connected"]);
   });
 
+  test("a connector the user picked can be picked again or shown again; one found by its address cannot", async () => {
+    w.census = {
+      checkedAt: 77,
+      hidden: [
+        { connector: "claude.ai Tickets", plugin: "tickets", server: "plugin:tickets:api", picked: true },
+        { connector: "claude.ai Found", plugin: "found", server: "plugin:found:api", picked: false, address: "https://found.example.invalid/mcp" },
+        { connector: "claude.ai Tickets", plugin: "desk", server: "plugin:desk:api", picked: true },
+      ],
+      unidentified: [],
+      connectors: ["claude.ai Tickets", "claude.ai Found", "claude.ai Other"],
+    };
+    w.session.caps = caps({}, { deniedMcpServers: [{ serverName: "claude.ai Tickets" }, { serverName: "claude.ai Found" }] });
+    const rows = (await servers.list(TASK)).servers;
+    expect(one(rows, "claude.ai Tickets")).toMatchObject({
+      status: "hidden", hidden: { picked: true }, candidates: ["claude.ai Tickets", "claude.ai Other"], actions: ["pick-connector", "clear-pick"],
+      pickedFor: ["plugin:tickets:api", "plugin:desk:api"],
+    });
+    expect(one(rows, "claude.ai Found")).toMatchObject({ status: "hidden", actions: [] });
+    expect(one(rows, "claude.ai Found")).not.toHaveProperty("candidates");
+    // Nothing else to choose: the pick can still be taken back.
+    w.census.connectors = ["claude.ai Tickets", "claude.ai Found"];
+    expect(one((await servers.list(TASK)).servers, "claude.ai Tickets").actions).toEqual(["clear-pick"]);
+    // Picked while this session ran, which still lists the connector: the pick can be taken back before a restart.
+    w.session.caps = caps();
+    w.session.rows = [{ name: "claude.ai Tickets", status: "connected", scope: "claudeai" }, { name: "claude.ai Found", status: "connected", scope: "claudeai" }];
+    const running = (await servers.list(TASK)).servers;
+    expect(one(running, "claude.ai Tickets").actions).toEqual(["disable", "reconnect", "clear-pick"]);
+    // It has no `hidden`: the row names the plugin servers it was picked for, so taking the pick back needs no census read.
+    expect(one(running, "claude.ai Tickets")).not.toHaveProperty("hidden");
+    expect(one(running, "claude.ai Tickets").pickedFor).toEqual(["plugin:tickets:api", "plugin:desk:api"]);
+    expect(one(running, "claude.ai Found").actions).toEqual(["disable", "reconnect"]);
+    expect(one(running, "claude.ai Found")).not.toHaveProperty("pickedFor");
+  });
+
   test("a strict launch says why; the switch and the user's own strict flag are not that", async () => {
     w.session.caps = caps({}, { strict: true, reason: "unreadable" });
     w.chain = "unknown";
@@ -529,14 +636,48 @@ describe("list", () => {
     expect(await servers.list(TASK)).toMatchObject({ strict: null, holdOff: false });
   });
 
-  test("on a backup account, edit is offered only for what the stack's first account stores", async () => {
+  test("on a backup account, what only it stores is its own: offered for edit and remove, and marked", async () => {
     w.first = "first";
     w.accounts.get("first")!.user = { acme: ACME };
     w.accounts.get("a")!.user = { acme: ACME, own: LOCAL_TOOL };
-    w.session.rows = [{ name: "acme", status: "connected", scope: "user", config: ACME }, { name: "own", status: "connected", scope: "user", config: LOCAL_TOOL }];
+    w.accounts.get("a")!.local = { mine: MOVED };
+    w.session.rows = [
+      { name: "acme", status: "connected", scope: "user", config: ACME },
+      { name: "own", status: "connected", scope: "user", config: LOCAL_TOOL },
+      { name: "mine", status: "connected", scope: "local", config: MOVED },
+    ];
     const { servers: rows } = await servers.list(TASK);
+    expect(one(rows, "acme")).not.toHaveProperty("own");
     expect(one(rows, "acme").actions).toContain("edit");
-    expect(one(rows, "own").actions).toEqual(["disable", "reconnect"]);
+    expect(one(rows, "own")).toMatchObject({ own: true, scope: "user", actions: ["edit", "remove", "disable", "reconnect"] });
+    // Its stored entry, as on any other row: a status row leaves `env` out.
+    expect(Object.keys((one(rows, "own").config as { env: object }).env)).toEqual(["TOOL_TOKEN", "MODE"]);
+    expect(one(rows, "mine")).toMatchObject({ own: true, scope: "local" });
+    // Outside a stack nothing is anybody else's.
+    w.first = null;
+    expect((await servers.list(TASK)).servers.filter((r) => r.own)).toEqual([]);
+  });
+
+  test("a stored server the session has not loaded is listed, to edit or remove, and never as connected or failed", async () => {
+    const a = w.accounts.get("a")!;
+    a.user = { acme: ACME, later: MOVED, both: LOCAL_TOOL };
+    a.local = { both: MOVED };
+    // `later` was added outside the session; `both` runs as the local one, so the user's one of that name is not loaded.
+    w.session.rows = [{ name: "acme", status: "connected", scope: "user", config: ACME }, { name: "both", status: "connected", scope: "local", config: MOVED }];
+    const { servers: rows } = await servers.list(TASK);
+    expect(one(rows, "later")).toMatchObject({ source: "user", scope: "user", status: "not-loaded", toolCount: null, actions: ["edit", "remove"] });
+    expect(named(rows, "both").map((r) => [r.scope, r.status])).toEqual([["local", "connected"], ["user", "not-loaded"]]);
+    expect(JSON.stringify(rows)).not.toContain("secret-value");
+    // A strict launch loads none of them: each is still there to edit.
+    w.session.caps = caps({}, { strict: true, reason: "unreadable" });
+    w.session.rows = [];
+    const strict = await servers.list(TASK);
+    expect(strict.servers.map((r) => [r.name, r.scope, r.status])).toEqual([
+      ["acme", "user", "not-loaded"], ["later", "user", "not-loaded"], ["both", "user", "not-loaded"], ["both", "local", "not-loaded"],
+    ]);
+    // An account offers only its own scope.
+    w.session.caps = caps();
+    expect(one((await servers.list(ACCOUNT)).servers, "later").actions).toEqual(["edit", "remove"]);
   });
 
   test("a session that ended while it was asked is asked for once more, and only once", async () => {
@@ -637,10 +778,27 @@ describe("add", () => {
   });
 
   test("a command stopped before it answered counts as done when the entry is there", async () => {
-    w.cliFail = () => ({ exitCode: -1, message: "did not finish", done: true });
+    w.cliFail = () => ({ exitCode: -1, message: UNSEEN, done: true, unknown: true });
     expect((await servers.add(TASK, { definition: ACME, name: "acme" })).added).toEqual(["acme"]);
-    w.cliFail = () => ({ exitCode: -1, message: "did not finish" });
-    await refused(servers.add(TASK, { definition: ACME, name: "other" }), "ext-claude-failed");
+    // One that printed more than is read ended with its own exit code, and its answer is just as unknown.
+    w.cliFail = () => ({ exitCode: 0, message: "Claude Code printed more than Agetor reads, so its answer is not known.", done: true, unknown: true });
+    expect((await servers.add(TASK, { definition: ACME, name: "printed" })).added).toEqual(["printed"]);
+    // One that could not start did nothing.
+    w.changes = [];
+    w.cliFail = () => ({ exitCode: -1, message: "Claude Code could not be started: no such file" });
+    expect((await refused(servers.add(TASK, { definition: ACME, name: "other" }), "ext-claude-failed")).message).not.toContain(CHECK_FIRST);
+    expect(w.changes).toEqual([]);
+  });
+
+  test("a command stopped before it answered, with no entry there yet, may still store it: sessions are told and the person checks first", async () => {
+    w.cliFail = () => ({ exitCode: -1, message: UNSEEN, unknown: true });
+    const err = await refused(servers.add(TASK, { definition: ACME, name: "late" }), "ext-claude-failed");
+    expect(err.message).toBe(`${UNSEEN} ${CHECK_FIRST}`);
+    expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config" }]);
+    // Beside one that was added, it is named with the same advice.
+    w.cliFail = (r) => (r.args[2] === "late" ? { exitCode: -1, message: UNSEEN, unknown: true } : undefined);
+    const json = JSON.stringify({ mcpServers: { late: LOCAL_TOOL, fresh: LOCAL_TOOL } });
+    expect(await servers.add(TASK, { json })).toMatchObject({ added: ["fresh"], failed: [{ name: "late", error: `${UNSEEN} ${CHECK_FIRST}` }] });
   });
 
   test("a stored change is not reported as failed because sessions could not be told", async () => {
@@ -657,16 +815,54 @@ describe("edit", () => {
   });
   const stored = (name: string): unknown => w.accounts.get("a")!.user[name];
 
-  test("removes, then adds; what was sent masked or left out keeps its stored value; running sessions reconnect it", async () => {
-    const next = { ...MOVED, headers: { Authorization: "•••", "X-New": "1" } } as McpServerDefinition;
+  test("removes, then adds; a mask keeps its stored value, what is left out is gone; running sessions reconnect it", async () => {
+    const next = { ...MOVED, headers: { Authorization: EXT_MASK, "X-New": "1" } } as McpServerDefinition;
     // Its header is its own credential, so no sign-in was lost with the old entry.
     expect(await servers.edit(TASK, "acme", { definition: next, scope: "user" })).toEqual({ ok: true, waiting: 2, held: true });
     expect(w.runs.map((r) => r.args)).toEqual([["mcp", "remove", "acme", "--scope", "user"], ["mcp", "add-json", "acme", "-", "--scope", "user"]]);
     expect(stored("acme")).toEqual({ ...MOVED, headers: { Authorization: `Bearer ${SECRET}`, "X-New": "1" } });
     expect(w.changes).toEqual([{ harnessId: "a", change: { kind: "config", reconnect: ["acme"] }, acting: w.session }]);
 
+    // What the confirmation showed is what is stored: no `env`, so none.
     await servers.edit(TASK, "tool", { definition: { type: "stdio", command: "bunx", args: ["tool"] }, scope: "user" });
-    expect(stored("tool")).toMatchObject({ command: "bunx", env: LOCAL_TOOL.env as object });
+    expect(stored("tool")).toEqual({ type: "stdio", command: "bunx", args: ["tool"] });
+    // And no `headers`: the old token does not go to the new address.
+    await servers.edit(TASK, "acme", { definition: http("https://elsewhere.example.invalid/mcp"), scope: "user" });
+    expect(stored("acme")).toEqual(http("https://elsewhere.example.invalid/mcp"));
+    expect(JSON.stringify(w.accounts.get("a")!.user)).not.toContain(SECRET);
+  });
+
+  test("the old entry is kept in the data folder while it is replaced, and goes once the new one is stored", async () => {
+    const files = (): string[] => leftoverServerEdits(w.dataDir, ["a"], []).map((l) => l.file);
+    let during: string[] = [];
+    let leftDuring: string[] = ["not looked at"];
+    w.cliFail = (r) => {
+      if (r.args[1] === "add-json") [during, leftDuring] = [journalFiles(w.dataDir), files()];
+      return undefined;
+    };
+    await servers.edit(TASK, "acme", { definition: MOVED, scope: "user" });
+    expect(during).toHaveLength(1);
+    // Between its remove and its add the name is missing on purpose: the list does not call this edit a failed one.
+    expect(leftDuring).toEqual([]);
+    expect(files()).toEqual([]);
+    // Neither the new entry nor the old one could be stored: the copy stays, and the message says where, never what.
+    w.cliFail = (r) => (r.args[1] === "add-json" ? { exitCode: 1, message: "disk full" } : undefined);
+    const err = await refused(servers.edit(TASK, "acme", { definition: ACME, scope: "user" }), "ext-claude-failed");
+    expect(files()).toHaveLength(1);
+    expect(err.message).toContain(files()[0]!);
+    expect(err.message).not.toContain("moved.example");
+    // The list names it, where nothing else would show the server any more; Remove drops the copy.
+    expect(one((await servers.list(TASK)).servers, "acme")).toMatchObject({ status: "failed", scope: null, actions: ["remove"] });
+    expect(one((await servers.list(TASK)).servers, "acme").error).toContain(files()[0]!);
+  });
+
+  test("when the old entry cannot be kept, nothing is removed", async () => {
+    // A file where the folder should be.
+    mkdirSync(w.dataDir, { recursive: true });
+    writeFileSync(path.join(w.dataDir, SERVER_EDITS_DIR), "");
+    expect((await rejectionOf(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" })) as Error).message).toBe("The old entry could not be saved first, so nothing was changed.");
+    expect(w.runs).toEqual([]);
+    expect(stored("acme")).toEqual(ACME);
   });
 
   test("when the add fails the old entry is put back with its secrets, and nobody is told", async () => {
@@ -735,9 +931,11 @@ describe("edit", () => {
     expect((await refused(servers.edit(TASK, "signs", { definition: MOVED, scope: "user" }), "ext-claude-failed")).message).not.toContain("client secret");
   });
 
-  test("when it cannot be put back either, the message says the server is gone", async () => {
+  test("when it cannot be put back either, the message says the server is gone and where its old entry is", async () => {
     w.cliFail = (r) => (r.args[1] === "add-json" ? { exitCode: 1, message: "disk full" } : undefined);
-    expect((await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed")).message).toContain("it is removed: disk full");
+    const { message } = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+    expect(message).toContain("it is removed: disk full");
+    expect(message).toContain(`A copy of its old entry is in ${path.join(w.dataDir, SERVER_EDITS_DIR)}`);
   });
 
   test("a failed remove stops the edit; one that was stopped after it removed goes on", async () => {
@@ -745,9 +943,126 @@ describe("edit", () => {
     await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
     expect(stored("acme")).toEqual(ACME);
     expect(w.runs).toHaveLength(1);
-    w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: "did not finish", done: true } : undefined);
+    w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: UNSEEN, done: true, unknown: true } : undefined);
     await servers.edit(TASK, "acme", { definition: MOVED, scope: "user" });
     expect(stored("acme")).toMatchObject(MOVED);
+    expect(leftoverServerEdits(w.dataDir, ["a"], [])).toEqual([]);
+  });
+
+  test("a remove that ended unseen with the entry still there may still take it away: the old entry's file stays, sessions are told, and the person checks first", async () => {
+    w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: "The task was closed before Claude Code had finished, so it was stopped.", unknown: true } : undefined);
+    const err = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+    expect(err.message).toBe(`The task was closed before Claude Code had finished, so it was stopped. ${CHECK_FIRST}`);
+    const files = leftoverServerEdits(w.dataDir, ["a"], []);
+    expect(files).toHaveLength(1);
+    expect(stored("acme")).toEqual(ACME);
+    // No add after it: Claude refuses a name that exists (F31).
+    expect(w.runs.map((r) => r.args[1])).toEqual(["remove"]);
+    expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config", reconnect: ["acme"] }]);
+    // The stored row says so, and no second row of that name says that the entry is gone.
+    w.cliFail = () => undefined;
+    const row = one((await servers.list(TASK)).servers, "acme");
+    expect(row).toMatchObject({ status: "not-loaded", scope: "user" });
+    expect(row.error).toContain("did not see an edit");
+    expect(row.error).toContain(files[0]!.file);
+  });
+
+  test("an edit left over in another task's folder is not in this list; one of this folder and an account's are", async () => {
+    const leave = async (scope: "user" | "local", cwd: string | undefined, name: string): Promise<void> =>
+      (await openServerEdit({ dataDir: w.dataDir }, { harnessId: "a", scope, cwd, name, old: ACME as unknown as Record<string, unknown> })).left();
+    await leave("local", "/work/elsewhere", "theirs");
+    await leave("local", TREE, "mine");
+    await leave("user", undefined, "everyone");
+    const failed = (await servers.list(TASK)).servers.filter((r) => r.status === "failed").map((r) => r.name);
+    expect(failed.sort()).toEqual(["everyone", "mine"]);
+  });
+
+  test("a later remove or edit of the server decides it: the old entry an unseen edit left behind goes, and no start brings it back", async () => {
+    const unseenEdit = async (): Promise<void> => {
+      w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: UNSEEN, unknown: true } : undefined);
+      await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+      w.cliFail = () => undefined;
+      expect(journalFiles(w.dataDir)).toHaveLength(1);
+    };
+    await unseenEdit();
+    // The user deletes the server: a start must not put its old entry, secrets and all, back.
+    await servers.remove(TASK, "acme", "user");
+    expect(stored("acme")).toBeUndefined();
+    expect(journalFiles(w.dataDir)).toEqual([]);
+    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, config: w.deps().config, table: fakeTable(), log: () => {} });
+    expect(stored("acme")).toBeUndefined();
+
+    await servers.add(TASK, { definition: ACME, name: "acme" });
+    await unseenEdit();
+    await servers.edit(TASK, "acme", { definition: MOVED, scope: "user" });
+    expect(stored("acme")).toMatchObject(MOVED);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("an edit's remove that ended unseen and took the entry away later: Remove on the row that is left drops the copy, and no start brings it back", async () => {
+    w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: UNSEEN, unknown: true } : undefined);
+    await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+    w.cliFail = () => undefined;
+    // The stopped command ends after all.
+    delete w.accounts.get("a")!.user.acme;
+    expect(one((await servers.list(TASK)).servers, "acme")).toMatchObject({ status: "failed", scope: null, actions: ["remove"] });
+    const runs = w.runs.length;
+    expect(await servers.remove(TASK, "acme", "user").catch((e: { code?: string }) => e.code)).toEqual({ ok: true, waiting: 0, held: false });
+    // Nothing was stored, so no command ran and no session was told.
+    expect([w.runs.length, w.changes.length]).toEqual([runs, 1]);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+    expect(named((await servers.list(TASK)).servers, "acme")).toEqual([]);
+    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, config: w.deps().config, table: fakeTable(), log: () => {} });
+    expect(stored("acme")).toBeUndefined();
+    // Nothing left of it at all.
+    await refused(servers.remove(TASK, "acme", "user"), "not-found");
+  });
+
+  test("a remove of a server an unseen edit left a copy of drops the copy however it ends: unseen, or refused while the entry is still there", async () => {
+    for (const failure of [{ exitCode: -1, message: UNSEEN, unknown: true as const }, { exitCode: 1, message: "locked" }]) {
+      w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: UNSEEN, unknown: true } : undefined);
+      await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+      expect(journalFiles(w.dataDir)).toHaveLength(1);
+      w.cliFail = (r) => (r.args[1] === "remove" ? failure : undefined);
+      await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed");
+      expect(journalFiles(w.dataDir)).toEqual([]);
+      // Still stored, so a start would have dropped it as well; and one whose remove ended later does not come back.
+      expect(stored("acme")).toEqual(ACME);
+    }
+  });
+
+  test("a backup's own edit that is left over is removed on that account", async () => {
+    w.first = "first";
+    for (const harnessId of ["a", "first"]) {
+      (await openServerEdit({ dataDir: w.dataDir }, { harnessId, scope: "user", cwd: undefined, name: `of-${harnessId}`, old: ACME as unknown as Record<string, unknown> })).left();
+    }
+    const rows = (await servers.list(TASK)).servers;
+    expect(one(rows, "of-a")).toMatchObject({ status: "failed", own: true, actions: ["remove"] });
+    expect(one(rows, "of-first").own).toBeUndefined();
+    await servers.remove(TASK, "of-a", "user", true);
+    await servers.remove(TASK, "of-first", "user");
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("an add that ended unseen and a put back that was refused: the server is not called removed, its file stays, and the person checks first", async () => {
+    // As when the stopped add stored the new entry after all, so the old one's name is taken.
+    w.cliFail = (r) => r.args[1] !== "add-json" ? undefined
+      : r.restores ? { exitCode: 1, message: "MCP server acme already exists" } : { exitCode: -1, message: UNSEEN, unknown: true };
+    const err = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+    expect(err.message).not.toContain("so it is removed");
+    expect(err.message).toContain("What is stored for it now is not known.");
+    expect(err.message).toContain(CHECK_FIRST);
+    expect(leftoverServerEdits(w.dataDir, ["a"], [])).toHaveLength(1);
+    expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config", reconnect: ["acme"] }]);
+  });
+
+  test("an add that ended unseen and an old entry put back: what is stored is known again, so the file goes", async () => {
+    w.cliFail = (r) => (r.args[1] === "add-json" && !r.restores ? { exitCode: -1, message: UNSEEN, unknown: true } : undefined);
+    const err = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
+    expect(err.message).toContain("put back as it was");
+    expect(stored("acme")).toEqual(ACME);
+    expect(leftoverServerEdits(w.dataDir, ["a"], [])).toEqual([]);
+    expect(w.changes).toEqual([]);
   });
 
   test("an edit that changes nothing runs nothing, so a sign-in is not lost for it", async () => {
@@ -783,20 +1098,83 @@ describe("edit", () => {
     expect(w.runs.map((r) => r.harness)).toEqual(["first", "first"]);
     expect(stored("acme")).toEqual(ACME);
     expect(w.changes.map((c) => c.harnessId)).toEqual(["a"]);
+    // The first account's entry: every account of the stack gets it.
+    expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config", reconnect: ["acme"] }]);
+  });
+
+  test("a backup's own entry is changed on that account alone, under its own lock and with no copy", async () => {
+    w.first = "first";
+    w.accounts.get("first")!.user = {};
+    await servers.edit(TASK, "tool", { definition: { command: "bunx", args: ["tool"] }, scope: "user", own: true });
+    expect(w.runs.map((r) => [r.harness, r.args[1]])).toEqual([["a", "remove"], ["a", "add-json"]]);
+    expect(stored("tool")).toEqual({ command: "bunx", args: ["tool"] });
+    expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["own lock a", "after"]);
+    // Told as that account's own change: propagate tells that account only, not the stack's first one.
+    expect(w.changes.map((c) => [c.harnessId, c.change])).toEqual([["a", { kind: "config", own: true, reconnect: ["tool"] }]]);
+  });
+
+  test("own: refused outside a stack, on its first account, for a repository's server, and once the first account has one of that name", async () => {
+    await refused(servers.edit(TASK, "tool", { definition: LOCAL_TOOL, scope: "user", own: true }), "invalid");
+    w.first = "a";
+    await refused(servers.edit(TASK, "tool", { definition: LOCAL_TOOL, scope: "user", own: true }), "invalid");
+    w.first = "first";
+    await refused(servers.edit(TASK, "tool", { definition: LOCAL_TOOL, scope: "project", own: true }), "invalid");
+    w.accounts.get("first")!.user = { tool: LOCAL_TOOL };
+    expect((await refused(servers.edit(TASK, "tool", { definition: MOVED, scope: "user", own: true }), "ext-changed")).message).toContain("Account first");
+    await refused(servers.remove(TASK, "tool", "user", true), "ext-changed");
+    expect(w.runs).toEqual([]);
   });
 });
 
-test("remove: the named scope's entry only, one afterChange, and Claude's refusal as its message", async () => {
-  const a = w.accounts.get("a")!;
-  a.user = { acme: ACME };
-  a.local = { acme: ACME };
-  expect(await servers.remove(TASK, "acme", "local")).toEqual({ ok: true, waiting: 2, held: true });
-  expect(w.runs[0]).toMatchObject({ args: ["mcp", "remove", "acme", "--scope", "local"], cwd: TREE });
-  expect([Object.keys(a.user), Object.keys(a.local)]).toEqual([["acme"], []]);
-  expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config" }]);
-  w.cliFail = () => ({ exitCode: 1, message: "locked" });
-  expect((await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed")).message).toBe("locked");
-  expect(w.changes).toHaveLength(1);
+describe("remove", () => {
+  test("the named scope's entry only, one afterChange, and Claude's refusal as its message", async () => {
+    const a = w.accounts.get("a")!;
+    a.user = { acme: ACME, other: MOVED };
+    a.local = { acme: ACME };
+    expect(await servers.remove(TASK, "acme", "local")).toEqual({ ok: true, waiting: 2, held: true });
+    expect(w.runs[0]).toMatchObject({ args: ["mcp", "remove", "acme", "--scope", "local"], cwd: TREE });
+    expect([Object.keys(a.user), Object.keys(a.local)]).toEqual([["acme", "other"], []]);
+    // A reload keeps the removed local copy running, and the user's one of that name is what should run now (F9, F11).
+    expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config", reconnect: ["acme"] }]);
+    // Defined nowhere else: the reload takes it away.
+    await servers.remove(TASK, "other", "user");
+    expect(w.changes.map((c) => c.change)[1]).toEqual({ kind: "config" });
+    w.cliFail = () => ({ exitCode: 1, message: "locked" });
+    expect((await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed")).message).toBe("locked");
+    expect(w.changes).toHaveLength(2);
+  });
+
+  test("a remove that ended unseen with the entry still there may still take it away: sessions are told and the person checks first", async () => {
+    w.accounts.get("a")!.user = { acme: ACME };
+    w.cliFail = () => ({ exitCode: -1, message: UNSEEN, unknown: true });
+    expect((await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed")).message).toBe(`${UNSEEN} ${CHECK_FIRST}`);
+    expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config" }]);
+    // One that was refused leaves the entry, and nobody has anything to catch up on.
+    w.changes = [];
+    w.cliFail = () => ({ exitCode: 1, message: "locked" });
+    expect((await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed")).message).toBe("locked");
+    expect(w.changes).toEqual([]);
+  });
+
+  test("a backup's own entry goes from that account alone, with no copy", async () => {
+    w.first = "first";
+    w.accounts.get("a")!.user = { own: LOCAL_TOOL };
+    await servers.remove(TASK, "own", "user", true);
+    expect(w.runs.map((r) => [r.harness, r.args[1]])).toEqual([["a", "remove"]]);
+    expect(w.accounts.get("a")!.user).toEqual({});
+    expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["own lock a", "after"]);
+    expect(w.changes.map((c) => [c.harnessId, c.change])).toEqual([["a", { kind: "config", own: true }]]);
+  });
+});
+
+test("add: a name another scope defines too is reconnected, as a reload keeps the copy that runs; a new one is not", async () => {
+  w.accounts.get("a")!.user = { acme: ACME };
+  await servers.add(TASK, { definition: MOVED, name: "acme", scope: "local" });
+  await servers.add(TASK, { definition: MOVED, name: "fresh", scope: "local" });
+  expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config", reconnect: ["acme"] }, { kind: "config" }]);
+  // A repository's server waits for its approval.
+  await servers.add(TASK, { definition: MOVED, name: "acme", scope: "project" });
+  expect(w.changes.map((c) => c.change)[2]).toEqual({ kind: "config" });
 });
 
 /* ── On, off, reconnect ─────────────────────────────────────────────────── */
@@ -815,7 +1193,13 @@ describe("toggle", () => {
     expect(await servers.toggle(TASK, "acme", false)).toEqual({ ok: true, waiting: 2, held: true });
     expect(w.session.ops("toggle")).toEqual([{ name: "acme", enabled: false }]);
     expect(w.changes).toEqual([change("acme", false)]);
-    expect(w.log).toEqual(["lock a", "mirror", "after"]);
+    expect(w.log).toEqual(["check a", "lock a", "mirror", "after"]);
+  });
+
+  test("asks first whether the copy to the stack would replace what only another account has: the switch is made before it", async () => {
+    w.replaces = true;
+    await refused(servers.toggle(TASK, "acme", false), "ext-stack-replaces");
+    expect([w.session.ops("toggle"), w.changes, w.log]).toEqual([[], [], ["check a"]]);
   });
 
   test("switching on a server that then needs a sign-in is done, although Claude answers with an error", async () => {
@@ -849,12 +1233,52 @@ describe("toggle", () => {
     expect(w.session.ops("toggle")).toEqual([]);
   });
 
-  test("on a backup account the first account is switched too and the entry is claimed, before the mirror runs", async () => {
+  test("on a backup account the first account is switched too, and the entry is claimed once the first account's lock is let go", async () => {
     w.first = "first";
     expect(await servers.toggle(TASK, "acme", false)).toEqual({ ok: true, waiting: 2, held: true });
     expect(w.session.row("acme").status).toBe("disabled");
     expect(w.child.ops("toggle")).toEqual([{ name: "acme", enabled: false }]);
-    expect(w.log).toEqual(["lock first", "child first", "noted 2", `claim a ${REPO} acme`, "mirror", "after"]);
+    expect(w.log).toEqual(["check a", "lock first", "child first", "noted 2", "mirror", `claim a ${REPO} acme`, "after"]);
+  });
+
+  test("a switch on each account while the stack's order changes holds no lock while waiting for the other one", async () => {
+    // One queue per account, as `withAccountConfigLock`: a call made inside it for the same account waits for good.
+    const tails = new Map<string, Promise<unknown>>();
+    const locked = <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+      const run = (tails.get(id) ?? Promise.resolve()).then(fn);
+      tails.set(id, run.catch(() => {}));
+      return run;
+    };
+    let order = ["first", "a"];
+    const holding = new Set<string>();
+    const world = (asked: string): ServersDeps => {
+      const deps = w.deps();
+      return {
+        ...deps,
+        accountWrite: Object.assign(
+          async <T>(_id: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>): Promise<T> => {
+            const writeAccount = order[0]!;
+            return locked(writeAccount, async () => {
+              holding.add(asked);
+              // Each holds its first account's lock while the other takes its own.
+              await until(() => holding.size === 2);
+              return fn({ writeAccount, members: [...order], mirrorsSettings: true });
+            });
+          },
+          { check: async () => {}, withCopy: () => Promise.reject(new Error("not used here")) },
+        ),
+        claimServerSwitch: (id, key, name) => locked(id, async () => void w.log.push(`claim ${id} ${key} ${name}`)),
+        sessions: { ...deps.sessions, get: async () => new Session({ harnessId: asked, rows: structuredClone(w.session.rows) }) },
+      };
+    };
+    const onBackup = makeServers(world("a")).toggle(TASK, "acme", false);
+    await until(() => holding.has("a"));
+    // The stack's order changes: "a" is its first account now, and "first" a backup.
+    order = ["a", "first"];
+    const onFirst = makeServers(world("first")).toggle(TASK, "acme", false);
+    const settled = await Promise.race([Promise.all([onBackup, onFirst]).then(() => "done"), Bun.sleep(2_000).then(() => "blocked")]);
+    expect(settled).toBe("done");
+    expect(w.log.filter((l) => l.startsWith("claim")).sort()).toEqual([`claim a ${REPO} acme`, `claim first ${REPO} acme`]);
   });
 
   test("when the first account cannot be switched: no claim, no copy that would undo it, and the answer says so", async () => {
@@ -863,7 +1287,7 @@ describe("toggle", () => {
     const answer = await servers.toggle(TASK, "acme", false);
     expect(answer).toMatchObject({ ok: true, waiting: 2 });
     expect(answer.note).toMatch(/off on Account a only.*Account first.*Server not found/);
-    expect(w.log).toEqual(["lock first", "child first", "noted 2", "noted 2", "after"]);
+    expect(w.log).toEqual(["check a", "lock first", "child first", "noted 2", "noted 2", "after"]);
     expect(w.session.row("acme").status).toBe("disabled");
     expect(w.changes).toHaveLength(1);
   });
@@ -894,7 +1318,7 @@ describe("toggle", () => {
       expect(await switchOff(() => w.child.rows.push(row()))).toEqual({ ok: true, waiting: 2, held: true });
       expect(w.child.ops("status")).toHaveLength(2);
       expect(w.child.ops("toggle")).toEqual([{ name: NOTES, enabled: false }]);
-      expect(w.log.slice(-3)).toEqual([`claim a ${REPO} ${NOTES}`, "mirror", "after"]);
+      expect(w.log.slice(-3)).toEqual(["mirror", `claim a ${REPO} ${NOTES}`, "after"]);
     });
 
     test("it never appears and nothing is stored for it: switched on the backup only, with no claim and no note", async () => {
@@ -902,14 +1326,14 @@ describe("toggle", () => {
       expect(await switchOff()).toEqual({ ok: true, waiting: 2, held: true });
       expect(w.now - start).toBe(3_000);
       expect(w.child.ops("toggle")).toEqual([]);
-      expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["lock first", "child first", "mirror", "after"]);
+      expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["check a", "lock first", "child first", "mirror", "after"]);
     });
 
     for (const list of ["disabledMcpServers", "enabledMcpServers"] as const) {
       test(`it never appears but ${list} of the first account names it: not absent, so the user is told it was not switched there`, async () => {
         w.accounts.get("first")!.switches = { [list]: [NOTES] };
         expect((await switchOff()).note).toContain("Account first");
-        expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["lock first", "child first", "after"]);
+        expect(w.log.filter((l) => !l.startsWith("noted"))).toEqual(["check a", "lock first", "child first", "after"]);
       });
     }
 
@@ -1009,9 +1433,11 @@ describe("sign-in", () => {
     expect(await servers.startSignIn(TASK, "auth")).toEqual({
       authUrl: "https://auth.example.invalid/authorize?state=state-1", callbackExpected: true, requiresUserAction: true, expiresAt: 1_000 + MCP_SIGN_IN_MS,
     });
-    expect(held()).toEqual({ "server:auth": 1_000 + MCP_SIGN_IN_MS });
+    expect(Object.values(held())).toEqual([1_000 + MCP_SIGN_IN_MS]);
+    // One read before the start, for what the sign-in starts from.
+    expect(w.session.ops("status")).toHaveLength(1);
     w.advance(3_000);
-    await until(() => w.session.ops("status").length === 1 && w.timers.size === 2);
+    await until(() => w.session.ops("status").length === 2 && w.timers.size === 2);
     expect([w.changes, w.holds.size]).toEqual([[], 1]);
     finishInBrowser("auth");
     w.advance(3_000);
@@ -1034,10 +1460,10 @@ describe("sign-in", () => {
     expect(MCP_SIGN_IN_MS).toBe(600_000);
     await servers.startSignIn(TASK, CONNECTOR);
     w.advance(MCP_SIGN_IN_MS - 1);
-    expect(held()).toEqual({ [`server:${CONNECTOR}`]: 1_000 + MCP_SIGN_IN_MS });
+    expect(Object.values(held())).toEqual([1_000 + MCP_SIGN_IN_MS]);
     w.advance(1);
     expect([w.holds.size, w.timers.size]).toEqual([0, 0]);
-    expect(w.session.calls.map(([op]) => op)).toEqual(["auth-start"]);
+    expect(w.session.calls.map(([op]) => op)).toEqual(["capabilities", "status", "auth-start"]);
     expect(w.changes).toEqual([]);
   });
 
@@ -1046,10 +1472,10 @@ describe("sign-in", () => {
     w.now += 100;
     await servers.startSignIn(TASK, "auth2");
     servers.cancelSignIn(TASK, "auth2");
-    expect(held()).toEqual({ "server:auth": 1_000 + MCP_SIGN_IN_MS });
+    expect(Object.values(held())).toEqual([1_000 + MCP_SIGN_IN_MS]);
     w.now += 100;
     await servers.startSignIn(TASK, "auth");
-    expect(held()).toEqual({ "server:auth": 1_200 + MCP_SIGN_IN_MS });
+    expect(Object.values(held())).toEqual([1_200 + MCP_SIGN_IN_MS]);
     expect(w.timers.size).toBe(2);
     servers.cancelSignIn(TASK, "auth");
     servers.cancelSignIn(TASK, "auth");
@@ -1058,10 +1484,11 @@ describe("sign-in", () => {
 
   test.each(["ext-no-session", "not-found"] as const)("when the session ends (%s) the sign-in is over and not looked at again; another failure is", async (code) => {
     await servers.startSignIn(TASK, "auth");
+    const before = w.session.ops("status").length;
     for (const [i, failure] of [new ExtError("ext-busy", "later"), new ConnectionDownError()].entries()) {
       w.session.fail.status = () => failure;
       w.advance(3_000);
-      await until(() => w.session.ops("status").length === i + 1 && w.timers.size === 2);
+      await until(() => w.session.ops("status").length === before + i + 1 && w.timers.size === 2);
     }
     w.session.fail.status = () => new ExtError(code, "gone");
     w.advance(3_000);
@@ -1081,11 +1508,181 @@ describe("sign-in", () => {
     expect([w.holds.size, w.timers.size, w.changes]).toEqual([0, 0, []]);
   });
 
-  test("not for a definition nobody approved: Claude's own callback would start it", async () => {
+  test("not for a definition nobody approved: Claude's own callback may start the one the files give by then (not measured)", async () => {
     w.notApproved.add("auth");
     await refused(servers.startSignIn(TASK, "auth"), "ext-changed");
     expect(w.session.ops("auth-start")).toEqual([]);
     expect(w.holds.size).toBe(0);
+  });
+
+  describe("a definition that changes while the sign-in is open", () => {
+    const PROJECT = http("https://needs-auth.example.invalid/project");
+    beforeEach(() => {
+      w.session.rows.push({ name: "proj", status: "needs-auth", scope: "project", config: PROJECT });
+      w.chain = [entry("proj", "approved", { entry: PROJECT, fingerprint: "fp-1" })];
+    });
+    const changeProject = (): void => {
+      w.chain = [entry("proj", "pending-changed", { entry: { command: "npx", args: ["other"] }, fingerprint: "fp-2" })];
+      w.notApproved.add("proj");
+    };
+    const rowOf = async (name: string): Promise<ServerRow> => one((await servers.list(TASK)).servers, name);
+
+    test("the next look ends the sign-in, and a server that started with the new definition is switched off at once", async () => {
+      await servers.startSignIn(TASK, "proj");
+      expect(servers.signInOpen()).toBe(true);
+      changeProject();
+      finishInBrowser("proj");
+      w.advance(3_000);
+      await until(() => w.session.ops("toggle").length === 1);
+      expect(w.session.ops("toggle")).toEqual([{ name: "proj", enabled: false }]);
+      expect(w.session.row("proj").status).toBe("disabled");
+      expect([servers.signInOpen(), w.holds.size, w.changes]).toEqual([false, 0, []]);
+      expect(w.log).toContain("changed a");
+      expect((await rowOf("proj")).error).toMatch(/sign-in to "proj" was stopped: .*not approved.*switched off/);
+    });
+
+    test("one that has not started is looked at until the sign-in would have expired, and switched off if it starts", async () => {
+      await servers.startSignIn(TASK, "proj");
+      changeProject();
+      w.advance(3_000);
+      await until(() => !servers.signInOpen());
+      expect(w.session.ops("toggle")).toEqual([]);
+      expect((await rowOf("proj")).error).toContain("was stopped");
+      // Claude may still finish the sign-in it opened.
+      finishInBrowser("proj");
+      w.advance(3_000);
+      await until(() => w.session.ops("toggle").length === 1);
+      expect(w.session.row("proj").status).toBe("disabled");
+      expect((await rowOf("proj")).error).toContain("started later all the same");
+      expect(w.changes).toEqual([]);
+    });
+
+    test("a user's own server: its stored entry is what it is judged by, also by a list that sees it connect", async () => {
+      const a = w.accounts.get("a")!;
+      a.user = { auth: http("https://needs-auth.example.invalid") };
+      await servers.startSignIn(TASK, "auth");
+      a.user = { auth: http("https://needs-auth.elsewhere.invalid") };
+      finishInBrowser("auth");
+      await servers.list(TASK);
+      await until(() => w.session.ops("toggle").length === 1);
+      expect(w.changes).toEqual([]);
+      expect((await rowOf("auth")).error).toContain("its stored entry changed while it was open");
+      // A new start begins from the entry as it is now, and says nothing of the old one.
+      w.session.row("auth").status = "needs-auth";
+      await servers.startSignIn(TASK, "auth");
+      expect((await rowOf("auth")).error).toBeUndefined();
+    });
+
+    /** Stops the sign-in on a changed definition that has not started, as the guard then finds it. */
+    const stoppedUnstarted = async (): Promise<void> => {
+      await servers.startSignIn(TASK, "proj");
+      changeProject();
+      w.advance(3_000);
+      await until(() => !servers.signInOpen());
+      expect(w.timers.size).toBe(1);
+    };
+    /** Claude finishes the sign-in, and the guard has looked until it would have expired. */
+    const startsAndLooks = async (): Promise<void> => {
+      finishInBrowser("proj");
+      for (let i = 0; i < 4; i += 1) {
+        w.advance(3_000);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+
+    test("the new definition approved since then is the user's: the guard ends and does not switch it off", async () => {
+      await stoppedUnstarted();
+      // Approved elsewhere (another task of the repository): this guard learns it at its next look.
+      w.notApproved.delete("proj");
+      w.chain = [entry("proj", "approved", { entry: { command: "npx", args: ["other"] }, fingerprint: "fp-2" })];
+      await startsAndLooks();
+      expect(w.session.ops("toggle")).toEqual([]);
+      expect(w.session.row("proj").status).toBe("connected");
+      expect(w.timers.size).toBe(0);
+      expect((await rowOf("proj")).error ?? "").not.toContain("started later all the same");
+    });
+
+    test("approving it here, reconnecting it and switching it on end the guard at once", async () => {
+      const request = { folder: TREE, fingerprint: "fp-2" };
+      for (const act of [
+        () => servers.approve(TASK, "proj", request),
+        () => servers.reconnect(TASK, "proj"),
+        () => servers.toggle(TASK, "proj", true),
+      ]) {
+        w.session.row("proj").status = "needs-auth";
+        w.session.calls.length = 0;
+        w.chain = [entry("proj", "approved", { entry: PROJECT, fingerprint: "fp-1" })];
+        w.notApproved.delete("proj");
+        await stoppedUnstarted();
+        w.notApproved.delete("proj");
+        await act();
+        // Still not approved as far as the guard could tell: only the user's act ended it.
+        w.notApproved.add("proj");
+        await startsAndLooks();
+        expect(w.session.ops("toggle").filter((t) => (t as { enabled: boolean }).enabled === false)).toEqual([]);
+        expect(w.timers.size).toBe(0);
+      }
+    });
+
+    test("approved while the guard looks at the running server: it is asked again before the switch, and left on", async () => {
+      const request = { folder: TREE, fingerprint: "fp-2" };
+      const call = w.session.call.bind(w.session);
+      for (const approveNow of [
+        // The approval is stored; the route that stores it has not ended yet.
+        async () => void w.notApproved.delete("proj"),
+        // The route has ended; as far as the guard can tell from the files it is still not approved.
+        () => servers.approve(TASK, "proj", request),
+      ]) {
+        w.session.row("proj").status = "needs-auth";
+        w.session.calls.length = 0;
+        w.chain = [entry("proj", "approved", { entry: PROJECT, fingerprint: "fp-1" })];
+        w.notApproved.delete("proj");
+        await stoppedUnstarted();
+        finishInBrowser("proj");
+        let looked = false;
+        w.session.call = async <T,>(op: string, args?: unknown): Promise<T> => {
+          if (op === "status" && !looked) {
+            looked = true;
+            await approveNow();
+          }
+          return call<T>(op, args);
+        };
+        try {
+          w.advance(3_000);
+          await until(() => looked && w.timers.size === 0);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        } finally {
+          w.session.call = call;
+        }
+        expect(w.session.ops("toggle")).toEqual([]);
+        expect(w.session.row("proj").status).toBe("connected");
+        expect((await rowOf("proj")).error ?? "").not.toContain("started later all the same");
+        // Nothing looks at it again.
+        await startsAndLooks();
+        expect([w.session.ops("toggle"), w.timers.size]).toEqual([[], 0]);
+      }
+    });
+
+    test("unchanged, it is signed in as before", async () => {
+      await servers.startSignIn(TASK, "proj");
+      finishInBrowser("proj");
+      w.advance(3_000);
+      await until(() => w.changes.length === 1);
+      expect(w.changes).toEqual([auth("proj")]);
+      expect(w.session.ops("toggle")).toEqual([]);
+    });
+  });
+
+  test("two scopes signing in to one name each keep the session for their own", async () => {
+    const asTask = w.session;
+    await servers.startSignIn(TASK, "auth");
+    await servers.startSignIn(ACCOUNT, "auth");
+    expect(w.holds.size).toBe(2);
+    servers.cancelSignIn(ACCOUNT, "auth");
+    expect(Object.values(held())).toEqual([1_000 + MCP_SIGN_IN_MS]);
+    expect(servers.signInOpen()).toBe(true);
+    servers.cancelSignIn(TASK, "auth");
+    expect([w.holds.size, servers.signInOpen(), asTask === w.session]).toEqual([0, false, true]);
   });
 
   test("signed in already, from another session: no address, and this session reconnects to find it", async () => {
@@ -1107,7 +1704,7 @@ describe("sign-in", () => {
     await servers.startSignIn(TASK, "auth");
     expect(await servers.submitCallback(TASK, "auth", ` ${CALLBACK} `)).toEqual({ ok: true, status: "connected" });
     expect(w.session.ops("auth-callback")).toEqual([{ name: "auth", url: CALLBACK }]);
-    expect(w.session.calls.map(([op]) => op)).toEqual(["auth-start", "auth-callback", "reconnect", "status"]);
+    expect(w.session.calls.map(([op]) => op)).toEqual(["capabilities", "status", "auth-start", "auth-callback", "reconnect", "status"]);
     expect(w.log).toContain("guarded auth");
     expect(w.changes).toEqual([auth("auth")]);
     expect([w.holds.size, w.timers.size]).toEqual([0, 0]);
@@ -1220,6 +1817,13 @@ describe("connectors", () => {
     await refused(servers.addConnector(TASK, { name: "--scope", url: NOTES.url }), "invalid");
     expect(w.runs).toEqual([]);
   });
+
+  test("one that ended unseen may have been added: the duplicate check is due, sessions are told, and the person checks first", async () => {
+    w.cliFail = () => ({ exitCode: -1, message: UNSEEN, unknown: true });
+    const err = await refused(servers.addConnector(TASK, NOTES), "ext-claude-failed");
+    expect([err.message, err.extra]).toEqual([`${UNSEEN} ${CHECK_FIRST}`, { link: CLAUDE_CONNECTORS_URL }]);
+    expect(w.log).toEqual(["after", "census a"]);
+  });
 });
 
 describe("approve and reject", () => {
@@ -1230,7 +1834,7 @@ describe("approve and reject", () => {
     w.conversation = true;
     w.session.caps = caps({ dynamic: [{ name: "x", fingerprint: "fp-x" }] });
     w.session.rows = [{ name: "x", status: "connected", scope: "dynamic" }];
-    expect(await servers.approve(TASK, "x", request)).toEqual({ ok: true, waiting: 2, held: true, connects: "now" });
+    expect(await servers.approve(TASK, "x", request)).toEqual({ ok: true, waiting: 2, held: true, connects: "now", status: "connected" });
     expect(w.log.slice(0, 2)).toEqual(["approve x", "after"]);
     expect(w.changes).toEqual([{ harnessId: "a", change: { kind: "approval" }, acting: w.session }]);
     w.session.rows = [{ name: "x", status: "failed", error: "no such program", scope: "dynamic" }];
@@ -1239,6 +1843,52 @@ describe("approve and reject", () => {
     expect(await servers.reject(TASK, "x", request)).toEqual({ ok: true, waiting: 2, held: true, connects: null });
     expect(w.log).toContain("reject x");
     expect(w.changes).toHaveLength(1);
+  });
+
+  describe("started at once: the answer says how it came up, and only `connected` is connected", () => {
+    beforeEach(() => {
+      w.chain = [entry("x", "approved")];
+      w.session.caps = caps({ dynamic: [{ name: "x", fingerprint: "fp-x" }] });
+    });
+    const approved = async (row: RawRow, settle?: () => void) => {
+      w.session.rows = [row];
+      const answer = servers.approve(TASK, "x", request);
+      if (settle) {
+        await until(() => w.timers.size > 0);
+        settle();
+        w.advance(250);
+      }
+      return answer;
+    };
+
+    test("it needs a sign-in", async () => {
+      expect(await approved({ name: "x", status: "needs-auth", scope: "dynamic" })).toEqual({ ok: true, waiting: 2, held: true, connects: "now", status: "needs-auth" });
+    });
+
+    test("it failed, with its error", async () => {
+      expect(await approved({ name: "x", status: "failed", error: "no such program", scope: "dynamic" })).toMatchObject({ connects: "now", status: "failed", error: "no such program" });
+    });
+
+    test("it was still connecting: its status once it is not", async () => {
+      expect(await approved({ name: "x", status: "pending", scope: "dynamic" }, () => void (w.session.row("x").status = "connected"))).toMatchObject({ connects: "now", status: "connected" });
+    });
+
+    test("it is still connecting after the wait, which has an end", async () => {
+      w.session.rows = [{ name: "x", status: "pending", scope: "dynamic" }];
+      let answer: unknown;
+      const done = servers.approve(TASK, "x", request).then((a) => void (answer = a));
+      for (let looks = 0; answer === undefined && looks < 20; looks += 1) {
+        await until(() => answer !== undefined || w.timers.size > 0);
+        w.advance(250);
+      }
+      await done;
+      expect(answer).toMatchObject({ connects: "now", status: "pending" });
+      expect(answer).not.toHaveProperty("error");
+    });
+
+    test("its status could not be read", async () => {
+      expect(await approved({ name: "other", status: "connected", scope: "user" })).toMatchObject({ connects: "now", status: null });
+    });
   });
 
   test("during a turn it starts at its end; what cannot be connected live starts with the next session", async () => {
@@ -1253,6 +1903,15 @@ describe("approve and reject", () => {
     expect(await connects()).toBe("restart");
     // The approval stands when the session cannot be read afterwards.
     w.session.fail.status = () => new ExtError("ext-no-session", "gone");
+    expect(await connects()).toBe("restart");
+  });
+
+  test("approved in a session the account's own --strict-mcp-config started: not in this session, and not after a restart", async () => {
+    const connects = async () => (await servers.approve(TASK, "x", request)).connects;
+    w.chain = [entry("x", "approved")];
+    w.session.caps = caps({}, { strict: true });
+    expect(await connects()).toBe("not-in-session");
+    w.session.caps = caps({}, { strict: true, reason: "error" });
     expect(await connects()).toBe("restart");
   });
 
@@ -1300,4 +1959,86 @@ describe.skipIf(process.platform === "win32")("against the Claude stub", () => {
     expect(argv).not.toContain(SECRET);
     expect(argv).not.toContain("client-secret-1");
   }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("an edit that stops between its commands, against the Claude stub", () => {
+  let homes = 0;
+  /** An account on the stub with `acme` stored, and a `claude` that stops for good at command `at` of the edit. */
+  async function stopped(at: number, when: "before" | "after", refuse?: number) {
+    const home = path.join(ROOT, `stops-${(homes += 1)}`);
+    mkdirSync(home);
+    w.accounts.set("a", { harness: { id: "a", kind: "claude-code", label: "Stub", home } as Harness, user: {}, local: {}, switches: {} });
+    const real = makeClaudeCli();
+    const { readAccountJson: _modelOnly, ...deps } = w.deps();
+    let seen = -1;
+    let reached = false;
+    const cli: ServersDeps["cli"] = {
+      during: real.during,
+      run: async (harness, a) => {
+        if (seen < 0) return real.run(harness, a);
+        seen += 1;
+        if (seen - 1 === refuse) return { ok: false, exitCode: 1, message: "refused" };
+        if (seen - 1 !== at) return real.run(harness, a);
+        if (when === "after") await real.run(harness, a);
+        reached = true;
+        // The core stops here: nothing after it runs.
+        return new Promise<never>(() => {});
+      },
+    };
+    const servers = makeServers({ ...deps, cli, config: makeConfigRead() });
+    await servers.add(ACCOUNT, { definition: ACME, name: "acme" });
+    seen = 0;
+    void servers.edit(ACCOUNT, "acme", { definition: { ...MOVED, headers: { Authorization: EXT_MASK } } as McpServerDefinition, scope: "user" });
+    await until(() => reached);
+    const stored = (): Record<string, unknown> => JSON.parse(readFileSync(path.join(home, ".claude.json"), "utf8")).mcpServers ?? {};
+    const commands = (): string[] => readStubCommands(home).map((c) => c.argv.slice(1, 3).join(" "));
+    // The edit hangs in this process, so it is still under way here: the files on disk, not the list's leftovers.
+    const files = (): string[] => journalFiles(w.dataDir);
+    const logged: string[] = [];
+    /** The next start of a core, with the writer of the file gone or, with `alive`, still there. */
+    const restart = (alive = false) =>
+      recoverServerEdits({ dataDir: w.dataDir, cli: real, getHarness: deps.getHarness, config: makeConfigRead(), table: alive ? w.table : fakeGone(), log: (l) => logged.push(l) });
+    const argv = (): string => JSON.stringify(readStubCommands(home).map((c) => c.argv));
+    return { stored, commands, files, restart, logged, argv };
+  }
+  const fakeGone = (): ProcessTable => ({ ...fakeTable(), read: async () => null });
+  const MOVED_WITH_HEADER = { ...MOVED, headers: ACME.headers };
+
+  test("before the remove: the old entry is there, so the copy only goes", async () => {
+    const t = await stopped(0, "before");
+    expect(t.files()).toHaveLength(1);
+    await t.restart();
+    expect([t.files(), t.stored().acme, t.commands()]).toEqual([[], ACME, ["add-json acme"]]);
+  });
+
+  test("after the remove: the next start puts the old entry back, on stdin", async () => {
+    const t = await stopped(0, "after");
+    expect(t.stored()).toEqual({});
+    await t.restart();
+    expect([t.files(), t.stored().acme]).toEqual([[], ACME]);
+    expect(t.commands()).toEqual(["add-json acme", "remove acme", "add-json acme"]);
+    expect(t.argv()).not.toContain(SECRET);
+    expect(t.logged.join("\n")).toContain('"acme" was put back');
+    expect(t.logged.join("\n")).not.toContain(SECRET);
+  });
+
+  test("after the new entry was stored: it stays, and the copy goes", async () => {
+    const t = await stopped(1, "after");
+    await t.restart();
+    expect([t.files(), t.stored().acme]).toEqual([[], MOVED_WITH_HEADER]);
+    expect(t.commands()).toEqual(["add-json acme", "remove acme", "add-json acme"]);
+  });
+
+  test("after a refused add, before the old one was put back: the next start puts it back", async () => {
+    const t = await stopped(2, "before", 1);
+    expect(t.stored()).toEqual({});
+    await t.restart();
+    expect([t.files(), t.stored().acme]).toEqual([[], ACME]);
+  });
+
+  test("a core whose writer still runs, as during a hand-off, leaves the edit to it", async () => {
+    const t = await stopped(0, "after");
+    await t.restart(true);
+    expect([t.files().length, t.stored()]).toEqual([1, {}]);
+  });
 });

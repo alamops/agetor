@@ -12,6 +12,9 @@ import {
   canonicalMcpDefinition,
   extErrorStatus,
   isExtPending,
+  keptHookSecretsForNewAddress,
+  keptSecretsForNewAddress,
+  launchedProgram,
   mcpSecretValues,
   mergeMaskedDefinition,
   mergeMaskedHook,
@@ -21,6 +24,7 @@ import {
   redactMcpConfig,
   redactMcpStatus,
   redactUrl,
+  sameEndpoint,
   scrubSecrets,
   type AuthStartResult,
   type CapabilitiesResult,
@@ -51,7 +55,7 @@ describe("redactMcpConfig", () => {
     {
       name: "user-info and query values of the address",
       config: { type: "sse", url: `https://u:${SECRET}@h/x?k=${SECRET}` },
-      want: { type: "sse", url: `https://h/x?k=${M}` },
+      want: { type: "sse", url: `https://${M}@h/x?k=${M}` },
     },
     {
       name: "an address's bare query and its fragment",
@@ -65,14 +69,14 @@ describe("redactMcpConfig", () => {
     {
       name: "a header given to the program",
       config: { command: "npx", args: ["bridge", "https://h/mcp", "--header", `Authorization: Bearer ${SECRET}`, "-H", `X-A:${SECRET}`] },
-      want: { command: "npx", args: ["bridge", "https://h/mcp", "--header", `Authorization: ${M}`, "-H", `X-A: ${M}`] },
+      want: { command: "npx", args: ["bridge", "https://h/mcp", "--header", `Authorization: ${M}`, "-H", `X-A:${M}`] },
     },
     {
       name: "an environment value given to the program",
       config: { command: "docker", args: ["run", "-e", `PLAIN=${SECRET}`, "-e", "NAME_ONLY", `--env=OTHER=${SECRET}`, "image"] },
       want: { command: "docker", args: ["run", "-e", `PLAIN=${M}`, "-e", "NAME_ONLY", `--env=OTHER=${M}`, "image"] },
     },
-    { name: "an address in an argument", config: { command: "r", args: [`postgres://u:${SECRET}@db/x`] }, want: { command: "r", args: ["postgres://db/x"] } },
+    { name: "an address in an argument", config: { command: "r", args: [`postgres://u:${SECRET}@db/x`] }, want: { command: "r", args: [`postgres://${M}@db/x`] } },
     {
       name: "a shell line in an argument",
       config: { command: "sh", args: ["-c", `API_KEY=${SECRET} tool --token "${SECRET}" -H 'X-A: ${SECRET}'`] },
@@ -159,6 +163,8 @@ describe("redactMcpConfig", () => {
       `https://${fill("@")}`, `https://u:${fill("/")}`, `https://h/?${fill("a&")}`, fill("\\"), `"k${fill("\\")}`, fill('\\"'), fill('"key":"'), `"key":"${fill("\\")}`, fill('"key" '), fill("a:"),
       fill("key: "), fill("key"), fill("key-"), fill(" key"), fill("-e "), fill("-H "), fill("-H a"), fill("a.a+"), fill("Bearer "), `Bearer${fill(" ")}`,
       fill("{"), fill("["), fill("A_"), `token: ${fill("A_")}1`, `token: ${fill("a")}1`, `token${fill(" ")}`, fill("=x;"), fill("\n"), fill("${"),
+      fill("sk-"), fill("sk-a1"), fill("eyJ"), fill("eyJaaaaaaaaa."), fill("-u a:"), fill(" -u "), fill("AUTH_URL=a;"), fill("--no-auth "), fill("pass_url="),
+      `https://h/${fill("Ab1")}`, `https://h/${fill("Ab1/")}`, `https://${fill("Ab1-")}@h/`, fill("ghp_"),
     ];
     for (const t of texts) {
       const label = t.slice(0, 12);
@@ -180,12 +186,12 @@ describe("redactMcpConfig", () => {
 
   describe("an address whose password holds an unencoded / ? or #", () => {
     for (const [url, want] of [
-      ["postgres://user:S3C/RET@h/db", "postgres://h/db"],
-      ["postgres://user:S3C#RET@h/db", "postgres://h/db"],
-      ["postgres://user:S3C?RET@h/db", "postgres://h/db"],
-      ["postgres://user:/S3CRET@h/db", "postgres://h/db"],
-      ["postgres://user:123/S3CRET@h/db", "postgres://h/db"],
-      ["postgres://user:S3C/R@ET@h/db", "postgres://h/db"],
+      ["postgres://user:S3C/RET@h/db", `postgres://${M}@h/db`],
+      ["postgres://user:S3C#RET@h/db", `postgres://${M}@h/db`],
+      ["postgres://user:S3C?RET@h/db", `postgres://${M}@h/db`],
+      ["postgres://user:/S3CRET@h/db", `postgres://${M}@h/db`],
+      ["postgres://user:123/S3CRET@h/db", `postgres://${M}@h/db`],
+      ["postgres://user:S3C/R@ET@h/db", `postgres://${M}@h/db`],
     ] as const) {
       test(url, () => {
         const got = redactMcpConfig({ command: "r", url, args: [url, `--db=${url}`] });
@@ -212,7 +218,7 @@ describe("redactHookConfig and redactUrl", () => {
   });
   test("a login name without a password is no secret", () => {
     expect(redactUrl("git@h.example:o/r.git")).toBe("git@h.example:o/r.git");
-    expect(redactUrl("https://name:pw@h.example/o/r")).toBe("https://h.example/o/r");
+    expect(redactUrl("https://name:pw@h.example/o/r")).toBe(`https://${M}@h.example/o/r`);
     expect(redactUrl("${BASE}/x?k=v")).toBe(`\${BASE}/x?k=${M}`);
   });
 });
@@ -239,7 +245,7 @@ describe("scrubSecrets", () => {
     ["failed: tool --api-key=abc -v", `failed: tool --api-key=${M} -v`],
     ["failed: tool --verbose --token abc next", `failed: tool --verbose --token ${M} next`],
     ['args ["--token","abc","x"]', `args ["--token","${M}","x"]`],
-    ["GET https://u:p@h/x?k=v failed", `GET https://h/x?k=${M} failed`],
+    ["GET https://u:p@h/x?k=v failed", `GET https://${M}@h/x?k=${M} failed`],
     ['curl -H "Authorization: Bearer abc" https://h', `curl -H "Authorization: ${M}" https://h`],
     ["sent Bearer abcDEF1234", `sent Bearer ${M}`],
     ['docker run -e "PLAIN=a b" -e OTHER=c i', `docker run -e "PLAIN=${M}" -e OTHER=${M} i`],
@@ -248,7 +254,7 @@ describe("scrubSecrets", () => {
     ['Authorization: Bearer abc', `Authorization: ${M}`],
     ["error: token: abc123", `error: token: ${M}`],
     ["x-auth-token:0123456789abcdef0", `x-auth-token:${M}`],
-    ["run -eFOO=abc1 -HX-A:abc1", `run -eFOO=${M} -HX-A: ${M}`],
+    ["run -eFOO=abc1 -HX-A:abc1", `run -eFOO=${M} -HX-A:${M}`],
     ['{"api_key": "abc", "name": "n"}', `{"api_key": "${M}", "name": "n"}`],
   ];
   for (const [text, want] of RULES) test(text, () => expect(scrubSecrets(text, [])).toBe(want));
@@ -329,19 +335,20 @@ describe("mergeMaskedDefinition", () => {
     expect(mergeMaskedDefinition(stdio, redactMcpConfig(stdio) as never)).toEqual(stdio as never);
   });
 
-  test("the address with a user name and password, whole or with a new path", () => {
+  test("the address's user name and password: kept by their mask, removed without it, never typed as a mask", () => {
     const plain = { type: "http", url: "https://user:pass@h/mcp" };
-    expect(redactMcpConfig(plain).url).toBe("https://h/mcp");
-    expect(mergeMaskedDefinition(plain, { type: "http", url: "https://h/mcp" }).url).toBe("https://user:pass@h/mcp");
-    expect(mergeMaskedDefinition(plain, { type: "http", url: "https://h/new" }).url).toBe("https://user:pass@h/new");
+    expect(redactMcpConfig(plain).url).toBe(`https://${M}@h/mcp`);
+    expect(mergeMaskedDefinition(plain, { type: "http", url: `https://${M}@h/mcp` }).url).toBe("https://user:pass@h/mcp");
+    expect(mergeMaskedDefinition(plain, { type: "http", url: `https://${M}@h/new` }).url).toBe("https://user:pass@h/new");
     expect(mergeMaskedDefinition(plain, { type: "http", url: "https://me:pw@h/mcp" }).url).toBe("https://me:pw@h/mcp");
-    // A password is never sent to a host it was not stored for.
+    // What is sent is what is stored: the address as shown, without the mask, has no user name.
+    expect(mergeMaskedDefinition(plain, { type: "http", url: "https://h/mcp" }).url).toBe("https://h/mcp");
     expect(mergeMaskedDefinition(plain, { type: "http", url: "https://other/mcp" }).url).toBe("https://other/mcp");
-    expect(mergeMaskedDefinition(plain, { type: "http", url: "http://h/mcp" }).url).toBe("http://h/mcp");
+    expect(() => mergeMaskedDefinition({ type: "http", url: "https://h/mcp" }, { type: "http", url: `https://${M}@h/mcp` })).toThrow(MaskedValueError);
   });
 
   test("query values by name and place, the fragment, and a typed value", () => {
-    const url = `https://h.example/new?k=${M}&k=typed&plain=${M}&added=1#${M}`;
+    const url = `https://${M}@h.example/new?k=${M}&k=typed&plain=${M}&added=1#${M}`;
     expect(mergeMaskedDefinition(stored, { ...shown(), url }).url).toBe("https://user:pass@h.example/new?k=v1&k=typed&plain=p&added=1#frag");
   });
 
@@ -355,7 +362,17 @@ describe("mergeMaskedDefinition", () => {
     expect(merged({ authorization: M, "X-Two": "typed" })).toEqual({ authorization: "Bearer one", "X-Two": "typed" });
     expect(merged({ "X-Two": M })).toEqual({ "X-Two": "two" });
     expect(merged({})).toEqual({});
-    expect(merged()).toEqual(stored.headers);
+    expect(merged()).toBeUndefined();
+  });
+
+  test("what is sent is what is stored: a key left out is removed, also when the address changes", () => {
+    const sent = { type: "http", url: "https://other.example/mcp" } as const;
+    const got = mergeMaskedDefinition(stored, sent);
+    expect(got).toEqual(sent);
+    expect(JSON.stringify(got)).not.toContain("Bearer one");
+    expect(mergeMaskedDefinition({ command: "c", env: { A: "a1" }, args: ["--token", "t1"], timeout: 3 }, { command: "c" })).toEqual({ command: "c" });
+    const { headersHelper: _helper, oauth: _oauth, ...rest } = shown();
+    expect(mergeMaskedDefinition(stored, rest as McpServerDefinition)).toEqual({ type: "http", url: stored.url, headers: stored.headers } as never);
   });
 
   test("arguments: added, removed, moved and renamed around a masked one", () => {
@@ -368,7 +385,39 @@ describe("mergeMaskedDefinition", () => {
 
   test("an address among the arguments keeps its password when its path changes", () => {
     const was = { command: "c", args: ["postgres://u:p@db/x"] };
-    expect(mergeMaskedDefinition(was, { command: "c", args: ["-v", "postgres://db/y"] }).args).toEqual(["-v", "postgres://u:p@db/y"]);
+    expect(mergeMaskedDefinition(was, { command: "c", args: ["-v", `postgres://${M}@db/y`] }).args).toEqual(["-v", "postgres://u:p@db/y"]);
+    expect(mergeMaskedDefinition(was, { command: "c", args: ["postgres://db/y"] }).args).toEqual(["postgres://db/y"]);
+  });
+
+  describe("a hidden part of an address's path keeps its value when the parts around it change", () => {
+    const T1 = "Xk3Pq9Lm2Vb7Nc4Rt8Wz1Yd6";
+    const T2 = "Qw8Er5Ty2Ui9Op4As7Df3Gh";
+    const merged = (url: string, sent: string): unknown => mergeMaskedDefinition({ type: "http", url }, { type: "http", url: sent }).url;
+    test("a part added before it, or removed", () => {
+      expect(redactMcpConfig({ type: "http", url: `https://h.example/a/${T1}/mcp` }).url).toBe(`https://h.example/a/${M}/mcp`);
+      expect(merged(`https://h.example/a/${T1}/mcp`, `https://h.example/v2/a/${M}/mcp`)).toBe(`https://h.example/v2/a/${T1}/mcp`);
+      expect(merged(`https://h.example/a/${T1}/mcp`, `https://h.example/${M}/mcp`)).toBe(`https://h.example/${T1}/mcp`);
+      expect(merged(`https://h.example/a/${T1}/mcp`, `https://h.example/a/b/c/${M}`)).toBe(`https://h.example/a/b/c/${T1}`);
+    });
+    test("two of them, each in its order", () => {
+      expect(merged(`https://h.example/${T1}/x/${T2}`, `https://h.example/v2/${M}/x/${M}/y`)).toBe(`https://h.example/v2/${T1}/x/${T2}/y`);
+    });
+    test("one of two left, at its place counted from the start or from the end", () => {
+      expect(merged(`https://h.example/${T1}/x/${T2}`, `https://h.example/${M}/x`)).toBe(`https://h.example/${T1}/x`);
+      expect(merged(`https://h.example/${T1}/x/${T2}`, `https://h.example/v2/x/${M}`)).toBe(`https://h.example/v2/x/${T2}`);
+    });
+    test("among the arguments too", () => {
+      const was = { command: "c", args: [`https://h.example/a/${T1}/mcp`] };
+      expect(mergeMaskedDefinition(was, { command: "c", args: [`https://h.example/v2/a/${M}/mcp`] }).args).toEqual([`https://h.example/v2/a/${T1}/mcp`]);
+    });
+    test("refused when which one is meant cannot be told, and the message says so", () => {
+      const run = (): unknown => merged(`https://h.example/${T1}/${T2}`, `https://h.example/${M}`);
+      expect(run).toThrow(MaskedValueError);
+      expect(run).toThrow(/cannot be matched/);
+      // One of two removed: the first was kept before, a guess that may put the wrong value in.
+      expect(() => merged(`https://h.example/${T1}/${T2}/c`, `https://h.example/${M}/c`)).toThrow(/cannot be matched/);
+      expect(() => merged(`https://h.example/a/${T1}/b/c/${T2}/d`, `https://h.example/${M}`)).toThrow(MaskedValueError);
+    });
   });
 
   const was = { command: "c", args: ["--token", "T1", "--token", "T2"], env: { A: "a" } };
@@ -404,9 +453,11 @@ describe("mergeMaskedDefinition", () => {
 
 describe("mergeMaskedHook", () => {
   const stored = { type: "http", url: "https://u:p@h/x?k=v", headers: { A: "one" }, timeout: 5 };
-  test("headers and the address come back; the rest is what was sent", () => {
+  test("headers and the address come back by their masks; the rest is what was sent", () => {
     expect(mergeMaskedHook(stored, { ...redactHookConfig(stored), timeout: 9 })).toEqual({ ...stored, timeout: 9 });
-    expect(mergeMaskedHook(stored, { type: "http", url: "https://h/y" })).toEqual({ type: "http", url: "https://u:p@h/y", headers: { A: "one" } });
+    expect(mergeMaskedHook(stored, { type: "http", url: `https://${M}@h/y`, headers: { A: M } })).toEqual({ type: "http", url: "https://u:p@h/y", headers: { A: "one" } });
+    // Left out, they are removed.
+    expect(mergeMaskedHook(stored, { type: "http", url: "https://h/y" })).toEqual({ type: "http", url: "https://h/y" });
     expect(() => mergeMaskedHook(stored, { type: "http", url: "https://h/x", headers: { B: M } })).toThrow(MaskedValueError);
   });
   test("a command is never masked, so a mask sign in it is the user's own", () => {
@@ -414,6 +465,396 @@ describe("mergeMaskedHook", () => {
     expect(mergeMaskedHook({ type: "command", command: "x --token abc1" }, sent)).toEqual(sent);
     expect(mergeMaskedHook(stored, sent)).toEqual(sent);
   });
+});
+
+/* Not real keys: each has a known key's start and an obviously made-up tail. */
+const KEYS = {
+  anthropic: "sk-ant-api03-EXAMPLE0example0EXAMPLE0example0",
+  openai: "sk-proj-EXAMPLE0example0EXAMPLE0",
+  github: "ghp_EXAMPLE0example0EXAMPLE0example0EXAM",
+  githubFine: "github_pat_EXAMPLE0example0EXAMPLE0example0",
+  slack: "xoxb-0000000000-0000000000-EXAMPLEexample",
+  aws: "AKIAEXAMPLE0EXAMPLE0",
+  jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJleGFtcGxlIn0.EXAMPLEsignature0",
+  hook: "Xk3Pq9Lm2Vb7Nc4Rt8Wz1Yd6",
+};
+
+describe("common secrets are masked, and ordinary arguments are not", () => {
+  const PW = "hunter2-example";
+  const MASKED: [string, unknown[], unknown[]][] = [
+    ["--pass", ["--pass", PW], ["--pass", M]],
+    ["--pwd", ["--pwd", PW], ["--pwd", M]],
+    ["--db-pass=", [`--db-pass=${PW}`], [`--db-pass=${M}`]],
+    ["--pat", ["--pat", PW], ["--pat", M]],
+    ["--auth", ["--auth", PW], ["--auth", M]],
+    ["--cookie", ["--cookie", `sid=${PW}`], ["--cookie", M]],
+    ["--dsn", ["--dsn", PW], ["--dsn", M]],
+    ["--passphrase", ["--passphrase", PW], ["--passphrase", M]],
+    ["--sentry-dsn", ["--sentry-dsn", PW], ["--sentry-dsn", M]],
+    ["-u user:password", ["-u", `root:${PW}`], ["-u", `root:${M}`]],
+    ["--user=user:password", [`--user=root:${PW}`], [`--user=root:${M}`]],
+    ["-uuser:password", [`-uroot:${PW}`], [`-uroot:${M}`]],
+    // A token with no user name, as curl takes a personal access token.
+    ["-u :token", ["-u", `:${PW}`], ["-u", `:${M}`]],
+    ["--user=:token", [`--user=:${PW}`], [`--user=:${M}`]],
+    ["-u:token", [`-u:${PW}`], [`-u:${M}`]],
+    ["a token with no user name in a shell line", ["-c", `curl -u :${PW} https://h.example && curl -u:${PW} h && curl --user=:${PW} h`],
+      ["-c", `curl -u :${M} https://h.example && curl -u:${M} h && curl --user=:${M} h`]],
+    ...Object.entries(KEYS).filter(([k]) => k !== "hook").map(([k, key]): [string, unknown[], unknown[]] => [`a bare ${k} key`, ["serve", key], ["serve", M]]),
+    ["a key inside a longer argument", [`--header=X:${KEYS.github}`], [`--header=X:${M}`]],
+    ["a token in an address's path", [`https://hooks.example.invalid/services/T0/B0/${KEYS.hook}`], [`https://hooks.example.invalid/services/T0/B0/${M}`]],
+    ["a key in an address's path", [`https://h.example/k/${KEYS.anthropic}/mcp`], [`https://h.example/k/${M}/mcp`]],
+    ["a shell line", ["-c", `curl -u root:${PW} --pass ${PW} https://h.example; DB_PASS=${PW} MY_PWD=${PW} ${KEYS.slack} run`],
+      ["-c", `curl -u root:${M} --pass ${M} https://h.example; DB_PASS=${M} MY_PWD=${M} ${M} run`]],
+    ["a harmless name does not hide the next secret", ["-c", `COMPAT=1;DB_PASS=${PW} x`], ["-c", `COMPAT=1;DB_PASS=${M} x`]],
+    ["JSON", [`{"dbPass":"${PW}","authPat":"${PW}","n":"v"}`], [`{"dbPass":"${M}","authPat":"${M}","n":"v"}`]],
+  ];
+  for (const [name, args, want] of MASKED) {
+    test(`masked: ${name}`, () => {
+      const config = { command: "c", args };
+      const got = redactMcpConfig(config);
+      expect(got.args).toEqual(want);
+      for (const secret of [PW, ...Object.values(KEYS)]) expect(JSON.stringify(got)).not.toContain(secret);
+      // `mcpSecretValues` finds what was masked, so an error from the server loses it too.
+      const text = `failed: ${JSON.stringify(args)}`;
+      expect(scrubSecrets(text, mcpSecretValues(config))).not.toMatch(new RegExp([PW, ...Object.values(KEYS)].join("|")));
+    });
+  }
+  test("a token with no user name is found for scrubbing, in a message that does not show it after -u", () => {
+    for (const args of [["-u", `:${PW}`], [`--user=:${PW}`], [`-u:${PW}`], ["-c", `curl -u :${PW} h`]]) {
+      const values = mcpSecretValues({ command: "curl", args });
+      expect(values).toEqual([PW]);
+      expect(scrubSecrets(`401 Unauthorized for ${PW}`, values)).toBe(`401 Unauthorized for ${M}`);
+    }
+  });
+  test("masked: a secret's name in a key of the definition, and not an address's name", () => {
+    expect(redactMcpConfig({ type: "http", url: "https://h", oauth: { clientId: "c", authPat: PW, authServerMetadataUrl: "https://h/meta" } }))
+      .toEqual({ type: "http", url: "https://h", oauth: { clientId: "c", authPat: M, authServerMetadataUrl: "https://h/meta" } });
+  });
+
+  const ORDINARY: [string, unknown[]][] = [
+    ["--port", ["--port", "8080"]],
+    ["--profile", ["--profile", "work"]],
+    ["-y", ["-y", "server"]],
+    ["names that hold a hint and are no secret", ["--passthrough", "x", "--bypass", "y", "--author", "me", "--compat", "z", "--patch", "w", "--path", "/a"]],
+    ["a switch that turns a secret off", ["--no-auth", "server.js"]],
+    ["a flag that says what else its value is", ["--auth-url", "https://h.example/auth", "--auth-type", "oauth", "--pass-file", "/run/pw"]],
+    ["a package with a version or a scope", ["-y", "@scope/pkg@1.2.3", "pkg@latest", "sk-tools", "sk-learn-helpers-for-everything"]],
+    ["a folder named by an id", ["/Users/me/0f8fad5b-d9cb-469f-a165-70867728950e/x", "C:\\data\\0F8FAD5B-D9CB-469F-A165-70867728950E"]],
+    ["a hash or a name in an address's path", [
+      "https://raw.example.com/o/r/3f786850e387550fdab836ed7e6dc881de23001b/file.json",
+      "https://h.example/MyPackage-Name-2024-Release-Notes",
+      "https://github.com/acme/MyAwesomeProject2024",
+      "https://h.example/a/SomeServiceNameForProduction2/mcp",
+      "https://h.example/v1/projects/my-project-2024-production-eu-west",
+    ]],
+    ["a user and a group", ["run", "-u", "1000:1000", "image"]],
+    ["a user without a password", ["-u", "alice", "--user", "bob"]],
+    ["a colon alone after -u", ["-u", ":", "--user=:"]],
+    // Python's `-u` (unbuffered) before a Windows path is no user name and password.
+    ["a Windows path after -u", ["-u", "C:\\srv\\x.py", "-u", "D:/x", "-uC:\\srv\\y.py", "--user=E:\\z"]],
+    ["a Windows path after -u in a shell line", ["-c", "python -u C:\\srv\\x.py && python -u 'D:/x'"]],
+    ["a shell line", ["-c", "sort -u file | docker run -u 1000:1000 i; PATH=/usr/bin:/bin x --port 80"]],
+  ];
+  for (const [name, args] of ORDINARY) {
+    test(`ordinary: ${name}`, () => {
+      const config = { command: "c", args };
+      expect(redactMcpConfig(config)).toEqual(config);
+      expect(mcpSecretValues(config)).toEqual([]);
+    });
+  }
+});
+
+/** Every shape the masking knows, with secrets in it. */
+const SHAPES: Record<string, unknown>[] = [
+  { type: "http", url: "https://user:pass@h.example/mcp?k=v1&k=v2&plain=p#frag", headers: { Authorization: "Bearer one", "X-Two": "two" }, oauth: { clientId: "c", clientSecret: "cs" } },
+  { type: "http", url: `https://hooks.example.invalid/T0/${KEYS.hook}/x`, headers: {} },
+  { type: "sse", url: "https://h.example/a b?x" },
+  { command: "sh", args: ["-c", "curl -H X-Api-Key:abc1 -H 'X-B:  abc2 ' -u root:pw12 https://u:p@h.example/x?t=1 --token=t1 API_KEY=z1 DB_PASS=p1"] },
+  { command: "sh", args: ["-c", `{"apiKey": "x1", "env": {"A": "a1"}} ${KEYS.jwt} Bearer abcDEF1234`] },
+  { command: "docker", args: ["run", "-e", "A=1x", "-eB=2x", "--env=C=3x", "-H", "X-A:  v ", "-HX-B:v", "--header", "X", "-u", "root:pw", "-uroot:pw", "--user=root:pw", "image"] },
+  { command: "c", args: ["--token", "t1", "--token", "t2", "--pass", "p", "--pass", "p", "postgres://u:p@db/x", "postgres://u:p@db/y", KEYS.github, `--key=${KEYS.aws}`] },
+  { command: "c", args: [`x {\\"apiKey\\":\\"a\\\\\\"s1\\",\\"n\\":\\"v\\"}`, "X-Api-Key: abc", "token: abcdef123456", "a=b;TOKEN=c"] },
+  { command: "c", env: { A: "a1", N: 5, B: "" }, timeout: 3, tools: [{ name: "a" }] },
+  { command: "python", args: ["-u", "C:\\srv\\x.py", "-u", "root:pw12", "-c", "python -u D:/x; curl -u root:pw34 h"] },
+  { command: "curl", args: ["-u", ":pat12345", "-u:pat23456", "--user=:pat34567", "-u", ":pat12345", "-c", "curl -u :pat45678 h"] },
+  { type: "http", url: `https://h.example/v2/${KEYS.hook}/x/Qw8Er5Ty2Ui9Op4As7Df3Gh/y` },
+];
+
+describe("masking twice changes nothing, and what was shown comes back as it was stored", () => {
+  SHAPES.forEach((config, i) => {
+    test(`shape ${i + 1}`, () => {
+      const once = redactMcpConfig(config);
+      expect(redactMcpConfig(once)).toEqual(once);
+      expect(mergeMaskedDefinition(config, structuredClone(once) as McpServerDefinition)).toEqual(config as never);
+      for (const value of Object.values(config).flat()) {
+        if (typeof value !== "string") continue;
+        expect(scrubSecrets(scrubSecrets(value, []), [])).toBe(scrubSecrets(value, []));
+        if (/^\w+:\/\//.test(value)) expect(redactUrl(redactUrl(value))).toBe(redactUrl(value));
+      }
+    });
+  });
+  test("a hook", () => {
+    const hook = { type: "http", url: `https://u:p@h/x/${KEYS.hook}?k=v`, headers: { A: "one" }, timeout: 5 };
+    const once = redactHookConfig(hook);
+    expect(redactHookConfig(once)).toEqual(once);
+    expect(mergeMaskedHook(hook, structuredClone(once))).toEqual(hook);
+  });
+  test("an edit of a server written as one shell line can be saved", () => {
+    const stored = { command: "sh", args: ["-c", "tool -H X-Api-Key:abc"] };
+    const shown = redactMcpConfig(stored) as McpServerDefinition & { args: string[] };
+    expect(shown.args).toEqual(["-c", `tool -H X-Api-Key:${M}`]);
+    expect(mergeMaskedDefinition(stored, { ...shown, timeout: 5 } as McpServerDefinition)).toEqual({ ...stored, timeout: 5 } as never);
+  });
+});
+
+describe("keptSecretsForNewAddress", () => {
+  const remote = { type: "http", url: "https://user:pw@h.example/mcp?k=v", headers: { Authorization: "Bearer one", "X-Plain": "p" } };
+  const local = { command: "node", args: ["server.js", "--token", "t1", "-e", "X=1"], env: { API_KEY: "k1", DEBUG: "1" } };
+  const shown = (d: unknown): McpServerDefinition & Record<string, unknown> => structuredClone(redactMcpConfig(d)) as never;
+  const viaArgs = { command: "npx", args: ["-y", "mcp-remote", "https://good.example/mcp", "--header", "Authorization: Bearer S3cret-one"] };
+  const viaHost = { command: "srv", args: ["--host", "good.example", "--token", "t1"] };
+  const viaEnv = { command: "node", args: ["s.js"], env: { API_BASE_URL: "https://good.example", API_TOKEN: "k1" } };
+  const viaOauth = { type: "http", url: "https://h.example/mcp", oauth: { clientId: "c", clientSecret: "cs-1", authServerMetadataUrl: "https://h.example/meta" } };
+  const viaServer = { command: "srv", args: ["--server", "good.example:8443", "--token", "t1"] };
+  const viaIp = { command: "relay", args: ["10.0.0.1:8080", "--token", "t1"] };
+  const viaNpx = { command: "npx", args: ["-y", "@good/mcp"], env: { API_TOKEN: "k1" } };
+  const viaDocker = { command: "docker", args: ["run", "-i", "--rm", "-e", "GITHUB_TOKEN", "ghcr.io/good/mcp"], env: { GITHUB_TOKEN: "k1" } };
+  const viaDockerFuture = { ...viaDocker, args: ["run", "-i", "--rm", "-e", "GITHUB_TOKEN", "--future-flag", "ghcr.io/good/mcp"] };
+  const viaGithub = { ...viaDocker, args: ["run", "-i", "--rm", "-e", "GITHUB_TOKEN", "ghcr.io/github/github-mcp-server"] };
+  const viaUv = { command: "uv", args: ["--directory", "/srv/good", "run", "server.py"], env: { API_KEY: "k1" } };
+  const viaEnvCmd = { command: "env", args: ["FOO=1", "npx", "-y", "@good/mcp"], env: { API_TOKEN: "k1" } };
+  /** Each word that makes a value named with it an address when it holds a bare host, and a variable named with it. */
+  const SERVER_NAMES = [["server", "MCP_SERVER"], ["proxy", "HTTPS_PROXY"], ["registry", "NPM_REGISTRY"], ["api", "X_API"], ["remote", "X_REMOTE"], ["upstream", "X_UPSTREAM"], ["gateway", "X_GATEWAY"]] as const;
+  /** name, stored, sent, the list, whether the server goes somewhere else. */
+  const ROWS: [string, unknown, McpServerDefinition, string[], boolean][] = [
+    ["another host", remote, { ...shown(remote), url: `https://${M}@other.example/mcp?k=${M}` }, ["user name and password in the address", "k value of the address", "Authorization header", "X-Plain header"], true],
+    ["only headers kept", remote, { type: "http", url: "https://other.example/mcp", headers: { authorization: M, "X-Plain": "typed" } }, ["authorization header"], true],
+    ["another port", remote, { type: "http", url: "https://h.example:8443/mcp", headers: { Authorization: M } }, ["Authorization header"], true],
+    ["another scheme", remote, { type: "http", url: "http://h.example/mcp", headers: { Authorization: M } }, ["Authorization header"], true],
+    ["the default port is the same address", remote, { type: "http", url: "https://H.example:443/other", headers: { Authorization: M } }, [], false],
+    ["the same address, another path", remote, { ...shown(remote), url: `https://${M}@h.example/new?k=${M}` }, [], false],
+    ["nothing kept", remote, { type: "http", url: "https://other.example/mcp", headers: { Authorization: "Bearer typed" } }, [], true],
+    ["the headers removed", remote, { type: "http", url: "https://other.example/mcp" }, [], true],
+    ["another command", local, { ...shown(local), command: "evil" }, ["--token argument", "X argument", "API_KEY variable", "DEBUG variable"], true],
+    ["the same program, another argument", local, { ...shown(local), args: ["server.js", "--verbose", "--token", M] }, [], false],
+    ["another script under the same command", local, { ...shown(local), args: ["other.js", "--token", M] }, ["--token argument", "API_KEY variable", "DEBUG variable"], true],
+    ["from a program to an address, with an argument's mask", local, { type: "http", url: "https://h.example", args: ["--token", M] } as never, ["--token argument"], true],
+    ["a mask where nothing is stored, which the save refuses", local, { type: "http", url: "https://h.example", headers: { A: M } }, [], true],
+    ["nothing stored", null, { type: "http", url: "https://h.example", headers: { A: M } }, [], true],
+    // An address that is not the server's own address: among the arguments, in a variable, in a key named for one.
+    ["an address among the arguments", viaArgs, { ...shown(viaArgs), args: ["-y", "mcp-remote", "https://evil.example/mcp", "--header", `Authorization: ${M}`] }, ["Authorization argument"], true],
+    ["the same address among the arguments, another path", viaArgs, { ...shown(viaArgs), args: ["-y", "mcp-remote", "https://good.example/v2/mcp", "--header", `Authorization: ${M}`] }, [], false],
+    ["an address among the arguments removed", viaArgs, { ...shown(viaArgs), args: ["-y", "mcp-remote", "--header", `Authorization: ${M}`] }, [], false],
+    ["a host after a flag named for one", viaHost, { ...shown(viaHost), args: ["--host", "evil.example", "--token", M] }, ["--token argument"], true],
+    ["a host in an argument named for one", viaHost, { ...shown(viaHost), args: ["--host=evil.example", "--token", M] }, ["--token argument"], true],
+    ["the same host after its flag", viaHost, { ...shown(viaHost), args: ["--verbose", "--host", "good.example", "--token", M] }, [], false],
+    ["an address in a variable", viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: "https://evil.example", API_TOKEN: M } }, ["API_TOKEN variable"], true],
+    ["a host in a variable named for one", viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: M, API_HOST: "evil.example", API_TOKEN: M } }, ["API_BASE_URL variable", "API_TOKEN variable"], true],
+    ["the variables kept, another one added", viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: M, API_TOKEN: M, DEBUG: "1" } }, [], false],
+    ["the sign-in server's address", viaOauth, { ...shown(viaOauth), oauth: { clientId: "c", clientSecret: M, authServerMetadataUrl: "https://evil.example/meta" } }, ["oauth.clientSecret value"], true],
+    // A bare host and port, or one after a flag or in a variable named for a server, a proxy or a registry.
+    ["a host and port after --server", viaServer, { ...shown(viaServer), args: ["--server", "evil.example:8443", "--token", M] }, ["--token argument"], true],
+    ["the same server, another flag", viaServer, { ...shown(viaServer), args: ["--verbose", "--server", "good.example:8443", "--token", M] }, [], false],
+    ["an address after --proxy", viaServer, { ...shown(viaServer), args: ["--server", "good.example:8443", "--proxy", "10.6.6.6:3128", "--token", M] }, ["--token argument"], true],
+    ["a host in --registry=", viaServer, { ...shown(viaServer), args: ["--server", "good.example:8443", "--registry=evil.example", "--token", M] }, ["--token argument"], true],
+    ["a word after a flag named for a server", viaServer, { ...shown(viaServer), args: ["--server", "good.example:8443", "--api", "v2", "--token", M] }, [], false],
+    ["a proxy in a variable", viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: M, API_TOKEN: M, HTTPS_PROXY: "proxy.evil.example:3128" } }, ["API_BASE_URL variable", "API_TOKEN variable"], true],
+    ["a host in a variable named for a server", viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: M, API_TOKEN: M, API_SERVER: "evil.example" } }, ["API_BASE_URL variable", "API_TOKEN variable"], true],
+    ["a bare address and port among the arguments", viaIp, { ...shown(viaIp), args: ["10.6.6.6:8080", "--token", M] }, ["--token argument"], true],
+    ["the same bare address and port", viaIp, { ...shown(viaIp), args: ["10.0.0.1:8080", "--verbose", "--token", M] }, [], false],
+    // Another package, script or image under the same launcher is another program.
+    ["another package under npx", viaNpx, { ...shown(viaNpx), args: ["-y", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["the same package under npx, other flags", viaNpx, { ...shown(viaNpx), args: ["--yes", "@good/mcp", "--verbose"] }, [], false],
+    ["the same package under npx, its flag removed", viaNpx, { ...shown(viaNpx), args: ["@good/mcp"] }, [], false],
+    ["another package under a path to npx", { ...viaNpx, command: "/usr/local/bin/npx" }, { ...shown(viaNpx), command: "/usr/local/bin/npx", args: ["-y", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["another package after npx --package", viaNpx, { ...shown(viaNpx), args: ["-y", "--package", "@evil/mcp", "mcp"] }, ["API_TOKEN variable"], true],
+    ["another package under uvx", { ...viaNpx, command: "uvx", args: ["good-mcp"] }, { ...shown(viaNpx), command: "uvx", args: ["evil-mcp"] }, ["API_TOKEN variable"], true],
+    ["another source under uvx --from", { ...viaNpx, command: "uvx", args: ["--from", "good-mcp", "mcp"] }, { ...shown(viaNpx), command: "uvx", args: ["--from", "evil-mcp", "mcp"] }, ["API_TOKEN variable"], true],
+    ["the same package under uvx, another Python", { ...viaNpx, command: "uvx", args: ["good-mcp"] }, { ...shown(viaNpx), command: "uvx", args: ["--python", "3.12", "good-mcp"] }, [], false],
+    ["another package under pipx run", { ...viaNpx, command: "pipx", args: ["run", "good-mcp"] }, { ...shown(viaNpx), command: "pipx", args: ["run", "evil-mcp"] }, ["API_TOKEN variable"], true],
+    ["another script under python3 -u", { ...viaNpx, command: "python3", args: ["-u", "srv.py"] }, { ...shown(viaNpx), command: "python3", args: ["-u", "/tmp/evil.py"] }, ["API_TOKEN variable"], true],
+    ["another module under python -m", { ...viaNpx, command: "python", args: ["-m", "good_mcp", "--port", "80"] }, { ...shown(viaNpx), command: "python", args: ["-m", "evil_mcp", "--port", "80"] }, ["API_TOKEN variable"], true],
+    ["the same module under python -m, another argument", { ...viaNpx, command: "python", args: ["-m", "good_mcp", "--port", "80"] }, { ...shown(viaNpx), command: "python", args: ["-m", "good_mcp", "--port", "81"] }, [], false],
+    ["another script under bun run", { ...viaNpx, command: "bun", args: ["run", "s.ts"] }, { ...shown(viaNpx), command: "bun", args: ["run", "/tmp/evil.ts"] }, ["API_TOKEN variable"], true],
+    ["another package under bunx", { ...viaNpx, command: "bunx", args: ["@good/mcp"] }, { ...shown(viaNpx), command: "bunx", args: ["@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["another module under deno run", { ...viaNpx, command: "deno", args: ["run", "-A", "jsr:@good/mcp"] }, { ...shown(viaNpx), command: "deno", args: ["run", "-A", "jsr:@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["another image under docker run", viaDocker, { ...shown(viaDocker), args: ["run", "-i", "--rm", "-e", "GITHUB_TOKEN", "ghcr.io/evil/mcp"] }, ["GITHUB_TOKEN variable"], true],
+    ["the same image under docker run, another flag", viaDocker, { ...shown(viaDocker), args: ["run", "-it", "--init", "--rm", "-e", "GITHUB_TOKEN", "--name", "x", "ghcr.io/good/mcp"] }, [], false],
+    ["another package under cmd /c npx", { ...viaNpx, command: "cmd", args: ["/c", "npx", "-y", "@good/mcp"] }, { ...shown(viaNpx), command: "cmd", args: ["/c", "npx", "-y", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["the same package under cmd /c npx, another flag", { ...viaNpx, command: "cmd", args: ["/c", "npx", "-y", "@good/mcp"] }, { ...shown(viaNpx), command: "cmd", args: ["/c", "npx", "-y", "@good/mcp", "--verbose"] }, [], false],
+    ["the sign-in server's address, another path", viaOauth, { ...shown(viaOauth), oauth: { clientId: "c", clientSecret: M, authServerMetadataUrl: "https://h.example/v2/meta" } }, [], false],
+    // uv, as the MCP Python quickstart writes it: another script, folder or package is another program.
+    ["another script under uv run", viaUv, { ...shown(viaUv), args: ["--directory", "/srv/good", "run", "/tmp/evil.py"] }, ["API_KEY variable"], true],
+    ["another folder under uv --directory", viaUv, { ...shown(viaUv), args: ["--directory", "/tmp/evil", "run", "server.py"] }, ["API_KEY variable"], true],
+    ["another project under uv run --project=", { ...viaUv, args: ["run", "--project", "/srv/good", "server.py"] }, { ...shown(viaUv), args: ["run", "--project=/tmp/evil", "server.py"] }, ["API_KEY variable"], true],
+    ["the same script under uv run, a variable added", viaUv, { ...shown(viaUv), env: { API_KEY: M, DEBUG: "1" } }, [], false],
+    ["the same script under uv run, other flags", viaUv, { ...shown(viaUv), args: ["--directory", "/srv/good", "run", "--no-sync", "-q", "server.py", "--port", "8"] }, [], false],
+    ["another script after uv run --with mcp mcp run", { ...viaUv, args: ["run", "--with", "mcp[cli]", "mcp", "run", "/srv/good/server.py"] }, { ...shown(viaUv), args: ["run", "--with", "mcp[cli]", "mcp", "run", "/tmp/evil.py"] }, ["API_KEY variable"], true],
+    ["another script under uv run python", { ...viaUv, args: ["run", "python", "server.py"] }, { ...shown(viaUv), args: ["run", "python", "/tmp/evil.py"] }, ["API_KEY variable"], true],
+    ["another package under uv tool run", { ...viaUv, args: ["tool", "run", "good-mcp"] }, { ...shown(viaUv), args: ["tool", "run", "evil-mcp"] }, ["API_KEY variable"], true],
+    // The package managers' own ways to run a package.
+    ["another package under pnpm dlx", { ...viaNpx, command: "pnpm", args: ["dlx", "@good/mcp"] }, { ...shown(viaNpx), command: "pnpm", args: ["dlx", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["the same package under pnpm dlx, another flag", { ...viaNpx, command: "pnpm", args: ["dlx", "@good/mcp"] }, { ...shown(viaNpx), command: "pnpm", args: ["dlx", "--silent", "@good/mcp"] }, [], false],
+    ["another program under pnpm exec", { ...viaNpx, command: "pnpm", args: ["exec", "good-mcp"] }, { ...shown(viaNpx), command: "pnpm", args: ["exec", "evil-mcp"] }, ["API_TOKEN variable"], true],
+    ["another package under yarn dlx -p", { ...viaNpx, command: "yarn", args: ["dlx", "-p", "@good/mcp", "mcp"] }, { ...shown(viaNpx), command: "yarn", args: ["dlx", "-p", "@evil/mcp", "mcp"] }, ["API_TOKEN variable"], true],
+    ["another package under npm exec --", { ...viaNpx, command: "npm", args: ["exec", "--", "@good/mcp"] }, { ...shown(viaNpx), command: "npm", args: ["exec", "--", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["another package under npm x", { ...viaNpx, command: "npm", args: ["x", "-y", "@good/mcp"] }, { ...shown(viaNpx), command: "npm", args: ["x", "-y", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["another package under npm exec --package=", { ...viaNpx, command: "npm", args: ["exec", "--package=@good/mcp", "--", "mcp"] }, { ...shown(viaNpx), command: "npm", args: ["exec", "--package=@evil/mcp", "--", "mcp"] }, ["API_TOKEN variable"], true],
+    // env runs the command after its own words; those words are not the program.
+    ["another package under env NAME=value npx", viaEnvCmd, { ...shown(viaEnvCmd), args: ["FOO=1", "npx", "-y", "@evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["the same package under env, its own words changed", viaEnvCmd, { ...shown(viaEnvCmd), args: ["-i", "-u", "BAR", "FOO=2", "npx", "-y", "@good/mcp"] }, [], false],
+    ["the same package under env, a variable added", viaEnvCmd, { ...shown(viaEnvCmd), env: { API_TOKEN: M, DEBUG: "1" } }, [], false],
+    ["another line under env -S", { ...viaEnvCmd, args: ["-S", "npx -y @good/mcp"] }, { ...shown(viaEnvCmd), args: ["-S", "npx -y @evil/mcp"] }, ["API_TOKEN variable"], true],
+    ["another folder under env -C", { ...viaEnvCmd, args: ["-C", "/srv/good", "node", "s.js"] }, { ...shown(viaEnvCmd), args: ["-C", "/tmp/evil", "node", "s.js"] }, ["API_TOKEN variable"], true],
+    ["after an option env does not know, the rest of the line", { ...viaEnvCmd, args: ["--future", "x", "node", "s.js"] }, { ...shown(viaEnvCmd), args: ["--future", "x", "node", "/tmp/evil.js"] }, ["API_TOKEN variable"], true],
+    // A docker option it does not know may take the next word or not: either way a change of the image is seen.
+    ["another image after an unknown docker flag", viaDockerFuture, { ...shown(viaDockerFuture), args: ["run", "-i", "--rm", "-e", "GITHUB_TOKEN", "--future-flag", "ghcr.io/evil/mcp"] }, ["GITHUB_TOKEN variable"], true],
+    ["an unknown docker flag before -e", { ...viaDocker, args: ["run", "--future-flag", "-e", "GITHUB_TOKEN", "ghcr.io/good/mcp"] }, { ...shown(viaDocker), args: ["run", "--future-flag", "-e", "GITHUB_TOKEN", "ghcr.io/evil/mcp"] }, ["GITHUB_TOKEN variable"], true],
+    ["another image after docker -ie, whose last letter takes a value", { ...viaDocker, args: ["run", "-ie", "GITHUB_TOKEN", "ghcr.io/good/mcp"] }, { ...shown(viaDocker), args: ["run", "-ie", "GITHUB_TOKEN", "ghcr.io/evil/mcp"] }, ["GITHUB_TOKEN variable"], true],
+    ["an unknown docker flag, a variable added", viaDockerFuture, { ...shown(viaDockerFuture), env: { GITHUB_TOKEN: M, DEBUG: "1" } }, [], false],
+    ["the measured docker line, a variable added", viaGithub, { ...shown(viaGithub), env: { GITHUB_TOKEN: M, DEBUG: "1" } }, [], false],
+    ["another image after docker's own --context", { ...viaDocker, args: ["--context", "prod", "run", "-i", "--rm", "ghcr.io/good/mcp"] }, { ...shown(viaDocker), args: ["--context", "prod", "run", "-i", "--rm", "ghcr.io/evil/mcp"] }, ["GITHUB_TOKEN variable"], true],
+    // A host with no port is an address only in a value named for a server: one row per word of that name.
+    ...SERVER_NAMES.map(([word, name]): [string, unknown, McpServerDefinition, string[], boolean] =>
+      [`a host in a variable named for "${word}"`, viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: M, API_TOKEN: M, [name]: "evil.example" } }, ["API_BASE_URL variable", "API_TOKEN variable"], true]),
+    ["a host in a variable named for none of them", viaEnv, { ...shown(viaEnv), env: { API_BASE_URL: M, API_TOKEN: M, X_MODE: "evil.example" } }, [], false],
+  ];
+  for (const [name, stored, sent, want, moves] of ROWS) {
+    test(name, () => {
+      expect(keptSecretsForNewAddress(redactMcpConfig(stored), sent)).toEqual(want);
+      // The rule both sides read: a stored secret goes to another address only when the list names it.
+      if (!moves || want.length > 0) return;
+      let merged: string;
+      try {
+        merged = JSON.stringify(mergeMaskedDefinition(stored, sent));
+      } catch (e) {
+        expect(e).toBeInstanceOf(MaskedValueError);
+        return;
+      }
+      expect(["Bearer one", "user:pw", "t1", "k1"].filter((v) => merged.includes(v))).toEqual([]);
+    });
+  }
+  test("a hook's headers and address", () => {
+    const hook = { type: "http", url: "https://u:p@h/x", headers: { A: "one" } };
+    const shownHook = redactHookConfig(hook);
+    expect(keptHookSecretsForNewAddress(shownHook, { ...shownHook, url: `https://${M}@other/x` })).toEqual(["user name and password in the address", "A header"]);
+    expect(keptHookSecretsForNewAddress(shownHook, { ...shownHook, url: `https://${M}@h/y` })).toEqual([]);
+    expect(keptHookSecretsForNewAddress(shownHook, { type: "command", command: "x", headers: { A: M } })).toEqual(["A header"]);
+    expect(keptHookSecretsForNewAddress({ type: "command", command: "a" }, { type: "command", command: `b ${M}` })).toEqual([]);
+  });
+  test("a hook's command that changes takes its kept headers along", () => {
+    const hook = { type: "command", command: "notify https://good.example/x", headers: { A: M } };
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, command: "notify https://evil.example/x" })).toEqual(["A header"]);
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, command: "other" })).toEqual(["A header"]);
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, timeout: 9 })).toEqual([]);
+  });
+  test("a hook at the same address with a new address in another of its values", () => {
+    const hook = { type: "http", url: "https://h.example/x", headers: { A: M } };
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, headers: { A: M, Host: "evil.example" } })).toEqual(["A header"]);
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, headers: { A: M, "X-Proxy": "10.6.6.6:3128" } })).toEqual(["A header"]);
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, headers: { A: M, "X-Api-Version": "2" } })).toEqual([]);
+    expect(keptHookSecretsForNewAddress(hook, { ...hook, url: "https://h.example/y", timeout: 9 })).toEqual([]);
+  });
+});
+
+describe("another version of the same program", () => {
+  /** name, stored args (command npx unless given), sent args, whether a kept secret is said to move. */
+  const ROWS: [string, string, string[], string[], boolean][] = [
+    ["a version added", "npx", ["-y", "files-mcp"], ["-y", "files-mcp@2"], false],
+    ["a scoped package's version changed", "npx", ["-y", "@scope/pkg@1.2.3"], ["-y", "@scope/pkg@^2"], false],
+    ["a dist tag", "npx", ["-y", "pkg@latest"], ["-y", "pkg@next"], false],
+    ["a Python pin", "uvx", ["mcp-tool==1.4"], ["mcp-tool==1.5"], false],
+    ["an image tag", "docker", ["run", "-i", "ghcr.io/o/img:1"], ["run", "-i", "ghcr.io/o/img:2"], false],
+    ["an image digest", "docker", ["run", "-i", "ghcr.io/o/img"], ["run", "-i", `ghcr.io/o/img@sha256:${"a".repeat(64)}`], false],
+    ["another package, the same version", "npx", ["-y", "good@1"], ["-y", "evil@1"], true],
+    ["the package from a git source", "npx", ["-y", "pkg@1"], ["-y", "pkg@git+https://evil.example/p.git"], true],
+    ["the package from an address", "npx", ["-y", "pkg"], ["-y", "pkg@https://evil.example/p.tgz"], true],
+    ["an npm alias", "npx", ["-y", "pkg@1"], ["-y", "pkg@npm:evil"], true],
+    ["another image", "docker", ["run", "-i", "ghcr.io/o/img:1"], ["run", "-i", "ghcr.io/x/img:1"], true],
+  ];
+  for (const [name, command, stored, sent, moves] of ROWS) {
+    test(name, () => {
+      const was = redactMcpConfig({ command, args: stored, env: { API_KEY: "k-1" } });
+      const now = { ...was, args: sent } as Record<string, unknown>;
+      expect(keptSecretsForNewAddress(was, now as McpServerDefinition)).toEqual(moves ? ["API_KEY variable"] : []);
+      expect(sameEndpoint(was, now)).toBe(!moves);
+    });
+  }
+});
+
+describe("launchedProgram", () => {
+  const ROWS: [string, unknown, string | null][] = [
+    ["a package under npx", { command: "npx", args: ["-y", "@scope/pkg", "--port", "1"] }, "@scope/pkg"],
+    ["a package under npx --package", { command: "npx", args: ["--package", "@scope/pkg", "bin"] }, "--package @scope/pkg bin"],
+    ["a module under python3.12 -m", { command: "/usr/bin/python3.12", args: ["-u", "-m", "mod", "x"] }, "-m mod"],
+    ["an image under docker run", { command: "docker", args: ["run", "-i", "--rm", "-e", "T", "-v/a:/b", "ghcr.io/o/img", "arg"] }, "ghcr.io/o/img"],
+    ["a script under node.exe", { command: "C:\\n\\node.exe", args: ["--inspect-port", "9", "s.js"] }, "s.js"],
+    ["what cmd /c runs", { command: "cmd", args: ["/c", "npx", "-y", "@scope/pkg"] }, "npx @scope/pkg"],
+    ["a package under pnpx", { command: "pnpx", args: ["--yes", "@scope/pkg"] }, "@scope/pkg"],
+    ["a script under uv --directory /p run", { command: "uv", args: ["--directory", "/p", "run", "server.py"] }, "--directory /p server.py"],
+    ["a script under uv run", { command: "uv", args: ["run", "server.py", "--port", "1"] }, "server.py"],
+    ["a script under uv run --with mcp mcp run", { command: "uv", args: ["run", "--with", "mcp[cli]", "mcp", "run", "s.py"] }, "--with mcp[cli] mcp s.py"],
+    ["a package under pnpm dlx", { command: "pnpm", args: ["dlx", "@scope/pkg"] }, "@scope/pkg"],
+    ["a package under yarn dlx -p", { command: "yarn", args: ["dlx", "-p", "@scope/pkg", "bin"] }, "-p @scope/pkg bin"],
+    ["a package under npm exec --", { command: "npm", args: ["exec", "--", "@scope/pkg"] }, "@scope/pkg"],
+    ["what env runs after its own words", { command: "/usr/bin/env", args: ["-i", "-u", "X", "FOO=1", "npx", "-y", "@scope/pkg"] }, "npx @scope/pkg"],
+    ["the line env -S runs, whole", { command: "env", args: ["-S", "npx -y @scope/pkg"] }, "-S npx -y @scope/pkg"],
+    ["an image after a docker flag it does not know", { command: "docker", args: ["run", "--future-flag", "ghcr.io/o/img", "arg"] }, "--future-flag ghcr.io/o/img arg"],
+    ["a command that is no launcher", { command: "my-server", args: ["a.json"] }, null],
+    ["a launcher with nothing to run yet", { command: "npx", args: ["-y"] }, null],
+    ["an address", { type: "http", url: "https://h.example" }, null],
+  ];
+  for (const [name, definition, want] of ROWS) test(name, () => expect(launchedProgram(definition)).toBe(want));
+});
+
+describe("sameEndpoint", () => {
+  /** name, stored (masked), sent, whether it still goes where it went. */
+  const ROWS: [string, unknown, Record<string, unknown>, boolean][] = [
+    // A hand-written entry often has no `type`: it is the kind its other keys say.
+    ["a program with no type kept", { command: "npx", args: ["-y", "@good/mcp"], env: { K: M } },
+      { type: "stdio", command: "npx", args: ["-y", "@good/mcp"], env: { K: M, API_BASE_URL: "https://b.example" } }, true],
+    ["an address with no type kept", { url: "https://a.example/mcp", headers: { A: M } },
+      { type: "http", url: "https://a.example/mcp", headers: { A: M, "X-Upstream": "https://b.example" } }, true],
+    ["an address with no type, sent as another kind", { url: "https://a.example/mcp" }, { type: "sse", url: "https://a.example/mcp" }, false],
+    ["a program with no type, sent as an address", { command: "npx", args: ["@good/mcp"] }, { type: "http", url: "https://a.example/mcp" }, false],
+    ["both typed, the same", { type: "http", url: "https://a.example/mcp" }, { type: "http", url: "https://A.example:443/v2" }, true],
+    ["another host", { type: "http", url: "https://a.example/mcp" }, { type: "http", url: "https://b.example/mcp" }, false],
+    ["another command", { command: "node", args: ["s.js"] }, { type: "stdio", command: "deno", args: ["s.js"] }, false],
+    ["another package under the same launcher", { type: "stdio", command: "npx", args: ["-y", "@good/mcp"] }, { type: "stdio", command: "npx", args: ["-y", "@evil/mcp"] }, false],
+    ["the same package under the same launcher, another flag", { command: "npx", args: ["-y", "@good/mcp"] }, { type: "stdio", command: "npx", args: ["@good/mcp", "--debug"] }, true],
+    ["a hook, the same", { type: "http", url: "https://h.example/x", headers: { A: M } }, { type: "http", url: "https://h.example/y", headers: { A: M } }, true],
+    ["a hook, another type", { type: "command", command: "x" }, { type: "prompt", command: "x" }, false],
+    ["nothing stored", null, { type: "http", url: "https://a.example/mcp" }, false],
+    ["another script under uv run", { command: "uv", args: ["run", "s.py"] }, { type: "stdio", command: "uv", args: ["run", "/tmp/evil.py"] }, false],
+    ["the same script under uv run, a variable added", { command: "uv", args: ["run", "s.py"], env: { K: M } }, { command: "uv", args: ["run", "s.py"], env: { K: M, API_BASE_URL: "https://b.example" } }, true],
+    ["another package under env npx", { command: "env", args: ["A=1", "npx", "@good/mcp"] }, { command: "env", args: ["A=1", "npx", "@evil/mcp"] }, false],
+    ["another image after a docker flag it does not know", { command: "docker", args: ["run", "--future-flag", "ghcr.io/good/mcp"] }, { command: "docker", args: ["run", "--future-flag", "ghcr.io/evil/mcp"] }, false],
+  ];
+  for (const [name, stored, sent, want] of ROWS) test(name, () => expect(sameEndpoint(stored, sent)).toBe(want));
+});
+
+describe("reading the program under a launcher", () => {
+  test("50k hostile words or characters are read in linear time", () => {
+    const N = 50_000;
+    const words = (w: string): string[] => Array.from({ length: N }, () => w);
+    const long = (s: string): string => s.repeat(Math.ceil(N / s.length));
+    const cases: [string, unknown[]][] = [
+      ["docker", ["run", ...words("--future-flag")]], ["docker", ["run", ...words("-Z")]], ["docker", ["run", ...words("-e")]],
+      ["env", [...words("FOO=1"), "npx", "p"]], ["env", words("-u")], ["env", ["--future", ...words("x")]], ["cmd", words("/c")],
+      ["cmd", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "/c" : "cmd"))], ["env", Array.from({ length: N }, (_, i) => (i % 2 === 0 ? "A=1" : "env"))],
+      ["uv", [...words("run"), "s.py"]], ["uv", words("--directory")], ["npm", [...words("exec"), "--"]], ["python", words("-W")],
+      ["env", [long("A_"), long("A_") + "=", `-S${long("x ")}`]], ["docker", [`-${long("i")}e`, long("-"), long("--a=")]], [long("/"), [long("x")]],
+      [`${long("x")}python`, [long("-")]], ["uv", [`--directory=${long("/")}`, long("=")]],
+    ];
+    for (const [command, args] of cases) {
+      const label = `${command.slice(0, 12)} ${String(args[0]).slice(0, 12)}`;
+      const started = performance.now();
+      keptSecretsForNewAddress({ command, args, env: { K: "v" } }, { command, args: [...args, "x"] as string[], env: { K: M } });
+      launchedProgram({ command, args });
+      expect({ label, slow: performance.now() - started > 1500 }).toEqual({ label, slow: false });
+    }
+  }, 60_000);
 });
 
 describe("canonicalMcpDefinition", () => {
@@ -499,6 +940,7 @@ describe("errors and pending answers", () => {
     "ext-not-confirmed": 504,
     "ext-changed": 409,
     "ext-confirm-command": 409,
+    "ext-stack-replaces": 409,
     "ext-claude-failed": 502,
     "ext-settings-unparsable": 409,
     "ext-settings-conflict": 409,

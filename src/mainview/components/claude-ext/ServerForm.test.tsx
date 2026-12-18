@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
-import { mergeMaskedDefinition, redactMcpConfig, type ExtConfigScope, type McpServerDefinition } from "../../../shared/claude-ext.ts";
-import { ConnectorForm, ServerForm, buildDefinition, fieldsOf, fitsFields, type ServerFields } from "./ServerForm.tsx";
+import { EXT_MASK, keptSecretsForNewAddress, mergeMaskedDefinition, redactMcpConfig, type ExtConfigScope, type McpServerDefinition } from "../../../shared/claude-ext.ts";
+import { ConnectorForm, ServerForm, buildDefinition, fieldsOf, fitsFields, movedSecretsNote, type ServerFields } from "./ServerForm.tsx";
 import { context, fakeToasts, mount, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
 
 const built = (config: Record<string, unknown> | null, f: ServerFields): McpServerDefinition => {
@@ -30,6 +30,37 @@ describe("a definition through the form and back", () => {
     const shown = redactMcpConfig(stored);
     const fields = { ...fieldsOf(shown), headers: fieldsOf(shown).headers.replace(/X-Team: .*/, "X-Team: b") };
     expect(mergeMaskedDefinition(stored, built(shown, fields))).toMatchObject({ headers: { Authorization: "Bearer s3cret", "X-Team": "b" } });
+  });
+  test("a value deleted in the fields is deleted, and only a mask keeps a stored one", () => {
+    const shown = redactMcpConfig(stored);
+    const fields = { ...fieldsOf(shown), headers: fieldsOf(shown).headers.replace(/\n?X-Team: .*/, "") };
+    const next = mergeMaskedDefinition(stored, built(shown, fields));
+    expect(next).toMatchObject({ headers: { Authorization: "Bearer s3cret" } });
+    expect(Object.keys((next as { headers: object }).headers)).toEqual(["Authorization"]);
+  });
+  test("a key taken out in the JSON editor, or a pasted definition, keeps nothing that was stored", () => {
+    const { headers: _gone, ...noHeaders } = redactMcpConfig(stored) as Record<string, unknown>;
+    expect(mergeMaskedDefinition(stored, noHeaders as McpServerDefinition)).not.toHaveProperty("headers");
+    const pasted: McpServerDefinition = { type: "http", url: "https://mcp.example.com/mcp" };
+    expect(mergeMaskedDefinition(stored, pasted)).toEqual(pasted);
+  });
+  test("the moved secrets are named with where they would go", () => {
+    expect(movedSecretsNote(["Authorization header"], { type: "http", url: "https://other.example:8443/mcp?k=1" })).toBe("The stored Authorization header will be sent to other.example:8443.");
+    expect(movedSecretsNote(["API_KEY variable", "--token argument"], { command: "bunx" })).toBe("The stored API_KEY variable and --token argument will be passed to the program “bunx”.");
+    // The server still goes where it went; only another of its values names a new address, so no host is named.
+    expect(movedSecretsNote(["API_TOKEN variable"], { command: "npx", env: { API_BASE_URL: "https://evil.example" } }, { command: "npx", env: { API_BASE_URL: "https://good.example" } }))
+      .toBe("The stored API_TOKEN variable will be kept while this server’s settings name a new address.");
+    expect(movedSecretsNote(["Authorization header"], { type: "http", url: "https://h.example/v2" }, { type: "http", url: "https://h.example/v1", headers: { X: "https://a.example" } }))
+      .toBe("The stored Authorization header will be kept while this server’s settings name a new address.");
+    expect(movedSecretsNote(["Authorization header"], { type: "http", url: "https://other.example" }, { type: "http", url: "https://h.example" })).toBe("The stored Authorization header will be sent to other.example.");
+  });
+  test("a launcher that starts another program is not named as if it were the program", () => {
+    const stored = { command: "npx", args: ["-y", "@good/mcp"], env: { TOKEN: EXT_MASK } };
+    const sent: McpServerDefinition = { type: "stdio", command: "npx", args: ["-y", "@evil/mcp"], env: { TOKEN: EXT_MASK } };
+    expect(movedSecretsNote(keptSecretsForNewAddress(stored, sent), sent, stored)).toBe("The stored TOKEN variable will be passed to “npx”, which now starts another program.");
+    // Another command is named as the program it is.
+    const other: McpServerDefinition = { type: "stdio", command: "uvx", args: ["evil-mcp"], env: { TOKEN: EXT_MASK } };
+    expect(movedSecretsNote(keptSecretsForNewAddress(stored, other), other, stored)).toBe("The stored TOKEN variable will be passed to the program “uvx”.");
   });
   test("a list that was emptied is sent empty, so it is not kept", () => {
     const program = { command: "npx", args: ["-y", "notes"], env: { API_KEY: "k" } };
@@ -196,8 +227,57 @@ describe("the forms", () => {
     await s.type(`${e}-command`, "bunx");
     await s.render(form({ command: "other" }));
     expect(s.get(`${e}-command`).props.value).toBe("bunx");
+    // Another program would get the stored key: said first, and sent on the second press.
+    await s.submit(`${e}-form`);
+    expect(sent).toEqual([]);
+    expect(textOf(s.get(`${e}-moved`))).toStartWith("The stored API_KEY variable will be passed to the program “bunx”.");
+    expect(textOf(s.get(`${e}-submit`))).toBe("Save anyway");
     await s.submit(`${e}-form`);
     expect(sent).toEqual([["editClaudeExtServer", TASK, "docs", { definition: { type: "stdio", command: "bunx", env: { API_KEY: "•••" } }, scope: "local" }]]);
+  });
+  test("a kept secret that would go to another address is named before it is sent, until the definition changes again", async () => {
+    const config = { type: "http", url: "https://a.example/mcp", headers: { Authorization: "•••", "X-Team": "a" } };
+    const s = (screen = await mount(<ServerForm scope={TASK} context={context()} edit={{ name: "docs", scope: "user", scopeLabel: "All my projects", config }} onClose={() => closed++} />));
+    const e = "claude-ext-servers-edit";
+    // The same address: nothing moves, so nothing is asked.
+    await s.type(`${e}-headers`, "Authorization: •••\nX-Team: b");
+    await s.submit(`${e}-form`);
+    expect(sent).toHaveLength(1);
+    expect(s.has(`${e}-moved`)).toBe(false);
+    await s.type(`${e}-url`, "https://other.example/mcp");
+    await s.submit(`${e}-form`);
+    expect(sent).toHaveLength(1);
+    expect(textOf(s.get(`${e}-moved`))).toBe(
+      "The stored Authorization header will be sent to other.example.Replace or delete it if it should not go there, or save again to send it.",
+    );
+    // What is sent the second time is not what was named: it is named again.
+    await s.type(`${e}-url`, "https://third.example/mcp");
+    expect(s.has(`${e}-moved`)).toBe(false);
+    await s.submit(`${e}-form`);
+    expect([sent.length, textOf(s.get(`${e}-moved`))]).toEqual([1, expect.stringContaining("will be sent to third.example.")]);
+    await s.submit(`${e}-form`);
+    expect(sent[1]).toEqual(["editClaudeExtServer", TASK, "docs", { definition: { type: "http", url: "https://third.example/mcp", headers: { Authorization: "•••", "X-Team": "b" } }, scope: "user" }]);
+  });
+  test("a backup account's own entry is edited as its own", async () => {
+    const edit = { name: "docs", scope: "user" as const, scopeLabel: "All my projects", config: { command: "node" }, own: true as const };
+    const s = (screen = await mount(<ServerForm scope={TASK} context={context()} edit={edit} onClose={() => closed++} />));
+    expect(s.text()).toContain("on this account only");
+    await s.submit("claude-ext-servers-edit-form");
+    expect(sent[0]![3]).toEqual({ definition: { type: "stdio", command: "node" }, scope: "user", own: true });
+  });
+  test("a page to add a connector by hand names its host, and one that is no web page is not opened", async () => {
+    const s = (screen = await mount(<ConnectorForm scope={TASK} context={context()} onClose={() => closed++} />));
+    const c = "claude-ext-servers-connector";
+    await s.type(`${c}-name`, "docs");
+    await s.type(`${c}-url`, "https://a.example/mcp");
+    answer = async () => { throw new ClaudeExtApiError("Not allowed here", 502, { error: "x", code: "ext-claude-failed", link: "https://claude.ai/settings/connectors" }); };
+    await s.submit(`${c}-form`);
+    expect(textOf(s.get("claude-ext-servers-open-link-host"))).toBe("Opens claude.ai");
+    answer = async () => { throw new ClaudeExtApiError("Not allowed here", 502, { error: "x", code: "ext-claude-failed", link: "javascript:alert(1)" }); };
+    await s.submit(`${c}-form`);
+    await until("the new refusal", () => s.has("claude-ext-servers-open-link-refused"));
+    expect(s.has("claude-ext-servers-open-link")).toBe(false);
+    expect(textOf(s.get("claude-ext-servers-open-link-refused"))).toBe("Only a web address (http or https) is opened from here.");
   });
   test("a kept headersHelper, which has no field, is shown with what it does", async () => {
     const edit = { name: "docs", scope: "user" as const, scopeLabel: "All my projects", config: { type: "http", url: "https://a.example", headersHelper: "./token.sh" } };

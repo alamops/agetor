@@ -3,8 +3,10 @@
  * it is `claude plugin …`: nothing here reads or writes Claude's files.
  *
  * What `claude` prints holds names, descriptions and commands a marketplace chose, and is untrusted: an answer is built from
- * named fields, never passed on. A list, the details and the options describe the account that was asked about; a change runs on
- * the account `AccountWrite` names, the first one of a stack. Sensitive options alone are saved on every account of it.
+ * named fields. Claude's own words are passed on only where they are shown as Claude's: the details' text, a refusal's message,
+ * and what `removeMarketplace` says Claude uninstalled with it (`note`). A list, the details and the options describe the account
+ * that was asked about; a change runs on the account `AccountWrite` names, the first one of a stack. Sensitive options alone are
+ * saved on every account of it.
  */
 
 import os from "node:os";
@@ -22,6 +24,7 @@ import {
   type MarketplaceRow,
   type PluginAction,
   type PluginDetailsResponse,
+  type PluginElsewhere,
   type PluginInstallRequest,
   type PluginInstallResponse,
   type PluginOption,
@@ -103,6 +106,36 @@ const nameOf = (id: string): string => (id.lastIndexOf("@") > 0 ? id.slice(0, id
 const isBuiltIn = (id: string): boolean => marketplaceOf(id) === "builtin";
 
 const invalid = (message: string): ExtError => new ExtError("invalid", message);
+
+/**
+ * A command that changes something and was stopped before it answered (the time limit, a task that closed), or whose answer was
+ * too long to read: what it did is not known. `claude` may have made the change, so it is followed up as one that was made. A
+ * command that only reads says `unanswered` instead.
+ */
+class OutcomeUnknown extends ExtError {
+  constructor(message: string) {
+    super("ext-claude-failed", /may have been made/.test(message) ? message : `${message} The change may have been made: check before you try again.`);
+  }
+}
+
+/** `ClaudeCli.run`'s answers for a command whose end nobody saw. One that could not start did nothing. */
+function outcomeUnknown(res: CliResult): boolean {
+  if ((res as { unknown?: unknown }).unknown === true) return true;
+  if (res.exitCode === -1) return !res.message.startsWith("Claude Code could not be started");
+  return res.message.startsWith("Claude Code printed more than Agetor reads");
+}
+
+/**
+ * A question whose answer nobody saw: it changed nothing, so it says so and never that a change may have been made, which the
+ * message of a command stopped at its time limit says.
+ */
+function unanswered(res: CliResult): ExtError {
+  const said = res.message.replace(/\s*The change may have been made: check before you try again\.?/, "").trim();
+  return new ExtError("ext-claude-failed", `${said || "Claude Code did not answer."} Nothing was changed; try again.`);
+}
+
+/** The lines of a message after its first, which says what was asked: what else `claude` did, in its own words. */
+const linesAfterFirst = (message: string): string | undefined => str(message.split("\n").slice(1).join("\n").trim());
 const notUnderstood = (what: string): ExtError => new ExtError("ext-claude-failed", `Claude Code answered something Agetor does not understand when asked for ${what}.`);
 
 /** A value for the command line. One that starts with `-` would be read as an option, `--yes` among them. */
@@ -194,10 +227,13 @@ function marketplaceRow(r: Obj): MarketplaceRow | null {
   return { name, source: sourceText(r) ?? "", ...(Number.isNaN(updatedAt) ? {} : { updatedAt }), actions: ["update", "remove"] };
 }
 
-/** What a catalog or the list says about a plugin whose contents `claude` does not show. */
+/**
+ * What a catalog or the list says about a plugin whose contents `claude` does not show. Its description is the marketplace's
+ * own words and goes in a field of its own: put among these lines it would read as Agetor's account of what is inside.
+ */
 function describe(row: Obj, id: string): string {
   const version = row.version === "unknown" ? undefined : shown(row.version);
-  return [id, version && `Version: ${version}`, shown(row.category) && `Category: ${shown(row.category)}`, shown(row.description) ?? shown(row.summary)].filter(Boolean).join("\n");
+  return [id, version && `Version: ${version}`, shown(row.category) && `Category: ${shown(row.category)}`].filter(Boolean).join("\n");
 }
 
 const OPTION_TYPES: ReadonlySet<unknown> = new Set<PluginOption["type"]>(["string", "number", "boolean", "file", "directory"]);
@@ -307,9 +343,17 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     return folder;
   }
 
+  /** A command that changes something: one whose end nobody saw may have made its change (`OutcomeUnknown`). */
   async function must(harness: Harness, a: Parameters<ClaudeCli["run"]>[1], confirm?: { accepted?: string }): Promise<CliResult> {
     const res = await deps.cli.run(harness, a);
-    if (!res.ok) throw failure(res, confirm);
+    if (!res.ok) throw outcomeUnknown(res) ? new OutcomeUnknown(res.message) : failure(res, confirm);
+    return res;
+  }
+
+  /** A command that only reads. */
+  async function ask(harness: Harness, a: Parameters<ClaudeCli["run"]>[1]): Promise<CliResult> {
+    const res = await deps.cli.run(harness, a);
+    if (!res.ok) throw outcomeUnknown(res) ? unanswered(res) : failure(res);
     return res;
   }
 
@@ -317,21 +361,37 @@ export function makePlugins(deps: PluginsDeps): Plugins {
    * One change on the write account, then every session that has to catch up, then the duplicate check of every account the
    * change reaches: the mirror has copied it to the whole stack. `onOthers` gets the stack's other accounts in between, when
    * they have the copy and no session has been told yet. It must not throw.
+   *
+   * A command whose end nobody saw may have made the change: the mirror, the sessions and the duplicate check follow all the
+   * same, and then the answer is the error that says so. `onOthers` is left out then: what the first account took is not known.
+   * `leftOut` then gives what that error adds about the stack's other accounts, when there are any.
+   * `unchanged`: the command said it changed nothing, so nobody has anything to catch up on.
    */
   async function change<T>(
     scope: ExtScope,
     fn: (harness: Harness, place: Place) => Promise<T>,
     onOthers?: (others: string[], place: Place) => Promise<void>,
+    unchanged?: (value: T) => boolean,
+    leftOut?: (others: string[]) => Promise<string | undefined>,
   ): Promise<{ value: T; result: ExtChangeResult }> {
     const place = await placeOf(scope);
     const accounts = new Set([place.harness.id]);
     let others: string[] = [];
+    const seen: { unknown: OutcomeUnknown | null } = { unknown: null };
     const value = await deps.accountWrite(place.harness.id, async (ctx) => {
       for (const id of [ctx.writeAccount, ...ctx.members]) accounts.add(id);
       others = [...new Set(ctx.members)].filter((id) => id !== ctx.writeAccount);
-      return fn(ctx.writeAccount === place.harness.id ? place.harness : await account(ctx.writeAccount), place);
+      try {
+        return await fn(ctx.writeAccount === place.harness.id ? place.harness : await account(ctx.writeAccount), place);
+      } catch (e) {
+        if (!(e instanceof OutcomeUnknown)) throw e;
+        seen.unknown = e;
+        return undefined as T;
+      }
     });
-    if (others.length > 0) await onOthers?.(others, place);
+    const { unknown } = seen;
+    if (unknown === null && unchanged?.(value)) return { value, result: { ok: true, waiting: 0, held: false, changed: false } };
+    if (unknown === null && others.length > 0) await onOthers?.(others, place);
     const acting = place.task === null ? undefined : deps.sessions.live().find((s) => s.taskId === place.task!.id);
     let after = { waiting: 0, held: false };
     try {
@@ -342,35 +402,43 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       after = { waiting: 1, held: false };
     }
     for (const id of accounts) deps.census.scheduleRefresh(id);
+    if (unknown !== null) {
+      const note = others.length > 0 ? await leftOut?.(others) : undefined;
+      throw note === undefined ? unknown : new OutcomeUnknown(`${unknown.message} ${note}`);
+    }
     return { value, result: { ok: true, waiting: after.waiting, held: after.held } };
   }
 
   async function catalog(harness: Harness, cwd: string): Promise<{ installed: Obj[]; available: Obj[] }> {
-    const { json } = await must(harness, { args: ["plugin", "list", "--json", "--available"], cwd });
+    const { json } = await ask(harness, { args: ["plugin", "list", "--json", "--available"], cwd });
     if (!isObj(json) || !Array.isArray(json.installed) || !Array.isArray(json.available)) throw notUnderstood("the plugins");
     return { installed: rows(json.installed), available: rows(json.available) };
   }
 
   async function marketplaces(harness: Harness, cwd: string): Promise<Obj[]> {
-    const { json } = await must(harness, { args: ["plugin", "marketplace", "list", "--json"], cwd });
+    const { json } = await ask(harness, { args: ["plugin", "marketplace", "list", "--json"], cwd });
     if (!Array.isArray(json)) throw notUnderstood("the marketplaces");
     return rows(json);
   }
 
   /**
-   * Without what is installed for another repository than the one in `cwd` (null: for any): `claude` lists those too, and no
-   * action on them would work from here.
+   * What is installed for the repository in `cwd` (null: for none) or for every one, and apart, what is installed for another
+   * repository only: `claude` lists those too, and no action on them would work from here, but removing their marketplace takes
+   * them along.
    */
-  async function installedHere(list: Obj[], cwd: string | null): Promise<Obj[]> {
+  async function installedHere(list: Obj[], cwd: string | null): Promise<{ here: Obj[]; elsewhere: Obj[] }> {
     const ofRepository = (r: Obj): boolean => r.scope === "local" || r.scope === "project";
-    if (cwd === null || !list.some(ofRepository)) return list.filter((r) => !ofRepository(r));
-    const roots = await deps.configRead.resolveRepoRoots(cwd);
-    const here = [cwd, ...(roots === null ? [] : [roots.top, roots.main])];
-    return list.filter((r) => !ofRepository(r) || typeof r.projectPath !== "string" || here.some((p) => samePath(p, r.projectPath as string)));
+    let isHere = (r: Obj): boolean => !ofRepository(r);
+    if (cwd !== null && list.some(ofRepository)) {
+      const roots = await deps.configRead.resolveRepoRoots(cwd);
+      const folders = [cwd, ...(roots === null ? [] : [roots.top, roots.main])];
+      isHere = (r) => !ofRepository(r) || typeof r.projectPath !== "string" || folders.some((p) => samePath(p, r.projectPath as string));
+    }
+    return { here: list.filter(isHere), elsewhere: list.filter((r) => !isHere(r)) };
   }
 
   async function readOptions(harness: Harness, id: string, cwd: string): Promise<PluginOption[]> {
-    const { json } = await must(harness, { args: ["plugin", "configure", id, "--json"], cwd });
+    const { json } = await ask(harness, { args: ["plugin", "configure", id, "--json"], cwd });
     if (!isObj(json) || !isObj(json.schema) || !Array.isArray(json.configured)) throw notUnderstood("the plugin's options");
     const configured: unknown[] = json.configured;
     const inputs = isObj(json.inputs) ? json.inputs : {};
@@ -387,7 +455,10 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     });
     if (res.ok) return;
     // `run` leaves a short plain word in its message even when it is a secret.
-    if (secrets.some((s) => res.message.includes(s.trim()))) throw new ExtError("ext-claude-failed", "Claude Code did not take these values. Its message is not shown because it repeats a secret one.");
+    const repeats = secrets.some((s) => res.message.includes(s.trim()));
+    // Stopped before it answered, the values may be saved: the change is then followed up as one that was made.
+    if (outcomeUnknown(res)) throw new OutcomeUnknown(repeats ? "Claude Code did not say whether it took these values." : res.message);
+    if (repeats) throw new ExtError("ext-claude-failed", "Claude Code did not take these values. Its message is not shown because it repeats a secret one.");
     throw failure(res);
   }
 
@@ -401,8 +472,16 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     const accepted = body.acceptCommand === undefined ? undefined : argument(body.acceptCommand, "The confirmed command");
     const args = ["plugin", command, id, "--scope", at, "--json", ...(accepted === undefined ? [] : ["--accept-command", accepted])];
     const confirm = command === "update" ? { accepted } : undefined;
-    const { result } = await change(scope, async (harness, place) => must(harness, { args, cwd: await changeFolder(place, at) }, confirm));
-    return result;
+    // An update says whether there was something newer. Any other answer leaves that unknown, and the change counts as made.
+    const outcome = (res: CliResult): unknown => (isObj(res.json) ? res.json.updateOutcome : undefined);
+    const { value, result } = await change(
+      scope,
+      async (harness, place) => must(harness, { args, cwd: await changeFolder(place, at) }, confirm),
+      undefined,
+      // `claude` 2.1.352 says `already_up_to_date`; the stub says `up_to_date`.
+      (res) => command === "update" && (outcome(res) === "already_up_to_date" || outcome(res) === "up_to_date"),
+    );
+    return command === "update" && outcome(value) === "updated" ? { ...result, changed: true } : result;
   }
 
   return {
@@ -410,12 +489,18 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const place = await placeOf(scope);
       const cwd = await readFolder(place);
       const [plugins, markets] = await Promise.all([catalog(place.harness, cwd), marketplaces(place.harness, cwd)]);
-      const installed = await installedHere(plugins.installed, cwd === place.cwd ? cwd : null);
+      const { here, elsewhere } = await installedHere(plugins.installed, cwd === place.cwd ? cwd : null);
       return {
         context: { ...place.context, answeredBy: "files" },
-        installed: installed.flatMap((r) => (str(r.id) === undefined ? [] : [pluginRow(r, r.id as string)])),
+        installed: here.flatMap((r) => (str(r.id) === undefined ? [] : [pluginRow(r, r.id as string)])),
         available: plugins.available.flatMap((r) => availableRow(r) ?? []),
         marketplaces: markets.flatMap((r) => marketplaceRow(r) ?? []),
+        elsewhere: elsewhere.flatMap((r): PluginElsewhere[] => {
+          const id = str(r.id);
+          if (id === undefined) return [];
+          // A repository's install with no folder still belongs to one; which one is not known.
+          return [{ id, marketplace: marketplaceOf(id), scope: r.scope as ExtConfigScope, folder: shown(r.projectPath) ?? "" }];
+        }),
       };
     },
 
@@ -432,12 +517,19 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const offered = plugins.available.find((r) => r.pluginId === id);
       const row = offered ?? plugins.installed.find((r) => r.id === id);
       // Claude may show the contents of an installed plugin only, and of no built-in one: then what the catalog says.
-      if (!told.ok && row === undefined) throw failure(told);
+      if (!told.ok && row === undefined) throw outcomeUnknown(told) ? unanswered(told) : failure(told);
       const market = markets.find((r) => r.name === marketplaceOf(id));
       const from = market === undefined ? null : sourceText(market);
       const own = isObj(offered?.source) ? sourceText(offered.source) : shown(offered?.source);
       const source = isBuiltIn(id) ? "Built in" : isObj(offered?.source) ? own : own && from ? `${from} (${own})` : from;
-      return { id, text: (told.ok && (told.text || told.message)) || (row ? describe(row, id) : id), source: source ?? null };
+      const description = row === undefined ? undefined : (shown(row.description) ?? shown(row.summary));
+      const answer: PluginDetailsResponse = {
+        id,
+        text: (told.ok && (told.text || told.message)) || (row ? describe(row, id) : id),
+        source: source ?? null,
+        ...(description === undefined ? {} : { description }),
+      };
+      return answer;
     },
 
     async install(scope, body) {
@@ -474,18 +566,31 @@ export function makePlugins(deps: PluginsDeps): Plugins {
 
     async setOptions(scope, plugin, body) {
       const id = argument(plugin, "The plugin");
-      if (!isObj(body.values) || Object.keys(body.values).length === 0) throw invalid("There is no option to change.");
-      const values = Object.entries(body.values).map(([key, value]): [string, string] => [key, optionText(key, value)]);
+      const given = isObj(body) && body.values !== undefined ? body.values : {};
+      const clear: unknown = isObj(body) ? (body.clear ?? []) : [];
+      if (!isObj(given)) throw invalid("The values must be an object of options.");
+      if (!Array.isArray(clear) || !clear.every((k): k is string => typeof k === "string")) throw invalid("clear must be a list of option names.");
+      const keyText = (k: string): string => `"${cutTo(stripControls(k, false), 64)}"`;
+      const both = clear.filter((key) => Object.hasOwn(given, key));
+      if (both.length > 0) throw invalid(`An option cannot be set and cleared at once: ${both.map(keyText).join(", ")}.`);
+      // Claude keeps an option left out as it is: a cleared one is sent as an empty value, which it stores in its place.
+      const values = [
+        ...Object.entries(given).map(([key, value]): [string, string] => [key, optionText(key, value)]),
+        ...[...new Set(clear)].map((key): [string, string] => [key, ""]),
+      ];
+      if (values.length === 0) throw invalid("There is no option to change.");
       let sensitive: [string, string][] = [];
       let secrets: string[] = [];
       let notSaved: NonNullable<PluginOptionsSaveResponse["notSaved"]> = [];
+      let stillNeeded: string[] = [];
       const onFirst = async (harness: Harness, place: Place): Promise<void> => {
         const cwd = await readFolder(place);
         const options = await readOptions(harness, id, cwd);
         const unknown = values.map(([key]) => key).filter((key) => !options.some((o) => o.key === key));
-        if (unknown.length > 0) throw invalid(`${id} has no option ${unknown.map((k) => `"${cutTo(stripControls(k, false), 64)}"`).join(", ")}.`);
+        if (unknown.length > 0) throw invalid(`${id} has no option ${unknown.map(keyText).join(", ")}.`);
         sensitive = values.filter(([key]) => options.some((o) => o.key === key && o.sensitive));
         secrets = sensitive.map(([, value]) => value).filter((value) => value !== "");
+        stillNeeded = options.filter((o) => o.required && clear.includes(o.key)).map((o) => o.label);
         await saveOptions(harness, id, cwd, values, secrets);
       };
       // Claude keeps a sensitive value in the account's own secure storage, which the mirror never copies: a cleared one too.
@@ -507,8 +612,20 @@ export function makePlugins(deps: PluginsDeps): Plugins {
         );
         notSaved = answers.flat();
       };
-      const { result } = await change(scope, onFirst, onOthers);
-      return { ...result, ...(notSaved.length === 0 ? {} : { notSaved }) };
+      // Not seen to end, the save is not made on the other accounts: they would then hold values the first may not have.
+      const leftOut = async (others: string[]): Promise<string | undefined> => {
+        if (sensitive.length === 0) return undefined;
+        const labels = await Promise.all(others.map(async (harnessId) => (await deps.getHarness(harnessId).catch(() => null))?.label ?? harnessId));
+        const named = `The stack's other accounts (${labels.join(", ")})`;
+        return secrets.length > 0
+          ? `${named} were not given the secret values. Save them again to give them these values.`
+          : `${named} still have the secret values you cleared. Clear them again to clear them there too.`;
+      };
+      const { result } = await change(scope, onFirst, onOthers, undefined, leftOut);
+      const note = stillNeeded.length === 0
+        ? undefined
+        : `${id} needs ${stillNeeded.map((l) => `"${l}"`).join(", ")} to work. Set ${stillNeeded.length === 1 ? "it" : "them"} again before you use it.`;
+      return { ...result, ...(notSaved.length === 0 ? {} : { notSaved }), ...(note === undefined ? {} : { note }) };
     },
 
     async addMarketplace(scope, body) {
@@ -525,12 +642,17 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const name = argument(marketplace, "The marketplace");
       // Claude takes it out of the settings it sees from the working folder. From another one than the repository that declares
       // it, the answer is "ok" and the declaration stays.
-      const { value: everywhere, result } = await change(scope, async (harness, place) => {
+      const { value, result } = await change(scope, async (harness, place) => {
         const cwd = await readFolder(place);
-        await must(harness, { args: ["plugin", "marketplace", "remove", name, "--json"], cwd });
-        return cwd === place.cwd;
+        const { message } = await must(harness, { args: ["plugin", "marketplace", "remove", name, "--json"], cwd });
+        return { everywhere: cwd === place.cwd, said: linesAfterFirst(message) };
       });
-      return everywhere ? result : { ...result, note: "A repository that declares this marketplace in its own settings still does. Remove it there from a task in that repository." };
+      // What Claude says it also did (the plugins it uninstalled with it, wherever they were installed) is passed on as it said it.
+      const notes = [
+        value.said,
+        value.everywhere ? undefined : "A repository that declares this marketplace in its own settings still does. Remove it there from a task in that repository.",
+      ].filter((n): n is string => n !== undefined);
+      return notes.length === 0 ? result : { ...result, note: notes.join("\n\n") };
     },
 
     async updateMarketplace(scope, marketplace) {

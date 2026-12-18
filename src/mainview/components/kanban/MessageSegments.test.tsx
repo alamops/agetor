@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { __forTest, getClaudeExtState } from "../../lib/claude-ext-store.ts";
-import { OpenManagerButton, managerCommandLines } from "./MessageSegments.tsx";
+import { OpenManagerButton, managerCommandLines, slashCommandWord } from "./MessageSegments.tsx";
 import { UserMessageBlock } from "./RunPanel.tsx";
 
 const user = (data: string) => ({ stream: "user", data });
@@ -37,8 +37,37 @@ describe("managerCommandLines", () => {
     expect(managerCommandLines([output("/model isn't available")]).size).toBe(0);
   });
 
+  test("a sentence that starts with a command was a message, and what answered it gets nothing either", () => {
+    expect(managerCommandLines([user("/login keeps failing, can you look at why?"), output("/login isn't available in this environment.")]).size).toBe(0);
+    expect(managerCommandLines([xml("mcp", "servers will not start since the update"), output("/mcp isn't available in this environment.")]).size).toBe(0);
+  });
+
+  test("a command of the person's own with a manager command's name was theirs, and so was its answer", () => {
+    const own = new Set(["/mcp"]);
+    expect(managerCommandLines([user("/mcp"), output("Listed 3 servers."), xml("mcp", "reconnect docs"), output("/mcp isn't available")], own).size).toBe(0);
+    expect([...managerCommandLines([user("/mcp"), user("/hooks"), output("no")], own)]).toEqual([[1, "/hooks"], [2, "/hooks"]]);
+    expect(managerCommandLines([output("/mcp isn't available in this environment.")], own).size).toBe(0);
+  });
+
   test("a command that was sent with files was a message", () => {
     expect(managerCommandLines([user("/mcp\n\nReferenced files/folders:\n- /tmp/a.txt")]).size).toBe(0);
+  });
+
+  test("a claude.ai connector's name of several words: a known one gets the action, a sentence after claude.ai does not", () => {
+    const known = (name: string) => name === "claude.ai Example Drive";
+    const turns = [xml("mcp", "reconnect claude.ai Example Drive"), output("/mcp isn't available in this environment."), xml("mcp", "reconnect claude.ai broken")];
+    expect([...managerCommandLines(turns, undefined, known)]).toEqual([
+      [0, "/mcp reconnect claude.ai Example Drive"],
+      [1, "/mcp reconnect claude.ai Example Drive"],
+    ]);
+    // Any name, as before a list was read: both may be connectors.
+    expect([...managerCommandLines(turns, undefined, () => true).keys()]).toEqual([0, 1, 2]);
+  });
+});
+
+describe("slashCommandWord", () => {
+  test("the command ends at any blank, so a tab or two spaces after it do not hide whose it is", () => {
+    for (const line of ["/mcp", "/mcp reconnect docs", "/mcp\treconnect docs", "/mcp  reconnect docs", " /mcp\u00a0x"]) expect(slashCommandWord(line)).toBe("/mcp");
   });
 });
 
@@ -49,6 +78,11 @@ describe("the Open action", () => {
     expect(getClaudeExtState().open).toEqual({ scope: { task: "t1" }, tab: "servers", intent: { kind: "focus", focus: "docs" } });
     (OpenManagerButton({ taskId: "t1", command: "/reload-plugins" }).props as { onClick: () => void }).onClick();
     expect(getClaudeExtState().open).toEqual({ scope: { task: "t1" }, tab: "plugins", intent: null });
+  });
+
+  test("opens a claude.ai connector's row whose name has several words", () => {
+    (OpenManagerButton({ taskId: "t1", command: "/mcp reconnect claude.ai Example Drive" }).props as { onClick: () => void }).onClick();
+    expect(getClaudeExtState().open).toEqual({ scope: { task: "t1" }, tab: "servers", intent: { kind: "focus", focus: "claude.ai Example Drive" } });
   });
 
   test("is on the command chip and on the command output, only when the turn is one", () => {

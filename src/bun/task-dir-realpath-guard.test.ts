@@ -25,6 +25,7 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
       'ra=$(/bin/realpath -- "$abs" 2>/dev/null && echo x) || { echo N; continue; }',
       'rc=$(/bin/realpath -- "$1" 2>/dev/null && echo x) || { echo N; exit 0; }',
       "return realpathSync.native(p);",
+      "real = realpathSync.native(folder);",
     ],
   },
   "src/bun/project-files.ts": {
@@ -38,6 +39,20 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
   "src/bun/claude-trust.ts": {
     why: "folderRealPath resolves in-process on Windows only, which has no protected folders; everywhere else a child does it",
     sites: ['import { realpathSync } from "node:fs";', "return realpathSync.native(dir);"],
+  },
+  "src/bun/claude-ext/settings-files.ts": {
+    why: "resolves only Claude accounts' own settings folders in-process (~/.claude, the config folders under the data directory); every task path goes through taskDirRealpath, which its dependencies name",
+    sites: [
+      'import { chmodSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";',
+      "return realpathSync.native(abs);",
+      "realpath(p: string): Promise<string | null>;",
+      "realpath: taskDirRealpath,",
+      "const [realMain, realCwd, realHome] = await Promise.all([deps.realpath(roots.main), deps.realpath(cwd), deps.realpath(deps.platform.home)]);",
+    ],
+  },
+  "src/bun/claude-ext/config-read.ts": {
+    why: "passes taskDirRealpath, the disclaimed resolver, to settingsFoldersOf under the name its dependencies use",
+    sites: ["realpath: deps.taskDirRealpath,"],
   },
   "src/bun/claude-ext/claude-cli.ts": {
     why: "resolves the worktrees folder itself, the core's own under the data directory, so that a worktree has one key; nothing below it",

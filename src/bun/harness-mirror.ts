@@ -151,6 +151,13 @@ import { dataDir, harnesses } from "./db-async.ts";
 export interface MirrorResult {
   copied: string[];
   warnings: string[];
+  /**
+   * What the run did not bring to a backup: the allowlist entry or merged file (`settings.json`, `skills`), a path inside an
+   * entry (`skills/x`), one key of a merged file ({@link leftOutKey}: `settings.json:env.FOO`, a key the backup edited that the
+   * primary no longer has), or null for the whole account (refused). Warnings that only say what the mirror never copies (a
+   * credential, safe mode's skips) are not in it, nor is a backup that shares the primary's config folder: it has every file.
+   */
+  leftOut?: { harnessId: string; rel: string | null }[];
 }
 
 export interface MirrorOptions {
@@ -248,12 +255,14 @@ export async function mirrorStack(
     dry: false,
     copyLimits: opts.copyLimits,
   });
-  if (run.fatal) return { copied, warnings: [run.fatal] };
+  if (run.fatal) return { copied, warnings: [run.fatal], leftOut: targetIds.map((t) => ({ harnessId: t.id, rel: null })) };
+  const leftOut: { harnessId: string; rel: string | null }[] = [];
   for (const one of run.results) {
     copied.push(...one.copied.map((p) => `${one.harnessId}:${p}`));
     warnings.push(...one.warnings.map((w) => `${one.label}: ${w}`));
+    leftOut.push(...(one.missed ?? [null]).map((rel) => ({ harnessId: one.harnessId, rel })));
   }
-  return { copied, warnings };
+  return { copied, warnings, leftOut };
 }
 
 /**
@@ -291,6 +300,54 @@ export async function previewMirror(
   return { plans, overwrites };
 }
 
+/**
+ * A value one backup has of its own that the next mirror would replace by the primary's: not one the mirror wrote there (its
+ * provenance) and the account left alone. `key` is the merged key (`permissions`, `env.FOO`, `mcpServers.x`); `own` the backup's
+ * value, `next` what the merge would write, `before` the primary's value before the gate's `edit` (null: it had none).
+ */
+export interface MirrorReplacement {
+  harnessId: string;
+  label: string;
+  file: string;
+  key: string;
+  own: unknown;
+  next: unknown;
+  before: { value: unknown } | null;
+}
+
+/** The merged files {@link mirrorReplacements} looks at: the settings a change of Claude's configuration makes. */
+const GATED_FILES: readonly string[] = ["settings.json", ".claude.json"];
+
+interface MirrorGate {
+  /** A change about to be made to the primary's file, applied to a copy of what it holds; null leaves it as it is. */
+  edit?: Partial<Record<string, (doc: Record<string, unknown>) => Record<string, unknown> | null>>;
+  found: MirrorReplacement[];
+}
+
+/**
+ * What the next {@link mirrorStack} of `stack` would replace on its backups that they have of their own, in the merged settings
+ * files, with `edit` applied to the primary's first. The same decisions as a real run, made dry: an account the mirror would
+ * refuse, or a file it would leave alone, replaces nothing. It reads only, and waits in no account's queue, so it may be called
+ * while the primary's lock is held. Throws when a file could not be judged.
+ */
+export async function mirrorReplacements(
+  stack: HarnessStack,
+  opts: { edit?: MirrorGate["edit"] } = {},
+): Promise<MirrorReplacement[]> {
+  const [primary, ...rest] = stack.members;
+  if (!primary || rest.length === 0) return [];
+  const gate: MirrorGate = { edit: opts.edit, found: [] };
+  const run = await runMirror({
+    primaryId: primary.harnessId,
+    targets: rest.filter((m) => m.harnessId !== primary.harnessId).map((m) => ({ id: m.harnessId, label: m.label })),
+    safe: stack.mirrorMode === "safe",
+    stackId: stack.id,
+    dry: true,
+    gate,
+  });
+  return run.fatal ? [] : gate.found;
+}
+
 interface MirrorRunInput {
   primaryId: string;
   targets: Array<{ id: string; label: string }>;
@@ -299,12 +356,16 @@ interface MirrorRunInput {
   dry: boolean;
   copyLimits?: MirrorOptions["copyLimits"];
   expectKind?: HarnessStackKind;
+  /** {@link mirrorReplacements}: a dry run of the merged settings files only, outside the accounts' queues. */
+  gate?: MirrorGate;
 }
 
 interface OneResult extends MirrorResult {
   harnessId: string;
   label: string;
   plan: MirrorPlan;
+  /** `MirrorResult.leftOut` of this account; undefined when the whole account was left out. */
+  missed?: (string | null)[];
   /** The run drops (a preview: would drop) records or saved originals of a
    *  folder this account no longer resolves to. */
   dropsRecords?: boolean;
@@ -333,13 +394,15 @@ async function runMirror(input: MirrorRunInput): Promise<{ results: OneResult[];
     if (target.id === primary.id) continue;
     const label = target.label;
     try {
-      const one = await serializeForDestination(target.id, () =>
-        mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId));
+      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate);
+      // The gate only reads, and must not wait in a backup's queue while the caller holds the first account's.
+      const one = input.gate ? await run() : await serializeForDestination(target.id, run);
       results.push({ ...one, harnessId: target.id, label });
     } catch (err) {
       const plan = emptyPlan(target.id, label);
       const message = `mirror failed — ${err instanceof Error ? err.message : String(err)}`;
       plan.warnings.push(message);
+      if (input.gate) throw err;
       results.push({ copied: [], warnings: [message], harnessId: target.id, label, plan });
     }
   }
@@ -545,6 +608,9 @@ interface MirrorCtx {
   lastYield: number;
   /** The destination account was deleted while this run was in flight. */
   gone?: boolean;
+  /** Entries and merged files this run did not bring over ({@link MirrorResult.leftOut}). */
+  missed: Set<string>;
+  gate?: MirrorGate;
 }
 
 const rowId = (p: string, key: string) => `${p}\u0000${key}`;
@@ -611,6 +677,17 @@ async function dropRow(ctx: MirrorCtx, p: string, key = "", purge = false): Prom
 function warn(ctx: MirrorCtx, message: string): void {
   ctx.warnings.push(message);
   ctx.plan.warnings.push(message);
+}
+
+/** How {@link MirrorResult.leftOut} names one key of a merged file the run did not bring over, apart from the file itself. */
+export function leftOutKey(file: string, key: string): string {
+  return `${file}:${key}`;
+}
+
+/** A warning about something this run did not bring to the backup: `rel` is left out ({@link MirrorResult.leftOut}). */
+function miss(ctx: MirrorCtx, rel: string, message: string): void {
+  ctx.missed.add(rel);
+  warn(ctx, message);
 }
 
 async function tick(ctx: MirrorCtx): Promise<void> {
@@ -692,7 +769,8 @@ async function mirrorOne(
   copyLimits: MirrorOptions["copyLimits"],
   dry: boolean,
   stackId: string | null,
-): Promise<MirrorResult & { plan: MirrorPlan; dropsRecords?: boolean }> {
+  gate?: MirrorGate,
+): Promise<MirrorResult & { plan: MirrorPlan; dropsRecords?: boolean; missed?: (string | null)[] }> {
   const plan = emptyPlan(target.id, target.label);
   const fromRoot = mirrorRootFor(primary);
   const toRoot = mirrorRootFor(target);
@@ -718,7 +796,8 @@ async function mirrorOne(
   // realpath, not `path.resolve`: an account edited after the stack was saved
   // can alias another member's root through a symlink. Mirroring onto itself
   // would rewrite the primary's own files.
-  if (sameConfigRoot(fromRoot, toRoot)) return refuse("source and destination share a config directory");
+  // Nothing is left out of such an account: it reads the primary's own files.
+  if (sameConfigRoot(fromRoot, toRoot)) return { ...refuse("source and destination share a config directory"), missed: [] };
   // Roots a re-created symlink must never expose (see `linkTopLevelSymlinks`).
   const guard: LinkGuard = {
     kind,
@@ -828,6 +907,8 @@ async function mirrorOne(
     copied: [],
     warnings: [...plan.warnings],
     lastYield: Date.now(),
+    missed: new Set(),
+    gate,
   };
 
   // 1. Copy the allowlisted dirs/files verbatim FIRST, so the registry merge
@@ -835,21 +916,21 @@ async function mirrorOne(
   //    An incomplete payload plus a rewritten registry is worse than no
   //    registry: the CLI would resolve plugins to files that do not exist.
   const incompletePayloads = new Set<string>();
-  for (const rel of spec.copy) {
+  for (const rel of gate ? [] : spec.copy) {
     if (ctx.gone) break;
     try {
       await copyEntry(ctx, spec, rel, copyLimits, incompletePayloads);
     } catch (err) {
       if (ctx.gone) break;
-      warn(ctx, `${rel}: ${err instanceof Error ? err.message : String(err)}`);
+      miss(ctx, rel, `${rel}: ${err instanceof Error ? err.message : String(err)}`);
       incompletePayloads.add(rel);
     }
   }
 
-  await mirrorHoldPoint(target.id, "after-copy");
+  if (!gate) await mirrorHoldPoint(target.id, "after-copy");
 
   // 2. Merge the declared JSON/TOML files.
-  for (const rel of spec.merge) {
+  for (const rel of gate ? spec.merge.filter((r) => GATED_FILES.includes(r)) : spec.merge) {
     if (ctx.gone) break;
     try {
       assertNotCredentialPath(rel, kind);
@@ -858,7 +939,7 @@ async function mirrorOne(
       // the real home for the built-in account. `mergeClaudeJson` resolves and
       // validates its own parent.
       if (rel !== ".claude.json" && !isPlainAncestorPathUnder(fromRoot, path.join(fromRoot, rel))) {
-        warn(ctx, `${rel}: symlinked parent directory refused`);
+        miss(ctx, rel, `${rel}: symlinked parent directory refused`);
         continue;
       }
       if (rel === "settings.json") {
@@ -868,8 +949,9 @@ async function mirrorOne(
       } else if (rel === "plugins/installed_plugins.json" || rel === "plugins/known_marketplaces.json") {
         const payload = rel === "plugins/installed_plugins.json" ? "plugins/cache" : "plugins/marketplaces";
         if (incompletePayloads.has(payload)) {
-          warn(
+          miss(
             ctx,
+            rel,
             `${rel}: the ${payload} copy was incomplete — this account's registry was left untouched so it cannot point at missing files`,
           );
           continue;
@@ -879,7 +961,8 @@ async function mirrorOne(
         await mergeCodexConfig(ctx);
       }
     } catch (err) {
-      warn(ctx, `${rel}: ${err instanceof Error ? err.message : String(err)}`);
+      if (gate) throw err;
+      miss(ctx, rel, `${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -893,7 +976,7 @@ async function mirrorOne(
     }
   }
 
-  return { copied: ctx.copied, warnings: ctx.warnings, plan, dropsRecords };
+  return { copied: ctx.copied, warnings: ctx.warnings, plan, dropsRecords, missed: [...ctx.missed] };
 }
 
 /** An account's resolved folder(s) — the config root, plus the `.claude.json`
@@ -1071,7 +1154,7 @@ async function copyEntry(
   // (`plugins/` → outside the account) would hand back the target's
   // regular file. Refuse it before any stat/read.
   if (!isPlainAncestorPathUnder(ctx.fromRoot, from)) {
-    warn(ctx, `${rel}: symlinked parent directory refused`);
+    miss(ctx, rel, `${rel}: symlinked parent directory refused`);
     incompletePayloads.add(rel);
     return;
   }
@@ -1085,13 +1168,13 @@ async function copyEntry(
   }
   if (st.isSymbolicLink()) {
     if (!DOTFILE_ENTRIES.includes(rel)) {
-      warn(ctx, `${rel}: symlink refused`);
+      miss(ctx, rel, `${rel}: symlink refused`);
       incompletePayloads.add(rel);
       return;
     }
     const resolved = resolveDotfile(ctx, from, rel);
     if (!resolved.ok) {
-      warn(ctx, `${rel}: ${resolved.reason}`);
+      miss(ctx, rel, `${rel}: ${resolved.reason}`);
       incompletePayloads.add(rel);
       return;
     }
@@ -1102,7 +1185,7 @@ async function copyEntry(
   const toRel = rel;
   if (st.isDirectory()) {
     if (!isPlainDir(src)) {
-      warn(ctx, `${rel}: not a plain directory`);
+      miss(ctx, rel, `${rel}: not a plain directory`);
       incompletePayloads.add(rel);
       return;
     }
@@ -1135,18 +1218,18 @@ async function copyEntry(
       await tick(ctx);
     }
     for (const [reason, count] of reasons) {
-      warn(ctx, `${rel}: ${reason}${count > 1 ? ` (${count} files)` : ""}`);
+      miss(ctx, rel, `${rel}: ${reason}${count > 1 ? ` (${count} files)` : ""}`);
     }
     if (failures.length > 0) {
       incompletePayloads.add(rel);
-      for (const failure of failures.slice(0, MAX_LISTED_FAILURES)) warn(ctx, failure);
+      for (const failure of failures.slice(0, MAX_LISTED_FAILURES)) miss(ctx, rel, failure);
       if (failures.length > MAX_LISTED_FAILURES) {
-        warn(ctx, `${rel}: ${failures.length - MAX_LISTED_FAILURES} more files could not be copied`);
+        miss(ctx, rel, `${rel}: ${failures.length - MAX_LISTED_FAILURES} more files could not be copied`);
       }
     }
     if (tree.truncated) {
       incompletePayloads.add(rel);
-      warn(ctx, `${rel}: copy hit its size/entry budget — the copy on this account is incomplete`);
+      miss(ctx, rel, `${rel}: copy hit its size/entry budget — the copy on this account is incomplete`);
     }
     if (tree.unreadable.length > 0) {
       // Incomplete, but not truncated: deletion propagation still runs for the
@@ -1155,7 +1238,7 @@ async function copyEntry(
       incompletePayloads.add(rel);
       const listed = tree.unreadable.slice(0, MAX_LISTED_FAILURES).map((u) => `${rel}/${u.rel} (${u.code})`).join(", ");
       const more = tree.unreadable.length > MAX_LISTED_FAILURES ? ` and ${tree.unreadable.length - MAX_LISTED_FAILURES} more` : "";
-      warn(ctx, `${rel}: could not read ${listed}${more} — left as it is on this account; the rest of the entry was mirrored`);
+      miss(ctx, rel, `${rel}: could not read ${listed}${more} — left as it is on this account; the rest of the entry was mirrored`);
     }
     // Top-level symlinked skills/commands/agents are re-created as links
     // on the backup instead of being skipped (the walk never follows them).
@@ -1188,14 +1271,14 @@ async function copyEntry(
     }
   } else if (st.isFile()) {
     if (!isRegularFileNoFollow(src)) {
-      warn(ctx, `${rel}: not a regular file`);
+      miss(ctx, rel, `${rel}: not a regular file`);
       incompletePayloads.add(rel);
       return;
     }
     const result = await mirrorFile(ctx, rel, src, st);
-    if (result.reason) warn(ctx, `${rel}: ${result.reason}`);
+    if (result.reason) miss(ctx, rel, `${rel}: ${result.reason}`);
   } else {
-    warn(ctx, `${rel}: not a regular file or directory`);
+    miss(ctx, rel, `${rel}: not a regular file or directory`);
     incompletePayloads.add(rel);
   }
 }
@@ -1533,7 +1616,7 @@ async function removeOwnedFile(ctx: MirrorCtx, row: MirrorProvenanceRow): Promis
   }
   if (hash !== row.valueHash) {
     ctx.plan.kept.push(rel);
-    warn(ctx, `${rel}: edited on this account since the mirror wrote it — kept, no longer mirrored`);
+    miss(ctx, rel, `${rel}: edited on this account since the mirror wrote it — kept, no longer mirrored`);
     await dropRow(ctx, rel);
     return;
   }
@@ -1543,7 +1626,7 @@ async function removeOwnedFile(ctx: MirrorCtx, row: MirrorProvenanceRow): Promis
       unlinkSync(abs);
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        warn(ctx, `${rel}: could not remove — ${err instanceof Error ? err.message : String(err)}`);
+        miss(ctx, rel, `${rel}: could not remove — ${err instanceof Error ? err.message : String(err)}`);
         return;
       }
     }
@@ -1599,7 +1682,7 @@ async function removeOwnedLink(ctx: MirrorCtx, row: MirrorProvenanceRow): Promis
   }
   if (current !== row.valueHash) {
     ctx.plan.kept.push(rel);
-    warn(ctx, `${rel}: link changed on this account since the mirror wrote it — kept, no longer mirrored`);
+    miss(ctx, rel, `${rel}: link changed on this account since the mirror wrote it — kept, no longer mirrored`);
     await dropRow(ctx, rel);
     return;
   }
@@ -1778,26 +1861,26 @@ async function linkTopLevelSymlinks(
     const relPath = `${rel}/${name}`;
     const resolved = resolvePathLexically(src);
     if (resolved.protectedFolder) {
-      warn(ctx, `${relPath}: symlink points into the macOS-protected folder ~/${resolved.protectedFolder} — not linked`);
+      miss(ctx, relPath, `${relPath}: symlink points into the macOS-protected folder ~/${resolved.protectedFolder} — not linked`);
       continue;
     }
     if (resolved.error) {
-      warn(ctx, `${relPath}: symlink target could not be resolved (${resolved.error}) — not linked`);
+      miss(ctx, relPath, `${relPath}: symlink target could not be resolved (${resolved.error}) — not linked`);
       continue;
     }
     if (resolved.missing) {
-      warn(ctx, `${relPath}: symlink target is missing — not linked`);
+      miss(ctx, relPath, `${relPath}: symlink target is missing — not linked`);
       continue;
     }
     const target = resolved.path;
     if (isForbiddenLinkTarget(target, ctx.guard)) {
-      warn(ctx, `${relPath}: symlink points at account login or session data — not linked`);
+      miss(ctx, relPath, `${relPath}: symlink points at account login or session data — not linked`);
       continue;
     }
     const dest = path.join(to, name);
     try {
       if (destinationState(ctx.toRoot, to) === "unsafe") {
-        warn(ctx, `${relPath}: destination folder goes through a symlink — not linked`);
+        miss(ctx, relPath, `${relPath}: destination folder goes through a symlink — not linked`);
         continue;
       }
       const existing = destinationState(ctx.toRoot, dest) === "present" ? lstatOrNull(dest) : null;
@@ -1822,7 +1905,7 @@ async function linkTopLevelSymlinks(
         continue;
       }
       if (!existing.isSymbolicLink()) {
-        warn(ctx, `${relPath}: kept this account's own copy — not replaced by the primary's link`);
+        miss(ctx, relPath, `${relPath}: kept this account's own copy — not replaced by the primary's link`);
         continue;
       }
       const current = readlinkSync(dest);
@@ -1861,7 +1944,7 @@ async function linkTopLevelSymlinks(
       }
       await putRow(ctx, { scope: "link", path: relPath, key: "", valueHash: target, srcMtimeMs: null, srcSize: null, preexisted, backupRef });
     } catch (err) {
-      warn(ctx, `${relPath}: could not link — ${err instanceof Error ? err.message : String(err)}`);
+      miss(ctx, relPath, `${relPath}: could not link — ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return { handled };
@@ -2015,7 +2098,12 @@ async function loadMergeTexts(
   // {@link primaryDeletionPropagates}.
   let deleted = false;
   const srcSt = lstatOrNull(fromPath);
-  if (!srcSt) {
+  if (!srcSt && ctx.gate) {
+    // The change about to be made may create the file, and the gate never waits for an editor's save.
+    if (!ctx.gate.edit?.[rel] && !primaryDeletionPropagates(ctx, rel, fromBase, fromPath)) return null;
+    primaryText = opts.emptyText;
+    deleted = !ctx.gate.edit?.[rel];
+  } else if (!srcSt) {
     if (!primaryDeletionPropagates(ctx, rel, fromBase, fromPath)) return null;
     await mirrorHoldPoint(ctx.harnessId, "primary-deletion-recheck");
     // An editor that saves by renaming leaves the file absent for a moment:
@@ -2030,7 +2118,7 @@ async function loadMergeTexts(
     if (srcSt.isSymbolicLink() && opts.dotfile) {
       const resolved = resolveDotfile(ctx, fromPath, path.basename(fromPath));
       if (!resolved.ok) {
-        warn(ctx, `${rel}: primary file ${resolved.reason}`);
+        miss(ctx, rel, `${rel}: primary file ${resolved.reason}`);
         return null;
       }
       readPath = resolved.path;
@@ -2041,26 +2129,26 @@ async function loadMergeTexts(
     } else {
       // Gone between the lstat and the open (most likely mid-save) is left
       // for the next run, like an unreadable file.
-      if (!primaryRead.missing) warn(ctx, `${rel}: primary file could not be read safely — left alone (${primaryRead.reason})`);
+      if (!primaryRead.missing) miss(ctx, rel, `${rel}: primary file could not be read safely — left alone (${primaryRead.reason})`);
       return null;
     }
   }
   const state = destinationState(toBase, toPath);
   if (state === "unsafe") {
-    warn(ctx, `${rel}: backup file path goes through a symlinked directory — left alone`);
+    miss(ctx, rel, `${rel}: backup file path goes through a symlinked directory — left alone`);
     return null;
   }
   let backupText: string | null = null;
   if (state === "present") {
     const dstSt = lstatOrNull(toPath);
     if (dstSt?.isSymbolicLink()) {
-      warn(ctx, `${rel}: backup file is a symlink (a dotfile manager's?) — skipped, not replaced by a regular file`);
+      miss(ctx, rel, `${rel}: backup file is a symlink (a dotfile manager's?) — skipped, not replaced by a regular file`);
       return null;
     }
     const backupRead = readTextIfRegular(toPath, MAX_MIRROR_FILE_BYTES);
     if (!backupRead.ok) {
       if (!backupRead.missing) {
-        warn(ctx, `${rel}: backup file could not be read safely — left alone (${backupRead.reason})`);
+        miss(ctx, rel, `${rel}: backup file could not be read safely — left alone (${backupRead.reason})`);
         return null;
       }
     } else {
@@ -2118,8 +2206,10 @@ interface JsonEntry {
 interface JsonMerge {
   rel: string;
   texts: MergeTexts;
-  /** The primary as read. */
+  /** The primary as read, or as the gate's `edit` makes it. */
   raw: Record<string, unknown>;
+  /** {@link MirrorGate}: the primary as read, before `edit`. */
+  before?: Record<string, unknown>;
   /** The primary after the strippers: what may be imported. */
   filtered: Record<string, unknown>;
   backup: Record<string, unknown>;
@@ -2173,6 +2263,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     upserts.push({
       key: entry.key, valueHash: nextHash, hasOld: old.found, oldValue: old.value,
       oldHash: old.found ? hashValue(old.value) : undefined,
+      ...(ctx.gate ? { value: next.value, before: getEntry(m.before ?? m.raw, entry) } : {}),
     });
   }
   const removals: string[] = [];
@@ -2195,7 +2286,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
       }
       if (hashValue(current.value) !== row.valueHash) {
         ctx.plan.kept.push(`${rel}:${row.key}`);
-        warn(ctx, `${rel}: ${row.key} was edited on this account since the mirror wrote it — kept, no longer mirrored`);
+        miss(ctx, leftOutKey(rel, row.key), `${rel}: ${row.key} was edited on this account since the mirror wrote it — kept, no longer mirrored`);
         drops.push(row.key);
         continue;
       }
@@ -2239,6 +2330,9 @@ interface KeyUpsert {
   oldValue?: unknown;
   /** Hash of `oldValue` in the same canonical form rows use. */
   oldHash?: string;
+  /** {@link MirrorGate} only: the value the merge writes, and the primary's before the gate's `edit`. */
+  value?: unknown;
+  before?: { found: boolean; value?: unknown };
 }
 
 /** A key whose value is already right but whose row is stale (a crash left
@@ -2294,6 +2388,13 @@ async function commitMerged(ctx: MirrorCtx, c: MergedCommit): Promise<void> {
     preexistedOf.set(u.key, preexisted);
     ctx.plan.keys.push({ file: c.rel, key: u.key, action: u.hasOld ? "update" : "add" });
     const needsBackup = u.hasOld && (!row || edited || (preexisted && !row.backupRef));
+    // The account's own value: not one the mirror wrote and the account left as it was.
+    if (ctx.gate && u.hasOld && (!row || edited)) {
+      ctx.gate.found.push({
+        harnessId: ctx.harnessId, label: ctx.plan.label, file: c.rel, key: u.key,
+        own: u.oldValue, next: u.value, before: u.before?.found ? { value: u.before.value } : null,
+      });
+    }
     if (needsBackup) {
       ctx.plan.backups.push(`${c.rel}:${u.key}`);
       pending.push({ key: u.key, oldValue: u.oldValue, oldHash: u.oldHash ?? null });
@@ -2413,15 +2514,29 @@ const SETTINGS_NAMED_CONTAINERS: readonly string[] = [
  *  `env`, `mcpServers`, `enabledPlugins`, `extraKnownMarketplaces` and
  *  `skillOverrides` entries replace (and are owned, so a primary removal
  *  propagates) per name. */
+const settingsEntries = (doc: Record<string, unknown>): JsonEntry[] => enumerateNamed(doc, SETTINGS_NAMED_CONTAINERS, true);
+
+/** The keys of `settings.json`, as the mirror owns and names them (`permissions`, `env.FOO`), whose value `after` changed. */
+export function changedSettingsKeys(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
+  const entries = new Map([...settingsEntries(before), ...settingsEntries(after)].map((e) => [e.key, e] as const));
+  const valueIn = (doc: Record<string, unknown>, entry: JsonEntry): string | null => {
+    const at = getEntry(doc, entry);
+    return at.found ? canonicalJson(at.value) : null;
+  };
+  return [...entries.values()].filter((e) => valueIn(before, e) !== valueIn(after, e)).map((e) => e.key);
+}
+
 async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
   const rel = "settings.json";
   const toPath = path.join(ctx.toRoot, rel);
   const texts = await loadMergeTexts(ctx, rel, path.join(ctx.fromRoot, rel), ctx.toRoot, toPath, { dotfile: true, emptyText: "{}" });
   if (!texts) return;
-  const raw = parseJsonObject(texts.primaryText);
+  const read = parseJsonObject(texts.primaryText);
   const backup = parseJsonObject(texts.backupText ?? "{}");
-  if (!raw) return void warn(ctx, "settings.json: primary file is not a JSON object — left alone");
-  if (!backup) return void warn(ctx, "settings.json: backup file is not a JSON object — left alone");
+  if (!read) return void miss(ctx, "settings.json", "settings.json: primary file is not a JSON object — left alone");
+  if (!backup) return void miss(ctx, "settings.json", "settings.json: backup file is not a JSON object — left alone");
+  const edit = ctx.gate?.edit?.[rel];
+  const raw = edit ? (edit(cloneJson(read)) ?? read) : read;
 
   await splitWholeKeyRow(ctx, rel, "skillOverrides", backup);
 
@@ -2490,6 +2605,7 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
     rel,
     texts,
     raw,
+    before: read,
     filtered,
     backup,
     mergeDoc: (f, b) => {
@@ -2504,7 +2620,7 @@ async function mergeClaudeSettings(ctx: MirrorCtx): Promise<void> {
       }
       return merged;
     },
-    enumerate: (doc) => enumerateNamed(doc, SETTINGS_NAMED_CONTAINERS, true),
+    enumerate: settingsEntries,
     excluded: (key) => {
       const top = key.split(".")[0]!;
       if (isMirrorNeverImportedSettingsKey(top)) return true;
@@ -2592,14 +2708,14 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
   // folder it points at.
   if (sameConfigRoot(fromBase, toBase)) return;
   if (!isPlainAncestorPathUnder(fromBase, fromPath)) {
-    return void warn(ctx, ".claude.json: symlinked parent directory refused — left alone");
+    return void miss(ctx, ".claude.json", ".claude.json: symlinked parent directory refused — left alone");
   }
   const texts = await loadMergeTexts(ctx, rel, fromPath, toBase, toPath, { dotfile: true, emptyText: "{}", fromBase });
   if (!texts) return;
   const raw = parseJsonObject(texts.primaryText);
   const backup = parseJsonObject(texts.backupText ?? "{}");
-  if (!raw) return void warn(ctx, ".claude.json: primary file is not a JSON object — left alone");
-  if (!backup) return void warn(ctx, ".claude.json: backup file is not a JSON object — left alone");
+  if (!raw) return void miss(ctx, ".claude.json", ".claude.json: primary file is not a JSON object — left alone");
+  if (!backup) return void miss(ctx, ".claude.json", ".claude.json: backup file is not a JSON object — left alone");
   const filtered = claudeJsonOwned(raw);
   await mergeJsonDoc(ctx, {
     rel,
@@ -2650,11 +2766,14 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
  * original saved for one goes: the switch is the stack's now, so Restore
  * removes it.
  *
- * Call it after the switch is on both accounts and before the mirror, which
- * removes an owned entry the primary does not have. It does nothing for a
- * primary, an unstacked account or an entry that is not there, and never edits
- * the file. It takes the account's lock ({@link withAccountConfigLock}), so
- * never call it under that lock.
+ * Call it after the switch is on both accounts. A mirror that runs between the
+ * switch and the claim (the copy that ends the extensions manager's write)
+ * finds the two entries equal and leaves the backup's alone, so the claim still
+ * takes it over. It does nothing for a primary, an unstacked account or an
+ * entry that is not there, and never edits the file. It takes the account's
+ * lock ({@link withAccountConfigLock}), so never call it under that lock, nor
+ * under the first account's: the extensions manager calls it once both are let
+ * go (`toggle` in `claude-ext/servers.ts`).
  */
 export async function claimServerSwitch(harnessId: string, repoKey: string, name: string): Promise<void> {
   const id = (await harnesses.getByIdOrKind(harnessId))?.id ?? harnessId;
@@ -2760,8 +2879,8 @@ async function mergePluginRegistry(ctx: MirrorCtx, rel: string): Promise<void> {
   if (!texts) return;
   const raw = parseJsonObject(texts.primaryText);
   const backup = parseJsonObject(texts.backupText ?? "{}");
-  if (!raw) return void warn(ctx, `${rel}: primary file is not a JSON object — left alone`);
-  if (!backup) return void warn(ctx, `${rel}: backup file is not a JSON object — left alone`);
+  if (!raw) return void miss(ctx, rel, `${rel}: primary file is not a JSON object — left alone`);
+  if (!backup) return void miss(ctx, rel, `${rel}: backup file is not a JSON object — left alone`);
   const rewritten = rewritePathPrefixes(raw, path.resolve(ctx.fromRoot), path.resolve(ctx.toRoot)) as Record<string, unknown>;
   // `installed_plugins.json` maps a plugin to an ARRAY of per-scope install
   // records. A generic array union kept the primary's AND the backup's `user`
@@ -2849,7 +2968,7 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
   try {
     primaryParsed = Bun.TOML.parse(texts.primaryText) as Record<string, unknown>;
   } catch (err) {
-    return void warn(ctx, `config.toml: primary file is not valid TOML — left alone (${err instanceof Error ? err.message : String(err)})`);
+    return void miss(ctx, "config.toml", `config.toml: primary file is not valid TOML — left alone (${err instanceof Error ? err.message : String(err)})`);
   }
   const primaryBlocks = splitTomlBlocks(texts.primaryText);
   const backupBlocks = splitTomlBlocks(texts.backupText ?? "");
@@ -3024,7 +3143,7 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
       }
       if (sha256(current) !== row.valueHash) {
         ctx.plan.kept.push(`${rel}:${row.key}`);
-        warn(ctx, `${rel}: ${row.key} was edited on this account since the mirror wrote it — kept, no longer mirrored`);
+        miss(ctx, leftOutKey(rel, row.key), `${rel}: ${row.key} was edited on this account since the mirror wrote it — kept, no longer mirrored`);
         drops.push(row.key);
         continue;
       }
@@ -3106,7 +3225,7 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
   try {
     mergedParsed = Bun.TOML.parse(merged) as Record<string, unknown>;
   } catch (err) {
-    return void warn(ctx, `config.toml: merge produced invalid TOML — backup left untouched (${err instanceof Error ? err.message : String(err)})`);
+    return void miss(ctx, "config.toml", `config.toml: merge produced invalid TOML — backup left untouched (${err instanceof Error ? err.message : String(err)})`);
   }
   // Backstop: nothing the primary contributes, and nothing of the backup's the
   // merge was not meant to replace, may be missing from the result.
@@ -3116,14 +3235,14 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
     mergedParsed,
     { isExcluded: (segments) => segments[0] === "projects" || isCodexLoginBearingKeyPath(segments) || isCodexSecretKeyPath(segments) || safeExcluded(segments), droppedPrefixes, replacedPrefixes },
   );
-  if (lost) return void warn(ctx, `config.toml: the merge would have lost ${lost} — backup left untouched`);
+  if (lost) return void miss(ctx, "config.toml", `config.toml: the merge would have lost ${lost} — backup left untouched`);
   // Backstop the other way: a top-level key this run removes (and the primary
   // does not define) must really be gone, or its record would be dropped
   // while the key stays.
   for (const key of removeTop) {
     const segments = splitTomlKeyPath(key);
     if (getAt(mergedParsed, segments).found && !getAt(primaryParsed, segments).found) {
-      return void warn(ctx, `config.toml: the merge would have kept ${key}, which it was removing — backup left untouched`);
+      return void miss(ctx, "config.toml", `config.toml: the merge would have kept ${key}, which it was removing — backup left untouched`);
     }
   }
 

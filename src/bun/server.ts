@@ -6593,6 +6593,7 @@ export function startApiServer(
           const agentParam = url.searchParams.get("agent");
           const workdir = url.searchParams.get("workdir");
           const branch = url.searchParams.get("branch")?.trim() || null;
+          const taskId = url.searchParams.get("task")?.trim() || null;
           if (!agentParam) {
             return json({ error: "agent required" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -6630,17 +6631,25 @@ export function startApiServer(
               return json({ commands: [], extensions: [] }, { headers: corsHeaders(req) });
             }
           }
+          // A Claude session of a task with several repositories runs at the task's workspace root, which loads none of a
+          // repository's own servers, plugins or commands (docs/architecture/multi-repo-tasks.md). The folder comes from the
+          // task's own row, never from the caller: `task` is an id, not a path. An unknown id is ignored, so the answer is
+          // what it would be without it.
+          const sessionTask = taskId === null ? null : await tasks.get(taskId);
+          const sessionRoot = sessionTask && isMultiRepoTask(sessionTask) ? (sessionTask.worktreePath ?? sessionTask.workdir) : null;
           return json(
             await listAgentCapabilities({
               agent: harness.kind,
               workdir,
               branch,
+              sessionRoot,
               harnessHome: harness.home,
               harnessEnv: harness.env,
               // Live-disk project capability files of a CLI caller's workdir are
               // read through a disclaimed `tar` child (D24); a ref (`branch`) is
-              // read from git objects and needs no loader.
-              ...(caller === "cli" && !branch
+              // read from git objects and needs no loader, but the workspace
+              // root of a multi-repository task is read from disk.
+              ...(caller === "cli" && (!branch || sessionRoot !== null)
                 ? {
                     projectTreeLoader: (root: string, shouldRead: (rel: string) => boolean) =>
                       callerProjectTree(root, "cli", PROJECT_CAPABILITY_PATHSPECS, shouldRead),

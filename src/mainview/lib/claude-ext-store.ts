@@ -7,14 +7,30 @@
  * forwards `claude_ext_changed` to `publishClaudeExtChanged` and the stream's state to `setClaudeExtStreamReady`.
  *
  * For the same reason requests go through two lanes, one request at a time in each:
- *   - the read lane: looks at running jobs, the open tab's list (`useClaudeExtRead`) and overviews, in that order (`makeReadLane`);
- *   - the action lane: `runClaudeExtAction`, first come, first served.
+ *   - the read lane: looks at running jobs, what a user asked to see (`runClaudeExtAction` with `readOnly`: details, a preview,
+ *     a check), the open tab's list (`useClaudeExtRead`) and overviews, in that order (`makeReadLane`);
+ *   - the action lane: the changes of `runClaudeExtAction`, first come, first served.
  * A second request waits its turn. An action that answered with a job gives its lane back; the job is followed on the read lane.
+ *
+ * A change that would take away what only another account of a stack has (`ext-stack-replaces`) is asked about here, for every
+ * action: the question is `replace`, `ClaudeExtDialog` shows it, and `answerClaudeExtReplace` sends the same request again with
+ * the answer, or ends the action.
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { isExtPending, type ExtJob, type ExtReply, type ExtScope, type ManagerIntent, type ManagerSlashTarget, type ManagerTab, type Overview } from "../../shared/claude-ext.ts";
+import {
+  isExtPending,
+  type CacheImpact,
+  type ExtJob,
+  type ExtReply,
+  type ExtScope,
+  type ManagerIntent,
+  type ManagerSlashTarget,
+  type ManagerTab,
+  type Overview,
+  type StackReplacement,
+} from "../../shared/claude-ext.ts";
 import type { AppEvent } from "../../shared/types.ts";
-import { ApiError, ClaudeExtApiError, api as realApi } from "./api.ts";
+import { ApiError, ClaudeExtApiError, api as realApi, withClaudeExtAcceptReplace } from "./api.ts";
 import { ApiTransitError } from "./net-retry.ts";
 
 /** How often the open window reads its active tab again (`tickClaudeExtPoll`). */
@@ -29,7 +45,7 @@ const OVERVIEW_RETRY_MS = 5_000;
  * limits for that read (a list waits up to 120 s for a `claude` command, after a session that may take a minute to start), so
  * a slow answer is still shown.
  */
-const READ_LIMIT_MS = { job: 30_000, list: 300_000, overview: 60_000 } as const;
+const READ_LIMIT_MS = { job: 30_000, look: 300_000, list: 300_000, overview: 60_000 } as const;
 /** How often a list or an overview lets a more urgent one go first. After that it is next, and runs to its end. */
 const MAX_GIVEN_WAY = 3;
 /** Ended jobs nobody dismissed. Running ones are never dropped. */
@@ -68,8 +84,24 @@ export interface ClaudeExtJobState {
   error?: Error;
 }
 
+/** A change that would replace what other accounts of the stack have of their own, waiting for the user's answer. */
+export interface ClaudeExtReplaceQuestion {
+  id: number;
+  scope: ExtScope;
+  /** The `key` of the action that asks. */
+  key: string;
+  replaces: StackReplacement[];
+}
+
+/** A change this session has not taken yet, because it would cost the conversation: what it would change, when known. */
+export interface ClaudeExtHeldChange {
+  impact?: CacheImpact;
+}
+
 export interface ClaudeExtState {
   open: ClaudeExtOpen | null;
+  /** How many times the window was asked for (`openClaudeExt`): a new ask brings it to the front. */
+  opened: number;
   /** By task id; only tasks somebody watches (`useClaudeExtOverview`), and only once read. */
   overviews: ReadonlyMap<string, Overview>;
   /** By the core's job id, running and ended. */
@@ -78,9 +110,15 @@ export interface ClaudeExtState {
   busy: ReadonlyMap<string, number>;
   /** Goes up whenever something about the extensions may have changed: an event, a change made here, a stream that came back. */
   version: number;
+  /** Questions about replacing other accounts' own settings, the first one shown. */
+  replace: readonly ClaudeExtReplaceQuestion[];
+  /** By task id: the last change this session held, until the overview says nothing waits (`claudeExtHeldOf`). */
+  held: ReadonlyMap<string, ClaudeExtHeldChange>;
 }
 
-const initial = (): ClaudeExtState => ({ open: null, overviews: new Map(), jobs: new Map(), busy: new Map(), version: 0 });
+const initial = (): ClaudeExtState => ({
+  open: null, opened: 0, overviews: new Map(), jobs: new Map(), busy: new Map(), version: 0, replace: [], held: new Map(),
+});
 
 let state = initial();
 const listeners = new Set<() => void>();
@@ -136,7 +174,7 @@ export function openClaudeExt(to: { scope: ExtScope } & Partial<ManagerSlashTarg
     ...(to.focus === undefined ? {} : { focus: to.focus }),
     ...(to.argument === undefined ? {} : { argument: to.argument }),
   };
-  set({ open: { scope: to.scope, tab: to.tab ?? "servers", intent } });
+  set({ open: { scope: to.scope, tab: to.tab ?? "servers", intent }, opened: state.opened + 1 });
 }
 
 /** Actions and jobs go on: closing the window cancels nothing. */
@@ -197,8 +235,12 @@ function makeLane(): Lane {
 }
 
 type ReadRank = keyof typeof READ_LIMIT_MS;
-/** Most urgent first: somebody waits for a job's end, then for the open list, and an overview is a count on a button. */
-const RANKS: readonly ReadRank[] = ["job", "list", "overview"];
+/**
+ * Most urgent first: somebody waits for a job's end, then for what they asked to see, then for the open list, and an overview is
+ * a count on a button. A look is never put back: it may start work in the core (a preview's copy), which a second sending would
+ * start again.
+ */
+const RANKS: readonly ReadRank[] = ["job", "look", "list", "overview"];
 const rankOf = (r: ReadRank): number => RANKS.indexOf(r);
 
 interface ReadRequest {
@@ -313,7 +355,7 @@ function makeReadLane(): ReadLane {
     },
     makeWayFor(rank) {
       const r = sent;
-      if (!r?.abort || rankOf(r.rank) <= rankOf(rank) || r.givenWay >= MAX_GIVEN_WAY) return;
+      if (!r?.abort || r.rank === "look" || rankOf(r.rank) <= rankOf(rank) || r.givenWay >= MAX_GIVEN_WAY) return;
       const { abort } = r;
       r.abort = null;
       r.givenWay++;
@@ -368,6 +410,29 @@ function setOverview(taskId: string, next: Overview | null): void {
   set({ overviews });
 }
 
+/** Orders the moments a change was held and an overview was asked for. */
+let seq = 0;
+/** When each task's held change was noted, on `seq`. */
+const heldAt = new Map<string, number>();
+
+function setHeld(taskId: string, change: ClaudeExtHeldChange | null): void {
+  if (change === null && !state.held.has(taskId)) return;
+  const held = new Map(state.held);
+  if (change) {
+    held.set(taskId, change);
+    heldAt.set(taskId, ++seq);
+  } else {
+    held.delete(taskId);
+    heldAt.delete(taskId);
+  }
+  set({ held });
+}
+
+/** The change the task's session holds, as its last answer said; null when none, or the overview read since says none waits. */
+export function claudeExtHeldOf(s: ClaudeExtState, scope: ExtScope): ClaudeExtHeldChange | null {
+  return "task" in scope ? (s.held.get(scope.task) ?? null) : null;
+}
+
 function pumpOverview(taskId: string, w: Watch): void {
   if (!w.dirty || w.queued) return;
   // A change that happens while the stream is down is not told, so a refetch now could miss it: it waits for the stream, whose
@@ -376,18 +441,23 @@ function pumpOverview(taskId: string, w: Watch): void {
   w.queued = true;
   w.cancelRetry?.();
   w.cancelRetry = null;
+  let askedAt = 0;
   const read = readLane.read({
     rank: "overview",
     owner: w.abort.signal,
     send(signal) {
       // Events up to here are covered by this read; a later one asks for another.
       w.dirty = false;
+      askedAt = ++seq;
       return api.getClaudeExtOverview(taskId, { signal });
     },
   });
   void read.done.then(
     (overview) => {
-      if (watches.get(taskId) === w) setOverview(taskId, overview);
+      if (watches.get(taskId) !== w) return;
+      setOverview(taskId, overview);
+      // Only an answer asked for after the change was held says it is no longer waiting.
+      if (overview.waitingChanges === 0 && (heldAt.get(taskId) ?? Infinity) < askedAt) setHeld(taskId, null);
     },
     (e: unknown) => {
       if (watches.get(taskId) !== w) return;
@@ -457,24 +527,36 @@ export interface ClaudeExtReader<T> {
   start(): () => void;
   /** Drops a read under way and reads again. Ends when that read does. */
   reload(): Promise<void>;
+  /** Ends once a read sent after this call has ended, well or not, or the reader stopped. */
+  fresh(): Promise<void>;
   subscribe(fn: () => void): () => void;
   get(): ClaudeExtReadState<T>;
 }
 
-type Refresh = (how: "soon" | "now") => void;
-/** Of the readers that are started: in the window, the active tab's. */
+type Refresh = (how: "soon" | "now") => Promise<void>;
+/** Of the readers that are started: in the window, the active tab's. Each refresh ends once its list was read again. */
 const readers = new Set<Refresh>();
-const refreshReaders = (how: "soon" | "now"): void => {
-  for (const refresh of [...readers]) refresh(how);
-};
+const refreshReaders = (how: "soon" | "now"): Promise<void>[] => [...readers].map((refresh) => refresh(how));
 
 /** The logic of `useClaudeExtRead`, without React. */
 export function createClaudeExtReader<T>(read: (signal: AbortSignal) => Promise<T>, seed?: ClaudeExtReadState<T>): ClaudeExtReader<T> {
   let snapshot: ClaudeExtReadState<T> = seed ?? { data: null, error: null, loading: true };
   const subscribers = new Set<() => void>();
   let started = false;
-  let current: { abort: AbortController; isSent(): boolean } | null = null;
+  let current: { abort: AbortController; isSent(): boolean; sentAs: number } | null = null;
   let again = false;
+  /** How many reads were sent, and who waits for one sent after a number of them. */
+  let sends = 0;
+  let waiting: { after: number; resolve(): void }[] = [];
+  const freshUpTo = (sent: number): void => {
+    const done = waiting.filter((w) => w.after < sent);
+    waiting = waiting.filter((w) => w.after >= sent);
+    for (const w of done) w.resolve();
+  };
+  const fresh = (): Promise<void> => new Promise<void>((resolve) => {
+    if (!started) return resolve();
+    waiting.push({ after: sends, resolve });
+  });
 
   function show(next: ClaudeExtReadState<T>): void {
     if (next.data === snapshot.data && next.error === snapshot.error && next.loading === snapshot.loading) return;
@@ -485,15 +567,17 @@ export function createClaudeExtReader<T>(read: (signal: AbortSignal) => Promise<
   async function load(): Promise<void> {
     current?.abort.abort();
     const abort = new AbortController();
+    const mine = { abort, isSent: (): boolean => false, sentAs: 0 };
     const request = readLane.read({
       rank: "list",
       owner: abort.signal,
       send(signal) {
         again = false;
+        mine.sentAs = ++sends;
         return read(signal);
       },
     });
-    const mine = { abort, isSent: request.isSent };
+    mine.isSent = request.isSent;
     current = mine;
     try {
       const data = await request.done;
@@ -505,6 +589,7 @@ export function createClaudeExtReader<T>(read: (signal: AbortSignal) => Promise<
       show({ data: snapshot.data, error, loading: false });
     }
     current = null;
+    freshUpTo(mine.sentAs);
     if (again) void load();
   }
 
@@ -516,10 +601,12 @@ export function createClaudeExtReader<T>(read: (signal: AbortSignal) => Promise<
   }
 
   const refresh: Refresh = (how) => {
+    const after = fresh();
     if (how === "now") void loadNow();
     else if (current === null) void load();
     // One that was not sent yet will see the change. One that was sent is let finish, or a run of events would never end in a list.
     else if (current.isSent()) again = true;
+    return after;
   };
 
   return {
@@ -533,11 +620,13 @@ export function createClaudeExtReader<T>(read: (signal: AbortSignal) => Promise<
         current?.abort.abort();
         current = null;
         again = false;
+        freshUpTo(Infinity);
       };
     },
     reload: async () => {
       if (started) await loadNow();
     },
+    fresh,
     subscribe(fn) {
       subscribers.add(fn);
       return () => {
@@ -572,14 +661,24 @@ export function useClaudeExtRead<T>(
   return useMemo(() => ({ ...snapshot, reload: reader.reload }), [snapshot, reader]);
 }
 
+/** The app's window or tab cannot be seen: the poll reads nothing (on Plugins each read starts `claude` twice). */
+let hidden = false;
+
 /**
- * One tick of the window's `CLAUDE_EXT_POLL_MS` interval: reads the active tab again. Skipped (false) when the window is closed
- * and while any request of the manager is in flight.
+ * One tick of the window's `CLAUDE_EXT_POLL_MS` interval: reads the active tab again. Skipped (false) when the window is closed,
+ * while the app cannot be seen, and while any request of the manager is in flight.
  */
 export function tickClaudeExtPoll(): boolean {
-  if (!state.open || readLane.busy() || actionLane.busy()) return false;
-  refreshReaders("soon");
+  if (!state.open || hidden || readLane.busy() || actionLane.busy()) return false;
+  void refreshReaders("soon");
   return true;
+}
+
+/** The app can be seen (true) or not. Seen again with the window open, the active tab is read at once, once. */
+export function setClaudeExtVisible(visible: boolean): void {
+  if (hidden === !visible) return;
+  hidden = !visible;
+  if (visible && state.open) void refreshReaders("soon");
 }
 
 /* ── Events ─────────────────────────────────────────────────────────────── */
@@ -590,7 +689,7 @@ export type ClaudeExtChangedEvent = Extract<AppEvent, { type: "claude_ext_change
 export function publishClaudeExtChanged(ev: ClaudeExtChangedEvent): void {
   set({ version: state.version + 1 });
   lookAtJobs();
-  refreshReaders("soon");
+  void refreshReaders("soon");
   // An event with no task is about an account, and which tasks run on it is not known here.
   refetchOverviews(ev.taskId);
 }
@@ -612,7 +711,7 @@ export function setClaudeExtStreamReady(ready: boolean): void {
   if (!ready) return;
   set({ version: state.version + 1 });
   lookAtJobs();
-  refreshReaders("soon");
+  void refreshReaders("soon");
   refetchOverviews();
 }
 
@@ -662,30 +761,108 @@ export interface ClaudeExtAction<T> {
   scope: ExtScope;
   /** Names the action and what it acts on (`"reconnect:docs"`), for `isClaudeExtBusy` and `claudeExtJobOf`. */
   key: string;
+  /**
+   * Calls one `api` method, at once: when the stack's other accounts are asked about (`ext-stack-replaces`), it is called again
+   * with the answer, which `withClaudeExtAcceptReplace` adds to the request that call makes before its first `await`.
+   */
   run: () => Promise<ExtReply<T>>;
-  /** It only looks (details, an import preview): nothing is read again afterwards. */
+  /**
+   * It only looks (details, an import preview, a check): it goes on the read lane, so it never waits behind a change, and
+   * nothing is read again afterwards.
+   */
   readOnly?: boolean;
+  /** With `readOnly`: a look nobody waits for any more. One still waiting for the lane is dropped; one sent is let go. */
+  signal?: AbortSignal;
+}
+
+/** The actions the user declined to repeat after `ext-stack-replaces`: nothing was changed, and they chose so. */
+const declined = new WeakSet<object>();
+
+/** The action ended because the user answered "Cancel" to what it would replace: nothing was changed, nothing failed. */
+export function isClaudeExtDeclined(e: unknown): boolean {
+  return typeof e === "object" && e !== null && declined.has(e);
+}
+
+let nextQuestion = 1;
+const questionAnswers = new Map<number, (accept: boolean) => void>();
+
+function askReplace(action: ClaudeExtAction<unknown>, replaces: StackReplacement[]): Promise<boolean> {
+  const id = nextQuestion++;
+  set({ replace: [...state.replace, { id, scope: action.scope, key: action.key, replaces }] });
+  return new Promise<boolean>((resolve) => questionAnswers.set(id, resolve));
+}
+
+/** The user's answer to a `replace` question: `true` sends the same request again, accepting exactly that list. */
+export function answerClaudeExtReplace(id: number, accept: boolean): void {
+  const answer = questionAnswers.get(id);
+  if (!answer) return;
+  questionAnswers.delete(id);
+  set({ replace: state.replace.filter((q) => q.id !== id) });
+  answer(accept);
+}
+
+/** What the answer of a change says about a session that holds it; null when it says nothing of that. */
+function heldBy(outcome: { result: unknown } | { error: unknown }): ClaudeExtHeldChange | null {
+  if ("error" in outcome) {
+    const held = outcome.error instanceof ClaudeExtApiError ? outcome.error.extra("ext-held") : null;
+    return held ? (held.cacheImpact ? { impact: held.cacheImpact } : {}) : null;
+  }
+  const r = outcome.result;
+  return typeof r === "object" && r !== null && (r as { held?: unknown }).held === true ? {} : null;
+}
+
+/** One sending of the action, and the job it answered with followed to its end. */
+async function sendAction<T>(action: ClaudeExtAction<T>, accept: string | null): Promise<T> {
+  const run = (): Promise<ExtReply<T>> => (accept === null ? action.run() : withClaudeExtAcceptReplace(accept, action.run));
+  const reply = action.readOnly
+    ? await readLane.read({ rank: "look", ...(action.signal ? { owner: action.signal } : {}), send: run }).done
+    : await actionLane.run(run);
+  return isExtPending(reply) ? await followJob<T>(action, reply.jobId) : (reply as T);
 }
 
 /**
  * Makes one change and resolves with its result, also when the core answers with a job first. It rejects with what the request
  * or the job failed with: a `ClaudeExtApiError`, or a transit error, after which the change may have been made or not. Either
- * way everything shown is read again. It goes on when the component or the window is gone.
+ * way everything shown is read again, and the action stays busy until the open list was read after it: a switched row is not
+ * shown in its old state as if nothing were under way. It goes on when the component or the window is gone.
+ *
+ * When the stack's other accounts would lose something of their own, the user is asked first (`replace`), and the same request
+ * is sent again with their answer; a list that changed meanwhile is asked about again. "Cancel" rejects with the core's refusal,
+ * for which `isClaudeExtDeclined` is true.
  */
 export async function runClaudeExtAction<T>(action: ClaudeExtAction<T>): Promise<T> {
   const id = busyKey(action.scope, action.key);
   addBusy(id, 1);
   forgetEndedJobs(action.scope, action.key);
+  let outcome: { result: T } | { error: unknown } | null = null;
   try {
-    const reply = await actionLane.run(action.run);
-    return isExtPending(reply) ? await followJob<T>(action, reply.jobId) : (reply as T);
+    let accept: string | null = null;
+    for (;;) {
+      try {
+        outcome = { result: await sendAction(action, accept) };
+        return outcome.result;
+      } catch (error) {
+        outcome = { error };
+        const asked = error instanceof ClaudeExtApiError ? error.extra("ext-stack-replaces") : null;
+        if (!asked) throw error;
+        if (!(await askReplace(action as ClaudeExtAction<unknown>, asked.replaces))) {
+          declined.add(error as ClaudeExtApiError);
+          throw error;
+        }
+        accept = asked.accept;
+      }
+    }
   } finally {
-    addBusy(id, -1);
-    if (!action.readOnly) {
+    if (action.readOnly) addBusy(id, -1);
+    else {
+      const held = outcome ? heldBy(outcome) : null;
+      if (held && "task" in action.scope) setHeld(action.scope.task, held);
       set({ version: state.version + 1 });
       refetchOverviews();
       // Now, not soon: a read that is under way may hold the state from before the change.
-      refreshReaders("now");
+      const reread = refreshReaders("now");
+      if (reread.length === 0) addBusy(id, -1);
+      else void Promise.all(reread).then(() => addBusy(id, -1));
     }
   }
 }
@@ -801,6 +978,9 @@ export const __forTest = {
     readLane = makeReadLane();
     actionLane = makeLane();
     streamReady = false;
+    hidden = false;
+    questionAnswers.clear();
+    heldAt.clear();
     api = realApi;
     schedule = realSchedule;
     state = initial();

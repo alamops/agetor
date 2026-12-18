@@ -46,7 +46,8 @@ import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions, setIdleSessionsFollow } from "./claude-sdk-driver.ts";
 import { createQuitAgents, decideWhileQuitting, drainQuitCore } from "./quit-tasks.ts";
-import { QUIT_DICTATION_MS, QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
+import { QUIT_CLAUDE_EXT_MS, QUIT_DICTATION_MS, QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
+import { claudeExtRecoverAtBoot, claudeExtSettled } from "./claude-ext/index.ts";
 import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
@@ -490,6 +491,10 @@ try {
   // reconcile, whose reattach of a `server=agetor` run needs the adopted server.
   await adoptOpencodeServers();
   await dbBoot;
+  // An edit of a server the last core left halfway (its entry taken out, not yet stored again) is finished beside the boot, now
+  // that the accounts can be read: the reconcile below may start Claude, and a launch waits for it in the launch hold, so no
+  // session starts without that server. The gate does not wait: it may start a `claude` command.
+  void claudeExtRecoverAtBoot();
   // Keep this computer awake while the app is open (Settings → General →
   // Power; src/bun/keep-awake.ts). The preference read is best-effort: the
   // default is on, so a failed read must neither disable the feature nor fail
@@ -812,6 +817,9 @@ const quitSequencer = createQuitSequencer({
       // returns, so an effect that becomes async (a db-async write) is awaited
       // here before the worker is closed.
       effects: async () => {
+        // No edit of the Claude extensions manager starts from now on, and one under way gets to its end: beside the next three
+        // steps, so it adds nothing to their sum (quit-budget.ts).
+        const extSettled = claudeExtSettled(QUIT_CLAUDE_EXT_MS);
         // The follow-ups a freeze moved to the backlog land before the worker closes.
         // Bounded like headless's SHUTDOWN_FREEZE_WAIT_MS, so a wedged database
         // worker can't hold this past the sequence cap with the creds file still
@@ -822,6 +830,7 @@ const quitSequencer = createQuitSequencer({
         // Voice dictation: model downloads stop (their `.partial` files stay), then the helper's stdin closes so it frees its model
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
         await Promise.race([closeDictation(), Bun.sleep(QUIT_DICTATION_MS)]).catch(() => undefined);
+        await extSettled;
         const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request
         // written with none running would otherwise linger for the next supervisor

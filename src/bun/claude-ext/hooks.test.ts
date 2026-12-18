@@ -87,8 +87,13 @@ const getHarness = async (id: string): Promise<Harness | null> =>
   id === "first" || id === "second" ? ({ id, kind: "claude-code", label: id, home: path.join(dir, id), env: {} } as unknown as Harness) : null;
 
 function hooks() {
-  const accountWrite: AccountWrite = (harnessId, fn) =>
+  const run = <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
     fn({ writeAccount: w.stack?.writeAccount ?? harnessId, members: w.stack?.members ?? [], mirrorsSettings: w.stack?.mirrorsSettings ?? true });
+  const accountWrite: AccountWrite = Object.assign(run, {
+    check: async () => {},
+    withCopy: async <T>(harnessId: string, fn: (ctx: { writeAccount: string; members: string[]; mirrorsSettings: boolean }) => Promise<T>) =>
+      ({ result: await run(harnessId, fn), copied: true }),
+  });
   const deps: SettingsTabDeps = {
     settings: makeSettingsEdit({ accountWrite, getHarness, dataDir: path.join(dir, "data") }),
     sessions: {
@@ -179,7 +184,8 @@ describe("the list", () => {
     put(file.user(), { hooks: { Stop: [{ hooks: [{ type: "http", url: "https://user:pw-fixture@hooks.example.invalid/x?sig=sig-fixture", headers: { "X-Auth": "header-fixture" } }] }] } });
     const got = await hooks().list(TASK);
     expect(got.hooks).toHaveLength(1);
-    expect(got.hooks[0]!.config).toEqual({ type: "http", url: `https://hooks.example.invalid/x?sig=${EXT_MASK}`, headers: { "X-Auth": EXT_MASK } });
+    // The user part is masked in place, so an edit sent back with the mask keeps the stored one.
+    expect(got.hooks[0]!.config).toEqual({ type: "http", url: `https://${EXT_MASK}@hooks.example.invalid/x?sig=${EXT_MASK}`, headers: { "X-Auth": EXT_MASK } });
     expect(JSON.stringify(got)).not.toContain("-fixture");
   });
 
@@ -209,6 +215,22 @@ describe("the list", () => {
     expect((await hooks().list(TASK)).allDisabled).toBe(true);
     put(file.local(), { disableAllHooks: false });
     expect((await hooks().list(TASK)).allDisabled).toBe(false);
+  });
+
+  test("hooks switched off outside managed settings leave the organization's running, and the answer says how many", async () => {
+    const stillRun = async (policy: Record<string, unknown> | undefined, kind: ExtSession["kind"] = "live") => {
+      w.session = () => session(async () => ({ ...answer([], { off: true }), ...(policy ? { policy } : {}) }), kind);
+      const got = await hooks().list(TASK) as Awaited<ReturnType<ReturnType<typeof hooks>["list"]>> & { managedStillRun?: unknown };
+      return got.managedStillRun;
+    };
+    expect(await stillRun({ disabledByPolicy: false, allDisabled: true, policyHookCount: 2 })).toBe(2);
+    expect(await stillRun({ disabledByPolicy: true, allDisabled: true, policyHookCount: 2 })).toBe(0);
+    expect(await stillRun({ disabledByPolicy: false, allDisabled: true })).toBeNull();
+    expect(await stillRun({ disabledByPolicy: false, allDisabled: false, policyHookCount: 2 })).toBeNull();
+    w.session = null;
+    put(file.project(), { disableAllHooks: true });
+    const fromFiles = await hooks().list(TASK) as { allDisabled: boolean; managedStillRun?: unknown };
+    expect([fromFiles.allDisabled, fromFiles.managedStillRun]).toEqual([true, null]);
   });
 
   test("a policy that lets only managed or plugin hooks run is named", async () => {
@@ -327,19 +349,38 @@ describe("changes", () => {
     }
   });
 
-  test("on a backup in a safe-mode stack the hook is looked up and changed on the first account", async () => {
+  test("on a backup in a safe-mode stack the hook is looked up and changed on the first account; its own are changed in its own file", async () => {
     w.harnessId = "second";
     w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: false };
     put(file.user("first"), { hooks: { Stop: [{ hooks: [command("echo first")] }] } });
     put(file.user("second"), { hooks: { Stop: [{ hooks: [command("echo second")] }] } });
-    expect((await hooks().list(TASK)).hooks.map((h) => [h.source, h.text, h.path, h.actions])).toEqual([
-      ["user", "echo first", file.user("first"), ["edit", "remove"]],
-      ["session", "echo second", file.user("second"), []],
+    expect((await hooks().list(TASK)).hooks.map((h) => [h.source, h.sourceLabel, h.text, h.path, h.actions])).toEqual([
+      ["user", "All my projects", "echo first", file.user("first"), ["edit", "remove"]],
+      ["own", "Only Account second", "echo second", file.user("second"), ["edit", "remove"]],
     ]);
     const seen = { event: "Stop", matcher: "", config: command("echo first") };
     const got = await hooks().update(TASK, { source: "user", expect: seen, next: { ...seen, config: command("echo changed") } });
     expect(got).toMatchObject({ changed: true, path: file.user("first"), mirrored: false, writeAccount: "first" });
     expect(hooksIn(file.user("second"))).toEqual({ Stop: [{ hooks: [command("echo second")] }] });
+    const own = { event: "Stop", matcher: "", config: command("echo second") };
+    const changed = await hooks().update(TASK, { source: "own", expect: own, next: { ...own, config: command("echo own") } });
+    expect(changed).toMatchObject({ changed: true, path: file.user("second"), mirrored: false, writeAccount: "second" });
+    expect(hooksIn(file.user("second"))).toEqual({ Stop: [{ hooks: [command("echo own")] }] });
+    await hooks().remove(TASK, { source: "own", expect: { ...own, config: command("echo own") } });
+    expect(hooksIn(file.user("second"))).toEqual({});
+    expect(hooksIn(file.user("first"))).toEqual({ Stop: [{ hooks: [command("echo changed")] }] });
+    expect((await refusal(hooks().add(TASK, { ...own, scope: "own" as never }))).code).toBe("invalid");
+  });
+
+  test("on a backup in a full-mode stack only the hooks the first account's file lacks are its own", async () => {
+    w.harnessId = "second";
+    w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+    put(file.user("first"), { hooks: { Stop: [{ hooks: [command("echo shared")] }] } });
+    put(file.user("second"), { hooks: { Stop: [{ hooks: [command("echo shared"), command("echo mine")] }] } });
+    expect((await hooks().list(TASK)).hooks.map((h) => [h.source, h.text, h.path])).toEqual([
+      ["user", "echo shared", file.user("first")],
+      ["own", "echo mine", file.user("second")],
+    ]);
   });
 });
 

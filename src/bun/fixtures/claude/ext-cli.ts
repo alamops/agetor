@@ -361,11 +361,16 @@ async function pluginInstall(p: Parsed): Promise<PluginResult> {
   }
 }
 
+/**
+ * `updateOutcome` says whether there was something newer: `already_up_to_date`, as the 2.1.352 binary reports it with nothing
+ * changed, or `updated`. The field and `already_up_to_date` are what that binary reports; `updated` and the version fields are
+ * NOT MEASURED.
+ */
 async function pluginUpdate(p: Parsed): Promise<PluginResult> {
   const was = installedAt(p, scopeOf(p) ?? "user");
   const source = await pluginFolder(was.id, p);
   const changed = source.version !== was.version;
-  const base = { plugin: was.id, pluginId: was.id, scope: was.scope, updateOutcome: changed ? "updated" : "up_to_date", oldVersion: was.version, newVersion: source.version };
+  const base = { plugin: was.id, pluginId: was.id, scope: was.scope, updateOutcome: changed ? "updated" : "already_up_to_date", oldVersion: was.version, newVersion: source.version };
   if (!changed) return { ...base, message: `${was.name} is already at the latest version (${was.version}).` };
   putRecord(was.id, was.scope, source);
   return { ...base, message: `Plugin "${was.name}" updated from ${was.version} to ${source.version} for scope ${was.scope}.` };
@@ -458,16 +463,28 @@ function pluginConfigure(p: Parsed, stdin: string): void {
   if (!isObj(values) || Object.values(values).some((v) => typeof v !== "string")) throw new Failure("The input on stdin isn't a JSON object of strings.", { failureCode: "invalid_stdin" });
   const unknown = Object.keys(values).filter((k) => !Object.hasOwn(schema, k));
   if (unknown.length > 0) throw new Failure(`${id} has no option ${unknown.join(", ")}`, { failureCode: "invalid_stdin" });
-  const plain = Object.fromEntries(Object.entries(values).filter(([k]) => !sensitive(k)));
-  const secret = Object.keys(values).filter(sensitive);
-  if (Object.keys(plain).length > 0) {
+  // An empty value takes the saved one away (the `configureBlank` knob: NOT MEASURED, nor are these words).
+  const blank = Object.keys(values).filter((k) => values[k] === "");
+  const blankRequired = blank.filter((k) => obj(schema[k]).required === true);
+  if (knobs().configureBlank === "refuses-required" && blankRequired.length > 0) {
+    throw new Failure(`${id}: ${blankRequired.join(", ")} is required and can't be empty.`, { failureCode: "invalid_stdin" });
+  }
+  const given = Object.keys(values).filter((k) => values[k] !== "");
+  const plain = Object.fromEntries(given.filter((k) => !sensitive(k)).map((k) => [k, values[k]]));
+  const secret = given.filter(sensitive);
+  const clearedPlain = blank.filter((k) => !sensitive(k));
+  if (Object.keys(plain).length > 0 || clearedPlain.some((k) => Object.hasOwn(savedOptions(id), k))) {
     editJson(userSettings(), (s) => {
       const configs = obj(s.pluginConfigs);
-      configs[id] = { ...obj(configs[id]), options: { ...obj(obj(configs[id]).options), ...plain } };
+      const options = { ...obj(obj(configs[id]).options), ...plain };
+      for (const k of clearedPlain) delete options[k];
+      configs[id] = { ...obj(configs[id]), options };
       s.pluginConfigs = configs;
     });
   }
-  if (secret.length > 0) editSeed((s) => (s.pluginSecrets = { ...s.pluginSecrets, [id]: [...new Set([...(s.pluginSecrets?.[id] ?? []), ...secret])] }));
+  if (secret.length > 0 || blank.some(sensitive)) {
+    editSeed((s) => (s.pluginSecrets = { ...s.pluginSecrets, [id]: [...new Set([...(s.pluginSecrets?.[id] ?? []), ...secret])].filter((k) => !blank.includes(k)) }));
+  }
   print(JSON.stringify({ ...head, saved: Object.keys(values), unconfigured: unconfigured() }));
 }
 
@@ -511,6 +528,11 @@ function marketplaceAdd(p: Parsed): PluginResult {
  * Takes the plugins that came from it along, and its declaration out of every scope the working folder sees (an emptied
  * `extraKnownMarketplaces` stays). One in a folder that is not this one is left behind, and the answer is "ok" all the same.
  * With `--scope` only that scope's goes; that the marketplace stays known while another scope declares it is NOT MEASURED.
+ *
+ * The plugins go wherever they were installed, another repository's too, with their saved options and secrets (the stub keeps
+ * no other data of a plugin). The sentences of the answer are the ones in the text of the 2.1.352 binary: "Also uninstalled",
+ * "from this marketplace:", "The removal also deletes their saved options, secrets and data where it can." and "To use a
+ * plugin again, …". The binary was read, not run: their order, the count's plural and the line breaks are NOT MEASURED.
  */
 function marketplaceRemove(p: Parsed): PluginResult {
   const name = need(p, 0, "name");
@@ -524,7 +546,11 @@ function marketplaceRemove(p: Parsed): PluginResult {
   for (const it of gone) removePlugin(it, false);
   editJson(knownPath(), (known) => delete known[name]);
   if (folder.startsWith(configDir())) rmSync(folder, { recursive: true, force: true });
-  const also = gone.length === 0 ? "" : `\nAlso uninstalled ${gone.length} plugin from this marketplace:\n${gone.map((i) => `  ${i.id}\n`).join("")}To use a plugin again, add the marketplace back and reinstall the plugin.`;
+  const count = `${gone.length} ${gone.length === 1 ? "plugin" : "plugins"}`;
+  const also = gone.length === 0
+    ? ""
+    : `\nAlso uninstalled ${count} from this marketplace:\n${gone.map((i) => `  ${i.id}\n`).join("")}`
+      + "The removal also deletes their saved options, secrets and data where it can.\nTo use a plugin again, add the marketplace back and reinstall the plugin.";
   return { marketplace: name, message: `Successfully removed marketplace: ${name}${also}` };
 }
 

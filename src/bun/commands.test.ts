@@ -1657,7 +1657,7 @@ describe("claude: what is stored under the source repository shows in its worktr
     ]);
   });
 
-  test("enabledPlugins: .claude.json < user settings < the main checkout's local file < the worktree's local file", async () => {
+  test("enabledPlugins: .claude.json < user settings < the worktree's local file < the main checkout's local file", async () => {
     const { repo, worktree, home } = setup();
     const id = "demo@mp";
     writeJson(path.join(home, "plugins", "installed_plugins.json"), {
@@ -1672,10 +1672,75 @@ describe("claude: what is stored under the source repository shows in its worktr
     expect(names(await list(home, worktree), "plugin")).toEqual(["demo", "other"]);
     expect(await layer(path.join(home, ".claude.json"), false)).toBe(false);
     expect(await layer(path.join(home, "settings.json"), true)).toBe(true);
-    expect(await layer(path.join(repo, ".claude", "settings.local.json"), false)).toBe(false);
+    expect(await layer(path.join(worktree, ".claude", "settings.local.json"), false)).toBe(false);
+    // Claude keeps "Only me" in the main checkout, and reads the worktree's own file under it.
+    expect(await layer(path.join(repo, ".claude", "settings.local.json"), true)).toBe(true);
+    writeJson(path.join(repo, ".claude", "settings.local.json"), { enabledPlugins: { [id]: false } });
     // Untracked, yet Claude reads it in a worktree cut from any ref.
     expect(names(await list(home, repo, "side"), "plugin")).toEqual(["other"]);
-    expect(await layer(path.join(worktree, ".claude", "settings.local.json"), true)).toBe(true);
+  });
+
+  /** Plugins installed for the account, one per name, and what the session's settings files say of them. */
+  function plugins(home: string, ids: string[]) {
+    writeJson(path.join(home, "plugins", "installed_plugins.json"), {
+      plugins: Object.fromEntries(ids.map((id) => [`${id}@mp`, [{ scope: "user", installPath: "/nope" }]])),
+    });
+  }
+  const off = (...ids: string[]) => ({ enabledPlugins: Object.fromEntries(ids.map((id) => [`${id}@mp`, false])) });
+
+  for (const disclaimed of process.platform === "darwin" ? [false, true] : [false]) {
+    test(`a session in a sub-folder reads that folder's settings, then the main checkout's local file (disclaimed: ${disclaimed})`, async () => {
+      const { base, repo, home } = setup();
+      const pkg = path.join(repo, "pkg");
+      mkdirSync(pkg);
+      plugins(home, ["top-project", "top-local", "pkg-project", "pkg-local", "both"]);
+      // The repository's top level is not where Claude reads the project's file for a session in `pkg`.
+      writeJson(path.join(repo, ".claude", "settings.json"), off("top-project"));
+      writeJson(path.join(repo, ".claude", "settings.local.json"), { enabledPlugins: { "top-local@mp": false, "both@mp": true } });
+      writeJson(path.join(pkg, ".claude", "settings.json"), off("pkg-project"));
+      writeJson(path.join(pkg, ".claude", "settings.local.json"), off("pkg-local", "both"));
+      const expected = ["both", "top-project"];
+      if (!disclaimed) {
+        expect(names(await list(home, pkg), "plugin")).toEqual(expected);
+        return;
+      }
+      await throughDisclaimedChild(base, async () => {
+        expect(names(await list(home, pkg), "plugin")).toEqual(expected);
+      });
+    });
+  }
+
+  test("a sub-folder read for a command-line caller goes through its loader, rooted at that folder", async () => {
+    const { repo, home } = setup();
+    const pkg = path.join(repo, "pkg");
+    mkdirSync(pkg);
+    plugins(home, ["top-project", "pkg-project"]);
+    writeJson(path.join(repo, ".claude", "settings.json"), off("top-project"));
+    writeJson(path.join(pkg, ".claude", "settings.json"), off("pkg-project"));
+    const roots: string[] = [];
+    const { diskProjectTree } = await import("./ref-tree.ts");
+    const rows = await listExtensions({
+      agent: "claude-code", workdir: pkg, harnessHome: home,
+      projectTreeLoader: async (root, shouldRead) => {
+        roots.push(root);
+        const tree = diskProjectTree(root);
+        return { list: tree.list, read: (rel) => (shouldRead(rel) ? tree.read(rel) : null) };
+      },
+    });
+    expect(names(rows, "plugin")).toEqual(["top-project"]);
+    expect(roots.sort()).toEqual([pkg, repo].sort());
+  });
+
+  test("the main checkout's local file is not read where Claude does not keep it: a bare repository's worktree", async () => {
+    const { base, repo, home } = setup();
+    const bare = path.join(base, "bare.git");
+    const wt = path.join(base, "bare-wt");
+    git(base, "clone", "-q", "--bare", repo, bare);
+    git(bare, "worktree", "add", "-q", wt, "HEAD");
+    plugins(home, ["checkout", "own"]);
+    writeJson(path.join(bare, ".claude", "settings.local.json"), off("checkout"));
+    writeJson(path.join(wt, ".claude", "settings.local.json"), off("own"));
+    expect(names(await list(home, wt), "plugin")).toEqual(["checkout"]);
   });
 
   test("the source repository is not looked up again on the next request", async () => {
@@ -1757,5 +1822,68 @@ describe("createRepoKeyCache", () => {
     expect(calls).toHaveLength(257);
     await get("/r0");
     expect(calls).toHaveLength(258);
+  });
+});
+
+describe("a task with several repositories", () => {
+  /** A workspace root that is no repository, with one repository in it that has a server, a command, a skill and a plugin of its own. */
+  function workspace() {
+    const ws = realpathSync(mkdtempSync(path.join(tmpRoot, "ws-")));
+    const repo = path.join(ws, "repo");
+    const harness = mkdtempSync(path.join(tmpRoot, "ws-harness-"));
+    writeCmd(repo, ".mcp.json", JSON.stringify({ mcpServers: { "repo-srv": { command: "x" } } }));
+    writeCmd(path.join(repo, ".claude", "commands"), "deploy.md", "Deploy it");
+    writeCmd(path.join(repo, ".claude", "skills", "lint"), "SKILL.md", "---\ndescription: Lint it\n---\n");
+    writeCmd(ws, ".mcp.json", JSON.stringify({ mcpServers: { "root-srv": { command: "y" } } }));
+    const plugin = (name: string) => {
+      const at = path.join(harness, "plugins", "cache", name);
+      writeCmd(path.join(at, ".claude-plugin"), "plugin.json", JSON.stringify({ name }));
+      return at;
+    };
+    writeCmd(path.join(harness, "plugins"), "installed_plugins.json", JSON.stringify({
+      version: 2,
+      plugins: {
+        "repoplug@mp": [{ scope: "project", projectPath: repo, installPath: plugin("repoplug") }],
+        "userplug@mp": [{ scope: "user", installPath: plugin("userplug") }],
+      },
+    }));
+    return { ws, repo, harness };
+  }
+
+  test("claude-code is offered what its session at the workspace root loads, and the repository's skills", async () => {
+    const { ws, repo, harness } = workspace();
+    const { commands, extensions } = await listAgentCapabilities({ agent: "claude-code", workdir: repo, sessionRoot: ws, harnessHome: harness });
+    const names = extensions.map((e) => `${e.kind} ${e.name}`);
+    expect(names).toContain("mcp root-srv");
+    expect(names).toContain("plugin userplug");
+    expect(names).toContain("skill lint");
+    expect(names).not.toContain("mcp repo-srv");
+    expect(names).not.toContain("plugin repoplug");
+    expect(commands.map((c) => c.name)).not.toContain("/deploy");
+    expect(commands.find((c) => c.name === "/lint")).toMatchObject({ kind: "skill", source: "project" });
+
+    // A session in the repository itself has all of it.
+    const inRepo = (await listAgentCapabilities({ agent: "claude-code", workdir: repo, sessionRoot: repo, harnessHome: harness })).extensions.map((e) => `${e.kind} ${e.name}`);
+    expect(inRepo).toEqual(expect.arrayContaining(["mcp repo-srv", "plugin repoplug", "skill lint"]));
+  });
+
+  test("a command-line caller's loader reads the workspace root too, so the core reads no folder of its own", async () => {
+    const { ws, repo, harness } = workspace();
+    const asked: string[] = [];
+    const { diskProjectTree } = await import("./ref-tree.ts");
+    const projectTreeLoader = (root: string) => {
+      asked.push(root);
+      return Promise.resolve(diskProjectTree(root));
+    };
+    const { extensions } = await listAgentCapabilities({ agent: "claude-code", workdir: repo, sessionRoot: ws, harnessHome: harness, projectTreeLoader });
+    expect(extensions.map((e) => `${e.kind} ${e.name}`)).toContain("mcp root-srv");
+    expect(asked).toContain(ws);
+  });
+
+  test("other kinds are not changed by it", async () => {
+    const { ws, repo } = workspace();
+    writeCmd(path.join(repo, ".codex", "prompts"), "ship.md", "Ship it");
+    const { commands } = await listAgentCapabilities({ agent: "codex", workdir: repo, sessionRoot: ws });
+    expect(commands.map((c) => c.name)).toContain("/ship");
   });
 });

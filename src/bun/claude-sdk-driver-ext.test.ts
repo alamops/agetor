@@ -153,6 +153,37 @@ describe.skipIf(WINDOWS_SKIP)("setSdkExtBusy: an open sign-in keeps an idle sess
     for (const id of [held.id, free.id, lapsed.id, working]) await orchestrator.deleteTask(id);
   }, 150_000);
 
+  test("a request of the manager under way, or a change that uses the session, keeps it; each lets go however it ends", async () => {
+    const t = await idleTask("extuse");
+    const free = await idleTask("extfree");
+    const [pid, freePid] = await Promise.all([hostPidOf(t.hostId), hostPidOf(free.hostId)]);
+    expect(t.session.isIdle()).toBe(true);
+    const release = driver.useSdkSessionForExt(t.id);
+    expect(t.session.isIdle()).toBe(false);
+    // A request whose answer the test holds, and that is lost in the end.
+    const client = t.session.client as unknown as { request: (...a: unknown[]) => Promise<unknown> };
+    const { promise, reject } = Promise.withResolvers<unknown>();
+    client.request = () => promise;
+    const asked = driver.sdkExtRequest(t.id, "status", undefined, { timeoutMs: 15_000 });
+    try {
+      driver.setIdleSessionsFollow("tasks");
+      await until(async () => !pidAlive(freePid), 30_000, "the session nobody uses to end");
+      expect(pidAlive(pid)).toBe(true);
+      release();
+      release(); // a second call changes nothing
+      await driver.reviewIdleSessions();
+      expect([pidAlive(pid), t.session.isIdle()]).toEqual([true, false]);
+      reject(new HostRequestLostError());
+      expect(await rejectionOf(asked)).toBeInstanceOf(HostRequestLostError);
+      await until(async () => !pidAlive(pid), 30_000, "the session to end once nothing uses it");
+    } finally {
+      delete (client as { request?: unknown }).request;
+      driver.setIdleSessionsFollow("app");
+    }
+    expect(driver.useSdkSessionForExt("nobody")).toBeInstanceOf(Function);
+    for (const id of [t.id, free.id]) await orchestrator.deleteTask(id);
+  }, 90_000);
+
   test("a quit that keeps the tasks ends a held idle session too", async () => {
     const t = await idleTask("quit");
     const pid = await hostPidOf(t.hostId);
@@ -223,6 +254,34 @@ describe.skipIf(WINDOWS_SKIP)("requests of MCP servers with no run to own a card
     expect(await refusal(driver.answerParkedAsk(t.id, ask!.id, { action: "accept" }))).toBe("not-found");
     await orchestrator.deleteTask(t.id);
   }, 120_000);
+
+  test("one that gets its card while a turn is open leaves the manager's list, is told, and is not listed again by a reconnect", async () => {
+    const t = await idleTask("carded");
+    await until(async () => idlesOf(t.id) === 1, 10_000, "sessionIdle after the turn");
+    const link = { seq: nextSeq(), at: Date.now(), k: "ask", req: "link2", kind: "elicitation", payload: { serverName: "acme", mode: "url", message: "Sign in", url: "https://acme.example.invalid/auth" } };
+    await t.session.__injectRecordForTest(link as never);
+    expect(driver.parkedAsksOf(t.id)).toHaveLength(1);
+    await until(async () => idlesOf(t.id) === 2, 10_000, "sessionIdle when it was parked");
+    const sent = await orchestrator.sendInput(t.runId, "hang __stub_hang__");
+    expect(sent.delivered).toBe(true);
+    await until(async () => interactions.findTmuxPromptById(cardOfReq(t.hostId, "link2")) !== null, 20_000, "the card");
+    expect(driver.parkedAsksOf(t.id)).toEqual([]);
+    // The turn is open: the manager is told all the same, so it stops showing the request as waiting there.
+    await until(async () => idlesOf(t.id) === 3, 10_000, "sessionIdle when it got its card");
+    expect(viewOf(t.id)?.turnOpen).toBe(true);
+    // A record of the host's log brought back by a replay: a request that has its card stays on the card.
+    const s = t.session as unknown as { replayFinished: boolean; replayUntil: number | null; parkedAsks: Map<string, unknown>; handle(r: unknown): Promise<void> };
+    const until0 = s.replayUntil;
+    // Read as a replay's record, and the replay not ended by it: what the request's place is then is what the list shows after.
+    [s.replayFinished, s.replayUntil] = [false, null];
+    try {
+      await s.handle({ ...link, seq: nextSeq() });
+    } finally {
+      [s.replayFinished, s.replayUntil] = [true, until0];
+    }
+    expect([driver.parkedAsksOf(t.id), s.parkedAsks.size]).toEqual([[], 0]);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
 
   test("a sign-in page carries its address; a permission is not listed; one that got a card meanwhile can still be answered", async () => {
     const t = await idleTask("parked");

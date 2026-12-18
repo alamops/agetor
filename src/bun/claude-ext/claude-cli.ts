@@ -5,6 +5,7 @@
  * logged; only `message`, scrubbed, is for showing.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import type { Harness, Task } from "../../shared/types.ts";
@@ -151,23 +152,59 @@ export async function cliFolderFor(a: {
 }
 
 /**
- * The environment of a `claude` command. No inherited `CLAUDE*` variable reaches it: one of them
- * (`CLAUDE_CODE_CHILD_SESSION`, when Agetor was started from a Claude session) makes `claude` refuse a definition on stdin
- * (F30). What the account sets stays, and so does the config folder every other Claude of this account gets.
+ * What no `claude` Agetor starts inherits, a task's and the extensions manager's alike. `CLAUDE_CODE_CHILD_SESSION` marks a
+ * process started inside another Claude session (Agetor started from one): with it `claude` refuses a definition on stdin
+ * (F30). `CLAUDE_CODE_ENTRYPOINT` the SDK sets itself only when it is absent, so an inherited value would pass for its own.
+ * Every other inherited `CLAUDE*` variable stays, as a terminal would keep it: the Bedrock and Vertex switches, an OAuth token,
+ * the Git Bash path.
  */
-function cliEnv(harness: Harness, own: Record<string, string>, extra: Record<string, string> | undefined): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {};
-  for (const key of Object.keys(process.env)) if (key.toUpperCase().startsWith("CLAUDE")) env[key] = undefined;
-  return childEnv({ ...env, ...own, ...extra, CLAUDE_CONFIG_DIR: claudeConfigDirEnvFor(harness) ?? undefined });
+const CLAUDE_SESSION_MARKS: ReadonlySet<string> = new Set(["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT"]);
+
+/** `env` without the marks of another Claude session. Names are compared in upper case: Windows does not tell `Path` from `PATH`. */
+export function withoutClaudeSessionMarks<V extends string | undefined>(env: Record<string, V>): Record<string, V> {
+  const out: Record<string, V> = {};
+  for (const [key, value] of Object.entries(env)) if (!CLAUDE_SESSION_MARKS.has(key.toUpperCase())) out[key] = value;
+  return out;
 }
 
-export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders {
+/**
+ * The environment of a `claude` the manager starts: the core's, without Agetor's credentials or the marks of another Claude
+ * session, with what the account sets, and the config folder every other Claude of this account gets.
+ */
+export function claudeAccountEnv(harness: Harness, own: Record<string, string>, extra?: Record<string, string>): Record<string, string | undefined> {
+  return withoutClaudeSessionMarks(childEnv({ ...own, ...extra, CLAUDE_CONFIG_DIR: claudeConfigDirEnvFor(harness) ?? undefined }));
+}
+
+/** What the core asks of the commands as a whole: whether one runs, and to let the ones under way finish before it exits. */
+export interface CliLifecycle {
+  /** A command runs, or the work of a `during` (an edit that removes an entry and adds it again) is under way. */
+  working(): boolean;
+  /**
+   * The core is about to exit: no new `during` starts, nor a command outside one, from now on. Resolves when the work of every
+   * `during` has ended, or after `ms`, whichever comes first; never rejects. A second call waits for the same end.
+   */
+  settle(ms: number): Promise<void>;
+}
+
+export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders & CliLifecycle {
   const timeoutMs = deps.timeoutMs ?? RUN_TIMEOUT_MS;
   const endChild = deps.endChild ?? endOwnChild;
   const folderWaitMs = deps.folderWaitMs ?? FOLDER_WAIT_MS;
   const folders = new Map<string, Folder>();
 
   const closing = (): ExtError => new ExtError("ext-no-session", "This task is being closed.");
+  const exiting = (): ExtError => new ExtError("ext-no-session", "Agetor is closing. Try again when it runs.");
+
+  /** The work of every `during`, wherever it runs: an exit waits for it, because an edit stopped halfway leaves an entry out. */
+  const edits = new Set<Promise<unknown>>();
+  /**
+   * Set while a `during`'s work runs, so its next command is not refused by an exit that began meanwhile. Work started inside it
+   * that outlives it (a timer, a session caught up in the background) inherits the store, so the store says whether that
+   * `during` still runs: once it has ended, its heirs are commands like any other.
+   */
+  const inEdit = new AsyncLocalStorage<{ open: boolean }>();
+  let commands = 0;
+  let settling: Promise<void> | null = null;
 
   /** Git names a worktree by its real path, and the task's row by the data folder as it was given: the two must be one folder here. */
   function keyOf(folder: string): string {
@@ -204,9 +241,30 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     }
   }
 
-  const cli: ClaudeCli & CliFolders = {
+  const cli: ClaudeCli & CliFolders & CliLifecycle = {
     async during(folder, work) {
-      return folder === undefined || folder === extProbeCwd() ? await work() : await tracked(folder, false, work);
+      if (settling) throw exiting();
+      const mark = { open: true };
+      const edit = inEdit.run(mark, () => (folder === undefined || folder === extProbeCwd() ? work() : tracked(folder, false, work)));
+      edits.add(edit);
+      try {
+        return await edit;
+      } finally {
+        mark.open = false;
+        edits.delete(edit);
+      }
+    },
+
+    working: () => commands > 0 || edits.size > 0,
+
+    settle(ms) {
+      settling ??= (async () => {
+        const done = (async () => {
+          while (edits.size > 0) await Promise.allSettled(edits);
+        })();
+        await within(done, ms);
+      })();
+      return settling;
     },
 
     async closeFolder(folder, until) {
@@ -228,17 +286,27 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     },
 
     async run(harness, a) {
-      const neutral = extProbeCwd();
-      const cwd = a.cwd ?? neutral;
-      if (cwd !== neutral) return await tracked(cwd, true, (stop) => runIn(harness, a, cwd, stop));
-      // There it would be stored for a folder that is nobody's repository, and read by every other child that runs in it.
-      if (needsTaskFolder(scopeOf(a.args))) {
-        throw new ExtError("ext-not-trusted", "Start this task and trust its folder first: this change belongs to its repository.");
+      if (settling && inEdit.getStore()?.open !== true) throw exiting();
+      commands += 1;
+      try {
+        return await runAt(harness, a);
+      } finally {
+        commands -= 1;
       }
-      return await runIn(harness, a, cwd, null);
     },
   };
   return cli;
+
+  async function runAt(harness: Harness, a: Parameters<ClaudeCli["run"]>[1]): ReturnType<ClaudeCli["run"]> {
+    const neutral = extProbeCwd();
+    const cwd = a.cwd ?? neutral;
+    if (cwd !== neutral) return await tracked(cwd, true, (stop) => runIn(harness, a, cwd, stop));
+    // There it would be stored for a folder that is nobody's repository, and read by every other child that runs in it.
+    if (needsTaskFolder(scopeOf(a.args))) {
+      throw new ExtError("ext-not-trusted", "Start this task and trust its folder first: this change belongs to its repository.");
+    }
+    return await runIn(harness, a, cwd, null);
+  }
 
   async function runIn(harness: Harness, a: Parameters<ClaudeCli["run"]>[1], cwd: string, stop: AbortSignal | null): ReturnType<ClaudeCli["run"]> {
     const scrub = (text: string): string => scrubSecrets(text, a.secrets ?? []);
@@ -255,7 +323,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
     try {
       proc = coreSpawn([resolveBin(harness), ...a.args], {
         cwd,
-        env: cliEnv(harness, harnessEnv(harness), a.env),
+        env: claudeAccountEnv(harness, harnessEnv(harness), a.env),
         stdin: a.stdin === undefined ? "ignore" : new TextEncoder().encode(a.stdin),
         stdout: "pipe",
         stderr: "pipe",
@@ -284,6 +352,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
         return {
           ok: false,
           exitCode: -1,
+          unknown: true,
           message: stop?.aborted
             ? "The task was closed before Claude Code had finished, so it was stopped."
             : `Claude Code did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped. The change may have been made: check before you try again.`,
@@ -294,7 +363,7 @@ export function makeClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCli & CliFolders 
       const stdout = out.text();
       const json = out.overflow() ? undefined : (parseAnswer(stdout) as any);
       const answer = typeof json?.message === "string" ? json.message : "";
-      if (out.overflow()) return { ok: false, exitCode, message: "Claude Code printed more than Agetor reads, so its answer is not known." };
+      if (out.overflow()) return { ok: false, exitCode, unknown: true, message: "Claude Code printed more than Agetor reads, so its answer is not known." };
       const ok = exitCode === 0 && json?.outcome !== "failed";
       const text = ok
         ? answer || (json === undefined ? stdout : "")

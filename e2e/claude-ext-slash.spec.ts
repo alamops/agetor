@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ManagerTab } from "../src/shared/claude-ext.ts";
 import { EXT_BACKEND_ENV, EXT_TIMEOUT, answerConfirm, closeManager, confirmDialog, expectManagerTab, expectServerStatus, managerWindow, toastWith } from "./claude-ext-helpers";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { auth, claudeEvents, claudeLaunches, column, createAndStart, deleteTask, hostsOf, initRepo, mcpJson, openTask, runPanel, runs, serversStarted, startTask, untilBooted } from "./host-e2e-util";
+import { auth, claudeEvents, column, createAndStart, deleteTask, hostsOf, initRepo, mcpJson, openTask, realTempDir, runPanel, runs, serversStarted, startTask, untilBooted } from "./host-e2e-util";
 import { newTaskPanel } from "./launch-helpers";
 
 /**
@@ -106,6 +107,26 @@ async function codexTask(request: APIRequestContext, backend: E2EBackend): Promi
   });
   expect(created.ok(), `POST /tasks -> ${created.status()}: ${await created.text()}`).toBeTruthy();
   return (await created.json()) as { id: string };
+}
+
+/** A change of the built-in account through its route, followed to its end when it became a job. */
+async function arrange(request: APIRequestContext, backend: E2EBackend, route: string, data: Record<string, unknown>): Promise<void> {
+  const headers = auth(backend);
+  const res = await request.post(`${backend.apiBase}/claude-ext/${route}?harness=claude-code`, { headers, data, timeout: EXT_TIMEOUT });
+  expect(res.ok(), `POST /claude-ext/${route} -> ${res.status()}: ${await res.text()}`).toBeTruthy();
+  const { jobId } = (await res.json()) as { jobId?: string };
+  if (jobId === undefined) return;
+  const state = async () => ((await (await request.get(`${backend.apiBase}/claude-ext/jobs/${jobId}`, { headers })).json()) as { state: string }).state;
+  await expect.poll(state, { timeout: EXT_TIMEOUT }).not.toBe("running");
+  expect(await state()).toBe("done");
+}
+
+/** The stub's marketplace, in a folder of its own: its plugin `tickets` has the MCP server `api`. */
+const MARKET_FOLDER = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..", "src", "bun", "fixtures", "claude", "marketplace");
+function marketplaceCopy(): string {
+  const folder = path.join(realTempDir("agetor-e2e-market-"), "market");
+  cpSync(MARKET_FOLDER, folder, { recursive: true });
+  return folder;
 }
 
 /** Opens the manager with every command in turn, on the open task. `after` runs when the window is closed again. */
@@ -216,13 +237,15 @@ test("E3.3 the same on a task that never ran: the tabs open, /mcp reconnect x as
     await expect(tray(page)).toHaveCount(0);
   };
   await openEveryTab(page, untouched);
-  // The answers come from a helper session outside the task's folder, so its starts are the only ones.
+  // The answers come from a helper session (in the task's folder, which is trusted), so its starts are the only ones.
   await reconnectAsksFirst(page, backend, () => serversStarted(backend).filter((s) => s.name === "docs").length);
   await untouched();
   expect(messages).toEqual([]);
   expect(await column(request, backend, id)).toBe("backlog");
   expect(hostsOf(backend)).toEqual([]);
-  expect(claudeLaunches(backend, dir)).toBe(0);
+  // Every Claude process that ran in the folder is a helper session: no hook, no saved session, and no prompt (below).
+  const inFolder = claudeEvents(backend).filter((e) => e.event === "session" && e.cwd === dir);
+  expect(inFolder.map((e) => ({ persist: e.persist, hooksDisabled: e.hooksDisabled }))).toEqual(inFolder.map(() => ({ persist: false, hooksDisabled: true })));
 
   // Ordinary text is still saved there, so a command that had been taken for text would be in the tray with it.
   await box(page).fill("fix the build");
@@ -344,5 +367,46 @@ test("E3.6 /reload-plugins asks before it reloads and sends nothing, and the rel
   expect(prompts(backend)).toEqual([FIRST]);
   expect(await runs(request, backend, id)).toHaveLength(1);
   await closeManager(page);
+  await deleteTask(request, backend, id);
+});
+
+test("E3.7 /mcp reconnect with a sentence after claude.ai is a message for Claude; a plugin's server or a known connector opens the manager", async ({ page, request, freshBackend: backend }) => {
+  await untilBooted(request, backend);
+  const DRIVE = "claude.ai Example Drive";
+  backend.claude.edit((seed) => { seed.connectors = [{ name: DRIVE, url: "https://drive.example.invalid/mcp" }]; });
+  await arrange(request, backend, "marketplaces", { source: marketplaceCopy(), scope: "user" });
+  await arrange(request, backend, "plugins/install", { plugin: "tickets@fixture-market", scope: "user" });
+  const { id } = await idleClaudeTask(request, backend);
+  await gotoApp(page, backend.bootBase);
+  await openTask(page, id);
+  const messages = watchMessages(page, backend);
+  const changes = watchExtChanges(page, backend);
+
+  // No connector has that name, so the words are the person's: Claude gets them, and the manager stays closed.
+  const SENTENCE = "/mcp reconnect claude.ai keeps failing";
+  await enterCommand(page, SENTENCE);
+  // The person's bubble shows the command as a chip and the rest as text; Claude's reply repeats the whole line.
+  await expect(runPanel(page).getByTestId("transcript-log").getByText("reconnect claude.ai keeps failing", { exact: true })).toBeVisible({ timeout: EXT_TIMEOUT });
+  await expect.poll(() => prompts(backend), { timeout: EXT_TIMEOUT }).toEqual([FIRST, SENTENCE]);
+  expect(messages).toHaveLength(1);
+  await expect(managerWindow(page)).toHaveCount(0);
+  await expect(box(page)).toHaveValue("");
+  await expect.poll(() => column(request, backend, id), { timeout: EXT_TIMEOUT }).toBe("review");
+
+  // A plugin's server, and a connector the session has, are names: each opens the Servers tab and asks first.
+  for (const name of ["plugin:tickets:api", DRIVE]) {
+    await test.step(name, async () => {
+      await enterCommand(page, `/mcp reconnect ${name}`);
+      await expect(managerWindow(page)).toBeVisible();
+      await expectManagerTab(page, "servers");
+      await expect(confirmDialog(page)).toContainText(`Reconnect “${name}”?`, { timeout: EXT_TIMEOUT });
+      await expect(box(page)).toHaveValue("");
+      await answerConfirm(page, "Cancel");
+      await closeManager(page);
+    });
+  }
+  expect(messages).toHaveLength(1);
+  expect(changes).toEqual([]);
+  expect(prompts(backend)).toEqual([FIRST, SENTENCE]);
   await deleteTask(request, backend, id);
 });

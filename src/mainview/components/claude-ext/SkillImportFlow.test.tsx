@@ -5,20 +5,33 @@ import { render } from "ink-testing-library";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
-import type { ExtContext, ExtJob, ExtReply, ExtScope, SkillImportPreview, SkillImportResponse } from "../../../shared/claude-ext.ts";
+import type { ExtContext, ExtJob, ExtReply, ExtScope, SkillImportCandidate, SkillImportPreview, SkillImportResponse } from "../../../shared/claude-ext.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
 import { ApiTransitError } from "@/lib/net-retry";
-import { __forTest, getClaudeExtState } from "@/lib/claude-ext-store";
-import { previewRequest, SkillImportFlow, SkillImportReview, useSkillImport, type SkillImport, type SkillImportReviewProps } from "./SkillImportFlow.tsx";
+import { __forTest, answerClaudeExtReplace, getClaudeExtState } from "@/lib/claude-ext-store";
+import {
+  __skillImportsForTest,
+  previewRequest,
+  SkillImportFlow,
+  SkillImportReview,
+  useSkillImport,
+  type SkillImport,
+  type SkillImportReviewProps,
+} from "./SkillImportFlow.tsx";
+import { mount as mount2, textOf, until as untilShown, type Screen } from "./servers-test-host.ts";
 
 const TASK: ExtScope = { task: "t1" };
 const context: ExtContext = {
   harnessId: "h1", harnessLabel: "Claude", email: null, taskId: "t1", answeredBy: "live", project: "listed", scopes: ["user", "local", "project"],
   turnOpen: false, hasConversation: false, claudeVersion: null, stack: null,
 };
+const skill = (name: string, over: Partial<SkillImportCandidate> = {}): SkillImportCandidate => ({
+  name, description: `Writes ${name}`, folder: name, text: `---\nname: ${name}\n---\n# ${name}\n\nWrite **${name}**.\n`, turnsOn: [], ...over,
+});
 const found = (over: Partial<SkillImportPreview> = {}): SkillImportPreview => ({
   previewId: "p1", source: "https://example.com/team/skills.git", expiresAt: Date.now() + 600_000,
-  skills: [{ name: "notes", description: "Writes notes" }],
+  skills: [skill("notes", { description: "Writes notes" })],
+  skipped: [],
   files: [
     { path: "notes/SKILL.md", size: 100, executable: false, script: false },
     { path: "notes/run.sh", size: 2_000, executable: true, script: true },
@@ -34,12 +47,16 @@ const success = spyOn(toast, "success");
 const failed = spyOn(toast, "error");
 beforeEach(() => {
   __forTest.reset();
+  __skillImportsForTest.reset();
   preview.mockReset();
   install.mockReset();
   success.mockReset().mockImplementation(() => 0);
   failed.mockReset().mockImplementation(() => 0);
 });
-afterEach(() => __forTest.reset());
+afterEach(() => {
+  __forTest.reset();
+  __skillImportsForTest.reset();
+});
 afterAll(() => {
   for (const s of [preview, install, success, failed]) s.mockRestore();
 });
@@ -70,8 +87,8 @@ describe("importing", () => {
     await until(() => t.shown() === "shows p1");
     expect(preview.mock.calls[0]).toEqual([TASK, { git: "https://example.com/team/skills.git" }]);
     expect(install).not.toHaveBeenCalled();
-    await t.flow().install("project");
-    expect(install.mock.calls).toEqual([[TASK, { previewId: "p1", scope: "project" }]]);
+    await t.flow().install("project", ["notes"]);
+    expect(install.mock.calls).toEqual([[TASK, { previewId: "p1", scope: "project", names: ["notes"] }]]);
     expect(success.mock.calls[0]).toEqual(["Imported notes", { description: "It applies in this session when this turn ends." }]);
     expect(t.done()).toBe(1);
     t.app.unmount();
@@ -102,17 +119,94 @@ describe("importing", () => {
     second.app.unmount();
   });
 
-  test("a preview the core no longer keeps is not offered", () => {
-    const seed = (expiresAt: number) =>
-      __forTest.seed({ jobs: new Map([["j", { id: "j", scope: TASK, key: "skill-import-preview", startedAt: 1, state: "done" as const, result: found({ expiresAt }) }]]) });
-    seed(Date.now() - 1);
-    const old = mount();
-    expect(old.shown()).toBe("source");
-    old.app.unmount();
-    seed(Date.now() + 60_000);
+  test("a preview the core no longer keeps is not offered when the flow is opened again", async () => {
+    const expiresAt = Date.now() + 400;
+    preview.mockImplementation(async () => found({ expiresAt }));
+    const first = mount();
+    await first.flow().look({ path: "/x" });
+    await until(() => first.shown() === "shows p1");
+    first.app.unmount();
+    // Still kept: opened again, it is shown.
     const kept = mount();
     expect(kept.shown()).toBe("shows p1");
     kept.app.unmount();
+    await new Promise((resolve) => setTimeout(resolve, expiresAt - Date.now() + 5));
+    const old = mount();
+    expect(old.shown()).toBe("source");
+    old.app.unmount();
+  });
+
+  test("a preview that answers while the flow is closed is shown when it opens again", async () => {
+    let answer!: (p: SkillImportPreview) => void;
+    preview.mockImplementation(() => new Promise<SkillImportPreview>((resolve) => void (answer = resolve)));
+    const first = mount();
+    const looked = first.flow().look({ git: "https://example.com/team/skills.git" });
+    await until(() => preview.mock.calls.length === 1 && first.shown() === "reading");
+    first.app.unmount();
+    answer(found());
+    await looked;
+    const second = mount();
+    expect(second.shown()).toBe("shows p1");
+    second.app.unmount();
+  });
+
+  test("an older look whose job ends after a newer look answered does not replace it", async () => {
+    let job: ExtJob = { state: "running" };
+    let poll: (() => void) | null = null;
+    __forTest.setApi({ getClaudeExtOverview: () => new Promise(() => {}), getClaudeExtJob: async () => job });
+    __forTest.setSchedule((fn, ms) => {
+      if (ms < 30_000) poll = fn;
+      return () => {};
+    });
+    preview
+      .mockImplementationOnce(async (): Promise<ExtReply<SkillImportPreview>> => ({ pending: true, jobId: "j1" }))
+      .mockImplementationOnce(async () => found({ previewId: "p2" }));
+    const t = mount();
+    const older = t.flow().look({ path: "/old" });
+    await until(() => poll !== null);
+    const newer = t.flow().look({ path: "/new" });
+    await newer;
+    expect(t.flow().preview?.previewId).toBe("p2");
+    job = { state: "done", result: found({ previewId: "p1" }) };
+    poll!();
+    await older;
+    await until(() => !t.flow().reading);
+    expect(t.shown()).toBe("shows p2");
+    t.app.unmount();
+  });
+
+  test("a look the core dropped for a newer one says so, and is not an error", async () => {
+    preview.mockImplementation(() => Promise.reject(refusal("A newer look at an import replaced this one. Use the newer one", "ext-changed", 409)));
+    const t = mount();
+    await t.flow().look({ path: "/x" });
+    await until(() => t.flow().replaced);
+    expect(t.flow().error).toBeNull();
+    expect(t.shown()).toBe("source");
+    t.app.unmount();
+    expect(renderToStaticMarkup(<SkillImportFlow scope={TASK} context={context} onClose={() => {}} />)).toContain("A newer look replaced this one");
+  });
+
+  test("an import the user declined to make, for what the stack's other accounts would lose, is not told and keeps the files", async () => {
+    preview.mockImplementation(async () => found());
+    install.mockImplementation(() =>
+      Promise.reject(
+        new ClaudeExtApiError("It replaces", 409, {
+          error: "It replaces", code: "ext-stack-replaces", replaces: [{ harnessId: "h2", label: "Second", kind: "skill", text: "notes" }], accept: "a1",
+        }),
+      ),
+    );
+    const t = mount();
+    await t.flow().look({ path: "/x" });
+    await until(() => t.shown() === "shows p1");
+    const ended = t.flow().install("user", ["notes"]);
+    await until(() => getClaudeExtState().replace.length > 0);
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
+    await ended;
+    expect(t.flow().error).toBeNull();
+    expect(failed).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    expect(t.shown()).toBe("shows p1");
+    t.app.unmount();
   });
 
   test("a refused preview says why and shows no files", async () => {
@@ -131,7 +225,7 @@ describe("importing", () => {
     const t = mount();
     await t.flow().look({ path: "/x" });
     await until(() => t.shown() === "shows p1");
-    await t.flow().install("user");
+    await t.flow().install("user", ["notes"]);
     await until(() => t.flow().error !== null);
     expect(t.shown()).toBe("shows p1");
     expect(t.done()).toBe(0);
@@ -146,7 +240,7 @@ describe("importing", () => {
     const t = mount();
     await t.flow().look({ path: "/x" });
     await until(() => t.shown() === "shows p1");
-    const ended = t.flow().install("user");
+    const ended = t.flow().install("user", ["notes"]);
     await until(() => install.mock.calls.length === 1);
     t.app.unmount();
     fail(refusal("no room", "invalid"));
@@ -214,7 +308,7 @@ describe("the files", () => {
     expect(markup).toContain("a\\u202egnp.md");
   });
   test("several skills are counted in the question and on the button", () => {
-    const markup = review({ preview: found({ skills: [{ name: "a", description: "" }, { name: "b", description: "B" }] }) });
+    const markup = review({ preview: found({ skills: [skill("a", { description: "" }), skill("b", { description: "B" })] }) });
     expect(markup).toContain("Import these 2 skills?");
     expect(markup).toContain("Import 2 skills");
     expect(markup).toContain("It does not say what it is for.");
@@ -233,5 +327,85 @@ describe("the files", () => {
       expect(markup).toContain("Agetor does not know whether this was done");
       expect(markup).not.toContain("The import was not made");
     }
+  });
+
+  test("each skill can be chosen, all are at first, says what it turns on and keeps its SKILL.md to read as written", () => {
+    const markup = review({
+      preview: found({ skills: [skill("notes"), skill("deploy", { turnsOn: ["Runs a command when it loads: ./setup.sh", "Turns on the tools Bash and WebFetch"] })] }),
+    });
+    expect(markup).toMatch(/data-testid="claude-ext-skills-import-choose-notes"[^>]*checked/);
+    expect(markup).toMatch(/data-testid="claude-ext-skills-import-choose-deploy"[^>]*checked/);
+    expect(markup).toContain("Import 2 skills");
+    const turnsOn = /data-testid="claude-ext-skills-import-turns-on-deploy"[^>]*>(.*?)<\/ul>/.exec(markup)![1]!;
+    expect(turnsOn).toContain("Runs a command when it loads: ./setup.sh");
+    expect(turnsOn).toContain("Turns on the tools Bash and WebFetch");
+    expect(markup).not.toContain("claude-ext-skills-import-turns-on-notes");
+    expect(markup).toContain("One skill turns on more than instructions");
+    expect(markup).toContain('data-testid="claude-ext-skills-import-read-deploy"');
+    // Closed at first: the text is read on demand.
+    expect(markup).not.toContain("claude-ext-skills-import-text-deploy");
+    const label = /<input[^>]*data-testid="claude-ext-skills-import-choose-notes"[^>]*>/.exec(markup)![0];
+    expect(markup).toContain(`<label for="${/ id="([^"]+)"/.exec(label)![1]}"`);
+  });
+
+  test("what was left out is listed with why, and a plugin folder leads to the Plugins tab", () => {
+    const markup = review({
+      preview: found({
+        skipped: [
+          { folder: "kit", reason: "It is a plugin, not a skill. Add it from the Plugins tab." },
+          { folder: "", reason: "It has no SKILL.md." },
+        ],
+      }),
+    });
+    const left = [...markup.matchAll(/data-testid="claude-ext-skills-import-skipped-row"[^>]*>(.*?)<\/li>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, "|"));
+    expect(left[0]).toContain("kit");
+    expect(left[0]).toContain("Add it from the Plugins tab.");
+    expect(left[1]).toContain("This folder");
+    expect(left[1]).toContain("It has no SKILL.md.");
+    expect(markup).toContain('data-testid="claude-ext-skills-import-open-plugins"');
+    expect(review({ preview: found({ skipped: [{ folder: "x", reason: "It has no SKILL.md." }] }) })).not.toContain("claude-ext-skills-import-open-plugins");
+    expect(review()).not.toContain("claude-ext-skills-import-skipped");
+  });
+});
+
+describe("choosing what to import", () => {
+  let screen: Screen | null = null;
+  afterEach(async () => {
+    await screen?.unmount();
+    screen = null;
+  });
+  const props = (over: Partial<SkillImportReviewProps> = {}): SkillImportReviewProps => ({
+    preview: found({ skills: [skill("notes"), skill("deploy"), skill("tidy")] }), context, allowed: ["user"], where: null, onWhere: () => {}, importing: false,
+    error: null, onImport: () => {}, onLookAgain: () => {}, onBack: () => {}, onCancel: () => {}, ...over,
+  });
+
+  const check = async (s: Screen, testId: string, checked: boolean): Promise<void> => {
+    (s.get(testId).props.onChange as (e: object) => void)({ target: { checked } });
+    await untilShown(`${testId} is ${checked ? "" : "not "}checked`, () => s.get(testId).props.checked === checked);
+  };
+
+  test("only the chosen skills are imported; with none chosen Import says why and does nothing", async () => {
+    const sent: string[][] = [];
+    const s = (screen = await mount2(<SkillImportReview {...props({ onImport: (names) => void sent.push(names) })} />));
+    await check(s, "claude-ext-skills-import-choose-deploy", false);
+    expect(textOf(s.get("claude-ext-skills-import-submit"))).toBe("Import 2 skills");
+    await s.press("claude-ext-skills-import-submit");
+    expect(sent).toEqual([["notes", "tidy"]]);
+    await check(s, "claude-ext-skills-import-choose-notes", false);
+    await check(s, "claude-ext-skills-import-choose-tidy", false);
+    expect(textOf(s.get("claude-ext-skills-import-none"))).toBe("Choose at least one skill to import.");
+    const submit = s.get("claude-ext-skills-import-submit");
+    expect(submit.props["aria-disabled"]).toBe(true);
+    expect(submit.props["aria-describedby"]).toBe(s.get("claude-ext-skills-import-none").props.id);
+    await s.press("claude-ext-skills-import-submit");
+    expect(sent).toHaveLength(1);
+  });
+
+  test("a skill's SKILL.md is shown as written, never as Markdown", async () => {
+    const s = (screen = await mount2(<SkillImportReview {...props()} />));
+    await s.press("claude-ext-skills-import-read-notes");
+    const text = s.get("claude-ext-skills-import-text-notes");
+    expect(textOf(text)).toContain("Write **notes**.");
+    expect(textOf(text)).toContain("# notes");
   });
 });

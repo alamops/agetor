@@ -1131,6 +1131,41 @@ describe.skipIf(WINDOWS_SKIP)("a message claimed and never sent: what the log's 
     expect(await t.row()).toMatchObject({ state: "queued", echoedRunId: null });
   });
 
+  test("a turn that a later sweep ends is told to the extensions manager and the idle review", async () => {
+    const t = await claimed();
+    const rpc = (await import("./db-rpc.ts")).getDbRpc() as unknown as { op: (name: string, args: unknown[]) => Promise<unknown> };
+    const op = rpc.op.bind(rpc);
+    let failures = 0;
+    rpc.op = async (name, args) => {
+      if (failures < 2 && name === "queuedInputs.get" && args[0] === t.m2) {
+        failures += 1;
+        throw new Error("database is busy");
+      }
+      return op(name, args);
+    };
+    const told: string[] = [];
+    const before = driver.setSdkDriverHooks({ openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {}, sessionIdChanged: () => {} });
+    driver.setSdkDriverHooks({ ...before, sessionIdle: (taskId) => void told.push(taskId) });
+    const b = bare(true, t.taskId);
+    try {
+      b.write(user(t.m1), said("one"));
+      b.session.addRun({ runId: `run-${t.taskId}`, msgId: null, msgIds: [t.m1, t.m2], bootReplay: true, onChunk: () => {} } as never);
+      await b.record(cmd(t.m1));
+      await b.record(turn({ uuids: [t.m1] }));
+      (b.session as unknown as { finishReplay(): void }).finishReplay();
+      // The first sweep could not read the follow-up, so the replay's end found the turn still open and said nothing.
+      await waitFor(() => failures === 2, "the two failed reads");
+      expect(told).toEqual([]);
+      await waitFor(() => told.length > 0, "the end of the turn to be told", 3_000);
+      expect(told).toEqual([t.taskId]);
+      expect(b.session.turnOpen).toBe(false);
+    } finally {
+      rpc.op = op;
+      driver.setSdkDriverHooks(before);
+      b.session.disposeWithoutStopping();
+    }
+  });
+
   test("the agent exited after that turn: the run succeeds, not fails", async () => {
     const t = await claimed();
     const at = t0();

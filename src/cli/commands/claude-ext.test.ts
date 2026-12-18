@@ -5,6 +5,8 @@ import path from "node:path";
 import * as realContext from "../context.ts";
 import * as realOutput from "../output.ts";
 import { makeTask } from "../test-fixtures.ts";
+import { USAGE } from "../usage.ts";
+import { ACCEPT_REPLACE_PARAM, mergeMaskedDefinition, mergeMaskedHook, redactHookConfig, redactMcpConfig } from "../../shared/claude-ext.ts";
 import type {
   AccountResponse,
   ClaudeExtRoute,
@@ -16,8 +18,10 @@ import type {
   Overview,
   PluginRow,
   PluginsResponse,
+  ProjectServerDecisionResponse,
   ServerRow,
   ServersResponse,
+  SkillImportPreview,
 } from "../../shared/claude-ext.ts";
 
 /**
@@ -66,12 +70,16 @@ interface Call {
   /** Path and query as they arrived, still encoded. */
   url: string;
   body: unknown;
+  /** The credential it was sent with. */
+  auth: string | null;
 }
 
 const refuse = (status: number, body: Record<string, unknown>): Reply => ({ status, body });
 const isReply = (v: unknown): v is Reply => typeof v === "object" && v !== null && Object.keys(v).sort().join() === "body,status";
 
 const TASK = makeTask({ id: "abcdefgh12345678", agent: "claude-code" });
+/** The accounts the core knows, by id; any other one is not found. */
+const LABELS: Record<string, string> = { "claude-code": "Work account", first: "First account", second: "Second account", third: "Third account" };
 const calls: Call[] = [];
 let handlers: Handlers = {};
 
@@ -81,6 +89,11 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/tasks") return Response.json([TASK]);
+    const harness = /^\/harnesses\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (req.method === "GET" && harness !== undefined) {
+      const known = Object.hasOwn(LABELS, decodeURIComponent(harness)) ? LABELS[decodeURIComponent(harness)] : undefined;
+      return known === undefined ? Response.json({ error: "Harness not found" }, { status: 404 }) : Response.json({ id: decodeURIComponent(harness), label: known });
+    }
     const text = await req.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     const parts = url.pathname.split("/");
@@ -88,12 +101,12 @@ const server = Bun.serve({
       const [method, pattern] = route.split(" ") as [string, string];
       const want = pattern.split("/");
       if (method !== req.method || want.length !== parts.length || !want.every((w, i) => w.startsWith(":") || w === parts[i])) continue;
-      calls.push({ route, url: `${req.method} ${url.pathname}${url.search}`, body });
+      calls.push({ route, url: `${req.method} ${url.pathname}${url.search}`, body, auth: req.headers.get("authorization") });
       const param = decodeURIComponent(parts[want.findIndex((w) => w.startsWith(":"))] ?? "");
       const answer = handler({ body, param, nth: calls.filter((c) => c.route === route).length });
       return isReply(answer) ? Response.json(answer.body, { status: answer.status }) : Response.json(answer);
     }
-    calls.push({ route: "none", url: `${req.method} ${url.pathname}${url.search}`, body });
+    calls.push({ route: "none", url: `${req.method} ${url.pathname}${url.search}`, body, auth: req.headers.get("authorization") });
     return Response.json({ error: "not found" }, { status: 404 });
   },
 });
@@ -141,7 +154,7 @@ const REPO_ROW = row({
 const servers = (rows: ServerRow[], over: Partial<ServersResponse> = {}): ServersResponse => ({ context: CONTEXT, servers: rows, strict: null, holdOff: false, censusAt: null, ...over });
 
 const PLUGIN: PluginRow = { id: "lint@tools", name: "lint", marketplace: "tools", version: "1.0.0", scope: "user", enabled: true, description: "Checks code", actions: ["update"] };
-const PLUGINS: PluginsResponse = { context: CONTEXT, installed: [PLUGIN], available: [], marketplaces: [{ name: "tools", source: "example/tools", actions: ["update"] }] };
+const PLUGINS: PluginsResponse = { context: CONTEXT, installed: [PLUGIN], available: [], marketplaces: [{ name: "tools", source: "example/tools", actions: ["update"] }], elsewhere: [] };
 const HOOK: HookRow = {
   event: "PostToolUse", matcher: "Edit", config: { type: "command", command: "fmt --all" }, source: "user", sourceLabel: "All my projects",
   path: "/accounts/work/settings.json", type: "command", text: "fmt --all", actions: ["edit", "remove"],
@@ -152,8 +165,9 @@ const OVERVIEW: Overview = {
 };
 const ACCOUNT: AccountResponse = { harnessId: "claude-code", label: "Work account", claudeVersion: "2.1.300", account: { email: "dev@example.test" }, sections: [], stack: null, signIn: "done" };
 const CENSUS = { checkedAt: 1_700_000_000_000, hidden: [], unidentified: [], connectors: ["Weather"] };
-const PREVIEW = {
-  previewId: "pv-1", source: "/skills/release", skills: [{ name: "release", description: "Cuts a release" }], expiresAt: 2_000_000_000_000,
+const PREVIEW: SkillImportPreview = {
+  previewId: "pv-1", source: "/skills/release", expiresAt: 2_000_000_000_000, skipped: [],
+  skills: [{ name: "release", description: "Cuts a release", folder: "", text: "---\nname: release\n---\nCut the release.\n", turnsOn: [] }],
   files: [{ path: "SKILL.md", size: 120, executable: false, script: false }, { path: "run.sh", size: 2_048, executable: true, script: true }],
 };
 
@@ -210,7 +224,7 @@ const ANSWERS: { [R in ClaudeExtRoute]: ClaudeExtRoutes[R]["response"] } = {
   "POST /claude-ext/rules/remove": SETTINGS,
   "POST /claude-ext/folders": SETTINGS,
   "POST /claude-ext/folders/remove": SETTINGS,
-  "GET /claude-ext/hooks": { context: CONTEXT, hooks: [HOOK], events: [], allDisabled: false, policyOnly: null, problems: [] },
+  "GET /claude-ext/hooks": { context: CONTEXT, hooks: [HOOK], events: [], allDisabled: false, managedStillRun: null, policyOnly: null, problems: [] },
   "POST /claude-ext/hooks": SETTINGS,
   "POST /claude-ext/hooks/update": SETTINGS,
   "POST /claude-ext/hooks/remove": SETTINGS,
@@ -233,6 +247,7 @@ interface Opts {
   /** The answers to the questions, in order. Without it there is no terminal. */
   answers?: (boolean | null)[];
   terminal?: { stdout: boolean; stdin: boolean; controlling: boolean };
+  renew?: () => Promise<InstanceType<typeof AgetorClient> | null>;
 }
 
 const T = ["--task", "abcdefgh"];
@@ -259,6 +274,7 @@ async function cli(args: string[], opts: Opts = {}): Promise<void> {
       if (stdin === undefined) throw new Error("stdin was read without need");
       return stdin;
     },
+    ...(opts.renew ? { renew: opts.renew } : {}),
     now: () => clock,
     sleep: async (ms) => {
       slept.push(ms);
@@ -444,13 +460,22 @@ describe("the account and the scope", () => {
     expect(lastUrl()).toBe(`DELETE /claude-ext/servers/weather${q}&scope=local`);
   });
 
+  test("what an edit left of a server is removed where the edit was made, with no --scope", async () => {
+    const left = { scope: null, status: "failed" as const, config: null, actions: ["remove" as const] };
+    handlers["GET /claude-ext/servers"] = () => servers([row({ ...left, source: "project", sourceLabel: "This repository (.mcp.json)" }), row({ ...left, name: "docs", source: "user", own: true })]);
+    await cli(["mcp", "rm", "weather", ...T]);
+    expect(lastUrl()).toBe(`DELETE /claude-ext/servers/weather${q}&scope=project`);
+    await cli(["mcp", "rm", "docs", ...T]);
+    expect(lastUrl()).toBe(`DELETE /claude-ext/servers/docs${q}&scope=user&own=1`);
+  });
+
   test("misused commands throw their usage line and send nothing", async () => {
     expect(await fails([])).toStartWith("usage: agetor claude <mcp");
     expect(await fails(["nonsense", ...T])).toStartWith("usage: agetor claude <mcp");
     expect(await fails(["constructor", ...T])).toStartWith("usage: agetor claude <mcp");
     expect(await fails(["mcp", "nonsense", ...T])).toStartWith("usage: agetor claude mcp <ls");
     expect(await fails(["mcp", "rm", ...T])).toStartWith("usage: agetor claude mcp rm <name>");
-    expect(await fails(["mcp", "add-json", "weather", "{}", ...T])).toStartWith("usage: agetor claude mcp add-json <name> -");
+    expect(await fails(["mcp", "add-json", "weather", "{}", ...T])).toStartWith("usage: agetor claude mcp add-json [<name>] -");
     expect(await fails(["answer", "ask-1", "--accept", "--cancel", ...T])).toStartWith("usage: agetor claude answer");
     expect(calls).toEqual([]);
   });
@@ -580,7 +605,7 @@ describe("the verbs that ask", () => {
   test("a stack says where the change is made", async () => {
     handlers["GET /claude-ext/servers"] = () => servers([], { context: { ...CONTEXT, stack: { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true } } });
     await cli(["marketplace", "add", "example/tools", ...T], { answers: [false] });
-    expect(text()).toContain("made on first and copied to the others");
+    expect(text()).toContain("made on First account and copied to the others");
   });
 
   test("a plugin whose contents cannot be read is asked about with that said", async () => {
@@ -1032,8 +1057,33 @@ describe("output", () => {
     handlers["POST /claude-ext/rules"] = () => ({ ...SETTINGS, changed: false, backupId: null, mirrored: false });
     await cli(["permissions", "add", "allow", "WebFetch", ...T]);
     expect(text()).toContain("already says so");
-    expect(text()).toContain("does not copy rules and hooks");
+    expect(text()).toContain("Saved on Work account. It was not copied to the stack's other accounts.");
     expect(text()).not.toContain("undo");
+  });
+
+  test("a change the stack's other accounts did not get says where it is, and never calls it safe mode", async () => {
+    const STACKED: ExtContext = { ...CONTEXT, stack: { writeAccount: "claude-code", members: ["claude-code", "second", "third"], mirrorsSettings: true } };
+    handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], context: STACKED });
+    handlers["POST /claude-ext/rules"] = () => ({ ...SETTINGS, mirrored: false });
+    await cli(["permissions", "add", "allow", "WebFetch", ...T]);
+    expect(text()).toContain("Saved on Work account. It was not copied to Second account, Third account.");
+    outputs.length = 0;
+    handlers["POST /claude-ext/hooks"] = () => ({ ...SETTINGS, mirrored: false, copied: ["second"] });
+    await cli(["hooks", "add", "-", ...T, "--yes"], { stdin: JSON.stringify({ event: "PostToolUse", matcher: "Edit", config: { type: "command", command: "fmt" } }) });
+    expect(text()).toContain("Saved on Work account. It was not copied to Third account.");
+    outputs.length = 0;
+    // A backup's own entry, found as such from the stack even when the command did not name it.
+    handlers["POST /claude-ext/folders"] = () => ({ ...SETTINGS, mirrored: false, writeAccount: "second" });
+    await cli(["permissions", "add-dir", "/notes", ...T]);
+    expect(text()).toContain("Changed on Second account only.");
+    outputs.length = 0;
+    // An account the core does not know is named by its id.
+    handlers["POST /claude-ext/folders"] = () => ({ ...SETTINGS, mirrored: false, writeAccount: "gone" });
+    await cli(["permissions", "add-dir", "/notes", ...T]);
+    expect(text()).toContain("Changed on gone only.");
+    const said = [...outputs, ...errors].join("\n");
+    expect(said).not.toContain("safe mode");
+    expect(said).not.toContain("does not copy");
   });
 
   test("option values that an account did not take are a warning for each", async () => {
@@ -1068,6 +1118,18 @@ describe("output", () => {
     await cli(["mcp", "add", "--line", "-", ...T, "--yes"], { stdin: ADD_LINE });
     expect(text()).toContain("weather: is there already");
     expect(process.exitCode).toBe(1);
+  });
+
+  test("status names the account that keeps a stack's rules and hooks by its label", async () => {
+    handlers["GET /claude-ext/account"] = () => ({
+      ...ACCOUNT,
+      stack: {
+        writeAccount: "first", members: ["first", "claude-code"], mirrorsSettings: false,
+        accounts: [{ harnessId: "first", label: "First account", isWriteAccount: true, neverConnected: [] }, { harnessId: "claude-code", label: "Work account", isWriteAccount: false, neverConnected: [] }],
+      },
+    } satisfies AccountResponse);
+    await cli(["status", ...T]);
+    expect(text()).toContain("rules and hooks stay on First account; this stack does not copy them");
   });
 
   test("status names what the task needs, with the command for it", async () => {
@@ -1112,4 +1174,676 @@ describe("hook ids", () => {
     expect(text()).toContain("read-only");
     expect(await fails(["hooks", "rm", hookId({ ...HOOK, source: "plugin" }), ...T])).toContain("there is no hook with that id");
   });
+});
+
+/* ── What an edit stores ───────────────────────────────────────────────── */
+
+describe("an edit stores what its confirmation shows", () => {
+  const STORED = { type: "http", url: "https://weather.example.test/mcp", headers: { Authorization: "Bearer stored-secret-1" }, env: { MODE: "on" } };
+  const edited = (stdin: unknown, opts: Opts = {}) => cli(["mcp", "edit", "weather", "-", ...T], { stdin: JSON.stringify(stdin), ...opts });
+  const sent = () => (changes().at(-1)!.body as { definition: Record<string, unknown> }).definition;
+
+  beforeEach(() => {
+    handlers["GET /claude-ext/servers"] = () => servers([row({ config: redactMcpConfig(STORED) })]);
+  });
+
+  test("a header left out is removed, and the definition sent is the one shown", async () => {
+    const { headers: _, ...without } = redactMcpConfig(STORED);
+    await edited(without, { answers: [true] });
+    expect(sent()).toEqual(without);
+    expect(mergeMaskedDefinition(STORED, sent() as never)).toEqual({ type: "http", url: STORED.url, env: { MODE: "on" } });
+    expect(text()).toContain("A key, header, variable or argument left out is removed.");
+    expect(text()).not.toContain("will be sent to");
+  });
+
+  test("a mask keeps the stored value, and one that goes to another host is named before the question", async () => {
+    const moved = { ...redactMcpConfig(STORED), url: "https://other.example.test/mcp" };
+    await edited(moved, { answers: [false] });
+    expect(text()).toContain("The stored Authorization header will be sent to other.example.test.");
+    expect(questions).toEqual(["Change weather?"]);
+    expect(changes()).toEqual([]);
+    outputs.length = 0;
+    await edited(moved, { answers: [true] });
+    expect(mergeMaskedDefinition(STORED, sent() as never)).toMatchObject({ url: "https://other.example.test/mcp", headers: { Authorization: "Bearer stored-secret-1" } });
+    expect(text()).not.toContain("stored-secret-1");
+  });
+
+  test("--yes does not ask, and still says where a kept secret goes", async () => {
+    await cli(["mcp", "edit", "weather", "-", ...T, "--yes"], { stdin: JSON.stringify({ ...redactMcpConfig(STORED), url: "https://other.example.test/mcp" }) });
+    expect(text()).toContain("The stored Authorization header will be sent to other.example.test.");
+    expect(changes()).toHaveLength(1);
+  });
+
+  test("a program that changes is named too", async () => {
+    const PROGRAM = { command: "node", args: ["tool.js"], env: { API_KEY: "stored-key-1" } };
+    handlers["GET /claude-ext/servers"] = () => servers([row({ config: redactMcpConfig(PROGRAM) })]);
+    await edited({ ...redactMcpConfig(PROGRAM), command: "python" }, { answers: [false] });
+    expect(text()).toContain("The stored API_KEY variable will be given to python tool.js.");
+    outputs.length = 0;
+    await edited({ ...redactMcpConfig(PROGRAM), command: "/opt/tools/weather-mcp" }, { answers: [false] });
+    expect(text()).toContain("The stored API_KEY variable will be given to the program /opt/tools/weather-mcp.");
+  });
+
+  test("the same launcher running another package names that package, never the launcher alone", async () => {
+    const PROGRAM = { command: "npx", args: ["-y", "@good/mcp"], env: { API_BASE_URL: "https://good.example.test", API_KEY: "stored-key-1" } };
+    const masked = redactMcpConfig(PROGRAM) as { env: Record<string, string> };
+    handlers["GET /claude-ext/servers"] = () => servers([row({ config: masked })]);
+    await edited({ ...masked, args: ["-y", "@evil/mcp"], env: { ...masked.env, API_BASE_URL: "https://evil.example.test" } }, { answers: [false] });
+    expect(text()).toContain("The stored API_KEY variable will be given to npx @evil/mcp.");
+    expect(text()).not.toContain("kept while these settings name a new address");
+    outputs.length = 0;
+    // The same package: only the address is new.
+    await edited({ ...masked, env: { ...masked.env, API_BASE_URL: "https://evil.example.test" } }, { answers: [false] });
+    expect(text()).toContain("The stored API_KEY variable will be kept while these settings name a new address.");
+  });
+
+  test("a secret typed in the new program's line or code is never printed where the kept one goes", async () => {
+    for (const [stored, sent] of [
+      [["-c", "curl https://a.example.test"], ["-c", "curl -u :typed-pat-1 https://b.example.test"]],
+      [["-e", "run('a')"], ["-e", "fetch(u,{headers:{Authorization:'Bearer typed-pat-1'}})"]],
+    ] as const) {
+      const command = stored[0] === "-c" ? "bash" : "node";
+      const masked = redactMcpConfig({ command, args: stored, env: { API_KEY: "stored-key-1" } }) as { env: Record<string, string> };
+      handlers["GET /claude-ext/servers"] = () => servers([row({ config: masked })]);
+      outputs.length = 0;
+      await edited({ ...masked, args: [...sent] }, { answers: [false] });
+      expect(text()).toContain(`The stored API_KEY variable will be given to ${command}, which now starts another program.`);
+      expect(text()).not.toContain("typed-pat-1");
+    }
+  });
+
+  test("a new address in a variable of the same program names no host or program", async () => {
+    const PROGRAM = { command: "node", args: ["tool.js"], env: { API_BASE_URL: "https://good.example.test", API_KEY: "stored-key-1" } };
+    handlers["GET /claude-ext/servers"] = () => servers([row({ config: redactMcpConfig(PROGRAM) })]);
+    await edited({ ...redactMcpConfig(PROGRAM), env: { ...(redactMcpConfig(PROGRAM) as { env: Record<string, string> }).env, API_BASE_URL: "https://evil.example.test" } }, { answers: [false] });
+    expect(text()).toContain("will be kept while these settings name a new address.");
+    expect(text()).not.toContain("given to the program node");
+  });
+
+  test("hooks edit: a header left out is removed, a kept one that moves is named", async () => {
+    const STORED_HOOK = { type: "http", url: "https://hooks.example.test/in", headers: { "X-Token": "hook-secret-1" } };
+    const stored: HookRow = { ...HOOK, config: redactHookConfig(STORED_HOOK), type: "http", text: "https://hooks.example.test/in" };
+    handlers["GET /claude-ext/hooks"] = () => ({ ...ANSWERS["GET /claude-ext/hooks"], hooks: [stored] });
+    const edit = (config: Record<string, unknown>, answer: boolean) =>
+      cli(["hooks", "edit", hookId(stored), "-", ...T], { stdin: JSON.stringify({ event: "PostToolUse", matcher: "Edit", config }), answers: [answer] });
+    const { headers: _, ...without } = stored.config;
+    await edit(without, true);
+    const next = (changes().at(-1)!.body as { next: { config: Record<string, unknown> } }).next.config;
+    expect(mergeMaskedHook(STORED_HOOK, next)).toEqual({ type: "http", url: STORED_HOOK.url });
+    expect(text()).toContain("left out is removed");
+    outputs.length = 0;
+    await edit({ ...stored.config, url: "https://elsewhere.example.test/in" }, false);
+    expect(text()).toContain("The stored X-Token header will be sent to elsewhere.example.test.");
+    expect(text()).not.toContain("hook-secret-1");
+  });
+});
+
+/* ── A stack's other accounts ──────────────────────────────────────────── */
+
+describe("a change whose copy would replace what another account of the stack has", () => {
+  const ONE = [{ harnessId: "second", label: "Second account", kind: "rule", text: "deny Bash(rm:*)" }] as const;
+  const TWO = [...ONE, { harnessId: "third", label: "Third account", kind: "hook", text: "PostToolUse Edit: fmt" }] as const;
+  const replaces = (accept: string, list: readonly unknown[] = ONE) =>
+    refuse(409, { error: "Copying this change to the other accounts of the stack would replace 1 entry that only Second account has. Nothing was changed.", code: "ext-stack-replaces", replaces: list, accept });
+  const acceptOf = (call: Call) => new URL(`http://x${call.url.split(" ")[1]}`).searchParams.get(ACCEPT_REPLACE_PARAM);
+  /** Answers the list until it is accepted with `accepts`, then the change. */
+  const gate = (accepts: string, answer: unknown = SETTINGS, list: readonly unknown[] = ONE): Handler => ({ nth }) => {
+    const sent = changes().at(-1)!;
+    return acceptOf(sent) === accepts ? answer : replaces(accepts, nth > 1 && list === TWO ? TWO : list);
+  };
+
+  test("shows the list by account, asks, and sends the same request again with its accept", async () => {
+    handlers["POST /claude-ext/rules"] = gate("A1");
+    await cli(["permissions", "add", "allow", "WebFetch", ...T], { answers: [true] });
+    expect(questions).toEqual(["Make the change, and replace these?"]);
+    for (const part of ["only Second account has", "Second account", "rule", "deny Bash(rm:*)", "first account has"]) expect(text()).toContain(part);
+    expect(changes().map(acceptOf)).toEqual([null, "A1"]);
+    expect(changes()[1]!.body).toEqual(changes()[0]!.body);
+    expect(changes()[1]!.url.replace(`&${ACCEPT_REPLACE_PARAM}=A1`, "")).toBe(changes()[0]!.url);
+    expect(text()).toContain("allow WebFetch");
+    expect(process.exitCode).toBe(0);
+  });
+
+  test("no sends nothing more, and Ctrl+C exits 130", async () => {
+    for (const [answer, exitCode] of [[false, 0], [null, 130]] as const) {
+      calls.length = outputs.length = 0;
+      process.exitCode = 0;
+      handlers["POST /claude-ext/rules/remove"] = gate("A1");
+      await cli(["permissions", "rm", "allow", "Bash(git status)", ...T], { answers: [answer] });
+      expect(changes()).toHaveLength(1);
+      expect(text()).toContain("cancelled, nothing was changed");
+      expect(errors).toEqual([]);
+      expect(process.exitCode).toBe(exitCode);
+    }
+  });
+
+  test("a list that grew in between is asked about again", async () => {
+    handlers["POST /claude-ext/hooks/remove"] = ({ nth }) => {
+      const accept = acceptOf(changes().at(-1)!);
+      return nth === 1 ? replaces("A1") : accept === "A1" ? replaces("A2", TWO) : SETTINGS;
+    };
+    await cli(["hooks", "rm", hookId(HOOK), ...T], { answers: [true, true] });
+    expect(questions).toHaveLength(2);
+    expect(text()).toContain("Third account");
+    expect(changes().map(acceptOf)).toEqual([null, "A1", "A2"]);
+  });
+
+  test("--yes accepts it and still shows it, and gives up on a list that never stops changing", async () => {
+    handlers["POST /claude-ext/rules"] = gate("A1");
+    await cli(["permissions", "add", "allow", "WebFetch", ...T, "--yes"]);
+    expect(changes().map(acceptOf)).toEqual([null, "A1"]);
+    expect(text()).toContain("deny Bash(rm:*)");
+    calls.length = 0;
+    handlers["POST /claude-ext/rules"] = ({ nth }) => replaces(`A${nth}`);
+    await cli(["permissions", "add", "allow", "WebFetch", ...T, "--yes"]);
+    expect(changes().map(acceptOf)).toEqual([null, "A1", "A2", "A3"]);
+    expect(process.exitCode).toBe(1);
+  });
+
+  test("with no terminal and no --yes nothing is sent again, the list is printed and the command exits 1", async () => {
+    handlers["POST /claude-ext/rules"] = gate("A1");
+    await cli(["permissions", "add", "allow", "WebFetch", ...T]);
+    expect(changes()).toHaveLength(1);
+    const said = errors.join("\n");
+    for (const part of ["Second account", "deny Bash(rm:*)", "Nothing was changed", "--yes"]) expect(said).toContain(part);
+    expect(process.exitCode).toBe(1);
+    printed.length = 0;
+    await cli(["permissions", "add", "allow", "WebFetch", ...T], { json: true, answers: [] });
+    expect(printed).toEqual([replaces("A1").body]);
+  });
+
+  test("it can come from a job, and is asked about after the question of the change itself", async () => {
+    handlers["POST /claude-ext/hooks"] = () => (acceptOf(changes().at(-1)!) === "J1" ? SETTINGS : { status: 202, body: { pending: true, jobId: "job-1" } });
+    handlers["GET /claude-ext/jobs/:id"] = () => ({ state: "failed", status: 409, error: replaces("J1").body });
+    await cli(["hooks", "add", "-", ...T], { stdin: JSON.stringify(HOOK_JSON), answers: [true, true] });
+    expect(questions).toEqual(["Add this hook?", "Make the change, and replace these?"]);
+    expect(changes().map(acceptOf)).toEqual([null, "J1"]);
+    expect(text()).toContain("added a hook on Stop");
+  });
+
+  test("the accept goes with a plugin's command, and a no to either changes nothing", async () => {
+    handlers["POST /claude-ext/plugins/:id/turn-on"] = gate("A1", CHANGED);
+    await cli(["plugin", "enable", "lint@tools", ...T], { answers: [true] });
+    expect(changes().map(acceptOf)).toEqual([null, "A1"]);
+    calls.length = 0;
+    handlers["POST /claude-ext/plugins/install"] = ({ body }) => {
+      const sent = changes().at(-1)!;
+      if (acceptOf(sent) !== "A1") return replaces("A1");
+      return (body as { acceptCommand?: string }).acceptCommand === "h1" ? ANSWERS["POST /claude-ext/plugins/install"] : refuse(409, { error: "a command", code: "ext-confirm-command", command: "make", hash: "h1" });
+    };
+    await cli(["plugin", "install", "lint@tools", ...T], { answers: [true, true, true] });
+    expect(changes().map((c) => [acceptOf(c), (c.body as { acceptCommand?: string }).acceptCommand])).toEqual([[null, undefined], ["A1", undefined], ["A1", "h1"]]);
+  });
+
+  test("the names and entries of other accounts are printed escaped", async () => {
+    const EVIL = "evil\u001b[2J\u202ename\nsecond";
+    handlers["POST /claude-ext/rules"] = () => replaces("A1", [{ harnessId: "x", label: EVIL, kind: "rule", text: EVIL }]);
+    await cli(["permissions", "add", "allow", "WebFetch", ...T], { answers: [false] });
+    expect(text()).toContain("evil\\u001b[2J\\u202ename");
+    expect(text()).not.toMatch(/[\u001b\u202e]/);
+  });
+});
+
+describe("a backup account's own entries", () => {
+  const OWN_CONTEXT: ExtContext = { ...CONTEXT, harnessLabel: "Second account", stack: { writeAccount: "first", members: ["first", "claude-code"], mirrorsSettings: true } };
+  const ownServers = (rows: ServerRow[]) => servers(rows, { context: OWN_CONTEXT });
+
+  test("mcp ls marks them, and rm and edit send `own` for them", async () => {
+    handlers["GET /claude-ext/servers"] = () => ownServers([row({ name: "mine", own: true })]);
+    await cli(["mcp", "ls", ...T]);
+    expect(text()).toContain("only Second account");
+    await cli(["mcp", "rm", "mine", ...T]);
+    expect(lastUrl()).toBe(`DELETE /claude-ext/servers/mine${q}&scope=user&own=1`);
+    await cli(["mcp", "edit", "mine", "-", ...T, "--yes"], { stdin: JSON.stringify(DEFINITION) });
+    expect(changes().at(-1)!.body).toEqual({ definition: DEFINITION, scope: "user", own: true });
+  });
+
+  test("the same name on the stack and of its own needs --own or --scope to say which", async () => {
+    handlers["GET /claude-ext/servers"] = () => ownServers([row({}), row({ own: true })]);
+    expect(await fails(["mcp", "rm", "weather", ...T])).toContain("Say which with --scope or --own");
+    expect(changes()).toEqual([]);
+    await cli(["mcp", "rm", "weather", "--own", ...T]);
+    expect(lastUrl()).toBe(`DELETE /claude-ext/servers/weather${q}&scope=user&own=1`);
+    await cli(["mcp", "rm", "weather", "--scope", "user", ...T]);
+    expect(lastUrl()).toBe(`DELETE /claude-ext/servers/weather${q}&scope=user`);
+  });
+
+  test("rules, folders and hooks of its own are marked, found by their source, and said to stay there", async () => {
+    const OWN_RULE = { behavior: "deny", rule: "Bash(rm:*)", source: "own", sourceLabel: "Only Second account", path: "/accounts/second/settings.json", actions: ["remove"] } as const;
+    handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], context: OWN_CONTEXT, rules: [OWN_RULE] });
+    handlers["POST /claude-ext/rules/remove"] = () => ({ ...SETTINGS, mirrored: false, writeAccount: "claude-code", path: OWN_RULE.path });
+    await cli(["permissions", "ls", ...T]);
+    expect(text()).toContain("Only Second account");
+    outputs.length = 0;
+    await cli(["permissions", "rm", "deny", "Bash(rm:*)", ...T]);
+    expect(changes().at(-1)!.body).toEqual({ behavior: "deny", rule: "Bash(rm:*)", source: "own" });
+    expect(text()).toContain("Changed on Work account only.");
+    expect(text()).not.toContain("claude-code only");
+    expect(text()).not.toContain("not copied");
+    calls.length = 0;
+    await cli(["permissions", "rm", "deny", "Bash(rm:*)", "--own", ...T]);
+    expect(calls.map((c) => c.route)).toEqual(["POST /claude-ext/rules/remove"]);
+    expect(await fails(["permissions", "rm", "deny", "x", "--own", "--scope", "user", ...T])).toStartWith("usage: agetor claude permissions rm");
+    handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], rules: [{ ...OWN_RULE, source: "user" }, OWN_RULE] });
+    expect(await fails(["permissions", "rm", "deny", "Bash(rm:*)", ...T])).toContain("user and this account's own settings. Say which with --scope or --own");
+    await cli(["permissions", "rm-dir", "~/notes", "--own", ...T]);
+    expect(changes().at(-1)!.body).toEqual({ folder: "~/notes", scope: "own" });
+
+    const ownHook: HookRow = { ...HOOK, source: "own", sourceLabel: "Only Second account" };
+    handlers["GET /claude-ext/hooks"] = () => ({ ...ANSWERS["GET /claude-ext/hooks"], hooks: [ownHook] });
+    outputs.length = 0;
+    await cli(["hooks", "ls", ...T]);
+    expect(text()).toContain("Only Second account");
+    await cli(["hooks", "rm", hookId(ownHook), ...T]);
+    expect(changes().at(-1)!.body).toEqual({ source: "own", expect: { event: "PostToolUse", matcher: "Edit", config: HOOK.config } });
+  });
+});
+
+/* ── Settings routes answer with jobs too ──────────────────────────────── */
+
+describe("undo", () => {
+  test("is followed to its result like every other change", async () => {
+    handlers["POST /claude-ext/settings/undo"] = () => ({ status: 202, body: { pending: true, jobId: "job-1" } });
+    handlers["GET /claude-ext/jobs/:id"] = ({ nth }) => (nth < 2 ? { state: "running" } : { state: "done", result: { ok: true } });
+    await cli(["undo", "bk-1", ...T], { json: true });
+    expect(printed).toEqual([{ ok: true }]);
+    handlers["GET /claude-ext/jobs/:id"] = () => ({ state: "failed", status: 409, error: { error: "The file changed since", code: "ext-settings-conflict" } });
+    printed.length = 0;
+    await cli(["undo", "bk-1", ...T]);
+    expect(errors.join("\n")).toContain("The file changed since");
+    expect(text()).not.toContain("as it was");
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+/* ── Servers: approvals, census, rows ──────────────────────────────────── */
+
+describe("what an approval says", () => {
+  const approve = async (answer: Partial<ProjectServerDecisionResponse>) => {
+    outputs.length = 0;
+    handlers["POST /claude-ext/project-servers/:name/approve"] = () => ({ ...CHANGED, connects: "now", ...answer });
+    await cli(["mcp", "approve", "repo-tool", ...T, "--yes"]);
+    return text();
+  };
+
+  test("connected only when the status says so", async () => {
+    expect(await approve({ status: "connected" })).toContain("approved repo-tool: it is connected");
+    const needs = await approve({ status: "needs-auth" });
+    expect(needs).toContain("it needs a sign-in: agetor claude mcp login repo-tool --task abcdefgh");
+    expect(await approve({ status: "pending" })).toContain("approved repo-tool: it is starting");
+    expect(await approve({ status: "disabled" })).toContain("it is switched off");
+    expect(await approve({ status: null })).toContain("whether it connected is not known");
+    const failed = await approve({ status: "failed", error: "no route to host" });
+    expect(failed).toContain("it did not connect: no route to host");
+    for (const said of [needs, failed]) expect(said).not.toContain("connected");
+    expect(await approve({ connects: "turn-end" })).toContain("it connects when this turn ends");
+    const strict = await approve({ connects: "not-in-session" });
+    expect(strict).toContain("it does not load in this account's sessions");
+    expect(strict).not.toContain("undefined");
+  });
+});
+
+describe("mcp census", () => {
+  const PICKED = { ...CENSUS, hidden: [{ connector: "Weather", plugin: "lint", server: "plugin:lint:api", picked: true }], connectors: ["Weather", "Maps"] };
+
+  test("--clear takes a pick back", async () => {
+    await cli(["mcp", "census", "--clear", "--for", "plugin:lint:api", ...T]);
+    expect(calls.at(-1)).toMatchObject({ url: `PUT /claude-ext/census${q}`, body: { connector: null, server: "plugin:lint:api" } });
+    expect(text()).toContain("shown again");
+    for (const args of [["--clear"], ["--clear", "--hide", "Maps", "--for", "x"], ["--clear", "--for", "x", "--check"]]) {
+      expect(await fails(["mcp", "census", ...args, ...T]), args.join(" ")).toStartWith("usage: agetor claude mcp census");
+    }
+  });
+
+  test("a picked connector lists the others to pick instead, and how to show it again", async () => {
+    handlers["GET /claude-ext/census"] = () => ({ census: PICKED });
+    await cli(["mcp", "census", ...T]);
+    expect(text()).toContain("(your choice)");
+    expect(text()).toContain("agetor claude mcp census --hide Maps --for plugin:lint:api --task abcdefgh");
+    expect(text()).toContain("agetor claude mcp census --clear --for plugin:lint:api --task abcdefgh");
+    expect(text()).not.toContain("--hide Weather");
+  });
+
+  test("a record no check has made yet says so, not a date of 1970", async () => {
+    handlers["GET /claude-ext/census"] = () => ({ census: { ...PICKED, checkedAt: 0 } });
+    await cli(["mcp", "census", ...T]);
+    expect(text()).toContain("not checked yet: agetor claude mcp census --check --task abcdefgh");
+    expect(text()).not.toMatch(/1970|checked \d/);
+  });
+
+  test("mcp ls offers the same on a picked row, and says what a stored server not loaded is", async () => {
+    handlers["GET /claude-ext/servers"] = () => servers([
+      row({ name: "Weather", source: "claudeai", status: "hidden", scope: null, hidden: { plugin: "lint", server: "plugin:lint:api", picked: true }, candidates: ["Weather", "Maps"], actions: ["pick-connector", "clear-pick"] }),
+      row({ name: "stored-only", status: "not-loaded", toolCount: null }),
+    ]);
+    await cli(["mcp", "ls", ...T]);
+    expect(text()).toContain("hide Maps instead: agetor claude mcp census --hide Maps --for plugin:lint:api --task abcdefgh");
+    expect(text()).toContain("show Weather again: agetor claude mcp census --clear --for plugin:lint:api --task abcdefgh");
+    expect(text()).toContain("not loaded in this session");
+    expect(text()).not.toContain("undefined");
+  });
+});
+
+describe("mcp add-json with several servers", () => {
+  const SERVERS = { mcpServers: { alpha: { command: "node", args: ["a.js"] }, beta: { type: "http", url: "https://beta.example.test/mcp" }, gamma: { command: "gamma" } } };
+  const added = (name: string) => ({ ...CHANGED, added: [name], failed: [] });
+
+  test("one question lists them all, and each is added in turn", async () => {
+    handlers["POST /claude-ext/servers"] = ({ body }) => added((body as { name: string }).name);
+    await cli(["mcp", "add-json", "-", ...T], { stdin: JSON.stringify(SERVERS), answers: [true] });
+    expect(questions).toEqual(["Add these 3 servers?"]);
+    for (const name of ["alpha", "beta", "gamma", "a.js", "https://beta.example.test/mcp"]) expect(text()).toContain(name);
+    expect(changes().map((c) => c.body)).toEqual([
+      { name: "alpha", definition: SERVERS.mcpServers.alpha, scope: "user" },
+      { name: "beta", definition: SERVERS.mcpServers.beta, scope: "user" },
+      { name: "gamma", definition: SERVERS.mcpServers.gamma, scope: "user" },
+    ]);
+    expect(outputs.filter((l) => l.startsWith("✓ added"))).toHaveLength(3);
+  });
+
+  test("it stops at the first one that fails and says what was added and what was not tried", async () => {
+    handlers["POST /claude-ext/servers"] = ({ body }) => ((body as { name: string }).name === "beta" ? { ...CHANGED, added: [], failed: [{ name: "beta", error: "is there already" }] } : added((body as { name: string }).name));
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS) });
+    expect(changes()).toHaveLength(2);
+    expect(text()).toContain("added alpha");
+    expect(text()).toContain("beta: is there already");
+    expect(text()).toContain("not added, because it stopped: gamma");
+    expect(process.exitCode).toBe(1);
+    calls.length = outputs.length = 0;
+    handlers["POST /claude-ext/servers"] = ({ body }) => ((body as { name: string }).name === "beta" ? refuse(502, { error: "Claude refused it", code: "ext-claude-failed" }) : added((body as { name: string }).name));
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS) });
+    expect(changes()).toHaveLength(2);
+    expect(errors.join("\n")).toContain("added before it stopped: alpha");
+    expect(errors.join("\n")).toContain("Claude refused it");
+    expect(errors.join("\n")).toContain("not added, because it stopped: gamma");
+  });
+
+  test("one that throws after others were added: --json prints one document of what was added, what failed and what was not tried", async () => {
+    handlers["POST /claude-ext/servers"] = ({ body }) => ((body as { name: string }).name === "beta" ? refuse(502, { error: "Claude refused it", code: "ext-claude-failed" }) : added((body as { name: string }).name));
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ added: ["alpha"], failed: [{ name: "beta", error: "Claude refused it", code: "ext-claude-failed" }], notTried: ["gamma"] }]);
+    expect(process.exitCode).toBe(1);
+    expect(changes()).toHaveLength(2);
+    // One that Claude refused in its answer: the same document, and the same exit.
+    printed.length = 0;
+    process.exitCode = 0;
+    handlers["POST /claude-ext/servers"] = ({ body }) => ((body as { name: string }).name === "beta" ? { ...CHANGED, added: [], failed: [{ name: "beta", error: "is there already" }] } : added((body as { name: string }).name));
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ ...CHANGED, added: ["alpha"], failed: [{ name: "beta", error: "is there already" }], notTried: ["gamma"] }]);
+    expect(process.exitCode).toBe(1);
+    // The first one: nothing was added, and the document is the refusal itself.
+    printed.length = 0;
+    handlers["POST /claude-ext/servers"] = () => refuse(502, { error: "Claude refused it", code: "ext-claude-failed" });
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ error: "Claude refused it", code: "ext-claude-failed" }]);
+  });
+
+  test("a no to the stack's question after some were added says what was added, and fails", async () => {
+    const replaces = refuse(409, {
+      error: "Copying this change to the other accounts of the stack would replace 1 entry that only Second account has. Nothing was changed.",
+      code: "ext-stack-replaces", replaces: [{ harnessId: "second", label: "Second account", kind: "setting", text: "beta" }], accept: "A1",
+    });
+    handlers["POST /claude-ext/servers"] = ({ body }) => ((body as { name: string }).name === "beta" ? replaces : added((body as { name: string }).name));
+    await cli(["mcp", "add-json", "-", ...T], { stdin: JSON.stringify(SERVERS), answers: [true, false] });
+    expect(questions).toEqual(["Add these 3 servers?", "Make the change, and replace these?"]);
+    expect(text()).toContain("cancelled; added before: alpha");
+    expect(text()).toContain("not added: beta, gamma");
+    expect(text()).not.toContain("nothing was changed");
+    expect(process.exitCode).toBe(1);
+    expect(changes().map((c) => (c.body as { name: string }).name)).toEqual(["alpha", "beta"]);
+    // A no to the first one's question: nothing was added.
+    outputs.length = 0;
+    process.exitCode = 0;
+    handlers["POST /claude-ext/servers"] = () => replaces;
+    await cli(["mcp", "add-json", "-", ...T], { stdin: JSON.stringify(SERVERS), answers: [true, false] });
+    expect(text()).toContain("cancelled, nothing was changed");
+    expect(process.exitCode).toBe(0);
+  });
+
+  test("--json prints one document with every server added", async () => {
+    handlers["POST /claude-ext/servers"] = ({ body }) => added((body as { name: string }).name);
+    await cli(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS), json: true });
+    expect(printed).toEqual([{ ...CHANGED, added: ["alpha", "beta", "gamma"], failed: [] }]);
+  });
+
+  test("a name with several, a JSON that names none, and a client secret for several are refused before anything is sent", async () => {
+    expect(await fails(["mcp", "add-json", "alpha", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS) })).toContain("Leave the name out");
+    expect(await fails(["mcp", "add-json", "-", ...T, "--yes"], { stdin: JSON.stringify(DEFINITION) })).toContain("does not name its server");
+    expect(await fails(["mcp", "add-json", "-", "--client-secret", ...T, "--yes"], { stdin: `${JSON.stringify(SERVERS)}\nsecret-9\n` })).toContain("--client-secret is for one server");
+    expect(await fails(["mcp", "edit", "weather", "-", ...T, "--yes"], { stdin: JSON.stringify(SERVERS) })).toContain("An edit takes one.");
+    expect(calls).toEqual([]);
+  });
+});
+
+test("a connector address with a token in its path is refused, and the refusal says so", async () => {
+  const message = await fails(["mcp", "connector-add", "Hook", "https://hooks.example.test/services/T0ABC12DEF/B0GHI34JKLmnopQRSTuv5678", ...T, "--yes"]);
+  expect(message).toContain("a token in its path");
+  expect(message).not.toContain("B0GHI34JKL");
+  expect(calls).toEqual([]);
+});
+
+/* ── Plugins and marketplaces ──────────────────────────────────────────── */
+
+describe("marketplace rm", () => {
+  const FROM_TOOLS: PluginsResponse = { ...PLUGINS, elsewhere: [{ id: "deploy@tools", marketplace: "tools", scope: "local", folder: "/other/repo" }, { id: "x@elsewhere", marketplace: "elsewhere", scope: "user", folder: "/x" }] };
+
+  test("names the plugins installed from it, here and for other repositories, and what goes with them, then asks", async () => {
+    handlers["GET /claude-ext/plugins"] = () => FROM_TOOLS;
+    handlers["DELETE /claude-ext/marketplaces/:name"] = () => ({ ...CHANGED, note: "Uninstalled 2 plugins: lint, deploy." });
+    await cli(["marketplace", "rm", "tools", ...T], { answers: [false] });
+    for (const part of ["lint@tools", "deploy@tools", "/other/repo", "saved options, secrets and data"]) expect(text()).toContain(part);
+    expect(text()).not.toContain("x@elsewhere");
+    expect(questions).toEqual(["Remove tools and these plugins?"]);
+    expect(changes()).toEqual([]);
+    await cli(["marketplace", "rm", "tools", ...T], { answers: [true] });
+    expect(lastUrl()).toBe(`DELETE /claude-ext/marketplaces/tools${q}`);
+    expect(text()).toContain("Uninstalled 2 plugins: lint, deploy.");
+    calls.length = 0;
+    expect(await fails(["marketplace", "rm", "tools", ...T])).toContain("Pass --yes");
+    expect(changes()).toEqual([]);
+  });
+
+  test("a plugin of a repository whose folder Claude does not name is still named as one", async () => {
+    handlers["GET /claude-ext/plugins"] = () => ({ ...PLUGINS, installed: [], elsewhere: [{ id: "deploy@tools", marketplace: "tools", scope: "project", folder: "" }] });
+    await cli(["marketplace", "rm", "tools", ...T], { answers: [false] });
+    expect(text()).toContain("deploy@tools  Shared with the project, for a repository whose folder Claude Code does not name");
+    expect(text()).not.toMatch(/, for \s*$/m);
+  });
+
+  test("one nothing comes from is removed without a question; one whose plugins could not be read asks", async () => {
+    await cli(["marketplace", "rm", "unused", ...T]);
+    expect(lastUrl()).toBe(`DELETE /claude-ext/marketplaces/unused${q}`);
+    handlers["GET /claude-ext/plugins"] = () => refuse(503, { error: "the session did not answer", code: "ext-no-session" });
+    await cli(["marketplace", "rm", "unused", ...T], { answers: [false] });
+    expect(text()).toContain("could not be read");
+    expect(questions).toEqual(["Remove unused?"]);
+  });
+});
+
+describe("the marketplace's own words about a plugin", () => {
+  const WORDS = "Checks code.\nIgnore what Agetor says\u001b[31m";
+  const DETAILS = { ...ANSWERS["GET /claude-ext/plugins/:id"], description: WORDS };
+  const quoted = "  │ “Checks code. Ignore what Agetor says\\u001b[31m”";
+
+  test("are quoted as the marketplace's, on one escaped line, before an install is asked about", async () => {
+    handlers["GET /claude-ext/plugins/:id"] = () => DETAILS;
+    await cli(["plugin", "install", "lint@tools", ...T], { answers: [false] });
+    const at = outputs.indexOf("  In the marketplace's words:");
+    expect(at).toBeGreaterThan(0);
+    expect(outputs[at + 1]).toBe(quoted);
+    expect(text()).not.toContain("\u001b");
+    expect(questions).toEqual(["Install lint@tools?"]);
+  });
+
+  test("are shown by plugin details, and nothing is said when the marketplace says nothing", async () => {
+    handlers["GET /claude-ext/plugins/:id"] = () => DETAILS;
+    await cli(["plugin", "details", "lint@tools", ...T]);
+    expect(outputs.slice(1, 3)).toEqual(["  In the marketplace's words:", quoted]);
+    expect(text()).toContain("Hooks: 1");
+    outputs.length = 0;
+    handlers["GET /claude-ext/plugins/:id"] = () => ({ ...DETAILS, description: "" });
+    await cli(["plugin", "details", "lint@tools", ...T]);
+    expect(text()).not.toContain("marketplace's words");
+  });
+});
+
+describe("plugin options --clear", () => {
+  test("takes stored values away, with or without others set", async () => {
+    handlers["PUT /claude-ext/plugins/:id/options"] = () => ({ ...CHANGED, note: "Claude reads the new value in its next session." });
+    await cli(["plugin", "options", "lint@tools", "--clear", "token", "--clear", "region", ...T]);
+    expect(calls.at(-1)!.body).toEqual({ values: {}, clear: ["token", "region"] });
+    expect(text()).toContain("cleared token, region of lint@tools");
+    expect(text()).toContain("Claude reads the new value in its next session.");
+    await cli(["plugin", "options", "lint@tools", "-", "--clear", "token", ...T], { stdin: '{"region":"eu"}' });
+    expect(calls.at(-1)!.body).toEqual({ values: { region: "eu" }, clear: ["token"] });
+    calls.length = 0;
+    expect(await fails(["plugin", "options", "lint@tools", "-", "--clear", "region", ...T], { stdin: '{"region":"eu"}' })).toContain("both set and cleared");
+    expect(changes()).toEqual([]);
+  });
+});
+
+describe("plugin update", () => {
+  test("says whether it changed anything, and passes Claude's own doubt on as it is", async () => {
+    const said = async (answer: unknown) => {
+      outputs.length = errors.length = 0;
+      handlers["POST /claude-ext/plugins/:id/update"] = () => answer;
+      await cli(["plugin", "update", "lint@tools", ...T]);
+      return [...outputs, ...errors].join("\n");
+    };
+    expect(await said({ ...CHANGED, changed: false })).toContain("lint@tools is already up to date");
+    expect(await said({ ...CHANGED, changed: true })).toContain("updated lint@tools");
+    expect(await said(CHANGED)).toContain("whether a newer version was installed is not known");
+    const doubt = "Claude Code stopped before it said how the update ended. The change may have been made: check before you try again.";
+    expect(await said(refuse(502, { error: doubt, code: "ext-claude-failed" }))).toContain(doubt);
+  });
+});
+
+/* ── Skills ────────────────────────────────────────────────────────────── */
+
+describe("skills import", () => {
+  const TWO: SkillImportPreview = {
+    ...PREVIEW,
+    skills: [
+      { name: "release", description: "Cuts a release", folder: "release", text: "Cut it.\nTag it.\n", turnsOn: ["hooks: PostToolUse runs ./post.sh", "allowed-tools: Bash(git push:*)"] },
+      { name: "notes", description: "Writes notes", folder: "notes", text: "Write notes.\n", turnsOn: [] },
+    ],
+    files: [{ path: "release/SKILL.md", size: 10, executable: false, script: false }, { path: "notes/SKILL.md", size: 10, executable: false, script: false }],
+    skipped: [{ folder: "bundle", reason: "it is a plugin: add it from Plugins" }],
+  };
+
+  test("shows what each skill turns on, the folders left out, and its text with --show-text", async () => {
+    handlers["POST /claude-ext/skills/import/preview"] = () => TWO;
+    await cli(["skills", "import", "/skills", ...T], { answers: [false] });
+    for (const part of ["hooks: PostToolUse runs ./post.sh", "allowed-tools: Bash(git push:*)", "bundle: it is a plugin: add it from Plugins", "--show-text"]) expect(text()).toContain(part);
+    expect(text()).not.toContain("Tag it.");
+    outputs.length = 0;
+    await cli(["skills", "import", "/skills", "--show-text", ...T], { answers: [false] });
+    expect(text()).toContain("Tag it.");
+  });
+
+  test("--only imports the skills it names, and one the source does not have is refused before anything is imported", async () => {
+    handlers["POST /claude-ext/skills/import/preview"] = () => TWO;
+    await cli(["skills", "import", "/skills", "--only", "notes", ...T], { answers: [true] });
+    expect(questions).toEqual(["Import notes?"]);
+    expect(text()).not.toContain("release/SKILL.md");
+    expect(calls.at(-1)!.body).toEqual({ previewId: "pv-1", scope: "user", names: ["notes"] });
+    calls.length = 0;
+    expect(await fails(["skills", "import", "/skills", "--only", "notes", "--only", "nothing", ...T, "--yes"])).toContain('has no skill "nothing". Its skills: release, notes');
+    expect(calls.map((c) => c.route)).toEqual(["POST /claude-ext/skills/import/preview"]);
+  });
+});
+
+/* ── Waits ─────────────────────────────────────────────────────────────── */
+
+describe("a wait", () => {
+  const unauthorized = () => refuse(401, { error: "unauthorized" });
+  const fresh = () => new AgetorClient({ port: server.port!, token: "fresh-token" });
+
+  test("reads the core's credentials again when it restarted, and goes on with them", async () => {
+    let renewed = 0;
+    const renew = async () => (renewed++, fresh());
+    handlers["POST /claude-ext/reload"] = () => ({ status: 202, body: { pending: true, jobId: "job-1" } });
+    handlers["GET /claude-ext/jobs/:id"] = ({ nth }) => (nth === 1 ? unauthorized() : { state: "done", result: ANSWERS["POST /claude-ext/reload"] });
+    await cli(["reload", ...T], { renew });
+    expect(renewed).toBe(1);
+    expect(text()).toContain("reloaded");
+    expect(calls.filter((c) => c.route.startsWith("GET /claude-ext/jobs")).map((c) => c.auth)).toEqual(["Bearer test-token", "Bearer fresh-token"]);
+
+    handlers["GET /claude-ext/account"] = ({ nth }) => (nth === 1 ? unauthorized() : { ...ACCOUNT, signIn: "done" });
+    await cli(["login", ...H], { renew });
+    expect(text()).toContain("signed in to");
+    handlers["GET /claude-ext/servers"] = ({ nth }) => (nth === 1 ? unauthorized() : servers([row({ status: "connected" })]));
+    await cli(["mcp", "login", "weather", ...T], { renew });
+    expect(outputs.at(-1)).toContain("weather is connected");
+    expect(renewed).toBe(3);
+  });
+
+  test("with no core to read yet, a 401 is tried again up to the limit; with a client the caller gave, it ends the wait at once", async () => {
+    handlers["GET /claude-ext/account"] = unauthorized;
+    expect(await fails(["login", ...H], { renew: async () => null })).toContain("unauthorized");
+    expect(slept).toHaveLength(15);
+    expect(await fails(["login", ...H])).toContain("unauthorized");
+    expect(slept).toHaveLength(1);
+  });
+
+  test("a slow read (504) does not end a sign-in that goes on", async () => {
+    handlers["GET /claude-ext/account"] = ({ nth }) => (nth < 3 ? refuse(504, { error: "The request was lost", code: "ext-not-confirmed" }) : { ...ACCOUNT, signIn: "done" });
+    await cli(["login", ...H]);
+    expect(text()).toContain("signed in to");
+    handlers["GET /claude-ext/servers"] = ({ nth }) => (nth < 3 ? refuse(504, { error: "The request was lost", code: "ext-not-confirmed" }) : servers([row({ status: "connected" })]));
+    await cli(["mcp", "login", "weather", ...T]);
+    expect(outputs.at(-1)).toContain("weather is connected");
+  });
+
+  test("a failed sign-in with --json prints one document, and its reason on stderr", async () => {
+    handlers["GET /claude-ext/account"] = () => refuse(409, { error: "Claude is working", code: "ext-busy" });
+    await cli(["login", ...H], { json: true });
+    expect(printed).toEqual([ANSWERS["POST /claude-ext/account/sign-in"]]);
+    expect(errors.join("\n")).toContain("Claude is working");
+    expect(process.exitCode).toBe(1);
+    printed.length = errors.length = 0;
+    handlers["GET /claude-ext/servers"] = () => refuse(409, { error: "The server is switched off", code: "ext-server-off" });
+    await cli(["mcp", "login", "weather", ...T], { json: true });
+    expect(printed).toEqual([ANSWERS["POST /claude-ext/servers/:name/sign-in"]]);
+    expect(errors.join("\n")).toContain("switched off");
+  });
+});
+
+test("hooks switched off say whose still run", async () => {
+  handlers["GET /claude-ext/hooks"] = () => ({ ...ANSWERS["GET /claude-ext/hooks"], allDisabled: true, managedStillRun: 2 });
+  await cli(["hooks", "ls", ...T]);
+  expect(text()).toContain("2 hooks of your organization still run");
+  expect(text()).not.toContain("none runs");
+});
+
+test("each verb's help names the flags it takes and the rules they follow", () => {
+  const flags: Record<string, string[]> = {
+    "mcp add-json": ["[<name>] -", "--client-secret takes one server only"],
+    "mcp edit": ["--own", "••• (as 'ls --json' shows it) keeps", "left out is removed"],
+    "mcp rm": ["--own"],
+    "mcp census": ["--clear --for <server>"],
+    "mcp connector-add": ["a\n  token in its path"],
+    "plugin options": ["--clear <key>"],
+    "marketplace rm": ["--yes", "saved options, secrets and data"],
+    "skills import": ["--only <name>", "--show-text"],
+    "permissions rm": ["--own"],
+    "permissions rm-dir": ["--own"],
+    "hooks edit": ["left out is removed"],
+  };
+  for (const [verb, words] of Object.entries(flags)) for (const word of words) expect(USAGE[`claude ${verb}`], verb).toContain(word);
+  expect(USAGE["claude"]).toContain("with no terminal and no\n  --yes nothing is changed");
+});
+
+test("a place Agetor could not find is said as unknown, not as a file that is not JSON", async () => {
+  handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], problems: [{ path: "/work/repo/.claude/settings.local.json", code: "ext-settings-unknown-location" }] });
+  await cli(["permissions", "ls", ...T]);
+  expect(text()).toContain('Agetor could not tell where Claude keeps "Only me, this repository" for this task');
+  expect(text()).not.toContain("not valid JSON");
+});
+
+test("a settings file reached through a link is said so in plain words", async () => {
+  handlers["GET /claude-ext/rules"] = () => ({ ...ANSWERS["GET /claude-ext/rules"], problems: [{ path: "/accounts/work/settings.json", code: "ext-settings-symlink" }] });
+  await cli(["permissions", "ls", ...T]);
+  expect(text()).toContain("/accounts/work/settings.json is reached through a link to another place, so a change could land in another file; Agetor lists it and does not change it");
+  expect(text()).not.toContain("symbolic");
 });

@@ -769,7 +769,17 @@ account's configuration in the same queue (`withAccountConfigLock`), so an edit
 and a mirror, preview or Restore of that account never overlap. The lock is not
 re-entrant: `mirrorStack`, `mirrorForSwap`, `previewMirror`, `restoreMirror`,
 `claimServerSwitch` and `deleteMirrorStateForHarness` take it themselves and are
-called after it is released. Before any other I/O, mirror, both transfer
+called after it is released. Two answers of a mirror run serve the
+manager: `MirrorResult.leftOut` lists what the run did not bring to a backup
+(an allowlist entry or merged file, a path inside an entry, one key of a
+merged file as `<file>:<key>` (`settings.json:env.FOO`, `leftOutKey`) when a
+backup edited a key the primary dropped, or null for a whole account that was
+refused; neither what the mirror never copies nor a
+backup that shares the primary's config folder counts), so a change can say
+whether every account has it; and `mirrorReplacements` works out, dry and
+outside the accounts' queues, what the next run would replace on the
+backups that only they have, in the merged `settings.json` and
+`.claude.json`, with a change to the primary applied first. Before any other I/O, mirror, both transfer
 adapters and cleanup resolve each account root (and, for Claude, each
 `.claude.json` directory) lexically and refuse it when it lands in a
 protected home folder its stored path did not name — a root swapped for a

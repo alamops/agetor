@@ -1025,7 +1025,7 @@ interface TrackedSubmit {
 
 const TRACK = /\b(?:trackComposerSubmit|trackSubmit|(?:submitScope|dialogScope|scope)\.track)\(/;
 const TRACKED_SUBMITS: readonly TrackedSubmit[] = [
-  { file: "kanban/RunPanel.tsx", head: /^ {2}const send = \(\): Promise<void> =>/m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "the send box: the request, the clear and the draft DELETE" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const sendTyped = /m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "the send box (Send, and Enter once a slash command is known to be a message): the request, the clear and the draft DELETE" },
   { file: "kanban/RunPanel.tsx", head: /^ {2}const saveForLater = /m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "Save for later: the stash, the clear and the draft DELETE" },
   { file: "kanban/RunPanel.tsx", head: /^ {2}const saveEdit = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "the backlog row's editor closes after its save" },
   { file: "kanban/RunPanel.tsx", head: /^ {2}const submit = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "an ask card's answer resolves the card and its boxes" },
@@ -1094,7 +1094,7 @@ describe("dictation submits: a form that clears after an await holds the words (
 
   test("a submit that stops being tracked fails the table", () => {
     const untrack = (rel: string, from: string, to: string) => trackedSubmitFailures(mutate(rel, (s) => replaceOnce(s, from, to)));
-    expect(untrack("kanban/RunPanel.tsx", "trackComposerSubmit(task.id, sendRef.current, sendNow)", "sendNow([])").join("\n")).toContain("const send = ");
+    expect(untrack("kanban/RunPanel.tsx", "trackComposerSubmit(task.id, sendRef.current, sendNow)", "sendNow([])").join("\n")).toContain("const sendTyped = ");
     expect(untrack("kanban/DiffDialog.tsx", "trackSubmit([composeSinkId, composerRef.current], doSaveNow)", "doSaveNow()").join("\n")).toContain("const doSave = ");
     expect(untrack("kanban/PlanDialog.tsx", "submitScope.track(doApproveNow, submitKeys())", "doApproveNow()").join("\n")).toContain("const doApprove = ");
   });

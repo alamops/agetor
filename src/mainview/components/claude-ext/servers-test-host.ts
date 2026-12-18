@@ -12,6 +12,8 @@ import { toast } from "sonner";
 import * as realConfirm from "@/components/ui/confirm";
 import type { ConfirmOptions } from "@/components/ui/confirm";
 import type { ExtContext, Overview, ServerRow, ServersResponse } from "../../../shared/claude-ext.ts";
+import { ClaudeExtApiError } from "../../lib/api.ts";
+import { answerClaudeExtReplace, getClaudeExtState } from "../../lib/claude-ext-store.ts";
 
 /* ── The host ───────────────────────────────────────────────────────────── */
 
@@ -247,15 +249,31 @@ export interface Told {
   stays: boolean;
 }
 export const toasts: Told[] = [];
+/** The buttons the recorded toasts carry, apart from `toasts` so that a test can compare those whole. */
+export const toastActions: { title: string; label: string; press: () => void }[] = [];
 /** Records the toasts instead of showing them, until the returned function is called. */
 export function fakeToasts(): () => void {
   toasts.length = 0;
+  toastActions.length = 0;
+  type Options = { description?: ReactNode; duration?: number; action?: { label: string; onClick: () => void } };
   const spies = (["success", "error", "warning", "info"] as const).map((kind) =>
-    spyOn(toast, kind).mockImplementation(((title: string, o?: { description?: ReactNode; duration?: number }) => {
+    spyOn(toast, kind).mockImplementation(((title: string, o?: Options) => {
       toasts.push({ kind, title, text: words(o?.description), stays: o?.duration === Infinity });
+      if (o?.action) toastActions.push({ title, label: o.action.label, press: o.action.onClick });
       return 0;
     }) as never));
   return () => spies.forEach((s) => s.mockRestore());
+}
+
+/** The core's answer when a change would take away what only another account of the stack has. */
+export const stackReplaces = (): ClaudeExtApiError => {
+  const replaces = [{ harnessId: "h2", label: "Backup", kind: "setting" as const, text: "mcpServers" }];
+  return new ClaudeExtApiError("It would replace what Backup has.", 409, { error: "It would replace what Backup has.", code: "ext-stack-replaces", replaces, accept: "a1" });
+};
+/** Answers "Cancel" to the question `stackReplaces` makes the store ask. */
+export async function declineStackQuestion(): Promise<void> {
+  await until("the stack question is asked", () => getClaudeExtState().replace.length === 1);
+  answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
 }
 
 /* ── Fixtures ───────────────────────────────────────────────────────────── */

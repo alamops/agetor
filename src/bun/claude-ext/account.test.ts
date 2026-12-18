@@ -124,7 +124,7 @@ const A = "acct-a";
 const B = "acct-b";
 const C = "acct-c";
 
-const harness = (id: string, kind: Harness["kind"] = "claude-code"): Harness => ({ id, kind, label: `Label ${id}` }) as Harness;
+const harness = (id: string, kind: Harness["kind"] = "claude-code"): Harness => ({ id, kind, label: `Label ${id}`, home: `/accounts/${id}` }) as Harness;
 const liveSession = (taskId: string, harnessId: string): ExtSession => ({
   kind: "live",
   taskId,
@@ -136,7 +136,10 @@ const liveSession = (taskId: string, harnessId: string): ExtSession => ({
   },
 });
 
-function setup(opts: { stack?: ExtStackView; seen?: Record<string, string[]>; live?: ExtSession[]; login?: ClaudeAccountInfo } = {}) {
+/** An account's `.claude.json`, by account: what it stores, never a credential of Claude's. */
+type AccountFiles = Record<string, unknown>;
+
+function setup(opts: { stack?: ExtStackView; seen?: Record<string, string[]>; live?: ExtSession[]; login?: ClaudeAccountInfo; files?: AccountFiles } = {}) {
   const login: Login = { account: opts.login ?? { email: "old@example.invalid" } };
   /** What Claude's files say when it is not what a new child reports. */
   const disk: { email?: string | null } = {};
@@ -184,6 +187,13 @@ function setup(opts: { stack?: ExtStackView; seen?: Record<string, string[]>; li
     stackView: async (id) => (opts.stack?.members.includes(id) ? opts.stack : null),
     seenServers: async (id) => (opts.seen?.[id] ?? []).map((serverName) => ({ serverName })),
     emailOnDisk: () => (disk.email === undefined ? (login.account.email ?? null) : disk.email),
+    readAccountJson: async (file) => {
+      const id = /^\/accounts\/([^/]+)\/\.claude\.json$/.exec(file)?.[1];
+      if (id === undefined) throw new Error(`not an account's file: ${file}`);
+      const found = opts.files?.[id];
+      if (found instanceof Error) throw found;
+      return found ?? null;
+    },
     now: () => clock.now,
   };
   const account = makeAccount(deps);
@@ -325,22 +335,50 @@ describe("get", () => {
 describe("the stack view", () => {
   // The first account is named, not assumed from the order.
   const stack: ExtStackView = { writeAccount: B, members: [A, B, C], mirrorsSettings: false };
-  const seen = { [A]: ["github", "docs", "docs"], [B]: ["github", "own"], [C]: [] };
+  const seen = { [A]: ["github", "docs", "docs", "open"], [B]: ["github", "own"], [C]: [] };
 
-  test("lists every account with the servers it never connected", async () => {
-    const t = setup({ stack, seen });
+  /** A server at an address whose sign-in is set up, as `claude mcp add --client-id` stores it. */
+  const remote = (url: string, headers?: Record<string, string>) => ({ type: "http", url, oauth: { clientId: "client" }, ...(headers ? { headers } : {}) });
+  const files: AccountFiles = {
+    [A]: { mcpServers: { own: remote("https://own.invalid/mcp") } },
+    // Defined to run as a program here, so nothing signs in to it.
+    [B]: { mcpServers: { docs: { type: "stdio", command: "docs-server" } } },
+    // A header of the user's own is a credential; a repository's entry signs in like the user's.
+    [C]: {
+      mcpServers: { docs: remote("https://docs.invalid/mcp"), github: remote("https://github.invalid/mcp", { Authorization: "Bearer x" }) },
+      projects: { "/repo": { mcpServers: { own: { type: "sse", url: "https://own.invalid/sse", oauth: { callbackPort: 8080 } } } } },
+    },
+  };
+
+  test("lists, for every account, the servers it stores that sign in and that connected only elsewhere", async () => {
+    const t = setup({ stack, seen, files });
     const r = await t.account.get({ harness: B });
     expect(r.harnessId).toBe(B);
     expect(r.stack).toEqual({
       ...stack,
       accounts: [
         { harnessId: A, label: `Label ${A}`, isWriteAccount: false, neverConnected: ["own"] },
-        { harnessId: B, label: `Label ${B}`, isWriteAccount: true, neverConnected: ["docs"] },
-        { harnessId: C, label: `Label ${C}`, isWriteAccount: false, neverConnected: ["docs", "github", "own"] },
+        { harnessId: B, label: `Label ${B}`, isWriteAccount: true, neverConnected: [] },
+        { harnessId: C, label: `Label ${C}`, isWriteAccount: false, neverConnected: ["docs", "own"] },
       ],
     });
     // Only the account that was asked about needs a child.
     expect(t.children.map((c) => c.harnessId)).toEqual([B]);
+  });
+
+  test("a server at an address with no sign-in set up may need none, so it is not said to need one", async () => {
+    const open = { type: "http", url: "https://open.invalid/mcp" };
+    const t = setup({ stack, seen, files: { ...files, [C]: { ...files[C] as object, mcpServers: { open } } } });
+    const r = await t.account.get({ harness: B });
+    expect(r.stack?.accounts.find((m) => m.harnessId === C)?.neverConnected).toEqual(["own"]);
+  });
+
+  test("an account whose file is missing, unreadable or not an object is said to need no sign-in", async () => {
+    for (const file of [undefined, new Error("EACCES"), "[]", [1], { mcpServers: [remote("https://own.invalid/mcp")] }]) {
+      const t = setup({ stack, seen, files: { ...files, [C]: file } });
+      const r = await t.account.get({ harness: B });
+      expect(r.stack?.accounts.find((m) => m.harnessId === C)?.neverConnected).toEqual([]);
+    }
   });
 });
 
@@ -508,6 +546,32 @@ describe("sign-in", () => {
     await settle();
     gate.resolve();
     expect(await read).toMatchObject({ signIn: "done", account: { email: "new@example.invalid" } });
+  });
+
+  test("while a start is under way the account says open, with no error of the sign-in before it", async () => {
+    const t = setup();
+    const state = stateOf(await t.account.startSignIn({ harness: A }));
+    await t.account.submitCode({ harness: A }, { code: "bad-code-0001", state });
+    await settle();
+    expect(await t.account.get({ harness: A })).toMatchObject({ signIn: "failed", signInError: "Token exchange failed (400): Bad Request" });
+    expect(t.account.signInOpen()).toBe(false);
+    const child = t.children[0]!;
+    const gate = Promise.withResolvers<void>();
+    child.gate = gate.promise;
+    const second = t.account.startSignIn({ harness: A });
+    await settle();
+    expect(t.account.signInOpen()).toBe(true);
+    const during = await t.account.get({ harness: A });
+    expect(during.signIn).toBe("open");
+    expect(during.signInError).toBeUndefined();
+    gate.resolve();
+    await second;
+    expect(t.account.signInOpen()).toBe(true);
+    expect((await t.account.get({ harness: A })).signIn).toBe("open");
+    child.finishInBrowser();
+    await settle();
+    expect((await t.account.get({ harness: A })).signIn).toBe("done");
+    expect(t.account.signInOpen()).toBe(false);
   });
 
   test("a second start that fails leaves the first one open", async () => {

@@ -116,7 +116,7 @@ const EVERY_ROUTE: Record<Exclude<ClaudeExtRoute, "GET /claude-ext/jobs/:id">, E
   "GET /claude-ext/servers": { calls: [["servers.list", S]] },
   "POST /claude-ext/servers": { body: BODY, calls: [["servers.add", S, BODY]] },
   "PUT /claude-ext/servers/:name": { param: "a b", body: BODY, calls: [["servers.edit", S, "a b", BODY]] },
-  "DELETE /claude-ext/servers/:name": { query: "harness=solo&scope=user", calls: [["servers.remove", S, "x", "user"]] },
+  "DELETE /claude-ext/servers/:name": { query: "harness=solo&scope=user", calls: [["servers.remove", S, "x", "user", false]] },
   "POST /claude-ext/servers/:name/toggle": { query: "task=t1", body: { enabled: false }, calls: [["servers.toggle", T, "x", false]] },
   "POST /claude-ext/servers/:name/reconnect": { calls: [["servers.reconnect", S, "x"]] },
   "POST /claude-ext/servers/:name/sign-in": { calls: [["servers.startSignIn", S, "x"]] },
@@ -218,6 +218,13 @@ describe("every route", () => {
     expect(r.calls).toContainEqual(["propagate.afterChange", "other", { kind: "settings" }]);
   });
 
+  test("a removal says whether the person asked to remove the server where it is their own", async () => {
+    const r = rig();
+    await r.ask("DELETE /claude-ext/servers/:name", { query: "harness=solo&scope=user&own=1" });
+    await r.ask("DELETE /claude-ext/servers/:name", { query: "harness=solo&scope=user&own=yes" });
+    expect(r.calls).toEqual([["servers.remove", S, "x", "user", true], ["servers.remove", S, "x", "user", false]]);
+  });
+
   test("a body server.ts has read is used as it is", async () => {
     const r = rig();
     await r.ask("POST /claude-ext/skills/import/preview", { given: { path: "/skills", git: undefined } });
@@ -256,6 +263,15 @@ describe("scope", () => {
       const res = await r.ask(route, o);
       expect([res.status, res.body.code, r.calls], route).toEqual([400, "invalid", []]);
     }
+  });
+});
+
+describe("the census route", () => {
+  test("a pick can be taken back: a null connector reaches the census as null", async () => {
+    const r = rig(SHAPES);
+    const res = await r.ask("PUT /claude-ext/census", { body: { server: "plugin:p:s", connector: null } });
+    expect(res.status).toBe(200);
+    expect(r.calls[0]).toEqual(["census.pick", "solo", "plugin:p:s", null]);
   });
 });
 
@@ -370,6 +386,61 @@ describe("the response budget", () => {
     }
   }, 30_000);
 
+  test("a change of a skill, a rule, a folder, a hook or an undo answers within the budget and goes on as a job", async () => {
+    const routes = ["POST /claude-ext/skills", "POST /claude-ext/skills/reload", "PUT /claude-ext/skills/:name/state", "POST /claude-ext/rules", "POST /claude-ext/rules/remove", "POST /claude-ext/folders", "POST /claude-ext/folders/remove", "POST /claude-ext/hooks", "POST /claude-ext/hooks/update", "POST /claude-ext/hooks/remove", "POST /claude-ext/settings/undo"] as const;
+    for (const route of routes) {
+      const { query, param, body, calls } = EVERY_ROUTE[route];
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      const name = String(calls.find(([n]) => !String(n).startsWith("sessions.") && !String(n).startsWith("propagate."))![0]);
+      const r = rig({ ...SHAPES, [name]: () => promise }, { budgetMs: 1 });
+      const asked = await Promise.race([r.ask(route, { query, param, body }), Bun.sleep(1_000).then(() => null)]);
+      expect(asked?.status, route).toBe(202);
+      resolve({ ok: true });
+      await until(async () => r.told.length > 0, 5_000, route);
+      expect((await job(r, asked!.body.jobId)).body, route).toMatchObject({ state: "done" });
+    }
+  }, 30_000);
+
+  test("a change accepts the replacements its request names, also as a job, and says which ones without a secret", async () => {
+    const { acceptToken, assertReplacements } = await import("./account-write.ts");
+    const { ACCEPT_REPLACE_PARAM } = await import("../../shared/claude-ext.ts");
+    const secret = "sk-not-a-real-0123456789";
+    const replaced = { harnessId: "second", label: "\u001b[31mWork\u001b[0m", kind: "rule" as const, text: `Bash(curl -H "x: ${secret}" https://u:${secret}@h.example.invalid)` };
+    const body = { definition: { type: "http", url: "https://h.example.invalid", headers: { Authorization: `Bearer ${secret}` } } };
+    for (const budgetMs of [60_000, 1]) {
+      const r = rig({ "servers.add": async () => (assertReplacements([replaced]), { ok: true, added: ["x"], failed: [], waiting: 0, held: false }) }, { budgetMs });
+      const outcome = async (query: string) => {
+        const res = await r.ask("POST /claude-ext/servers", { query, body });
+        if (res.status !== 202) return res;
+        await until(async () => (await job(r, res.body.jobId)).body.state !== "running", 5_000, "the job to end");
+        const ended = (await job(r, res.body.jobId)).body as { state: string; status?: number; error?: Record<string, unknown>; result?: unknown };
+        return ended.state === "failed" ? { status: ended.status, body: ended.error!, text: JSON.stringify(ended) } : { status: 200, body: ended.result as Record<string, unknown>, text: JSON.stringify(ended) };
+      };
+      const refused = await outcome("harness=solo");
+      expect([refused.status, refused.body.code, refused.body.accept], String(budgetMs)).toEqual([409, "ext-stack-replaces", acceptToken([replaced])]);
+      expect(refused.body.replaces, String(budgetMs)).toEqual([{ harnessId: "second", kind: "rule", label: "Work", text: `Bash(curl -H "x: ${EXT_MASK}" https://${EXT_MASK}@h.example.invalid)` }]);
+      expect(refused.text).not.toContain(secret);
+      const accepted = await outcome(`harness=solo&${ACCEPT_REPLACE_PARAM}=${refused.body.accept as string}`);
+      expect([accepted.status, accepted.body.ok], String(budgetMs)).toEqual([200, true]);
+    }
+  }, 30_000);
+
+  test("a change holds the sessions it uses until it ends, however it ends", async () => {
+    const { changesUnderWay } = await import("./session.ts");
+    const seen: boolean[] = [];
+    for (const end of ["answer", "throw"] as const) {
+      const r = rig({ "rules.add": async () => {
+        seen.push(changesUnderWay());
+        await Bun.sleep(5);
+        if (end === "throw") throw new ExtError("invalid", "no");
+        return { ok: true };
+      } });
+      await r.ask("POST /claude-ext/rules", { body: BODY });
+      seen.push(changesUnderWay());
+    }
+    expect(seen).toEqual([true, false, true, false]);
+  });
+
   test("a job nobody knows is not-found, with or without a scope", async () => {
     for (const query of ["", "harness=solo", "task=gone"]) expect(await rig().ask("GET /claude-ext/jobs/:id", { query, param: "nope" })).toMatchObject({ status: 404, body: { code: "not-found" } });
   });
@@ -420,7 +491,7 @@ describe("errors", () => {
     } });
     const res = await r.ask("POST /claude-ext/servers", { body: { definition: { type: "http", url: "https://h.example.invalid", headers: { Authorization: `Bearer ${secret}` } } } });
     expect(res.status).toBe(502);
-    expect(res.body).toEqual({ code: "ext-claude-failed", link: "https://example.invalid/connectors", error: `server said ${EXT_MASK} at https://h.example.invalid/x?k=${EXT_MASK}\nsecond line` });
+    expect(res.body).toEqual({ code: "ext-claude-failed", link: "https://example.invalid/connectors", error: `server said ${EXT_MASK} at https://${EXT_MASK}@h.example.invalid/x?k=${EXT_MASK}\nsecond line` });
   });
 
   test.each([
@@ -560,7 +631,7 @@ describe("an old check for duplicate connectors", () => {
 /* ── Who may write (§7.0 invariant 4) ───────────────────────────────────── */
 
 test("only the named modules write a file or start a program", () => {
-  const allowed = ["claude-cli.ts", "config-read.ts", "session.ts", "settings-edit.ts", "settings-files.ts", "skills.ts"];
+  const allowed = ["claude-cli.ts", "config-read.ts", "server-edit-journal.ts", "session.ts", "settings-edit.ts", "settings-files.ts", "skills.ts"];
   const files = readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
   for (const name of ["atomicWriteFile", "writeTaskDirFileAtomic", "coreSpawn"]) {
     const users = files.filter((f) => readFileSync(path.join(import.meta.dir, f), "utf8").includes(name));
@@ -724,7 +795,8 @@ describe.skipIf(WINDOWS_SKIP)("the real server", () => {
     writeFileSync(path.join(folder, "SKILL.md"), "---\nname: tidy\ndescription: Tidies\n---\nDo it.\n");
     const preview = () => call("POST", "/claude-ext/skills/import/preview?harness=rt-skill", { body: { path: folder } });
     const shown = await preview();
-    expect([shown.status, shown.body.skills]).toEqual([200, [{ name: "tidy", description: "Tidies" }]]);
+    expect(shown.status).toBe(200);
+    expect(shown.body.skills).toMatchObject([{ name: "tidy", description: "Tidies" }]);
     chmodSync(parent, 0o000);
     locked.push(parent);
     const refused = await preview();

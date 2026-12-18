@@ -11,7 +11,7 @@ import { ApiTransitError } from "../../lib/net-retry.ts";
 import { __forTest, type ClaudeExtIntent, type ClaudeExtReadState } from "../../lib/claude-ext-store.ts";
 import { RESTART_SESSION_NOTE, type IntentConfirm } from "../../lib/claude-ext-view.ts";
 import type { AccountSignIn, AccountTabApi } from "./AccountTab.tsx";
-import { confirms, fakeConfirm, fakeToasts, mount as mountTab, row as serverRow, response, textOf, toasts, until as untilShown, type Screen } from "./servers-test-host.ts";
+import { confirms, declineStackQuestion, fakeConfirm, fakeToasts, mount as mountTab, row as serverRow, response, stackReplaces, textOf, toasts, until as untilShown, type Screen } from "./servers-test-host.ts";
 
 fakeConfirm();
 const { AccountTab, AccountTabView, readProblem, signInPhase, useAccountSignIn } = await import("./AccountTab.tsx");
@@ -119,6 +119,22 @@ describe("what the tab draws", () => {
     expect(has(failed, "claude-ext-account-code")).toBe(false);
   });
 
+  test("done is not said beside the problem of a step", () => {
+    const markup = view({ data: account({ signIn: "done" }) }, { phase: "done", problem: { title: "The code was not sent", message: "m", terminal: false } });
+    expect(has(markup, "claude-ext-account-sign-in-done")).toBe(false);
+  });
+
+  test("Open in browser names the host it opens; an address that is no web page is shown with the reason, and neither opened nor copied", () => {
+    const markup = view({ data: account({ signIn: "open" }) }, { phase: "open", addresses: { ...URLS, reread: true } });
+    expect(markup).toMatch(/data-testid="claude-ext-account-open-host"[^>]*>Opens <span[^>]*>sign-in\.example<\/span>/);
+    expect(has(markup, "claude-ext-account-link-refused")).toBe(false);
+    const odd = view({ data: account({ signIn: "open" }) }, { phase: "open", addresses: { automaticUrl: "file:///x", manualUrl: "javascript:void(0)", reread: true } });
+    for (const id of ["open-browser", "copy-link", "open-host"]) expect(has(odd, `claude-ext-account-${id}`)).toBe(false);
+    expect(odd.match(/data-testid="claude-ext-account-link-refused"/g)).toHaveLength(1);
+    expect(odd).toContain("Only a web address (http or https) is opened from here.");
+    expect(odd).toContain("javascript:void(0)");
+  });
+
   test("a terminal is offered only when this claude cannot sign in from here", () => {
     expect(has(view({ data: account() }, { problem: { title: "t", message: "m", terminal: true } }), "claude-ext-account-terminal")).toBe(true);
     expect(has(view({ data: account() }, { problem: { title: "t", message: "m", terminal: false } }), "claude-ext-account-terminal")).toBe(false);
@@ -129,6 +145,8 @@ describe("what the tab draws", () => {
     expect(shown({ restart: "signed-in" })).toBe(true);
     expect(shown({ restart: "stale-server" })).toBe(false);
     expect(shown({ restart: "signed-in" }, { harness: "h1" })).toBe(false);
+    // No session runs: the next one starts with the new sign-in anyway.
+    expect(shown({ restart: "signed-in", session: "none" })).toBe(false);
     expect(view({ data: account() }, {}, { overview: overview({ supported: false }) })).toBe(view({ data: account() }));
   });
 
@@ -212,6 +230,52 @@ describe("signing in", () => {
     t.answer({ data: account({ signIn: "open" }) });
     await until(() => t.flow().phase === "open");
     expect(t.flow().addresses).toBeNull();
+    t.app.unmount();
+  });
+
+  test("a read that ends with nothing new is not taken for one made after the start", async () => {
+    const t = mount({ read: { data: account({ signIn: "failed" }) } });
+    await t.flow().start();
+    await until(() => t.flow().addresses !== null);
+    // The store's reload ends early, with the data it had, when a newer read replaced it.
+    t.answer({});
+    await Bun.sleep(10);
+    expect(t.flow().phase).toBe("open");
+    expect(t.flow().addresses).toMatchObject({ ...URLS, reread: false });
+    t.answer({ data: account({ signIn: "failed" }) });
+    await until(() => t.flow().phase === "failed" && t.flow().addresses === null);
+    t.app.unmount();
+  });
+
+  test("the problem of a step is dropped once the sign-in ends well", async () => {
+    const t = mount({
+      read: { data: account({ signIn: "open" }) },
+      api: { submitClaudeExtAccountCode: async () => { throw refusal({ error: "No sign-in is open for this account.", code: "not-found" }); } },
+    });
+    t.flow().setCode("abc");
+    await until(() => t.flow().code === "abc");
+    await t.flow().sendCode();
+    await until(() => t.flow().problem !== null);
+    t.answer({ data: account({ signIn: "done" }) });
+    await until(() => t.flow().phase === "done");
+    await until(() => t.flow().problem === null);
+    t.app.unmount();
+  });
+
+  test("an address that is no web page is not opened by the start", async () => {
+    const t = mount({ api: { startClaudeExtAccountSignIn: async () => (t.log.push("start"), { automaticUrl: "file:///x", manualUrl: URLS.manualUrl }) } });
+    await t.flow().start();
+    await until(() => t.flow().addresses !== null);
+    expect(t.log).toEqual(["start"]);
+    t.app.unmount();
+  });
+
+  test("a start the user cancelled when asked what the stack's other accounts would lose is no problem", async () => {
+    const t = mount({ api: { startClaudeExtAccountSignIn: async () => { throw stackReplaces(); } } });
+    const started = t.flow().start();
+    await declineStackQuestion();
+    await started;
+    expect([t.flow().problem, t.flow().addresses, t.flow().phase]).toEqual([null, null, "none"]);
     t.app.unmount();
   });
 

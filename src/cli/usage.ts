@@ -507,6 +507,14 @@ export const USAGE: Record<string, string> = {
                      shown and asked about, and refused when there is no
                      terminal to ask in.
     --json           print the answer of the core
+  Stacks: a change made on one account of a Claude stack is copied to the
+  others. When that copy would replace entries only another account has, they
+  are listed by account and asked about, and the change is sent again with your
+  yes; the question comes back when the list changed in between. --yes accepts
+  them (and gives up after 3 lists that keep changing); with no terminal and no
+  --yes nothing is changed and the command exits 1. An account's own entries,
+  marked "only <account>" in ls, are not copied: rm and edit reach them with
+  --own (mcp, permissions) or by their id (hooks).
   Definitions, pasted commands, option values and codes are read from stdin,
   written as '-', because every program on this computer can read arguments.
   A name that starts with '-' goes last, after '--'; as the value of a flag it is
@@ -518,7 +526,7 @@ export const USAGE: Record<string, string> = {
 
   ls                          list the servers, with status and source
   add --line -                add from a pasted "claude mcp add …" command
-  add-json <name> -           add from a JSON definition
+  add-json [<name>] -         add from a JSON definition, or several named ones
   edit <name> -               replace a definition
   rm <name>                   remove a server
   on | off <name>             switch a server for one repository
@@ -542,22 +550,31 @@ export const USAGE: Record<string, string> = {
   arguments: they belong in the command on stdin.
     pbpaste | agetor claude mcp add --line - --harness <id>`,
 
-  "claude mcp add-json": `usage: agetor claude mcp add-json <name> - (--task <id> | --harness <id>) [--scope user|local|project] [--client-secret] [--yes]
+  "claude mcp add-json": `usage: agetor claude mcp add-json [<name>] - (--task <id> | --harness <id>) [--scope user|local|project] [--client-secret] [--yes]
 
   Add a server from its JSON definition, read from stdin: the definition alone
   or inside {"mcpServers": {…}}. Shows what is added and asks. With
-  --client-secret, the last line of stdin is the OAuth client secret.`,
+  --client-secret, the last line of stdin is the OAuth client secret.
+  Without <name>, every server of {"mcpServers": {…}} is added under its own
+  name, one after the other, after one question; the first that fails stops
+  the rest, what was added and what was not tried are both printed, and the
+  command fails. With --json that is one document: {added, failed, notTried}.
+  --client-secret takes one server only.`,
 
-  "claude mcp edit": `usage: agetor claude mcp edit <name> - (--task <id> | --harness <id>) [--scope user|local|project] [--client-secret] [--yes]
+  "claude mcp edit": `usage: agetor claude mcp edit <name> - (--task <id> | --harness <id>) [--scope user|local|project] [--own] [--client-secret] [--yes]
 
   Replace a server's definition with the JSON on stdin. Shows the old and the
-  new one and asks. A value left as 'ls --json' shows it masked keeps what is
-  stored. --scope is needed only when the name is stored in several places.`,
+  new one and asks; the definition stored is the one shown. A value left as
+  ••• (as 'ls --json' shows it) keeps what is stored there; a header, variable,
+  argument or key left out is removed. When a kept value would go to another
+  address or program, that is said before the question, and with --yes too.
+  --scope is needed only when the name is stored in several places; --own
+  picks the entry that is this account's own, not its stack's.`,
 
-  "claude mcp rm": `usage: agetor claude mcp rm <name> (--task <id> | --harness <id>) [--scope user|local|project]
+  "claude mcp rm": `usage: agetor claude mcp rm <name> (--task <id> | --harness <id>) [--scope user|local|project] [--own]
 
   Remove a server. --scope is needed only when the name is stored in several
-  places.`,
+  places; --own picks the entry that is this account's own, not its stack's.`,
 
   "claude mcp on": `usage: agetor claude mcp on <name> --task <id>
 
@@ -597,13 +614,16 @@ export const USAGE: Record<string, string> = {
   "claude mcp connector-add": `usage: agetor claude mcp connector-add <name> <url> (--task <id> | --harness <id>) [--yes]
 
   Add a connector to the claude.ai account, for every device that uses it. Shows
-  it and asks. An address that holds a credential is refused.`,
+  it and asks. An address that holds a credential (a user name, a password, a
+  token in its path, a value after ? or #) is refused.`,
 
-  "claude mcp census": `usage: agetor claude mcp census (--task <id> | --harness <id>) [--check | --hide <connector> --for <server>]
+  "claude mcp census": `usage: agetor claude mcp census (--task <id> | --harness <id>) [--check | --hide <connector> --for <server> | --clear --for <server>]
 
   Show which claude.ai connectors have the same address as a plugin's server and
   are hidden so that the plugin's one runs. --check looks again. --hide with
-  --for says which connector stands in for a server Agetor could not match.`,
+  --for says which connector stands in for a server Agetor could not match, or
+  picks another one; --clear with --for takes that choice back and shows the
+  connector again.`,
 
   "claude plugin": `usage: agetor claude plugin <ls | install | update | enable | disable | uninstall | options | details> … (--task <id> | --harness <id>)
 
@@ -612,7 +632,7 @@ export const USAGE: Record<string, string> = {
   update <id>                 update one
   enable | disable <id>       switch one on or off
   uninstall <id>              remove one
-  options <id> [-]            show its options, or set some from stdin
+  options <id> [-]            show its options, set some from stdin, or --clear
   details <id>                what it contains`,
 
   "claude plugin ls": `usage: agetor claude plugin ls (--task <id> | --harness <id>)
@@ -628,7 +648,8 @@ export const USAGE: Record<string, string> = {
   "claude plugin update": `usage: agetor claude plugin update <id> (--task <id> | --harness <id>) [--scope user|local|project] [--yes]
 
   Update a plugin. When the update wants to run a command, the command is shown
-  whole and asked about; --yes accepts it.`,
+  whole and asked about; --yes accepts it. Says whether a newer version was
+  installed, or that Claude did not tell.`,
 
   "claude plugin enable": `usage: agetor claude plugin enable <id> (--task <id> | --harness <id>) [--scope user|local|project]
 
@@ -642,11 +663,13 @@ export const USAGE: Record<string, string> = {
 
   Remove a plugin.`,
 
-  "claude plugin options": `usage: agetor claude plugin options <id> [-] (--task <id> | --harness <id>)
+  "claude plugin options": `usage: agetor claude plugin options <id> [-] (--task <id> | --harness <id>) [--clear <key>]…
 
   Show a plugin's options and the values each takes. With '-', set some from a
   JSON object on stdin; an option it does not name keeps its value:
-    {"region": "eu", "verbose": true}`,
+    {"region": "eu", "verbose": true}
+  --clear <key> (repeatable) takes an option's stored value away, alone or
+  with '-'; a key cannot be both set and cleared.`,
 
   "claude plugin details": `usage: agetor claude plugin details <id> (--task <id> | --harness <id>)
 
@@ -669,9 +692,13 @@ export const USAGE: Record<string, string> = {
   starts with ./). Shows it and asks. An address that holds a credential is
   refused.`,
 
-  "claude marketplace rm": `usage: agetor claude marketplace rm <name> (--task <id> | --harness <id>)
+  "claude marketplace rm": `usage: agetor claude marketplace rm <name> (--task <id> | --harness <id>) [--yes]
 
-  Remove a marketplace.`,
+  Remove a marketplace. Claude Code uninstalls the plugins installed from it,
+  here and for other repositories, with their saved options, secrets and data:
+  they are listed and asked about first (also when the list could not be
+  read); --yes does not ask. One nothing was installed from goes without a
+  question.`,
 
   "claude marketplace update": `usage: agetor claude marketplace update <name> (--task <id> | --harness <id>)
 
@@ -683,7 +710,7 @@ export const USAGE: Record<string, string> = {
   reload                  read the skill folders again
   set <name> <state>      on, off, user-invocable-only or name-only
   create <name> -         write a new one, its text from stdin
-  import <source>         copy some from a folder or a git address`,
+  import <source>         copy them from a folder or a git address`,
 
   "claude skills ls": `usage: agetor claude skills ls (--task <id> | --harness <id>)
 
@@ -704,10 +731,14 @@ export const USAGE: Record<string, string> = {
 
   Create a skill with the text on stdin.`,
 
-  "claude skills import": `usage: agetor claude skills import <folder|git address> (--task <id> | --harness <id>) [--scope user|project] [--yes]
+  "claude skills import": `usage: agetor claude skills import <folder|git address> (--task <id> | --harness <id>) [--scope user|project] [--only <name>]… [--show-text] [--yes]
 
-  Show the skills and every file found there, marking the ones that can run, and
-  ask. What is imported is exactly what was shown.`,
+  Show the skills and every file found there, marking the ones that can run,
+  what the header of each skill turns on (such as hooks, or tools it may use
+  without asking) and the folders left out with the reason, and ask. What is imported is
+  exactly what was shown. --only <name> (repeatable) imports only those skills;
+  a name the source does not have is refused before anything is imported.
+  --show-text prints each SKILL.md whole.`,
 
   "claude permissions": `usage: agetor claude permissions <ls | add | rm | add-dir | rm-dir> … (--task <id> | --harness <id>)
 
@@ -725,18 +756,20 @@ export const USAGE: Record<string, string> = {
 
   Add a permission rule, as Claude Code writes it: 'Bash(git status)', 'WebFetch'.`,
 
-  "claude permissions rm": `usage: agetor claude permissions rm <allow|ask|deny> <rule> (--task <id> | --harness <id>) [--scope user|local|project|local-worktree]
+  "claude permissions rm": `usage: agetor claude permissions rm <allow|ask|deny> <rule> (--task <id> | --harness <id>) [--scope user|local|project|local-worktree | --own]
 
   Remove a permission rule. --scope is needed only when several files have it;
-  local-worktree is the settings.local.json of the task's own worktree.`,
+  local-worktree is the settings.local.json of the task's own worktree. --own
+  picks the rule that is this account's own, not its stack's.`,
 
   "claude permissions add-dir": `usage: agetor claude permissions add-dir <folder> (--task <id> | --harness <id>) [--scope user|local|project]
 
   Let Claude work in a folder outside the repository too.`,
 
-  "claude permissions rm-dir": `usage: agetor claude permissions rm-dir <folder> (--task <id> | --harness <id>) [--scope user|local|project|local-worktree]
+  "claude permissions rm-dir": `usage: agetor claude permissions rm-dir <folder> (--task <id> | --harness <id>) [--scope user|local|project|local-worktree | --own]
 
-  Remove an extra folder. --scope is needed only when several files have it.`,
+  Remove an extra folder. --scope is needed only when several files have it;
+  --own picks the folder that is this account's own, not its stack's.`,
 
   "claude hooks": `usage: agetor claude hooks <ls | add | edit | rm> … (--task <id> | --harness <id>)
 
@@ -747,7 +780,8 @@ export const USAGE: Record<string, string> = {
 
   "claude hooks ls": `usage: agetor claude hooks ls (--task <id> | --harness <id>)
 
-  List the hooks with their ids. A plugin's hooks can only be read.`,
+  List the hooks with their ids. A plugin's hooks can only be read. When hooks
+  are switched off, says how many of your organization's still run.`,
 
   "claude hooks add": `usage: agetor claude hooks add - (--task <id> | --harness <id>) [--scope user|local|project] [--yes]
 
@@ -758,7 +792,9 @@ export const USAGE: Record<string, string> = {
   "claude hooks edit": `usage: agetor claude hooks edit <id> - (--task <id> | --harness <id>) [--yes]
 
   Replace a hook with the one on stdin, in the same form 'hooks add' takes. Shows
-  both and asks. A hook's id changes with the hook.`,
+  both and asks. A value left as ••• keeps what is stored there; a header or
+  other key left out is removed, and a kept value that would go to another address
+  or program is said before the question. A hook's id changes with the hook.`,
 
   "claude hooks rm": `usage: agetor claude hooks rm <id> (--task <id> | --harness <id>)
 

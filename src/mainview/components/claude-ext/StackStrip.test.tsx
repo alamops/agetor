@@ -46,6 +46,10 @@ describe("memberLines", () => {
     expect(lines.map((l) => [l.tone, l.names])).toEqual([["warning", ["docs"]], ["danger", ["build"]], ["muted", ["slow"]], ["warning", ["repo-only"]]]);
     expect(lines[0]!.text).toBe("Needs a sign-in");
   });
+  test("a server the check lists but did not load keeps the guess that it needs a sign-in", () => {
+    const lines = memberLines(member({ neverConnected: ["docs"] }), { signedIn: true, servers: [server("docs", "not-loaded")] });
+    expect(lines.map((l) => [l.text, l.names])).toEqual([["Connected on another account and never here", ["docs"]]]);
+  });
   test("an account that is signed out says so first, also when its servers connect", () => {
     expect(memberLines(member(), { signedIn: false, servers: [server("docs", "connected")] })).toEqual([{ tone: "warning", text: "Not signed in to Claude", names: [] }]);
   });

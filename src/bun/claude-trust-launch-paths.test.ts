@@ -54,8 +54,8 @@ describe("no Claude launch without the trust check", () => {
 function ownTrustDecisions(source: string): string[] {
   const src = code(source);
   const found: string[] = [];
-  // `lookupRepoRoots` and `lookupChild` ask git about a folder; they say nothing about trust.
-  const allowed = new Set(["isClaudeTrusted", "lookupRepoRoots", "lookupChild"]);
+  // `lookupRepoRoots` and `lookupChild` ask git about a folder, and `parseWorktreeList` reads git's answer; they say nothing about trust.
+  const allowed = new Set(["isClaudeTrusted", "lookupRepoRoots", "lookupChild", "parseWorktreeList"]);
   const names = (list: string): string[] => list.split(",").map((n) => n.trim().replace(/^type\s+/, "").split(/\s+as\s+|\s*:\s*/)[0]!.trim()).filter(Boolean);
   let accounted = 0;
   for (const m of src.matchAll(/\{([^{}]*)\}\s*(?:from\s*|=\s*await\s+import\(\s*)["'][^"']*claude-trust\.ts["']/g)) {

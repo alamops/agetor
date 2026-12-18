@@ -12,6 +12,8 @@ import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import {
   isClaudeExtBusy,
+  isClaudeExtDeclined,
+  openClaudeExt,
   runClaudeExtAction,
   useClaudeExt,
   useClaudeExtRead,
@@ -48,7 +50,7 @@ import {
 import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.ts";
 import { FORM_OPEN_REASON, useFormSlot } from "./PermissionsTab.tsx";
 import { FileEntry, NO_ENTRY, ProjectServersSection, approvalConfirm, costsConversation, entryText, hasDecisionCard } from "./ProjectServersSection.tsx";
-import { APPLY_KEY, BUSY_BUTTON_CLASS, ExactText, freeText, readErrorText, RESTART_KEY, toastFailure } from "./common.tsx";
+import { APPLY_KEY, BUSY_BUTTON_CLASS, ExactText, freeText, leftToDo, readErrorText, RESTART_KEY, toastFailure, useMountedRef } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ConnectorForm, RequestError, ServerForm, reportChange } from "./ServerForm.tsx";
 import { ServerPasteForm } from "./ServerPasteForm.tsx";
@@ -88,7 +90,17 @@ const GROUPS: readonly { source: Exclude<ServerSource, "project">; title?: strin
   { source: "pipeline" },
 ];
 
-export const rowKey = (row: Pick<ServerRow, "name" | "source" | "sourceLabel">): string => JSON.stringify([row.source, row.sourceLabel, row.name]);
+/**
+ * A failed row with no scope that offers Remove is what an edit that stopped half way left of its old entry, its copy in
+ * Agetor's folder: a running row with no scope offers nothing. It has the name of the server beside it, which may still run.
+ */
+const isLeftover = (row: Pick<ServerRow, "source" | "scope" | "status" | "actions">): row is ServerRow & { source: ExtConfigScope } =>
+  (row.source === "user" || row.source === "local" || row.source === "project") && row.scope === null && row.status === "failed"
+  && row.actions.includes("remove");
+
+/** A backup's own entry and an edit's leftover can have the name and the group of another row. */
+export const rowKey = (row: Pick<ServerRow, "name" | "source" | "sourceLabel" | "own" | "scope" | "status" | "actions">): string =>
+  JSON.stringify([row.source, row.sourceLabel, row.name, ...(row.own ? ["own"] : []), ...(isLeftover(row) ? ["left"] : [])]);
 
 /** Rows that wait for the user first; the rest keep the core's order. */
 const waitsFirst = (rows: ServerRow[]): ServerRow[] => [...rows.filter(hasDecisionCard), ...rows.filter((r) => !hasDecisionCard(r))];
@@ -105,7 +117,7 @@ export function findServer(rows: readonly ServerRow[], asked: string, wants?: Se
 }
 
 /** Rows of servers no session runs: a sign-in is never theirs, also when a running one has the same name. */
-const NOT_RUNNING: ReadonlySet<ServerRowStatus> = new Set(["held-new", "held-changed", "rejected", "approved-waiting", "hidden", "unidentified"]);
+const NOT_RUNNING: ReadonlySet<ServerRowStatus> = new Set(["held-new", "held-changed", "rejected", "approved-waiting", "hidden", "unidentified", "not-loaded"]);
 
 const editable = (row: ServerRow): row is ServerRow & { scope: ExtConfigScope; config: RedactedMcpConfig } => row.scope !== null && row.config !== null;
 
@@ -116,6 +128,7 @@ const shown = (row: ServerRow): string => escapeCapped(row.displayName ?? row.na
 const keysOf = (row: ServerRow): string[] => [
   ...["toggle", "reconnect", "sign-in", "sign-out", "approve", "reject", "pick"].map((verb) => `${verb}:${row.name}`),
   ...(row.scope ? [`edit:${row.scope}:${row.name}`, `remove:${row.scope}:${row.name}`] : []),
+  ...(isLeftover(row) ? [`remove:${row.source}:${row.name}`] : []),
 ];
 
 /** A confirmation with more than one sentence. */
@@ -205,37 +218,74 @@ interface RowHandlers {
   approve: (row: ServerRow) => void;
   reject: (row: ServerRow) => void;
   pick: (row: ServerRow, connector: string) => void;
+  clearPick: (row: ServerRow) => void;
 }
 
-function ConnectorPick({ row, busy, onPick }: { row: ServerRow; busy: boolean; onPick: (connector: string) => void }) {
+/**
+ * The connector hidden for a plugin's server: chosen where Agetor could not tell which one it is, chosen again, or taken back.
+ * Only the user's own choice can be changed; one found by its address is a fact.
+ */
+function ConnectorPick({ row, busy, onPick, onClear }: { row: ServerRow; busy: boolean; onPick: (connector: string) => void; onClear: () => void }) {
   const id = useId();
-  const [connector, setConnector] = useState("");
+  // A hidden row is the connector picked before.
+  const current = row.status === "hidden" ? row.name : "";
+  const [connector, setConnector] = useState(current);
   const candidates = row.candidates ?? [];
   // One that left the list meanwhile is no choice any more.
   const value = candidates.includes(connector) ? connector : "";
+  const canPick = row.actions.includes("pick-connector");
   return (
     <div className="space-y-2">
-      <p className="break-words">Claude dropped this plugin’s server, because a claude.ai connector offers the same one. Agetor could not tell which connector it is. Choose it, and the plugin’s server runs from the next session.</p>
-      <Field controlId={id}>
-        <FieldLabel>Connector to hide</FieldLabel>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="min-w-0 max-w-full flex-1 basis-40">
-            <Select id={id} value={value} disabled={busy} onChange={(e) => setConnector(e.target.value)} className="h-8 text-xs" data-testid="claude-ext-servers-pick-select">
-              <option value="">Choose a connector</option>
-              {candidates.map((c) => <option key={c} value={c}>{escapeControlChars(c)}</option>)}
-            </Select>
+      {row.status === "unidentified" ? (
+        <p className="break-words">Claude dropped this plugin’s server, because a claude.ai connector offers the same one. Agetor could not tell which connector it is. Choose it, and the plugin’s server runs from the next session.</p>
+      ) : row.status !== "hidden" ? (
+        <p className="break-words text-muted-foreground" data-testid="claude-ext-servers-picked-running">You chose to hide this connector, because a plugin offers the same server. Sessions started from now on run the plugin’s server instead.</p>
+      ) : null}
+      {canPick ? (
+        <Field controlId={id}>
+          <FieldLabel>{current === "" ? "Connector to hide" : "Hide another connector instead"}</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 max-w-full flex-1 basis-40">
+              {/* Off while the choice is saved, yet focusable: `disabled` would drop the keyboard focus. */}
+              <Select
+                id={id}
+                value={value}
+                aria-disabled={busy || undefined}
+                onChange={(e) => !busy && setConnector(e.target.value)}
+                className={cn("h-8 text-xs", BUSY_BUTTON_CLASS)}
+                data-testid="claude-ext-servers-pick-select"
+              >
+                <option value="">Choose a connector</option>
+                {candidates.map((c) => <option key={c} value={c}>{escapeControlChars(c)}</option>)}
+              </Select>
+            </div>
+            <Button type="button" size="sm" variant="outline" blocked={busy || value === "" || value === current} onClick={() => onPick(value)} data-testid="claude-ext-servers-pick">
+              {busy ? "Saving…" : current === "" ? "Hide it" : "Hide that one instead"}
+            </Button>
           </div>
-          <Button type="button" size="sm" variant="outline" blocked={busy || value === ""} onClick={() => onPick(value)} data-testid="claude-ext-servers-pick">
-            {busy ? "Saving…" : "Hide it"}
-          </Button>
-        </div>
-      </Field>
+        </Field>
+      ) : null}
+      {row.actions.includes("clear-pick") ? (
+        <Button type="button" size="sm" variant="outline" blocked={busy} onClick={onClear} aria-label={`Show ${escapeControlChars(row.name)} again`} data-testid="claude-ext-servers-clear-pick">
+          Show it again
+        </Button>
+      ) : null}
     </div>
   );
 }
 
-function ServerRowItem({ row, busy, formOpen, highlighted, handlers, rowRef, decision, children }: {
+/** Why a stored server is not in the session, true for each way it can come to that. */
+const notLoadedReason = (strict: boolean): string =>
+  strict
+    ? "Stored, and not loaded: this session was started with no MCP servers."
+    : "Stored, and not loaded in this session. It may have been added after the session started, or another server of the same name runs in its place.";
+
+function ServerRowItem({ row, account, strict, busy, formOpen, highlighted, handlers, rowRef, decision, children }: {
   row: ServerRow;
+  /** The asked account's name, for a row it has of its own. */
+  account: string;
+  /** The session was started with no MCP servers. */
+  strict: boolean;
   busy: boolean;
   /** A form is open in the tab, and another one would replace it. */
   formOpen: boolean;
@@ -252,7 +302,7 @@ function ServerRowItem({ row, busy, formOpen, highlighted, handlers, rowRef, dec
   const name = escapeControlChars(row.displayName ?? row.name);
   const can = (action: ServerRow["actions"][number]): boolean => row.actions.includes(action);
   const hasSwitch = can("enable") || can("disable");
-  const from = row.source === "plugin" || row.source === "project" ? escapeControlChars(row.sourceLabel) : null;
+  const from = row.source === "plugin" || row.source === "project" || row.own ? escapeControlChars(row.sourceLabel) : null;
   const details = row.config !== null || (row.tools?.length ?? 0) > 0 || row.serverVersion !== undefined;
 
   const button = (action: ServerRow["actions"][number], label: string, onClick: (opener: HTMLElement) => void, variant: "outline" | "ghost" = "ghost", blocked = false) =>
@@ -294,6 +344,11 @@ function ServerRowItem({ row, busy, formOpen, highlighted, handlers, rowRef, dec
           <p className="truncate text-sm font-medium" title={name}>{name}</p>
           {from ? <p className="truncate text-2xs text-muted-foreground" title={from}>{from}</p> : null}
         </div>
+        {row.own ? (
+          <span className={cn("max-w-full truncate rounded-full px-2 py-0.5 text-2xs font-medium", "border border-primary/50 text-foreground")} title={`Only on ${account}`} data-testid="claude-ext-servers-own">
+            Only on {account}
+          </span>
+        ) : null}
         {row.toolCount !== null && (row.toolCount > 0 || row.status === "connected") ? (
           <span className="shrink-0 text-2xs text-muted-foreground" data-testid="claude-ext-servers-tool-count">{row.toolCount === 1 ? "1 tool" : `${row.toolCount} tools`}</span>
         ) : null}
@@ -324,7 +379,10 @@ function ServerRowItem({ row, busy, formOpen, highlighted, handlers, rowRef, dec
       {row.status === "removed-from-file" ? (
         <p className="break-words text-muted-foreground">Its entry is gone from the repository’s .mcp.json. It stops when the session is restarted.</p>
       ) : null}
-      {can("pick-connector") ? <ConnectorPick row={row} busy={busy} onPick={(c) => handlers.pick(row, c)} /> : row.status === "unidentified" ? (
+      {row.status === "not-loaded" ? <p className="break-words text-muted-foreground" data-testid="claude-ext-servers-not-loaded">{notLoadedReason(strict)}</p> : null}
+      {can("pick-connector") || can("clear-pick") ? (
+        <ConnectorPick row={row} busy={busy} onPick={(c) => handlers.pick(row, c)} onClear={() => handlers.clearPick(row)} />
+      ) : row.status === "unidentified" ? (
         <p className="break-words text-muted-foreground">Claude dropped this plugin’s server for a claude.ai connector, and no connector is left to choose from. Check for duplicates again below.</p>
       ) : null}
 
@@ -382,6 +440,8 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const rowEls = useRef(new Map<string, HTMLLIElement>());
 
+  const mounted = useMountedRef();
+
   const taskId = "task" in scope ? scope.task : null;
   const isBusy = (key: string): boolean => isClaudeExtBusy(state, scope, key);
   const rowBusy = (row: ServerRow): boolean => keysOf(row).some(isBusy);
@@ -392,11 +452,42 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
     try {
       result = await runClaudeExtAction<T>({ scope, key, run });
     } catch (e) {
-      toastFailure(failure, e);
+      // The user said no to what it would replace on the stack's other accounts: nothing was changed, as they chose.
+      if (!isClaudeExtDeclined(e)) toastFailure(failure, e);
       return;
     }
     done(result);
   }
+
+  /** A server approved here that needs a sign-in: the sign-in starts in its row, or, with the tab gone, the row is shown. */
+  const signInLater = (name: string): void => {
+    if (mounted.current) void signIns.begin(name);
+    else openClaudeExt({ scope, tab: "servers", focus: name });
+  };
+
+  /** What an approval that started the server at once came to. Only `connected` is connected. */
+  const reportApproved = (name: string, server: string, r: ProjectServerDecisionResponse): void => {
+    const left = { waiting: 0, held: false, ...(r.note ? { note: r.note } : {}) };
+    switch (r.status ?? null) {
+      case "connected":
+        return reportChange(`${name} is approved and connected`, left);
+      case "pending":
+        return reportChange(`${name} is approved. It is starting`, left);
+      case "disabled":
+        return reportChange(`${name} is approved. It is switched off, so it does not start`, left);
+      case "failed":
+        return toastFailure(`${name} is approved, but did not connect`, new Error(r.error ?? "Claude Code gave no reason."));
+      case "needs-auth":
+        toast.warning(`${name} is approved. It needs a sign-in`, {
+          description: leftToDo(left),
+          duration: Infinity,
+          action: { label: "Sign in", onClick: () => signInLater(server) },
+        });
+        return;
+      case null:
+        toast.info(`${name} is approved`, { description: [leftToDo(left), "Whether it connected could not be read."].filter(Boolean).join("\n") });
+    }
+  };
 
   /* Actions that were confirmed, or need no question. */
 
@@ -426,11 +517,12 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       (r) => {
         if (verdict === "reject") return reportChange(`${name} is rejected`, r);
         if (r.error) return toastFailure(`${name} is approved, but did not connect`, new Error(r.error));
+        if (r.connects === "now") return reportApproved(name, row.name, r);
         const when = {
-          now: "is approved and connected",
           "turn-end": "is approved. It connects when this turn ends",
           apply: "is approved. It waits for “Apply now”",
           restart: data?.context.answeredBy === "live" ? "is approved. It loads after “Restart session”" : "is approved. It starts with the task’s next session",
+          "not-in-session": "is approved. It does not load in this account’s sessions: their Claude arguments start them with no project servers",
         };
         // `when` says what is left to do; "waiting" would say it a second time.
         reportChange(`${name} ${when[r.connects ?? "restart"]}`, { waiting: 0, held: false, ...(r.note ? { note: r.note } : {}) });
@@ -485,19 +577,26 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         reportChange(`Signed out of “${shown(row)}”`, r));
     },
     async remove(row) {
-      const storedIn = row.scope;
+      // A leftover is removed where its edit was made: the remove drops Agetor's copy of the old entry.
+      const leftover = isLeftover(row);
+      const storedIn = row.scope ?? (leftover ? row.source : null);
       if (storedIn === null) return;
       const ok = await confirm({
         title: `Remove “${shown(row)}”?`,
-        description: sentences(
-          `Its entry in “${row.sourceLabel}” is deleted${storedIn === "project" ? ", in this task’s copy of the repository" : ""}.`,
-          "Its sign-in and client secret go with it.",
-        ),
+        description: leftover
+          ? sentences(
+            `Agetor’s copy of its old entry is deleted, so it is not put back when Agetor starts again.`,
+            `An entry of that name in “${row.sourceLabel}”${row.own ? ` on ${context.harnessLabel}` : ""}, if there is one by then, is removed too.`,
+          )
+          : sentences(
+            `Its entry in “${row.sourceLabel}”${row.own ? ` on ${context.harnessLabel}` : ""} is deleted${storedIn === "project" ? ", in this task’s copy of the repository" : ""}.`,
+            "Its sign-in and client secret go with it.",
+          ),
         confirmLabel: "Remove",
         variant: "destructive",
       });
       if (!ok) return;
-      void act<ExtChangeResult>(`remove:${storedIn}:${row.name}`, `“${shown(row)}” was not removed`, () => api.removeClaudeExtServer(scope, row.name, storedIn), (r) =>
+      void act<ExtChangeResult>(`remove:${storedIn}:${row.name}`, `“${shown(row)}” was not removed`, () => api.removeClaudeExtServer(scope, row.name, storedIn, row.own === true), (r) =>
         reportChange(`“${shown(row)}” is removed`, r));
     },
     async approve(row) {
@@ -534,10 +633,54 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       }
       decide(row, "reject");
     },
-    pick: (row, connector) =>
-      void act<CensusResponse>(`pick:${row.name}`, "The choice was not saved", () => api.pickClaudeExtConnector(scope, { server: row.name, connector }), () =>
-        toast.success(`“${escapeControlChars(connector)}” is hidden from the next session`)),
+    pick: (row, connector) => void pick(row, connector),
+    clearPick: (row) => void clearPick(row),
   });
+
+  /** The plugin servers the user hid this connector for: the row's own list, or, from a core that does not send one, the last check. */
+  async function pickedFor(row: ServerRow, key: string): Promise<string[]> {
+    if (row.pickedFor) return row.pickedFor;
+    if (row.hidden) return [row.hidden.server];
+    const { census } = await runClaudeExtAction<CensusResponse>({ scope, key, readOnly: true, run: () => api.getClaudeExtCensus(scope) });
+    return (census?.hidden ?? []).filter((h) => h.picked && h.connector === row.name).map((h) => h.server);
+  }
+
+  /**
+   * Hides `connector` for a plugin's server. A hidden row is the connector picked before: the choice is about every plugin server
+   * it was picked for, each of which moves to the new one, as "Show it again" takes each back.
+   */
+  async function pick(row: ServerRow, connector: string): Promise<void> {
+    const servers = row.hidden ? (row.pickedFor?.length ? row.pickedFor : [row.hidden.server]) : [row.name];
+    let saved = 0;
+    try {
+      for (const server of servers) {
+        await runClaudeExtAction<CensusResponse>({ scope, key: `pick:${row.name}`, run: () => api.pickClaudeExtConnector(scope, { server, connector }) });
+        saved++;
+      }
+    } catch (e) {
+      if (!isClaudeExtDeclined(e)) toastFailure(saved === 0 ? "The choice was not saved" : "The choice was saved for some of the plugin servers only", e);
+      return;
+    }
+    toast.success(`“${escapeControlChars(connector)}” is hidden from the next session`);
+  }
+
+  async function clearPick(row: ServerRow): Promise<void> {
+    const key = `pick:${row.name}`;
+    try {
+      const servers = await pickedFor(row, key);
+      if (servers.length === 0) {
+        toast.info(`No choice to hide “${shown(row)}” was found`, { description: "Check for duplicates, then try again." });
+        return;
+      }
+      for (const server of servers) {
+        await runClaudeExtAction<CensusResponse>({ scope, key, run: () => api.pickClaudeExtConnector(scope, { server, connector: null }) });
+      }
+    } catch (e) {
+      if (!isClaudeExtDeclined(e)) toastFailure(`“${shown(row)}” is still hidden`, e);
+      return;
+    }
+    toast.success(`“${shown(row)}” is shown again from the next session`);
+  }
 
   const closeSignIn = (row: ServerRow, hadFocus: boolean, signedIn: boolean) => {
     if (hadFocus) {
@@ -549,8 +692,16 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
 
   const checkDuplicates = () =>
     void act<CensusResponse>("census", "The check did not finish", () => api.checkClaudeExtCensus(scope), ({ census }) => {
-      const hidden = census?.hidden.length ?? 0;
-      toast.success(hidden === 0 ? "No duplicate connector was found" : hidden === 1 ? "One duplicate connector is hidden" : `${hidden} duplicate connectors are hidden`);
+      if (census === null) return void toast.info("The check found nothing out", { description: "Check again in a moment." });
+      const hidden = census.hidden.length;
+      const unknown = census.unidentified.length;
+      const found = hidden === 1 ? "One duplicate connector is hidden" : `${hidden} duplicate connectors are hidden`;
+      // "None" is said only when every server Claude dropped was matched to its connector.
+      if (unknown === 0) return void toast.success(hidden === 0 ? "No duplicate connector was found" : found);
+      const open = unknown === 1
+        ? "Claude dropped one plugin server for a connector Agetor could not name. Choose it in the list."
+        : `Claude dropped ${unknown} plugin servers for connectors Agetor could not name. Choose them in the list.`;
+      toast.warning(hidden === 0 ? "No duplicate connector could be named" : found, { description: open });
     });
 
   /* What a slash command or a notice asked for. It is shown once, when the list is there, and nothing is done unasked. */
@@ -646,6 +797,8 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       <ServerRowItem
         key={key}
         row={row}
+        account={escapeControlChars(context.harnessLabel)}
+        strict={data.strict !== null}
         busy={rowBusy(row)}
         formOpen={form !== null}
         highlighted={highlighted === key}
@@ -660,14 +813,24 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
           <SignInFlow scope={scope} context={context} signIn={signIn} status={row.status} onBegin={() => void signIns.begin(row.name)} onClose={(hadFocus, signedIn) => closeSignIn(row, hadFocus, signedIn)} />
         ) : null}
         {form?.kind === "edit" && form.key === key && editable(row) ? (
-          <ServerForm scope={scope} context={context} edit={{ name: row.name, scope: row.scope, scopeLabel: row.sourceLabel, config: row.config }} onClose={() => slot.close()} />
+          <ServerForm
+            scope={scope}
+            context={context}
+            edit={{ name: row.name, scope: row.scope, scopeLabel: row.sourceLabel, config: row.config, ...(row.own ? { own: true } : {}) }}
+            onClose={() => slot.close()}
+          />
         ) : null}
       </ServerRowItem>
     );
   };
 
   const project = servers.filter((s) => s.source === "project");
-  const groups = GROUPS.map((g) => ({ ...g, rows: servers.filter((s) => s.source === g.source) })).filter((g) => g.rows.length > 0);
+  // A backup's own entries stand apart: a change made for the stack goes to its first account, and these are not there.
+  const own = servers.filter((s) => s.own);
+  const groups = [
+    ...GROUPS.map((g) => ({ ...g, rows: servers.filter((s) => s.source === g.source && !s.own) })),
+    { source: "own" as const, title: `Only on ${context.harnessLabel}`, rows: own },
+  ].filter((g) => g.rows.length > 0);
   const switches = servers.some((s) => s.actions.includes("enable") || s.actions.includes("disable"));
 
   return (
@@ -727,7 +890,12 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         const headingId = `claude-ext-servers-${source}`;
         return (
           <section key={source} aria-labelledby={headingId} className="space-y-2" data-testid="claude-ext-servers-group" data-source={source}>
-            <h3 id={headingId} className="truncate text-sm font-medium">{title ?? rows[0]!.sourceLabel}</h3>
+            <h3 id={headingId} className="truncate text-sm font-medium">{escapeControlChars(title ?? rows[0]!.sourceLabel)}</h3>
+            {source === "own" ? (
+              <p className="break-words text-2xs text-muted-foreground" data-testid="claude-ext-servers-own-note">
+                Stored on this account only. The stack’s first account, where changes for the whole stack are made, does not have them.
+              </p>
+            ) : null}
             <ul className="space-y-2">{rows.map((row) => renderRow(row, null))}</ul>
           </section>
         );

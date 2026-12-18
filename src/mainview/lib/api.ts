@@ -134,6 +134,7 @@ import type {
 } from "../../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
 import {
+  ACCEPT_REPLACE_PARAM,
   EXT_ERROR_CODES,
   type AskAnswerRequest,
   type ClaudeExtRoute,
@@ -565,6 +566,24 @@ type ClaudeExtCall<R extends ClaudeExtRoute> = { scope: ExtScope; signal?: Abort
   & (ClaudeExtRoutes[R] extends { query: infer Q } ? { query: Q } : { query?: undefined })
   & (ClaudeExtRoutes[R]["body"] extends undefined ? { body?: undefined } : { body: ClaudeExtRoutes[R]["body"] });
 
+/** The answer the change being sent carries, set only while `withClaudeExtAcceptReplace` runs its function. */
+let acceptReplace: string | null = null;
+
+/**
+ * Runs `send` with every change it starts before its first `await` carrying `?acceptReplace=<accept>`
+ * (`ACCEPT_REPLACE_PARAM`): the user's answer to `ext-stack-replaces`, which accepts exactly the list that was shown. Only
+ * `runClaudeExtAction` calls it.
+ */
+export function withClaudeExtAcceptReplace<T>(accept: string, send: () => T): T {
+  const before = acceptReplace;
+  acceptReplace = accept;
+  try {
+    return send();
+  } finally {
+    acceptReplace = before;
+  }
+}
+
 /**
  * One `/claude-ext` request; `route` is its key in `ClaudeExtRoutes`, which types all the rest. Only a GET is sent again after a
  * dropped connection: a change whose answer was lost may have been made, so it rejects with `ApiTransitError` and the next read
@@ -580,6 +599,8 @@ async function claudeExtCall<R extends ClaudeExtRoute>(route: R, call: ClaudeExt
     throw new ClaudeExtApiError(error, 400, { error, code: "invalid" });
   }
   const query = new URLSearchParams({ ...call.scope, ...(call.query as Record<string, string> | undefined) });
+  // Read before the first `await`, so it belongs to the call `withClaudeExtAcceptReplace` made. A read never carries it.
+  if (acceptReplace !== null && method !== "GET") query.set(ACCEPT_REPLACE_PARAM, acceptReplace);
   try {
     return await jObject<ClaudeExtRoutes[R]["response"]>(
       `${path}?${query.toString()}`,
@@ -1914,7 +1935,7 @@ export const api = {
    *  (both thrown as `ApiError`). `retry: false`. */
   runRetentionPass: () =>
     j<RetentionPassResult>("/db/retention/run", { method: "POST" }, { retry: false }),
-  listAgentCapabilities: (opts: { agent: string; workdir?: string | null; branch?: string }) => {
+  listAgentCapabilities: (opts: { agent: string; workdir?: string | null; branch?: string; task?: string | null }) => {
     // Slash commands/skills + MCP/skill/plugin extensions in one fetch. `agent`
     // is a harness id (built-ins use id-equals-kind, so "claude-code" / "codex"
     // still works). The server resolves to the harness via getByIdOrKind and
@@ -1922,10 +1943,13 @@ export const api = {
     // server always includes user-level entries + plugins even without one
     // (project-level commands/skills only exist once a workdir is known);
     // omitted/empty means "no workdir" rather than an empty-string one, same
-    // convention as `listProjectFiles`'s `ref`.
+    // convention as `listProjectFiles`'s `ref`. `task`: the id of a task with
+    // several repositories, whose Claude session runs at its workspace root;
+    // the server looks that folder up itself.
     const q = new URLSearchParams({ agent: opts.agent });
     if (opts.workdir) q.set("workdir", opts.workdir);
     if (opts.branch) q.set("branch", opts.branch);
+    if (opts.task) q.set("task", opts.task);
     return j<{ commands: AvailableCommand[]; extensions: AvailableExtension[] }>(
       `/agent-discovery?${q.toString()}`,
     );
@@ -1944,9 +1968,9 @@ export const api = {
     claudeExtCall("POST /claude-ext/servers", { scope, body }),
   editClaudeExtServer: (scope: ExtScope, name: string, body: ServerEditRequest) =>
     claudeExtCall("PUT /claude-ext/servers/:name", { scope, param: name, body }),
-  /** `storedIn` is the row's own `scope`. */
-  removeClaudeExtServer: (scope: ExtScope, name: string, storedIn: ExtConfigScope) =>
-    claudeExtCall("DELETE /claude-ext/servers/:name", { scope, param: name, query: { scope: storedIn } }),
+  /** `storedIn` is the row's own `scope`; `own` is the row's `own`: a backup account's own entry, removed there and not on the stack's first account. */
+  removeClaudeExtServer: (scope: ExtScope, name: string, storedIn: ExtConfigScope, own?: boolean) =>
+    claudeExtCall("DELETE /claude-ext/servers/:name", { scope, param: name, query: { scope: storedIn, ...(own ? { own: "1" as const } : {}) } }),
   toggleClaudeExtServer: (taskId: string, name: string, enabled: boolean) =>
     claudeExtCall("POST /claude-ext/servers/:name/toggle", { scope: { task: taskId }, param: name, body: { enabled } }),
   reconnectClaudeExtServer: (scope: ExtScope, name: string) =>

@@ -48,6 +48,16 @@
  *                                              it was made (default 50; the real one takes 1100 to 3000, F19). Hooks and
  *                                              skills show at once, as they do there within 60 ms
  *   CLAUDE_STUB_EXT_AUTH_DONE_MS (authDoneMs)  an open MCP or account sign-in completes by itself after this long
+ *   CLAUDE_STUB_EXT_AUTH_CONNECTS (authConnects)  `old` (default) or `current`: which definition Claude's own callback
+ *                                              connects when an MCP sign-in completes, the one the sign-in was started
+ *                                              for or the one the files give by then. NOT MEASURED: the real one may do
+ *                                              either, and Agetor stops a sign-in whose definition changed in both cases
+ *   CLAUDE_STUB_EXT_CONFIGURE_BLANK (configureBlank)  `clears` (default) or `refuses-required`: what `plugin configure
+ *                                              --values-stdin` does with an empty value. Both take the saved value of
+ *                                              an optional option away, a secret one too. `clears` takes a required
+ *                                              one's away as well; `refuses-required` refuses the whole save, exit 1,
+ *                                              and writes nothing. NOT MEASURED: which of the two the real one does,
+ *                                              and its words and failure code for a refusal
  *   CLAUDE_STUB_EXT_UNSUPPORTED (unsupported)  comma list of request subtypes, or `all`, answered with
  *                                              "Unsupported control request subtype: …" (F15)
  *   CLAUDE_STUB_EXT_PROBE_FAIL=1 (probeFail)   a session started with --no-session-persistence exits 1 at once
@@ -109,6 +119,8 @@ export interface StubExtKnobs {
   connectTimeoutMs?: number;
   rulesLagMs?: number;
   authDoneMs?: number;
+  authConnects?: "old" | "current";
+  configureBlank?: "clears" | "refuses-required";
   unsupported?: string;
   probeFail?: boolean;
   cliFail?: Record<string, string>;
@@ -203,6 +215,8 @@ const ENV_KNOBS: Record<keyof StubExtKnobs, string> = {
   connectTimeoutMs: "CLAUDE_STUB_EXT_CONNECT_TIMEOUT_MS",
   rulesLagMs: "CLAUDE_STUB_EXT_RULES_LAG_MS",
   authDoneMs: "CLAUDE_STUB_EXT_AUTH_DONE_MS",
+  authConnects: "CLAUDE_STUB_EXT_AUTH_CONNECTS",
+  configureBlank: "CLAUDE_STUB_EXT_CONFIGURE_BLANK",
   unsupported: "CLAUDE_STUB_EXT_UNSUPPORTED",
   probeFail: "CLAUDE_STUB_EXT_PROBE_FAIL",
   cliFail: "CLAUDE_STUB_EXT_CLI_FAIL",
@@ -217,6 +231,10 @@ export function knobs(): StubExtKnobs {
     if (v !== undefined) out[k] = Number(v);
   }
   if (env("unsupported") !== undefined) out.unsupported = env("unsupported");
+  const connects = env("authConnects");
+  if (connects === "old" || connects === "current") out.authConnects = connects;
+  const blank = env("configureBlank");
+  if (blank === "clears" || blank === "refuses-required") out.configureBlank = blank;
   if (env("probeFail") !== undefined) out.probeFail = env("probeFail") === "1";
   const fail = env("cliFail");
   if (fail !== undefined) {
@@ -977,6 +995,15 @@ export class ExtSession {
     return now;
   }
 
+  /** `current`, or null for a name the files no longer give. */
+  private currentOrNull(live: Live): ServerEntry | null {
+    try {
+      return this.current(live);
+    } catch {
+      return null;
+    }
+  }
+
   private async bringUp(live: Live, entry: ServerEntry): Promise<Obj> {
     live.entry = entry;
     await this.connect(live);
@@ -1094,7 +1121,14 @@ export class ExtSession {
       editSeed((s) => (s.auth = { ...s.auth, [name]: "in" }));
       // Claude's own callback connects an ordinary server. A connector is signed in on claude.ai, which tells nobody
       // here (the step after it is NOT MEASURED): its row changes when the session reconnects it.
-      if (scope !== "claudeai" && this.rows.get(name) === live && live.status !== "disabled") void this.connect(live);
+      if (scope !== "claudeai" && this.rows.get(name) === live && live.status !== "disabled") {
+        // Which definition it connects is NOT MEASURED either: `authConnects` picks one.
+        const entry = knobs().authConnects === "current" ? this.currentOrNull(live) : live.entry;
+        if (entry) {
+          live.entry = entry;
+          void this.connect(live);
+        }
+      }
     };
     this.signIns.set(name, { state, timer: done === undefined ? undefined : setTimeout(finish, done) });
     if (scope === "claudeai") return { authUrl: `https://connectors.stub.invalid/start-auth/${encodeURIComponent(String(definition.id))}?state=${state}`, callbackExpected: false, requiresUserAction: true };

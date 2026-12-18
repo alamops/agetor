@@ -1,19 +1,22 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from "react";
 import { AlertTriangle, FolderOpen, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Field, Label } from "@/components/ui/field";
+import { Disclosure } from "@/components/ui/disclosure";
+import { Field, FieldLabel, Label } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { api, ClaudeExtApiError } from "@/lib/api";
 import {
   claudeExtJobOf,
+  claudeExtScopeKey,
   dismissClaudeExtJob,
   getClaudeExtState,
   isClaudeExtBusy,
+  isClaudeExtDeclined,
   runClaudeExtAction,
+  selectClaudeExtTab,
   useClaudeExt,
-  type ClaudeExtState,
 } from "@/lib/claude-ext-store";
 import { EXT_TONE_CLASS } from "@/lib/claude-ext-view";
 import { formatBytes } from "@/lib/retention-prefs";
@@ -22,13 +25,14 @@ import type {
   ExtConfigScope,
   ExtContext,
   ExtScope,
+  SkillImportCandidate,
   SkillImportFile,
   SkillImportPreview,
   SkillImportPreviewRequest,
   SkillScope,
 } from "../../../shared/claude-ext.ts";
 import { escapeControlChars, escapeFreeText } from "../../../shared/terminal-text.ts";
-import { BUSY_BUTTON_CLASS, errorText, leftToDo, toastFailure, useMountedRef } from "./common.tsx";
+import { BUSY_BUTTON_CLASS, ExactText, errorText, leftToDo, toastFailure, useMountedRef } from "./common.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { ScopePicker } from "./ScopePicker.tsx";
 import { allowedSkillScopes, SkillErrorNotice, skillScopeChoice, TurnOpenNote } from "./SkillCreateForm.tsx";
@@ -37,21 +41,63 @@ const PREVIEW_KEY = "skill-import-preview";
 const IMPORT_KEY = "skill-import";
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
-const names = (list: readonly string[]): string => (list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", "));
+const listed = (list: readonly string[]): string => (list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", "));
 
 /* ── State ──────────────────────────────────────────────────────────────── */
 
-/** An import begun earlier on this scope, for the tab's Import button. */
-export function skillImportProgress(state: ClaudeExtState, scope: ExtScope, now: number = Date.now()): "reading" | "ready" | null {
-  if (isClaudeExtBusy(state, scope, PREVIEW_KEY)) return "reading";
-  return previewOf(state, scope, now) ? "ready" : null;
+/**
+ * The last look at an import of each scope, and how it ended. It lives here, not in the form, so an answer that comes while the
+ * form is closed (another tab, the window closed) is there when it opens again. Only the newest look of a scope writes it.
+ */
+interface Look {
+  seq: number;
+  preview: SkillImportPreview | null;
+  error: unknown;
+  /** The core dropped it for a newer look of the same scope (the command line, another window). */
+  replaced: boolean;
 }
 
-/** The preview a job brought, unless the core dropped it before `since`. */
-function previewOf(state: ClaudeExtState, scope: ExtScope, since: number): SkillImportPreview | null {
-  const job = claudeExtJobOf(state, scope, PREVIEW_KEY);
-  const preview = job?.state === "done" ? (job.result as SkillImportPreview) : null;
-  return preview && preview.expiresAt > since ? preview : null;
+const looks = new Map<string, Look>();
+const lookListeners = new Set<() => void>();
+let lookSeq = 0;
+
+function putLook(key: string, look: Look | null): void {
+  if (look) looks.set(key, look);
+  else if (!looks.delete(key)) return;
+  for (const fn of [...lookListeners]) fn();
+}
+
+function subscribeLooks(fn: () => void): () => void {
+  lookListeners.add(fn);
+  return () => {
+    lookListeners.delete(fn);
+  };
+}
+
+function useLook(scope: ExtScope): Look | null {
+  const key = claudeExtScopeKey(scope);
+  const get = (): Look | null => looks.get(key) ?? null;
+  return useSyncExternalStore(subscribeLooks, get, get);
+}
+
+/** Test-only: production code must never call this. The module is one per process, so a test clears it before it starts. */
+export const __skillImportsForTest = {
+  reset(): void {
+    looks.clear();
+    for (const fn of [...lookListeners]) fn();
+  },
+};
+
+/** The preview of a look, unless the core dropped it before `since`. */
+const shownPreview = (look: Look | null, since: number): SkillImportPreview | null =>
+  look?.preview && look.preview.expiresAt > since ? look.preview : null;
+
+/** An import begun earlier on this scope, for the tab's Import button. */
+export function useSkillImportProgress(scope: ExtScope): "reading" | "ready" | null {
+  const look = useLook(scope);
+  const state = useClaudeExt();
+  if (isClaudeExtBusy(state, scope, PREVIEW_KEY)) return "reading";
+  return shownPreview(look, Date.now()) ? "ready" : null;
 }
 
 /** The request a preview was made by: its `source` is an absolute folder or a Git address. */
@@ -64,28 +110,31 @@ export interface SkillImport {
   reading: boolean;
   /** What was found; null before. */
   preview: SkillImportPreview | null;
+  /** The last look was dropped by the core for a newer one. */
+  replaced: boolean;
   importing: boolean;
   /** Of the last preview, or of the last import while `preview` is shown. */
   error: unknown;
   look(request: SkillImportPreviewRequest): Promise<void>;
   /** Back to choosing a source. */
   discard(): void;
-  install(to: SkillScope): Promise<void>;
+  /** `names`: the skills of the preview that were chosen. */
+  install(to: SkillScope, names: readonly string[]): Promise<void>;
 }
 
 /**
- * Preview, then import. A preview that takes long is a job of the store, so one that ends while another tab is open is shown when
- * the user comes back.
+ * Preview, then import. A look and its answer outlive the form: one that ends while another tab is open, or the window is closed,
+ * is shown when the user comes back.
  */
 export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport {
   const state = useClaudeExt();
   const mounted = useMountedRef();
-  const [answer, setAnswer] = useState<SkillImportPreview | null>(null);
+  const key = claudeExtScopeKey(scope);
+  const look = useLook(scope);
   const [failure, setFailure] = useState<unknown>(null);
   // Compared once: a preview that expires under the user's eyes stays, and the core says so when it is imported.
   const [openedAt] = useState(Date.now);
-  const job = claudeExtJobOf(state, scope, PREVIEW_KEY);
-  const preview = answer ?? previewOf(state, scope, openedAt);
+  const preview = shownPreview(look, openedAt);
 
   const dismissJob = (): void => {
     // The state of now: this can run long after the render it belongs to.
@@ -94,7 +143,7 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
   };
 
   const discard = (): void => {
-    setAnswer(null);
+    putLook(key, null);
     setFailure(null);
     dismissJob();
   };
@@ -102,33 +151,45 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
   return {
     reading: isClaudeExtBusy(state, scope, PREVIEW_KEY),
     preview,
+    replaced: look?.replaced ?? false,
     importing: isClaudeExtBusy(state, scope, IMPORT_KEY),
-    error: failure ?? (job?.state === "failed" ? job.error : null),
+    error: failure ?? look?.error ?? null,
     discard,
 
     async look(request) {
       discard();
+      const seq = ++lookSeq;
+      putLook(key, { seq, preview: null, error: null, replaced: false });
+      let ended: Omit<Look, "seq">;
       try {
         const found = await runClaudeExtAction({ scope, key: PREVIEW_KEY, readOnly: true, run: () => api.previewClaudeExtSkillImport(scope, request) });
-        setAnswer(found);
+        ended = { preview: found, error: null, replaced: false };
       } catch (e) {
-        setFailure(e);
+        const replaced = e instanceof ClaudeExtApiError && e.code === "ext-changed";
+        ended = { preview: null, error: replaced ? null : e, replaced };
       }
+      // A newer look, or "Choose something else" meanwhile: this one is not what the user waits for.
+      if (looks.get(key)?.seq !== seq) return;
+      putLook(key, { seq, ...ended });
+      // Its answer is kept here; the store need not keep it as well.
+      dismissJob();
     },
 
-    async install(to) {
+    async install(to, names) {
       if (!preview) return;
       setFailure(null);
       try {
         const made = await runClaudeExtAction({
           scope,
           key: IMPORT_KEY,
-          run: () => api.importClaudeExtSkills(scope, { previewId: preview.previewId, scope: to }),
+          run: () => api.importClaudeExtSkills(scope, { previewId: preview.previewId, scope: to, names: [...names] }),
         });
-        dismissJob();
-        toast.success(`Imported ${names(made.names)}`, { description: leftToDo(made) });
+        if (looks.get(key)?.preview === preview) putLook(key, null);
+        toast.success(`Imported ${listed(made.names)}`, { description: leftToDo(made) });
         if (mounted.current) onDone();
       } catch (e) {
+        // "Cancel" to what the stack's other accounts would lose: nothing was written, as the user chose.
+        if (isClaudeExtDeclined(e)) return;
         if (mounted.current) setFailure(e);
         else toastFailure("The import was not made", e);
       }
@@ -143,13 +204,15 @@ type SourceKind = "folder" | "git";
 interface SourceFormProps {
   reading: boolean;
   error: unknown;
+  /** The last look was dropped for a newer one. */
+  replaced: boolean;
   onLook: (request: SkillImportPreviewRequest) => void;
   onCancel: () => void;
   source: { kind: SourceKind; folder: string; git: string };
   onSource: (patch: Partial<SourceFormProps["source"]>) => void;
 }
 
-function SkillSourceForm({ reading, error, onLook, onCancel, source, onSource }: SourceFormProps) {
+function SkillSourceForm({ reading, error, replaced, onLook, onCancel, source, onSource }: SourceFormProps) {
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   // What was focused before is gone with the list or the files.
@@ -241,6 +304,12 @@ function SkillSourceForm({ reading, error, onLook, onCancel, source, onSource }:
         />
       )}
       {error != null && !reading ? <SkillErrorNotice error={error} looked title="No files to show" testId="claude-ext-skills-import-error" /> : null}
+      {replaced && !reading ? (
+        <Notice tone="muted" role="status" data-testid="claude-ext-skills-import-replaced">
+          <p className="font-medium">A newer look replaced this one</p>
+          <p>Its files were not kept. Show the files again to see what is there now.</p>
+        </Notice>
+      ) : null}
       {reading ? (
         <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="claude-ext-skills-import-reading">
           <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
@@ -272,20 +341,69 @@ export interface SkillImportReviewProps {
   importing: boolean;
   error: unknown;
   headingRef?: RefObject<HTMLHeadingElement | null>;
-  onImport: () => void;
+  /** The skills that were chosen, in the preview's order. */
+  onImport: (names: string[]) => void;
   /** The same source again: the copy that was shown is gone. */
   onLookAgain: () => void;
   onBack: () => void;
   onCancel: () => void;
 }
 
+/** One skill of an import: whether to take it, what it turns on beyond instructions, and its whole SKILL.md. */
+function SkillChoice({ skill, chosen, disabled, onChosen }: { skill: SkillImportCandidate; chosen: boolean; disabled: boolean; onChosen: (on: boolean) => void }) {
+  const controlId = `claude-ext-skill-import-${useId()}`;
+  const [reading, setReading] = useState(false);
+  const name = escapeControlChars(skill.name);
+  return (
+    <li className="min-w-0 space-y-1 py-2 text-xs" data-testid={`claude-ext-skills-import-skill-${skill.name}`}>
+      <Field controlId={controlId} className="flex items-start gap-2 space-y-0">
+        <input
+          id={controlId}
+          type="checkbox"
+          className="mt-0.5 accent-primary"
+          checked={chosen}
+          // Read while the import is under way, but not changed: it is what was sent.
+          aria-disabled={disabled || undefined}
+          onChange={(e) => {
+            if (!disabled) onChosen(e.target.checked);
+          }}
+          data-testid={`claude-ext-skills-import-choose-${skill.name}`}
+        />
+        <FieldLabel htmlFor={controlId} className="min-w-0 flex-1 text-foreground">
+          <span className="block truncate font-medium" title={name}>{name}</span>
+          {skill.folder ? <span className="block break-all font-mono text-2xs font-normal text-muted-foreground">{escapeControlChars(skill.folder)}</span> : null}
+        </FieldLabel>
+      </Field>
+      <p className="break-words pl-5 text-muted-foreground">{skill.description ? escapeFreeText(skill.description) : "It does not say what it is for."}</p>
+      {skill.turnsOn.length > 0 ? (
+        <ul aria-label={`What ${name} turns on`} className="space-y-0.5 pl-5" data-testid={`claude-ext-skills-import-turns-on-${skill.name}`}>
+          {skill.turnsOn.map((line, i) => (
+            <li key={i} className={cn("break-words rounded px-1.5 py-0.5 text-2xs", EXT_TONE_CLASS.warning)}>{escapeFreeText(line)}</li>
+          ))}
+        </ul>
+      ) : null}
+      <Disclosure open={reading} onOpenChange={setReading} label="Read its SKILL.md" className="pl-4" testId={`claude-ext-skills-import-read-${skill.name}`}>
+        {/* Shown as written, never as Markdown: what it would make Claude do is in the text itself. */}
+        <ExactText text={skill.text} label={`The SKILL.md of ${name}`} testId={`claude-ext-skills-import-text-${skill.name}`} />
+      </Disclosure>
+    </li>
+  );
+}
+
 /** Everything an import would add, and the question. Nothing was written yet. */
 export function SkillImportReview(p: SkillImportReviewProps) {
   const { preview, importing, error } = p;
-  const { skills, files } = preview;
+  const { skills, files, skipped } = preview;
+  // Every one at first. The flow draws this anew for every preview.
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(skills.map((s) => s.name)));
+  const names = skills.map((s) => s.name).filter((n) => chosen.has(n));
+  const none = names.length === 0;
   const running = files.filter(mayRun).length;
+  const turning = skills.filter((s) => s.turnsOn.length > 0).length;
   const total = files.reduce((sum, f) => sum + f.size, 0);
   const gone = error instanceof ClaudeExtApiError && (error.code === "not-found" || error.code === "ext-changed");
+  const plugins = skipped.some((s) => /\bPlugins tab\b/.test(s.reason));
+  const noneId = useId();
   return (
     <section aria-labelledby="claude-ext-skills-import-title" className="space-y-4" data-testid="claude-ext-skills-import-review">
       <div className="space-y-1">
@@ -295,12 +413,22 @@ export function SkillImportReview(p: SkillImportReviewProps) {
         <p className="break-all font-mono text-2xs text-muted-foreground">{escapeControlChars(preview.source)}</p>
       </div>
 
-      <ul aria-label="Skills" className="max-h-40 space-y-2 overflow-y-auto" tabIndex={0}>
+      <ul aria-label="Skills" className="divide-y divide-border/60">
         {skills.map((s) => (
-          <li key={s.name} className="min-w-0 text-xs" data-testid={`claude-ext-skills-import-skill-${s.name}`}>
-            <p className="truncate font-medium" title={s.name}>{s.name}</p>
-            <p className="break-words text-muted-foreground">{s.description ? escapeFreeText(s.description) : "It does not say what it is for."}</p>
-          </li>
+          <SkillChoice
+            key={s.name}
+            skill={s}
+            chosen={chosen.has(s.name)}
+            disabled={importing}
+            onChosen={(on) =>
+              setChosen((c) => {
+                const next = new Set(c);
+                if (on) next.add(s.name);
+                else next.delete(s.name);
+                return next;
+              })
+            }
+          />
         ))}
       </ul>
 
@@ -325,10 +453,33 @@ export function SkillImportReview(p: SkillImportReviewProps) {
         </ul>
       </div>
 
-      <Notice tone={running > 0 ? "warning" : "muted"} icon={<AlertTriangle className="size-3.5" />} data-testid="claude-ext-skills-import-warning">
+      {skipped.length > 0 ? (
+        <div className="space-y-1.5" data-testid="claude-ext-skills-import-skipped">
+          <p id="claude-ext-skills-import-skipped-label" className="text-xs font-medium text-muted-foreground">Left out</p>
+          <ul aria-labelledby="claude-ext-skills-import-skipped-label" className="divide-y divide-border/60 rounded-md border border-border">
+            {skipped.map((s, i) => (
+              <li key={`${i} ${s.folder}`} className="space-y-0.5 px-3 py-1.5 text-2xs" data-testid="claude-ext-skills-import-skipped-row">
+                <p className="break-all font-mono">{s.folder === "" ? "This folder" : escapeControlChars(s.folder)}</p>
+                <p className="break-words text-muted-foreground">{escapeFreeText(s.reason)}</p>
+              </li>
+            ))}
+          </ul>
+          {plugins ? (
+            <Button type="button" size="sm" variant="outline" onClick={() => selectClaudeExtTab("plugins")} data-testid="claude-ext-skills-import-open-plugins">
+              Open Plugins
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <Notice tone={running > 0 || turning > 0 ? "warning" : "muted"} icon={<AlertTriangle className="size-3.5" />} data-testid="claude-ext-skills-import-warning">
         {running > 0
-          ? `${running === 1 ? "One of these files is a program or script" : `${running} of these files are programs or scripts`}. Claude can run them on this computer with your permissions when it uses the skill.`
-          : "Claude follows a skill's text as instructions. Import it only if you trust where it comes from."}
+          ? <p>{running === 1 ? "One of these files is a program or script" : `${running} of these files are programs or scripts`}. Claude can run them on this computer with your permissions when it uses the skill.</p>
+          : null}
+        {turning > 0
+          ? <p>{turning === 1 ? "One skill turns on more than instructions" : `${turning} skills turn on more than instructions`}: read what is listed under {turning === 1 ? "its name" : "their names"}.</p>
+          : null}
+        {running === 0 && turning === 0 ? <p>Claude follows a skill's text as instructions. Import it only if you trust where it comes from.</p> : null}
       </Notice>
 
       <ScopePicker value={p.where} onChange={p.onWhere} allowed={p.allowed} disabled={importing} testId="claude-ext-skills-import-scope" />
@@ -348,6 +499,7 @@ export function SkillImportReview(p: SkillImportReviewProps) {
         />
       ) : null}
       <TurnOpenNote context={p.context} />
+      {none ? <p id={noneId} className="text-2xs text-muted-foreground" data-testid="claude-ext-skills-import-none">Choose at least one skill to import.</p> : null}
 
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" className="mr-auto" blocked={importing} onClick={p.onBack} data-testid="claude-ext-skills-import-back">
@@ -359,14 +511,12 @@ export function SkillImportReview(p: SkillImportReviewProps) {
         <Button
           type="button"
           size="sm"
-          aria-disabled={importing || undefined}
-          className={BUSY_BUTTON_CLASS}
-          onClick={() => {
-            if (!importing) p.onImport();
-          }}
+          blocked={importing || none}
+          aria-describedby={none ? noneId : undefined}
+          onClick={() => p.onImport(names)}
           data-testid="claude-ext-skills-import-submit"
         >
-          {importing ? "Importing…" : skills.length === 1 ? "Import skill" : `Import ${skills.length} skills`}
+          {importing ? "Importing…" : names.length === 1 ? "Import skill" : `Import ${names.length} skills`}
         </Button>
       </div>
     </section>
@@ -404,8 +554,9 @@ export function SkillImportFlow({ scope, context, onClose }: SkillImportFlowProp
       <SkillSourceForm
         reading={flow.reading}
         error={flow.error}
+        replaced={flow.replaced}
         onLook={(request) => void flow.look(request)}
-        // A copy under way goes on: the Import button then says what became of it.
+        // A copy under way goes on, and its answer is kept: the Import button then says what became of it.
         onCancel={() => {
           if (!flow.reading) flow.discard();
           onClose();
@@ -417,6 +568,8 @@ export function SkillImportFlow({ scope, context, onClose }: SkillImportFlowProp
   }
   return (
     <SkillImportReview
+      // What was chosen belongs to one preview.
+      key={shown.previewId}
       preview={shown}
       context={context}
       allowed={allowed}
@@ -425,7 +578,7 @@ export function SkillImportFlow({ scope, context, onClose }: SkillImportFlowProp
       importing={flow.importing}
       error={flow.error}
       headingRef={headingRef}
-      onImport={() => void flow.install(skillScopeChoice(where, allowed))}
+      onImport={(names) => void flow.install(skillScopeChoice(where, allowed), names)}
       onLookAgain={() => {
         const request = previewRequest(shown.source);
         restoreSource(request);

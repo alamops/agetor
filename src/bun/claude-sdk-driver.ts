@@ -27,6 +27,7 @@ import { REFS_HEADING } from "../shared/refs.ts";
 import type { ClaudeExtOp } from "../shared/claude-ext.ts";
 import { neutralizeHarnessStackContinuationTags, wrapHarnessStackContinuation } from "../shared/harness-stack.ts";
 import { harnesses, queuedInputs, runs, tasks as taskRows } from "./db-async.ts";
+import { withoutClaudeSessionMarks } from "./claude-ext/claude-cli.ts";
 import { ExtError, type LaunchHold, type ParkedAsk } from "./claude-ext/types.ts";
 import { buildClaudeLaunch, CLAUDE_REJECT_MESSAGE, claudeLimits, type BuildClaudeLaunchInput } from "./claude-sdk-options.ts";
 import { jsonlPathFor, rememberClaudeCwd } from "./claude-session-path.ts";
@@ -117,8 +118,9 @@ export interface SdkDriverHooks {
   sessionIdChanged(taskId: string, sessionId: string): void;
   /**
    * The task's session can be asked for something now: no turn is open on a host that is followed live. Sent when the last
-   * turn or run ends, when a replay or a reconnect finds none open, and when a request of a server starts or stops waiting
-   * with no run to own a card (`parkedAsksOf`). Fire and forget; the receiver looks again before it acts.
+   * turn or run ends, when a replay or a reconnect finds none open, and, a turn open or not, when a request of a server starts
+   * or stops waiting with no run to own a card (`parkedAsksOf`), a card made for it included. Fire and forget; the receiver
+   * looks again before it acts, the turn included.
    */
   sessionIdle?(taskId: string): void;
   /** The host of the task's session has ended, however it did. Fire and forget. */
@@ -725,7 +727,7 @@ export class SdkSession {
   isIdle(): boolean {
     if (this.ended || this.disposed || this.stopping || !this.replayFinished || !this.sawSession) return false;
     if (this.hostTurnRunning || this.runs.length > 0 || this.parkedAsks.size > 0 || this.holdsWork()) return false;
-    if (this.extBusyUntil > Date.now()) return false;
+    if (this.extBusyUntil > Date.now() || this.extRequests > 0 || this.extUses > 0) return false;
     for (const info of hostCards.values()) if (info.session === this) return false;
     return true;
   }
@@ -745,6 +747,9 @@ export class SdkSession {
 
   /** The extensions manager needs the session until then (`setSdkExtBusy`). */
   private extBusyUntil = 0;
+  /** Requests of the extensions manager under way (`sdkExtRequest`), and the changes that use the session (`useSdkSessionForExt`). */
+  extRequests = 0;
+  extUses = 0;
   setExtBusy(untilMs: number): void {
     this.extBusyUntil = untilMs;
     this.noteIdle();
@@ -763,7 +768,8 @@ export class SdkSession {
     if (!this.replaySettled || this.disposed || this.ended || this.stopping) return;
     const open = this.turnOpen;
     const parked = [...this.parkedAsks.keys()].join(" ");
-    const tell = !open && (again || this.turnWasOpen || parked !== this.parkedWas);
+    // A request that moved to a card, or came or went, is told with a turn open too: the manager shows it as waiting until then.
+    const tell = (!open && (again || this.turnWasOpen)) || parked !== this.parkedWas;
     this.turnWasOpen = open;
     this.parkedWas = parked;
     if (!tell) return;
@@ -777,7 +783,8 @@ export class SdkSession {
   /** The requests of MCP servers that wait with no run to own a card. The replay may hold ones that were answered since. */
   parkedServerAsks(): ParkedAsk[] {
     if (!this.replayFinished || this.ended || this.disposed) return [];
-    return [...this.parkedAsks.values()].filter((a) => a.kind === "elicitation").map((a) => {
+    // One that has a card is answered there: it is not shown a second time.
+    return [...this.parkedAsks.values()].filter((a) => a.kind === "elicitation" && !hostCards.has(hostCardId(this.hostId, a.req))).map((a) => {
       const p = rec(a.payload) ?? {};
       const text = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
       const url = text(p.url);
@@ -941,7 +948,12 @@ export class SdkSession {
     for (const m of entry.msgIds) this.ownMessageIds.add(m);
     // An ask that waited for a run gets its card now (a continuation the transcript just opened, a run started meanwhile).
     if (this.parkedAsks.size > 0) {
-      this.chain = this.chain.then(() => this.flushParkedAsks()).catch((e: unknown) => console.warn(`[claude-sdk-driver] making a card failed:`, e));
+      this.chain = this.chain
+        .then(async () => {
+          await this.flushParkedAsks();
+          this.noteTurn();
+        })
+        .catch((e: unknown) => console.warn(`[claude-sdk-driver] making a card failed:`, e));
     }
     const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null };
     this.guardSlot(entry, slot);
@@ -1214,8 +1226,10 @@ export class SdkSession {
         await this.onSession(r.id);
         return;
       case "ask":
-        if (this.isReplay(r)) this.parkedAsks.set(r.req, r);
-        else await this.onAsk(r);
+        // A replay after a reconnect brings back the asks that have a card already: they stay on it.
+        if (this.isReplay(r)) {
+          if (!hostCards.has(hostCardId(this.hostId, r.req))) this.parkedAsks.set(r.req, r);
+        } else await this.onAsk(r);
         return;
       case "answered":
       case "ask-gone":
@@ -1601,7 +1615,12 @@ export class SdkSession {
         }
         released = true;
       }
-      if (released && run.held && [...run.msgIds].every((m) => m === run.firstMsg || run.read.has(m))) await this.finishTurn(run, run.held);
+      if (released && run.held && [...run.msgIds].every((m) => m === run.firstMsg || run.read.has(m))) {
+        await this.finishTurn(run, run.held);
+        // A turn that ends here ends outside the records (`take`): the idle review and the manager are told as they would be.
+        this.noteIdle();
+        this.noteTurn();
+      }
     }
   }
 
@@ -2052,7 +2071,8 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
     runId: a.runId,
     argv: [a.claudeBin],
     cwd: a.cwd,
-    env: a.env,
+    // The same as every `claude` the extensions manager starts for the account: only another session's marks are dropped.
+    env: withoutClaudeSessionMarks(a.env),
     first: { msg: a.messageId, text: a.prompt, ...(a.messageTyped ? { typed: true } : {}) },
     driver: { v: 1, kind: "claude-sdk" },
     claude,
@@ -2239,7 +2259,31 @@ export function liveSdkSessionsView(): SdkSessionView[] {
 export async function sdkExtRequest(taskId: string, op: ClaudeExtOp, args: unknown, opts: { timeoutMs: number }): Promise<unknown> {
   const s = liveSdkSession(taskId);
   if (!s || s.stopping) throw new HostRequestLostError();
-  return await s.client.request(op, args, opts);
+  // Not idle while it is out: a release now would end the session under the request. Counted down however it ends.
+  s.extRequests += 1;
+  try {
+    return await s.client.request(op, args, opts);
+  } finally {
+    s.extRequests -= 1;
+    s.noteIdle();
+  }
+}
+
+/**
+ * A change of the extensions manager uses the task's session (`whileChanging`, claude-ext/session.ts): it is not released as
+ * idle until the answer is called, once, however the change ended. No clock calls it.
+ */
+export function useSdkSessionForExt(taskId: string): () => void {
+  const s = sessions.get(taskId);
+  if (!s) return () => {};
+  s.extUses += 1;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    s.extUses -= 1;
+    s.noteIdle();
+  };
 }
 
 /**

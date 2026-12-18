@@ -12,13 +12,16 @@
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import type { HookEntry, RuleBehavior, SkillState } from "../../shared/claude-ext.ts";
-import { isValidPermissionEntry } from "../../shared/claude-permissions.ts";
+import { checkPermissionRule } from "../../shared/claude-permissions.ts";
 import type { Harness } from "../../shared/types.ts";
 import { claudeConfigDirFor } from "../harness-config-root.ts";
+import { withAccountConfigLock } from "../harness-mirror.ts";
 import { taskDirExists } from "../task-dir-fs.ts";
+import { withSettingsChange } from "./account-write.ts";
 import {
   dropBackup,
   excludeLocalSettings,
+  isProjectKind,
   loadBackup,
   projectSettingsFile,
   saveBackup,
@@ -32,8 +35,10 @@ import {
 import { ExtError, type AccountWrite, type CliFolders, type SettingsEdit, type SettingsEditOp, type SettingsTarget } from "./types.ts";
 
 export interface SettingsEditDeps {
-  /** An edit or undo of an account's own file runs inside it, so it lands on the stack's first account and is mirrored. */
+  /** An edit or undo of `user` runs inside it, so it lands on the stack's first account and is mirrored. */
   accountWrite: AccountWrite;
+  /** The queue of one account (`withAccountConfigLock`): an edit of `own` runs in it, and nothing is copied after it. */
+  lockAccount?: typeof withAccountConfigLock;
   /** `harnesses.getByIdOrKind`. */
   getHarness(id: string): Promise<Harness | null | undefined>;
   /** Where the originals are kept. */
@@ -48,19 +53,20 @@ type Json = Record<string, unknown>;
 
 export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
   const io = deps.io ?? settingsFileIo;
+  const lockAccount = deps.lockAccount ?? withAccountConfigLock;
   const during = deps.during ?? ((_folder, work) => work());
-  const folderOf = (target: SettingsTarget): string | undefined => (target.kind === "user" ? undefined : target.folder);
+  const folderOf = (target: SettingsTarget): string | undefined => ("folder" in target ? target.folder : undefined);
+
+  async function accountOf(harnessId: string): Promise<Harness> {
+    const harness = await deps.getHarness(harnessId);
+    if (!harness) throw new ExtError("not-found", "That account no longer exists");
+    if (harness.kind !== "claude-code") throw new ExtError("invalid", "That account is not a Claude Code account");
+    return harness;
+  }
 
   async function resolve(target: SettingsTarget): Promise<SettingsFile> {
-    if (target.kind === "user") {
-      const harness = await deps.getHarness(target.harnessId);
-      if (!harness) throw new ExtError("not-found", "That account no longer exists");
-      if (harness.kind !== "claude-code") throw new ExtError("invalid", "That account is not a Claude Code account");
-      return userSettingsFile(claudeConfigDirFor(harness));
-    }
-    if (target.kind !== "local" && target.kind !== "local-worktree" && target.kind !== "project") {
-      throw new ExtError("invalid", "Unknown settings file");
-    }
+    if (target.kind === "user" || target.kind === "own") return userSettingsFile(claudeConfigDirFor(await accountOf(target.harnessId)), target.kind);
+    if (!("folder" in target) || !isProjectKind(target.kind)) throw new ExtError("invalid", "Unknown settings file");
     if (!path.isAbsolute(target.folder)) throw new ExtError("invalid", "The project folder must be an absolute path");
     return projectSettingsFile(target);
   }
@@ -68,7 +74,7 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
   async function editFile(target: SettingsTarget, op: SettingsEditOp): Promise<{ backupId: string | null; changed: boolean }> {
     const file = await resolve(target);
     // The write creates `.claude` when it is missing; it must not bring back a project folder that is gone.
-    if (file.kind !== "user" && !(await taskDirExists(file.root))) {
+    if ("folder" in target && !(await taskDirExists(file.root))) {
       throw new ExtError("not-found", `The folder ${file.root} does not exist or cannot be read`);
     }
     let created = false;
@@ -97,6 +103,11 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
     return result;
   }
 
+  /** The account's own file, in its own queue and never copied: a backup's own entry, changed or taken out. */
+  async function onOwnAccount<T>(harnessId: string, work: () => Promise<T>): Promise<T> {
+    return lockAccount((await accountOf(harnessId)).id, work);
+  }
+
   async function restore(target: SettingsTarget, backupId: string): Promise<void> {
     const backup = loadBackup(deps.dataDir, backupId);
     const file = await resolve(target);
@@ -116,12 +127,33 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
   return {
     async edit(target, op) {
       const checked = checkEdit(op);
-      if (target.kind !== "user") return during(folderOf(target), () => editFile(target, checked));
-      return deps.accountWrite(target.harnessId, ({ writeAccount }) => editFile({ kind: "user", harnessId: writeAccount }, checked));
+      if (target.kind === "own") {
+        if (op.kind === "rule-add" || op.kind === "folder-add" || op.kind === "hook-add") {
+          throw new ExtError("invalid", "Nothing is added to one account of a stack alone: add it to the stack, and it is copied to every account.");
+        }
+        return { ...(await onOwnAccount(target.harnessId, () => editFile(target, checked))), copied: true };
+      }
+      if (target.kind !== "user") return { ...(await during(folderOf(target), () => editFile(target, checked))), copied: true };
+      // The gate judges the copy of the file as it will be once this edit is made.
+      const change = (doc: Json): Json | null => {
+        try {
+          return applyEdit(doc, checked, "settings.json") ? doc : null;
+        } catch {
+          return null;
+        }
+      };
+      let copies = true;
+      const { result, copied } = await withSettingsChange(change, () => deps.accountWrite.withCopy(target.harnessId, ({ writeAccount, mirrorsSettings }) => {
+        // Safe mode copies the skill switches, never rules, folders or hooks.
+        copies = mirrorsSettings || checked.kind === "skill-state";
+        return editFile({ kind: "user", harnessId: writeAccount }, checked);
+      }));
+      return { ...result, copied: copied && copies };
     },
 
     async undo(backupId) {
       const { target } = loadBackup(deps.dataDir, backupId);
+      if (target.kind === "own") return onOwnAccount(target.harnessId, () => restore(target, backupId));
       if (target.kind !== "user") return during(folderOf(target), () => restore(target, backupId));
       return deps.accountWrite(target.harnessId, async ({ writeAccount }) => {
         // The account has become a backup of another one since: the next mirror would overwrite what is restored here.
@@ -132,11 +164,14 @@ export function makeSettingsEdit(deps: SettingsEditDeps): SettingsEdit {
       });
     },
 
-    /** Reads the file of the account it is given, also for a backup account. An account's file that is a link throws `ext-settings-symlink`. */
+    /**
+     * Reads the file of the account it is given, also for a backup account. An account's file that is a link throws
+     * `ext-settings-symlink`. `linked`, only when true: a project's file read through a link, which no edit changes.
+     */
     async read(target) {
       const file = await resolve(target);
-      const text = await io.read(file);
-      return { exists: text !== null, json: text === null ? {} : parseObject(text), path: file.path };
+      const [text, linked] = await Promise.all([io.read(file), io.linked(file)]);
+      return { exists: text !== null, json: text === null ? {} : parseObject(text), path: file.path, ...(linked === true ? { linked } : {}) };
     },
   };
 }
@@ -161,7 +196,11 @@ function parseObject(text: string): Json | null {
   }
 }
 
-function parseForRewrite(text: string | null, file: string): Json {
+/**
+ * The document to edit, `{}` for no file. Throws `ext-settings-unparsable` for a file that is not a JSON object or that could not
+ * be written back as it is (`rewriteProblem`). `hook-installer.ts` uses it too, so both writers leave the same files alone.
+ */
+export function parseForRewrite(text: string | null, file: string): Json {
   if (text === null) return {};
   const doc = parseObject(text);
   if (!doc) throw unparsable(file, "it is not valid JSON");
@@ -174,8 +213,8 @@ function unparsable(file: string, why: string): ExtError {
   return new ExtError("ext-settings-unparsable", `Agetor did not change ${file}: ${why}. Fix it by hand, then try again.`, { path: file });
 }
 
-/** Two spaces and a final newline for a new file; else what the file has. */
-function serializeLike(doc: Json, text: string | null): string {
+/** Two spaces and a final newline for a new file; else what the file has, its byte order mark included. */
+export function serializeLike(doc: Json, text: string | null): string {
   const bom = text?.startsWith(BOM) ? BOM : "";
   const given = withoutBom(text ?? "");
   const body = given.trim();
@@ -290,7 +329,8 @@ function checkEdit(op: SettingsEditOp): SettingsEditOp {
         return { ...op };
       }
       const rule = checkText(op.rule, "The rule").trim();
-      if (!isValidPermissionEntry(rule)) invalid("Claude would not accept that rule. Write a tool name, or a tool name with a pattern, like Bash(npm test *) or mcp__my-server.");
+      const accepted = checkPermissionRule(rule, op.behavior);
+      if (!accepted.ok) invalid(`Claude would not accept that rule. ${accepted.reason}`);
       return { ...op, rule };
     }
     case "folder-add":

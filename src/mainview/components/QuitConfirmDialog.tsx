@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { createPortal } from "react-dom";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -19,6 +20,10 @@ const DESC_ID = "agetor-quit-dialog-desc";
  * the button set come from the pure `quitDialogModel`. A quit button posts
  * `/app/force-quit {tasks}` (fire-and-forget: the response races the process
  * exit) and Cancel just closes.
+ *
+ * It is the top layer whatever is open (the extensions manager, Settings, a confirmation, an image): it portals to the end of
+ * `document.body` when it opens, and a second Cmd+Q while something came over it brings it to the front again. Without a DOM
+ * (the markup tests) it renders in place.
  */
 export function QuitConfirmDialog({
   request,
@@ -42,7 +47,7 @@ export function QuitConfirmDialog({
     void api.forceQuit({ tasks, completely }).catch(() => { /* response races process exit */ });
   };
 
-  return (
+  const dialog = (
     <Dialog
       open={request !== null}
       onClose={onClose}
@@ -50,6 +55,7 @@ export function QuitConfirmDialog({
       labelledBy={TITLE_ID}
       describedBy={DESC_ID}
       initialFocusRef={keepRef}
+      frontKey={request}
     >
       {model && (
         <div data-testid="quit-dialog">
@@ -88,4 +94,5 @@ export function QuitConfirmDialog({
       )}
     </Dialog>
   );
+  return typeof document === "undefined" ? dialog : createPortal(dialog, document.body);
 }

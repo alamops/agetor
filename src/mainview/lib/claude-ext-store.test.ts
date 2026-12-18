@@ -7,11 +7,13 @@ import { Text } from "ink";
 import { render } from "ink-testing-library";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ExtJob, ExtScope, Overview } from "../../shared/claude-ext.ts";
-import { ApiError, ClaudeExtApiError } from "./api.ts";
+import type { ExtJob, ExtScope, Overview, StackReplacement } from "../../shared/claude-ext.ts";
+import { ApiError, ClaudeExtApiError, api as realApi } from "./api.ts";
 import { ApiTransitError } from "./net-retry.ts";
 import {
   __forTest,
+  answerClaudeExtReplace,
+  claudeExtHeldOf,
   claudeExtJobOf,
   closeClaudeExt,
   createClaudeExtReader,
@@ -19,11 +21,13 @@ import {
   finishClaudeExtIntent,
   getClaudeExtState,
   isClaudeExtBusy,
+  isClaudeExtDeclined,
   openClaudeExt,
   publishClaudeExtChanged,
   runClaudeExtAction,
   selectClaudeExtTab,
   setClaudeExtStreamReady,
+  setClaudeExtVisible,
   subscribeClaudeExt,
   tickClaudeExtPoll,
   useClaudeExtOverview,
@@ -879,5 +883,220 @@ describe("the hooks, mounted", () => {
     expect(reads.made[2]!.signal!.aborted).toBe(false);
     app.unmount();
     await until(() => reads.made[2]!.signal!.aborted);
+  });
+});
+
+describe("what a change on a stack would replace", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+  /** The `/claude-ext` requests sent through the real `api`, answered in order by `answers`. */
+  function core(answers: (() => Response)[]): { method: string; path: string; query: Record<string, string> }[] {
+    const sent: { method: string; path: string; query: Record<string, string> }[] = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/health") return new Response("{}");
+      sent.push({ method: init?.method ?? "GET", path: url.pathname, query: Object.fromEntries(url.searchParams) });
+      return answers.shift()!();
+    }) as unknown as typeof fetch;
+    return sent;
+  }
+  const B: StackReplacement[] = [
+    { harnessId: "h2", label: "Account B", kind: "rule", text: "Bash(rm:*)" },
+    { harnessId: "h2", label: "Account B", kind: "hook", text: "Stop: notify" },
+  ];
+  const refusal = (replaces: StackReplacement[], accept: string) => () =>
+    Response.json({ error: "This also changes the other accounts.", code: "ext-stack-replaces", replaces, accept }, { status: 409 });
+  const DONE = { ok: true as const, errorCount: 0, waiting: 0, held: false };
+  const ok = () => Response.json(DONE);
+  const reload = () => runClaudeExtAction({ scope: TASK, key: "reload", run: () => realApi.reloadClaudeExt(TASK) });
+
+  test("is asked once; Replace sends the same request again with the answer, and nothing else does", async () => {
+    const sent = core([refusal(B, "A1"), ok]);
+    const done = reload();
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.query.acceptReplace).toBeUndefined();
+    const [question] = getClaudeExtState().replace;
+    expect(question).toMatchObject({ scope: TASK, key: "reload", replaces: B });
+    expect(isClaudeExtBusy(getClaudeExtState(), TASK, "reload")).toBe(true);
+    answerClaudeExtReplace(question!.id, true);
+    expect(await done).toEqual(DONE);
+    expect(sent.map((r) => [r.method, r.path, r.query.acceptReplace])).toEqual([
+      ["POST", "/claude-ext/reload", undefined],
+      ["POST", "/claude-ext/reload", "A1"],
+    ]);
+    expect(getClaudeExtState().replace).toEqual([]);
+    // An answer given twice does nothing.
+    answerClaudeExtReplace(question!.id, true);
+    await settle();
+    expect(sent).toHaveLength(2);
+  });
+
+  test("a list that changed before the answer arrived is asked about again", async () => {
+    const C = [...B, { harnessId: "h3", label: "Account C", kind: "setting", text: "model" } as const];
+    const sent = core([refusal(B, "A1"), refusal(C, "A2"), ok]);
+    const done = reload();
+    await settle();
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, true);
+    await settle();
+    await settle();
+    expect(getClaudeExtState().replace.map((q) => q.replaces)).toEqual([C]);
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, true);
+    expect(await done).toEqual(DONE);
+    expect(sent.map((r) => r.query.acceptReplace)).toEqual([undefined, "A1", "A2"]);
+  });
+
+  test("Cancel sends nothing more and ends the action as declined; another refusal is not declined", async () => {
+    const sent = core([refusal(B, "A1"), () => Response.json({ error: "no", code: "ext-busy" }, { status: 409 })]);
+    const first = reload().catch((e: unknown) => e);
+    await settle();
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, false);
+    const declined = await first;
+    expect(declined).toBeInstanceOf(ClaudeExtApiError);
+    expect(isClaudeExtDeclined(declined)).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(getClaudeExtState().replace).toEqual([]);
+    const other = await reload().catch((e: unknown) => e);
+    expect((other as ClaudeExtApiError).code).toBe("ext-busy");
+    expect(isClaudeExtDeclined(other)).toBe(false);
+  });
+
+  test("a job that ends with the question is asked about the same way, and the change is sent again", async () => {
+    const sent = core([() => Response.json({ pending: true, jobId: "j1" }), ok]);
+    const done = reload();
+    await settle();
+    expect(fire()).toBe(2_000);
+    await settle();
+    jobs.made[0]!.resolve({ state: "failed", status: 409, error: { error: "This also changes the other accounts.", code: "ext-stack-replaces", replaces: B, accept: "J1" } });
+    await settle();
+    expect(getClaudeExtState().replace.map((q) => q.replaces)).toEqual([B]);
+    answerClaudeExtReplace(getClaudeExtState().replace[0]!.id, true);
+    expect(await done).toEqual(DONE);
+    expect(sent.map((r) => r.query.acceptReplace)).toEqual([undefined, "J1"]);
+  });
+});
+
+describe("while the app cannot be seen", () => {
+  test("the poll reads nothing, and the open tab is read once, at once, when it can be seen again", async () => {
+    const reads = calls<number>();
+    started(createClaudeExtReader((signal) => reads.send("read", signal)));
+    await settle();
+    reads.made[0]!.resolve(1);
+    await settle();
+    openClaudeExt({ scope: TASK });
+    setClaudeExtVisible(false);
+    expect(tickClaudeExtPoll()).toBe(false);
+    await settle();
+    expect(reads.made).toHaveLength(1);
+    setClaudeExtVisible(true);
+    setClaudeExtVisible(true);
+    await settle();
+    expect(reads.made).toHaveLength(2);
+  });
+
+  test("seen again with the window closed reads nothing", async () => {
+    const reads = calls<number>();
+    started(createClaudeExtReader((signal) => reads.send("read", signal)));
+    await settle();
+    reads.made[0]!.resolve(1);
+    setClaudeExtVisible(false);
+    setClaudeExtVisible(true);
+    await settle();
+    expect(reads.made).toHaveLength(1);
+  });
+});
+
+describe("a look beside a change", () => {
+  test("does not wait for the change, and the change is still first come, first served", async () => {
+    const changes = calls<number>();
+    const change = runClaudeExtAction({ scope: TASK, key: "edit", run: () => changes.send("edit") });
+    await settle();
+    expect(changes.made).toHaveLength(1);
+    let looked = null as number | null;
+    void runClaudeExtAction({ scope: TASK, key: "details", readOnly: true, run: async () => 7 }).then((v) => { looked = v; });
+    await settle();
+    expect(looked).toBe(7);
+    changes.made[0]!.resolve(1);
+    expect(await change).toBe(1);
+  });
+
+  test("one nobody waits for any more is dropped before it is sent", async () => {
+    const lists = calls<number>();
+    started(createClaudeExtReader((signal) => lists.send("list", signal)));
+    await settle();
+    const gone = new AbortController();
+    let sent = false;
+    const look = runClaudeExtAction({ scope: TASK, key: "details", readOnly: true, signal: gone.signal, run: async () => { sent = true; return 1; } }).catch((e: unknown) => e);
+    gone.abort();
+    lists.made[0]!.resolve(0);
+    await look;
+    await settle();
+    expect(sent).toBe(false);
+  });
+});
+
+describe("after a change", () => {
+  test("it stays busy until the open list was read again, and the read that was under way is not what shows", async () => {
+    const reads = calls<number>();
+    const r = started(createClaudeExtReader((signal) => reads.send("read", signal)));
+    await settle();
+    reads.made[0]!.resolve(1);
+    await settle();
+    await runClaudeExtAction({ scope: TASK, key: "switch", run: async () => ({ ok: true }) });
+    expect(isClaudeExtBusy(getClaudeExtState(), TASK, "switch")).toBe(true);
+    await settle();
+    expect(reads.made).toHaveLength(2);
+    reads.made[1]!.resolve(2);
+    await settle();
+    expect(r.get().data).toBe(2);
+    expect(isClaudeExtBusy(getClaudeExtState(), TASK, "switch")).toBe(false);
+  });
+
+  test("with nothing open to read again it is not busy once it ended", async () => {
+    await runClaudeExtAction({ scope: TASK, key: "switch", run: async () => ({ ok: true }) });
+    expect(isClaudeExtBusy(getClaudeExtState(), TASK, "switch")).toBe(false);
+  });
+
+  test("a held change and its cost stay until an overview asked after it says nothing waits", async () => {
+    setClaudeExtStreamReady(true);
+    watchClaudeExtOverview("t1");
+    await settle();
+    overviews.made[0]!.resolve(overview({ waitingChanges: 0 }));
+    await settle();
+    const impact = { serversAdded: ["docs"], serversRemoved: [], lspToolChange: null };
+    const held = await runClaudeExtAction({
+      scope: TASK, key: "reload",
+      run: () => Promise.reject(new ClaudeExtApiError("held", 409, { error: "held", code: "ext-held", cacheImpact: impact })),
+    }).catch((e: unknown) => e);
+    expect((held as ClaudeExtApiError).code).toBe("ext-held");
+    expect(claudeExtHeldOf(getClaudeExtState(), TASK)).toEqual({ impact });
+    expect(claudeExtHeldOf(getClaudeExtState(), { harness: "h1" })).toBeNull();
+    await settle();
+    // The overview the change asked for still counts it.
+    overviews.made[1]!.resolve(overview({ waitingChanges: 1 }));
+    await settle();
+    expect(claudeExtHeldOf(getClaudeExtState(), TASK)).toEqual({ impact });
+    publishClaudeExtChanged({ type: "claude_ext_changed", harnessId: "h1", taskId: "t1" });
+    await settle();
+    overviews.made[2]!.resolve(overview({ waitingChanges: 0 }));
+    await settle();
+    expect(claudeExtHeldOf(getClaudeExtState(), TASK)).toBeNull();
+  });
+
+  test("an overview asked before the change was held does not clear it", async () => {
+    setClaudeExtStreamReady(true);
+    watchClaudeExtOverview("t1");
+    await settle();
+    overviews.made[0]!.resolve(overview());
+    await settle();
+    publishClaudeExtChanged({ type: "claude_ext_changed", harnessId: "h1", taskId: "t1" });
+    await settle();
+    expect(overviews.made).toHaveLength(2);
+    await runClaudeExtAction({ scope: TASK, key: "reload", run: async () => ({ held: true }) });
+    overviews.made[1]!.resolve(overview({ waitingChanges: 0 }));
+    await settle();
+    expect(claudeExtHeldOf(getClaudeExtState(), TASK)).toEqual({});
   });
 });
