@@ -124,7 +124,7 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
     await expect(panel.locator("textarea")).toBeVisible();
 
     // ── Terminal opens in place ──────────────────────────────────────────
-    await panel.locator('[data-testid="terminals-section"] > summary').click();
+    await panel.getByTestId("task-panel-tab-terminal").click();
     await panel.locator('[data-testid="terminal-open"]').first().click();
     const pane = await waitForTerminalReady(panel);
     // xterm's DOM renderer pads `.xterm-rows` with letter-spacing = cell width
@@ -141,6 +141,7 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
     // ── Run panel: drift chip + details rows (live, 5 s git-status poll) ─
     await expect(panel.getByTestId("run-panel-branch-drift")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expect(panel.getByTestId("run-panel-branch-drift")).toHaveAttribute("title", `task branch: ${taskBranch}`);
+    await panel.getByTestId("task-panel-tab-details").click();
     await expect(panel.getByTestId("task-details-checkout-branch")).toHaveText(DRIFT_BRANCH);
     await expect(panel.getByTestId("task-details-task-branch")).toHaveText(taskBranch);
 
