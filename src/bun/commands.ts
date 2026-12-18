@@ -11,7 +11,13 @@ import {
   type DiscoveryReader,
   type DiscoverySelector,
 } from "./discovery-fs.ts";
-import { diskProjectTree, emptyProjectTree, loadRefProjectTree, type ProjectTree } from "./ref-tree.ts";
+import {
+  emptyProjectTree,
+  loadDiskProjectTree,
+  loadRefProjectTree,
+  PROJECT_CAPABILITY_PATHSPECS,
+  type ProjectTree,
+} from "./ref-tree.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor } from "./harness-config-root.ts";
 import type { ApiCaller } from "./route-policy.ts";
@@ -398,8 +404,12 @@ export async function resolveProjectTree(
     // the HTTP route passes one for a CLI-token caller so a caller-named
     // workdir is read by a disclaimed child, not by the core (D24).
     // `isDiscoveredCapabilityPath` is the `shouldRead` filter — only the files
-    // discovery parses are loaded as content.
-    return projectTreeLoader ? projectTreeLoader(root, isDiscoveredCapabilityPath) : diskProjectTree(root);
+    // discovery parses are loaded as content. The in-process read is a bounded
+    // walk that yields to the event loop, so a huge project folder can't stall
+    // the core.
+    return projectTreeLoader
+      ? projectTreeLoader(root, isDiscoveredCapabilityPath)
+      : loadDiskProjectTree(root, PROJECT_CAPABILITY_PATHSPECS, isDiscoveredCapabilityPath);
   }
   const tree = await loadRefProjectTree(root, trimmedBranch, {
     shouldRead: isDiscoveredCapabilityPath,
@@ -1117,7 +1127,7 @@ interface DiscoveryOpts {
   harnessHome?: string | null;
   harnessEnv?: Record<string, string> | null;
   /**
-   * Replaces the in-process live-disk read (`diskProjectTree`) when no
+   * Replaces the in-process live-disk read (`loadDiskProjectTree`) when no
    * `branch` is set — the route passes `callerProjectTree(…, "cli", …)` for a
    * CLI-token caller (D24). Ignored in ref mode, which reads git objects, not
    * the working tree.

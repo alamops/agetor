@@ -35,7 +35,7 @@ import { IS_MAC } from "./platform.ts";
  *  identity a caller could borrow, so there the in-process answer is the same
  *  one the CLI caller could get itself (and the probe script is BSD `stat`). */
 const NO_TCC = !IS_MAC;
-import { diskProjectTree, refProjectTree, type ProjectTree } from "./ref-tree.ts";
+import { loadDiskProjectTree, refProjectTree, type ProjectTree } from "./ref-tree.ts";
 import type { ApiCaller } from "./route-policy.ts";
 import { parseTar } from "./tar-read.ts";
 
@@ -414,7 +414,8 @@ export async function runChildCapped(
 /**
  * A `ProjectTree` over `root` for capability discovery.
  *
- *  - `app` caller: the live disk (`diskProjectTree`), read lazily in-process.
+ *  - `app` caller (and every caller off macOS): the live disk, read in-process by
+ *    `loadDiskProjectTree`, a bounded walk that yields to the event loop.
  *  - `cli` caller: two disclaimed children, so only what discovery parses is
  *    archived (a large unrelated file can never push a real capability file out
  *    of the size cap):
@@ -437,7 +438,7 @@ export async function callerProjectTree(
   relRoots: readonly string[],
   shouldRead: (rel: string) => boolean,
 ): Promise<ProjectTree> {
-  if (caller === "app" || NO_TCC) return diskProjectTree(root);
+  if (caller === "app" || NO_TCC) return loadDiskProjectTree(root, relRoots, shouldRead);
 
   const files = new Map<string, string | null>();
   // NUL cannot travel in argv, and `-`-leading operands would read as find
