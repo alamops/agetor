@@ -9,7 +9,13 @@ describe("Linux release asset names (docs/architecture/linux.md)", () => {
       updateJson: "stable-linux-x64-update.json",
       download: "Agetor-linux-x64.tar.gz",
     });
-    expect(linuxArtifactNames("canary", "arm64").updateJson).toBe("canary-linux-arm64-update.json");
+    // Off stable, Electrobun suffixes the app name with the channel.
+    expect(linuxArtifactNames("canary", "arm64")).toEqual({
+      installer: "canary-linux-arm64-Agetor-canary-Setup.tar.gz",
+      updateBundle: "canary-linux-arm64-Agetor-canary.tar.zst",
+      updateJson: "canary-linux-arm64-update.json",
+      download: "Agetor-linux-arm64.tar.gz",
+    });
   });
 
   test("the CLI is named after its Bun target, as scripts/build-cli.ts names it", () => {

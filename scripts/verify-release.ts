@@ -453,20 +453,25 @@ export async function verifyLinuxApp(app: string, opts: { channel?: string } = {
 
 /**
  * Unpack a Linux updater bundle (`*.tar.zst`) into a temporary folder and return the app folder inside it: the bundle holds one
- * top-level folder, the app. The caller removes `root`.
+ * top-level folder, the app. The caller removes `root` once this returns; a failed extraction removes it itself.
  */
 export async function extractLinuxBundle(bundle: string): Promise<{ root: string; app: string }> {
   const root = await mkdtemp(join(tmpdir(), "agt-verify-linux-"));
-  const tarPath = join(root, "app.tar");
-  await Bun.write(tarPath, Bun.zstdDecompressSync(await Bun.file(bundle).bytes()));
-  const out = join(root, "out");
-  await mkdir(out);
-  const proc = Bun.spawn(["tar", "-xf", tarPath, "-C", out], { stdout: "ignore", stderr: "pipe" });
-  const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`tar exited ${code}: ${err.trim()}`);
-  const tops = await readdir(out);
-  if (tops.length !== 1) throw new Error(`expected one folder in the bundle, found ${tops.join(", ") || "nothing"}`);
-  return { root, app: join(out, tops[0]!) };
+  try {
+    const tarPath = join(root, "app.tar");
+    await Bun.write(tarPath, Bun.zstdDecompressSync(await Bun.file(bundle).bytes()));
+    const out = join(root, "out");
+    await mkdir(out);
+    const proc = Bun.spawn(["tar", "-xf", tarPath, "-C", out], { stdout: "ignore", stderr: "pipe" });
+    const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0) throw new Error(`tar exited ${code}: ${err.trim()}`);
+    const tops = await readdir(out);
+    if (tops.length !== 1) throw new Error(`expected one folder in the bundle, found ${tops.join(", ") || "nothing"}`);
+    return { root, app: join(out, tops[0]!) };
+  } catch (err) {
+    rmSync(root, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 // --- the dictation helper ------------------------------------------------------------------------------------------------

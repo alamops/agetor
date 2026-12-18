@@ -35,7 +35,14 @@ let log = "";
 // A new session (`detached`), so the launcher, its Bun child and the X server end together.
 const proc = Bun.spawn(["xvfb-run", "-a", "-s", "-screen 0 1400x900x24", join(app, "bin", "launcher")], {
   cwd: join(app, "bin"),
-  env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), AGETOR_API_PORT: port },
+  // AGETOR_DATA_DIR is set too, or an inherited one would point the smoke app at a real data folder (and its CLI credentials).
+  env: {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    AGETOR_DATA_DIR: join(home, ".agetor"),
+    AGETOR_API_PORT: port,
+  },
   stdin: "ignore",
   stdout: "pipe",
   stderr: "pipe",

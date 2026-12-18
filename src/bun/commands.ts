@@ -102,13 +102,24 @@ function readMdFrontmatterName(text: string): string | null {
  * `ProjectTree` rather than the filesystem directly so the exact same walk
  * serves live disk, a git ref, or a plugin's install dir.
  */
+/**
+ * Bounds on the commands walk. A disk tree follows directory symlinks, so two
+ * links back to their own folder (`a -> .`, `b -> .`) would make the walk grow
+ * as 2^depth; the bounds keep that finite without dropping an ordinary
+ * symlinked folder. Real command namespaces are one or two levels deep.
+ */
+export const COMMANDS_WALK_MAX_DEPTH = 8;
+export const COMMANDS_WALK_MAX_ENTRIES = 5000;
+
 function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource): AvailableCommand[] {
   const out: AvailableCommand[] = [];
-  const walk = (curRel: string, prefix: string) => {
+  let budget = COMMANDS_WALK_MAX_ENTRIES;
+  const walk = (curRel: string, prefix: string, depth: number) => {
     for (const entry of tree.list(curRel)) {
+      if (--budget < 0) return;
       const p = curRel ? `${curRel}/${entry.name}` : entry.name;
       if (entry.isDir) {
-        walk(p, prefix + entry.name + ":");
+        if (depth < COMMANDS_WALK_MAX_DEPTH) walk(p, prefix + entry.name + ":", depth + 1);
       } else if (entry.name.endsWith(".md")) {
         const cmdName = prefix + entry.name.slice(0, -3);
         out.push({
@@ -120,7 +131,7 @@ function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource
       }
     }
   };
-  walk(relDir, "");
+  walk(relDir, "", 0);
   return out;
 }
 

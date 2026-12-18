@@ -61,8 +61,13 @@ export function revealPath(p: string, platform: NodeJS.Platform = process.platfo
       return true;
     }
     const xdgOpen = Bun.which("xdg-open");
+    // Best effort, and also called from a promise callback, so it never throws.
     const openParent = () => {
-      if (xdgOpen) coreSpawn(linuxOpenParentArgv(xdgOpen, p), QUIET);
+      try {
+        if (xdgOpen) coreSpawn(linuxOpenParentArgv(xdgOpen, p), QUIET);
+      } catch {
+        // nothing more to try
+      }
     };
     const gdbus = Bun.which("gdbus");
     if (!gdbus) {

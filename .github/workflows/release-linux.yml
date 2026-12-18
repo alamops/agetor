@@ -38,8 +38,24 @@ env:
   REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
 
 jobs:
+  # Resolve the requested branch or tag once, so both builds and the publish job use the same commit (and so the
+  # version upload-release.ts reads from package.json is the version that was built), even if the branch moves.
+  resolve:
+    name: resolve ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
     name: build (${{ matrix.arch }})
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -106,9 +122,14 @@ jobs:
 
   publish:
     name: publish
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Shared with Release Windows: the two publishers replace the same shared assets (core-worker.js, install.sh),
+    # so they take turns rather than race. Never cancelled, so a queued publish still runs.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -116,7 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.resolve.outputs.sha }}
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:

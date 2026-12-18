@@ -35,9 +35,12 @@ export interface LinuxArtifactNames {
 
 export function linuxArtifactNames(channel: string, arch: LinuxArch): LinuxArtifactNames {
   const prefix = `${channel}-linux-${arch}`;
+  // Electrobun names the app `Agetor` on stable and `Agetor-<channel>` on any
+  // other channel (`getAppFileName` in electrobun's shared naming).
+  const app = channel === "stable" ? "Agetor" : `Agetor-${channel}`;
   return {
-    installer: `${prefix}-Agetor-Setup.tar.gz`,
-    updateBundle: `${prefix}-Agetor.tar.zst`,
+    installer: `${prefix}-${app}-Setup.tar.gz`,
+    updateBundle: `${prefix}-${app}.tar.zst`,
     updateJson: `${prefix}-update.json`,
     download: `Agetor-linux-${arch}.tar.gz`,
   };
