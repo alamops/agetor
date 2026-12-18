@@ -13,7 +13,8 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import. Port unique across src/ and e2e/: grep before reusing.
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_API_PORT", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-discovery-task-"));
-const DATA_DIR = path.join(ROOT, "data");
+// Its own folder, never under ROOT: the database stays open for the next file of the run, and only rmTestDataDir may remove it.
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-discovery-task-data-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
