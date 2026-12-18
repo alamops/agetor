@@ -1,6 +1,6 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test, setSystemTime } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -227,11 +227,13 @@ async function settleLog(events: Record<string, unknown>[], chunks: Chunk[]): Pr
 describe("codex exit without a terminal event (CR3)", () => {
   test("an `error`-then-exit build emits the remembered limit before done resolves", async () => {
     const chunks: Chunk[] = [];
+    // "3:00 PM" passed less than an hour ago has no reset time, so the hour of the day is fixed here.
+    setSystemTime(new Date(2026, 10, 10, 10, 0));
     const code = await settleLog([
       { type: "thread.started", thread_id: "0199-thread" },
       { type: "turn.started" },
       { type: "error", message: PLUS_LIMIT },
-    ], chunks);
+    ], chunks).finally(() => setSystemTime());
     expect(code).toBe(1);
     const found = signals(chunks);
     expect(found).toHaveLength(1);
