@@ -705,7 +705,7 @@ describe("the placeholder says Space talks", () => {
   test("every primitive with the mic shows it; without dictate, disabled, or with dictation off it does not", () => {
     expect(h(<Textarea placeholder="Message" dictate="prose" />)).toContain('placeholder="Message · Space to talk"');
     expect(h(<Input placeholder="Title" dictate="title" />)).toContain('placeholder="Title · Space to talk"');
-    expect(h(<SearchInput placeholder="Search tasks" dictate="search" />)).toContain('placeholder="Search tasks · Space to talk"');
+    expect(h(<SearchInput value="" onValueChange={() => undefined} placeholder="Search tasks" dictate="search" />)).toContain('placeholder="Search tasks · Space to talk"');
     expect(h(<Textarea placeholder="Message" />)).toContain('placeholder="Message"');
     expect(h(<Textarea placeholder="Message" dictate={null} />)).toContain('placeholder="Message"');
     expect(h(<Textarea placeholder="Message" dictate="prose" disabled />)).toContain('placeholder="Message"');
