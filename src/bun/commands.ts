@@ -11,7 +11,13 @@ import {
   type DiscoveryReader,
   type DiscoverySelector,
 } from "./discovery-fs.ts";
-import { diskProjectTree, emptyProjectTree, loadRefProjectTree, type ProjectTree } from "./ref-tree.ts";
+import {
+  emptyProjectTree,
+  loadDiskProjectTree,
+  loadRefProjectTree,
+  PROJECT_CAPABILITY_PATHSPECS,
+  type ProjectTree,
+} from "./ref-tree.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeJsonDirFor, codexHomeFor } from "./harness-config-root.ts";
 import type { ApiCaller } from "./route-policy.ts";
@@ -102,13 +108,31 @@ function readMdFrontmatterName(text: string): string | null {
  * `ProjectTree` rather than the filesystem directly so the exact same walk
  * serves live disk, a git ref, or a plugin's install dir.
  */
+/**
+ * Bounds on the commands walk. A disk tree follows directory symlinks, so links
+ * back to a folder the walk is inside (`a -> .`) are skipped by identity; the
+ * bounds are a backstop for anything else deep or wide. Real command
+ * namespaces are one or two levels deep.
+ */
+export const COMMANDS_WALK_MAX_DEPTH = 8;
+export const COMMANDS_WALK_MAX_ENTRIES = 5000;
+
 function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource): AvailableCommand[] {
   const out: AvailableCommand[] = [];
-  const walk = (curRel: string, prefix: string) => {
+  let budget = COMMANDS_WALK_MAX_ENTRIES;
+  // The folders the walk is inside (by identity): a symlink back to one of them is a cycle and is skipped.
+  const ancestors = new Set<string>();
+  const walk = (curRel: string, prefix: string, depth: number) => {
+    const key = tree.dirKey?.(curRel) ?? null;
+    if (key !== null) {
+      if (ancestors.has(key)) return;
+      ancestors.add(key);
+    }
     for (const entry of tree.list(curRel)) {
+      if (--budget < 0) break;
       const p = curRel ? `${curRel}/${entry.name}` : entry.name;
       if (entry.isDir) {
-        walk(p, prefix + entry.name + ":");
+        if (depth < COMMANDS_WALK_MAX_DEPTH) walk(p, prefix + entry.name + ":", depth + 1);
       } else if (entry.name.endsWith(".md")) {
         const cmdName = prefix + entry.name.slice(0, -3);
         out.push({
@@ -119,8 +143,9 @@ function discoverCommands(tree: ProjectTree, relDir: string, source: EntrySource
         });
       }
     }
+    if (key !== null) ancestors.delete(key);
   };
-  walk(relDir, "");
+  walk(relDir, "", 0);
   return out;
 }
 
@@ -379,8 +404,12 @@ export async function resolveProjectTree(
     // the HTTP route passes one for a CLI-token caller so a caller-named
     // workdir is read by a disclaimed child, not by the core (D24).
     // `isDiscoveredCapabilityPath` is the `shouldRead` filter — only the files
-    // discovery parses are loaded as content.
-    return projectTreeLoader ? projectTreeLoader(root, isDiscoveredCapabilityPath) : diskProjectTree(root);
+    // discovery parses are loaded as content. The in-process read is a bounded
+    // walk that yields to the event loop, so a huge project folder can't stall
+    // the core.
+    return projectTreeLoader
+      ? projectTreeLoader(root, isDiscoveredCapabilityPath)
+      : loadDiskProjectTree(root, PROJECT_CAPABILITY_PATHSPECS, isDiscoveredCapabilityPath);
   }
   const tree = await loadRefProjectTree(root, trimmedBranch, {
     shouldRead: isDiscoveredCapabilityPath,
@@ -1098,7 +1127,7 @@ interface DiscoveryOpts {
   harnessHome?: string | null;
   harnessEnv?: Record<string, string> | null;
   /**
-   * Replaces the in-process live-disk read (`diskProjectTree`) when no
+   * Replaces the in-process live-disk read (`loadDiskProjectTree`) when no
    * `branch` is set — the route passes `callerProjectTree(…, "cli", …)` for a
    * CLI-token caller (D24). Ignored in ref mode, which reads git objects, not
    * the working tree.

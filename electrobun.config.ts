@@ -74,11 +74,13 @@ export default {
     exitOnLastWindowClosed: false,
   },
   build: {
-    // Windows stages under build-win/ so a macOS build and a Windows build of
-    // the same checkout never collide (and so a host security filter that has
-    // cached the old `build/` path cannot wedge a rebuild).
-    buildFolder: process.platform === "win32" ? "build-win" : "build",
-    artifactFolder: process.platform === "win32" ? "artifacts-win" : "artifacts",
+    // Windows stages under build-win/ and Linux under build-linux/ so builds of
+    // the same checkout on different platforms never collide (and so a host
+    // security filter that has cached the old `build/` path cannot wedge a
+    // rebuild). Keep the artifact folders in step with scripts/artifacts-dir.ts.
+    buildFolder: process.platform === "win32" ? "build-win" : process.platform === "linux" ? "build-linux" : "build",
+    artifactFolder:
+      process.platform === "win32" ? "artifacts-win" : process.platform === "linux" ? "artifacts-linux" : "artifacts",
     // Companion build flags (grill D1, D4): `AGETOR_RELEASE_BUILD=1` (set by the build* scripts) ships the Companion
     // dark and removes every test seam from the main bundle. docs/specs/remote-readiness-spec.md, src/shared/build-flags.ts.
     bun: { define: buildFlagDefines(process.env) },

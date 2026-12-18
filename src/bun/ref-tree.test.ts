@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   diskProjectTree,
+  DISK_TREE_LIMITS,
   emptyProjectTree,
+  loadDiskProjectTree,
   refProjectTree,
   loadRefProjectTree,
 } from "./ref-tree.ts";
@@ -387,4 +389,91 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("emptyProjectTree always answers empty/missing"
   const tree = emptyProjectTree();
   expect(tree.list("")).toEqual([]);
   expect(tree.read("anything")).toBeNull();
+});
+
+// --- loadDiskProjectTree --------------------------------------------------
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("loadDiskProjectTree", () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "agetor-disk-tree-"));
+  });
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const isMd = (rel: string) => rel.endsWith(".md");
+
+  test("lists and reads only accepted files under the roots, and skips .git and node_modules", async () => {
+    const root = mkdtempSync(path.join(dir, "basic-"));
+    mkdirSync(path.join(root, ".claude", "commands", "ns"), { recursive: true });
+    writeFileSync(path.join(root, ".claude", "commands", "a.md"), "A");
+    writeFileSync(path.join(root, ".claude", "commands", "ns", "b.md"), "B");
+    writeFileSync(path.join(root, ".claude", "commands", "notes.txt"), "skip");
+    mkdirSync(path.join(root, ".claude", "node_modules"), { recursive: true });
+    writeFileSync(path.join(root, ".claude", "node_modules", "c.md"), "C");
+    writeFileSync(path.join(root, "outside.md"), "not under a root");
+
+    const tree = await loadDiskProjectTree(root, [".claude", ".missing"], isMd);
+    expect(tree.list(".claude/commands").map((e) => e.name).sort()).toEqual(["a.md", "ns"]);
+    expect(tree.read(".claude/commands/ns/b.md")).toBe("B");
+    expect(tree.list(".claude").map((e) => e.name)).toEqual(["commands"]);
+    expect(tree.list("").map((e) => e.name)).toEqual([".claude"]);
+  });
+
+  test("follows a symlinked folder but never one it is already inside", async () => {
+    const root = mkdtempSync(path.join(dir, "loop-"));
+    const cmds = path.join(root, ".claude", "commands");
+    mkdirSync(cmds, { recursive: true });
+    writeFileSync(path.join(cmds, "top.md"), "top");
+    for (const name of ["a", "b", "c"]) symlinkSync(".", path.join(cmds, name));
+    symlinkSync("..", path.join(cmds, "up"));
+    const shared = path.join(root, "shared");
+    mkdirSync(shared);
+    writeFileSync(path.join(shared, "linked.md"), "linked");
+    symlinkSync(shared, path.join(cmds, "zz-team"));
+
+    const tree = await loadDiskProjectTree(root, [".claude"], isMd);
+    expect(tree.list(".claude/commands").map((e) => e.name).sort()).toEqual(["top.md", "zz-team"]);
+    expect(tree.read(".claude/commands/zz-team/linked.md")).toBe("linked");
+  });
+
+  test("stops at the entry budget, and lists an oversized file without reading it", async () => {
+    const root = mkdtempSync(path.join(dir, "budget-"));
+    const cmds = path.join(root, "c");
+    mkdirSync(cmds);
+    for (let i = 0; i < 50; i++) writeFileSync(path.join(cmds, `f${String(i).padStart(2, "0")}.md`), "x");
+    writeFileSync(path.join(root, "big.md"), "y".repeat(64));
+
+    const few = await loadDiskProjectTree(root, ["c"], isMd, { ...DISK_TREE_LIMITS, maxEntries: 10 });
+    expect(few.list("c").length).toBe(10);
+    const big = await loadDiskProjectTree(root, ["big.md"], isMd, { ...DISK_TREE_LIMITS, maxFileBytes: 16 });
+    expect(big.list("").map((e) => e.name)).toEqual(["big.md"]);
+    expect(big.read("big.md")).toBeNull();
+  });
+
+  test("a large folder never holds the event loop for long", async () => {
+    const root = mkdtempSync(path.join(dir, "large-"));
+    const cmds = path.join(root, "c");
+    mkdirSync(cmds);
+    for (let i = 0; i < 3000; i++) writeFileSync(path.join(cmds, `f${i}.md`), "x");
+
+    let ticks = 0;
+    let longestGap = 0;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      longestGap = Math.max(longestGap, now - last);
+      last = now;
+      ticks++;
+    }, 1);
+    try {
+      const tree = await loadDiskProjectTree(root, ["c"], isMd);
+      expect(tree.list("c").length).toBe(3000);
+    } finally {
+      clearInterval(timer);
+    }
+    expect(ticks).toBeGreaterThan(0);
+    // Slices are 20 ms; leave room for a slow CI machine.
+    expect(longestGap).toBeLessThan(500);
+  });
 });

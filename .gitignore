@@ -6,8 +6,10 @@ out
 dist
 build
 build-win
+build-linux
 artifacts
 artifacts-win
+artifacts-linux
 *.tgz
 
 # agetor runtime state (sqlite db, agent worktrees, logs)

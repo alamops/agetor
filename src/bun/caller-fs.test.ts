@@ -1,7 +1,7 @@
-// POSIX-only test suite (shell/ssh stubs and macOS paths).
-// Windows runs its cross-platform core suites via `bun run test:win`;
-// this file skips explicitly on win32 instead of failing on missing /bin/sh.
-const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+// macOS-only test suite: the CLI path gate exists for macOS TCC, and its probe
+// child runs BSD `stat`/`tar`. On Windows and Linux the gate answers in process
+// (caller-fs.ts `NO_TCC`), so the child paths these tests drive never run there.
+const AGETOR_WINDOWS_SKIP = process.platform !== "darwin";
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
@@ -375,9 +375,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("callerProjectTree", () => {
     expect(tree.read(".claude/skills/s/SKILL.md")).toBe("odd");
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("app caller gets the live-disk tree (incl. what tar would exclude)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("app caller reads the live disk in process, pruned like the CLI read", async () => {
+    // The in-process walk (`loadDiskProjectTree`) skips `.git` and `node_modules` as the CLI's `find` does, and
+    // keeps only what `shouldRead` accepts.
     const app = await callerProjectTree(root, "app", parityRoots, () => true);
-    expect(app.read(".claude/skills/x/.git/config")).toBe("[core]");
+    const cli = await callerProjectTree(root, "cli", parityRoots, () => true);
+    expect(app.read(".claude/skills/x/.git/config")).toBeNull();
+    const appFiles = walkFiles(app, parityRoots);
+    const cliFiles = walkFiles(cli, parityRoots);
+    expect([...appFiles.keys()].sort()).toEqual([...cliFiles.keys()].sort());
+    for (const [k, v] of cliFiles) expect(appFiles.get(k)).toBe(v);
+    const onlyMd = await callerProjectTree(root, "app", parityRoots, (rel) => rel.endsWith(".md"));
+    expect(onlyMd.read(".mcp.json")).toBeNull();
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("output over the cap is cut: some files survive, the child is stopped, nothing throws", async () => {

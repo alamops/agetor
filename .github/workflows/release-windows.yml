@@ -36,6 +36,11 @@ jobs:
   publish:
     runs-on: windows-latest
     timeout-minutes: 60
+    # Shared with Release Linux: both publishers replace the same shared assets (core-worker.js, install.sh), so
+    # they take turns rather than race. Never cancelled, so a queued publish still runs.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     env:
       GITHUB_TOKEN: ${{ github.token }}
       REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}

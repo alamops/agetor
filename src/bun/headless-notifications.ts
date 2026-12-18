@@ -44,11 +44,12 @@ export type HeadlessNotificationSink = {
 /**
  * Whether this core should post OS notifications. `AGETOR_HEADLESS_NOTIFICATIONS`:
  * "0" turns it off anywhere, "1" forces it on; unset it is on except under
- * `NODE_ENV=test` (the e2e backend sets "0" for the same reason). Only macOS
- * has the helper.
+ * `NODE_ENV=test` (the e2e backend sets "0" for the same reason). Linux ships
+ * no helper, so `shouldPostHeadlessNotifications` still finds nothing to post
+ * through there unless `AGETOR_NOTIFIER_BIN` names one.
  */
 export function isHeadlessNotificationsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (process.platform !== "darwin" && process.platform !== "win32") return false;
+  if (process.platform !== "darwin" && process.platform !== "win32" && process.platform !== "linux") return false;
   const flag = env.AGETOR_HEADLESS_NOTIFICATIONS;
   if (flag === "0") return false;
   if (flag === "1") return true;

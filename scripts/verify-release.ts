@@ -22,13 +22,17 @@
 //
 //   bun scripts/verify-release.ts --windows-layout path/to/build-win/stable-win-x64/Agetor [--channel stable]
 //
+// and a Linux updater bundle is unpacked and checked the same way (`--linux-bundle`, run by the Linux release job):
+//
+//   bun scripts/verify-release.ts --linux-bundle artifacts-linux/stable-linux-x64-Agetor.tar.zst [--channel stable]
+//
 // And the dictation helper's packaging (docs/plans/agetor-whisper.md T2): the
 // helper, its voice-activity model and licences in Contents/Resources/app/bin,
 // the microphone entitlement (the boolean true) and both Info.plists. See
 // `verifyDictationLayout` (inner bundle) and `verifyDictationWrapper`.
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -416,6 +420,60 @@ export async function verifyWindowsApp(app: string, opts: { channel?: string } =
   return checks;
 }
 
+/**
+ * A built Linux app folder (the one holding bin/ and Resources/, unpacked from the updater bundle
+ * `<channel>-linux-<arch>-Agetor.tar.zst`): the launcher, Electrobun's Bun and its GTK native wrapper, the patched update script,
+ * the daemon bundles and the core worker, the webview, the right update address, and no tmux, psmux or terminfo. Never throws:
+ * every problem is a failed check. docs/architecture/linux.md.
+ */
+export async function verifyLinuxApp(app: string, opts: { channel?: string } = {}): Promise<LayoutCheck[]> {
+  const checks: LayoutCheck[] = [];
+  const add = (name: string, ok: boolean, detail?: string) => checks.push({ name, ok, detail });
+  const resources = join(app, "Resources");
+  for (const rel of ["bin/launcher", "bin/bun", "bin/libNativeWrapper.so"]) {
+    const present = existsSync(join(app, rel));
+    add(`app ${rel}`, present, present ? rel : `${rel} is missing`);
+  }
+  checks.push(...(await verifyUpdateScriptPatch(join(resources, "app", "bun", "index.js"))));
+  for (const rel of [
+    "app/daemon/agent-host.js",
+    "app/daemon/headless.js",
+    "app/daemon/login-daemon.js",
+    "app/daemon/core-worker.js",
+    "app/bun/core-worker.js",
+    "app/views/mainview/index.html",
+  ]) {
+    const present = existsSync(join(resources, rel));
+    add(`Resources/${rel}`, present, present ? "present" : `Resources/${rel} is missing`);
+  }
+  checks.push(...(await verifyUpdateAddress(join(resources, "version.json"), opts.channel ?? "stable")));
+  checks.push(...(await verifyNoMultiplexer(app)));
+  return checks;
+}
+
+/**
+ * Unpack a Linux updater bundle (`*.tar.zst`) into a temporary folder and return the app folder inside it: the bundle holds one
+ * top-level folder, the app. The caller removes `root` once this returns; a failed extraction removes it itself.
+ */
+export async function extractLinuxBundle(bundle: string): Promise<{ root: string; app: string }> {
+  const root = await mkdtemp(join(tmpdir(), "agt-verify-linux-"));
+  try {
+    const tarPath = join(root, "app.tar");
+    await Bun.write(tarPath, Bun.zstdDecompressSync(await Bun.file(bundle).bytes()));
+    const out = join(root, "out");
+    await mkdir(out);
+    const proc = Bun.spawn(["tar", "-xf", tarPath, "-C", out], { stdout: "ignore", stderr: "pipe" });
+    const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0) throw new Error(`tar exited ${code}: ${err.trim()}`);
+    const tops = await readdir(out);
+    if (tops.length !== 1) throw new Error(`expected one folder in the bundle, found ${tops.join(", ") || "nothing"}`);
+    return { root, app: join(out, tops[0]!) };
+  } catch (err) {
+    rmSync(root, { recursive: true, force: true });
+    throw err;
+  }
+}
+
 // --- the dictation helper ------------------------------------------------------------------------------------------------
 
 /** Where the dictation files land in the inner bundle: Resources/app/bin, copied from vendor/dictation (electrobun.config.ts build.copy). */
@@ -776,6 +834,21 @@ if (import.meta.main) {
     const channelIdx = process.argv.indexOf("--channel");
     console.log(`Windows app layout of ${target}:`);
     process.exit(printChecks(await verifyWindowsApp(target, { channel: channelIdx !== -1 ? process.argv[channelIdx + 1] : "stable" }), "  ") ? 0 : 1);
+  }
+  const linuxIdx = process.argv.indexOf("--linux-bundle");
+  if (linuxIdx !== -1) {
+    const target = process.argv[linuxIdx + 1];
+    if (!target || !existsSync(target)) fail("usage: bun scripts/verify-release.ts --linux-bundle <path to *-linux-*-Agetor.tar.zst> [--channel stable|canary]");
+    const channelIdx = process.argv.indexOf("--channel");
+    const { root, app } = await extractLinuxBundle(target);
+    try {
+      console.log(`Linux app layout of ${target}:`);
+      const ok = printChecks(await verifyLinuxApp(app, { channel: channelIdx !== -1 ? process.argv[channelIdx + 1] : "stable" }), "  ");
+      process.exitCode = ok ? 0 : 1;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    process.exit();
   }
   await verifyArtifacts();
 }

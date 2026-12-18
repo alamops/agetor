@@ -570,7 +570,9 @@ export function buildHarnessTerminalCommand(harness: Harness): string {
     if (!isValidEnvKey(k)) continue;
     prefix.push(`${k}=${sq(v)}`);
   }
-  return [...prefix, launch].join(" ");
+  // A plain name stays bare (`claude`); anything else (`my claude`) is quoted too.
+  const safeLaunch = /^[A-Za-z0-9._+-]+$/.test(launch) ? launch : sq(launch);
+  return [...prefix, safeLaunch].join(" ");
 }
 
 /**

@@ -5,6 +5,7 @@
 // read machine-local, untracked state (user config, plugin installs) keep
 // using `diskProjectTree` directly, bypassing refs entirely.
 import { readdirSync, statSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { coreSpawn } from "./core-spawn.ts";
 import { readTextNonBlocking } from "./no-follow.ts";
@@ -20,6 +21,11 @@ export interface ProjectTree {
   list(relDir: string): ProjectTreeEntry[];
   /** UTF-8 text of a root-relative file, or null when absent/unreadable/not fetched. */
   read(relFile: string): string | null;
+  /**
+   * The identity of a root-relative dir (device and inode, symlinks followed), so a walk can spot a folder it is
+   * already inside. Only a disk tree can loop back on itself, so the others leave it out. null when absent.
+   */
+  dirKey?(relDir: string): string | null;
 }
 
 /** Strip any leading/trailing slashes so "", "/", "a/b/", "/a/b" all key consistently. */
@@ -36,6 +42,14 @@ function normalizeRel(rel: string): string {
  */
 export function diskProjectTree(root: string): ProjectTree {
   return {
+    dirKey(relDir: string): string | null {
+      try {
+        const st = statSync(path.join(root, normalizeRel(relDir)));
+        return st.isDirectory() ? `${st.dev}:${st.ino}` : null;
+      } catch {
+        return null;
+      }
+    },
     list(relDir: string): ProjectTreeEntry[] {
       const dir = path.join(root, normalizeRel(relDir));
       let entries;
@@ -69,6 +83,129 @@ export function diskProjectTree(root: string): ProjectTree {
       }
     },
   };
+}
+
+/** Bounds on `loadDiskProjectTree`'s walk. */
+export interface DiskTreeLimits {
+  /** Folder levels below a root that are walked. */
+  maxDepth: number;
+  /** Folder entries looked at, across every root; the walk stops there. */
+  maxEntries: number;
+  /** Content bytes kept, across every file; the walk stops there. */
+  maxBytes: number;
+  /** A larger file is listed but not read. */
+  maxFileBytes: number;
+  /** Longest run of synchronous work between two yields to the event loop. */
+  sliceMs: number;
+}
+
+export const DISK_TREE_LIMITS: DiskTreeLimits = {
+  maxDepth: 12,
+  maxEntries: 20_000,
+  // The same cap as the CLI caller's tar read (`PROJECT_TREE_TAR_MAX_BYTES`, caller-fs.ts).
+  maxBytes: 8 * 1024 * 1024,
+  maxFileBytes: 1024 * 1024,
+  sliceMs: 20,
+};
+
+const SKIPPED_DIRS = new Set([".git", "node_modules"]);
+
+/**
+ * The live disk under `relRoots` (root-relative files or folders), loaded up front without holding the core's main
+ * thread, as a `ProjectTree` holding the files `shouldRead` accepts and their text. It answers the same as the CLI
+ * caller's disclaimed read (`callerProjectTree`, caller-fs.ts): only accepted files are listed, which is all the
+ * discovery parsers use.
+ *
+ * Unlike `diskProjectTree`, which lists and reads on demand with synchronous calls, this walk uses asynchronous
+ * `readdir`/`stat`, yields to the event loop at least every `sliceMs`, skips `.git` and `node_modules`, follows
+ * symlinked folders but never one it is already inside (by device and inode), and stops at `maxDepth`,
+ * `maxEntries` and `maxBytes`, so a huge or looping project folder can't stall every task.
+ * docs/architecture/core-responsiveness.md.
+ */
+export async function loadDiskProjectTree(
+  root: string,
+  relRoots: readonly string[],
+  shouldRead: (rel: string) => boolean,
+  limits: DiskTreeLimits = DISK_TREE_LIMITS,
+): Promise<ProjectTree> {
+  const files = new Map<string, string | null>();
+  let entries = 0;
+  let bytes = 0;
+  let stopped = false;
+  let sliceStart = performance.now();
+  const yieldIfDue = async () => {
+    if (performance.now() - sliceStart < limits.sliceMs) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    sliceStart = performance.now();
+  };
+  const readFile = (rel: string, size: number) => {
+    if (size > limits.maxFileBytes || bytes + size > limits.maxBytes) {
+      files.set(rel, null);
+      if (bytes + size > limits.maxBytes) stopped = true;
+      return;
+    }
+    try {
+      // Non-blocking, regular files only: a FIFO planted under a discovered name must not block the main thread.
+      const text = readTextNonBlocking(path.join(root, rel), { maxBytes: limits.maxFileBytes });
+      bytes += Buffer.byteLength(text);
+      files.set(rel, text);
+    } catch {
+      files.set(rel, null);
+    }
+  };
+  const walk = async (relDir: string, depth: number, ancestors: Set<string>): Promise<void> => {
+    let dirents;
+    try {
+      dirents = await readdir(path.join(root, relDir), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of dirents) {
+      if (stopped || ++entries > limits.maxEntries) {
+        stopped = true;
+        return;
+      }
+      if (SKIPPED_DIRS.has(d.name)) continue;
+      const rel = `${relDir}/${d.name}`;
+      // A plain file nobody parses needs no stat.
+      if (d.isFile() && !shouldRead(rel)) continue;
+      let st;
+      try {
+        st = await stat(path.join(root, rel));
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        const key = `${st.dev}:${st.ino}`;
+        if (depth < limits.maxDepth && !ancestors.has(key)) {
+          ancestors.add(key);
+          await walk(rel, depth + 1, ancestors);
+          ancestors.delete(key);
+        }
+      } else if (st.isFile() && shouldRead(rel)) {
+        readFile(rel, st.size);
+      }
+      await yieldIfDue();
+    }
+  };
+
+  for (const raw of relRoots) {
+    const rel = normalizeRel(raw);
+    if (!rel || rel.includes("\0") || rel.split("/").includes("..") || stopped) continue;
+    let st;
+    try {
+      st = await stat(path.join(root, rel));
+    } catch {
+      continue;
+    }
+    if (st.isDirectory()) {
+      await walk(rel, 1, new Set([`${st.dev}:${st.ino}`]));
+    } else if (st.isFile() && shouldRead(rel)) {
+      readFile(rel, st.size);
+    }
+    await yieldIfDue();
+  }
+  return refProjectTree(files);
 }
 
 /** Always-empty tree — used when there's no root to read from at all (e.g. a
