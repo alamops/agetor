@@ -109,10 +109,17 @@ a warning, and an explicit `--platforms macos` is refused there.
 - **Notifications** take the plain path (`Utils.showNotification`, which
   Electrobun implements with `notify-send`): there is no Linux notifier helper, so a
   task's notifications are not de-duplicated per task and a click does not
-  open the task. A core with no window (headless or CLI daemon) posts none
-  (`isHeadlessNotificationsEnabled`).
+  open the task.
 - **`agetor://` links** are not registered on Linux: nothing on Linux opens
   one today (notifications have no click URL).
+- **CLI path gate.** The CLI token's path check (D24, `caller-fs.ts`)
+  exists for macOS TCC and its probe child runs BSD `stat`; on Linux, as on
+  Windows, it answers in process (`NO_TCC`), since no other process identity
+  could be borrowed. (Running the BSD probe under GNU `stat` refused every
+  path, so the CLI could not add a project.)
+- **Headless notifications** follow the macOS rules
+  (`isHeadlessNotificationsEnabled`), but Linux ships no helper, so a headless
+  core posts nothing unless `AGETOR_NOTIFIER_BIN` names one.
 - **Install hints.** OpenCode and GitHub Copilot show their own installers
   (`curl -fsSL https://opencode.ai/install | bash`,
   `npm i -g @github/copilot`) instead of Homebrew (`installHintsFor` in

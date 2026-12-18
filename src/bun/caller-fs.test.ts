@@ -1,7 +1,7 @@
-// POSIX-only test suite (shell/ssh stubs and macOS paths).
-// Windows runs its cross-platform core suites via `bun run test:win`;
-// this file skips explicitly on win32 instead of failing on missing /bin/sh.
-const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+// macOS-only test suite: the CLI path gate exists for macOS TCC, and its probe
+// child runs BSD `stat`/`tar`. On Windows and Linux the gate answers in process
+// (caller-fs.ts `NO_TCC`), so the child paths these tests drive never run there.
+const AGETOR_WINDOWS_SKIP = process.platform !== "darwin";
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
