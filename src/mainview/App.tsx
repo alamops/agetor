@@ -1,3 +1,4 @@
+import { writeOnboardingChoice } from "@/lib/onboarding-choice";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
@@ -824,13 +825,17 @@ function AppInner() {
   const refreshAgents = useCallback(async (opts?: { fresh?: boolean }) => {
     const seq = ++harnessFetchSeqRef.current;
     const fresh = opts?.fresh === true;
+    // An ordinary request that starts while a fresh check is out may read the
+    // cache that check is replacing, so it is never applied, even if it lands
+    // after the check has finished.
+    const startedDuringFresh = !fresh && freshHarnessChecksRef.current > 0;
     if (fresh) freshHarnessChecksRef.current += 1;
     try {
       const payload = await api.listHarnesses(opts).finally(() => {
         if (fresh) freshHarnessChecksRef.current -= 1;
       });
       if (seq < harnessAppliedSeqRef.current) return;
-      if (!fresh && freshHarnessChecksRef.current > 0) return;
+      if (!fresh && (startedDuringFresh || freshHarnessChecksRef.current > 0)) return;
       harnessAppliedSeqRef.current = seq;
       setHarnesses((prev) => reconcileById(prev, payload.harnesses, (h) => h.id));
       // Reconcile by id like tasks/harnesses: TaskCard's memo and every
@@ -2108,29 +2113,10 @@ function AppInner() {
 
   // Shared by WelcomeDialog's "Skip" and OnboardingChecklist's "Dismiss" —
   // both permanently hide onboarding.
-  // The latest onboarding choice made in this window. Each write goes out
-  // without the API client's own retry (a late retry of an old value could
-  // land after a newer one); a failed write is tried again only while it is
-  // still the latest choice, so a lost "false" can't let the existing-user
-  // auto-dismiss hide the guide on the next launch, and a lost "true" can't
-  // bring the guide back.
-  const onboardingChoiceRef = useRef<"true" | "false" | null>(null);
-  const writeOnboardingChoice = useCallback((value: "true" | "false") => {
-    onboardingChoiceRef.current = value;
-    const attempt = (n: number) => {
-      void api.setPreference(ONBOARDING_DISMISSED_PREF, value, { retry: false }).catch(() => {
-        if (onboardingChoiceRef.current !== value || n >= 5) return;
-        setTimeout(() => {
-          if (onboardingChoiceRef.current === value) attempt(n + 1);
-        }, 1000 * 2 ** n);
-      });
-    };
-    attempt(0);
-  }, []);
   const dismissOnboarding = useCallback(() => {
     setOnboardingDismissedPref("true");
-    writeOnboardingChoice("true");
-  }, [writeOnboardingChoice]);
+    void writeOnboardingChoice("true");
+  }, []);
   // "Get started" (or Escape) on the first-run tour: starts the setup guide.
   // Writing "false" (in progress) keeps the guide up through its completion
   // state, and keeps the existing-user auto-dismiss from hiding it the moment
@@ -2138,8 +2124,8 @@ function AppInner() {
   const startOnboarding = useCallback(() => {
     setWelcomeAcknowledged(true);
     setOnboardingDismissedPref("false");
-    writeOnboardingChoice("false");
-  }, [writeOnboardingChoice]);
+    void writeOnboardingChoice("false");
+  }, []);
   const onboardingAgentNames = useMemo(() => profiles.map((p) => p.name), [profiles]);
   const readyHarnessLabels = useMemo(() => {
     const labelById = new Map(harnesses.map((h) => [h.id, h.label] as const));
