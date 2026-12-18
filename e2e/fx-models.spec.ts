@@ -416,7 +416,7 @@ test.describe("fx model catalog picker", () => {
     // The "Task details" section is a native <details>/<summary> — closed
     // by default — click it open to reveal the Agent/Mode/Model/Effort
     // editors underneath.
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
 
     const modelSelect = detailsModelSelect(panel);
     await expectConvergedFxOptions(modelSelect);

@@ -452,7 +452,7 @@ test.describe("agent profiles", () => {
     // Harness dropdown (the manual harness picker, renamed from "Agent" —
     // docs/plans/task-details-agent-row.md D1/D3) has no <select> while
     // locked, matching the hint text.
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     await expect(panel.getByTestId("task-agent-profile-hint")).toBeVisible();
     const agentRow = detailsRow(panel, "Agent");
     const detailsChip = agentRow.getByTestId("task-agent-profile-open");
@@ -597,7 +597,7 @@ test.describe("agent profiles", () => {
     // Task details' own Agent-row chip carries the same "(deleted)" marker,
     // and the details dialog reflects it too: a visible deleted badge and no
     // "Edit in Settings" (there's nothing live left to edit).
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const detailsChip = detailsRow(panel, "Agent").getByTestId("task-agent-profile-open");
     await expect(detailsChip).toContainText(PROFILE_NAME);
     await expect(detailsChip.getByTestId("agent-profile-card-deleted")).toBeVisible();

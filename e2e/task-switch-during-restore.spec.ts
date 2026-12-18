@@ -337,18 +337,16 @@ test.describe("task details stay responsive while another task's session restore
 });
 
 test.describe("terminals section is scoped per task", () => {
-  /** The `<details>` disclosure `TerminalsSection` renders (RunPanel.tsx),
-   *  addressed by its `terminals-section` test id. Don't go back to matching
-   *  the summary text: it renders through an `uppercase` Tailwind class and
-   *  Playwright matches RENDERED text ("TERMINAL"), so a case-sensitive
-   *  "Terminal" never matches. The locator is strict, so it also fails
-   *  loudly if the section is ever duplicated. */
+  /** The Terminal tab's pane `TerminalsSection` renders (RunPanel.tsx),
+   *  addressed by its `terminals-section` test id. The locator is strict, so
+   *  it also fails loudly if the section is ever duplicated. */
   function terminalsDetails(panel: Locator): Locator {
     return panel.getByTestId("terminals-section");
   }
 
+  /** The Terminal tab is the one shown. */
   async function isTerminalsOpen(panel: Locator): Promise<boolean> {
-    return terminalsDetails(panel).evaluate((el) => (el as HTMLDetailsElement).open);
+    return (await panel.getByTestId("task-panel-tab-terminal").getAttribute("aria-selected")) === "true";
   }
 
   test("expanding task D's terminals section does not leak into task E, and collapses again on returning to D", async ({
@@ -370,10 +368,10 @@ test.describe("terminals section is scoped per task", () => {
     await gotoApp(page, backend.bootBase);
 
     const panel = await openTask(page, titleD);
-    await expect(terminalsDetails(panel)).toBeVisible();
-    expect(await isTerminalsOpen(panel), "D's terminals section starts collapsed (0 terminals)").toBe(false);
+    await expect(terminalsDetails(panel)).toBeAttached();
+    expect(await isTerminalsOpen(panel), "D's panel opens on the conversation, not the terminal").toBe(false);
 
-    await terminalsDetails(panel).locator("summary").click();
+    await panel.getByTestId("task-panel-tab-terminal").click();
     expect(await isTerminalsOpen(panel), "D's terminals section is open after the manual toggle").toBe(true);
 
     // Switch to E without touching its terminals section at all — via the
@@ -387,9 +385,8 @@ test.describe("terminals section is scoped per task", () => {
       "E's terminals section must not inherit D's manually-opened state",
     ).toBe(false);
 
-    // Switch back to D — a fresh `TerminalsSection` mount re-seeds from
-    // `openTerminalCount > 0` (still 0), so the earlier manual expand does
-    // not survive the round trip either.
+    // Switch back to D — every task opens on its conversation (the tab is
+    // reset per task), so the earlier choice does not survive the round trip.
     await openTaskWhilePanelOpen(page, titleD);
     await expect(panel.getByText(`fake response to: ${titleD}`, { exact: true })).toBeVisible({ timeout: 5_000 });
     expect(

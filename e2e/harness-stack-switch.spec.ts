@@ -204,7 +204,7 @@ test.describe("stack account switching (shared backend)", () => {
 
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, title);
-    await panel.getByText("Task details", { exact: true }).click();
+    await panel.getByRole("tab", { name: "Details" }).click();
     const picker = accountPicker(panel);
     await expect(picker).toBeVisible();
     await expect(picker).toHaveValue(b);

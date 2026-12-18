@@ -234,7 +234,7 @@ test.describe("Codex model catalog from the CLI", () => {
       await expect(card).toBeVisible({ timeout: 15_000 });
       await card.click();
       const panel = runPanel(page);
-      await panel.getByText("Task details", { exact: true }).click();
+      await panel.getByRole("tab", { name: "Details" }).click();
       const panelModel = panel.locator("select").filter({ has: page.locator(`option[value="${CLI_ONLY}"]`) }).first();
       await expect(panelModel).toHaveValue(UNLISTED, { timeout: 15_000 });
       await expect(panelModel.locator(`option[value="${UNLISTED}"]`)).toHaveAttribute("title", /Not in this CLI's model list/);

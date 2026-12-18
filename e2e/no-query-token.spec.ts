@@ -161,7 +161,7 @@ test("the webview never sends a token in a URL (SSE, images, terminal socket)", 
   await expect.poll(() => thumb.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
   // --- terminal tab: ticket-authenticated WebSocket ----------------------
-  await sentPanel.locator('[data-testid="terminals-section"] > summary').click();
+  await sentPanel.getByTestId("task-panel-tab-terminal").click();
   await sentPanel.locator('[data-testid="terminal-open"]').first().click();
   await waitForTerminalReady(sentPanel);
   await expect.poll(() => sockets.some((u) => /\/terminals\/[^/]+\/ws\?/.test(u))).toBe(true);
