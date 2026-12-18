@@ -4,12 +4,13 @@
  * turns `getUserMedia` into 16 kHz mono Int16 PCM held in memory.
  *
  * Audio stays in memory only (plan D13): it is never written to storage, never
- * offered as a download and never sent anywhere during a recording except the
- * one early-detect snapshot the controller takes (`snapshot`, §3.6).
+ * offered as a download and never sent anywhere but the local core: during a
+ * recording only the one early-detect snapshot (`snapshot`, §3.6) and the live
+ * preview's slices (`range`, docs/architecture/dictation.md "Live transcript").
  *
  * Exports
  *   startCapture(opts?)       open the mic; resolves a `Capture`, rejects with a `CaptureError`
- *   Capture                   stop() / stopAndDrain() / cancel() / seconds() / snapshot() / hasAudio() /
+ *   Capture                   stop() / stopAndDrain() / cancel() / seconds() / snapshot() / range() / hasAudio() /
  *                             level / onFirstAudio() / onEnded() / onLimit() / muted() / onMuteChange()
  *   drainCapture(capture)     the user-initiated end of a recording: stopAndDrain(), or stop() for a capture without it
  *   CaptureError, CaptureErrorCode, mapCaptureError(e)
@@ -103,6 +104,12 @@ export interface Capture {
   seconds(): number;
   /** A copy of the first `maxSeconds` of audio (for the one early language detect). */
   snapshot(maxSeconds: number): Int16Array;
+  /**
+   * A copy of the samples from `from` (inclusive) to `to` (exclusive), clamped to what has arrived: the audio the live
+   * preview sends while the user speaks (docs/architecture/dictation.md, "Live transcript"). Optional: a capture
+   * without it gets no live preview, only the transcript at the end.
+   */
+  range?(from: number, to: number): Int16Array;
   /**
    * True once the mic has been heard (§7.7): a block with any non-zero sample, or, for a live and unmuted track,
    * ZERO_AUDIO_SECONDS of delivered blocks even if every sample is zero (a noise gate or a quiet room with voice
@@ -673,6 +680,23 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
         const take = Math.min(c.length, want - at);
         out.set(c.subarray(0, take), at);
         at += take;
+      }
+      return out;
+    },
+    range(from, to) {
+      const a = Math.max(0, Math.min(total, Math.floor(from)));
+      const b = Math.max(a, Math.min(total, Math.floor(to)));
+      const out = new Int16Array(b - a);
+      let base = 0;
+      for (const c of chunks) {
+        const cEnd = base + c.length;
+        if (cEnd > a && base < b) {
+          const s0 = Math.max(a, base) - base;
+          const s1 = Math.min(b, cEnd) - base;
+          out.set(c.subarray(s0, s1), base + s0 - a);
+        }
+        if (cEnd >= b) break;
+        base = cEnd;
       }
       return out;
     },

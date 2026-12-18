@@ -39,6 +39,11 @@ export interface InsertResult {
 export interface InsertOptions {
   /** Replace the current selection (default true: dictating over a selection acts like typing). False inserts at the selection's end. */
   replaceSelection?: boolean;
+  /**
+   * Insert over exactly this range of the field's value, whatever the selection or focus: where the live preview stood
+   * (docs/architecture/dictation.md, "Live transcript"). Wins over `replaceSelection`.
+   */
+  range?: { start: number; end: number };
 }
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
@@ -82,7 +87,10 @@ export function insertTranscript(
   // A field that isn't focused has a stale selection, so the end it is.
   let start = value.length;
   let end = value.length;
-  if (focused) {
+  if (opts.range) {
+    start = Math.max(0, Math.min(value.length, opts.range.start));
+    end = Math.max(start, Math.min(value.length, opts.range.end));
+  } else if (focused) {
     start = el.selectionStart ?? value.length;
     end = el.selectionEnd ?? start;
     if (opts.replaceSelection === false) start = end;
@@ -131,7 +139,7 @@ export function insertTranscript(
  * setter to refresh its value tracker, and a tracker that already holds the new value swallows
  * the `input` event, so `onChange` would never fire.
  */
-function setNativeValue(el: Field, value: string): void {
+export function setNativeValue(el: Field, value: string): void {
   // The first `value` setter up the prototype chain is the native one (HTMLTextAreaElement / HTMLInputElement).
   for (let proto = Object.getPrototypeOf(el) as object | null; proto; proto = Object.getPrototypeOf(proto) as object | null) {
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
@@ -143,7 +151,7 @@ function setNativeValue(el: Field, value: string): void {
   el.value = value;
 }
 
-function fallbackInsert(el: Field, text: string, start: number, end: number): void {
+export function fallbackInsert(el: Field, text: string, start: number, end: number): void {
   try {
     el.setRangeText(text, start, end, "end");
   } catch {

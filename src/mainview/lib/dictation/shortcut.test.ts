@@ -155,6 +155,23 @@ interface FiredEvent {
 /** A window with capture and bubble phases, like the real one: stopPropagation in the capture phase skips the bubble listeners. */
 class FakeWin {
   readonly listeners: Record<string, Listener[]> = {};
+  /** Timers the Enter replay schedules: `runTimers()` runs them. */
+  readonly timers: Array<() => void> = [];
+  setTimeout(fn: () => void): number {
+    this.timers.push(fn);
+    return this.timers.length;
+  }
+  runTimers(): void {
+    for (const fn of this.timers.splice(0)) fn();
+  }
+  /** What the replay constructs: a plain record of its init. */
+  KeyboardEvent = class {
+    defaultPrevented = false;
+    constructor(
+      readonly type: string,
+      readonly init: Record<string, unknown>,
+    ) {}
+  };
   addEventListener(type: string, fn: Handler, capture?: boolean | AddEventListenerOptions): void {
     (this.listeners[type] ??= []).push({ fn, capture: capture === true });
   }
@@ -270,6 +287,12 @@ class FakeCapture implements Capture {
 
 class Field {
   tagName = "TEXTAREA";
+  /** Events dispatched on the field (the Enter replay). */
+  dispatched: Array<{ type: string; init: Record<string, unknown> }> = [];
+  dispatchEvent(ev: { type: string; init: Record<string, unknown> }): boolean {
+    this.dispatched.push(ev);
+    return true;
+  }
   dataset: Record<string, string | undefined>;
   disabled = false;
   readOnly = false;
@@ -1448,6 +1471,60 @@ describe("R5-M2 a Cmd+D hold: no repeat of D reaches the field after the Cmd was
     rig.win.fire("keydown", keyEv());
     rig.win.fire("keyup", keyEv({ metaKey: false }));
     expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    rig.off();
+  });
+});
+
+describe("Enter while dictating", () => {
+  const enter = (target: unknown, o: Record<string, unknown> = {}): Record<string, unknown> =>
+    keyEv({ key: "Enter", code: "Enter", metaKey: false, target, ...o });
+
+  test("in the session's field it is held back until the words are in, then pressed again", async () => {
+    const f = new Field();
+    const rig = install(f);
+    rig.win.fire("keydown", keyEv());
+    expect(phase()).toBe("starting");
+    const ev = rig.win.fire("keydown", enter(f));
+    expect(ev.prevented).toBe(true);
+    expect(ev.stopped).toBe(true);
+    await flush();
+    // Still starting: nothing to transcribe, so the session ends quietly and the Enter goes on.
+    expect(phase()).toBe("idle");
+    expect(getDictationSnapshot().notices).toEqual([]);
+    expect(f.dispatched).toEqual([]);
+    rig.win.runTimers();
+    expect(f.dispatched.map((e) => [e.type, e.init["key"], e.init["bubbles"]])).toEqual([["keydown", "Enter", true]]);
+    rig.off();
+  });
+
+  test("a recording is stopped and transcribed first; an Escape meanwhile means the Enter never happens", async () => {
+    const f = new Field();
+    const rig = install(f);
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(100);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    expect(phase()).toBe("recording");
+    expect(rig.win.fire("keydown", enter(f)).prevented).toBe(true);
+    expect(phase()).toBe("transcribing");
+    rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false, target: f }));
+    await flush();
+    rig.win.runTimers();
+    expect(f.dispatched).toEqual([]);
+    rig.off();
+  });
+
+  test("Shift+Enter, an IME's Enter, another field and no session are left alone", async () => {
+    const f = new Field();
+    const rig = install(f);
+    expect(rig.win.fire("keydown", enter(f)).prevented).toBe(false);
+    rig.win.fire("keydown", keyEv());
+    expect(phase()).toBe("starting");
+    expect(rig.win.fire("keydown", enter(f, { shiftKey: true })).prevented).toBe(false);
+    expect(rig.win.fire("keydown", enter(f, { keyCode: 229 })).prevented).toBe(false);
+    expect(rig.win.fire("keydown", enter(new Field())).prevented).toBe(false);
+    expect(phase()).toBe("starting");
     rig.off();
   });
 });

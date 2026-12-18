@@ -10,6 +10,7 @@ import {
   __resetControllerForTests,
   __setControllerDepsForTests,
   cancelDictation,
+  finishDictationForSubmit,
   getDictationPhase,
   isDictationActive,
   isDictationCancellable,
@@ -187,6 +188,18 @@ class FakeCapture implements Capture {
   }
 }
 
+/** A capture that can give slices of its audio, so the controller runs the live transcript for it. */
+class LiveCapture extends FakeCapture {
+  ranges: Array<[number, number]> = [];
+  range(from: number, to: number): Int16Array {
+    const total = Math.floor(this.secs * 16000);
+    const a = Math.max(0, Math.min(total, from));
+    const b = Math.max(a, Math.min(total, to));
+    this.ranges.push([a, b]);
+    return new Int16Array(b - a).fill(7);
+  }
+}
+
 class FakeField {
   value: string;
   selectionStart: number;
@@ -266,6 +279,8 @@ interface Ctx {
   warmImpl: { current: () => Promise<void> };
   /** When false, an aborted transcribe stays pending, like a server that answers anyway. */
   rejectOnAbort: { current: boolean };
+  /** The next captures can give slices of their audio (the live transcript runs for them). */
+  live: { current: boolean };
 }
 
 let c: Ctx;
@@ -309,6 +324,7 @@ beforeEach(() => {
     detectImpl: { current: async () => ({ language: "pt" }) },
     warmImpl: { current: async () => undefined },
     rejectOnAbort: { current: true },
+    live: { current: false },
   };
   const rec =
     <A extends unknown[], R>(name: string, fn: (...a: A) => R) =>
@@ -345,7 +361,7 @@ beforeEach(() => {
     ctx.captureOptions.push(opts);
     if (ctx.captureGate.current) await ctx.captureGate.current;
     if (ctx.captureError.current) throw ctx.captureError.current;
-    const fc = new FakeCapture();
+    const fc = ctx.live.current ? new LiveCapture() : new FakeCapture();
     fc.mutedNow = ctx.captureMuted.current;
     ctx.caps.push(fc);
     return fc;
@@ -3378,5 +3394,235 @@ describe("R6-S3 a transcript that lands during an IME composition in its field w
     (await stopAndTranscribe()).resolve(said("now"));
     await flush();
     expect(el.value).toBe("x now");
+  });
+});
+
+// ---------------------------------------------------------------- the live transcript
+
+describe("live transcript: the words appear in the field while the user speaks", () => {
+  /** Let `secs` of audio arrive and the tick that follows ask for a preview. Answers the request, if one went out. */
+  async function hearUntil(cap: FakeCapture, secs: number): Promise<Deferred<TranscribeResult> | undefined> {
+    const before = c.transcribes.length;
+    cap.secs = secs;
+    await c.clock.advance(250);
+    return c.transcribes.length > before ? c.transcribes.at(-1) : undefined;
+  }
+  const pcmSamples = (call: { args: unknown[] }): number => decodeDictationBody(call.args[0] as Uint8Array)!.pcm.byteLength / 2;
+
+  test("each answer replaces the preview after the text already typed, and the final text takes its place once", async () => {
+    c.live.current = true;
+    const el = focused("Fix the bug");
+    const cap = await startRecording(el);
+    releaseDictation();
+    expect(await hearUntil(cap, 0.5)).toBeUndefined(); // under a second: nothing asked yet
+    const first = await hearUntil(cap, 1.2);
+    expect(first).toBeDefined();
+    first!.resolve(said("in the"));
+    await flush();
+    expect(el.value).toBe("Fix the bug in the");
+    expect(el.selectionStart).toBe(el.value.length); // the caret follows the words
+    const second = await hearUntil(cap, 2.5);
+    second!.resolve(said("in the login page"));
+    await flush();
+    expect(el.value).toBe("Fix the bug in the login page");
+    // The stop cancels nothing (no request is out) and the final transcript covers the whole recording.
+    cap.pcm = new Int16Array(3 * 16000).fill(100);
+    const final = await stopAndTranscribe();
+    expect(pcmSamples(calls("transcribeDictation").at(-1)!)).toBe(3 * 16000);
+    expect(el.value).toBe("Fix the bug in the login page"); // the preview stays while the final text is on its way
+    final.resolve(said("in the login page."));
+    await flush();
+    expect(el.value).toBe("Fix the bug in the login page.");
+    expect(isDictationActive()).toBe(false);
+  });
+
+  test("the mic works in a field that already has text: the words go at the caret, the text around them stays", async () => {
+    c.live.current = true;
+    const el = focused("Hello world");
+    el.setSelectionRange(5, 5);
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 1.5))!.resolve(said("big"));
+    await flush();
+    expect(el.value).toBe("Hello big world");
+    const final = await stopAndTranscribe();
+    final.resolve(said("big"));
+    await flush();
+    expect(el.value).toBe("Hello big world");
+  });
+
+  test("a stop while a preview request is out cancels it, and the final request waits for that cancel", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    const partial = await hearUntil(cap, 1.5);
+    expect(partial).toBeDefined();
+    const before = c.transcribes.length;
+    stopDictation();
+    await flush();
+    expect(calls("cancelDictationTranscribe").length).toBe(1);
+    expect(c.transcribes.length).toBe(before + 1);
+    c.transcribes.at(-1)!.resolve(said("all of it"));
+    await flush();
+    expect(el.value).toBe("all of it");
+  });
+
+  test("Escape takes the preview out again; so does a transcription that fails (its audio stays behind Try again)", async () => {
+    c.live.current = true;
+    const el = focused("Keep this");
+    let cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 1.5))!.resolve(said("and this"));
+    await flush();
+    expect(el.value).toBe("Keep this and this");
+    cancelDictation("escape");
+    expect(el.value).toBe("Keep this");
+
+    cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 1.5))!.resolve(said("more words"));
+    await flush();
+    expect(el.value).toBe("Keep this more words");
+    const final = await stopAndTranscribe();
+    final.reject(err("internal"));
+    await flush();
+    expect(el.value).toBe("Keep this");
+    expect(retryNotice()).toBeDefined();
+  });
+
+  test("typing after the preview keeps it in place; typing into it hands the shown words to the user and the final text covers only the rest", async () => {
+    c.live.current = true;
+    const el = focused("Note:");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 1.0))!.resolve(said("first part"));
+    await flush();
+    expect(el.value).toBe("Note: first part");
+    // The user types after the words: the preview is still ours.
+    el.value += "!";
+    el.selectionStart = el.selectionEnd = el.value.length;
+    (await hearUntil(cap, 2.0))!.resolve(said("first part again"));
+    await flush();
+    expect(el.value).toBe("Note: first part again!"); // no space before the sentence mark
+    // Now they edit inside the words: those words are theirs.
+    el.value = "Note: FIRST part again!";
+    cap.pcm = new Int16Array(5 * 16000).fill(100);
+    const final = await stopAndTranscribe();
+    // The shown words covered the first 2 s; the final text is the other 3 s, put at the end of the field.
+    expect(pcmSamples(calls("transcribeDictation").at(-1)!)).toBe(3 * 16000);
+    final.resolve(said("second part"));
+    await flush();
+    expect(el.value).toBe("Note: FIRST part again! second part");
+  });
+
+  test("a send that clears the box keeps the sent words out of the final text", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 2.0))!.resolve(said("send this"));
+    await flush();
+    expect(el.value).toBe("send this");
+    el.value = ""; // the send button cleared the box
+    el.selectionStart = el.selectionEnd = 0;
+    await c.clock.advance(250);
+    cap.pcm = new Int16Array(4 * 16000).fill(100);
+    const final = await stopAndTranscribe();
+    expect(pcmSamples(calls("transcribeDictation").at(-1)!)).toBe(2 * 16000);
+    final.resolve(said("and then this"));
+    await flush();
+    expect(el.value).toBe("and then this");
+  });
+
+  test("a long recording is sent in pieces cut at a quiet point, so no preview request carries more than 24 s", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = (await startRecording(el)) as LiveCapture;
+    releaseDictation();
+    (await hearUntil(cap, 10))!.resolve(said("one"));
+    await flush();
+    const r = (await hearUntil(cap, 30))!;
+    const [a, b] = cap.ranges.at(-1)!;
+    expect(a).toBe(0);
+    expect(b).toBe(30 * 16000);
+    const sent = pcmSamples(calls("transcribeDictation").at(-1)!);
+    expect(sent).toBeGreaterThanOrEqual(14 * 16000);
+    expect(sent).toBeLessThanOrEqual(24 * 16000);
+    r.resolve(said("one two"));
+    await flush();
+    // The next piece starts where the first was cut.
+    (await hearUntil(cap, 31))!.resolve(said("three"));
+    await flush();
+    expect(cap.ranges.at(-1)![0]).toBe(sent);
+    expect(el.value).toBe("one two three");
+  });
+
+  test("a capture that cannot give slices gets no preview: only the final request goes out", async () => {
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    cap.secs = 5;
+    await c.clock.advance(2000);
+    expect(calls("transcribeDictation").length).toBe(0);
+  });
+});
+
+describe("Enter while dictating: the words go in, then the Enter sends", () => {
+  test("recording: stops, places the final text, then answers true", async () => {
+    c.live.current = true;
+    const el = focused("Please");
+    const cap = await startRecording(el);
+    releaseDictation();
+    cap.secs = 1.5;
+    await c.clock.advance(250);
+    c.transcribes.at(-1)!.resolve(said("fix it"));
+    await flush();
+    expect(el.value).toBe("Please fix it");
+    const done = finishDictationForSubmit(asEl(el));
+    expect(done).not.toBeNull();
+    expect(getDictationPhase()).toBe("transcribing");
+    let ok: boolean | undefined;
+    void done!.then((v) => (ok = v));
+    await flush();
+    expect(ok).toBeUndefined(); // not before the words are in
+    c.transcribes.at(-1)!.resolve(said("fix it now"));
+    await flush();
+    expect(el.value).toBe("Please fix it now");
+    expect(ok).toBe(true);
+    expect(isDictationActive()).toBe(false);
+  });
+
+  test("starting: cancels quietly and answers true; another field or no session: null", async () => {
+    const el = focused("x");
+    expect(finishDictationForSubmit(asEl(el))).toBeNull();
+    startDictation(target(el), "button");
+    expect(finishDictationForSubmit(asEl(focused("other")))).toBeNull();
+    const done = finishDictationForSubmit(asEl(el));
+    expect(await done).toBe(true);
+    expect(isDictationActive()).toBe(false);
+    expect(noticeTexts()).toEqual([]);
+  });
+
+  test("a failed transcription answers false: the message is not sent without the words", async () => {
+    const el = focused("");
+    await startRecording(el);
+    releaseDictation();
+    const done = finishDictationForSubmit(asEl(el));
+    await flush();
+    c.transcribes.at(-1)!.reject(err("internal"));
+    expect(await done).toBe(false);
+    expect(retryNotice()).toBeDefined();
+  });
+
+  test("no speech answers true: the Enter sends what the box holds", async () => {
+    const el = focused("typed");
+    await startRecording(el);
+    releaseDictation();
+    const done = finishDictationForSubmit(asEl(el));
+    await flush();
+    c.transcribes.at(-1)!.resolve({ text: "", language: null, noSpeech: true });
+    expect(await done).toBe(true);
+    expect(el.value).toBe("typed");
   });
 });
