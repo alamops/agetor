@@ -7169,7 +7169,7 @@ function attachDoneHandler(
   // See `registerActiveRun`'s doc: `SpawnedAgent`, not
   // `ReturnType<typeof spawnAgent>` — every caller passes the already-awaited
   // agent handle, never the promise `spawnAgent` itself returns.
-  agent: SpawnedAgent & { deliverSteers?: () => Promise<void> },
+  agent: SpawnedAgent & Partial<Pick<SupervisedAcp, "deliverSteers" | "sessionIdForSettlement">>,
 ): void {
   // A run on an agent host reads nothing from its log until it is registered (so every record finds its run).
   beginSdkAgent(agent);
@@ -7286,7 +7286,11 @@ function attachDoneHandler(
         : limitFailed ? "failed"
         : (wasApiError || wasSessionDied) ? "failed"
         : code === 0 ? "succeeded" : "failed";
-      await runs.update(runId, { status: newStatus, endedAt: Date.now(), exitCode: code });
+      // A Rovo follow-up starts on a new host. Commit the session id and the
+      // outcome together before draining the queue, even if the early write failed.
+      const sessionId = agent.sessionIdForSettlement;
+      const binding = sessionId && isSupervisedOneshot(agent) ? sessionIdPatchFor(agent.kind, sessionId) : {};
+      await runs.update(runId, { ...binding, status: newStatus, endedAt: Date.now(), exitCode: code });
       /** Whether the card is held in `running` by the work an agent host still runs (set below, read by the `run-status` emit). */
       let heldOnHost = false;
       // Run settle is a last-seen-checkout refresh point for every harness

@@ -214,6 +214,49 @@ describe("automatic permission replies (P7)", () => {
 });
 
 describe("rule 6: acp with no core connected", () => {
+  for (const method of ["initialize", "session/new", "session/load"]) {
+    test(`pending setup keeps the host busy during ${method} until a reply or Stop`, async () => {
+      const { dd, id, launch, host } = await acpHost({
+        acp: { autoReply: { kind: "none" }, redact: [], keepSetupAlive: true },
+      }, ["slow-setup"], { acpNoCoreCloseMs: 150 });
+      const c = await TestClient.connect(host.endpoint!);
+      try {
+        c.hello(launch.key);
+        await c.waitRecord((r) => r.k === "launched");
+        c.cmd("setup", "stdin-line", { line: rpc({ id: 1, method, params: {} }) });
+        await c.waitRecord((r) => r.k === "sent" && (r as Rec).method === method);
+        c.cmd("idle", "stop", { ifIdle: true });
+        await waitUntil(() => c.acks().includes("idle"), 5_000, "idle check");
+        c.close();
+        await new Promise((r) => setTimeout(r, 700));
+        expect(readRecords(dd, id).some((r) => r.k === "exit")).toBe(false);
+        // The fake never replies to load. Stop must still work while it waits.
+        if (method === "session/load") await host.requestStop();
+        await host.done;
+        if (method !== "session/load") expect(readRecords(dd, id).some((r) => r.k === "out")).toBe(true);
+      } finally {
+        c.close();
+        await host.requestStop();
+      }
+    });
+  }
+
+  test("without keepSetupAlive a host still closes before its first prompt", async () => {
+    const { launch, host } = await acpHost({}, [], { acpNoCoreCloseMs: 150 });
+    const c = await TestClient.connect(host.endpoint!);
+    try {
+      c.hello(launch.key);
+      await c.waitRecord((r) => r.k === "launched");
+      c.cmd("setup", "stdin-line", { line: rpc({ id: 1, method: "session/load" }) });
+      await c.waitRecord((r) => r.k === "sent" && (r as Rec).method === "session/load");
+      c.close();
+      await host.done;
+    } finally {
+      c.close();
+      await host.requestStop();
+    }
+  });
+
   test("60 seconds (here 300 ms) after every prompt has a recorded reply, the agent is closed", async () => {
     const { dd, id, launch, host } = await acpHost({}, [], { acpNoCoreCloseMs: 300 });
     const c = await TestClient.connect(host.endpoint!);

@@ -254,7 +254,10 @@ export function driveRovo(
     logOnly() { logOnly = true; },
     detached() { ended = true; },
   });
-  return { kill, done, dispose: () => transport.dispose() };
+  return {
+    kill, done, dispose: () => transport.dispose(),
+    get sessionIdForSettlement() { return sessionId; },
+  };
 }
 
 interface Launch extends Callbacks {
@@ -281,7 +284,7 @@ export async function spawnRovoOnHost(opts: Launch) {
     dataDir, taskId, runId, driver, currentDriverVersion: DRIVER_VERSION,
     how: { launch: {
       argv, cwd, env, first: { msg: opts.firstMsg, text: opts.promptText },
-      acp: { autoReply, redact }, hostOptions: opts.hostOptions,
+      acp: { autoReply, redact, keepSetupAlive: true }, hostOptions: opts.hostOptions,
     } },
   });
   if (made.outcome === "failed") return made;

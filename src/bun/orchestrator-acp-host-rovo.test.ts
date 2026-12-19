@@ -33,6 +33,30 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Rovo CLI ACP", () => {
     expect(promptsSeen()).toEqual(["first", `[permission] ${file}`, `follow ${file}`]);
   });
 
+  test("settlement saves the Rovo binding when the early session write fails", async () => {
+    const { db } = await import("./db.ts");
+    const { sendInput } = await import("./orchestrator.ts");
+    arm(rovo);
+    const taskId = await newTask("rovo", "first");
+    // Reject the standalone session update, but allow a single write of the id and final status.
+    db.run(`CREATE TRIGGER fail_early_rovo_id BEFORE UPDATE ON runs
+      WHEN NEW.status = 'running' AND OLD.rovo_session_id IS NULL AND NEW.rovo_session_id IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'early session write failed'); END`);
+    try {
+      const first = await settledRun(await startTaskRun(taskId));
+      expect(first.status).toBe("succeeded");
+      expect(first.rovoSessionId).toBe("rovo-stub-session");
+      const next = await sendInput(first.id, "continue");
+      if (!next.delivered) throw new Error(next.reason);
+      expect((await settledRun(next.runId)).status).toBe("succeeded");
+      const calls = captured().trim().split("\n").map((line) => JSON.parse(line));
+      expect(calls.filter((m) => m.method === "session/new")).toHaveLength(1);
+      expect(calls.find((m) => m.method === "session/load").params.sessionId).toBe(first.rovoSessionId);
+    } finally {
+      db.run("DROP TRIGGER fail_early_rovo_id");
+    }
+  });
+
   test("load resumes this session without adding its history to the next run", async () => {
     const { sendInput } = await import("./orchestrator.ts");
     const { runs } = await import("./db-async.ts");

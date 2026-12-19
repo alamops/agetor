@@ -3,7 +3,8 @@
 //   oneshot <exitCode> [gate]  read stdin to EOF, print `got:<text>` and a line on stderr, exit; with `gate`, wait for that
 //                              file before exiting (at most two minutes; `-` is no gate)
 //   acp [perm] [delay=<ms>]    JSON-RPC lines on stdio: initialize, session/new, session/prompt (with
-//                              an optional permission request first), debug/env; exits on EOF
+//                              an optional permission request first), debug/env; exits on EOF.
+//                              slow-setup delays setup replies; session/load never replies.
 //   spam <bytes> <lineBytes> [gate] [startGate]  write that much output in lines of that size, then exit 0; with `gate`,
 //                              wait for that file before exiting, and with `startGate`, wait for that one before writing
 //                              (each at most two minutes, so a failed test leaves nothing behind; `-` is no gate)
@@ -60,6 +61,9 @@ if (mode === "oneshot") {
     if (m.method === undefined && m.id !== undefined) {
       waiting.get(String(m.id))?.(m.result);
       return;
+    }
+    if (args.includes("slow-setup") && ["initialize", "session/new", "session/load"].includes(m.method ?? "")) {
+      await new Promise((r) => setTimeout(r, 1_200));
     }
     if (m.method === "initialize") out(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } }));
     else if (m.method === "session/new") out(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } }));
