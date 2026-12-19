@@ -469,6 +469,7 @@ export interface LivenessOptions {
   /** The caller has just failed to connect: skip the connection attempt. */
   connectFailed?: boolean;
   probeTimeoutMs?: number;
+  /** How young a host's newest file may be for a host with no usable state file to count as still `starting`; 0 turns the wait off. */
   startingGraceMs?: number;
   /** Where the fallback socket folder is; tests only (`socketPathFor`). */
   tmpBase?: string;
@@ -601,7 +602,10 @@ export async function hostLiveness(dataDir: string, id: string, opts: LivenessOp
   }
   const youngest = await youngestFileMs(dataDir, id);
   const age = youngest === null ? Number.POSITIVE_INFINITY : now() - youngest;
-  if (age < (opts.startingGraceMs ?? STARTING_GRACE_MS)) return { kind: "unknown", reason: "starting", ...NO_INFO };
+  // A grace of 0 is no grace at all (the process list decides). It is not `age < 0`: a file written in this very millisecond
+  // can carry an mtime a fraction of a millisecond past `Date.now()`, which would read as "starting".
+  const grace = opts.startingGraceMs ?? STARTING_GRACE_MS;
+  if (grace > 0 && age < grace) return { kind: "unknown", reason: "starting", ...NO_INFO };
   const procs = await table.list();
   if (procs === "lookup-failed") return { kind: "unknown", reason: "lookup-failed", ...NO_INFO };
   if (procs.some((p: ProcInfo) => p.pid !== process.pid && matchesHostId(p.cmd, id))) {
