@@ -808,6 +808,9 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   // switching projects re-resolves. A failed lookup leaves it unresolved so
   // the effect retries on the next render for that same project.
   const canPushResolvedFor = useRef<string | null>(null);
+  // Bumped when the credentials fix flow saves a working token, so the viewer
+  // and push-permission probes above re-run under the new credential.
+  const [credentialsVersion, setCredentialsVersion] = useState(0);
   const requestSeq = useRef(0);
   const diffSeq = useRef(0);
   const commentSeq = useRef(0);
@@ -1607,7 +1610,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       }
     })();
     return () => { cancelled = true; };
-  }, [open, projectPath, isAggregate, projects]);
+  }, [open, projectPath, isAggregate, projects, credentialsVersion]);
 
   // Push access (F13) is per-repo, so re-resolve on every project switch —
   // unlike the viewer login above. Stays optimistic (canPush=true) while a
@@ -1643,7 +1646,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       // caching a wrongly-optimistic value permanently.
       .catch(() => { /* keep the current (optimistic) canPush */ });
     return () => { cancelled = true; };
-  }, [open, projectPath, isAggregate, provider]);
+  }, [open, projectPath, isAggregate, provider, credentialsVersion]);
 
   const refreshRepoLabels = async () => {
     if (!projectPath) return;
@@ -3719,11 +3722,20 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   // checks a saved token against, and what it reloads once one works
   // (docs/architecture/git-workspace.md#credential-errors).
   const credentialError = classifyCredentialError(error);
+  // In the all-projects view an open item names its own repository; the
+  // list's own error there names none, so it is only saved, not checked.
+  const credentialPath = isAggregate ? (expandedItem?.sourcePath ?? null) : projectPath;
+  const credentialProvider = isAggregate
+    ? (expandedItem?.sourcePath ? providerCache.current.get(expandedItem.sourcePath) ?? null : null)
+    : provider === "mixed" ? null : provider;
   const credentialScope: GitCredentialsScope = {
-    path: isAggregate ? null : projectPath,
-    provider: provider === "mixed" ? null : provider,
+    path: credentialPath,
+    provider: credentialProvider,
     onFixed: () => {
       setError(null);
+      viewerResolved.current = false;
+      canPushResolvedFor.current = null;
+      setCredentialsVersion((v) => v + 1);
       void load({ requestId: ++requestSeq.current });
     },
   };

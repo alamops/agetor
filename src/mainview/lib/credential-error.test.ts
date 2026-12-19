@@ -60,6 +60,16 @@ describe("classifyCredentialError", () => {
     expect(classifyCredentialError("Bad credentials")).toEqual({ provider: "github", host: null, reason: "rejected" });
   });
 
+  test("a provider name inside the project path doesn't override the adapter's wording", () => {
+    const err = "team/GitHub was not found on GitLab — if the project is private, add a token for gitlab.com in Settings → Git host tokens";
+    expect(classifyCredentialError(err)?.provider).toBe("gitlab");
+  });
+
+  test("reads Bitbucket's authenticated-403 scope append", () => {
+    const err = "Forbidden — if the configured credential for bitbucket-work.com lacks the required Bitbucket scopes, update it in Settings → Git host tokens.";
+    expect(classifyCredentialError(err)).toEqual({ provider: "bitbucket", host: "bitbucket-work.com", reason: "rejected" });
+  });
+
   test("ignores other errors", () => {
     expect(classifyCredentialError("500 Internal Server Error")).toBeNull();
     expect(classifyCredentialError("The comment mentions Bad credentials somewhere")).toBeNull();

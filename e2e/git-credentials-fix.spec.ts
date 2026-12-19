@@ -82,9 +82,15 @@ for (const theme of ["light", "dark"] as const) {
     await expect(save).toBeEnabled();
     await shot(page, `${theme}-3-token-pasted`);
 
-    // GitHub accepts the new token.
-    stub!.setRoutes(workspaceRoutes());
+    // A token GitHub still refuses stays filled in, with a way to check again.
     await save.click();
+    await expect(fix.getByTestId("credential-fix-error")).toContainText("didn't accept it", { timeout: CONVERGE });
+    await expect(fix.getByTestId("credential-fix-token")).toHaveValue("ghp_e2e_new_token");
+    await shot(page, `${theme}-3b-check-failed`);
+
+    // GitHub accepts it now.
+    stub!.setRoutes(workspaceRoutes());
+    await fix.getByTestId("credential-fix-recheck").click();
     await expect(fix.getByTestId("credential-fix-done")).toContainText("Connected as @e2e-user", { timeout: CONVERGE });
     await shot(page, `${theme}-4-connected`);
 

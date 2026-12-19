@@ -91,6 +91,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a github repo", as
     name: "app",
     host: "github.com",
     remoteHost: "github.com",
+    webHost: "github.com",
   });
 });
 
@@ -103,7 +104,15 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a gitlab repo", as
     name: "app",
     host: "gitlab.com",
     remoteHost: "gitlab.com",
+    webHost: "gitlab.com",
   });
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir gives a self-hosted GitLab its own instance as webHost", async () => {
+  const dir = await makeRepo("https://gitlab-work.example.com/acme/app.git");
+  const info = await providerInfoForDir(dir);
+  expect(info.ok && info.provider).toBe("gitlab");
+  expect(info.ok && info.webHost).toBe("gitlab-work.example.com");
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a bitbucket repo", async () => {
@@ -115,6 +124,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a bitbucket repo",
     name: "app",
     host: "bitbucket.org",
     remoteHost: "bitbucket.org",
+    webHost: "bitbucket.org",
   });
 });
 
@@ -127,6 +137,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves an ssh host-alias 
     name: "app",
     host: "bitbucket.org",
     remoteHost: "bitbucket-work.com",
+    webHost: "bitbucket.org",
   });
 });
 

@@ -20,7 +20,6 @@ import {
 } from "@/lib/git-credentials-fix";
 import { cn } from "@/lib/utils";
 import { isImeKey } from "@/lib/ime-key";
-import { loadProviderIdentity } from "@/lib/provider-info-cache";
 import type { GitProvider } from "../../../shared/types.ts";
 
 /**
@@ -126,12 +125,17 @@ export function CredentialFixButton({
   );
 }
 
+const GH_LOGIN_COMMAND = "gh auth login";
+
 type CheckState =
   | { kind: "idle" }
   | { kind: "saving" }
   | { kind: "checking" }
-  | { kind: "done"; login: string | null }
-  | { kind: "failed"; message: string };
+  /** Saved. `verified`: the provider accepted it for this repository
+   *  (`login` is who it belongs to); otherwise nothing could check it. */
+  | { kind: "done"; savedHost: string; verified: boolean; login: string | null; note?: string }
+  /** `saved`: the token is stored but the check refused it. */
+  | { kind: "failed"; message: string; saved: boolean };
 
 /** One numbered step of the flow. */
 function Step({ n, title, done, children }: { n: number; title: string; done?: boolean; children: ReactNode }) {
@@ -223,15 +227,18 @@ export function GitCredentialsFixDialog({
   const name = PROVIDER_LABEL[provider];
 
   // The repository's own remote host is the key its token is looked up by
-  // (an ssh alias such as github-work.com included), so prefer it to a guess.
+  // (an ssh alias such as github-work.com included), so prefer it to a guess;
+  // its web host is where a self-hosted GitLab's token page lives.
+  const [repoHosts, setRepoHosts] = useState<{ remoteHost: string; webHost: string | null } | null>(null);
   useEffect(() => {
     if (!checkPath) return;
     let cancelled = false;
-    void loadProviderIdentity(checkPath).then((identity) => {
-      if (cancelled || !identity) return;
-      const remoteHost = identity.remoteHost;
-      if (!hostKnown && remoteHost) setHost((h) => (h === initialHost ? remoteHost : h));
-    });
+    api.getProviderInfo(checkPath).then((info) => {
+      if (cancelled) return;
+      const remoteHost = info.remoteHost.toLowerCase();
+      setRepoHosts({ remoteHost, webHost: info.webHost ?? null });
+      if (!hostKnown) setHost((h) => (h === initialHost ? remoteHost : h));
+    }, () => { /* no remote: the token is saved without a check */ });
     return () => { cancelled = true; };
   }, [checkPath, hostKnown, initialHost]);
 
@@ -245,48 +252,99 @@ export function GitCredentialsFixDialog({
   const done = state.kind === "done";
   const problem = credentialFormProblem(provider, host, token, email);
 
+  const createUrl = tokenCreateUrl(provider, host, repoHosts?.webHost ?? null);
   const openProvider = () => {
-    setOpened(true);
-    void api.openExternal(tokenCreateUrl(provider, host));
-    // The user comes back with the token on the clipboard: be ready for it.
-    tokenRef.current?.focus();
+    void api.openExternal(createUrl).then(
+      (r) => {
+        if (r.opened) {
+          setOpened(true);
+          // The user comes back with the token on the clipboard: be ready for it.
+          tokenRef.current?.focus();
+        } else {
+          setState({ kind: "failed", saved: false, message: `Couldn't open the browser. Open ${createUrl} yourself.` });
+        }
+      },
+      (e: unknown) => setState({ kind: "failed", saved: false, message: e instanceof Error ? e.message : String(e) }),
+    );
   };
 
-  /** Ask the provider who the saved credential belongs to. */
-  const check = async (): Promise<void> => {
-    if (!checkPath) {
-      setState({ kind: "done", login: null });
-      return;
+  /**
+   * Ask the provider who the credential for `savedHost` belongs to. The check
+   * reads the token the repository resolves to, so it only says something
+   * about the saved one when it was saved under the repository's own host;
+   * otherwise the token is reported as saved, not as working.
+   */
+  const check = async (savedHost: string): Promise<boolean> => {
+    let hosts = repoHosts;
+    if (checkPath && !hosts) {
+      hosts = await api.getProviderInfo(checkPath).then(
+        (info) => ({ remoteHost: info.remoteHost.toLowerCase(), webHost: info.webHost ?? null }),
+        () => null,
+      );
+    }
+    if (!checkPath || !hosts || hosts.remoteHost !== savedHost) {
+      const note = checkPath && hosts
+        ? `This repository uses ${hosts.remoteHost}, so the token for ${savedHost} wasn't checked against it.`
+        : undefined;
+      setState({ kind: "done", savedHost, verified: false, login: null, note });
+      return false;
     }
     setState({ kind: "checking" });
     try {
       const res = await api.getGitHubViewer({ path: checkPath });
-      if (res.login) setState({ kind: "done", login: res.login });
-      else setState({ kind: "failed", message: `${name} still doesn't see a token for ${host}. Check the host matches the repository's remote.` });
+      if (res.login) {
+        setState({ kind: "done", savedHost, verified: true, login: res.login });
+        return true;
+      }
+      setState({ kind: "failed", saved: true, message: `The token is saved for ${savedHost}, but ${name} didn't accept it.` });
     } catch (e) {
-      setState({ kind: "failed", message: e instanceof Error ? e.message : String(e) });
+      const detail = e instanceof Error ? e.message : String(e);
+      setState({ kind: "failed", saved: true, message: `The token is saved for ${savedHost}, but ${name} didn't accept it: ${detail}` });
     }
+    return false;
   };
 
   const save = async () => {
     if (problem || busy) return;
+    const savedHost = host.trim().toLowerCase();
+    const typed = token;
     setState({ kind: "saving" });
     try {
-      await api.setGitHubToken({ host: host.trim().toLowerCase(), token: credentialToSave(provider, token, email), label: null });
-      setToken("");
+      await api.setGitHubToken({ host: savedHost, token: credentialToSave(provider, token, email), label: null });
     } catch (e) {
-      setState({ kind: "failed", message: e instanceof Error ? e.message : String(e) });
+      setState({ kind: "failed", saved: false, message: e instanceof Error ? e.message : String(e) });
       return;
     }
-    await check();
+    // Keep the token until it is known to work, so a refused one can be fixed
+    // and saved again without pasting it twice.
+    if (await check(savedHost)) setToken((t) => (t === typed ? "" : t));
   };
+
+  /** After `gh auth login`: nothing is saved, the core reads `gh auth token`. */
+  const checkCli = async () => {
+    if (!checkPath) return;
+    setState({ kind: "checking" });
+    try {
+      const res = await api.getGitHubViewer({ path: checkPath });
+      if (res.login) setState({ kind: "done", savedHost: "github.com", verified: true, login: res.login });
+      else setState({ kind: "failed", saved: false, message: "GitHub still doesn't see a sign-in. Run the command above, then check again." });
+    } catch (e) {
+      setState({ kind: "failed", saved: false, message: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const lastSavedHost = state.kind === "done" ? state.savedHost : host.trim().toLowerCase();
+  const verified = state.kind === "done" && state.verified;
 
   const finish = () => {
     onClose();
-    if (done) onFixed?.();
+    // Only a token the provider accepted means the surface can try again.
+    if (verified) onFixed?.();
   };
 
-  const ghCommand = host === "github.com" ? "gh auth login" : `gh auth login --hostname ${host}`;
+  // The `gh` fallback reads `gh auth token` with no hostname, which is the
+  // github.com login, so it is offered only for github.com.
+  const offerGhCli = provider === "github" && host.trim().toLowerCase() === "github.com";
 
   return (
     <>
@@ -309,7 +367,9 @@ export function GitCredentialsFixDialog({
                 <DialogTitle id={titleId}>Connect {name} to Agetor</DialogTitle>
                 <DialogDescription id={descId}>
                   {done
-                    ? <>The token for <span className="font-mono text-foreground">{host}</span> works.</>
+                    ? verified
+                      ? <>The token for <span className="font-mono text-foreground">{lastSavedHost}</span> works.</>
+                      : <>The token is saved for <span className="font-mono text-foreground">{lastSavedHost}</span>.</>
                     : reason === "rejected"
                     ? <>{name} refused the token saved for <span className="font-mono text-foreground">{host}</span>. It may have expired, been revoked, or be missing a permission. Make a new one and replace it here.</>
                     : <>Agetor needs a token for <span className="font-mono text-foreground">{host}</span> to read and change pull requests and issues in this repository. It takes about a minute.</>}
@@ -322,12 +382,20 @@ export function GitCredentialsFixDialog({
           <DialogBody>
             {done ? (
               <div className="flex flex-col items-center gap-2 py-6 text-center" role="status" data-testid="credential-fix-done">
-                <span className="flex size-11 items-center justify-center rounded-full bg-success/15 text-success">
+                <span className={cn("flex size-11 items-center justify-center rounded-full", verified ? "bg-success/15 text-success" : "bg-info/15 text-info")}>
                   <CheckCircle2 className="size-6" />
                 </span>
                 <div className="text-sm font-medium">
-                  {state.login ? <>Connected as <span className="font-mono">@{state.login}</span></> : <>Token saved for <span className="font-mono">{host}</span></>}
+                  {verified && state.kind === "done" && state.login
+                    ? <>Connected as <span className="font-mono">@{state.login}</span></>
+                    : <>Token saved for <span className="font-mono">{lastSavedHost}</span></>}
                 </div>
+                {!verified && (
+                  <p className="max-w-sm text-xs text-muted-foreground" data-testid="credential-fix-unverified">
+                    {state.kind === "done" && state.note ? `${state.note} ` : ""}
+                    It hasn&apos;t been checked yet: try again where the error appeared, and come back here if {name} still refuses it.
+                  </p>
+                )}
                 <p className="max-w-sm text-xs text-muted-foreground">
                   You can change or remove it any time in Settings → Git host tokens.
                 </p>
@@ -350,11 +418,12 @@ export function GitCredentialsFixDialog({
                 </Step>
 
                 <Step n={2} title="Paste it here">
-                  <div className="space-y-2">
+                  <fieldset disabled={busy} className="space-y-2">
                     {provider === "bitbucket" && (
-                      <Field>
+                      <Field controlId={`${ids}-email`}>
                         <FieldLabel>Atlassian account email</FieldLabel>
                         <Input
+                          id={`${ids}-email`}
                           {...IDENTIFIER_INPUT_PROPS}
                           type="email"
                           value={email}
@@ -363,9 +432,10 @@ export function GitCredentialsFixDialog({
                         />
                       </Field>
                     )}
-                    <Field>
+                    <Field controlId={`${ids}-token`}>
                       <FieldLabel>{provider === "bitbucket" ? "API token" : "Token"}</FieldLabel>
                       <Input
+                        id={`${ids}-token`}
                         ref={tokenRef}
                         type="password"
                         autoComplete="off"
@@ -377,9 +447,9 @@ export function GitCredentialsFixDialog({
                       />
                     </Field>
                     {editHost ? (
-                      <Field>
+                      <Field controlId={`${ids}-host`}>
                         <FieldLabel>Host</FieldLabel>
-                        <Input {...IDENTIFIER_INPUT_PROPS} value={host} onChange={(e) => setHost(e.target.value)} placeholder={DEFAULT_HOST[provider]} />
+                        <Input id={`${ids}-host`} {...IDENTIFIER_INPUT_PROPS} value={host} onChange={(e) => setHost(e.target.value)} placeholder={DEFAULT_HOST[provider]} />
                       </Field>
                     ) : (
                       <p className="text-2xs text-muted-foreground">
@@ -389,7 +459,7 @@ export function GitCredentialsFixDialog({
                         </button>
                       </p>
                     )}
-                  </div>
+                  </fieldset>
                 </Step>
               </ol>
             )}
@@ -401,7 +471,7 @@ export function GitCredentialsFixDialog({
               </div>
             )}
 
-            {!done && provider === "github" && (
+            {!done && offerGhCli && (
               <details className="mt-5 rounded-md border border-border/60 px-3 py-2 text-xs">
                 <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
                   Use the GitHub CLI instead
@@ -413,18 +483,18 @@ export function GitCredentialsFixDialog({
                     {reason === "rejected" && " Remove the saved token in Settings → Git host tokens first, or it keeps being used."}
                   </p>
                   <div className="flex items-center gap-2">
-                    <code className="flex-1 truncate rounded border border-border/60 bg-muted/50 px-2 py-1 font-mono text-foreground">{ghCommand}</code>
+                    <code className="flex-1 truncate rounded border border-border/60 bg-muted/50 px-2 py-1 font-mono text-foreground">{GH_LOGIN_COMMAND}</code>
                     <Button
                       size="sm"
                       variant="outline"
                       className="h-7 px-2"
-                      onClick={() => { void navigator.clipboard.writeText(ghCommand).then(() => setCopied(true), () => undefined); }}
+                      onClick={() => { void navigator.clipboard.writeText(GH_LOGIN_COMMAND).then(() => setCopied(true), () => undefined); }}
                     >
                       {copied ? <CheckCircle2 className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
                       {copied ? "Copied" : "Copy"}
                     </Button>
                     {checkPath && (
-                      <Button size="sm" variant="outline" className="h-7 px-2" disabled={busy} onClick={() => { void check(); }}>
+                      <Button size="sm" variant="outline" className="h-7 px-2" disabled={busy} onClick={() => { void checkCli(); }}>
                         Check again
                       </Button>
                     )}
@@ -441,11 +511,16 @@ export function GitCredentialsFixDialog({
             </Button>
             {done ? (
               <Button size="sm" onClick={finish} data-testid="credential-fix-continue">
-                {onFixed ? "Continue" : "Done"}
+                {verified && onFixed ? "Continue" : "Done"}
               </Button>
             ) : (
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="ghost" onClick={finish}>Not now</Button>
+                {state.kind === "failed" && state.saved && checkPath && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => { void check(lastSavedHost); }} data-testid="credential-fix-recheck">
+                    Check again
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   disabled={!!problem || busy}

@@ -1364,7 +1364,7 @@ export const api = {
   // Bitbucket) a project's git remote resolves to.
   getProviderInfo: (path: string) => {
     const q = new URLSearchParams({ path });
-    return j<{ ok: true; provider: GitProvider; owner: string; name: string; host: string; remoteHost: string }>(
+    return j<{ ok: true; provider: GitProvider; owner: string; name: string; host: string; remoteHost: string; webHost?: string }>(
       `/github/provider-info?${q.toString()}`,
     );
   },

@@ -56,3 +56,8 @@ describe("providerForHost", () => {
 test("tokenCreateUrl opens gitlab.com for a GitLab ssh alias", () => {
   expect(new URL(tokenCreateUrl("gitlab", "gitlab-work.com")).host).toBe("gitlab.com");
 });
+
+test("tokenCreateUrl prefers the resolved GitLab web host over the remote's name", () => {
+  expect(new URL(tokenCreateUrl("gitlab", "gitlab-work", "git.example.com")).host).toBe("git.example.com");
+  expect(new URL(tokenCreateUrl("gitlab", "gitlab-work.example.com", "gitlab-work.example.com")).host).toBe("gitlab-work.example.com");
+});

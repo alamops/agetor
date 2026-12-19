@@ -42,10 +42,11 @@ function gitlabWebHost(remoteHost: string | null): string {
  * The page that creates a token, with as much pre-filled as the provider
  * allows. GitHub's classic form takes `scopes` and `description`; GitLab's
  * personal-access-token page takes `name` and `scopes`; Atlassian's page
- * takes nothing. `remoteHost` is the repository's remote host, used to find
- * a self-hosted GitLab.
+ * takes nothing. `webHost` is where the provider's pages live, as
+ * `GET /github/provider-info` resolves it (an ssh alias to its HostName); when
+ * it isn't known, the remote host is guessed from (`gitlabWebHost`).
  */
-export function tokenCreateUrl(provider: GitProvider, remoteHost: string | null = null): string {
+export function tokenCreateUrl(provider: GitProvider, remoteHost: string | null = null, webHost: string | null = null): string {
   switch (provider) {
     case "github": {
       const q = new URLSearchParams({ scopes: GITHUB_PREFILL_SCOPES.join(","), description: TOKEN_NAME });
@@ -53,7 +54,9 @@ export function tokenCreateUrl(provider: GitProvider, remoteHost: string | null 
     }
     case "gitlab": {
       const q = new URLSearchParams({ name: TOKEN_NAME, scopes: "api" });
-      return `https://${gitlabWebHost(remoteHost)}/-/user_settings/personal_access_tokens?${q.toString()}`;
+      const resolved = webHost?.trim().toLowerCase() ?? "";
+      const instance = /^[a-z0-9.-]+\.[a-z]{2,}$/.test(resolved) ? resolved : gitlabWebHost(remoteHost);
+      return `https://${instance}/-/user_settings/personal_access_tokens?${q.toString()}`;
     }
     case "bitbucket":
       return "https://id.atlassian.com/manage-profile/security/api-tokens";

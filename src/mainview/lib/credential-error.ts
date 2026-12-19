@@ -50,10 +50,19 @@ const HOST_RES = [
 
 const REJECTED_RE = /configured (token|credential)|stored for .* was rejected|rejected the token|lacks the required|cannot access it|token was rejected|^bad credentials$/i;
 
+/** The adapters' own phrases that name the provider ("not found on GitLab",
+ *  "GitHub rejected the token", "Bitbucket authentication failed", "the
+ *  required Bitbucket scopes"). A provider name elsewhere in the text, such as
+ *  in a project called team/GitHub, is not a signal. */
+const PROVIDER_PHRASE_RE =
+  /\b(?:on|from) (GitHub|GitLab|Bitbucket)\b|\b(GitHub|GitLab|Bitbucket) (?:authentication|requires|rejected|denied)\b|\byour (GitHub|GitLab|Bitbucket) account\b|\brequired (Bitbucket) scopes\b|\((Bitbucket) Basic auth\b/;
+
 function providerFromText(text: string): GitProvider | null {
-  if (/\bGitHub\b/.test(text)) return "github";
-  if (/\bGitLab\b/.test(text)) return "gitlab";
-  if (/\bBitbucket\b/.test(text)) return "bitbucket";
+  const m = PROVIDER_PHRASE_RE.exec(text);
+  const name = m?.slice(1).find((g) => g !== undefined);
+  if (name === "GitHub") return "github";
+  if (name === "GitLab") return "gitlab";
+  if (name === "Bitbucket") return "bitbucket";
   return null;
 }
 
