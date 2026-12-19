@@ -250,6 +250,21 @@ test("POST /agent-profiles with duplicate skills normalizing under the cap → 2
   expect(created.skills).toEqual(["dup-a", "dup-b", "dup-c"]);
 });
 
+test("creating a Rovo profile rejects incompatible picks and accepts Ask or the default mode", async () => {
+  for (const invalid of [{ model: "other" }, { mode: "plan" }, { effort: "high" }, { fast: true }, { maxMode: true }]) {
+    const res = await call("/agent-profiles", {
+      method: "POST",
+      body: JSON.stringify({ name: "Research Bot", harness: "rovo", model: "auto", ...invalid }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining("Rovo CLI") });
+  }
+  for (const mode of ["ask", null]) {
+    const profile = await createProfile({ name: `Rovo ${mode}`, harness: "rovo", model: "auto", mode, effort: null });
+    expect(profile.mode).toBe(mode);
+  }
+});
+
 test("moving a profile to a Rovo alias replaces incompatible picks and preserves instructions", async () => {
   const alias = await call("/harnesses", {
     method: "POST",

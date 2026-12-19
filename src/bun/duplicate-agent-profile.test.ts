@@ -85,6 +85,32 @@ const getTask = async (id: string) => (await (await call(`/tasks/${id}`)).json()
 
 const listCount = async () => ((await (await call("/agent-profiles")).json()) as unknown[]).length;
 
+test("a copy onto a Rovo alias resets inherited picks and rejects explicit conflicts", async () => {
+  const alias = await call("/harnesses", {
+    method: "POST",
+    body: JSON.stringify({ id: "team-rovo", kind: "rovo", label: "Team Rovo" }),
+  });
+  expect(alias.status).toBe(200);
+  const source = await createProfile({ mode: "plan", speed: "fast", maxMode: true });
+  for (const invalid of [{ model: "other" }, { mode: "plan" }, { effort: "high" }, { speed: "fast" }, { maxMode: true }]) {
+    const res = await dup(source.id, { harness: "team-rovo", ...invalid });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining("Rovo CLI") });
+  }
+  expect(await listCount()).toBe(1);
+  const copy = await dup(source.id, { harness: "team-rovo" });
+  expect(copy.status).toBe(201);
+  expect((await copy.json()).profile).toMatchObject({
+    harness: "team-rovo", model: "auto", mode: "ask", effort: null, speed: "off", maxMode: false,
+    instructions: source.instructions, skills: source.skills,
+  });
+  const explicit = await dup(source.id, { harness: "team-rovo", mode: null, model: "auto" });
+  const { profile } = await explicit.json();
+  expect(profile).toMatchObject({ mode: null, model: "auto" });
+  expect((await (await dup(profile.id)).json()).profile.mode).toBeNull();
+  expect((await dup(profile.id, { mode: "yolo" })).status).toBe(400);
+});
+
 test("duplicate with {} copies fields and names it (copy)", async () => {
   const src = await createProfile();
   const before = await getProfile(src.id);

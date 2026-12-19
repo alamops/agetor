@@ -1077,6 +1077,24 @@ function agentProfileOptionalField(value: unknown): string | null {
   return value.trim() || null;
 }
 
+/** An edit or copy across harness kinds must not inherit picks Rovo cannot launch.
+ *  A profile needs a concrete model even though a task can default to null. */
+async function rovoProfileReset(from: string, to: Harness | null) {
+  if (to?.kind !== "rovo" || from === to.id || (await harnesses.getByIdOrKind(from))?.kind === "rovo") return null;
+  return { ...crossKindPickReset(to), model: DEFAULT_MODEL.rovo };
+}
+
+function rovoProfileError(harness: Harness | null, picks: AgentProfilePatch): string | null {
+  if (harness?.kind !== "rovo") return null;
+  const defaults = crossKindPickReset(harness);
+  if (
+    (picks.model !== undefined && picks.model !== DEFAULT_MODEL.rovo) ||
+    (picks.mode != null && picks.mode !== defaults.mode) ||
+    picks.effort != null || (picks.speed !== undefined && picks.speed !== defaults.speed) || picks.maxMode
+  ) return "Rovo CLI requires model auto and Ask mode with no effort, speed or Max overrides";
+  return null;
+}
+
 /**
  * Validate + normalize an agent profile's `skills` field for the
  * `POST`/`PATCH /agent-profiles` routes (docs/plans/agent-profiles.md). Unlike
@@ -5813,15 +5831,20 @@ export function startApiServer(
           if (typeof opencodeServer === "object") {
             return json({ error: opencodeServer.error }, { status: 400, headers: corsHeaders(req) });
           }
+          const picks = {
+            model,
+            effort: agentProfileOptionalField(body.effort),
+            mode: agentProfileOptionalField(body.mode),
+            speed: speedInput.speed ?? "off",
+            maxMode: body.maxMode === true,
+          } satisfies AgentProfilePatch;
+          const pickError = rovoProfileError(harness, picks);
+          if (pickError) return json({ error: pickError }, { status: 400, headers: corsHeaders(req) });
           try {
             const created = await agentProfiles.insert({
               name,
               harness: harness.id,
-              model,
-              effort: agentProfileOptionalField(body.effort),
-              mode: agentProfileOptionalField(body.mode),
-              speed: speedInput.speed ?? "off",
-              maxMode: body.maxMode === true,
+              ...picks,
               ...(opencodeServer !== undefined ? { opencodeServer } : {}),
               instructions,
               skills,
@@ -5870,16 +5893,13 @@ export function startApiServer(
           const nameError = agentProfileNameError(name);
           if (nameError) return bad(nameError);
 
-          let harnessId = source.harness;
-          if ("harness" in body) {
-            const harnessRef = typeof body.harness === "string" ? body.harness.trim() : "";
-            if (!harnessRef) return bad("harness required");
-            const harness = await harnesses.getByIdOrKind(harnessRef);
-            if (!harness) return bad(`unknown harness "${harnessRef}"`);
-            harnessId = harness.id;
-          }
-
-          const model = "model" in body ? (typeof body.model === "string" ? body.model.trim() : "") : source.model;
+          const harnessRef = "harness" in body ? (typeof body.harness === "string" ? body.harness.trim() : "") : source.harness;
+          if (!harnessRef) return bad("harness required");
+          const harness = await harnesses.getByIdOrKind(harnessRef);
+          if (!harness && "harness" in body) return bad(`unknown harness "${harnessRef}"`);
+          const harnessId = harness?.id ?? source.harness;
+          const inherited = await rovoProfileReset(source.harness, harness) ?? source;
+          const model = "model" in body ? (typeof body.model === "string" ? body.model.trim() : "") : inherited.model;
           const modelError = agentProfileModelError(model);
           if (modelError) return bad(modelError);
 
@@ -5902,6 +5922,19 @@ export function startApiServer(
             skills = parsedSkills.skills;
           }
 
+          const picks = {
+            model,
+            effort: "effort" in body ? agentProfileOptionalField(body.effort) : inherited.effort,
+            mode: "mode" in body
+              ? agentProfileOptionalField(body.mode)
+              : await modeAfterHarnessMove(inherited.mode, source.harness, harnessId) ?? inherited.mode,
+            speed: speedInput.speed ?? inherited.speed,
+            maxMode: "maxMode" in body ? body.maxMode === true : inherited.maxMode,
+            opencodeServer: opencodeServer ?? inherited.opencodeServer,
+          };
+          const pickError = rovoProfileError(harness, picks);
+          if (pickError) return bad(pickError);
+
           // Each copied worktree task resolves a git ref inside createTask.
           // A profile with many of those can outlast Bun's 255s idle ceiling,
           // which would kill the handler after the profile row already exists.
@@ -5915,15 +5948,7 @@ export function startApiServer(
               {
                 name,
                 harness: harnessId,
-                model,
-                effort: "effort" in body ? agentProfileOptionalField(body.effort) : source.effort,
-                mode: "mode" in body
-                  ? agentProfileOptionalField(body.mode)
-                  // A copy onto another account follows the PATCH rule.
-                  : await modeAfterHarnessMove(source.mode, source.harness, harnessId) ?? source.mode,
-                speed: speedInput.speed ?? source.speed,
-                maxMode: "maxMode" in body ? body.maxMode === true : source.maxMode,
-                opencodeServer: opencodeServer ?? source.opencodeServer,
+                ...picks,
                 instructions,
                 skills,
               },
@@ -6007,23 +6032,11 @@ export function startApiServer(
           if ("maxMode" in body) patch.maxMode = body.maxMode === true;
           const editingPicks = "model" in patch || "mode" in patch || "effort" in patch || "speed" in patch || "maxMode" in patch;
           if (!targetHarness && editingPicks) targetHarness = await harnesses.getByIdOrKind(current.harness);
-          if (targetHarness?.kind === "rovo") {
-            // A sparse CLI edit must not carry another harness's model or mode
-            // into Rovo. Profiles need a concrete model even when tasks use null.
-            const defaults = { ...crossKindPickReset(targetHarness), model: DEFAULT_MODEL.rovo };
-            if (
-              (patch.model !== undefined && patch.model !== defaults.model) ||
-              (patch.mode != null && patch.mode !== defaults.mode) ||
-              patch.effort != null || (patch.speed !== undefined && patch.speed !== defaults.speed) || patch.maxMode
-            ) {
-              return json(
-                { error: "Rovo CLI requires model auto and Ask mode with no effort, speed or Max overrides" },
-                { status: 400, headers: corsHeaders(req) },
-              );
-            }
-            if (targetHarness.id !== current.harness && (await harnesses.getByIdOrKind(current.harness))?.kind !== "rovo") {
-              patch = { ...defaults, ...patch };
-            }
+          const pickError = rovoProfileError(targetHarness, patch);
+          if (pickError) return json({ error: pickError }, { status: 400, headers: corsHeaders(req) });
+          const defaults = await rovoProfileReset(current.harness, targetHarness);
+          if (defaults) {
+            patch = { ...defaults, ...patch };
           } else if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
             const mode = await modeAfterHarnessMove(current.mode, current.harness, patch.harness);
             if (mode) patch.mode = mode;
