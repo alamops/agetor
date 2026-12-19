@@ -73,6 +73,11 @@ jobs:
       - name: Build Windows app, updater and CLI
         shell: pwsh
         run: |
+          # electrobun unpacks the Bun it bundles with `powershell -command Expand-Archive`, which is Windows PowerShell 5.1. Started
+          # from this pwsh step, it inherits pwsh's PSModulePath and loads PowerShell 7's Archive module, which fails on .NET
+          # Framework ("Cannot find an overload for ExtractToDirectory", the v1.3.0 build). The machine's own module path keeps 5.1
+          # on its own modules.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
           bun run build:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           bun run build:cli
