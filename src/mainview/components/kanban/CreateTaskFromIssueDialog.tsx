@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CredentialFixButton } from "@/components/git-credentials/GitCredentialsFix";
 import { AlertCircle, AlertTriangle, Bot, Info, Loader2 } from "lucide-react";
 import { Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
@@ -72,6 +73,9 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   const [thread, setThread] = useState<GitHubIssueThreadResult | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
   const [threadError, setThreadError] = useState<string | null>(null);
+  // Bumped when the credentials fix flow saves a token the provider accepted,
+  // so a thread that failed for want of one is fetched again in place.
+  const [threadRetry, setThreadRetry] = useState(0);
 
   const [prompt, setPrompt] = useState("");
   const [promptDirty, setPromptDirty] = useState(false);
@@ -178,7 +182,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
       .finally(() => { if (!cancelled) setThreadLoading(false); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, context?.path, context?.number, context?.url]);
+  }, [open, context?.path, context?.number, context?.url, threadRetry]);
 
   // Seed (and re-seed) the prompt from the fetched thread, but only while
   // the user hasn't started editing it — matches ResolveConflictsDialog's
@@ -371,7 +375,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
 
           {!loading && error && (
             <div className="flex items-center justify-center gap-2 py-8 text-sm text-danger">
-              <AlertCircle className="size-4" /> {error}
+              <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} scope={{ path: context?.path ?? null, onFixed: () => setThreadRetry((n) => n + 1) }} />
             </div>
           )}
 

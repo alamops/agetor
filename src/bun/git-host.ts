@@ -52,7 +52,7 @@ import {
   run,
   updateGitHubIssue,
 } from "./github.ts";
-import { providerRepoForDir } from "./git-provider.ts";
+import { providerRepoForDir, resolveForgeApiHost } from "./git-provider.ts";
 import { isSafeRelPath } from "./worktree.ts";
 import { shellQuote } from "../shared/shell-quote.ts";
 import {
@@ -188,12 +188,17 @@ async function currentBranchFor(dir: string): Promise<string> {
 export async function providerInfoForDir(
   dir: string,
 ): Promise<
-  | { ok: true; provider: GitProvider; owner: string; name: string; host: string; remoteHost: string }
+  | { ok: true; provider: GitProvider; owner: string; name: string; host: string; remoteHost: string; webHost: string }
   | FacadeError
 > {
   const info = await providerRepoForDir(dir);
   if (!info) return { ok: false, error: NO_REMOTE_ERROR };
-  return { ok: true, provider: info.provider, owner: info.owner, name: info.name, host: info.host, remoteHost: info.remoteHost };
+  // `webHost` is the host the provider's own pages live on. `host` folds every
+  // GitLab instance into gitlab.com, so a GitLab remote is resolved the way
+  // gitlab.ts addresses its API (an ssh alias to its HostName, a self-hosted
+  // domain to itself); the credentials fix flow opens its token page there.
+  const webHost = info.provider === "gitlab" ? await resolveForgeApiHost(info.remoteHost) : info.host;
+  return { ok: true, provider: info.provider, owner: info.owner, name: info.name, host: info.host, remoteHost: info.remoteHost, webHost };
 }
 
 export interface ListItemsInput {
