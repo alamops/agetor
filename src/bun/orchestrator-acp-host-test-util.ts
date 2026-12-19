@@ -15,15 +15,15 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Run } from "../shared/types.ts";
+import { DEFAULT_EFFORT, DEFAULT_MODEL, defaultModeFor, type Run } from "../shared/types.ts";
 import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
 export const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-export type Kind = "cursor" | "fx" | "antigravity";
+export type Kind = "cursor" | "fx" | "antigravity" | "rovo";
 export const KINDS: ReadonlyArray<{
   kind: Kind;
-  sessionColumn: "cursorSessionId" | "fxSessionId" | "antigravitySessionId";
+  sessionColumn: "cursorSessionId" | "fxSessionId" | "antigravitySessionId" | "rovoSessionId";
   /** The environment variable that names the stub's capture file. */
   capture: string;
   /** A prompt that keeps the turn open until the run is stopped, and the scenario variables that do it. */
@@ -32,8 +32,9 @@ export const KINDS: ReadonlyArray<{
   { kind: "cursor", sessionColumn: "cursorSessionId", capture: "CURSOR_FAKE_CAPTURE", hold: { prompt: "cursor-hold", env: { CURSOR_FAKE_SCENARIO: "hold" }, mode: null } },
   { kind: "fx", sessionColumn: "fxSessionId", capture: "FX_FAKE_CAPTURE_FILE", hold: { prompt: "fx-hold", env: { FX_FAKE_SCENARIO: "kill-cancel" }, mode: null } },
   { kind: "antigravity", sessionColumn: "antigravitySessionId", capture: "AGY_STUB_LOG", hold: { prompt: "agy-hold __stub_permission__ __stub_steerable__[2]", env: {}, mode: "askAll" } },
+  { kind: "rovo", sessionColumn: "rovoSessionId", capture: "ROVO_STUB_LOG", hold: { prompt: "[hold]", env: {}, mode: "ask" } },
 ];
-const SCENARIO_VARS = ["CURSOR_FAKE_SCENARIO", "FX_FAKE_SCENARIO", "AGY_STUB_SCENARIO"];
+const SCENARIO_VARS = ["CURSOR_FAKE_SCENARIO", "FX_FAKE_SCENARIO", "AGY_STUB_SCENARIO", "ROVO_STUB_SCENARIO"];
 
 export async function waitFor(cond: () => boolean | Promise<boolean>, timeoutMs = 20_000, what = "condition"): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -111,6 +112,7 @@ export async function setupAcpHostSuite(rawDb: () => Promise<Database>) {
     "AGETOR_CURSOR_DRIVER", "AGETOR_FX_DRIVER", "AGETOR_ANTIGRAVITY_DRIVER", "AGETOR_CODEX_DRIVER",
     "CURSOR_FAKE_SCENARIO", "CURSOR_FAKE_CAPTURE", "FX_FAKE_SCENARIO", "FX_FAKE_CAPTURE_FILE", "FX_FAKE_GATE_FILE", "AGY_STUB_LOG", "AGY_STUB_SCENARIO", "AGY_STUB_VERSION",
     "AGETOR_HOST_STATE_CHECK_MS",
+    "AGETOR_ROVO_BIN", "AGETOR_ROVO_DRIVER", "ROVO_STUB_LOG", "ROVO_STUB_SCENARIO",
   ]);
   const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-"));
   process.env.HOME = path.join(ROOT, "home");
@@ -119,7 +121,7 @@ export async function setupAcpHostSuite(rawDb: () => Promise<Database>) {
   process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
   for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME, process.env.AGETOR_DATA_DIR]) mkdirSync(d, { recursive: true });
   const DATA_DIR = process.env.AGETOR_DATA_DIR;
-  for (const k of ["CURSOR", "FX", "ANTIGRAVITY", "CODEX"]) delete process.env[`AGETOR_${k}_DRIVER`];
+  for (const k of ["CURSOR", "FX", "ANTIGRAVITY", "CODEX", "ROVO"]) delete process.env[`AGETOR_${k}_DRIVER`];
   // A host whose `<id>.json` is gone ends itself at its next check (§3.1 rule 5): the tests that take the file away for a moment
   // (a host that is still starting) must not race that check.
   process.env.AGETOR_HOST_STATE_CHECK_MS = "600000";
@@ -144,6 +146,7 @@ export async function setupAcpHostSuite(rawDb: () => Promise<Database>) {
   writeFileSync(AGY, `#!/bin/sh\nexec "${process.execPath}" "${AGY_STUB}" "$@"\n`);
   chmodSync(AGY, 0o755);
   process.env.AGETOR_ANTIGRAVITY_BIN = AGY;
+  process.env.AGETOR_ROVO_BIN = path.resolve(import.meta.dir, "fixtures/rovo/rovo-acp-stub.ts");
   process.env.AGY_STUB_VERSION = "1.5.22";
   // The harness-switch case hands its waiting message to `codex`: a stub, so no codex CLI of this machine is ever started.
   const codexCallsFile = path.join(toolDir, "codex-calls.log");
@@ -155,8 +158,10 @@ export async function setupAcpHostSuite(rawDb: () => Promise<Database>) {
   /** The argument lines the codex stub was started with. */
   const codexCalls = (): string[] => readFileSync(codexCallsFile, "utf8").split("\n").filter(Boolean);
 
+  let restoreHarnesses: () => void;
   if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
     const { harnesses } = await import("./db-async.ts");
+    restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
     for (const k of KINDS) await harnesses.setEnabled(k.kind, true);
   });
 
@@ -178,6 +183,7 @@ export async function setupAcpHostSuite(rawDb: () => Promise<Database>) {
   if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
     const orch = await import("./orchestrator.ts");
     await orch.stopAllOnQuit({ waitMs: 2000 }).catch(() => undefined);
+    restoreHarnesses?.();
     restoreEnv();
     rmTestDataDir(DATA_DIR);
   });
@@ -338,8 +344,13 @@ function describeKind(k: (typeof KINDS)[number], { rawDb, arm, promptsSeen, newT
       const queued = await sendInput(runId, `${k.kind}-queued-for-the-old-harness`);
       expect(queued.delivered).toBe(true);
       const before = (await tasks.get(taskId))!;
-      const after = (await tasks.update(taskId, { agent: "codex" }))!;
-      await reconcileTaskSession(taskId, before, after);
+      // Rovo has no effort to carry over. Supply the destination picks as
+      // the RunPanel does when switching across kinds.
+      const picks = k.kind === "rovo"
+        ? { mode: defaultModeFor("codex"), model: DEFAULT_MODEL.codex, effort: DEFAULT_EFFORT.codex }
+        : null;
+      const after = (await tasks.update(taskId, { agent: "codex", ...picks }))!;
+      await reconcileTaskSession(taskId, before, after, { picksReset: picks !== null });
       await waitHostGone(hostId);
       await settledRun(runId);
       // Antigravity takes a message into the running turn at once (a steer), so nothing is left waiting. The others hold it, and

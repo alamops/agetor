@@ -1077,6 +1077,24 @@ function agentProfileOptionalField(value: unknown): string | null {
   return value.trim() || null;
 }
 
+/** An edit or copy across harness kinds must not inherit picks Rovo cannot launch.
+ *  A profile needs a concrete model even though a task can default to null. */
+async function rovoProfileReset(from: string, to: Harness | null) {
+  if (to?.kind !== "rovo" || from === to.id || (await harnesses.getByIdOrKind(from))?.kind === "rovo") return null;
+  return { ...crossKindPickReset(to), model: DEFAULT_MODEL.rovo };
+}
+
+function rovoProfileError(harness: Harness | null, picks: AgentProfilePatch): string | null {
+  if (harness?.kind !== "rovo") return null;
+  const defaults = crossKindPickReset(harness);
+  if (
+    (picks.model !== undefined && picks.model !== DEFAULT_MODEL.rovo) ||
+    (picks.mode != null && picks.mode !== defaults.mode) ||
+    picks.effort != null || (picks.speed !== undefined && picks.speed !== defaults.speed) || picks.maxMode
+  ) return "Rovo CLI requires model auto and Ask mode with no effort, speed or Max overrides";
+  return null;
+}
+
 /**
  * Validate + normalize an agent profile's `skills` field for the
  * `POST`/`PATCH /agent-profiles` routes (docs/plans/agent-profiles.md). Unlike
@@ -1719,11 +1737,12 @@ function validateHarnessPath(value: string, field: string): { value: string } | 
  * gate as the path a consumer will touch. Refused for every caller. Other
  * keys pass unchecked.
  */
-function validateHarnessEnv(env: Record<string, string>): { env: Record<string, string> } | { error: string } {
+function validateHarnessEnv(env: Record<string, string>, kind: AgentKind): { env: Record<string, string> } | { error: string } {
   for (const [key, value] of Object.entries(env)) {
     if (!HARNESS_ENV_ROOT_KEYS.has(key)) continue;
     const trimmed = value.trim();
     if (trimmed === "") continue;
+    if (kind === "rovo" && key === "HOME") return { error: "Rovo CLI does not support a custom home" };
     if (hasParentSegment(trimmed)) return { error: `env ${key} must not contain ".." path segments` };
     // Checked on the value as given: one with leading whitespace is absolute
     // only after trimming, but the spawn and every consumer use it untrimmed.
@@ -5104,12 +5123,12 @@ export function startApiServer(
           if (
             body.kind !== "claude-code" && body.kind !== "codex" &&
             body.kind !== "cursor" && body.kind !== "gemini" && body.kind !== "fx" &&
-            body.kind !== "antigravity" && body.kind !== "opencode" && body.kind !== "copilot"
+            body.kind !== "antigravity" && body.kind !== "opencode" && body.kind !== "copilot" && body.kind !== "rovo"
           ) {
             return json(
               {
                 error:
-                  "kind must be 'claude-code', 'codex', 'cursor', 'gemini', 'fx', 'antigravity', 'opencode', or 'copilot'",
+                  "kind must be 'claude-code', 'codex', 'cursor', 'gemini', 'fx', 'antigravity', 'opencode', 'copilot', or 'rovo'",
               },
               { status: 400, headers: corsHeaders(req) },
             );
@@ -5141,6 +5160,9 @@ export function startApiServer(
           // No `..` components (M7); stored as given (R-S7) — see
           // `validateHarnessPath`.
           const homeNorm = home ? validateHarnessPath(home, "home") : null;
+          if (body.kind === "rovo" && home) {
+            return json({ error: "Rovo CLI does not support a custom home" }, { status: 400, headers: corsHeaders(req) });
+          }
           if (homeNorm && "error" in homeNorm) {
             return json({ error: homeNorm.error }, { status: 400, headers: corsHeaders(req) });
           }
@@ -5161,7 +5183,7 @@ export function startApiServer(
               rawEnv[k] = v;
             }
           }
-          const envNorm = validateHarnessEnv(rawEnv);
+          const envNorm = validateHarnessEnv(rawEnv, body.kind);
           if ("error" in envNorm) return json({ error: envNorm.error }, { status: 400, headers: corsHeaders(req) });
           const env = envNorm.env;
           const envRefusal = await gateHarnessEnvPaths(req, env);
@@ -5517,6 +5539,9 @@ export function startApiServer(
           if (typeof body.profileMcpServers === "boolean") patch.profileMcpServers = body.profileMcpServers;
           if (typeof body.label === "string") patch.label = body.label.trim();
           if ("home" in body) {
+            if (current.kind === "rovo" && body.home) {
+              return json({ error: "Rovo CLI does not support a custom home" }, { status: 400, headers: corsHeaders(req) });
+            }
             if (body.home == null || body.home === "") patch.home = null;
             else if (typeof body.home === "string" && path.isAbsolute(body.home)) {
               const norm = validateHarnessPath(body.home, "home");
@@ -5544,7 +5569,7 @@ export function startApiServer(
               }
               rawEnv[k] = v;
             }
-            const envNorm = validateHarnessEnv(rawEnv);
+            const envNorm = validateHarnessEnv(rawEnv, current.kind);
             if ("error" in envNorm) return json({ error: envNorm.error }, { status: 400, headers: corsHeaders(req) });
             const envRefusal = await gateHarnessEnvPaths(req, envNorm.env);
             if (envRefusal) return envRefusal;
@@ -5806,15 +5831,20 @@ export function startApiServer(
           if (typeof opencodeServer === "object") {
             return json({ error: opencodeServer.error }, { status: 400, headers: corsHeaders(req) });
           }
+          const picks = {
+            model,
+            effort: agentProfileOptionalField(body.effort),
+            mode: agentProfileOptionalField(body.mode),
+            speed: speedInput.speed ?? "off",
+            maxMode: body.maxMode === true,
+          } satisfies AgentProfilePatch;
+          const pickError = rovoProfileError(harness, picks);
+          if (pickError) return json({ error: pickError }, { status: 400, headers: corsHeaders(req) });
           try {
             const created = await agentProfiles.insert({
               name,
               harness: harness.id,
-              model,
-              effort: agentProfileOptionalField(body.effort),
-              mode: agentProfileOptionalField(body.mode),
-              speed: speedInput.speed ?? "off",
-              maxMode: body.maxMode === true,
+              ...picks,
               ...(opencodeServer !== undefined ? { opencodeServer } : {}),
               instructions,
               skills,
@@ -5863,16 +5893,13 @@ export function startApiServer(
           const nameError = agentProfileNameError(name);
           if (nameError) return bad(nameError);
 
-          let harnessId = source.harness;
-          if ("harness" in body) {
-            const harnessRef = typeof body.harness === "string" ? body.harness.trim() : "";
-            if (!harnessRef) return bad("harness required");
-            const harness = await harnesses.getByIdOrKind(harnessRef);
-            if (!harness) return bad(`unknown harness "${harnessRef}"`);
-            harnessId = harness.id;
-          }
-
-          const model = "model" in body ? (typeof body.model === "string" ? body.model.trim() : "") : source.model;
+          const harnessRef = "harness" in body ? (typeof body.harness === "string" ? body.harness.trim() : "") : source.harness;
+          if (!harnessRef) return bad("harness required");
+          const harness = await harnesses.getByIdOrKind(harnessRef);
+          if (!harness && "harness" in body) return bad(`unknown harness "${harnessRef}"`);
+          const harnessId = harness?.id ?? source.harness;
+          const inherited = await rovoProfileReset(source.harness, harness) ?? source;
+          const model = "model" in body ? (typeof body.model === "string" ? body.model.trim() : "") : inherited.model;
           const modelError = agentProfileModelError(model);
           if (modelError) return bad(modelError);
 
@@ -5895,6 +5922,19 @@ export function startApiServer(
             skills = parsedSkills.skills;
           }
 
+          const picks = {
+            model,
+            effort: "effort" in body ? agentProfileOptionalField(body.effort) : inherited.effort,
+            mode: "mode" in body
+              ? agentProfileOptionalField(body.mode)
+              : await modeAfterHarnessMove(inherited.mode, source.harness, harnessId) ?? inherited.mode,
+            speed: speedInput.speed ?? inherited.speed,
+            maxMode: "maxMode" in body ? body.maxMode === true : inherited.maxMode,
+            opencodeServer: opencodeServer ?? inherited.opencodeServer,
+          };
+          const pickError = rovoProfileError(harness, picks);
+          if (pickError) return bad(pickError);
+
           // Each copied worktree task resolves a git ref inside createTask.
           // A profile with many of those can outlast Bun's 255s idle ceiling,
           // which would kill the handler after the profile row already exists.
@@ -5908,15 +5948,7 @@ export function startApiServer(
               {
                 name,
                 harness: harnessId,
-                model,
-                effort: "effort" in body ? agentProfileOptionalField(body.effort) : source.effort,
-                mode: "mode" in body
-                  ? agentProfileOptionalField(body.mode)
-                  // A copy onto another account follows the PATCH rule.
-                  : await modeAfterHarnessMove(source.mode, source.harness, harnessId) ?? source.mode,
-                speed: speedInput.speed ?? source.speed,
-                maxMode: "maxMode" in body ? body.maxMode === true : source.maxMode,
-                opencodeServer: opencodeServer ?? source.opencodeServer,
+                ...picks,
                 instructions,
                 skills,
               },
@@ -5957,7 +5989,8 @@ export function startApiServer(
             return json({ error: "invalid body" }, { status: 400, headers: corsHeaders(req) });
           }
           const body = raw as Record<string, unknown>;
-          const patch: AgentProfilePatch = {};
+          let patch: AgentProfilePatch = {};
+          let targetHarness: Harness | null = null;
 
           if ("name" in body) {
             const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -5968,11 +6001,11 @@ export function startApiServer(
           if ("harness" in body) {
             const harnessRef = typeof body.harness === "string" ? body.harness.trim() : "";
             if (!harnessRef) return json({ error: "harness required" }, { status: 400, headers: corsHeaders(req) });
-            const harness = await harnesses.getByIdOrKind(harnessRef);
-            if (!harness) {
+            targetHarness = await harnesses.getByIdOrKind(harnessRef);
+            if (!targetHarness) {
               return json({ error: `unknown harness "${harnessRef}"` }, { status: 400, headers: corsHeaders(req) });
             }
-            patch.harness = harness.id;
+            patch.harness = targetHarness.id;
           }
           if ("model" in body) {
             const model = typeof body.model === "string" ? body.model.trim() : "";
@@ -5997,7 +6030,14 @@ export function startApiServer(
           }
           if (speedInput.speed !== undefined) patch.speed = speedInput.speed;
           if ("maxMode" in body) patch.maxMode = body.maxMode === true;
-          if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
+          const editingPicks = "model" in patch || "mode" in patch || "effort" in patch || "speed" in patch || "maxMode" in patch;
+          if (!targetHarness && editingPicks) targetHarness = await harnesses.getByIdOrKind(current.harness);
+          const pickError = rovoProfileError(targetHarness, patch);
+          if (pickError) return json({ error: pickError }, { status: 400, headers: corsHeaders(req) });
+          const defaults = await rovoProfileReset(current.harness, targetHarness);
+          if (defaults) {
+            patch = { ...defaults, ...patch };
+          } else if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
             const mode = await modeAfterHarnessMove(current.mode, current.harness, patch.harness);
             if (mode) patch.mode = mode;
           }
@@ -6542,6 +6582,7 @@ export function startApiServer(
               "cursor": getDiscoveredModels("cursor"),
               "gemini": getDiscoveredModels("gemini"),
               "antigravity": getDiscoveredModels("antigravity"),
+              "rovo": getDiscoveredModels("rovo"),
               "fx": getDiscoveredModels("fx"),
               "opencode": getDiscoveredModels("opencode"),
               "copilot": getDiscoveredModels("copilot"),
@@ -6579,6 +6620,7 @@ export function startApiServer(
               "cursor": getDiscoveredModels("cursor"),
               "gemini": getDiscoveredModels("gemini"),
               "antigravity": getDiscoveredModels("antigravity"),
+              "rovo": getDiscoveredModels("rovo"),
               "fx": getDiscoveredModels("fx"),
               "opencode": getDiscoveredModels("opencode"),
               "copilot": getDiscoveredModels("copilot"),

@@ -58,6 +58,7 @@ import { claudeConfigDirFor, claudeConfigDirOverrideFor, claudeRootFor, ROOT_ENV
 import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
 import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-events.ts";
 import { spawnCopilotOnHost } from "./copilot-exec.ts";
+import { spawnRovoOnHost } from "./rovo-acp.ts";
 import { spawnOpencodeOnHost } from "./opencode-run.ts";
 import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
 import { deliveredHook, hostIdHook, markLaunchDelivered, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
@@ -359,6 +360,10 @@ export function resolveBin(harness: Harness): string {
       fallback = "cursor-agent";
       override = process.env.AGETOR_CURSOR_BIN;
       break;
+    case "rovo":
+      fallback = "rovo";
+      override = process.env.AGETOR_ROVO_BIN;
+      break;
     case "gemini":
       fallback = "gemini";
       override = process.env.AGETOR_GEMINI_BIN;
@@ -444,6 +449,9 @@ export function harnessEnv(harness: Harness): Record<string, string> {
       // the primary's, so no second, invisible home has to be maintained.
       // Docs: docs/architecture/harness-stacks.md, harness-codex.md.
       env.CODEX_HOME = path.join(harness.home, ".codex");
+    } else if (harness.kind === "rovo") {
+      // Rovo's launcher also locates its executable under HOME. There
+      // is no account-home override (the server rejects a custom home).
     } else if (harness.kind === "cursor") {
       env.HOME = harness.home;
     } else if (harness.kind === "fx") {
@@ -499,6 +507,7 @@ export function harnessEnv(harness: Harness): Record<string, string> {
   // read the same root they do.
   for (const [k, v] of Object.entries(harness.env ?? {})) {
     if (ROOT_ENV_KEYS.includes(k) && v.trim() === "") continue;
+    if (harness.kind === "rovo" && k === "HOME") continue;
     env[k] = v;
   }
   // Copilot: resolve the home the same way every spawn does (`copilotHome`
@@ -731,6 +740,17 @@ export function buildCommand(
     }
 
     return { cmd: args, env: Object.keys(env).length ? env : undefined };
+  }
+
+  if (harness.kind === "rovo") {
+    // The model belongs to the CLI. The prompt and resume id travel over ACP.
+    if (harness.home || harness.env?.HOME?.trim()) throw new Error("Rovo CLI does not support a custom home");
+    if (opts.model && opts.model !== DEFAULT_MODEL.rovo) throw new Error("Rovo CLI uses its configured model");
+    if (opts.mode && opts.mode !== defaultModeFor("rovo")) throw new Error("Rovo CLI supports Ask mode only");
+    const extra = (process.env.AGETOR_ROVO_ARGS ?? "").split(/\s+/).filter(Boolean);
+    // A launcher update prompt would corrupt the ACP stream.
+    env.ROVO_UPGRADE_MODE = "off";
+    return { cmd: [bin, "acp", ...extra], env };
   }
 
   if (harness.kind === "cursor") {
@@ -4580,6 +4600,7 @@ function isFakeOneshotDriver(kind: AgentKind): boolean {
     case "copilot": return process.env.AGETOR_COPILOT_DRIVER === "fake";
     case "opencode": return process.env.AGETOR_OPENCODE_DRIVER === "fake";
     case "cursor": return process.env.AGETOR_CURSOR_DRIVER === "fake";
+    case "rovo": return process.env.AGETOR_ROVO_DRIVER === "fake";
     case "fx": return process.env.AGETOR_FX_DRIVER === "fake";
     case "antigravity": return process.env.AGETOR_ANTIGRAVITY_DRIVER === "fake";
     default: return false;
@@ -4779,6 +4800,24 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // An agent host, not a terminal, runs this task (T60): the first prompt is already saved in `queued_inputs` (P20)
     // and `args.trustGrant` is the proof that every folder of the run is trusted (§7.3).
     return await spawnClaudeOnHost({ args, built, sessionId, resume: resume.resume });
+  }
+
+  if (harness.kind === "rovo") {
+    const built = buildCommand(harness, prompt, opts);
+    if (isFakeOneshotDriver("rovo")) {
+      onSessionId?.(opts.resumeSessionId ?? `fake-rovo-session-${taskId}`);
+      return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: "ask", cwd });
+    }
+    return await spawnAcpOnHost(args, null, (m) => spawnRovoOnHost({
+      dataDir, taskId, runId, cwd,
+      argv: built.cmd,
+      env: hostAgentEnv(built.env),
+      firstMsg: m.messageId,
+      promptText: prompt,
+      resumeSessionId: opts.resumeSessionId ?? null,
+      onChunk,
+      onSessionId,
+    }));
   }
 
   if (harness.kind === "cursor") {

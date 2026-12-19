@@ -200,7 +200,7 @@ function resolveTemplate(t: HarnessTemplate, dataDir: string): HarnessTemplate {
  * kind's env var accurately — codex sets HOME+CODEX_HOME, cursor sets a
  * plain HOME with no dedicated var, gemini sets its own GEMINI_CLI_HOME.
  */
-const HARNESS_HOME_COPY: Record<AgentKind, { label: string; slug: string; help: string }> = {
+const HARNESS_HOME_COPY: Record<Exclude<AgentKind, "rovo">, { label: string; slug: string; help: string }> = {
   "claude-code": {
     label: "CLAUDE_CONFIG_DIR override (absolute path; optional)",
     slug: "claude-2",
@@ -1761,7 +1761,8 @@ function Editor({
       setLocalError("label is required");
       return;
     }
-    const homeTrim = home.trim();
+    // Changing kind can leave another CLI's suggested home in the form.
+    const homeTrim = kind === "rovo" ? "" : home.trim();
     const homeAbs = expandTilde(homeTrim || null, homeDir);
     if (homeAbs && !homeAbs.startsWith("/")) {
       setLocalError("HOME must be an absolute path (use `/...` or `~/...`)");
@@ -1807,8 +1808,8 @@ function Editor({
       </div>
       <div className="space-y-1">
         <label className="text-xs text-muted-foreground">Harness type</label>
-        <div className="grid grid-cols-3 gap-1 sm:grid-cols-8">
-          {(["claude-code", "codex", "cursor", "gemini", "antigravity", "fx", "opencode", "copilot"] as AgentKind[]).map((k) => {
+        <div className="grid grid-cols-3 gap-1">
+          {(["claude-code", "codex", "cursor", "gemini", "antigravity", "fx", "opencode", "copilot", "rovo"] as AgentKind[]).map((k) => {
             const experimental = isExperimentalKind(k);
             return (
               <Button
@@ -1831,26 +1832,32 @@ function Editor({
           })}
         </div>
       </div>
-      <div className="space-y-1">
-        <label className="text-xs text-muted-foreground">
-          {HARNESS_HOME_COPY[kind].label}
-        </label>
-        <Input
-          {...IDENTIFIER_INPUT_PROPS}
-          value={home}
-          onChange={(e) => setHome(e.target.value)}
-          disabled={busy}
-          placeholder={
-            dataDir
-              ? abbreviateHome(`${dataDir}/harnesses/${HARNESS_HOME_COPY[kind].slug}`, homeDir)
-              : "~/.agetor/harnesses/claude-2"
-          }
-        />
+      {kind === "rovo" ? (
         <p className="text-[11px] leading-snug text-muted-foreground">
-          {HARNESS_HOME_COPY[kind].help}
-          {" "}Leave empty to share the default account.
+          Rovo uses the default CLI account. Sign in with <code>rovo login</code>.
         </p>
-      </div>
+      ) : (
+        <div className="space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {HARNESS_HOME_COPY[kind].label}
+          </label>
+          <Input
+            {...IDENTIFIER_INPUT_PROPS}
+            value={home}
+            onChange={(e) => setHome(e.target.value)}
+            disabled={busy}
+            placeholder={
+              dataDir
+                ? abbreviateHome(`${dataDir}/harnesses/${HARNESS_HOME_COPY[kind].slug}`, homeDir)
+                : "~/.agetor/harnesses/claude-2"
+            }
+          />
+          <p className="text-[11px] leading-snug text-muted-foreground">
+            {HARNESS_HOME_COPY[kind].help}
+            {" "}Leave empty to share the default account.
+          </p>
+        </div>
+      )}
       <div className="space-y-1">
         <label className="text-xs text-muted-foreground">Bin override (absolute path; optional)</label>
         <Input
@@ -1858,7 +1865,7 @@ function Editor({
           value={bin}
           onChange={(e) => setBin(e.target.value)}
           disabled={busy}
-          placeholder="/opt/homebrew/bin/claude"
+          placeholder={kind === "rovo" ? "/usr/local/bin/rovo" : "/opt/homebrew/bin/claude"}
         />
       </div>
       {kind === "antigravity" && (

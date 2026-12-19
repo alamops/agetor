@@ -22,7 +22,7 @@ const source: LaunchSource = {
   harnesses,
   agents: [],
   stacks: [],
-  agentModels: { "claude-code": [], codex: [], cursor: [], gemini: [], antigravity: [], fx: [], opencode: [], copilot: [] },
+  agentModels: { "claude-code": [], codex: [], cursor: [], gemini: [], antigravity: [], fx: [], opencode: [], copilot: [], rovo: [] },
   harnessModels: {},
   refreshModels: async () => {},
 };

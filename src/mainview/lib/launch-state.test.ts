@@ -161,6 +161,13 @@ describe("submitPicks (B1)", () => {
 });
 
 describe("primary mode", () => {
+  test("Rovo starts in Ask and cannot switch to Plan", () => {
+    const { cache } = seedPickCache(initialPickCache(), { "lastMode:rovo": "plan" });
+    expect(cache.rovo.mode).toBe("ask");
+    expect(primaryModeOf("rovo", cache.rovo.mode)).toBe("code");
+    expect(modeForPrimary("rovo", "ask", "plan")).toBeNull();
+  });
+
   test("Plan is the kind's plan mode; every other id is Code", () => {
     for (const k of LAUNCH_KINDS) {
       expect(primaryModeOf(k, CODE_PLAN_MODE[k].plan)).toBe("plan");

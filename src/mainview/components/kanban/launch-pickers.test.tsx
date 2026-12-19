@@ -50,6 +50,17 @@ describe("HarnessPicker", () => {
 });
 
 describe("ModeControl", () => {
+  test("Rovo shows its only approval mode without offering Plan", () => {
+    const html = renderToStaticMarkup(
+      <ModeControl kind="rovo" mode="ask" primary="code" onModeChange={() => {}} />,
+    );
+    expect(html).toContain('data-mode="ask"');
+    expect(html).toContain("Ask");
+    expect(html).toContain("Tools already allowed by your Rovo settings can run without a prompt");
+    expect(html).not.toContain("launch-mode-plan");
+    expect(html).not.toContain('role="radiogroup"');
+  });
+
   test("renders a Code | Plan radiogroup exposing the exact mode", () => {
     const html = renderToStaticMarkup(
       <ModeControl kind="claude-code" mode="acceptEdits" primary="code" onModeChange={() => {}} />,

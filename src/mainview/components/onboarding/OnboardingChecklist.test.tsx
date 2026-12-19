@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AGENT_STARTERS, OnboardingChecklist } from "./OnboardingChecklist.tsx";
+import { AGENT_STARTERS, LOGIN_COMMAND, OnboardingChecklist } from "./OnboardingChecklist.tsx";
 import { WelcomeDialog } from "./WelcomeDialog.tsx";
 import { ONBOARDING_STEP_IDS, type OnboardingStepId } from "../../lib/onboarding.ts";
 import type { HarnessStatus } from "../../../shared/types.ts";
@@ -54,6 +54,19 @@ function render(over: Partial<Parameters<typeof OnboardingChecklist>[0]> = {}) {
 }
 
 describe("OnboardingChecklist (setup guide)", () => {
+  test("Rovo sign-in uses the standalone CLI", () => {
+    expect(LOGIN_COMMAND.rovo).toBe("rovo login");
+  });
+
+  test("Rovo installation instructions open as a link, never as a shell command", () => {
+    const installHint = "https://community.atlassian.com/rovo";
+    const html = render({
+      statuses: [status({ harnessId: "rovo", kind: "rovo", available: false, installHint })],
+    });
+    expect(html).toContain(`href="${installHint}"`);
+    expect(html).toContain("Installation instructions");
+  });
+
   test("the full guide lists every step under its group and opens on the first one not done", () => {
     const html = render({ steps: steps({ harness: true }) });
     for (const id of ONBOARDING_STEP_IDS) expect(html).toContain(`data-testid="onboarding-step-${id}"`);

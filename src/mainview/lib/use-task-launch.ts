@@ -295,7 +295,7 @@ export function useTaskLaunch(
   const [fetchedStacks, setFetchedStacks] = useState<HarnessStack[]>([]);
   const [fetchedAgents, setFetchedAgents] = useState<AgentStatus[]>([]);
   const [fetchedAgentModels, setFetchedAgentModels] = useState<AgentModelMap>({
-    "claude-code": [], codex: [], cursor: [], gemini: [], antigravity: [], fx: [], opencode: [], copilot: [],
+    "claude-code": [], codex: [], cursor: [], gemini: [], antigravity: [], fx: [], opencode: [], copilot: [], rovo: [],
   });
   const [fetchedHarnessModels, setFetchedHarnessModels] = useState<Record<string, DiscoveredModel[]>>({});
   const harnesses = source ? source.harnesses : fetchedHarnesses;

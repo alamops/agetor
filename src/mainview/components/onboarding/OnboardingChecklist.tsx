@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
+import { ExternalLink } from "@/components/kanban/md-components";
 import { cn } from "@/lib/utils";
 import {
   harnessReadiness,
@@ -102,6 +103,7 @@ export const LOGIN_COMMAND: Partial<Record<AgentKind, string>> = {
   fx: "fx login",
   opencode: "opencode auth login",
   copilot: "copilot login",
+  rovo: "rovo login",
 };
 
 /** Starting points for a first agent. The user sees and edits both fields
@@ -290,7 +292,11 @@ function HarnessDetail({
         )}
         {readiness === "missing" && s.installHint && (
           <div className="pl-6">
-            <CommandLine command={s.installHint} />
+            {s.installHint.startsWith("https://") ? (
+              <ExternalLink href={s.installHint}>Installation instructions</ExternalLink>
+            ) : (
+              <CommandLine command={s.installHint} />
+            )}
           </div>
         )}
         {readiness === "ready" && s.loggedIn === null && s.authHelp && (

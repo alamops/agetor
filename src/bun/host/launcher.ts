@@ -32,7 +32,7 @@ import { forEachHostRecord } from "./log.ts";
 import { scrubHostEnv } from "./host-env.ts";
 import { ensureHostsDir, hostPaths, hostsDir, newHostId } from "./paths.ts";
 import { type ProcessTable } from "./process-tree.ts";
-import type { AcpAutoReply, ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";
+import type { ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";
 import { HostRuntimeCopyError, hostRuntimeDirName, pruneHostRuntimes, prepareHostRuntime, prepareHostScript, runtimeDiscriminator, type PruneResult, type RuntimeCopyFs } from "./runtime-copy.ts";
 import { endHostLeftovers, findHostsOfTask, hostLiveness } from "./registry.ts";
 
@@ -83,7 +83,7 @@ export interface LaunchHostOptions {
   first?: { msg: string; text: string; typed?: boolean };
   /** Frozen launch options with a version; no secrets. */
   driver: unknown;
-  acp?: { autoReply: AcpAutoReply; redact: string[] };
+  acp?: HostLaunch["acp"];
   claude?: ClaudeLaunch;
   /** `null`: the host never idles out. `claude-sdk` passes 30 s. */
   idleMs: number | null;

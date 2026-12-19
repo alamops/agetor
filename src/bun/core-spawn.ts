@@ -190,7 +190,7 @@ function spawnError(
 }
 
 /** The command name each agent CLI is installed under. */
-const AGENT_CLI_NAMES = new Set(["claude", "codex", "cursor-agent", "gemini", "fx", "agy", "opencode", "copilot"]);
+const AGENT_CLI_NAMES = new Set(["claude", "codex", "cursor-agent", "gemini", "fx", "agy", "opencode", "copilot", "rovo"]);
 
 /**
  * Where a test's own stand-ins live: this process's temp folder, read when the CLI is started (N44: `/tmp` as a whole is

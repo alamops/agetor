@@ -31,7 +31,7 @@ const PRELOAD = readFileSync(path.resolve(import.meta.dir, "../test-preload.ts")
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("src/test-preload.ts pins", () => {
   // Every harness kind has one: a file that pins no binary of its own must not reach an installed, signed-in CLI (S60).
-  for (const kind of ["CLAUDE", "CODEX", "CURSOR", "GEMINI", "FX", "COPILOT", "OPENCODE", "ANTIGRAVITY"]) {
+  for (const kind of ["CLAUDE", "CODEX", "CURSOR", "GEMINI", "FX", "COPILOT", "OPENCODE", "ANTIGRAVITY", "ROVO"]) {
     const name = `AGETOR_${kind}_BIN`;
     test.skipIf(AGETOR_WINDOWS_SKIP)(`${name} defaults to a path that cannot exist`, () => {
       const m = PRELOAD.match(new RegExp(`^process\\.env\\.${name} \\?\\?= "(/nonexistent/[^"]+)";$`, "m"));

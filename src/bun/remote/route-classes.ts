@@ -34,7 +34,7 @@ export interface ClassifyLookups {
    * (its id is the one `trustCardId(runId)` derives); absent counts as false, so a lookup that cannot tell never opens the "Trust" rows.
    */
   tmuxPrompt(id: string): Promise<{ taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; trustCard?: boolean } | null>;
-  fxPermission(id: string): Promise<{ taskId: string; harness: "fx" | "opencode" | "antigravity"; options: Array<{ optionId: string; kind?: string }> } | null>;
+  fxPermission(id: string): Promise<{ taskId: string; harness: "fx" | "opencode" | "antigravity" | "rovo"; options: Array<{ optionId: string; kind?: string }> } | null>;
   /** The task a run belongs to. */
   runTask(runId: string): Promise<string | null>;
   /** The task a pending ask-questions card belongs to (null when the card is gone: a bare Skip then still just removes nothing). */

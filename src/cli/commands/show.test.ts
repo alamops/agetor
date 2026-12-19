@@ -231,6 +231,7 @@ test("harnessNoticeLines: one escaped line per notice, none when absent", async 
   expect(harnessNoticeLines("codex", {})).toEqual([]);
   expect(harnessNoticeLines("codex", undefined)).toEqual([]);
   expect(harnessShellLoginHint("opencode", "opencode")).toBe("run opencode auth login to authenticate");
+  expect(harnessShellLoginHint("rovo", "rovo")).toBe("run rovo login to authenticate");
   expect(harnessShellLoginHint("claude-code", "claude")).toBe("run claude /login to authenticate");
   expect(harnessShellLoginHint("gemini", "gemini")).toBe("log in to gemini here");
 });

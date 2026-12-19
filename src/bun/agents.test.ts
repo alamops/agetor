@@ -2790,7 +2790,8 @@ test.each(AGENTS)("AGENT_OPTIONS[%s] has unique ids and no 'default' placeholder
   expect(modeIds).not.toContain("default");
 
   const effortIds = efforts.map((m) => m.id);
-  expect(effortIds.length).toBeGreaterThan(0);
+  if (agent === "rovo") expect(effortIds).toEqual([]);
+  else expect(effortIds.length).toBeGreaterThan(0);
   expect(new Set(effortIds).size).toBe(effortIds.length);
   expect(effortIds).not.toContain("default");
 });
@@ -3674,6 +3675,7 @@ test("every kind: only claude and codex argv gain the server's flags, only fx's 
     antigravity: antigravityDefaults,
     copilot: { mode: "auto", model: "gpt-5", runId: "run-1", sessionId: "sess-1" },
     opencode: opencodeDefaults,
+    rovo: { mode: "ask", model: "auto" },
   };
   const full = { ...MCP, claudeConfigPath: "/d/pipeline-mcp.step-1.claude.json", envFile: "/d/pipeline-mcp.step-1.codex.env" };
   const flags: Partial<Record<AgentKind, string[]>> = {
