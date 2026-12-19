@@ -1336,15 +1336,23 @@ function apiError(body: unknown, status: number, statusText: string): string {
     : `${status} ${statusText}`;
 }
 
-/** Enriches a plain 404 with an actionable pointer to Settings. GitHub answers
+/** Enriches a 401 or a plain 404 with an actionable pointer to Settings. GitHub answers
  *  404 — not 403 — for a private repo the caller can't see, so an unadorned
  *  passthrough of `message` reads as "this repo doesn't exist" even when it's
  *  just an auth gap. Any other status is returned unchanged. Pure — the
  *  `hadToken` flag (was a request even attempted with a token?) picks between
  *  "add a token" and "the token you have doesn't work here". */
 function privateRepoHint(status: number, message: string, repo: GitHubRepo, hadToken: boolean): string {
-  if (status !== 404) return message;
   const host = repo.remoteHost || "github.com";
+  // 401 ("Bad credentials", "Requires authentication") is always a credential
+  // problem: a stored token that was revoked or expired, or none at all. It
+  // carries the same Settings marker so the webview offers its fix flow.
+  if (status === 401) {
+    return hadToken
+      ? `GitHub rejected the token for ${host} (${message}) — it may have expired or been revoked; replace it in Settings → ${GIT_HOST_TOKENS_SECTION}`
+      : `GitHub requires authentication (${message}) — add a token for ${host} in Settings → ${GIT_HOST_TOKENS_SECTION}`;
+  }
+  if (status !== 404) return message;
   const base = `${repo.owner}/${repo.name} was not found on GitHub — if the repo is private, add a token for ${host} in Settings → ${GIT_HOST_TOKENS_SECTION}`;
   return hadToken
     ? `${base} (the configured token cannot access it — check it belongs to the right account)`

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CredentialFixButton } from "@/components/git-credentials/GitCredentialsFix";
 import { toast } from "sonner";
 import { ExternalLink as ExternalLinkIcon, GitPullRequest, Loader2, TriangleAlert } from "lucide-react";
 import { api } from "@/lib/api";
@@ -123,7 +124,7 @@ function ResultLine({ result, slug }: { result: PrRowResult; slug: string }) {
     case "failed":
       return (
         <p className="text-xs text-danger" data-testid={testId}>
-          Failed: {result.error}
+          Failed: {result.error} <CredentialFixButton error={result.error} />
         </p>
       );
     case "skipped":
@@ -173,7 +174,7 @@ export function CreatePrsDialogView(props: CreatePrsDialogViewProps) {
         )}
         {phase === "error" && (
           <p className="text-sm text-danger" data-testid="create-prs-error">
-            {error ?? "Couldn't plan the pull requests."}
+            {error ?? "Couldn't plan the pull requests."} <CredentialFixButton error={error} />
           </p>
         )}
         {phase === "ready" && rows.length === 0 && (
@@ -260,7 +261,7 @@ export function CreatePrsDialogView(props: CreatePrsDialogViewProps) {
                   )}
                   {row.baseError && !row.disabledReason && (
                     <p className="mt-1.5 flex items-center gap-1 text-xs text-danger" data-testid={`create-prs-base-error-${slug}`}>
-                      <TriangleAlert className="size-3" /> {row.baseError}
+                      <TriangleAlert className="size-3" /> {row.baseError} <CredentialFixButton error={row.baseError} />
                     </p>
                   )}
                   {row.hints.map((hint) => (

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CredentialFixButton } from "@/components/git-credentials/GitCredentialsFix";
 import { AlertCircle, AlertTriangle, Bot, Info, Loader2 } from "lucide-react";
 import { Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
@@ -371,7 +372,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
 
           {!loading && error && (
             <div className="flex items-center justify-center gap-2 py-8 text-sm text-danger">
-              <AlertCircle className="size-4" /> {error}
+              <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
             </div>
           )}
 

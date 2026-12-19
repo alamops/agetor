@@ -80,7 +80,9 @@ import { cn } from "@/lib/utils";
 import { toRows, type DiffRow } from "@/lib/diff-rows";
 import { mergeabilityView, type MergeTone } from "@/lib/mergeability";
 import { isMergedPull, mergedPullReplacement } from "@/lib/pull-merged";
-import { isCredentialError } from "@/lib/credential-error";
+import { classifyCredentialError, type CredentialErrorInfo } from "@/lib/credential-error";
+import { PROVIDER_LABEL, providerForHost } from "@/lib/git-credentials-fix";
+import { CredentialFixButton, GitCredentialsProvider, type GitCredentialsScope } from "@/components/git-credentials/GitCredentialsFix";
 import { pullLineCommentRangeLabel } from "../../../shared/pr-reviews.ts";
 import { applyReviewDecision, reviewStateBadge, reviewSummaryBadge, reviewSummaryDetail } from "@/lib/pr-reviews";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
@@ -163,7 +165,6 @@ import type {
   ProviderCaps,
   TaskDiff,
 } from "../../../shared/types.ts";
-import { GIT_HOST_TOKENS_SECTION } from "../../../shared/types.ts";
 import {
   displayCaps,
   itemProvider,
@@ -634,25 +635,56 @@ function RateLimitBadge({ rateLimit }: { rateLimit: GitHubRateLimit }) {
   );
 }
 
-/** First step of the credential-error panel's one-time-setup list (review
- *  pass on commit 1cb3fa5, finding #1) — names the actual token flavor each
- *  git host expects, since "create a token on your git host" was true but
- *  unhelpfully vague for the two most common hosts. `provider` mirrors the
- *  dialog's own resolved-provider state; "mixed" (aggregate view across
- *  repos on different hosts) and `null` (not yet resolved, or resolution
- *  failed) fall back to the original host-neutral wording since we can't say
- *  which token flavor applies. */
-function credentialSetupStep1(provider: GitProvider | "mixed" | null): string {
-  switch (provider) {
-    case "bitbucket":
-      return "Create an Atlassian API token with scopes at id.atlassian.com — Bitbucket credentials are saved as email:api_token.";
-    case "github":
-      return "Create a personal access token (classic or fine-grained) on github.com.";
-    case "gitlab":
-      return "Create a personal access token with the api scope on gitlab.com (or your self-hosted GitLab instance).";
-    default:
-      return "Create a token on your git host.";
-  }
+/** The list's credential-error panel: what went wrong in one sentence, a
+ *  button that opens the Connect flow (`GitCredentialsFixDialog`), Settings
+ *  as the secondary way, and the raw error folded under Details. */
+function CredentialErrorPanel({
+  error,
+  info,
+  fallbackProvider,
+  onOpenSettings,
+}: {
+  error: string;
+  info: CredentialErrorInfo;
+  fallbackProvider: GitProvider | null;
+  onOpenSettings?: () => void;
+}) {
+  const name = PROVIDER_LABEL[info.provider ?? fallbackProvider ?? providerForHost(info.host) ?? "github"];
+  const rejected = info.reason === "rejected";
+  return (
+    <div
+      role="alert"
+      data-testid="credential-error-panel"
+      className="m-4 flex flex-col items-center gap-3 rounded-lg border border-warning/40 bg-warning/5 px-6 py-8 text-center"
+    >
+      <span className="flex size-10 items-center justify-center rounded-full bg-warning/15 text-warning">
+        <KeyRound className="size-5" />
+      </span>
+      <div className="space-y-1">
+        <div className="text-sm font-medium text-foreground">
+          {rejected ? `${name} refused the saved token` : `Connect ${name} to see this repository`}
+        </div>
+        <p className="mx-auto max-w-md text-xs leading-relaxed text-muted-foreground">
+          {rejected
+            ? `It may have expired, been revoked, or be missing a permission. Making a new one takes about a minute.`
+            : `The repository is private, or ${name} wants you signed in. Agetor opens ${name} with the right permissions ticked, and you paste the token back here. It takes about a minute.`}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <CredentialFixButton error={error} variant="button" label={rejected ? "Replace token" : `Connect ${name}`} />
+        {onOpenSettings && (
+          <Button size="sm" variant="ghost" onClick={onOpenSettings}>
+            <Settings className="size-3.5" />
+            Open Settings
+          </Button>
+        )}
+      </div>
+      <details className="max-w-md text-2xs text-muted-foreground">
+        <summary className="cursor-pointer select-none hover:text-foreground">Details</summary>
+        <p className="mt-1 break-words text-left">{error}</p>
+      </details>
+    </div>
+  );
 }
 
 export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, itemDetailPrefill, onClose, onOpenSettings, onOpenPipelines, onOpenSettingsAgents }: Props) {
@@ -3683,6 +3715,19 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     openRowFromKeyboard(items[next]!);
   };
 
+  // What a "Fix access" control beside any credential error in this dialog
+  // checks a saved token against, and what it reloads once one works
+  // (docs/architecture/git-workspace.md#credential-errors).
+  const credentialError = classifyCredentialError(error);
+  const credentialScope: GitCredentialsScope = {
+    path: isAggregate ? null : projectPath,
+    provider: provider === "mixed" ? null : provider,
+    onFixed: () => {
+      setError(null);
+      void load({ requestId: ++requestSeq.current });
+    },
+  };
+
   return (
     <Dialog
       open={open}
@@ -3701,6 +3746,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       className="flex h-[92vh] w-[96vw] max-w-[1680px] flex-col overflow-hidden p-0"
     >
       <div ref={dialogScope.ref} className="contents">
+      <GitCredentialsProvider value={credentialScope}>
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
@@ -4252,43 +4298,20 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
               </div>
             )}
 
-            {/* Credential errors are enriched server-side with the marker phrase
-                `Settings → ${GIT_HOST_TOKENS_SECTION}` (github.ts's
-                `privateRepoHint`, gitlab.ts's `authHint`, bitbucket.ts's
-                `bitbucketAccessHint`/`bitbucketViewerAccessHint`) — detecting it
-                via the shared `isCredentialError` helper (rather than a status
-                code we don't have at this layer) is what lets us swap the bare
-                error row for an actionable explainer, while every other
-                list-load failure keeps the plain row below. */}
+            {/* A credential error (the adapters' `Settings → Git host tokens`
+                hints, a "<Provider> authentication required" refusal, GitHub's
+                "Bad credentials"; `classifyCredentialError`) gets a panel whose
+                main button opens the Connect flow in place, so the user fixes
+                it without leaving the dialog; every other list-load failure
+                keeps the plain row below. */}
             {!loading && error && (
-              isCredentialError(error) ? (
-                <div
-                  role="alert"
-                  className="m-4 flex flex-col gap-3 rounded-md border border-warning/40 bg-warning/5 p-4"
-                >
-                  <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                    <KeyRound className="size-4 text-warning" />
-                    Can&apos;t reach this repository
-                  </div>
-                  <p className="text-xs text-muted-foreground">This is usually a missing or invalid credential.</p>
-                  <p className="text-xs text-muted-foreground">{error}</p>
-                  <div className="rounded-md border border-border/50 bg-background/40 p-3">
-                    <div className="mb-1.5 text-2xs font-medium text-muted-foreground">If the repository is private:</div>
-                    <ol className="list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
-                      <li>{credentialSetupStep1(provider)}</li>
-                      <li>In Settings → {GIT_HOST_TOKENS_SECTION}, save it for the host named above.</li>
-                      <li>Reopen this dialog. The Setup guide button inside the Settings section walks through each provider step by step.</li>
-                    </ol>
-                  </div>
-                  {onOpenSettings && (
-                    <div className="flex justify-end">
-                      <Button size="sm" onClick={onOpenSettings}>
-                        <Settings className="mr-2 size-3.5" />
-                        Open Settings
-                      </Button>
-                    </div>
-                  )}
-                </div>
+              credentialError ? (
+                <CredentialErrorPanel
+                  error={error}
+                  info={credentialError}
+                  fallbackProvider={provider === "mixed" ? null : provider}
+                  onOpenSettings={onOpenSettings}
+                />
               ) : (
                 <div className="flex items-center justify-center gap-2 px-4 py-12 text-center text-sm text-danger">
                   <AlertCircle className="size-4 shrink-0" /> {error}
@@ -4565,6 +4588,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         </>
         )}
       </div>
+      </GitCredentialsProvider>
       </div>
     </Dialog>
   );
@@ -4671,6 +4695,7 @@ function PullComposer({
           <span className="inline-flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </span>
         )}
       </div>
@@ -4738,6 +4763,7 @@ function PullComposer({
             <span className="inline-flex items-center gap-1 text-[11px] text-danger">
               <AlertCircle className="size-3.5" />
               {pushError}
+              <CredentialFixButton error={pushError} />
             </span>
           )}
         </div>
@@ -4817,6 +4843,7 @@ function IssueComposer({
           <span className="inline-flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </span>
         )}
       </div>
@@ -4966,6 +4993,7 @@ function LabelManager({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="max-h-56 space-y-1 overflow-y-auto">
@@ -5043,6 +5071,7 @@ function LabelRow({
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </div>
         )}
         <div className="mt-1 flex justify-end gap-2">
@@ -5192,6 +5221,7 @@ function MilestoneManager({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="max-h-56 space-y-1 overflow-y-auto">
@@ -5289,6 +5319,7 @@ function MilestoneRow({
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </div>
         )}
         <div className="mt-1 flex justify-end gap-2">
@@ -5487,6 +5518,7 @@ function ReleasesManager({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="max-h-56 space-y-1 overflow-y-auto">
@@ -5581,6 +5613,7 @@ function ReleaseRow({
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </div>
         )}
         <div className="mt-1 flex justify-end gap-2">
@@ -5734,6 +5767,7 @@ function NotificationsPanel({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="max-h-72 space-y-1 overflow-y-auto">
@@ -5848,6 +5882,7 @@ function NotificationRow({
         <div className="mt-0.5 flex items-center gap-1 pl-3.5 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
     </div>
@@ -5947,6 +5982,7 @@ function ActionsPanel({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="mb-3 max-h-56 space-y-1 overflow-y-auto">
@@ -6044,6 +6080,7 @@ function ActionsPanel({
           <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {dispatchError}
+            <CredentialFixButton error={dispatchError} />
           </div>
         )}
         {dispatchMessage && !dispatchError && (
@@ -6162,6 +6199,7 @@ function WorkflowRunRow({
         <div className="mt-0.5 flex items-center gap-1 pl-0.5 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
     </div>
@@ -6241,6 +6279,7 @@ function ProjectsPanel({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="mb-2">
@@ -6287,6 +6326,7 @@ function ProjectsPanel({
             <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
               <AlertCircle className="size-3.5" />
               {itemsError}
+              <CredentialFixButton error={itemsError} />
             </div>
           )}
           <div className="mb-3 max-h-56 space-y-1 overflow-y-auto">
@@ -6350,6 +6390,7 @@ function ProjectsPanel({
               <div className="flex items-center gap-1 text-[11px] text-danger">
                 <AlertCircle className="size-3.5" />
                 {addError}
+                <CredentialFixButton error={addError} />
               </div>
             )}
           </div>
@@ -6433,6 +6474,7 @@ function ProjectItemRow({
         <div className="mt-0.5 flex items-center gap-1 pl-0.5 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
     </div>
@@ -6555,6 +6597,7 @@ function DiscussionsPanel({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
 
@@ -6602,6 +6645,7 @@ function DiscussionsPanel({
             <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
               <AlertCircle className="size-3.5" />
               {createError}
+              <CredentialFixButton error={createError} />
             </div>
           )}
         </div>
@@ -6724,6 +6768,7 @@ function DiscussionRow({
         <div className="flex items-center gap-1 px-2 pb-1.5 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       {children}
@@ -6775,6 +6820,7 @@ function DiscussionDetailView({
         <div className="flex items-center gap-1 py-2 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       {detail && (
@@ -6824,6 +6870,7 @@ function DiscussionDetailView({
                 <div className="flex items-center gap-1 text-[11px] text-danger">
                   <AlertCircle className="size-3.5" />
                   {commentError}
+                  <CredentialFixButton error={commentError} />
                 </div>
               )}
               <div className="ml-auto">
@@ -6916,6 +6963,7 @@ function DiscussionCommentRow({
         <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
     </div>
@@ -8243,6 +8291,7 @@ function IssueActions({
             <span className="inline-flex items-center gap-1 text-2xs text-danger">
               <AlertCircle className="size-3.5" />
               {error}
+              <CredentialFixButton error={error} />
             </span>
           )}
         </div>
@@ -8502,7 +8551,7 @@ function SubIssues({ path, issueNumber, canPush }: { path: string; issueNumber: 
           {error && (
             <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-danger">
               <span className="flex items-center gap-1">
-                <AlertCircle className="size-3.5" /> {error}
+                <AlertCircle className="size-3.5" /> {error} <CredentialFixButton error={error} />
               </span>
               <Button size="sm" variant="ghost" className="h-6 px-2" onClick={load}>
                 Retry
@@ -8596,6 +8645,7 @@ function ItemEditor({
         <div className="mb-2 flex items-center gap-1 text-[11px] text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       <div className="grid gap-2">
@@ -8708,6 +8758,7 @@ function PullTriage({
           <span className="inline-flex items-center gap-1 text-[11px] text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </span>
         )}
       </div>
@@ -8954,6 +9005,7 @@ function PullActions({
             <span className="inline-flex items-center gap-1 text-[11px] text-danger">
               <AlertCircle className="size-3.5" />
               {error}
+              <CredentialFixButton error={error} />
             </span>
           )}
         </div>
@@ -8964,7 +9016,7 @@ function PullActions({
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-border/50 bg-background/40 px-3 py-2.5">
           {mergeabilityError ? (
             <span className="inline-flex items-center gap-1.5 text-[11px] text-danger">
-              <AlertCircle className="size-3.5" /> {mergeabilityError}
+              <AlertCircle className="size-3.5" /> {mergeabilityError} <CredentialFixButton error={mergeabilityError} />
             </span>
           ) : !mergeability ? (
             // Covers both the initial fetch and the brief window right after
@@ -9395,7 +9447,7 @@ function PullCommits({
           {!loading && error && (
             <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
               <div className="flex items-center gap-2">
-                <AlertCircle className="size-4" /> {error}
+                <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
               </div>
               <Button size="sm" variant="outline" onClick={onRetry}>
                 Retry
@@ -9483,7 +9535,7 @@ function CheckRuns({
       {!loading && error && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
           <div className="flex items-center gap-2">
-            <AlertCircle className="size-4" /> {error}
+            <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
           </div>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -9586,7 +9638,7 @@ function CommitStatus({
       {!loading && error && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
           <div className="flex items-center gap-2">
-            <AlertCircle className="size-4" /> {error}
+            <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
           </div>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -9702,7 +9754,7 @@ function PullDiff({
       {!loading && error && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-8 text-center text-sm text-danger">
           <div className="flex items-center gap-2">
-            <AlertCircle className="size-4" /> {error}
+            <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
           </div>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -9851,7 +9903,7 @@ export function PullReviews({
       {!loading && error && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
           <div className="flex items-center gap-2">
-            <AlertCircle className="size-4" /> {error}
+            <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
           </div>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -10021,7 +10073,7 @@ function ReviewComments({
       {!loading && error && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
           <div className="flex items-center gap-2">
-            <AlertCircle className="size-4" /> {error}
+            <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
           </div>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -10077,6 +10129,7 @@ function ReviewComments({
                   <div className="flex items-center gap-1 border-b border-border/50 px-3 py-1.5 text-[11px] text-danger">
                     <AlertCircle className="size-3.5" />
                     {threadError.msg}
+                    <CredentialFixButton error={threadError.msg} />
                   </div>
                 )}
                 <EditableCommentBody
@@ -10197,7 +10250,7 @@ function Conversation({
       {!loading && error && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-border/60 py-6 text-center text-sm text-danger">
           <div className="flex items-center gap-2">
-            <AlertCircle className="size-4" /> {error}
+            <AlertCircle className="size-4" /> {error} <CredentialFixButton error={error} />
           </div>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -10375,6 +10428,7 @@ function EditableCommentBody({
           <div className="mt-2 flex items-center gap-1 text-xs text-danger">
             <AlertCircle className="size-3.5" />
             {error}
+            <CredentialFixButton error={error} />
           </div>
         )}
         <div className="mt-2 flex justify-end gap-2">
@@ -10446,6 +10500,7 @@ function EditableCommentBody({
         <div className="mt-2 flex items-center gap-1 text-xs text-danger">
           <AlertCircle className="size-3.5" />
           {error}
+          <CredentialFixButton error={error} />
         </div>
       )}
       {canModify && (
@@ -10962,6 +11017,7 @@ function DiffBody({
                     <div className="flex items-center gap-1 text-xs text-danger">
                       <AlertCircle className="size-3.5" />
                       {error}
+                      <CredentialFixButton error={error} />
                     </div>
                   )}
                 </div>

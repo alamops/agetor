@@ -1384,10 +1384,19 @@ test("privateRepoHint uses the repo's own remoteHost (alias), not github.com, in
   expect(msg).toContain("github-work.com");
 });
 
-test("privateRepoHint returns the input message unchanged for non-404 statuses", () => {
+test("privateRepoHint returns the input message unchanged for statuses other than 401 and 404", () => {
   expect(privateRepoHint(500, "Internal Server Error", REPO, false)).toBe("Internal Server Error");
   expect(privateRepoHint(403, "rate limited", REPO, true)).toBe("rate limited");
-  expect(privateRepoHint(401, "bad credentials", REPO, false)).toBe("bad credentials");
+});
+
+test("privateRepoHint on a 401 points at Settings, naming a rejected token when one was sent", () => {
+  const rejected = privateRepoHint(401, "Bad credentials", REPO, true);
+  expect(rejected).toContain("Bad credentials");
+  expect(rejected).toContain("rejected the token");
+  expect(rejected).toContain(`Settings → Git host tokens`);
+  const missing = privateRepoHint(401, "Requires authentication", REPO, false);
+  expect(missing).toContain(`add a token for ${REPO.remoteHost}`);
+  expect(missing).toContain(`Settings → Git host tokens`);
 });
 
 test("parseGitRemote preserves rawHost for a github ssh host alias while canonicalizing host", () => {
