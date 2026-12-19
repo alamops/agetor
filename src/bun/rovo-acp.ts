@@ -70,7 +70,6 @@ export function driveRovo(
   let logOnly = false;
   let sessionId: string | null = null;
   let expected = 1;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let text: { stream: "assistant" | "thinking"; data: string; seq: number } | undefined;
   const started = new Set<string>();
   const completed = new Set<string>();
@@ -112,7 +111,6 @@ export function driveRovo(
   function stop(code: number, error?: string): void {
     if (ended) return;
     ended = true;
-    clearTimeout(timer);
     flush();
     if (error) {
       onChunk("status", error, `${prefix}:status`);
@@ -134,14 +132,6 @@ export function driveRovo(
 
   function request(id: number, method: string, params: object): void {
     expected = id;
-    clearTimeout(timer);
-    // Work and permission prompts have no deadline. Don't start the setup
-    // deadline while the host is still replaying its log.
-    if (method !== "session/prompt") transport.onLive(() => {
-      if (!ended && !logOnly && expected === id) {
-        timer = setTimeout(() => stop(1, `Rovo CLI timed out during ${method}.`), 60_000);
-      }
-    });
     send({ id, method, params });
   }
 
@@ -261,8 +251,8 @@ export function driveRovo(
   });
   transport.start({
     cancel: kill,
-    logOnly() { logOnly = true; clearTimeout(timer); },
-    detached() { ended = true; clearTimeout(timer); },
+    logOnly() { logOnly = true; },
+    detached() { ended = true; },
   });
   return { kill, done, dispose: () => transport.dispose() };
 }

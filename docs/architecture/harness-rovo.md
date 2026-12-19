@@ -17,6 +17,10 @@ model or mode RPC, effort setting, speed tier, Plan workflow, usage probe or sep
 account home. Rovo CLI inherits the current user's home. Neither a harness `home` nor
 a nonblank `env.HOME` override is accepted.
 
+When `agetor profile edit` moves a profile from another kind to a Rovo harness,
+omitted settings reset to `auto` and Ask with effort, speed and Max overrides
+cleared. An incompatible explicit choice leaves the original profile unchanged.
+
 A harness binary override takes precedence over `AGETOR_ROVO_BIN` and then `rovo` on
 PATH. `AGETOR_ROVO_ARGS` adds whitespace-separated arguments after `acp`. Keep
 credentials out of command-line arguments. Status checks and hosted turns set
@@ -25,7 +29,7 @@ Run `rovo upgrade` separately to update the CLI.
 
 For a first run, leave `AGETOR_ROVO_ARGS` unset and use the configuration from
 `rovo login`. With CLI `202612.18.1`, a fresh `--config-file` containing only a
-session storage override answered `initialize` but timed out on `session/new`.
+session storage override answered `initialize`, but `session/new` had not replied after three minutes.
 The normal configuration completed both a new turn and a follow-up.
 
 ## Turns and permissions
@@ -40,9 +44,9 @@ requests in order.
    when the agent advertises `loadSession`. The driver ignores history updates before
    the session reply. A failed load fails the turn so a follow-up cannot silently
    start another conversation.
-3. `session/prompt` starts work. Setup requests have deadlines. Work and permission
-   prompts can wait indefinitely. A follow-up during a live turn waits in the task
-   queue. Stop sends `session/cancel` when a session id is known and ends the host.
+3. `session/prompt` starts work. Setup, work and permission prompts have no
+   deadline. A follow-up during a live turn waits in the task queue. Stop sends
+   `session/cancel` when a session id is known and ends the host.
 
 **Ask** means that Agetor shows each valid `session/request_permission` on the
 shared permission card. The host's auto-reply policy is `none`. Only an explicit
@@ -66,6 +70,8 @@ permissions, authentication and resume failures.
 
 ```sh
 bun test ./src/bun/agents-rovo.test.ts ./src/bun/rovo-acp.test.ts
+bun test ./src/bun/no-time-limits.test.ts
+bun test ./src/bun/agent-profiles-endpoint.test.ts -t Rovo
 bun test ./src/bun/orchestrator-acp-host-rovo.test.ts
 bun test ./src/bun/server-harness-stacks.test.ts -t 'Rovo CLI inherits HOME'
 bun --bun node_modules/.bin/playwright test --project=chromium --workers=1 e2e/rovo-acp.spec.ts

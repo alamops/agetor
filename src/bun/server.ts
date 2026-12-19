@@ -5964,7 +5964,8 @@ export function startApiServer(
             return json({ error: "invalid body" }, { status: 400, headers: corsHeaders(req) });
           }
           const body = raw as Record<string, unknown>;
-          const patch: AgentProfilePatch = {};
+          let patch: AgentProfilePatch = {};
+          let targetHarness: Harness | null = null;
 
           if ("name" in body) {
             const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -5975,11 +5976,11 @@ export function startApiServer(
           if ("harness" in body) {
             const harnessRef = typeof body.harness === "string" ? body.harness.trim() : "";
             if (!harnessRef) return json({ error: "harness required" }, { status: 400, headers: corsHeaders(req) });
-            const harness = await harnesses.getByIdOrKind(harnessRef);
-            if (!harness) {
+            targetHarness = await harnesses.getByIdOrKind(harnessRef);
+            if (!targetHarness) {
               return json({ error: `unknown harness "${harnessRef}"` }, { status: 400, headers: corsHeaders(req) });
             }
-            patch.harness = harness.id;
+            patch.harness = targetHarness.id;
           }
           if ("model" in body) {
             const model = typeof body.model === "string" ? body.model.trim() : "";
@@ -6004,7 +6005,26 @@ export function startApiServer(
           }
           if (speedInput.speed !== undefined) patch.speed = speedInput.speed;
           if ("maxMode" in body) patch.maxMode = body.maxMode === true;
-          if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
+          const editingPicks = "model" in patch || "mode" in patch || "effort" in patch || "speed" in patch || "maxMode" in patch;
+          if (!targetHarness && editingPicks) targetHarness = await harnesses.getByIdOrKind(current.harness);
+          if (targetHarness?.kind === "rovo") {
+            // A sparse CLI edit must not carry another harness's model or mode
+            // into Rovo. Profiles need a concrete model even when tasks use null.
+            const defaults = { ...crossKindPickReset(targetHarness), model: DEFAULT_MODEL.rovo };
+            if (
+              (patch.model !== undefined && patch.model !== defaults.model) ||
+              (patch.mode != null && patch.mode !== defaults.mode) ||
+              patch.effort != null || (patch.speed !== undefined && patch.speed !== defaults.speed) || patch.maxMode
+            ) {
+              return json(
+                { error: "Rovo CLI requires model auto and Ask mode with no effort, speed or Max overrides" },
+                { status: 400, headers: corsHeaders(req) },
+              );
+            }
+            if (targetHarness.id !== current.harness && (await harnesses.getByIdOrKind(current.harness))?.kind !== "rovo") {
+              patch = { ...defaults, ...patch };
+            }
+          } else if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
             const mode = await modeAfterHarnessMove(current.mode, current.harness, patch.harness);
             if (mode) patch.mode = mode;
           }

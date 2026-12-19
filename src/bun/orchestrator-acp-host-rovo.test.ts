@@ -1,7 +1,9 @@
 // POSIX-only suite (executable stdio stubs and a detached host).
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import {
-  AGETOR_WINDOWS_SKIP, KINDS, setupAcpHostSuite, settledRun, startTaskRun, statusLinesOf, waitFor,
+  AGETOR_WINDOWS_SKIP, KINDS, messagesOf, setupAcpHostSuite, settledRun, startTaskRun, statusLinesOf, waitFor,
 } from "./orchestrator-acp-host-test-util.ts";
 
 const { describeKind, arm, newTask, captured, promptsSeen } = await setupAcpHostSuite(async () => (await import("./db.ts")).db);
@@ -9,6 +11,28 @@ const rovo = KINDS.find((k) => k.kind === "rovo")!;
 describeKind("rovo");
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("Rovo CLI ACP", () => {
+  test("immediate and queued turns keep typed @refs while sending the expanded path", async () => {
+    const { sendInput } = await import("./orchestrator.ts");
+    const { tasks } = await import("./db-async.ts");
+    const interactions = await import("./interactions.ts");
+    arm(rovo);
+    const taskId = await newTask("rovo", "first");
+    const file = path.join((await tasks.get(taskId))!.workdir, "ref.txt");
+    writeFileSync(file, "example");
+    const first = await settledRun(await startTaskRun(taskId));
+    const immediate = await sendInput(first.id, "[permission] @ref.txt");
+    if (!immediate.delivered) throw new Error(immediate.reason);
+    const pending = () => interactions.listPendingForTask(taskId).find((r) => r.kind === "fx_permission");
+    await waitFor(() => !!pending());
+    expect((await sendInput(immediate.runId, "follow @ref.txt")).delivered).toBe(true);
+    const turns = (await messagesOf(taskId)).filter((m) => m.source === "turn");
+    expect(turns.map((m) => m.raw)).toEqual(["[permission] @ref.txt", "follow @ref.txt"]);
+    expect(turns[1]!.state).toBe("queued");
+    expect(interactions.answerFxPermission(pending()!.id, { optionId: "reject" })).toBe(true);
+    await waitFor(() => promptsSeen().length === 3);
+    expect(promptsSeen()).toEqual(["first", `[permission] ${file}`, `follow ${file}`]);
+  });
+
   test("load resumes this session without adding its history to the next run", async () => {
     const { sendInput } = await import("./orchestrator.ts");
     const { runs } = await import("./db-async.ts");

@@ -7903,7 +7903,7 @@ function startQueuedTurn(kind: AgentKind, task: Task, line: string, queued: Queu
   switch (kind) {
     case "codex": return spawnCodexTurnNow(task, taskId, line, queued, queued.raw);
     case "cursor":
-    case "rovo": return spawnQueuedAcpTurnNow(task, taskId, line, kind, queued);
+    case "rovo": return spawnQueuedAcpTurnNow(task, taskId, line, queued.raw, kind, queued);
     case "gemini": return spawnGeminiTurnNow(task, taskId, line, queued);
     case "antigravity": return spawnAntigravityTurnNow(task, taskId, line, queued);
     case "opencode": return spawnOpencodeTurnNow(task, taskId, line, queued.echoed, queued);
@@ -10308,7 +10308,7 @@ async function sendInputInner(
         };
   }
   if (kind === "cursor" || kind === "rovo") {
-    const result = await sendQueuedAcpTurn(row.task_id, line, kind, onlyIfIdle);
+    const result = await sendQueuedAcpTurn(row.task_id, line, rawLine, kind, onlyIfIdle);
     if (isIdleOnlyBusy(result)) return idleOnlyBusyResult();
     if (isQueuedAcpTurnMiss(result)) return { delivered: false, reason: result.declined };
     return result
@@ -10772,6 +10772,7 @@ async function spawnCodexTurnNow(
 async function sendQueuedAcpTurn(
   taskId: string,
   line: string,
+  rawLine: string,
   kind: "cursor" | "rovo",
   onlyIfIdle = false,
 ): Promise<string | IdleOnlyBusy | QueuedAcpTurnMiss | null> {
@@ -10784,9 +10785,9 @@ async function sendQueuedAcpTurn(
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   if (task.runId && runIsLive(task.runId)) {
-    return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, line);
+    return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, rawLine);
   }
-  return spawnQueuedAcpTurnNow(task, taskId, line, kind);
+  return spawnQueuedAcpTurnNow(task, taskId, line, rawLine, kind);
 }
 
 /**
@@ -10795,7 +10796,9 @@ async function sendQueuedAcpTurn(
  * is carried forward as `resumeSessionId`, and the ACP driver resumes with
  * `session/load`.
  */
-async function spawnQueuedAcpTurnNow(task: Task, taskId: string, line: string, kind: "cursor" | "rovo", queued?: QueuedTurn): Promise<string | QueuedAcpTurnMiss | null> {
+async function spawnQueuedAcpTurnNow(
+  task: Task, taskId: string, line: string, rawLine: string, kind: "cursor" | "rovo", queued?: QueuedTurn,
+): Promise<string | QueuedAcpTurnMiss | null> {
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) and the matching comment in
   // `spawnCodexTurnNow` for the double-mint race this closes. `null` is
@@ -10811,7 +10814,7 @@ async function spawnQueuedAcpTurnNow(task: Task, taskId: string, line: string, k
     const now = Date.now();
     const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
     // The message is saved first and its move to `sending` is the run row's own write (P20); a run on a host names no terminal.
-    const started = await startOneshotTurnRun(task, harness, line, line, {
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, {
       id: newRunId,
       taskId,
       agent: task.agent,
