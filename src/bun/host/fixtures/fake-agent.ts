@@ -1,6 +1,7 @@
 // A tiny fake agent for the host's tests: `bun fake-agent.ts <mode> [args]`. Test fixture only.
 //
-//   oneshot <exitCode>         read stdin to EOF, print `got:<text>` and a line on stderr, exit
+//   oneshot <exitCode> [gate]  read stdin to EOF, print `got:<text>` and a line on stderr, exit; with `gate`, wait for that
+//                              file before exiting (at most two minutes; `-` is no gate)
 //   acp [perm] [delay=<ms>]    JSON-RPC lines on stdio: initialize, session/new, session/prompt (with
 //                              an optional permission request first), debug/env; exits on EOF
 //   spam <bytes> <lineBytes> [gate] [startGate]  write that much output in lines of that size, then exit 0; with `gate`,
@@ -47,6 +48,7 @@ if (mode === "oneshot") {
   const text = await readAllStdin();
   out(`got:${text}`);
   process.stderr.write("warn-line\n");
+  await waitForFile(args[1]);
   process.exit(Number(args[0] ?? 0));
 } else if (mode === "acp") {
   const perm = args.includes("perm");

@@ -208,7 +208,10 @@ describe("daemon/agent-host.js", () => {
     const dd = makeDataDir("ahd-");
     dirs.push(dd);
     const id = newId();
-    const launch = makeLaunch(id, { mode: "oneshot", argv: fakeAgentArgv("oneshot", "3"), first: { msg: "m1", text: "ping" } });
+    // The agent waits for this file before it exits: a host whose agent has ended (and no core is connected) closes its socket at
+    // once, so without the gate a slow runner could find the socket gone before the test connects.
+    const gate = path.join(dd, "agent-may-exit");
+    const launch = makeLaunch(id, { mode: "oneshot", argv: fakeAgentArgv("oneshot", "3", gate), first: { msg: "m1", text: "ping" } });
     writeLaunchFile(dd, launch);
     const host = coreSpawn([process.execPath, path.join(empty, "agent-host.js"), "--data-dir", dd, "--id", id], {
       stdin: "ignore",
@@ -225,6 +228,7 @@ describe("daemon/agent-host.js", () => {
     const c = await TestClient.connect(state.endpoint);
     c.hello(launch.key, 0);
     await c.waitRecord((r) => r.k === "launched", 10_000, "launched");
+    writeFileSync(gate, "");
     const exit = await c.waitRecord((r) => r.k === "exit", 20_000, "the agent's exit record");
     expect(exit).toMatchObject({ code: 3 });
     expect(c.records().some((r) => r.k === "out" && (r as { line: string }).line === "got:ping")).toBe(true);

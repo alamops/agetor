@@ -22,7 +22,7 @@
 
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
-import { open, stat, unlink } from "node:fs/promises";
+import { link, open, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { BUILD_ID } from "../build-id.ts";
 import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn } from "../core-spawn.ts";
@@ -150,14 +150,27 @@ function prepareHostsDir(dataDir: string): void {
   ensureHostsDir(dataDir);
 }
 
-/** Write `<id>.launch`: new file only (a planted link or file at that name makes this fail), 0600. Exported for `security.test.ts`. */
+/**
+ * Write `<id>.launch`: new file only (a planted link or file at that name makes this fail), 0600. Exported for `security.test.ts`.
+ *
+ * The file appears whole or not at all: the launch is written to a temporary name no host scan matches, then hard-linked to
+ * `<id>.launch` (a link never replaces a name that exists, and does not follow a link planted there). A scan that ran
+ * while the file was half written would class it as a host of unknown task, and a zero-grace liveness check could
+ * delete a sibling task's launch before its host read it.
+ */
 export async function writeLaunchFile(file: string, launch: HostLaunch): Promise<void> {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-  const fh = await open(file, flags, 0o600);
+  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  const fh = await open(tmp, flags, 0o600);
   try {
-    await fh.writeFile(JSON.stringify(launch));
+    try {
+      await fh.writeFile(JSON.stringify(launch));
+    } finally {
+      await fh.close();
+    }
+    await link(tmp, file);
   } finally {
-    await fh.close();
+    await unlink(tmp).catch(() => undefined);
   }
 }
 
