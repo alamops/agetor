@@ -255,7 +255,7 @@ export function makeHarnessStore(conn: Database) {
       if (
         id === "claude-code" || id === "codex" || id === "cursor" ||
         id === "gemini" || id === "fx" || id === "antigravity" || id === "opencode" ||
-        id === "copilot"
+        id === "copilot" || id === "rovo"
       ) {
         const label =
           id === "claude-code" ? "Claude Code"
@@ -265,6 +265,7 @@ export function makeHarnessStore(conn: Database) {
           : id === "fx" ? "fx.sh"
           : id === "antigravity" ? "Antigravity"
           : id === "copilot" ? "GitHub Copilot"
+          : id === "rovo" ? "Rovo CLI"
           : "OpenCode";
         return {
           id,
@@ -290,7 +291,7 @@ export function makeHarnessStore(conn: Database) {
         input.kind !== "claude-code" && input.kind !== "codex" &&
         input.kind !== "cursor" && input.kind !== "gemini" &&
         input.kind !== "antigravity" && input.kind !== "fx" &&
-        input.kind !== "opencode" && input.kind !== "copilot"
+        input.kind !== "opencode" && input.kind !== "copilot" && input.kind !== "rovo"
       ) {
         throw new Error(`unknown harness kind: ${input.kind}`);
       }

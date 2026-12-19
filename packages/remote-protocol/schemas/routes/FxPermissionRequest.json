@@ -38,7 +38,8 @@
       "enum": [
         "fx",
         "opencode",
-        "antigravity"
+        "antigravity",
+        "rovo"
       ]
     },
     "allowReason": {

@@ -834,6 +834,15 @@ async function provisionBackend(
     AGETOR_COPILOT_BIN: extraEnv.AGETOR_E2E_COPILOT_STUB === "1" ? copilotStubBinPath : missingCopilotBinPath,
     AGETOR_ANTIGRAVITY_BIN:
       extraEnv.AGETOR_E2E_ANTIGRAVITY_STUB === "1" ? antigravityStubBinPath : missingAntigravityBinPath,
+    // Only the Rovo spec runs the ACP stub. Never probe a developer's Rovo installation.
+    AGETOR_ROVO_DRIVER: "",
+    AGETOR_ROVO_ARGS: "",
+    ROVO_STUB_LOG: "",
+    ROVO_STUB_SCENARIO: "",
+    AGETOR_ROVO_BIN:
+      extraEnv.AGETOR_E2E_ROVO_STUB === "1"
+        ? path.join(REPO_ROOT, "src", "bun", "fixtures", "rovo", "rovo-acp-stub.ts")
+        : path.join(dataDir, "not-installed", "rovo"),
     // Test seam for the fx auto-resume engine (`docs/plans/fx-recovery-
     // follow-ups.md` §3, `orchestrator.ts`'s `fxAutoResumePrefs`) — shrinks
     // the auto-resume delay from the 120s default down to 2s so

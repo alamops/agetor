@@ -1719,11 +1719,12 @@ function validateHarnessPath(value: string, field: string): { value: string } | 
  * gate as the path a consumer will touch. Refused for every caller. Other
  * keys pass unchecked.
  */
-function validateHarnessEnv(env: Record<string, string>): { env: Record<string, string> } | { error: string } {
+function validateHarnessEnv(env: Record<string, string>, kind: AgentKind): { env: Record<string, string> } | { error: string } {
   for (const [key, value] of Object.entries(env)) {
     if (!HARNESS_ENV_ROOT_KEYS.has(key)) continue;
     const trimmed = value.trim();
     if (trimmed === "") continue;
+    if (kind === "rovo" && key === "HOME") return { error: "Rovo CLI does not support a custom home" };
     if (hasParentSegment(trimmed)) return { error: `env ${key} must not contain ".." path segments` };
     // Checked on the value as given: one with leading whitespace is absolute
     // only after trimming, but the spawn and every consumer use it untrimmed.
@@ -5104,12 +5105,12 @@ export function startApiServer(
           if (
             body.kind !== "claude-code" && body.kind !== "codex" &&
             body.kind !== "cursor" && body.kind !== "gemini" && body.kind !== "fx" &&
-            body.kind !== "antigravity" && body.kind !== "opencode" && body.kind !== "copilot"
+            body.kind !== "antigravity" && body.kind !== "opencode" && body.kind !== "copilot" && body.kind !== "rovo"
           ) {
             return json(
               {
                 error:
-                  "kind must be 'claude-code', 'codex', 'cursor', 'gemini', 'fx', 'antigravity', 'opencode', or 'copilot'",
+                  "kind must be 'claude-code', 'codex', 'cursor', 'gemini', 'fx', 'antigravity', 'opencode', 'copilot', or 'rovo'",
               },
               { status: 400, headers: corsHeaders(req) },
             );
@@ -5141,6 +5142,9 @@ export function startApiServer(
           // No `..` components (M7); stored as given (R-S7) — see
           // `validateHarnessPath`.
           const homeNorm = home ? validateHarnessPath(home, "home") : null;
+          if (body.kind === "rovo" && home) {
+            return json({ error: "Rovo CLI does not support a custom home" }, { status: 400, headers: corsHeaders(req) });
+          }
           if (homeNorm && "error" in homeNorm) {
             return json({ error: homeNorm.error }, { status: 400, headers: corsHeaders(req) });
           }
@@ -5161,7 +5165,7 @@ export function startApiServer(
               rawEnv[k] = v;
             }
           }
-          const envNorm = validateHarnessEnv(rawEnv);
+          const envNorm = validateHarnessEnv(rawEnv, body.kind);
           if ("error" in envNorm) return json({ error: envNorm.error }, { status: 400, headers: corsHeaders(req) });
           const env = envNorm.env;
           const envRefusal = await gateHarnessEnvPaths(req, env);
@@ -5517,6 +5521,9 @@ export function startApiServer(
           if (typeof body.profileMcpServers === "boolean") patch.profileMcpServers = body.profileMcpServers;
           if (typeof body.label === "string") patch.label = body.label.trim();
           if ("home" in body) {
+            if (current.kind === "rovo" && body.home) {
+              return json({ error: "Rovo CLI does not support a custom home" }, { status: 400, headers: corsHeaders(req) });
+            }
             if (body.home == null || body.home === "") patch.home = null;
             else if (typeof body.home === "string" && path.isAbsolute(body.home)) {
               const norm = validateHarnessPath(body.home, "home");
@@ -5544,7 +5551,7 @@ export function startApiServer(
               }
               rawEnv[k] = v;
             }
-            const envNorm = validateHarnessEnv(rawEnv);
+            const envNorm = validateHarnessEnv(rawEnv, current.kind);
             if ("error" in envNorm) return json({ error: envNorm.error }, { status: 400, headers: corsHeaders(req) });
             const envRefusal = await gateHarnessEnvPaths(req, envNorm.env);
             if (envRefusal) return envRefusal;
@@ -6542,6 +6549,7 @@ export function startApiServer(
               "cursor": getDiscoveredModels("cursor"),
               "gemini": getDiscoveredModels("gemini"),
               "antigravity": getDiscoveredModels("antigravity"),
+              "rovo": getDiscoveredModels("rovo"),
               "fx": getDiscoveredModels("fx"),
               "opencode": getDiscoveredModels("opencode"),
               "copilot": getDiscoveredModels("copilot"),
@@ -6579,6 +6587,7 @@ export function startApiServer(
               "cursor": getDiscoveredModels("cursor"),
               "gemini": getDiscoveredModels("gemini"),
               "antigravity": getDiscoveredModels("antigravity"),
+              "rovo": getDiscoveredModels("rovo"),
               "fx": getDiscoveredModels("fx"),
               "opencode": getDiscoveredModels("opencode"),
               "copilot": getDiscoveredModels("copilot"),

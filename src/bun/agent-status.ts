@@ -14,6 +14,9 @@ import { ANTIGRAVITY_SIGN_IN_HINT, antigravitySignInClass } from "../shared/anti
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 
 const VERSION_PROBE_TIMEOUT_MS = 2000;
+// The standalone Rovo launcher takes ~3 s just to print its version on
+// macOS. Keep the longer deadline local to that passive probe.
+const ROVO_VERSION_PROBE_TIMEOUT_MS = 8_000;
 
 /**
  * Per-kind install command for a platform. Surfaced on an unavailable
@@ -36,6 +39,7 @@ export function installHintsFor(platform: NodeJS.Platform): Record<AgentKind, st
     // *formula* (aws/tap) is AWS Copilot, a different program that also
     // installs a binary called `copilot`.
     "copilot": "brew install --cask copilot-cli",
+    "rovo": "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta",
   };
   if (platform === "linux") {
     hints.opencode = "curl -fsSL https://opencode.ai/install | bash";
@@ -116,6 +120,7 @@ export function upgradeHintFor(kind: AgentKind, binPath: string | null): string 
   if (kind === "antigravity") return "agy update";
   if (kind === "opencode") return "opencode upgrade";
   if (kind === "copilot") return "copilot update";
+  if (kind === "rovo") return "rovo upgrade";
   // `fx upgrade` ships in every fx agetor's notice targets (0.0.14 has it).
   if (kind === "fx") return "fx upgrade";
   return INSTALL_HINTS[kind];
@@ -155,7 +160,7 @@ const startNoteFor = (key: string): StartNote => (startable) => {
 /** The exit codes of a launcher whose program or interpreter cannot be run (`/usr/bin/env node` with no node). */
 const NOT_RUNNABLE_EXITS: ReadonlySet<number> = new Set([126, 127]);
 
-async function probeVersion(bin: string, env: Record<string, string>, note?: StartNote): Promise<string | null> {
+async function probeVersion(bin: string, env: Record<string, string>, note?: StartNote, timeoutMs = VERSION_PROBE_TIMEOUT_MS): Promise<string | null> {
   // coreSpawn (here and in the other probes): the harness binary, or anything
   // earlier on PATH, is agent-plantable, so it must not inherit Agetor's macOS
   // identity (P2/P3).
@@ -173,7 +178,7 @@ async function probeVersion(bin: string, env: Record<string, string>, note?: Sta
     if (code !== 0) return null;
     const out = await new Response(proc.stdout).text();
     return out.trim().split("\n")[0]?.trim() || null;
-  });
+  }, timeoutMs);
 }
 
 /** Run `work` against `proc`, resolving `null` if it throws or the
@@ -182,13 +187,14 @@ async function probeVersion(bin: string, env: Record<string, string>, note?: Sta
 async function withProbeDeadline<T>(
   proc: { kill: () => void },
   work: () => Promise<T | null>,
+  timeoutMs = VERSION_PROBE_TIMEOUT_MS,
 ): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
       try { proc.kill(); } catch { /* already gone */ }
       resolve(null);
-    }, VERSION_PROBE_TIMEOUT_MS);
+    }, timeoutMs);
   });
   const run = work().catch(() => null);
   try {
@@ -724,7 +730,10 @@ async function getCachedVersion(
     return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
   }
   const p = (async () => {
-    const value = await probeVersion(binPath, env, startNoteFor(startKey(harness, binPath, env)));
+    const value = await probeVersion(
+      binPath, env, startNoteFor(startKey(harness, binPath, env)),
+      harness.kind === "rovo" ? ROVO_VERSION_PROBE_TIMEOUT_MS : VERSION_PROBE_TIMEOUT_MS,
+    );
     if (value !== null) {
       versionCache.set(key, {
         value,
@@ -793,6 +802,7 @@ async function getCachedHelp(
 function probeEnvFor(harness: Harness): Record<string, string> {
   const env = harnessEnv(harness);
   if (harness.kind === "opencode") env.OPENCODE_DISABLE_AUTOUPDATE ??= "1";
+  if (harness.kind === "rovo") env.ROVO_UPGRADE_MODE = "off";
   return env;
 }
 
@@ -1207,6 +1217,22 @@ export async function checkHarness(
 
   const gone = unstartable(version);
   if (gone) return gone;
+
+  if (harness.kind === "rovo") {
+    // A background poll must never start ACP or initiate a browser login.
+    // Require the standalone CLI's version banner before auto-enabling it.
+    if (!version?.startsWith("Rovo CLI:")) {
+      return {
+        harnessId: harness.id, kind: harness.kind, bin, path, version,
+        available: false,
+        reason: "Could not identify Atlassian Rovo CLI from `rovo --version`",
+        installHint: INSTALL_HINTS.rovo,
+        loggedIn: null, authHelp: null, fxProfilePermissionMode: null,
+        ...accountFields,
+      };
+    }
+    authHelp = "Run `rovo login` in a terminal if you need to sign in.";
+  }
 
   return {
     harnessId: harness.id,

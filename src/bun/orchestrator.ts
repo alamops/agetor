@@ -209,6 +209,7 @@ import {
 } from "./claude-local-setting.ts";
 import { reattachCodexOnHost } from "./codex-exec.ts";
 import { rebuildOpenCursorAsks, reattachCursorOnHost } from "./cursor-acp.ts";
+import { reattachRovoOnHost } from "./rovo-acp.ts";
 import { readAcpLogFacts, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
 import { reattachGeminiOnHost } from "./gemini-exec.ts";
 import {
@@ -2715,7 +2716,7 @@ async function releaseStartingClaim(taskId: string): Promise<void> {
  * Consume a Stop recorded in `pendingCancelRunIds` right before a run would
  * register — the one hook every spawn path that inserts a run row BEFORE an
  * `await` must call (`startTaskInner`/`spawnResumedSessionInner` do it
- * inline, `spawnCodexTurnNow`/`spawnCursorTurnNow`/`spawnGeminiTurnNow`/
+ * inline, `spawnCodexTurnNow`/`spawnQueuedAcpTurnNow`/`spawnGeminiTurnNow`/
  * `spawnFxRun` and the claude idle mint in `sendSdkTurn` call
  * this). Returns `false` — nothing consumed — in the common case. When a
  * Stop was recorded: kills the just-spawned agent, records the run
@@ -4587,6 +4588,7 @@ function sessionIdPatchFor(kind: AgentKind, sessionId: string): Partial<Run> {
     case "claude-code": return { claudeSessionId: sessionId };
     case "codex": return { codexSessionId: sessionId };
     case "cursor": return { cursorSessionId: sessionId };
+    case "rovo": return { rovoSessionId: sessionId };
     case "gemini": return { geminiSessionId: sessionId };
     case "antigravity": return { antigravitySessionId: sessionId };
     case "opencode": return { opencodeSessionId: sessionId };
@@ -7644,7 +7646,7 @@ async function settleHarnessStateAndFollowUps(
 }
 
 /** The kinds whose follow-ups wait in the task's queue behind a running turn and start a turn of their own: one host per turn. Claude has its own pump (`pumpSdkQueueOnce`). */
-const QUEUED_TURN_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "cursor", "gemini", "antigravity", "opencode", "copilot", "fx"]);
+const QUEUED_TURN_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "cursor", "gemini", "antigravity", "opencode", "copilot", "fx", "rovo"]);
 
 /**
  * After a run settles: start the next queued follow-up (`pumpTaskQueue`, every kind), if any — except when the run was
@@ -7900,7 +7902,8 @@ function startQueuedTurn(kind: AgentKind, task: Task, line: string, queued: Queu
   const taskId = task.id;
   switch (kind) {
     case "codex": return spawnCodexTurnNow(task, taskId, line, queued, queued.raw);
-    case "cursor": return spawnCursorTurnNow(task, taskId, line, queued);
+    case "cursor":
+    case "rovo": return spawnQueuedAcpTurnNow(task, taskId, line, kind, queued);
     case "gemini": return spawnGeminiTurnNow(task, taskId, line, queued);
     case "antigravity": return spawnAntigravityTurnNow(task, taskId, line, queued);
     case "opencode": return spawnOpencodeTurnNow(task, taskId, line, queued.echoed, queued);
@@ -8142,8 +8145,8 @@ async function reconcileTaskSessionNow(
       if (endedCleanRetry) await stashCleanRetryFollowUps(taskId, endedCleanRetry);
       if (beforeKind === "claude-code") await dropSession(taskId);
       else if (beforeKind === "codex") await dropOneshotHost(taskId);
-      // A live Cursor turn ends with the switch (its host is stopped and confirmed), like every other kind's.
-      else if (beforeKind === "cursor") await dropOneshotHost(taskId);
+      // A live Cursor or Rovo CLI turn ends with the switch (its host is stopped and confirmed), like every other kind's.
+      else if (beforeKind === "cursor" || beforeKind === "rovo") await dropOneshotHost(taskId);
       else if (beforeKind === "gemini") await dropOneshotHost(taskId);
       else if (beforeKind === "antigravity") {
         await dropOneshotHost(taskId);
@@ -9772,11 +9775,11 @@ function isIdleOnlyBusy(value: unknown): value is IdleOnlyBusy {
   return typeof value === "object" && value !== null && (value as { busy?: unknown }).busy === true;
 }
 
-/** A cursor follow-up minted a run and then killed it before the child
+/** A Cursor or Rovo CLI follow-up minted a run and then killed it before the child
  *  was registered. Distinct from a `null` start-claim conflict. */
-type CursorTurnMiss = { declined: string };
+type QueuedAcpTurnMiss = { declined: string };
 
-function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
+function isQueuedAcpTurnMiss(value: unknown): value is QueuedAcpTurnMiss {
   return typeof value === "object" && value !== null && typeof (value as { declined?: unknown }).declined === "string"
     && (value as { busy?: unknown }).busy !== true;
 }
@@ -10304,10 +10307,10 @@ async function sendInputInner(
           reason: "another message is already starting a new turn for this task — try again in a moment",
         };
   }
-  if (kind === "cursor") {
-    const result = await sendCursorTurn(row.task_id, line, onlyIfIdle);
+  if (kind === "cursor" || kind === "rovo") {
+    const result = await sendQueuedAcpTurn(row.task_id, line, kind, onlyIfIdle);
     if (isIdleOnlyBusy(result)) return idleOnlyBusyResult();
-    if (isCursorTurnMiss(result)) return { delivered: false, reason: result.declined };
+    if (isQueuedAcpTurnMiss(result)) return { delivered: false, reason: result.declined };
     return result
       ? { delivered: true, runId: result, ...(unresolvedRefs.length ? { unresolvedRefs } : {}) }
       : {
@@ -10755,22 +10758,23 @@ async function spawnCodexTurnNow(
  */
 
 /**
- * Send a follow-up to a cursor task. Each follow-up is its own run row and
- * its own `cursor-agent acp` turn, resumed with `session/load` of the stored
+ * Send a follow-up to a Cursor or Rovo CLI task. Each follow-up is its own run row and
+ * its own ACP turn, resumed with `session/load` of the stored
  * session id (sequential-turn model). When a turn is already running, the
  * message is queued; otherwise it spawns immediately. Returns the run id
  * the message was attached to, or null on lookup failure — or when
- * `spawnCursorTurnNow` declined to mint a run
+ * `spawnQueuedAcpTurnNow` declined to mint a run
  * because `startingTaskIds` was already claimed for this task (see that
  * set's doc, near `startTask`). A `{ declined }` result means the run was
  * minted and then killed before the child registered, so the line was
  * not written as a user message.
  */
-async function sendCursorTurn(
+async function sendQueuedAcpTurn(
   taskId: string,
   line: string,
+  kind: "cursor" | "rovo",
   onlyIfIdle = false,
-): Promise<string | IdleOnlyBusy | CursorTurnMiss | null> {
+): Promise<string | IdleOnlyBusy | QueuedAcpTurnMiss | null> {
   // One read, then the idle-only check and the busy/idle decision with
   // nothing awaited in between (see `sendCodexTurn`).
   const snap = await readTaskSnapshot(taskId);
@@ -10782,16 +10786,16 @@ async function sendCursorTurn(
   if (task.runId && runIsLive(task.runId)) {
     return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, line);
   }
-  return spawnCursorTurnNow(task, taskId, line);
+  return spawnQueuedAcpTurnNow(task, taskId, line, kind);
 }
 
 /**
- * Spawn a fresh cursor turn that resumes the task's prior conversation.
+ * Spawn a fresh ACP turn that resumes the task's prior conversation.
  * New run row; the previous turn's child has exited. The stored session id
  * is carried forward as `resumeSessionId`, and the ACP driver resumes with
  * `session/load`.
  */
-async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queued?: QueuedTurn): Promise<string | CursorTurnMiss | null> {
+async function spawnQueuedAcpTurnNow(task: Task, taskId: string, line: string, kind: "cursor" | "rovo", queued?: QueuedTurn): Promise<string | QueuedAcpTurnMiss | null> {
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) and the matching comment in
   // `spawnCodexTurnNow` for the double-mint race this closes. `null` is
@@ -10799,7 +10803,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
   try {
-    const priorSessionId = await lastSessionIdForTask(task, "cursor_session_id");
+    const priorSessionId = await lastSessionIdForTask(task, kind === "rovo" ? "rovo_session_id" : "cursor_session_id");
     const cwd = task.worktreePath ?? task.workdir;
     const harness = await resolveHarness(task.agent);
 
@@ -10821,7 +10825,8 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
       // Carry the session id forward up front so a reattach mid-turn finds it
       // even before this run's own first event re-emits it. onSessionId below
       // re-stamps the same value (idempotent).
-      cursorSessionId: priorSessionId,
+      cursorSessionId: kind === "cursor" ? priorSessionId : null,
+      ...(kind === "rovo" ? { rovoSessionId: priorSessionId } : {}),
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: null,
@@ -10834,7 +10839,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
     }
 
-    const kind: AgentKind = harness?.kind ?? "cursor";
+    const label = kind === "rovo" ? "Rovo CLI" : "Cursor";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
     // The user line is written only after the child is registered. Archive,
     // delete, and Stop during the handshake must not leave the answer on a
@@ -10842,8 +10847,8 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
     onChunk(
       "status",
       priorSessionId
-        ? `resuming cursor session ${priorSessionId.slice(0, 8)}…`
-        : "no prior cursor session — starting fresh",
+        ? `resuming ${kind} session ${priorSessionId.slice(0, 8)}…`
+        : `no prior ${kind} session — starting fresh`,
     );
 
     if (!harness) {
@@ -10862,7 +10867,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
       ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
-      onSessionId: (sessionId) => queueRunPatch(newRunId, { cursorSessionId: sessionId }),
+      onSessionId: (sessionId) => queueRunPatch(newRunId, sessionIdPatchFor(kind, sessionId)),
       opts: {
         mode: task.mode,
         model: task.model ?? DEFAULT_MODEL[harness.kind],
@@ -10900,7 +10905,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
       // unread message and the queue behind it go to the tray.
       if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
-      return { declined: "the turn was cancelled before Cursor started" };
+      return { declined: `the turn was cancelled before ${label} started` };
     }
     if (!fresh || fresh.archivedAt != null || fresh.runId !== newRunId) {
       agent.done.catch(() => {});
@@ -10920,7 +10925,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
         await updateColumn(taskId, newRunId, "ready", undefined, { runId: newRunId });
         await emitGlobal({ kind: "run-status", taskId, runId: newRunId, status: "cancelled", ts: Date.now() });
       }
-      return { declined: "the turn was cancelled before Cursor started" };
+      return { declined: `the turn was cancelled before ${label} started` };
     }
     // A follow-up that waited behind a turn has its bubble on that turn's run already (S42).
     if (queued?.echoed !== true) onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
@@ -16775,6 +16780,7 @@ type StaleRunRow = Awaited<ReturnType<typeof runningRunRows>>[number];
 type HostBootFn = (row: StaleRunRow, hostId: string | null, awaitingTrust: boolean, task: Task | null, orphan: (row: StaleRunRow) => void) => Promise<boolean>;
 const HOST_BOOT: Partial<Record<AgentKind, HostBootFn>> = {
   cursor: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
+  rovo: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
   fx: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
   antigravity: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
   "claude-code": (row, hostId, awaitingTrust, task, orphan) => bootSdkRun(row, hostId, awaitingTrust, task, orphan),
@@ -16788,7 +16794,7 @@ const HOST_BOOT: Partial<Record<AgentKind, HostBootFn>> = {
 const ONESHOT_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "gemini", "copilot", "opencode"]);
 
 /** The kinds whose turns are ACP agents on an agent host (`acp` mode); each turn is its own run and host. */
-const ACP_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["cursor", "fx", "antigravity"]);
+const ACP_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["cursor", "fx", "antigravity", "rovo"]);
 
 /** Every kind whose turn is its own run on its own host: one-shot and ACP. */
 const PER_TURN_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>([...ONESHOT_HOST_KINDS, ...ACP_HOST_KINDS]);
@@ -16969,9 +16975,10 @@ async function bootSdkRun(
 // -- one-shot kinds on an agent host: Codex, Gemini, Copilot, OpenCode `run` (T60b-1) -------------------------------------
 
 /** The run-row column that holds a one-shot kind's conversation id, per kind. */
-function sessionColumnOf(kind: AgentKind): "codex_session_id" | "gemini_session_id" | "opencode_session_id" | "copilot_session_id" | "cursor_session_id" | "fx_session_id" | "antigravity_session_id" | null {
+function sessionColumnOf(kind: AgentKind): "codex_session_id" | "gemini_session_id" | "opencode_session_id" | "copilot_session_id" | "cursor_session_id" | "rovo_session_id" | "fx_session_id" | "antigravity_session_id" | null {
   switch (kind) {
     case "cursor": return "cursor_session_id";
+    case "rovo": return "rovo_session_id";
     case "fx": return "fx_session_id";
     case "antigravity": return "antigravity_session_id";
     case "codex": return "codex_session_id";
@@ -16998,6 +17005,7 @@ async function priorSessionIdForRelaunch(task: Task, row: StaleRunRow, kind: Age
     : column === "gemini_session_id" ? "geminiSessionId"
     : column === "opencode_session_id" ? "opencodeSessionId"
     : column === "cursor_session_id" ? "cursorSessionId"
+    : column === "rovo_session_id" ? "rovoSessionId"
     : column === "fx_session_id" ? "fxSessionId"
     : column === "antigravity_session_id" ? "antigravitySessionId"
     : "copilotSessionId";
@@ -17584,6 +17592,13 @@ async function reattachAcpKind(
   // A live host the driver cannot rebuild from its own options (unreadable or of another driver version, or no first prompt
   // logged) is followed log-only from these facts (§3.1 rule 5): never restarted, never stopped.
   switch (harness.kind) {
+    case "rovo": {
+      const r = await reattachRovoOnHost({
+        ...common,
+        logOnlyFallback: { taskId: row.task_id, runId: row.id, cwd, resumeSessionId: row.rovo_session_id },
+      });
+      return readyAcp(row.id, hostId, r);
+    }
     case "cursor": {
       const r = await reattachCursorOnHost({
         ...common,

@@ -1628,6 +1628,12 @@ export interface RefreshOptions {
   kindTargets?: KindTargetsOption;
 }
 
+// Starting Rovo ACP for discovery can initiate sign-in. Keep the CLI's own
+// model setting and never create a session during a background refresh.
+function discoverRovo(): Promise<DiscoveredModel[]> {
+  return Promise.resolve([]);
+}
+
 async function runRefresh(opts?: RefreshOptions): Promise<void> {
   try {
     // Resolved late, like the fx thunk: the built-in claude/copilot harness
@@ -1649,7 +1655,7 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
     // get set, staying whatever they were before — empty on first boot)
     // even though only one kind actually failed.
     // Index-aligned with the discoverer list below — append to both together.
-    const kinds: AgentKind[] = ["codex", "claude-code", "cursor", "gemini", "fx", "antigravity", "opencode", "copilot"];
+    const kinds: AgentKind[] = ["codex", "claude-code", "cursor", "gemini", "fx", "antigravity", "opencode", "copilot", "rovo"];
     const kindTasks: Array<() => Promise<DiscoveredModel[]>> = [
       () => (kindTargets.codex?.skip ? Promise.resolve([]) : discoverCodex()),
       () => discoverClaude(kindTargets["claude-code"]),
@@ -1659,6 +1665,7 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
       () => discoverAntigravity(kindTargets.antigravity),
       () => (kindTargets.opencode?.skip ? Promise.resolve([]) : discoverOpencode()),
       () => discoverCopilot(kindTargets.copilot?.env, kindTargets.copilot?.bin, kindTargets.copilot?.cwd, kindTargets.copilot?.skip),
+      discoverRovo,
     ];
     const results = await mapSettledWithConcurrency(kindTasks, DISCOVERY_CONCURRENCY, (run) => run());
     results.forEach((result, i) => {
@@ -1817,6 +1824,9 @@ async function runRefreshKind(kind: AgentKind, target?: KindProbeTarget): Promis
       case "copilot":
         models = await discoverCopilot(target?.env, target?.bin, target?.cwd, target?.skip);
         break;
+      case "rovo":
+        models = await discoverRovo();
+        break;
     }
   } catch {
     models = [];
@@ -1913,6 +1923,7 @@ export const __testing = {
   discoverOpencode,
   parseCopilotModels,
   discoverCopilot,
+  discoverRovo,
   discoverClaude,
   discoverGemini,
   discoverCursor,
