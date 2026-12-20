@@ -714,10 +714,14 @@ async function getCachedVersion(
   const statKey = binStatKey(binPath);
   const envKey = probeEnvKey(env);
   const hit = versionCache.get(key);
+  const matches = hit?.statKey === statKey && hit.envKey === envKey;
+  // OpenCode uses its last known version to choose compatible flags even after
+  // an upgrade. A Rovo banner proves identity only for the same binary and env.
+  const stale = opts?.fallbackToStale && (harness.kind !== "rovo" || matches) ? hit?.value ?? null : null;
   // `fresh` skips the read (a run-minting gate must judge the CLI installed
   // now, and a version-manager shim can switch versions without its own
   // mtime/size changing) but still refreshes the entry for the polls.
-  if (!opts?.fresh && hit && hit.expiresAt > Date.now() && hit.statKey === statKey && hit.envKey === envKey) {
+  if (!opts?.fresh && matches && hit.expiresAt > Date.now()) {
     return hit.value;
   }
   const flightKey = `${key}:${statKey}:${envKey}`;
@@ -727,7 +731,7 @@ async function getCachedVersion(
   const existing = opts?.fresh ? undefined : versionInFlight.get(flightKey);
   if (existing) {
     const res = await existing;
-    return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
+    return res ?? stale;
   }
   const p = (async () => {
     const value = await probeVersion(
@@ -753,9 +757,7 @@ async function getCachedVersion(
     // must not surface as unhandled when nobody joins.
     shared.catch(() => {});
   }
-  const value = await p;
-  if (value !== null) return value;
-  return opts?.fallbackToStale ? (hit?.value ?? null) : null;
+  return (await p) ?? stale;
 }
 
 /**
@@ -1053,7 +1055,7 @@ async function claudeAccountFields(
  * never hit by `startTask` itself since that call always passes
  * `freshAuth: true`.
  *
- * `opts.freshVersion` (implied by `freshAuth`) bypasses the memoized
+ * `opts.freshVersion` (implied by `freshAuth` except for Rovo) bypasses the memoized
  * `--version` for this call. The per-model CLI floor (`minCliVersionError`)
  * passes it at every run-minting seam, so a Start or follow-up right after a
  * CLI upgrade is judged against the version installed now, as it was before
@@ -1112,7 +1114,11 @@ export async function checkHarness(
         };
   // Started now, awaited below: the OpenCode credential probe overlaps it.
   const versionProbe = getCachedVersion(harness, path, env, {
-    fresh: opts?.freshAuth === true || opts?.freshVersion === true || cannotStart.has(startKey(harness, path, env)),
+    // Rovo only checks identity, not auth or a model version floor. Parallel
+    // starts can share the slow probe and reuse a matching banner on timeout.
+    fresh: opts?.freshVersion === true || (opts?.freshAuth === true && harness.kind !== "rovo") ||
+      cannotStart.has(startKey(harness, path, env)),
+    fallbackToStale: harness.kind === "rovo" && !opts?.freshVersion,
   });
   const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe, opts) : null;
   const version = await versionProbe;

@@ -1,5 +1,5 @@
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Harness } from "../shared/types.ts";
@@ -68,6 +68,44 @@ test.skipIf(process.platform === "win32")("status requires the Rovo CLI banner a
     available: false, installHint: expect.stringContaining("atlassian.com"),
   });
   expect(upgradeHintFor("rovo", "/opt/homebrew/bin/rovo")).toBe("rovo upgrade");
+});
+
+test.skipIf(process.platform === "win32")("Rovo starts share the in-flight and cached identity probe", async () => {
+  const bin = path.join(dir, "count-probes");
+  writeFileSync(bin, `#!/bin/sh
+echo "$1" >> "$0.calls"
+echo "Rovo CLI: 1"
+`, { mode: 0o755 });
+  const harness = { ...rovo, bin };
+  const start = () => checkHarness(harness, { freshAuth: true });
+  const statuses = await Promise.all([start(), start()]);
+  expect(statuses.every((status) => status.available)).toBe(true);
+  expect((await start()).available).toBe(true);
+  expect(readFileSync(bin + ".calls", "utf8")).toBe("--version\n");
+
+  await checkHarness(harness, { freshVersion: true });
+  expect(readFileSync(bin + ".calls", "utf8")).toBe("--version\n--version\n");
+});
+
+test.skipIf(process.platform === "win32")("an expired Rovo banner only covers transient failures for the same binary and env", async () => {
+  const bin = path.join(dir, "flaky-probe");
+  writeFileSync(bin, `#!/bin/sh
+[ -f "$0.fail" ] && exit 1
+echo "Rovo CLI: 1"
+`, { mode: 0o755 });
+  const harness = { ...rovo, bin };
+  expect((await checkHarness(harness)).available).toBe(true);
+  writeFileSync(bin + ".fail", "");
+  setSystemTime(new Date(Date.now() + 61_000));
+  try {
+    const start = { freshAuth: true };
+    expect(await checkHarness(harness, start)).toMatchObject({ available: true, version: "Rovo CLI: 1" });
+    expect((await checkHarness({ ...harness, env: { SITE: "other" } }, start)).available).toBe(false);
+    writeFileSync(bin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    expect((await checkHarness(harness, start)).available).toBe(false);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("the fake driver preserves the previous session without launching a CLI", async () => {

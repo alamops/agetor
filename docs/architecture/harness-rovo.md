@@ -9,8 +9,11 @@ credentials, model, tools and access rules.
 Migration 105 adds a disabled built-in row and the nullable `runs.rovo_session_id`.
 The usual auto-enable pass looks for the `Rovo CLI:` banner from `rovo --version`.
 The launcher can take several seconds to print it, so only this probe has an eight-second
-deadline. The probe leaves login status unknown. No background refresh starts ACP or
-creates a session to discover models.
+deadline. Parallel starts share a probe and can reuse its cached banner for the
+same launcher path, modification time, size and probe environment. If a refresh
+times out, the last matching banner still identifies the CLI. An explicit
+`freshVersion` check always requires a new result. The probe leaves login status
+unknown. No background refresh starts ACP or creates a session to discover models.
 
 The one model choice, **CLI default** (`auto`), leaves selection to Rovo. There is no
 model or mode RPC, effort setting, speed tier, Plan workflow, usage probe or separate
