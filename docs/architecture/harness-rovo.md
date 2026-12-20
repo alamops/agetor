@@ -67,8 +67,10 @@ asking for each tool.
 The host freezes the run, task, working directory, resume id and launch attempt.
 On restart the driver replays the host log with stable transcript and card ids.
 Only unanswered requests produce cards. If the saved prompt is gone, the driver
-follows the log with the frozen session information and waits for the existing
-turn's result.
+follows the log with the frozen session information. A recorded error from
+`initialize`, `session/new` or `session/load` ends the turn immediately with the
+same diagnostic as a live run. After successful setup the driver waits for the
+recorded prompt reply without sending a second prompt.
 
 ## Downgrading
 

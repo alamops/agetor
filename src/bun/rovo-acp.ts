@@ -191,21 +191,24 @@ export function driveRovo(
       }
       return;
     }
-    const step = logOnly ? (meta.sessionReply ? 2 : meta.promptReply ? 3 : null) : id === expected ? expected : null;
+    // The host marks session and prompt replies. Rovo's initialize request always has id 1.
+    const step = logOnly
+      ? (meta.sessionReply ? 2 : meta.promptReply ? 3 : id === 1 ? 1 : null)
+      : id === expected ? expected : null;
     if (step === null) return;
-    // A log-only follower never ends a running turn because a stale or
-    // missing session record cannot be reconstructed. Unmatched permission
-    // requests still fail closed and the final prompt reply decides the run.
-    if (logOnly && step === 2) {
-      const reported = record(result) ? result.sessionId : null;
-      sessionId = nonempty(reported) ? reported : frozen.resumeSessionId;
-      if (sessionId) onSessionId?.(sessionId);
-      return;
-    }
     if (record(error)) {
       const detail = nonempty(error.message) ? error.message : "ACP request failed";
       const help = error.code === -32000 || /authenticat|log ?in|sign ?in/i.test(detail) ? " Run `rovo login` in a terminal and try again." : "";
       stop(1, `Rovo CLI: ${detail}${help}`);
+      return;
+    }
+    // A recorded setup error has no prompt reply to wait for. Otherwise
+    // follow the log without issuing requests, even if the session id is missing.
+    if (logOnly && step === 1) return;
+    if (logOnly && step === 2) {
+      const reported = record(result) ? result.sessionId : null;
+      sessionId = nonempty(reported) ? reported : frozen.resumeSessionId;
+      if (sessionId) onSessionId?.(sessionId);
       return;
     }
     if (!record(result)) return stop(1, "Invalid ACP response from Rovo CLI.");

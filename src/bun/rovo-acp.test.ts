@@ -11,7 +11,7 @@ const { driveRovo } = await import("./rovo-acp.ts");
 afterAll(() => { rmTestDataDir(dir); });
 
 /** The wire as seen by the driver, with the host's replay annotations. */
-function replay(logOnly = false) {
+function driver(logOnly = false, resumeSessionId: string | null = null) {
   let line!: (line: string, meta: AcpLineMeta) => void;
   let hooks!: AcpReplayHooks;
   let seq = 0;
@@ -28,7 +28,7 @@ function replay(logOnly = false) {
     onLive() {}, onStdoutEnd() {}, onStderr() {}, onFatal() {}, closeStdin() {},
   };
   const agent = driveRovo(transport, {
-    version: 1, taskId: "task", runId: "run", cwd: dir, resumeSessionId: null,
+    version: 1, taskId: "task", runId: "run", cwd: dir, resumeSessionId,
   }, "prompt", { onChunk: (stream, data, key) => rows.push([stream, data, key]) });
   const receive = (body: object, meta: Partial<AcpLineMeta> = {}) =>
     line(JSON.stringify({ jsonrpc: "2.0", ...body }), { seq: ++seq, logOnly, replay: true, ...meta });
@@ -36,10 +36,15 @@ function replay(logOnly = false) {
     method: "session/update",
     params: { sessionId: "sid", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } },
   });
-  receive({ id: 1, result: { protocolVersion: 1 } });
-  receive({ id: 2, result: logOnly ? {} : { sessionId: "sid" } }, { sessionReply: true });
   const end = () => receive({ id: 3, result: { stopReason: "end_turn" } }, { promptReply: true, allPromptsReplied: true });
   return { agent, sent, rows, receive, message, end, killed: () => killed };
+}
+
+function replay(logOnly = false) {
+  const r = driver(logOnly);
+  r.receive({ id: 1, result: { protocolVersion: 1 } });
+  r.receive({ id: 2, result: logOnly ? {} : { sessionId: "sid" } }, { sessionReply: true });
+  return r;
 }
 
 test("a previously answered card is still a text boundary and produces no second answer", async () => {
@@ -76,4 +81,40 @@ test("log-only playback without a known session id waits for the prompt result",
   r.end();
   expect(await r.agent.done).toBe(0);
   expect(r.sent.some((m) => m.method === "session/prompt")).toBe(false);
+});
+
+for (const [method, error, detail] of [
+  ["initialize", { code: -32000, message: "Unauthorized" }, "Unauthorized Run `rovo login` in a terminal and try again."],
+  ["session/new", { code: -32603, message: "Session creation failed" }, "Session creation failed"],
+  ["session/load", { code: -32602, message: "Session not found" }, "Session not found"],
+] as const) {
+  test(`log-only ${method} error ends the turn without waiting for a prompt reply`, async () => {
+    const r = driver(true, method === "session/load" ? "sid" : null);
+    if (method === "initialize") r.receive({ id: 1, error });
+    else {
+      r.receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+      r.receive({ id: 2, error }, { sessionReply: true });
+    }
+    expect(r.killed()).toBe(true);
+    expect(await r.agent.done).toBe(1);
+    expect(r.agent.sessionIdForSettlement).toBeNull();
+    expect(r.rows).toEqual([
+      ["status", `Rovo CLI: ${detail}`, "rovo:run:1:status"],
+      ["stderr", `Rovo CLI: ${detail}`, "rovo:run:1:error"],
+    ]);
+    expect(r.sent.map((m) => m.method)).toEqual(["initialize"]);
+  });
+}
+
+test("log-only session/load success restores the id and waits for the recorded prompt reply", async () => {
+  const r = driver(true, "sid");
+  r.receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  r.receive({ id: 2, result: {} }, { sessionReply: true });
+  expect(r.agent.sessionIdForSettlement).toBe("sid");
+  expect(r.killed()).toBe(false);
+  r.message("answer");
+  r.end();
+  expect(await r.agent.done).toBe(0);
+  expect(r.rows).toEqual([["assistant", "answer", "rovo:run:1:assistant:3"]]);
+  expect(r.sent.map((m) => m.method)).toEqual(["initialize"]);
 });
