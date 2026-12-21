@@ -154,7 +154,13 @@ export interface ReferenceCheckOptions {
  */
 export function fileReferenceTokens(prompt: string, seed = ""): string[] {
   const seeded = new Map<string, number>();
-  for (const t of findAtTokens(seed)) seeded.set(t.raw, (seeded.get(t.raw) ?? 0) + 1);
+  for (const t of findAtTokens(seed)) {
+    // Only a mention is exempt. The server expands every token of the sent
+    // text against the recipient's folder, so a path-like one the provider
+    // wrote (`See @README.md` in a quoted comment) still names a file.
+    if (!isMentionToken(t.path)) continue;
+    seeded.set(t.raw, (seeded.get(t.raw) ?? 0) + 1);
+  }
   const out: string[] = [];
   for (const t of findAtTokens(prompt)) {
     const left = seeded.get(t.raw) ?? 0;
@@ -162,6 +168,48 @@ export function fileReferenceTokens(prompt: string, seed = ""): string[] {
     else out.push(t.raw);
   }
   return out;
+}
+
+/** A token that reads as a person (`@octocat`, `@app[bot`), not a path:
+ *  no `/`, no `.`. */
+function isMentionToken(path: string): boolean {
+  return !/[/\\.]/.test(path);
+}
+
+/** The `@` tokens and attached reference paths the user had while two or
+ *  more projects were selected: named for a multi-project workspace. */
+export interface MultiProjectPicks {
+  tokens: ReadonlySet<string>;
+  refs: ReadonlySet<string>;
+}
+
+export const NO_MULTI_PROJECT_PICKS: MultiProjectPicks = { tokens: new Set(), refs: new Set() };
+
+/** `picks` plus what the prompt and references hold now; the same object
+ *  when nothing is new, so a state setter can skip a render. */
+export function addMultiProjectPicks(
+  picks: MultiProjectPicks,
+  prompt: string,
+  references: readonly { path: string }[],
+): MultiProjectPicks {
+  const tokens = findAtTokens(prompt).map((t) => t.raw).filter((raw) => !picks.tokens.has(raw));
+  const refs = references.map((r) => r.path).filter((p) => !picks.refs.has(p));
+  if (tokens.length === 0 && refs.length === 0) return picks;
+  return { tokens: new Set([...picks.tokens, ...tokens]), refs: new Set([...picks.refs, ...refs]) };
+}
+
+/** Whether a reference the user still has was picked across several
+ *  projects. One added after the extra project was removed is not. */
+export function keepsMultiProjectPicks(
+  picks: MultiProjectPicks,
+  prompt: string,
+  seed: string,
+  references: readonly { path: string }[],
+): boolean {
+  return (
+    fileReferenceTokens(prompt, seed).some((raw) => picks.tokens.has(raw)) ||
+    references.some((r) => picks.refs.has(r.path))
+  );
 }
 
 /**

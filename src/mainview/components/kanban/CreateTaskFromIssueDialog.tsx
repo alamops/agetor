@@ -24,6 +24,7 @@ import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
+import { addMultiProjectPicks, keepsMultiProjectPicks, NO_MULTI_PROJECT_PICKS, type MultiProjectPicks } from "@/lib/existing-task-target";
 import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
 import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
@@ -114,12 +115,10 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // the same Select Projects control New Task uses. No auto-select here: the
   // issue's repo is the only correct starting point.
   const { repos, setRepos, multiRepo, refDirty } = useProjectSelection({ enabled: open });
-  // Sticky for this open: references picked while two or more projects were
-  // selected keep their workspace-prefixed paths after a project is removed.
-  const [pickedAcrossProjects, setPickedAcrossProjects] = useState(false);
-  useEffect(() => {
-    if (multiRepo) setPickedAcrossProjects(true);
-  }, [multiRepo]);
+  // References picked while two or more projects were selected keep their
+  // workspace-prefixed paths after a project is removed, so they are
+  // remembered for this open; one added afterwards is a single-project one.
+  const [multiPicks, setMultiPicks] = useState<MultiProjectPicks>(NO_MULTI_PROJECT_PICKS);
 
   // The branch-name field derives live from the current title + taskType
   // (same `issueTaskTitle` the submit path uses), so it shows e.g.
@@ -181,7 +180,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // pipeline") — on every open AND on a context change.
   useEffect(() => {
     setPromptDirty(false);
-    setPickedAcrossProjects(false);
+    setMultiPicks(NO_MULTI_PROJECT_PICKS);
     setSubmitError(null);
     setThread(null);
     setThreadError(null);
@@ -268,9 +267,13 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
   });
+  useEffect(() => {
+    if (multiRepo) setMultiPicks((prev) => addMultiProjectPicks(prev, prompt, references));
+  }, [multiRepo, prompt, references]);
+  const sourceMultiRepo = multiRepo || keepsMultiProjectPicks(multiPicks, prompt, seedText, references);
   const sendBlockedReason = !prompt.trim()
     ? "Write a prompt"
-    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText, sourceMultiRepo: multiRepo || pickedAcrossProjects });
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText, sourceMultiRepo });
   const canSubmit = !!context && !!thread && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the thread has loaded:
   // while it loads (the prompt is still empty) or after a failed fetch the footer must not ask

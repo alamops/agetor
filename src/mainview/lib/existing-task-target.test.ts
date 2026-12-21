@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { PipelineRunState, Task } from "../../shared/types.ts";
 import {
+  addMultiProjectPicks,
   existingTaskCandidates,
   existingTaskSearchText,
   existingTaskWhere,
   fileReferenceTokens,
+  keepsMultiProjectPicks,
+  NO_MULTI_PROJECT_PICKS,
   existingTaskUnavailableReason,
   messageRunId,
   pipelineMessageTarget,
@@ -268,15 +271,40 @@ describe("referencesBlockedReason: what counts as a file reference", () => {
     expect(referencesBlockedReason(other, project, `${seed}\nsee @src/a.ts`, 0, { seed })).toMatch(/another folder/);
   });
 
-  test("a token the seed wrote once still counts when the user adds it again", () => {
-    const seed = "The issue mentions @src/a.ts";
-    expect(fileReferenceTokens(`${seed}\nfix @src/a.ts`, seed)).toEqual(["@src/a.ts"]);
-    expect(referencesBlockedReason(other, project, `${seed}\nfix @src/a.ts`, 0, { seed })).toMatch(/another folder/);
+  test("a mention the seed wrote once still counts when the user adds it again", () => {
+    const seed = "Author: @reporter";
+    expect(fileReferenceTokens(`${seed}\nask @reporter`, seed)).toEqual(["@reporter"]);
+    expect(referencesBlockedReason(other, project, `${seed}\nask @reporter`, 0, { seed })).toMatch(/another folder/);
+  });
+
+  test("a path-like token in provider text counts: the recipient would expand it", () => {
+    const seed = "> See @README.md and @src/a.ts\nAuthor: @reporter, @app[bot]";
+    expect(fileReferenceTokens(seed, seed)).toEqual(["@README.md", "@src/a.ts"]);
+    expect(referencesBlockedReason(other, project, seed, 0, { seed })).toMatch(/another folder/);
+    expect(referencesBlockedReason(single, project, seed, 0, { seed })).toBeNull();
   });
 
   test("references picked across several projects never go to an existing task", () => {
     expect(referencesBlockedReason(single, project, "see @backend/src/api.ts", 0, { sourceMultiRepo: true })).toMatch(/several projects/);
     expect(referencesBlockedReason(single, project, "plain", 1, { sourceMultiRepo: true })).toMatch(/several projects/);
     expect(referencesBlockedReason(single, project, "plain", 0, { sourceMultiRepo: true })).toBeNull();
+  });
+});
+
+describe("multi-project picks", () => {
+  test("only references kept from a multi-project selection count", () => {
+    let picks = addMultiProjectPicks(NO_MULTI_PROJECT_PICKS, "see @app/src/a.ts", [{ path: "/w/app/b.ts" }]);
+    expect(addMultiProjectPicks(picks, "see @app/src/a.ts", [{ path: "/w/app/b.ts" }])).toBe(picks);
+    expect(keepsMultiProjectPicks(picks, "see @app/src/a.ts", "", [])).toBe(true);
+    expect(keepsMultiProjectPicks(picks, "plain", "", [{ path: "/w/app/b.ts" }])).toBe(true);
+    // Removed, then a single-project reference added afterwards.
+    expect(keepsMultiProjectPicks(picks, "see @src/a.ts", "", [{ path: "/repo/app/c.ts" }])).toBe(false);
+    // A project picked with nothing referenced leaves nothing behind.
+    picks = addMultiProjectPicks(NO_MULTI_PROJECT_PICKS, "plain", []);
+    expect(picks).toBe(NO_MULTI_PROJECT_PICKS);
+    // A mention the seed wrote is never a pick.
+    const seed = "Author: @reporter";
+    picks = addMultiProjectPicks(NO_MULTI_PROJECT_PICKS, seed, []);
+    expect(keepsMultiProjectPicks(picks, seed, seed, [])).toBe(false);
   });
 });

@@ -270,7 +270,12 @@ describe("buildPullAgentPrompt for an existing task", () => {
     for (const existingTask of [{ onHeadBranch: true, repoPath: "/src/w" }, { onHeadBranch: false, repoPath: "/src/w" }]) {
       for (const purpose of ["review", "fix-checks"] as const) {
         const p = buildPullAgentPrompt({ purpose, pull: nasty, post: false, failedChecks: [], existingTask });
-        const commands = [...p.matchAll(/`(git [^`]*)`/g)].map((m) => m[1]!);
+        // A single-quoted span may hold a backtick; match it as a whole.
+        const commands = [...p.matchAll(/`(git (?:'[^']*'|[^`'])*)`/g)].map((m) => m[1]!);
+        expect(commands.length).toBeGreaterThan(0);
+        // The refs do reach commands, so the check below has something to check.
+        expect(commands.some((c) => c.includes("x;touch${IFS}pwned"))).toBe(true);
+        if (purpose === "review") expect(commands.some((c) => c.includes("'origin/main`id`"))).toBe(true);
         for (const cmd of commands) {
           // Outside single quotes, no shell metacharacter from a ref is left.
           const unquoted = cmd.replace(/'[^']*'/g, "");

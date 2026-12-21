@@ -151,13 +151,10 @@ export function useExistingTaskTarget(
 
   // Resolved on pick, then again every few seconds while picked: a card can
   // open or close, and a pipeline can move to its next step, while the dialog
-  // stays open. A refresh keeps the last answer on screen until it lands.
+  // stays open. A refresh keeps the last answer on screen until it lands, and
+  // the next one is timed from when the last finished, so a slow lookup is
+  // never dropped for a newer one.
   const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!active || !taskId) return;
-    const id = setInterval(() => setTick((n) => n + 1), RESOLVE_REFRESH_MS);
-    return () => clearInterval(id);
-  }, [active, taskId]);
 
   useEffect(() => {
     setResolved(null);
@@ -168,12 +165,17 @@ export function useExistingTaskTarget(
   useEffect(() => {
     if (!active || !picked || existingTaskUnavailableReason(picked)) return;
     let cancelled = false;
+    let next: ReturnType<typeof setTimeout> | undefined;
     setResolving(true);
     resolveTarget(picked, harnesses)
       .then((r) => { if (!cancelled) { setResolved(r); setResolveError(null); } })
       .catch((e) => { if (!cancelled) setResolveError(e instanceof Error ? e.message : String(e)); })
-      .finally(() => { if (!cancelled) setResolving(false); });
-    return () => { cancelled = true; };
+      .finally(() => {
+        if (cancelled) return;
+        setResolving(false);
+        next = setTimeout(() => setTick((n) => n + 1), RESOLVE_REFRESH_MS);
+      });
+    return () => { cancelled = true; if (next !== undefined) clearTimeout(next); };
     // `picked` is rebuilt on every reload; its id and column are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, picked?.id, picked?.column, harnesses, tick]);
