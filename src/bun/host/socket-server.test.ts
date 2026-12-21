@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { openHostLog, type HostLog } from "./log.ts";
 import type { HostCommand } from "./protocol.ts";
+import { REPLACED_BY_NEWER_CONNECTION } from "./protocol.ts";
 import { startHostServer } from "./socket-server.ts";
 import { TestClient, waitUntil } from "./host-test-util.ts";
 
@@ -20,6 +21,7 @@ function server(over: { log?: (log: HostLog) => HostLog; maxPreAuthConnections?:
   const log = over.log ? over.log(real) : real;
   const ran: HostCommand[] = [];
   const errors: unknown[] = [];
+  const drops: Array<{ reason: string; authed: boolean }> = [];
   const srv = startHostServer({
     key: KEY,
     log,
@@ -28,8 +30,9 @@ function server(over: { log?: (log: HostLog) => HostLog; maxPreAuthConnections?:
     onCommand: (c) => void ran.push(c),
     onCommandError: (_c, e) => void errors.push(e),
     onConnectionChange: () => {},
+    onDrop: (reason, authed) => void drops.push({ reason, authed }),
   });
-  return { srv, log: real, ran, errors };
+  return { srv, log: real, ran, errors, drops };
 }
 
 describe("pre-auth connection cap", () => {
@@ -130,11 +133,50 @@ describe("a probe", () => {
   });
 
   test("with a wrong key is refused like any hello", async () => {
-    const { srv } = server();
+    const { srv, drops } = server();
     const probe = await TestClient.connect(srv.endpoint);
     probe.send({ t: "hello", v: 1, key: "wrong", afterSeq: 0, probe: true });
     await waitUntil(() => probe.closed, 5000, "the probe to be dropped");
     expect(probe.messages.some((m) => m.t === "ready")).toBe(false);
+    expect(drops).toContainEqual({ reason: "bad-key", authed: false });
+    await srv.close(0);
+  });
+});
+
+describe("disconnect reasons", () => {
+  test("a newer non-probe connection tells the older one it was replaced and reports reason 'replaced'", async () => {
+    const { srv, drops } = server();
+    const first = await TestClient.connect(srv.endpoint);
+    first.hello(KEY, 0);
+    await waitUntil(() => first.messages.some((m) => m.t === "ready"), 5000, "first ready");
+
+    const second = await TestClient.connect(srv.endpoint);
+    second.hello(KEY, 0);
+    await waitUntil(() => second.messages.some((m) => m.t === "ready"), 5000, "second ready");
+    await waitUntil(() => first.closed, 5000, "first closed");
+
+    expect(first.messages).toContainEqual({ t: "error", message: REPLACED_BY_NEWER_CONNECTION });
+    expect(drops).toContainEqual({ reason: "replaced", authed: true });
+    await srv.close(0);
+  });
+
+  test("replacing a connection under replay backpressure still delivers a valid replaced error frame", async () => {
+    const { srv, log, drops } = server();
+    const payload = "x".repeat(64 * 1024);
+    for (let i = 0; i < 64; i += 1) log.append({ k: "out", line: payload });
+
+    const first = await TestClient.connect(srv.endpoint);
+    first.hello(KEY, 0);
+    await waitUntil(() => first.messages.some((m) => m.t === "ready"), 5000, "first ready");
+
+    // Immediately replace while the 4 MB replay is queued/writing.
+    const second = await TestClient.connect(srv.endpoint);
+    second.hello(KEY, 0);
+    await waitUntil(() => second.messages.some((m) => m.t === "ready"), 5000, "second ready");
+    await waitUntil(() => first.closed, 5000, "first closed");
+
+    expect(first.messages).toContainEqual({ t: "error", message: REPLACED_BY_NEWER_CONNECTION });
+    expect(drops).toContainEqual({ reason: "replaced", authed: true });
     await srv.close(0);
   });
 });

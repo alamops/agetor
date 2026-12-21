@@ -22,6 +22,7 @@ import type { HostLog, LogReader } from "./log.ts";
 import {
   MAX_FRAME_BYTES,
   MAX_PRE_AUTH_LINE_BYTES,
+  REPLACED_BY_NEWER_CONNECTION,
   SUPPORTED_HOST_PROTOCOLS,
   encodeHostMessage,
   isHostCommandType,
@@ -31,6 +32,8 @@ import {
   type HostCommand,
   type HostMessage,
 } from "./protocol.ts";
+
+export { REPLACED_BY_NEWER_CONNECTION };
 import { seqOfLine } from "./log.ts";
 
 export interface HostServerConfig {
@@ -41,6 +44,8 @@ export interface HostServerConfig {
 }
 
 export const DEFAULT_SERVER_CONFIG: HostServerConfig = { handshakeMs: 10_000, maxPreAuthConnections: 16 };
+/** Maximum time to wait for a replaced connection's queued error frame to drain before closing it. */
+const REPLACE_FLUSH_TIMEOUT_MS = 250;
 
 export interface HostServerOptions {
   key: string;
@@ -52,6 +57,8 @@ export interface HostServerOptions {
   onCommandError(cmd: HostCommand, err: unknown): void;
   /** A valid connection became the active one (true) or the active one ended (false). */
   onConnectionChange(connected: boolean): void;
+  /** Called whenever a connection is dropped, with a safe reason code (never secrets or payloads). */
+  onDrop?(reason: string, authed: boolean): void;
 }
 
 export interface HostServer {
@@ -76,6 +83,10 @@ interface Conn {
   nextOffset: number;
   /** Bytes waiting for the socket. Record frames are added only when this is empty. */
   queue: Buffer[];
+  /** True when queue[0] is the unsent tail of a partially written frame (must finish before any new frame). */
+  headPartial: boolean;
+  /** Set once this connection is being gracefully closed after flushing a terminal error frame. */
+  drainingReason: string | null;
   reader: LogReader | null;
   handshake: ReturnType<typeof setTimeout> | null;
 }
@@ -107,7 +118,7 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     return n;
   };
 
-  const dropConn = (c: Conn, graceful: boolean): void => {
+  const dropConn = (c: Conn, graceful: boolean, reason: string): void => {
     if (c.closed) return;
     c.closed = true;
     if (c.handshake) clearTimeout(c.handshake);
@@ -116,6 +127,11 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     c.queue = [];
     c.chunks = [];
     conns.delete(c);
+    try {
+      opts.onDrop?.(reason, c.authed);
+    } catch {
+      /* observer failures must not break teardown */
+    }
     try {
       if (graceful) c.socket.end();
       else c.socket.terminate();
@@ -136,18 +152,20 @@ export function startHostServer(opts: HostServerOptions): HostServer {
       try {
         n = c.socket.write(head);
       } catch {
-        dropConn(c, false);
+        dropConn(c, false, "socket-write-throw");
         return;
       }
       if (n < 0) {
-        dropConn(c, false);
+        dropConn(c, false, "socket-write-failed");
         return;
       }
       if (n >= head.length) {
         c.queue.shift();
+        c.headPartial = false;
         continue;
       }
       c.queue[0] = head.subarray(n);
+      c.headPartial = true;
       return;
     }
   };
@@ -208,10 +226,10 @@ export function startHostServer(opts: HostServerOptions): HostServer {
   const onHello = (c: Conn, msg: Record<string, unknown>): void => {
     const v = msg.v;
     const afterSeq = msg.afterSeq;
-    if (typeof v !== "number" || !SUPPORTED_HOST_PROTOCOLS.includes(v)) return dropConn(c, false);
-    if (!keyMatches(msg.key, opts.key)) return dropConn(c, false);
-    if (typeof afterSeq !== "number" || !Number.isInteger(afterSeq) || afterSeq < 0) return dropConn(c, false);
-    if (closing) return dropConn(c, false);
+    if (typeof v !== "number" || !SUPPORTED_HOST_PROTOCOLS.includes(v)) return dropConn(c, false, "unsupported-protocol");
+    if (!keyMatches(msg.key, opts.key)) return dropConn(c, false, "bad-key");
+    if (typeof afterSeq !== "number" || !Number.isInteger(afterSeq) || afterSeq < 0) return dropConn(c, false, "bad-after-seq");
+    if (closing) return dropConn(c, false, "server-closing");
     // A probe asks only whether the key is accepted (`probeHost`): it is answered `ready` and closed, and it never
     // replaces the connection a core holds, so two cores meeting on one host do not evict each other.
     if (msg.probe === true) {
@@ -241,7 +259,26 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     }
     if (replacing) {
       active = null; // not a disconnect: the newest connection takes over
-      dropConn(older, true);
+      if (older.handshake) {
+        clearTimeout(older.handshake);
+        older.handshake = null;
+      }
+      older.reader?.close();
+      older.reader = null;
+      older.drainingReason = "replaced";
+      const frame = Buffer.from(encodeHostMessage({ t: "error", message: REPLACED_BY_NEWER_CONNECTION }));
+      // Preserve an in-flight partial frame so JSON framing stays intact; drop unsent replay bytes.
+      older.queue = older.headPartial && older.queue.length > 0 ? [older.queue[0]!, frame] : [frame];
+      flush(older);
+      if (older.closed) {
+        /* flush already called dropConn */
+      } else if (older.queue.length === 0) {
+        dropConn(older, true, "replaced");
+      } else {
+        const timer = setTimeout(() => dropConn(older, true, "replaced"), REPLACE_FLUSH_TIMEOUT_MS);
+        timer.unref?.();
+        older.handshake = timer;
+      }
     }
     const from = log.locate(afterSeq);
     c.nextSeq = Math.min(afterSeq + 1, log.lastSeq + 1);
@@ -249,7 +286,7 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     try {
       c.reader = log.reader();
     } catch {
-      return dropConn(c, false);
+      return dropConn(c, false, "log-reader-failed");
     }
     active = c;
     if (!replacing) opts.onConnectionChange(true);
@@ -289,9 +326,9 @@ export function startHostServer(opts: HostServerOptions): HostServer {
 
   const onLine = (c: Conn, line: string): void => {
     const msg = parseMessage(line);
-    if (!msg) return dropConn(c, false);
+    if (!msg) return dropConn(c, false, "invalid-json");
     if (!c.authed) {
-      if (msg.t !== "hello") return dropConn(c, false);
+      if (msg.t !== "hello") return dropConn(c, false, "expected-hello");
       return onHello(c, msg);
     }
     if (msg.t === "cmd") return onCmd(c, msg);
@@ -305,7 +342,7 @@ export function startHostServer(opts: HostServerOptions): HostServer {
       const nl = buf.indexOf(0x0a, start);
       const limit = c.authed ? MAX_FRAME_BYTES : MAX_PRE_AUTH_LINE_BYTES;
       const end = nl < 0 ? buf.length : nl;
-      if (c.chunkBytes + (end - start) > limit) return dropConn(c, false);
+      if (c.chunkBytes + (end - start) > limit) return dropConn(c, false, "frame-too-large");
       if (nl < 0) {
         c.chunks.push(Buffer.from(buf.subarray(start)));
         c.chunkBytes += buf.length - start;
@@ -318,7 +355,7 @@ export function startHostServer(opts: HostServerOptions): HostServer {
       try {
         onLine(c, whole.toString("utf8"));
       } catch {
-        return dropConn(c, false); // a failure handling one line ends that connection, never the host
+        return dropConn(c, false, "line-handler-error"); // a failure handling one line ends that connection, never the host
       }
       start = nl + 1;
     }
@@ -335,6 +372,8 @@ export function startHostServer(opts: HostServerOptions): HostServer {
         nextSeq: 1,
         nextOffset: 0,
         queue: [],
+        headPartial: false,
+        drainingReason: null,
         reader: null,
         handshake: null,
       };
@@ -349,28 +388,32 @@ export function startHostServer(opts: HostServerOptions): HostServer {
       while (preAuthCount() >= config.maxPreAuthConnections) {
         const oldest = [...conns].find((x) => !x.authed);
         if (!oldest) break;
-        dropConn(oldest, false);
+        dropConn(oldest, false, "pre-auth-cap");
       }
       conns.add(c);
-      c.handshake = setTimeout(() => dropConn(c, false), config.handshakeMs);
+      c.handshake = setTimeout(() => dropConn(c, false, "handshake-timeout"), config.handshakeMs);
     },
     data(socket, data) {
       const c = socket.data?.conn;
-      if (c && !c.closed) onData(c, data);
+      if (c && !c.closed && c.drainingReason === null) onData(c, data);
     },
     drain(socket) {
       const c = socket.data?.conn;
       if (!c || c.closed) return;
       flush(c);
+      if (c.drainingReason !== null) {
+        if (c.queue.length === 0) dropConn(c, true, c.drainingReason);
+        return;
+      }
       if (c.queue.length === 0) pump(c);
     },
     close(socket) {
       const c = socket.data?.conn;
-      if (c) dropConn(c, false);
+      if (c) dropConn(c, false, "socket-close");
     },
     error(socket) {
       const c = socket.data?.conn;
-      if (c) dropConn(c, false);
+      if (c) dropConn(c, false, "socket-error");
     },
   };
 
@@ -402,7 +445,7 @@ export function startHostServer(opts: HostServerOptions): HostServer {
       while (c && !c.closed && c.queue.length > 0 && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 10));
       }
-      for (const conn of [...conns]) dropConn(conn, true);
+      for (const conn of [...conns]) dropConn(conn, true, "server-closing");
       if (opts.endpoint.kind === "unix") rmSync(opts.endpoint.path, { force: true });
     },
   };

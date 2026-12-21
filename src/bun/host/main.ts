@@ -347,6 +347,13 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
       onConnectionChange: (connected) => {
         for (const cb of connectionListeners) cb(connected);
       },
+      onDrop: (reason, authed) => {
+        // Detached hosts run with stderr ignored (`launchHost`); this aids foreground and test runs.
+        // Production diagnostics arrive via the client's `console.warn` and terminal error frame.
+        if (authed && reason !== "server-closing") {
+          process.stderr.write(`[host ${id}] dropping connection (${reason})\n`);
+        }
+      },
     });
     const state: HostState = {
       v: 1,

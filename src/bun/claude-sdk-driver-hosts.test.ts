@@ -112,6 +112,65 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     await orchestrator.deleteTask(id);
   }, 40_000);
 
+  test("concurrent attachIdleSdkHost calls for the same task and host share one session instead of leaking a second client", async () => {
+    const id = await newTask("race-attach", "first");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const hostId = await hostIdOf(runId);
+    const task = (await tasks.get(id))!;
+    driver.__disposeSdkDriverForTest();
+    const args = { taskId: id, hostId, cwd: task.worktreePath ?? task.workdir, sessionId: "", readConfigDir: CONFIG };
+    const [a, b] = await Promise.all([
+      driver.attachIdleSdkHost(args),
+      driver.attachIdleSdkHost(args),
+    ]);
+    const active = driver.__sdkSessionForTest(id)!;
+    expect(active).toBeDefined();
+    expect(active.hostId).toBe(hostId);
+    let connects = 0;
+    let disconnects = 0;
+    active.client.on("connected", () => {
+      connects += 1;
+    });
+    active.client.on("disconnected", () => {
+      disconnects += 1;
+    });
+    a.begin();
+    b.begin();
+    expect(driver.__sdkSessionForTest(id)).toBe(active);
+    await until(async () => connects >= 1, 10_000, "session connected");
+    // Give any leaked twin multiple backoff cycles to evict `active`.
+    await Bun.sleep(400);
+    expect(connects).toBe(1);
+    expect(disconnects).toBe(0);
+    expect(active.client.connected).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 40_000);
+
+  test("rapid disconnect/connect flaps emit 'reconnecting to the agent host' only once, then emit 'reconnected' once stable", async () => {
+    const id = await newTask("flap-dedupe", "work __stub_sleep_1500__");
+    await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
+    const session = driver.__sdkSessionForTest(id)!;
+    const client = session.client as unknown as {
+      emit: (event: string, arg: unknown) => void;
+    };
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    client.emit("connected", { lastSeq: 1 });
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    client.emit("connected", { lastSeq: 1 });
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await eventsOf(id, "status")).some((e) => e === "reconnecting to the agent host"), 5_000, "first reconnecting status");
+    const reconnectingLines = (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host");
+    expect(reconnectingLines).toHaveLength(1);
+    expect((await eventsOf(id, "status")).filter((e) => e === "reconnected to the agent host")).toHaveLength(0);
+    // Once the connection stays up past RECONNECT_STABLE_NOTICE_MS, a recovery line clears the banner.
+    client.emit("connected", { lastSeq: 1 });
+    await until(async () => (await eventsOf(id, "status")).some((e) => e === "reconnected to the agent host"), 5_000, "reconnected status after stability");
+    expect((await eventsOf(id, "status")).filter((e) => e === "reconnected to the agent host")).toHaveLength(1);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
   test("S2: a host killed before the agent read the message, no exit in its log: boot starts the run again once", async () => {
     process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
     try {
