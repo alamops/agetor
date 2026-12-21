@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Database } from "bun:sqlite";
+import { EXT_COMMANDS_FILE, EXT_EVENTS_FILE, EXT_STARTS_FILE } from "../src/bun/fixtures/claude/ext-state.ts";
+import type { StubCommand, StubExtEvent, StubServerStart } from "../src/bun/fixtures/claude/index.ts";
 import { expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 
 /**
@@ -169,6 +171,27 @@ export function claudeLaunches(backend: E2EBackend, cwd: string): number {
   return n;
 }
 
+/** The JSON lines of a file another process appends to; a line still being written is skipped. */
+function jsonLines<T>(file: string): T[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").flatMap((line) => {
+    try {
+      return line.trim() === "" ? [] : [JSON.parse(line) as T];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * What the Claude stub did on an account (default: the built-in one), oldest first: the MCP servers it started, each with
+ * its folder and the definition it ran; the `claude mcp|plugin|auth …` commands; sessions, prompts and answers to
+ * `backend.claude.ask`. `src/bun/fixtures/claude/ext-state.ts` describes the rows.
+ */
+export const serversStarted = (backend: E2EBackend, configDir = backend.claude.configDir): StubServerStart[] => jsonLines(path.join(configDir, EXT_STARTS_FILE));
+export const claudeCommands = (backend: E2EBackend, configDir = backend.claude.configDir): StubCommand[] => jsonLines(path.join(configDir, EXT_COMMANDS_FILE));
+export const claudeEvents = (backend: E2EBackend, configDir = backend.claude.configDir): StubExtEvent[] => jsonLines(path.join(configDir, EXT_EVENTS_FILE));
+
 export function taskCard(page: Page, id: string): Locator {
   return page.locator(`[data-task-id="${id}"]`);
 }
@@ -182,12 +205,25 @@ export async function openTask(page: Page, id: string): Promise<Locator> {
   return runPanel(page);
 }
 
-/** A git repository with one commit, the way a project looks. `name` only makes the folder easy to read in a card. */
-export function initRepo(name: string): string {
+/**
+ * The text of a `.mcp.json` with these servers. Hand it to `initRepo` (a worktree holds what is committed) or write it
+ * into a running task's folder. The stub really starts an absolute `command` and contacts a loopback `url`; any other
+ * definition counts as connected unless `backend.claude.seed` says otherwise.
+ */
+export function mcpJson(servers: Record<string, Record<string, unknown>>): string {
+  return `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`;
+}
+
+/** A git repository with one commit, the way a project looks. `name` only makes the folder easy to read in a card; `files`
+ *  (path in the repository → content) are part of the commit. */
+export function initRepo(name: string, files: Record<string, string> = {}): string {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), `agetor-e2e-${name}-`)));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=e2e@example.invalid", "-c", "user.name=e2e", ...args], { cwd: dir, stdio: "pipe" });
   git("init", "-q", "-b", "main");
-  writeFileSync(path.join(dir, "README.md"), `# ${name}\n`);
+  for (const [file, content] of Object.entries({ "README.md": `# ${name}\n`, ...files })) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), content);
+  }
   git("add", "-A");
   git("commit", "-q", "-m", "init");
   return dir;

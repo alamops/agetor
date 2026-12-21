@@ -11,7 +11,8 @@
 //   starting / launched (claude-process.ts), exit / fail with the last 40 stderr lines
 //
 // What drives it (cmd types): prompt, answer, interrupt, stop-task, set-mode, set-model, set-effort, and
-// `stop` (called by the host as `stop()`). The shapes are in `protocol.ts`. There is no clock that ends work:
+// `stop` (called by the host as `stop()`). The shapes are in `protocol.ts`. A `request` is no command: it runs beside
+// them, is never recorded, and is answered by `claude-ext-ops.ts`. There is no clock that ends work:
 // a question waits for ever, and the only timers are the 2-minute foreground-to-background move (P21), the
 // short wait for an interrupted turn's `result` when Stop is pressed, and the drain of a dead process's pipes.
 
@@ -37,8 +38,10 @@ import {
   toSdkPermissionMode,
 } from "../claude-sdk-options.ts";
 import { openReadNoFollow } from "../no-follow.ts";
+import type { ClaudeExtOp } from "../../shared/claude-ext.ts";
+import { createClaudeExtState, runClaudeExtOp, type ClaudeExtState } from "./claude-ext-ops.ts";
 import { claudeAgentEnv, createClaudeProcess, type ClaudeProcess } from "./claude-process.ts";
-import type { HostModeContext, HostModeFactory, HostModeHandle } from "./mode.ts";
+import { ExtOpError, type HostModeContext, type HostModeFactory, type HostModeHandle } from "./mode.ts";
 import { errText, failedHandle } from "./pipe-mode.ts";
 import type {
   ClaudeAnswer,
@@ -221,8 +224,14 @@ export function buildSdkOptions(launch: HostLaunch, claude: ClaudeLaunch, wiring
   if (claude.additionalDirectories.length > 0) o.additionalDirectories = [...claude.additionalDirectories];
   if (Object.keys(claude.extraArgs).length > 0) o.extraArgs = { ...claude.extraArgs };
   if (claude.allowedTools.length > 0) o.allowedTools = [...claude.allowedTools];
-  if (claude.settings.fastMode !== undefined || claude.settings.env !== undefined) {
-    o.settings = { ...(claude.settings.fastMode !== undefined ? { fastMode: claude.settings.fastMode } : {}), ...(claude.settings.env ? { env: { ...claude.settings.env } } : {}) };
+  const { fastMode, env, disabledMcpjsonServers, deniedMcpServers } = claude.settings;
+  if (fastMode !== undefined || env !== undefined || disabledMcpjsonServers !== undefined || deniedMcpServers !== undefined) {
+    o.settings = {
+      ...(fastMode !== undefined ? { fastMode } : {}),
+      ...(env ? { env: { ...env } } : {}),
+      ...(disabledMcpjsonServers ? { disabledMcpjsonServers: [...disabledMcpjsonServers] } : {}),
+      ...(deniedMcpServers ? { deniedMcpServers: deniedMcpServers.map((s) => ({ serverName: s.serverName })) } : {}),
+    };
   }
   return o;
 }
@@ -282,12 +291,21 @@ class ClaudeSdkSession {
   private readonly foreground = new Map<string, unknown>();
   private foregroundMoveBroken = false;
 
+  /** The launch hold, and the servers requests connected since: the core asks for them after a restart. */
+  private readonly ext: ClaudeExtState;
+
   constructor(
     private readonly ctx: HostModeContext,
     claude: ClaudeLaunch,
     private readonly deps: Required<Pick<ClaudeSdkDeps, "query" | "clock">> & { interruptSettleMs: number; stopCallDeadlineMs: number },
   ) {
     this.claude = claude;
+    this.ext = createClaudeExtState({
+      claudeVersion: claude.claudeVersion,
+      settings: claude.settings,
+      extraArgs: claude.extraArgs,
+      ...(claude.extHoldReason ? { reason: claude.extHoldReason } : {}),
+    });
     this.proc = createClaudeProcess({ launch: ctx.launch, log: ctx.log, config: ctx.config });
     this.done = this.run();
   }
@@ -470,6 +488,7 @@ class ClaudeSdkSession {
   private onInit(msg: Rec): void {
     this.ready = true;
     this.noteSession(str(msg.session_id));
+    this.ext.claudeVersion ??= str(msg.claude_code_version) ?? null;
     const model = str(msg.model);
     if (model && model !== this.lastModel) {
       this.lastModel = model;
@@ -867,6 +886,23 @@ class ClaudeSdkSession {
     })();
   }
 
+  /** A question of the core about the session, or a change of its servers. The host runs it beside the command queue, so it may take as long as Claude does. */
+  async request(op: ClaudeExtOp, args: unknown): Promise<unknown> {
+    const q = this.q;
+    if (!q || this.finished || this.stopRequested) throw new ExtOpError("no-session", "the session is ending");
+    // Counted as work: the core may have stopped waiting, but Claude is still changing the session, which must not end under it.
+    this.extRequests += 1;
+    try {
+      return await runClaudeExtOp(q, op, args, this.ext);
+    } catch (e) {
+      // Whatever Claude said while the session was being closed, the reason is that it was closed.
+      if (this.finished || this.stopRequested) throw new ExtOpError("no-session", "the session ended before it answered");
+      throw e;
+    } finally {
+      this.extRequests -= 1;
+    }
+  }
+
   /** Switching into bypass later applies from the next session, as today: only a task launched in it may use it. */
   private bypassAllowed(mode: string): boolean {
     if (mode !== "bypassPermissions") return true;
@@ -1016,11 +1052,14 @@ class ClaudeSdkSession {
     while (this.state !== "idle" && !this.finished && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
   }
 
+  /** Requests of the core's extensions manager that Claude has not answered yet (`request`). */
+  private extRequests = 0;
+
   isBusy(): boolean {
     if (this.finished) return false;
     if (!this.ready) return true; // starting
     const live = this.tasks.some((t) => !t.ambient);
-    return this.asks.size > 0 || this.state !== "idle" || this.outstanding.size > 0 || live || this.wakeups.ids.length > 0;
+    return this.asks.size > 0 || this.state !== "idle" || this.outstanding.size > 0 || live || this.wakeups.ids.length > 0 || this.extRequests > 0;
   }
 
   /** May a `stop` with `ifIdle` end this session now: nothing `isBusy` counts, no background task that ended waits for Claude's
@@ -1063,6 +1102,7 @@ export function createClaudeSdkMode(deps: ClaudeSdkDeps = {}): HostModeFactory {
     });
     return {
       command: (cmd) => session.command(cmd),
+      request: (op, args) => session.request(op, args),
       isBusy: () => session.isBusy(),
       idleForRelease: () => session.idleForRelease(),
       stop: () => session.stop(),

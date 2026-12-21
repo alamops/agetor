@@ -1,15 +1,18 @@
 /**
  * The pure parts of claude-trust.ts: the 7.3 table as `decideTrust`, the
  * porcelain parser the lookup trusts, the grant that cannot be forged, and the
- * card's labels. The effectful `ensureClaudeTrust` over real git and the real
- * database is claude-trust.it.test.ts.
+ * card's labels; and the read-only `isClaudeTrusted` beside the decision of
+ * `ensureClaudeTrust` for the same tasks. The rest of the effectful
+ * `ensureClaudeTrust` over real git and the real database is claude-trust.it.test.ts.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyTmuxChoice } from "../shared/tmux-choice-class.ts";
-import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+import type { Task } from "../shared/types.ts";
+import { makeRun, makeTask } from "./db-rpc-test-util.ts";
+import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "./test-data-dir.ts";
 
 // Top level, before any import that opens the database (claude-trust.ts imports db-async.ts).
 // Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
@@ -167,5 +170,100 @@ describe("the card and the phone", () => {
     // The same rows on another card are not accepted.
     expect(classifyTmuxChoice("Do you want to proceed?", trust!)).toBe("unknown");
     expect(classifyTmuxChoice("Do you want to proceed?", dont!)).toBe("unknown");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("isClaudeTrusted: the same answer as ensureClaudeTrust, and nothing else of it", () => {
+  const tmp = (prefix: string) => realpathSync(mkdtempSync(path.join(tmpdir(), `agetor-trusted-${prefix}-`)));
+  const git = (args: string[], cwd: string) => {
+    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdout: "ignore", stderr: "pipe", env: { ...process.env } });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+  };
+  const repo = (): string => {
+    const dir = tmp("repo");
+    git(["init"], dir);
+    git(["commit", "--allow-empty", "-m", "init"], dir);
+    return dir;
+  };
+  const multi = (...paths: string[]) => ({ multiRepo: true, workdir: "/unused", repositories: paths.map((p, i) => ({ path: p, name: `r${i}` })) }) as unknown as Partial<Task>;
+
+  test("trusted, untrusted, partly trusted, unresolvable, and a path only a migration holds", async () => {
+    const { db, tasks, runs, trust } = await import("./db.ts");
+    const dropTasks = snapshotTestTasks(db);
+    const rows = () => trust.list().map((t) => `${t.path} ${t.source}`).sort();
+    const added: string[] = [];
+    const add = (p: string, source: string) => (added.push(p), trust.add([p], source));
+    try {
+      const a = repo();
+      const b = repo();
+      const fresh = repo();
+      add(a, ct.TRUST_SOURCE_CARD);
+      add(b, ct.TRUST_SOURCE_CARD);
+      const wt = path.join(tmp("wt"), "task");
+      git(["worktree", "add", "-b", "task", wt], a);
+      const gone = path.join(tmp("gone"), "not-here");
+      add(gone, "migration");
+      const ran = repo();
+      const ranAs = path.join(tmp("link"), "alias");
+      symlinkSync(ran, ranAs);
+      add(ranAs, "migration");
+      const moved = path.join(tmp("link"), "moved");
+      symlinkSync(fresh, moved);
+      add(moved, ct.TRUST_SOURCE_CARD);
+
+      const cases: Array<[string, Partial<Task>, boolean]> = [
+        ["a trusted repository", { workdir: a }, true],
+        ["a worktree of it", { workdir: wt }, true],
+        ["one nobody trusted", { workdir: fresh }, false],
+        ["two trusted repositories", multi(a, b), true],
+        ["one of two", multi(a, fresh), false],
+        ["a folder that cannot be resolved, though its path is stored", { workdir: gone }, false],
+        ["one of two that cannot be resolved", multi(a, gone), false],
+        ["a path as a migration stored it", { workdir: ranAs }, true],
+        ["a link the user trusted that now leads to another repository", { workdir: moved }, false],
+      ];
+      const before = rows();
+      for (const [name, over, want] of cases) {
+        const task = makeTask(over);
+        expect({ name, trusted: await ct.isClaudeTrusted(task) }).toEqual({ name, trusted: want });
+        // Nothing recorded and nobody asked: no path added (the migration one would be, at a launch), no run waiting.
+        expect(rows()).toEqual(before);
+        expect(ct.__testing.listWaiting()).toEqual([]);
+      }
+      for (const [name, over, want] of cases) {
+        const task = makeTask(over);
+        tasks.insert(task);
+        const run = makeRun(task.id, { status: "running" });
+        runs.insert(run);
+        const res = await ct.ensureClaudeTrust({ taskId: task.id, runId: run.id, repositories: task.multiRepo ? task.repositories!.map((r) => r.path) : [], workdir: task.workdir });
+        expect({ name, kind: res.kind }).toEqual({ name, kind: want ? "granted" : "needs-card" });
+        if (res.kind === "needs-card") await ct.withdrawClaudeTrust(run.id);
+      }
+      added.push(ran);
+    } finally {
+      ct.__testing.resetWaiters();
+      dropTasks();
+      for (const p of added) db.query("DELETE FROM trusted_repositories WHERE path = ?").run(p);
+    }
+  }, 60_000);
+
+  test("false when the list cannot be read and for a task with no folder", async () => {
+    const { db, trust } = await import("./db.ts");
+    const asyncTrust = (await import("./db-async.ts")).trust;
+    const a = repo();
+    trust.add([a], ct.TRUST_SOURCE_CARD);
+    const original = asyncTrust.missing;
+    const warn = console.warn;
+    try {
+      expect(await ct.isClaudeTrusted(makeTask({ workdir: a }))).toBe(true);
+      console.warn = () => {};
+      asyncTrust.missing = () => Promise.reject(new Error("database busy"));
+      expect(await ct.isClaudeTrusted(makeTask({ workdir: a }))).toBe(false);
+    } finally {
+      asyncTrust.missing = original;
+      console.warn = warn;
+      db.query("DELETE FROM trusted_repositories WHERE path = ?").run(a);
+    }
+    expect(await ct.isClaudeTrusted(makeTask({ workdir: "" }))).toBe(false);
   });
 });

@@ -18,7 +18,7 @@ import { openReadNoFollow } from "../no-follow.ts";
 import { acpMode } from "./acp-mode.ts";
 import { resolveHostConfig, type HostConfig } from "./host-config.ts";
 import { RecordTooLargeError, openHostLog, type HostLog } from "./log.ts";
-import type { HostModeFactory, HostModeHandle } from "./mode.ts";
+import { ExtOpError, type HostModeFactory, type HostModeHandle } from "./mode.ts";
 import { defaultTransport, ensureHostsDir, ensureSocketDir, hostPaths, plannedEndpoint } from "./paths.ts";
 import { errText, oneshotMode, serverMode } from "./pipe-mode.ts";
 import { readProcIdRetry } from "./process-tree.ts";
@@ -344,6 +344,12 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
           /* fatal() has run */
         }
       },
+      onRequest: async (op, args) => {
+        const h = await modeReady;
+        if (h && !h.request) throw new ExtOpError("unsupported", `a host in ${launch.mode} mode answers no requests`);
+        if (!h?.request || finished || stopPromise !== null) throw new ExtOpError("no-session", "the session is ending");
+        return await h.request(op, args);
+      },
       onConnectionChange: (connected) => {
         for (const cb of connectionListeners) cb(connected);
       },
@@ -491,6 +497,11 @@ export async function hostMain(argv: string[]): Promise<number> {
     // The core disclaimed this process by its own switch already: `claude` inherits that, and is not disclaimed again.
     setDisclaimSwitch(false);
     return await (await import("./claude-usage.ts")).runClaudeUsage(argv.slice(1));
+  }
+  // `ext-session`: a child that answers the extensions manager for an account with no live task session, over stdin and stdout.
+  if (argv[0] === "ext-session") {
+    setDisclaimSwitch(false); // as for `usage`
+    return await (await import("./claude-ext-session.ts")).runClaudeExtSession();
   }
   const args = parseHostArgv(argv);
   if (typeof args === "string") {

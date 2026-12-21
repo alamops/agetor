@@ -541,6 +541,20 @@ describe.skipIf(WINDOWS_SKIP)("T42 review 12: the host's answer to a stop of one
     expect(Math.max(...pauses)).toBeGreaterThan(250);
   });
 
+  test("a task's claude keeps the inherited switches and loses only the marks of another Claude session, as the manager's does", async () => {
+    let env: Record<string, string | undefined> | undefined;
+    const fake = (async (o: { env: Record<string, string | undefined> }) => {
+      env = o.env;
+      return { id: "h-env", outcome: "launched" } as never;
+    }) as never;
+    const given = { PATH: "/bin", CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_GIT_BASH_PATH: "/opt/git/bin/bash" };
+    const args = { taskId: "t-env", runId: "r-env", messageId: "m", prompt: "p", cwd: workdir("env"), claudeBin: "/bin/true", env: given, envConfigDir: null, readConfigDir: CONFIG, session: { id: "s", resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {} } as never;
+    await driver.__launchHostWhenFreeForTest(args, fake, { sleep: async () => {} });
+    expect(Object.keys(env!).sort()).toEqual(["CLAUDECODE", "CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CODE_USE_BEDROCK", "PATH"]);
+    const { withoutClaudeSessionMarks } = await import("./claude-ext/claude-cli.ts");
+    expect(env).toEqual(withoutClaudeSessionMarks(given));
+  });
+
   test("the wait for a host to leave ends only by the user's Stop (LaunchCancelledError), with no host started", async () => {
     const { HostLaunchRefusedError } = await import("./host/launcher.ts");
     const { LaunchCancelledError } = await import("./launch-wait.ts");

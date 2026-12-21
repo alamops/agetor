@@ -8,6 +8,7 @@ import type { TaskDecorationDeps } from "./db-core/tasks.ts";
 import { findOp, runOp } from "./db-core/ops/index.ts";
 import { makeQueuedInputsApi } from "./db-core/ops/queued-inputs.ts";
 import { makeTrustApi } from "./db-core/ops/trust.ts";
+import { makeClaudeExtApi } from "./db-core/ops/claude-ext.ts";
 // Interactions live in-memory in `interactions.ts`. The import creates a
 // cycle: db.ts → interactions.ts → db.ts (for `tasks`). It is safe ONLY
 // because both modules access each other's exports exclusively from
@@ -111,6 +112,8 @@ function runNamedOp(name: string, args: unknown[]): unknown {
 const callNamedOp = ((name: string, args: unknown[]) => runNamedOp(name, args)) as never;
 export const queuedInputs = makeQueuedInputsApi<"sync">(callNamedOp);
 export const trust = makeTrustApi<"sync">(callNamedOp);
+// The Claude extensions ops (docs/plans/claude-mcp-plugins-parity.md, 3.16), the same way.
+export const claudeExt = makeClaudeExtApi<"sync">(callNamedOp);
 
 export const hiddenClaudeSessionIds = modules.hiddenSessionIds.hiddenClaudeSessionIds;
 export const hiddenOpencodeSessionIds = modules.hiddenSessionIds.hiddenOpencodeSessionIds;

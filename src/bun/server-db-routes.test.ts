@@ -224,11 +224,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/compact", () => {
       });
       if ("error" in created) throw new Error(created.error);
       // Runs other test files in this process left active count too — the
-      // gate is relative to that baseline.
+      // gate is relative to that baseline. A short one must not end between
+      // two readings, so it gets the time to end first.
+      await waitFor(() => orchestrator.activeRunCount() === 0, 5000).catch(() => {});
       const baseline = orchestrator.activeRunCount();
       const started = await orchestrator.startTask(created.task.id);
       expect("error" in started).toBe(false);
-      await waitFor(() => orchestrator.activeRunCount() > baseline);
+      // Until the start's claim is released, the run counts twice.
+      await waitFor(() => orchestrator.launchesInFlight() === 0 && orchestrator.activeRunCount() > baseline);
 
       const n = orchestrator.activeRunCount();
       const res = await post("/db/compact");

@@ -59,7 +59,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -326,6 +326,9 @@ import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilRead
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
 import { isDictationPreferenceKey } from "../shared/dictation.ts";
+import type { ClaudeExtRoute } from "../shared/claude-ext.ts";
+import { claudeExtAccountSwitchedOff, claudeExtForgetHarness, claudeExtTaskChanged, getClaudeExt } from "./claude-ext/index.ts";
+import { CLAUDE_EXT_PREF_PREFIX, makeClaudeExtRoutes } from "./claude-ext/routes.ts";
 import {
   BackgroundStartError,
   getBackgroundStatus,
@@ -2199,6 +2202,17 @@ export function startApiServer(
   };
   const dictationTooLarge = (req: Request) =>
     json({ error: "the recording is too large", code: "too-long" }, { status: 413, headers: corsHeaders(req) });
+
+  // Claude's MCP servers, plugins, skills, rules, hooks and account. Nothing is built or started before the first request.
+  const claudeExtRoutes = makeClaudeExtRoutes({
+    ext: getClaudeExt,
+    gateAccounts: gateStackMemberRoots,
+    restartSession: restartClaudeSession,
+    taskChanged: claudeExtTaskChanged,
+    tell: broadcastAppEvent,
+    headers: corsHeaders,
+  });
+  const claudeExt = (route: ClaudeExtRoute) => authed((req: Request) => claudeExtRoutes.handle(route, req));
 
   // The routes object is built first and registered in route-table.ts, so the in-process remote router calls the very
   // handlers Bun serves (docs/specs/remote-readiness-spec.md "Remote router and route policy").
@@ -4744,7 +4758,8 @@ export function startApiServer(
           const all = await preferences.list();
           const app = callerOf(req) === "app";
           for (const key of Object.keys(all)) {
-            if (key.startsWith(MODEL_CATALOG_PREF_PREFIX)) delete all[key];
+            // `claudeExt:*` rows are the extensions manager's own records, which name servers and connectors.
+            if (key.startsWith(MODEL_CATALOG_PREF_PREFIX) || key.startsWith(CLAUDE_EXT_PREF_PREFIX)) delete all[key];
             else if (!app && isDictationPreferenceKey(key)) delete all[key];
           }
           return json(all, { headers: corsHeaders(req) });
@@ -4773,6 +4788,13 @@ export function startApiServer(
             // probes: this route is `app+cli` and the CLI token is readable
             // by an agent, so letting it plant rows would let it shape the
             // model pickers (and the effort ids they offer) for every surface.
+            return json(
+              { error: "this preference is managed by the server", code: "server-managed" },
+              { status: 403, headers: corsHeaders(req) },
+            );
+          }
+          if (req.params.key.startsWith(CLAUDE_EXT_PREF_PREFIX)) {
+            // Which connectors a launch denies is read from here, and an agent can read the CLI token.
             return json(
               { error: "this preference is managed by the server", code: "server-managed" },
               { status: 403, headers: corsHeaders(req) },
@@ -5253,9 +5275,10 @@ export function startApiServer(
             // can be thousands of files). Keep the request alive so a slow
             // volume cannot trip Bun's 255 s idle cap after the stack is saved.
             server.timeout(req, 0);
-            const mirror = await mirrorStack(stack, {});
+            // Nothing else of the result leaves the core: `replaced` holds hashes of the accounts' own values.
+            const { copied, warnings } = await mirrorStack(stack, {});
             return json(
-              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror },
+              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror: { copied, warnings } },
               { status: 201, headers: corsHeaders(req) },
             );
           } catch (err) {
@@ -5378,11 +5401,12 @@ export function startApiServer(
               || body.input.kind !== undefined
               || body.input.mirrorMode !== undefined;
             if (mirrorRelevant) server.timeout(req, 0);
-            const mirror = mirrorRelevant
+            // Only these two leave the core, as after POST.
+            const { copied, warnings } = mirrorRelevant
               ? await mirrorStack(stack, {})
               : { copied: [], warnings: [] };
             return json(
-              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror },
+              { stack: (await harnessStacks.get(stack.id, { warnings: true })) ?? stack, warnings: stack.warnings, mirror: { copied, warnings } },
               { headers: corsHeaders(req) },
             );
           } catch (err) {
@@ -5501,6 +5525,8 @@ export function startApiServer(
           const applyEnabled = async () => {
             if (typeof body.enabled !== "boolean") return;
             await harnesses.setEnabled(req.params.id, body.enabled);
+            // Once, when it is switched off: the manager may be opened for it again on purpose.
+            if (!body.enabled && current.enabled && current.kind === "claude-code") claudeExtAccountSwitchedOff(current.id);
             // Re-enabling a harness that was previously excluded from every
             // discovery sweep (disabled harnesses are skipped — see
             // model-discovery.ts's discoveryTargets) needs its own probe now
@@ -5679,6 +5705,8 @@ export function startApiServer(
             // 409 with its conversation untouched (review R13-S2).
             const copies = await collectHarnessSessionCopies(req.params.id);
             await harnesses.delete(req.params.id);
+            // Only now, or a check under way writes its record back. It waits for that check, so the answer does not wait for it.
+            void claudeExtForgetHarness(req.params.id);
             await removeHarnessSessionCopies(copies);
             // The row (and, with it, its provenance rows) is gone, so the
             // account's mirror backups and records can never be restored. Best effort:
@@ -6664,6 +6692,7 @@ export function startApiServer(
           const agentParam = url.searchParams.get("agent");
           const workdir = url.searchParams.get("workdir");
           const branch = url.searchParams.get("branch")?.trim() || null;
+          const taskId = url.searchParams.get("task")?.trim() || null;
           if (!agentParam) {
             return json({ error: "agent required" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -6701,18 +6730,30 @@ export function startApiServer(
               return json({ commands: [], extensions: [] }, { headers: corsHeaders(req) });
             }
           }
+          // A Claude session of a task with several repositories runs at the task's workspace root, which loads none of a
+          // repository's own servers, plugins or commands (docs/architecture/multi-repo-tasks.md). The folder comes from the
+          // task's own row, never from the caller: `task` is an id, not a path. An unknown id is ignored, so the answer is
+          // what it would be without it.
+          // `multiRepo=1` says the same before there is a task (the New Task form). Its root is not there yet: the data folder
+          // stands for it, which has nothing of a project in it either, and above it the same folders.
+          const sessionTask = taskId === null ? null : await tasks.get(taskId);
+          const sessionRoot = sessionTask
+            ? (isMultiRepoTask(sessionTask) ? (sessionTask.worktreePath ?? sessionTask.workdir) : null)
+            : url.searchParams.get("multiRepo") === "1" ? dataDir : null;
           return json(
             await listAgentCapabilities({
               agent: harness.kind,
               workdir,
               branch,
+              sessionRoot,
               harnessHome: harness.home,
               harnessEnv: harness.env,
               caller,
               // Live-disk project capability files of a CLI caller's workdir are
               // read through a disclaimed `tar` child (D24); a ref (`branch`) is
-              // read from git objects and needs no loader.
-              ...(caller === "cli" && !branch
+              // read from git objects and needs no loader, but the workspace
+              // root of a multi-repository task is read from disk.
+              ...(caller === "cli" && (!branch || sessionRoot !== null)
                 ? {
                     projectTreeLoader: (root: string, shouldRead: (rel: string) => boolean) =>
                       callerProjectTree(root, "cli", PROJECT_CAPABILITY_PATHSPECS, shouldRead),
@@ -9466,6 +9507,64 @@ export function startApiServer(
           return json(result, { headers: corsHeaders(req) });
         }),
       },
+
+      // Claude's MCP servers, connectors, plugins, skills, permission rules, hooks and account (claude-ext/routes.ts, which also
+      // checks the scope and, for the CLI token, the account folders a change writes to).
+      "/claude-ext/overview": { GET: claudeExt("GET /claude-ext/overview") },
+      "/claude-ext/servers": { GET: claudeExt("GET /claude-ext/servers"), POST: claudeExt("POST /claude-ext/servers") },
+      "/claude-ext/servers/:name": { PUT: claudeExt("PUT /claude-ext/servers/:name"), DELETE: claudeExt("DELETE /claude-ext/servers/:name") },
+      "/claude-ext/servers/:name/toggle": { POST: claudeExt("POST /claude-ext/servers/:name/toggle") },
+      "/claude-ext/servers/:name/reconnect": { POST: claudeExt("POST /claude-ext/servers/:name/reconnect") },
+      "/claude-ext/servers/:name/sign-in": { POST: claudeExt("POST /claude-ext/servers/:name/sign-in") },
+      "/claude-ext/servers/:name/sign-in/callback": { POST: claudeExt("POST /claude-ext/servers/:name/sign-in/callback") },
+      "/claude-ext/servers/:name/sign-in/cancel": { POST: claudeExt("POST /claude-ext/servers/:name/sign-in/cancel") },
+      "/claude-ext/servers/:name/sign-out": { POST: claudeExt("POST /claude-ext/servers/:name/sign-out") },
+      "/claude-ext/connectors": { POST: claudeExt("POST /claude-ext/connectors") },
+      "/claude-ext/census": {
+        GET: claudeExt("GET /claude-ext/census"),
+        POST: claudeExt("POST /claude-ext/census"),
+        PUT: claudeExt("PUT /claude-ext/census"),
+      },
+      "/claude-ext/project-servers/:name/approve": { POST: claudeExt("POST /claude-ext/project-servers/:name/approve") },
+      "/claude-ext/project-servers/:name/reject": { POST: claudeExt("POST /claude-ext/project-servers/:name/reject") },
+      "/claude-ext/asks/:id/answer": { POST: claudeExt("POST /claude-ext/asks/:id/answer") },
+      "/claude-ext/plugins": { GET: claudeExt("GET /claude-ext/plugins") },
+      "/claude-ext/plugins/install": { POST: claudeExt("POST /claude-ext/plugins/install") },
+      "/claude-ext/plugins/:id": { GET: claudeExt("GET /claude-ext/plugins/:id") },
+      "/claude-ext/plugins/:id/update": { POST: claudeExt("POST /claude-ext/plugins/:id/update") },
+      "/claude-ext/plugins/:id/turn-on": { POST: claudeExt("POST /claude-ext/plugins/:id/turn-on") },
+      "/claude-ext/plugins/:id/turn-off": { POST: claudeExt("POST /claude-ext/plugins/:id/turn-off") },
+      "/claude-ext/plugins/:id/uninstall": { POST: claudeExt("POST /claude-ext/plugins/:id/uninstall") },
+      "/claude-ext/plugins/:id/options": { GET: claudeExt("GET /claude-ext/plugins/:id/options"), PUT: claudeExt("PUT /claude-ext/plugins/:id/options") },
+      "/claude-ext/marketplaces": { POST: claudeExt("POST /claude-ext/marketplaces") },
+      "/claude-ext/marketplaces/:name": { DELETE: claudeExt("DELETE /claude-ext/marketplaces/:name") },
+      "/claude-ext/marketplaces/:name/update": { POST: claudeExt("POST /claude-ext/marketplaces/:name/update") },
+      "/claude-ext/skills": { GET: claudeExt("GET /claude-ext/skills"), POST: claudeExt("POST /claude-ext/skills") },
+      "/claude-ext/skills/reload": { POST: claudeExt("POST /claude-ext/skills/reload") },
+      "/claude-ext/skills/:name/state": { PUT: claudeExt("PUT /claude-ext/skills/:name/state") },
+      "/claude-ext/skills/import/preview": {
+        // The path is read here, where the policy test sees it: it is gated for the CLI token (`pathParams`).
+        POST: authed(async (req) => {
+          const body = (await req.json().catch(() => null)) as { path?: unknown; git?: unknown } | null;
+          return claudeExtRoutes.handle("POST /claude-ext/skills/import/preview", req, { path: body?.path, git: body?.git });
+        }),
+      },
+      "/claude-ext/skills/import": { POST: claudeExt("POST /claude-ext/skills/import") },
+      "/claude-ext/rules": { GET: claudeExt("GET /claude-ext/rules"), POST: claudeExt("POST /claude-ext/rules") },
+      "/claude-ext/rules/remove": { POST: claudeExt("POST /claude-ext/rules/remove") },
+      "/claude-ext/folders": { POST: claudeExt("POST /claude-ext/folders") },
+      "/claude-ext/folders/remove": { POST: claudeExt("POST /claude-ext/folders/remove") },
+      "/claude-ext/hooks": { GET: claudeExt("GET /claude-ext/hooks"), POST: claudeExt("POST /claude-ext/hooks") },
+      "/claude-ext/hooks/update": { POST: claudeExt("POST /claude-ext/hooks/update") },
+      "/claude-ext/hooks/remove": { POST: claudeExt("POST /claude-ext/hooks/remove") },
+      "/claude-ext/settings/undo": { POST: claudeExt("POST /claude-ext/settings/undo") },
+      "/claude-ext/account": { GET: claudeExt("GET /claude-ext/account") },
+      "/claude-ext/account/sign-in": { POST: claudeExt("POST /claude-ext/account/sign-in") },
+      "/claude-ext/account/sign-in/code": { POST: claudeExt("POST /claude-ext/account/sign-in/code") },
+      "/claude-ext/reload": { POST: claudeExt("POST /claude-ext/reload") },
+      "/claude-ext/session/apply": { POST: claudeExt("POST /claude-ext/session/apply") },
+      "/claude-ext/session/restart": { POST: claudeExt("POST /claude-ext/session/restart") },
+      "/claude-ext/jobs/:id": { GET: claudeExt("GET /claude-ext/jobs/:id") },
 
       // Voice dictation (docs/plans/agetor-whisper.md §3.11). Every route is
       // desktop-only (`callers: "app"`, no `remote` entry): the CLI token gets

@@ -9,6 +9,7 @@
 //
 // The module imports only types and `claude-modes.ts`, so the host bundle can take it without taking the core.
 
+import type { LaunchHold } from "./claude-ext/types.ts";
 import type { ClaudeLaunch } from "./host/protocol.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
 
@@ -219,6 +220,8 @@ export interface BuildClaudeLaunchInput {
   /** Connect Claude in Chrome (the driver's `connectsChrome`: the user's "Enabled by default", for a task a person may be
    *  following). The terminal honours that default; an SDK session ignores it and connects only with `--chrome`. */
   chrome?: boolean;
+  /** What may start at launch (`claudeExtLaunchHold`): project servers held back, connectors hidden, or a strict launch. */
+  extHold?: LaunchHold;
 }
 
 /** Every environment key `buildClaudeLaunch` asks the host to delete from `HostLaunch.env`. */
@@ -253,6 +256,9 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
     extraArgs["mcp-config"] = input.pipelineMcp.configPath;
   }
 
+  // Strict: no MCP server but the ones given with --mcp-config (a pipeline step's own). The user's own flag stays as written.
+  if (input.extHold?.strict && !("strict-mcp-config" in extraArgs)) extraArgs["strict-mcp-config"] = null;
+
   // P21: no limit on background commands, unless this `claude` has none to raise or cannot background at all.
   const limitsApply = !input.backgroundTasksDisabled && !claudeVersionOlderThan(input.claudeVersion, claudeLimits.commandLimitMinVersion);
   const settings: ClaudeLaunch["settings"] = {};
@@ -260,6 +266,9 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
   if (limitsApply) {
     settings.env = Object.fromEntries(COMMAND_LIMIT_ENV_KEYS.map((k) => [k, String(claudeLimits.commandLimitMs)]));
   }
+  const held = input.extHold?.settings;
+  if (held?.disabledMcpjsonServers) settings.disabledMcpjsonServers = [...held.disabledMcpjsonServers];
+  if (held?.deniedMcpServers) settings.deniedMcpServers = held.deniedMcpServers.map((s) => ({ serverName: s.serverName }));
 
   const user = input.userBashDefaultTimeoutMs;
   const foregroundToBackgroundMs = !limitsApply
@@ -294,5 +303,6 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
   if (input.model) launch.model = input.model;
   if (input.effort) launch.effort = input.effort;
   if (input.firstImages && input.firstImages.length > 0) launch.firstImages = [...input.firstImages];
+  if (input.extHold?.reason) launch.extHoldReason = input.extHold.reason;
   return launch;
 }

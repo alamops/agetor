@@ -721,3 +721,25 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("answerAskQuestions waits out a slow drive, but
     void server.stop(true);
   }
 });
+
+// The overview asks the running session, which the core gives 15 s: with that same limit here the command gave up first, and
+// said that the core did not answer.
+test("R4-N14: every /claude-ext read that asks Claude waits longer than the core does", async () => {
+  const server = Bun.serve({ port: 0, fetch: () => Response.json({}) });
+  const realTimeout = AbortSignal.timeout;
+  const budgets: number[] = [];
+  AbortSignal.timeout = ((ms: number) => {
+    budgets.push(ms);
+    return realTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+  try {
+    const { claudeExt } = new AgetorClient({ port: server.port!, token: "tok" });
+    const scope = { task: "t1" };
+    for (const read of [claudeExt.overview, claudeExt.servers, claudeExt.plugins, claudeExt.skills, claudeExt.account]) await read(scope);
+    expect(budgets).toHaveLength(5);
+    for (const ms of budgets) expect(ms).toBeGreaterThan(2 * 15_000);
+  } finally {
+    AbortSignal.timeout = realTimeout;
+    void server.stop(true);
+  }
+});

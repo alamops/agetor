@@ -1,4 +1,4 @@
-# Test seams: native pickers, downloads, the fake OpenCode server, the agent host and the Claude stub, the database worker and core log, the harness-stack retry floor and its mirror/sweep pauses
+# Test seams: native pickers, downloads, the fake OpenCode server, the agent host and the Claude stub, the Claude extensions manager, the database worker and core log, the harness-stack retry floor and its mirror/sweep pauses
 
 > Moved from `CLAUDE.md`, where this was the `POST /refs/pick` bullet of “Things that will trip you up”. Index of all subsystem docs: the [Topic map in CLAUDE.md](../../CLAUDE.md#topic-map).
 
@@ -59,6 +59,17 @@ There is no terminal seam any more: `AGETOR_TMUX_BIN`, the scripted tmux (`test-
 ## Multiple repositories in one task
 
 A task created against two or more repositories stores `Task.repositories[]` and runs at a per-task workspace root with one linked worktree per repository. Preparation, the `Repositories:` launch block, per-repo diff/status/PR, per-repo teardown, nested worktree ids and the CLI/TUI surfaces are specified in [multi-repo-tasks.md](multi-repo-tasks.md). A single-repository task is unchanged (its one entry is derived from the scalar columns).
+
+## The Claude extensions manager
+
+The [extensions manager](claude-extensions.md) is tested against the Claude stub above, which also plays the part of Claude's configuration: MCP servers, connectors, plugins, marketplaces, skills, rules, hooks, requests of a server and sign-in, as SDK requests (`src/bun/fixtures/claude/ext-state.ts`) and as `claude mcp …` / `claude plugin …` commands (`ext-cli.ts`).
+
+- **The seed** is `.stub-ext.json` in the account's `CLAUDE_CONFIG_DIR`; its fields are at the top of `ext-state.ts`. The stub reads the real `.claude.json`, settings files and `.mcp.json` as well, so a definition the product wrote is what it starts.
+- **What it records**, beside the seed: `.stub-ext-starts.jsonl` (every server that was started or contacted, with the definition it got), `.stub-ext-commands.jsonl` (every command: its folder, its arguments, the names of its environment and whether it read stdin) and `.stub-ext-events.jsonl` (sessions with their arguments, prompts, hooks, answers to a server's request).
+- **Knobs:** `CLAUDE_STUB_EXT_CONNECT_MS`, `CLAUDE_STUB_EXT_CONNECT_TIMEOUT_MS`, `CLAUDE_STUB_EXT_RULES_LAG_MS` (how long after a write a session goes by the new rules), `CLAUDE_STUB_EXT_AUTH_DONE_MS` (a sign-in that finishes by itself), `CLAUDE_STUB_EXT_UNSUPPORTED` (methods an older `claude` lacks), `CLAUDE_STUB_EXT_PROBE_FAIL`, `CLAUDE_STUB_EXT_CLI_FAIL`, `CLAUDE_STUB_EXT_CLI_DELAY_MS`, `CLAUDE_STUB_EXT_ELICIT_FILE` (a file that makes a server ask for something), `CLAUDE_STUB_EXT_AUTH_CONNECTS` (`old` or `current`: which definition Claude's own callback connects when a server's sign-in completes) and `CLAUDE_STUB_EXT_CONFIGURE_BLANK` (`clears` or `refuses-required`: what `plugin configure --values-stdin` does with an empty value). What the real `claude` does in those last two cases is not measured; `it-account.test.ts` runs a changed sign-in under both values of the first. A plugin update answers `updateOutcome: "already_up_to_date"`, as 2.1.352 says it with nothing newer, or `"updated"` (not measured).
+- **In e2e** the fixture's `backend.claude` does all of that: `configDir`, `seed`, `edit(change)`, `editClaudeJson(change)`, `addAccount(name)` and `ask(…)` (a form or a link from a server). It works only with `backendEnv: {AGETOR_E2E_AGENT_HOST: "1"}` and `freshBackend`, and throws otherwise. `e2e/host-e2e-util.ts` has `mcpJson`, `initRepo` and the readers of the stub's records.
+- **Files that run alone.** The tests that start real hosts or helper sessions are in `EXCLUSIVE_FILES`: the `it-*.test.ts` files, `index`, `routes` and `session` of `src/bun/claude-ext/`, `orchestrator-claude-ext.test.ts`, `claude-sdk-driver-ext.test.ts`, `host/claude-ext-session.test.ts` and the CLI's `claude-ext.it.test.ts`. The slow ones have a weight in `scripts/test-ci.ts`, so the shards stay even; the unit-test job of `ci.yml` has a limit of 25 minutes.
+- **Facts about the real `claude`** are measured by hand with `scripts/claude-ext-facts.ts`, against synthetic servers and plugins in a temporary account folder. No test runs it.
 
 ## Antigravity over ACP
 

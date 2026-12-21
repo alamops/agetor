@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import { CLAUDE_REJECT_MESSAGE } from "./claude-sdk-options.ts";
 import type { AskQuestion, AskQuestionsAnswer, TmuxPromptChoice } from "./interactions.ts";
+import { mcpFormOptions } from "../shared/mcp-form.ts";
 import type { ClaudeAnswer } from "./host/protocol.ts";
 
 /** The exact labels of today's cards (P8). */
@@ -171,7 +172,7 @@ export interface FormCard {
   types: string[];
 }
 
-/** An MCP form: one question per field of its schema (an enum or a boolean offers its values; anything else takes typed text). */
+/** An MCP form: one question per field of its schema (fixed choices or a boolean offer their values; anything else takes typed text). */
 export function buildFormCard(payload: Record<string, unknown>): FormCard {
   const schema = rec(payload.requestedSchema) ?? {};
   const props = rec(schema.properties) ?? {};
@@ -181,25 +182,14 @@ export function buildFormCard(payload: Record<string, unknown>): FormCard {
   for (const [name, raw] of Object.entries(props)) {
     const p = rec(raw) ?? {};
     const type = str(p.type) ?? "string";
-    const enumValues = Array.isArray(p.enum) ? p.enum.map((v) => String(v)) : null;
-    const names = Array.isArray(p.enumNames) ? p.enumNames.map((v) => String(v)) : null;
-    // A list field of fixed choices (`items.enum`) is a multi-select; the picks come back as a list.
-    const items = rec(p.items) ?? {};
-    const itemValues = type === "array" && Array.isArray(items.enum) ? items.enum.map((v) => String(v)) : null;
-    const itemNames = type === "array" && Array.isArray(items.enumNames) ? items.enumNames.map((v) => String(v)) : null;
-    const options = type === "boolean"
-      ? [{ label: "Yes" }, { label: "No" }]
-      : enumValues
-        ? enumValues.map((v, i) => ({ label: names?.[i] ?? v }))
-        : itemValues
-          ? itemValues.map((v, i) => ({ label: itemNames?.[i] ?? v }))
-          : [];
+    const options = type === "boolean" ? [{ label: "Yes" }, { label: "No" }] : mcpFormOptions(p).map(({ label }) => ({ label }));
     fields.push(name);
     types.push(type);
     questions.push({
       question: str(p.title) ?? name,
       ...(str(p.description) ? { header: str(p.description) } : {}),
-      multiSelect: itemValues !== null,
+      // A list field of fixed choices is a multi-select; the picks come back as a list.
+      multiSelect: type === "array" && options.length > 0,
       options,
       allowCustom: options.length === 0,
     });
@@ -221,21 +211,20 @@ export function formAnswer(card: FormCard, payload: Record<string, unknown>, bod
     if (!a) return { ok: false, error: "answers required" };
     const type = card.types[i];
     const p = rec(props[name]) ?? {};
+    // A pick comes back as the label it was shown with, and goes out as the value its server takes for it.
+    const options = type === "boolean" ? [] : mcpFormOptions(p);
+    const valueOf = (pick: string): unknown => {
+      const option = options.find((o) => o.label === pick) ?? options.find((o) => String(o.value) === pick);
+      return option ? option.value : pick;
+    };
     if (type === "array") {
-      // A list keeps its type: each pick (or each comma-separated typed entry) is one item, mapped back through the item enum.
-      const items = rec(p.items) ?? {};
-      const values = Array.isArray(items.enum) ? items.enum : null;
-      const itemNames = Array.isArray(items.enumNames) ? items.enumNames.map((v) => String(v)) : null;
+      // A list keeps its type: each pick (or each comma-separated typed entry) is one item.
       const picks = a.selected.length > 0 ? a.selected : (a.custom ?? "").split(",").map((v) => v.trim()).filter((v) => v !== "");
       if (picks.length === 0) {
         if (required.has(name)) return { ok: false, error: `"${card.questions[i]?.question ?? name}" is required` };
         continue;
       }
-      content[name] = picks.map((v) => {
-        if (!values) return v;
-        const at = itemNames ? itemNames.indexOf(v) : -1;
-        return at >= 0 ? values[at] : (values.find((x) => String(x) === v) ?? v);
-      });
+      content[name] = picks.map(valueOf);
       continue;
     }
     const text = a.selected.length > 0 ? a.selected[0]! : (a.custom ?? "").trim();
@@ -244,11 +233,8 @@ export function formAnswer(card: FormCard, payload: Record<string, unknown>, bod
       if (required.has(name)) return { ok: false, error: `"${card.questions[i]?.question ?? name}" is required` };
       continue;
     }
-    const enumValues = Array.isArray(p.enum) ? p.enum : null;
-    const names = Array.isArray(p.enumNames) ? p.enumNames.map((v) => String(v)) : null;
-    if (enumValues) {
-      const at = names ? names.indexOf(text) : -1;
-      content[name] = at >= 0 ? enumValues[at] : (enumValues.find((v) => String(v) === text) ?? text);
+    if (options.length > 0) {
+      content[name] = valueOf(text);
     } else if (type === "boolean") {
       content[name] = text === "Yes";
     } else if (type === "number" || type === "integer") {

@@ -1,10 +1,10 @@
 import { isImeKey } from "@/lib/ime-key";
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
-  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
+  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, Blocks, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
   Play, Pencil, Sparkles, Square, Terminal, Trash2, Workflow, Wrench, X,
 } from "lucide-react";
 import { api, ApiError, commitPushPrompt, type AgentModelMap, type PendingInteraction } from "@/lib/api";
@@ -49,6 +49,7 @@ import {
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
 import { antigravityClassOf, antigravityStartMode } from "@/lib/antigravity-ui";
 import { useConfirm } from "@/components/ui/confirm";
+import { hasDialogKeyboard } from "@/components/ui/dialog";
 import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
@@ -98,6 +99,7 @@ import {
   TASK_PANEL_TABS,
   TASK_PANEL_TAB_LABEL,
   formatElapsed,
+  extensionAsk,
   interactionAsk,
   stepTaskPanelTab,
   taskPanelStatus,
@@ -118,6 +120,10 @@ import { BackgroundCommands } from "@/components/kanban/BackgroundCommands";
 import { QueuedMessages } from "@/components/kanban/QueuedMessages";
 import { shouldPollBackgroundCommands } from "@/lib/background-commands";
 import { runIsReconnecting } from "@/lib/run-notes";
+import { getClaudeExtState, openClaudeExt, useClaudeExtOverview, useClaudeExtVersion } from "@/lib/claude-ext-store";
+import { managerSigns } from "@/lib/claude-ext-view";
+import { ClaudeExtNotice, ClaudeLinkActions } from "@/components/kanban/ClaudeExtNotice";
+import { focusHomeRef } from "@/components/claude-ext/focus-home";
 import { trustCardView } from "@/lib/trust-card";
 import {
   formatHarnessSwapNotice,
@@ -149,6 +155,7 @@ import {
   type AgentKind,
   type AgentProfile,
   type AgentStatus,
+  type AvailableCommand,
   type Harness,
   type HarnessLimitState,
   type HarnessStack,
@@ -191,6 +198,9 @@ import {
 } from "../../../shared/model-catalog.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import { parseIssueUrl } from "../../../shared/issue-task.ts";
+import { MANAGER_SLASH_COMMANDS, type ManagerSlashTarget, type ManagerTab } from "../../../shared/claude-ext.ts";
+import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
+import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
 import { isDictationActive, registerSink, registerTaskSink, releaseDictation, startDictation, trackDraftWrite } from "@/lib/dictation/controller";
@@ -220,19 +230,20 @@ import {
   ReferencesPicker,
   captureDroppedOrPastedItems,
 } from "./ReferencesPicker";
-import { PromptComposer, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
+import { PromptComposer, discoverAgentCapabilities, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
 import { MessageHistoryPicker } from "./MessageHistoryPicker";
 import { TerminalView } from "./TerminalView";
 import { deriveTodoProgress, type TodoProgress } from "@/lib/todo-progress";
 import { TodoProgressCard } from "./TodoProgressCard";
 import { PlanDialog, PlanStatusBadge } from "./PlanDialog";
 import { ASSISTANT_MD_COMPONENTS, ExternalLink, MD_URL_TRANSFORM, MdImageScopeContext, EMPTY_MD_IMAGE_SCOPE, type MdImageScope } from "./md-components";
-import { MachineLabel, CommandOutputBody, MessageSegments, hasAuthoredContent, HandoffReminderBadge } from "./MessageSegments";
+import { MachineLabel, CommandOutputBody, MessageSegments, OpenManagerButton, hasAuthoredContent, HandoffReminderBadge, managerCommandLines } from "./MessageSegments";
 import { CompactionSummaryBlock } from "./CompactionSummaryBlock";
 import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue } from "@/components/handoff/handoff-context";
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@/lib/handoff-view";
 import { SpeedPicker } from "./SpeedPicker";
+import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
 
 /** Layers that own an Escape before the panel or its search bar do: a modal
@@ -256,6 +267,265 @@ function harnessKindOf(harnessId: string, harnesses: Harness[]): AgentKind {
  */
 export function cardBlocksSend(kind: AgentKind, openCards: number): boolean {
   return openCards > 0 && kind !== "claude-code";
+}
+
+/**
+ * Whether the extensions manager is for this task: a Claude Code task that runs an agent itself. A pipeline parent runs none,
+ * and an account the list does not have (a deleted one) is not known to be Claude, whatever `harnessKindOf` falls back to.
+ * A built-in harness has its kind as its id, so it is known before the list is in; any other account is `loading` until then
+ * (the list always has the built-in ones, so an empty list is one that was not read yet).
+ */
+export function claudeExtensionsOf(task: Pick<Task, "agent" | "pipelineId">, harnesses: readonly Pick<Harness, "id" | "kind">[]): "yes" | "no" | "loading" {
+  if (task.pipelineId) return "no";
+  const claude: AgentKind = "claude-code";
+  if (Object.hasOwn(AGENT_OPTIONS, task.agent)) return task.agent === claude ? "yes" : "no";
+  if (harnesses.length === 0) return "loading";
+  return harnesses.some((h) => h.id === task.agent && h.kind === claude) ? "yes" : "no";
+}
+
+/**
+ * The commands and skills of the person, the repository and the plugins, by their `/name`. Claude has no built-in `/mcp`,
+ * `/status`, `/login` and the like under the SDK, so one of these with such a name is what Claude runs.
+ */
+export function ownCommandNames(commands: readonly AvailableCommand[]): ReadonlySet<string> {
+  return new Set(commands.filter((c) => c.source !== "builtin").map((c) => c.name));
+}
+
+/**
+ * The manager tab a message opens instead of being sent: a Claude task's, with nothing but the command in it, or one of the
+ * argument forms `managerSlashTarget` understands. `wait` while it is not known whether the task is one: the same text is a
+ * message for another agent. A command of that name in `own` (`ownCommandNames`) is the person's, and goes to Claude; `own`
+ * null is a list that could not be read, and the manager takes the command as it did before there was a list. `known` answers
+ * whether the task's session has a server or connector of a name (`managerSlashTarget`).
+ */
+export function managerSlashOf(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  own: ReadonlySet<string> | null,
+  known?: (name: string) => boolean,
+): ManagerSlashTarget | "wait" | null {
+  const target = extensions !== "no" && references.length === 0 ? managerSlashTarget(text, known) : null;
+  if (target !== null && own?.has(/^\S+/.exec(text.trim())![0])) return null;
+  return target !== null && extensions === "loading" ? "wait" : target;
+}
+
+/**
+ * The task the `/` list's discovery names (`api.listAgentCapabilities`): a Claude task with several repositories, whose session
+ * runs at the task's workspace root, which the core reads too. Any other task's list is its folders' alone.
+ */
+export function capabilitiesTaskOf(task: Pick<Task, "id" | "multiRepo" | "repositories">, kind: AgentKind): string | null {
+  return kind === "claude-code" && isMultiRepoTask(task) ? task.id : null;
+}
+
+/** Said when a manager command was kept in the box, see `managerSlashOf`. */
+export const ACCOUNTS_LOADING_HINT = "The accounts are still loading. Try again in a moment.";
+/** Said when the manager was opened and the message kept, because a list that decides could not be read, see `routeManagerSlash`. */
+export const LISTS_UNREAD_HINT = "Nothing was sent: this task's commands or servers could not be read. The message is still here to try again.";
+/** Shown while a manager command waits for the lists that decide, see `routeManagerSlash`. */
+export const LOOKING_UP_HINT = "Looking up this command…";
+/** Said when the lists came and what was pressed was not there any more as it was pressed. */
+export const NOT_DONE_HINT = "Nothing was sent or opened: something changed while the command was looked up. Try again.";
+
+/** What the manager would have shown for a command, in the words of the note that says it does not (`ownCommandRunNote`). */
+const MANAGER_SCREEN: Record<ManagerTab, string> = {
+  servers: "servers screen",
+  plugins: "plugins screen",
+  skills: "skills screen",
+  permissions: "rules screen",
+  hooks: "hooks screen",
+  account: "account screen",
+};
+
+/**
+ * What the message box says when a command of the task's own runs where a manager command of that name would have opened the
+ * manager (owner decision: any own command wins, and the box says so): "Runs this repository's /permissions command, not
+ * Agetor's rules screen."
+ */
+export function ownCommandRunNote(cmd: Pick<AvailableCommand, "name" | "source" | "kind">, target: ManagerSlashTarget): string {
+  const whose = cmd.source === "project" ? "this repository's" : cmd.source === "plugin" ? "a plugin's" : "your own";
+  const screen = target.intent === "login" ? "sign-in" : target.intent === "reload" ? "reload of plugins" : MANAGER_SCREEN[target.tab ?? "servers"];
+  return `Runs ${whose} ${cmd.name} ${cmd.kind === "skill" ? "skill" : "command"}, not Agetor's ${screen}.`;
+}
+
+/** A message that runs a command of the task's own instead of opening the manager (`routeManagerSlash`), and what the box says. */
+export interface OwnCommandRun {
+  own: string;
+}
+
+export function isOwnCommandRun(r: SlashRoute): r is OwnCommandRun {
+  return typeof r === "object" && r !== null && "own" in r;
+}
+
+/** A message the manager opens for although a list that decides could not be read: it may be one for Claude, so it is kept. */
+export interface UnreadListRoute {
+  unread: ManagerSlashTarget;
+}
+
+/** Where `routeManagerSlash` sends a message: the manager, nowhere yet, an own command, the manager with the message kept, or Claude. */
+export type SlashRoute = ManagerSlashTarget | "wait" | OwnCommandRun | UnreadListRoute | null;
+
+function isUnreadList(r: SlashRoute): r is UnreadListRoute {
+  return typeof r === "object" && r !== null && "unread" in r;
+}
+
+/**
+ * The own command a message runs where the manager would have opened (`managerSlashOf` without `commands`), with the note the box
+ * shows; null when the message is no manager command, or none of `commands` takes its name.
+ */
+export function ownCommandRunOf(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  commands: readonly AvailableCommand[] | null,
+  known?: (name: string) => boolean,
+): OwnCommandRun | null {
+  if (commands === null) return null;
+  const target = managerSlashOf(extensions, text, references, null, known);
+  if (target === null) return null;
+  const name = /^\S+/.exec(text.trim())![0];
+  const cmd = commands.find((c) => c.source !== "builtin" && c.name === name);
+  if (!cmd) return null;
+  // While the account is loading the target is "wait"; the command's own words still name the screen it would have opened.
+  const screen = target === "wait" ? managerSlashTarget(text, known) : target;
+  return screen === null ? null : { own: ownCommandRunNote(cmd, screen) };
+}
+
+/**
+ * The slash list of a Claude task: the manager's commands first, then what the agent has, without a second row of the same name.
+ * A command of the person's, the repository's or a plugin's own with a manager command's name is listed in its place, and its
+ * row says that it runs instead of the manager.
+ */
+export function withManagerCommands(commands: readonly AvailableCommand[]): AvailableCommand[] {
+  const own = ownCommandNames(commands);
+  const manager = MANAGER_SLASH_COMMANDS.filter((c) => !own.has(c.name));
+  const names = new Set(manager.map((c) => c.name));
+  const said = (c: AvailableCommand): AvailableCommand => {
+    const target = c.source === "builtin" ? null : managerSlashTarget(c.name);
+    if (target === null) return c;
+    const note = ownCommandRunNote(c, target);
+    return { ...c, description: c.description ? `${note} ${c.description}` : note };
+  };
+  return [...manager, ...commands.filter((c) => !names.has(c.name)).map(said)];
+}
+
+/**
+ * Every name may be a server of the task's session: what a press asks before it reads the list, so a connector's name the
+ * list has not been read for yet still reaches `routeManagerSlash`, which decides on the list read then.
+ */
+const anyServerName = (): boolean => true;
+
+/** `known` of `managerSlashOf` for the names of a server list (`ServerRow.name`). */
+function knownServerNames(names: readonly string[]): (name: string) => boolean {
+  const set = new Set(names);
+  return (name) => set.has(name);
+}
+
+/**
+ * The names the Send button, the saved messages and the earlier turns show a manager command with: the task's servers as last
+ * read for a message, or any name while none was read for this task, since a press reads the list then (`routeManagerSlash`).
+ */
+export function shownServerNames(read: { taskId: string; names: readonly string[] } | null, taskId: string): (name: string) => boolean {
+  return read !== null && read.taskId === taskId ? knownServerNames(read.names) : anyServerName;
+}
+
+/**
+ * What Enter takes for a manager command: any name may be a server, as `send()` asks, so a connector added since the last read
+ * still opens the manager where nothing can be sent. A press reads the list, and a name it does not have is a message then.
+ */
+export function enterManagerSlash(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  own: ReadonlySet<string> | null,
+): ManagerSlashTarget | "wait" | null {
+  return managerSlashOf(extensions, text, references, own, anyServerName);
+}
+
+/**
+ * Holds the routing of a manager command for its task (`routeManagerSlash`): a second press of that task does not act twice,
+ * and another task's press is not held by it. Null when the task's routing is already under way; else what lets go of it.
+ */
+export function holdSlashRouting(held: Set<string>, taskId: string): (() => void) | null {
+  if (held.has(taskId)) return null;
+  held.add(taskId);
+  return () => void held.delete(taskId);
+}
+
+/**
+ * How long a press waits for each list `routeManagerSlash` reads. One that has not come by then is one that cannot be read: the
+ * manager opens, so nothing is sent on a guess, and the press never hangs.
+ */
+export const MANAGER_SLASH_READ_LIMIT_MS = 10_000;
+
+/** `read`'s answer, or null when it fails or has not come in `limitMs`: its signal then ends it, which gives its connection back. */
+function readWithin<T>(read: (signal: AbortSignal) => Promise<T | null>, limitMs: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const late = new AbortController();
+    const timer = setTimeout(() => {
+      resolve(null);
+      late.abort();
+    }, limitMs);
+    Promise.resolve()
+      .then(() => read(late.signal))
+      .then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+      );
+  });
+}
+
+/**
+ * Where a message that may be a manager command goes, asked right before it goes: the command list of the task's folders is
+ * read again then, so a command the person added a moment ago counts, and a list that was still loading or belongs to another
+ * task does not decide it. A list that cannot be read, or does not come within `limitMs`, says nothing of what it would have
+ * had: the answer is `{ unread }`, the manager opens at what the message names, nothing is sent, and the message stays.
+ *
+ * A command of the task's own with the name wins (owner decision), and the answer says which runs: `{ own }`, the note the box
+ * shows when it sends the message.
+ *
+ * When a connector's name decides it (`/mcp reconnect claude.ai Example Drive` and not `… claude.ai keeps failing`), the
+ * names of the task's servers are read then too (`readServers`). A name of one word after "claude.ai" is the manager's also
+ * when that list cannot be read.
+ */
+export async function routeManagerSlash(
+  extensions: "yes" | "no" | "loading",
+  text: string,
+  references: readonly TaskReference[],
+  readOwn: (signal: AbortSignal) => Promise<readonly AvailableCommand[] | null>,
+  readServers?: (signal: AbortSignal) => Promise<readonly string[] | null>,
+  limitMs: number = MANAGER_SLASH_READ_LIMIT_MS,
+): Promise<SlashRoute> {
+  const candidate = managerSlashOf(extensions, text, references, null, anyServerName);
+  if (candidate === null || candidate === "wait") return candidate;
+  const nameDecides = managerSlashOf(extensions, text, references, null, () => false) === null;
+  const [commands, servers] = await Promise.all([
+    readWithin(readOwn, limitMs),
+    nameDecides && readServers ? readWithin(readServers, limitMs) : Promise.resolve(null),
+  ]);
+  // Without the list, a name of several words may be a connector's.
+  const nameUnknown = nameDecides && servers === null && managerSlashOf(extensions, text, references, null) === null;
+  const known = servers !== null ? knownServerNames(servers) : nameUnknown ? anyServerName : undefined;
+  const target = managerSlashOf(extensions, text, references, commands === null ? null : ownCommandNames(commands), known);
+  if (target !== null && target !== "wait" && (commands === null || nameUnknown)) return { unread: target };
+  return target ?? ownCommandRunOf(extensions, text, references, commands, known);
+}
+
+/**
+ * What Enter does in the composer. A manager command opens the manager in every state, also before the first run and while a
+ * card is open, because nothing is sent, and waits in every state while the account is not known. Otherwise the draft is
+ * saved where it cannot be sent, and an archived task, whose saved messages are frozen, does nothing.
+ */
+export function composerEnterAction(s: { manager: ReturnType<typeof managerSlashOf>; canSend: boolean; modalPending: boolean; archived: boolean }): "manager" | "wait" | "send" | "save" | "nothing" {
+  if (s.manager !== null) return s.manager === "wait" ? "wait" : "manager";
+  if (s.canSend && !s.modalPending) return "send";
+  return s.archived ? "nothing" : "save";
 }
 
 /** Stable empty-array reference for `RunEventList`'s `plans` prop on a task
@@ -1038,6 +1308,16 @@ function RunPanelBody({
 }) {
   const archived = task.archivedAt != null;
   const kind = harnessKindOf(task.agent, harnesses);
+  const extensions = claudeExtensionsOf(task, harnesses);
+  const claudeTask = extensions === "yes";
+  // Opens the manager. The window gives the focus back to what had it, so that must still be there then: the header's button
+  // always is, unlike a notice or a saved message that the visit used up.
+  const managerButtonRef = useRef<HTMLButtonElement>(null);
+  const openManager = (to: Partial<ManagerSlashTarget> = {}, returnTo: HTMLElement | null = managerButtonRef.current) => {
+    // Not out of a question that was asked while the command was looked up: the manager opens beneath it.
+    if (returnTo && hasDialogKeyboard(returnTo)) returnTo.focus({ preventScroll: true });
+    openClaudeExt({ scope: { task: task.id }, ...to });
+  };
   /** The task id this render's async handlers should be writing state for.
    *  RunPanelBody is NOT remounted on task switch (see `RunPanel`'s call
    *  site in App.tsx), so an async handler (`send`, `saveForLater`,
@@ -1051,6 +1331,12 @@ function RunPanelBody({
    *  against `currentTaskIdRef.current` after every `await` before writing
    *  shared per-task state. */
   const currentTaskIdRef = useRef(task.id);
+  // Whether the panel is open: closing it takes this body away and leaves `currentTaskIdRef` as it was.
+  const mountedRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   // Agent-profile header chip: `resolveTaskProfileDisplay` gives the
   // deleted flag + summary (live profile until the task's first run — plan
   // D2 — else the frozen snapshot); `agentProfileForCard` resolves the
@@ -1391,6 +1677,9 @@ function RunPanelBody({
     setSending(false);
     setSendHint(null);
     setBacklogBusy(false);
+    // The server names read for the task before are not this task's. A slash command still routed for a task is kept by its id
+    // (`routingSlashRef`): it holds that task's box, when it is shown again too, and no other.
+    setKnownServers(null);
     setRebuildBusy(false);
     // fx-only busy flags (Resume / Cancel auto-resume buttons) — same per-task
     // scope as `sending`: a click on task A must not leave B's button disabled.
@@ -1417,6 +1706,9 @@ function RunPanelBody({
     setCreatePrsOpen(false);
     setChipBusy(false);
     setPrMenu(null);
+    // The next task's overview of its Claude extensions is read once its own
+    // stream is ready.
+    setExtTaskId(null);
     // `editingId` (the backlog tray's inline-editor state) lives inside the
     // `BacklogTray` child component, not here — it's reset by keying that
     // component on `task.id` at its call site below instead (a fresh mount
@@ -1426,6 +1718,25 @@ function RunPanelBody({
     if (resolveConflictsSentTimerRef.current) clearTimeout(resolveConflictsSentTimerRef.current);
     resolveConflictsSentTimerRef.current = null;
   }, [task.id]);
+
+  // Claude's MCP servers, plugins and skills: the header button's count and
+  // the notice, from the manager's store (its events come over the app stream,
+  // so this opens none). The first read waits for this task's stream like the
+  // other fetches of a switch; an archived task runs nothing that could need
+  // the user.
+  const [extTaskId, setExtTaskId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!claudeTask || archived) return;
+    let cancelled = false;
+    void awaitStreamReady(task.id).then(() => {
+      if (!cancelled) setExtTaskId(task.id);
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `awaitStreamReady` is a new function every render and reads refs only.
+  }, [task.id, claudeTask, archived]);
+  const extOverview = useClaudeExtOverview(claudeTask && !archived && extTaskId === task.id ? task.id : null);
+  const extSigns = managerSigns(extOverview);
+  const extBadge = extSigns.badge;
 
   // Latest run for this task — drives the send button, indicator, and
   // JSONL rebuild target. Newest first in `runs`.
@@ -3414,6 +3725,8 @@ function RunPanelBody({
   // each mutation also updates this optimistically from the endpoint's returned
   // Task so the tray reacts immediately instead of waiting for the next poll.
   const [backlogItems, setBacklogItems] = useState<BacklogMessage[]>(task.backlog);
+  const backlogItemsRef = useRef(backlogItems);
+  backlogItemsRef.current = backlogItems;
   // Guards concurrent backlog mutations (and shares the send lock so a
   // "Send now" from the tray can't race a composer send).
   const [backlogBusy, setBacklogBusy] = useState(false);
@@ -3472,6 +3785,7 @@ function RunPanelBody({
   // `isMultiRepoTask`, never a count: a multi task left with one repository
   // (after a removal) keeps its tab, per-repo status/PR and workspace root.
   const multiRepo = isMultiRepoTask(task);
+  const discoveryTask = capabilitiesTaskOf(task, kind);
   const activeRepoName = selectedRepositoryName(task, repoTab);
   const activeRepo = multiRepo
     ? ((task.repositories ?? []).find((r) => r.name === activeRepoName) ?? null)
@@ -3935,7 +4249,135 @@ function RunPanelBody({
   // submit: a transcript that lands meanwhile waits for it and is placed after
   // the clear instead of being wiped by it (R-M2). With nothing dictated this
   // costs nothing: `sendNow` starts at once.
-  const send = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
+  // Every send of the box is this one tracked submit; a possible manager command is routed first (`interceptManagerSlash`).
+  const sendTyped = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
+  const send = (): Promise<void> => (managerSlashOf(extensions, input, sendRefs, null, anyServerName) === null ? sendTyped() : interceptManagerSlash());
+  /** What Enter does with the text once it is known to be a message: the latest render's state decides. */
+  const deliverTypedRef = useRef<(ownRun: OwnCommandRun | null) => void>(() => {});
+  deliverTypedRef.current = (ownRun) => {
+    const action = composerEnterAction({ manager: null, canSend, modalPending, archived });
+    if (action === "send") {
+      // A command of the task's own runs where the manager would have opened: said, not asked (owner decision).
+      if (ownRun) toast.info(ownRun.own);
+      void sendTyped();
+    } else if (action === "save") void saveForLater();
+  };
+  // Held while the command list is read for one message, so a second press does not act twice. Kept by task
+  // (`holdSlashRouting`): a read still under way for the task shown before holds nothing of this one, and still holds its own
+  // when that one is shown again.
+  const routingSlashRef = useRef(new Set<string>());
+  const [, redrawRouting] = useReducer((n: number) => n + 1, 0);
+  const routingSlash = routingSlashRef.current.has(task.id);
+  /** Holds the box and the saved messages of the task shown, which say so meanwhile. Null when they are held already. */
+  const holdRouting = (): (() => void) | null => {
+    const release = holdSlashRouting(routingSlashRef.current, task.id);
+    if (release === null) return null;
+    redrawRouting();
+    return () => {
+      release();
+      redrawRouting();
+    };
+  };
+  // Whether the panel is still open on a task: what was read for a press of that task has nowhere to land otherwise.
+  const showsTask = (taskId: string): boolean => mountedRef.current && currentTaskIdRef.current === taskId;
+  // A message on its way, or being saved: the latest render's, for what lands after a read.
+  const busyRef = useRef(false);
+  busyRef.current = sending || backlogBusy;
+  /**
+   * The task's own commands, read now for the message `text` (`routeManagerSlash`). Null also when the commands of one of the
+   * task's repositories could not be read and no other one has the message's command: it may be that one's.
+   */
+  const readOwnCommands = (text: string) => async (signal: AbortSignal): Promise<readonly AvailableCommand[] | null> => {
+    const targets = (multiScopesOrNull(multiRepoScopes) ?? [fileScope]).filter((sc) => !!sc.dir?.trim());
+    const read = await discoverAgentCapabilities(task.agent, targets, { task: discoveryTask, isCurrent: () => !signal.aborted, signal });
+    if (read === null || (read.partial && !ownCommandNames(read.commands).has(/^\S*/.exec(text.trim())![0]))) return null;
+    return read.commands;
+  };
+  // The names of the task's servers, as last read for a message (`readServerNames`): what the Send button, the saved messages
+  // and the earlier turns show they would do with a connector's name. Kept with the task it was read for, so another task's
+  // list is never used (`shownServerNames`), and with the extensions' version it was asked at: once they change it is as if none
+  // was read, and the next press reads the list again.
+  const [knownServers, setKnownServers] = useState<{ taskId: string; names: readonly string[]; version: number } | null>(null);
+  const extVersion = useClaudeExtVersion();
+  const shownKnownServers = useMemo(
+    () => shownServerNames(knownServers?.version === extVersion ? knownServers : null, task.id),
+    [knownServers, extVersion, task.id],
+  );
+  /** The names of the task's servers and connectors, read now (`routeManagerSlash`). Null for a session started without MCP servers: its list has no connector to name. */
+  const readServerNames = async (signal: AbortSignal): Promise<readonly string[] | null> => {
+    const taskId = task.id;
+    const { version } = getClaudeExtState();
+    const { servers, strict } = await api.listClaudeExtServers({ task: taskId }, { signal });
+    if (strict !== null) return null;
+    const names = servers.map((s) => s.name);
+    // A list that comes after a switch, or after the press gave it up, would take the place of the shown task's.
+    if (showsTask(taskId) && !signal.aborted) setKnownServers({ taskId, names, version });
+    return names;
+  };
+
+  // `/mcp`, `/plugin` and the like open the extensions manager on a Claude
+  // task: Claude itself answers that they are not available here. Nothing is
+  // sent and nothing is saved, so none of the gates of a send apply; the box is
+  // emptied the way a delivered send empties it, saved draft included. A
+  // command of the person's own with that name is sent instead, and the text
+  // stays in the box until it is known which it is.
+  const interceptManagerSlash = async (): Promise<void> => {
+    if (sending || backlogBusy) return;
+    const text = input;
+    const refs = sendRefs;
+    const taskId = task.id;
+    const release = holdRouting();
+    if (release === null) return;
+    let target: SlashRoute;
+    try {
+      target = await routeManagerSlash(extensions, text, refs, readOwnCommands(text), readServerNames);
+    } finally {
+      release();
+    }
+    if (!showsTask(taskId)) return;
+    // Only what was pressed is acted on: the same text, still without a file (a line with a file is a message), and not a text
+    // that is being sent or saved by now.
+    if (inputRef.current !== text || sendRefsRef.current.length > 0 || busyRef.current) {
+      // An emptied box went somewhere by another button: there is nothing to try again.
+      if (inputRef.current.trim() || sendRefsRef.current.length > 0) setSendHint(NOT_DONE_HINT);
+      return;
+    }
+    if (target === "wait") {
+      setSendHint(ACCOUNTS_LOADING_HINT);
+      return;
+    }
+    if (target === null || isOwnCommandRun(target)) {
+      deliverTypedRef.current(target);
+      return;
+    }
+    if (isUnreadList(target)) {
+      openManager(target.unread, sendRef.current);
+      setSendHint(LISTS_UNREAD_HINT);
+      return;
+    }
+    // Back to the box, not to the Send button, which is disabled once the box is empty.
+    openManager(target, sendRef.current);
+    void trackComposerSubmit(taskId, sendRef.current, async (clears) => {
+      onComposerChange("");
+      setSendHint(null);
+      cancelDraftSaveTimer();
+      draftGenRef.current++;
+      lastSavedDraftRef.current = null;
+      draftPristineRef.current = false;
+      clears.push(clearDraftTracked(taskId));
+    });
+  };
+  useEffect(() => {
+    if (extensions !== "loading") setSendHint((hint) => (hint === ACCOUNTS_LOADING_HINT ? null : hint));
+  }, [extensions]);
+  /** Empties the box of a message that went. A file attached while it was on its way did not go with it, and stays. */
+  const emptyComposer = (sent: readonly TaskReference[]): void => {
+    const gone = new Set(sent.map((r) => r.path));
+    const kept = sendRefsRef.current.filter((r) => !gone.has(r.path));
+    sendRefsRef.current = kept;
+    onComposerChange("");
+    setSendRefs(kept);
+  };
   const sendNow = async (clears: Promise<unknown>[]) => {
     const line = input.trim();
     if (!line && !sendRefs.length) return;
@@ -3964,9 +4406,7 @@ function RunPanelBody({
       const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          sendRefsRef.current = [];
-          onComposerChange("");
-          setSendRefs([]);
+          emptyComposer(sendRefs);
         }
         // The composer is now empty — clear the persisted draft so it can't
         // resurrect on next open. Cancel any pending autosave first, then
@@ -4058,9 +4498,7 @@ function RunPanelBody({
       const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
-        sendRefsRef.current = [];
-        onComposerChange("");
-        setSendRefs([]);
+        emptyComposer(sendRefs);
         // Stashed into the backlog — clear the draft slot so it doesn't also
         // resurrect in the composer on next open. Cancel any pending autosave
         // first, then bump the write generation before firing the clear so an
@@ -4087,8 +4525,46 @@ function RunPanelBody({
   // composer's `send()` so a backlog send is indistinguishable from a typed
   // one — same run row, streamed events, scroll-to-bottom. Only removes the
   // item once the send is actually accepted.
-  const sendBacklogItem = async (item: BacklogMessage) => {
+  const sendBacklogItem = async (item: BacklogMessage, routed = false, ownRun: OwnCommandRun | null = null): Promise<void> => {
+    // A saved manager command is not for Claude either: it opens the manager and is used up. One of the person's own commands
+    // with that name is sent like any other message; the item stays until it is known which it is.
+    const candidate = routed ? null : managerSlashOf(extensions, item.text, item.references, null, anyServerName);
+    if (candidate === "wait") {
+      setSendHint(ACCOUNTS_LOADING_HINT);
+      return;
+    }
+    if (candidate && !sending && !backlogBusy) {
+      const routedTaskId = task.id;
+      const release = holdRouting();
+      if (release === null) return;
+      let manager: SlashRoute;
+      try {
+        manager = await routeManagerSlash(extensions, item.text, item.references, readOwnCommands(item.text), readServerNames);
+      } finally {
+        release();
+      }
+      if (!showsTask(routedTaskId)) return;
+      // Only the message that was pressed, as it was: one changed or deleted meanwhile (here, or by the CLI) is not used up.
+      const now = backlogItemsRef.current.find((m) => m.id === item.id);
+      if (now === undefined || appendReferences(now.text, now.references) !== appendReferences(item.text, item.references) || busyRef.current) {
+        setSendHint(NOT_DONE_HINT);
+        return;
+      }
+      if (isUnreadList(manager)) {
+        openManager(manager.unread);
+        setSendHint(LISTS_UNREAD_HINT);
+        return;
+      }
+      if (manager !== null && manager !== "wait" && !isOwnCommandRun(manager)) {
+        openManager(manager);
+        await removeBacklogItem(item.id);
+        return;
+      }
+      // Sent as a message: the latest state decides whether it can be, as a press after the read would.
+      return sendBacklogItemRef.current(item, true, isOwnCommandRun(manager) ? manager : null);
+    }
     if (!resumableRunId || sending || backlogBusy || modalPending) return;
+    if (ownRun) toast.info(ownRun.own);
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
     setSending(true);
@@ -4140,6 +4616,9 @@ function RunPanelBody({
     }
   };
 
+  const sendBacklogItemRef = useRef(sendBacklogItem);
+  sendBacklogItemRef.current = sendBacklogItem;
+
   const editBacklogItem = async (
     itemId: string,
     patch: { text?: string; references?: TaskReference[] },
@@ -4165,7 +4644,7 @@ function RunPanelBody({
     const sentTaskId = task.id;
     setBacklogBusy(true);
     setSendHint(null);
-    const prev = backlogItems;
+    const prev = backlogItemsRef.current;
     setBacklogItems((p) => p.filter((m) => m.id !== itemId)); // optimistic
     try {
       const updated = await api.deleteBacklogItem(sentTaskId, itemId);
@@ -4573,7 +5052,14 @@ function RunPanelBody({
     setPrompt: setInput,
     setReferences: setSendRefs,
     onReport: setSendHint,
+    mayLand: (items) => showsTask(task.id) || notAttached(items.map((i) => i.ref)),
   });
+  /** Says that files whose upload or picker ended after a switch were not attached: the box shown then is another task's. */
+  const notAttached = (refs: readonly TaskReference[]): false => {
+    const names = refs.map((r) => escapeCapped(refBasename(r.path), 80)).join(", ");
+    if (names) toast.warning(`${names} ${refs.length === 1 ? "was" : "were"} not attached: its task was closed or left in the meantime. Open the task and attach ${refs.length === 1 ? "the file" : "the files"} again.`);
+    return false;
+  };
   // Which tree the `@` file popover lists/validates against — derived via
   // the shared `fileScopeForTask` (src/shared/file-scope.ts), the single
   // source of truth for this rule across the webview, TUI and CLI. Declared
@@ -4611,7 +5097,24 @@ function RunPanelBody({
   const capabilities = useAgentCapabilities(
     task.agent,
     multiScopesOrNull(multiRepoScopes) ?? fileScope,
-    { awaitReady: () => awaitStreamReady(task.id) },
+    { awaitReady: () => awaitStreamReady(task.id), task: discoveryTask },
+  );
+  // The manager's slash commands are offered where `interceptManagerSlash`
+  // takes them: in a Claude task's message box, not in New Task.
+  const composerCapabilities = useMemo(
+    () => (claudeTask ? { ...capabilities, commands: withManagerCommands(capabilities.commands) } : capabilities),
+    // `capabilities` is a new object every render; its lists are not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [claudeTask, capabilities.commands, capabilities.extensions],
+  );
+  // What the Send button and the saved messages show they would do; Enter takes any connector's name (`enterManagerSlash`). The
+  // lists may still be loading, be another folder's or be old, so a press asks again before anything is done (`routeManagerSlash`).
+  const shownOwnCommands = useMemo(() => ownCommandNames(capabilities.commands), [capabilities.commands]);
+  const managerSlash = managerSlashOf(extensions, input, sendRefs, shownOwnCommands, shownKnownServers);
+  // A command of the task's own that runs instead of the manager, as the lists shown say: the Send button names it before Enter.
+  const shownOwnRun = useMemo(
+    () => (managerSlash === null ? ownCommandRunOf(extensions, input, sendRefs, capabilities.commands, shownKnownServers) : null),
+    [managerSlash, extensions, input, sendRefs, capabilities.commands, shownKnownServers],
   );
   const savedPromptsState = useSavedPrompts();
   // Stable identity for RunEventList/UserMessageBlock's display-only path
@@ -4711,14 +5214,8 @@ function RunPanelBody({
     setSendDragging(false);
     if (!canSend) return;
     setSendHint(null);
-    // Captured before the first await — see `currentTaskIdRef`'s doc comment.
-    // `capture.handleResult` writes into this composer's `setInput`/
-    // `setSendRefs`/`setSendHint`, which belong to whichever task is
-    // currently displayed — not necessarily the one the drop happened on.
-    const sentTaskId = task.id;
-    const result = await captureDroppedOrPastedItems(e.dataTransfer, { kind: "drop" });
-    if (currentTaskIdRef.current !== sentTaskId) return;
-    capture.handleResult(result);
+    // This render's `capture` asks whether this render's task is still shown (`mayLand`).
+    capture.handleResult(await captureDroppedOrPastedItems(e.dataTransfer, { kind: "drop" }));
   };
 
   // Captured as a local const (not read inline) so its narrowing to non-null
@@ -4745,11 +5242,22 @@ function RunPanelBody({
     && !task.pipelineId
     && !task.pipelineParentId
     && !importedSession;
-  const waitingAsk = interactionAsk(interactions, (t) => CLAUDE_PLAN_PROMPT_RE.test(t));
-  // Scroll the transcript to the first open card (question, permission,
-  // plan), from the "Waiting for you" bar.
+  // What an MCP server asks between turns has no card: the extensions' notice
+  // shows it, on the Conversation tab like the cards.
+  const extAsks = extOverview?.asks ?? [];
+  const waitingAsk = interactionAsk(interactions, (t) => CLAUDE_PLAN_PROMPT_RE.test(t))
+    || extensionAsk(extAsks.map((a) => a.server));
+  // Scroll to the first open card (question, permission, plan), else to the
+  // request of an MCP server, from the "Waiting for you" bar.
   const jumpToInteraction = () => {
     setPanelTab("conversation");
+    if (interactions.length === 0) {
+      requestAnimationFrame(() => {
+        logRef.current?.closest('[role="tabpanel"]')?.querySelector<HTMLElement>('[data-testid="claude-ext-notice-ask"]')
+          ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+      return;
+    }
     if (activeStream !== "main") setActiveStream("main");
     requestAnimationFrame(() => {
       const el = logRef.current?.querySelector<HTMLElement>("[data-interaction-id]");
@@ -4928,6 +5436,37 @@ function RunPanelBody({
               <FolderOpen className="size-4" />
             </Button>
           </Tooltip>
+          {/* The manager of Claude's MCP servers, plugins and skills. The
+              count is what waits for the user, or, muted, the servers that are
+              just not connected; the tooltip says it in words. */}
+          {claudeTask && (
+            <Tooltip align="end" label={extSigns.title}>
+              <Button
+                ref={managerButtonRef}
+                size="icon"
+                variant="outline"
+                className="relative"
+                onClick={() => openManager()}
+                aria-label="Manage extensions"
+                data-testid="claude-ext-button"
+              >
+                <Blocks className="size-4" />
+                {extBadge && (
+                  <span
+                    aria-hidden
+                    data-testid="claude-ext-badge"
+                    data-tone={extBadge.tone}
+                    className={cn(
+                      "absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold leading-none",
+                      extBadge.tone === "warning" ? "bg-warning text-warning-foreground" : "border border-border bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {extBadge.count > 99 ? "99+" : extBadge.count}
+                  </span>
+                )}
+              </Button>
+            </Tooltip>
+          )}
           {/* Stop targets the main run. Hide it while viewing a read-only
               background-agent tab so the control doesn't read as "stop this
               agent" — switch back to Main to stop the task. */}
@@ -5213,9 +5752,10 @@ function RunPanelBody({
       ) : null}
 
       {/* "Waiting for you": a card (question, permission, plan) is open and
-          the turn is parked on the person. Shown on every tab, so a person
-          reading the diff or a terminal still sees it. */}
-      {interactions.length > 0 && !archived && (
+          the turn is parked on the person, or an MCP server asks for
+          something between turns. Shown on every tab, so a person reading the
+          diff or a terminal still sees it. */}
+      {waitingAsk !== "" && !archived && (
         <div
           data-testid="task-panel-waiting"
           className="flex items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning"
@@ -5236,7 +5776,9 @@ function RunPanelBody({
           runs: runs.length,
         }}
         changesDot={!!activeGitStatus && !activeGitStatus.ignored && (activeGitStatus.hasChanges || activeGitStatus.ahead > 0)}
-        waiting={interactions.length > 0}
+        waiting={interactions.length > 0 || extSigns.waiting > 0}
+        // On the Conversation tab the extensions' notice is in view and says it itself.
+        waitingSaid={interactions.length === 0 && panelTab === "conversation"}
       />
 
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -5326,6 +5868,16 @@ function RunPanelBody({
           background commands the host still runs, each with its own Stop. Both
           render nothing when there is nothing to say. */}
       <RunNotes runs={runs} events={events} />
+      {/* What this task's MCP servers need from the user. Keyed per task: a half-filled form of a server's request belongs to
+          the task it was opened for. */}
+      {claudeTask && (
+        // Always there for a Claude task, and without a size of its own: the focus of a button that took its own block away
+        // (an answer, Apply now, Restart) goes here instead of to the top of the page. In a short window it gives up height
+        // before the message box does, but with something to say it never becomes an empty strip.
+        <div ref={focusHomeRef} tabIndex={-1} role="group" aria-label="What the extensions need" className="flex min-h-0 shrink-[1000] flex-col focus-visible:outline-none [&:not(:empty)]:min-h-14">
+          <ClaudeExtNotice key={`claude-ext-notice-${task.id}`} taskId={task.id} overview={extOverview} turnOpen={active} onOpenManager={openManager} />
+        </div>
+      )}
       {/* A session an earlier build left still holds the task and no run of it is live: the header has no Stop then,
           and messages wait for the session (review M22). A followed run keeps its note in RunNotes and its own Stop. */}
       {(() => {
@@ -5364,7 +5916,9 @@ function RunPanelBody({
         </div>
       )}
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* The transcript takes what is left, and starts from 6rem: in a short window the extensions' notice above it shrinks too,
+          not only this. Both shrink long before the blocks with a size of their own (a todo card) give up any of theirs. */}
+      <div className="relative flex min-h-0 flex-[1_1000_6rem] flex-col">
       <div
         ref={logRef}
         onScroll={(e) => {
@@ -5491,6 +6045,9 @@ function RunPanelBody({
                   plans={kind === "cursor" || kind === "copilot" || kind === "claude-code" ? plans : NO_PLANS}
                   onOpenPlan={onOpenPlan}
                   agentKind={kind}
+                  claudeExt={claudeTask}
+                  ownCommands={shownOwnCommands}
+                  knownServers={shownKnownServers}
                 />
               </HandoffViewContext.Provider>
             </TranscriptContent>
@@ -5613,9 +6170,13 @@ function RunPanelBody({
           fileScopes={multiRepoScopes}
           items={backlogItems}
           canSend={canSend && !modalPending}
-          busy={sending || backlogBusy}
+          busy={sending || backlogBusy || routingSlash}
           readOnly={archived}
           startingFolder={task.worktreePath ?? task.workdir}
+          opensManager={(item) => {
+            const manager = managerSlashOf(extensions, item.text, item.references, shownOwnCommands, shownKnownServers);
+            return manager !== null && manager !== "wait";
+          }}
           onSend={sendBacklogItem}
           onEdit={editBacklogItem}
           onDelete={removeBacklogItem}
@@ -5683,7 +6244,7 @@ function RunPanelBody({
             onTextInserted={noteTextInserted}
             agent={task.agent}
             references={sendRefs}
-            onReferencesChange={setSendRefs}
+            onReferencesChange={(refs) => (showsTask(task.id) ? setSendRefs(refs) : void notAttached(refs.filter((r) => !sendRefsRef.current.includes(r))))}
             setReferences={setSendRefs}
             textareaRef={sendRef}
             capture={capture}
@@ -5705,8 +6266,10 @@ function RunPanelBody({
             // Pass the hoisted results down (see the comment above
             // `capabilities`'s declaration) so this dock's remounts don't
             // refire the composer's own internal fetches.
-            capabilities={capabilities}
+            capabilities={composerCapabilities}
             savedPrompts={savedPromptsState}
+            // The picker gave the focus to its own button, which stays.
+            onManageExtensions={claudeTask ? () => openClaudeExt({ scope: { task: task.id } }) : undefined}
             // The dock's own wrapper above already gives every child
             // `space-y-1.5` (it used to be one flat list of siblings); both
             // spacing props here flatten the composer's default two-tier
@@ -5881,11 +6444,17 @@ function RunPanelBody({
                 align="end"
                 side="top"
                 className="shrink-0"
-                label={`${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
+                label={managerSlash === "wait"
+                  ? ACCOUNTS_LOADING_HINT
+                  : managerSlash
+                  ? "Open the extensions manager — Enter"
+                  : shownOwnRun
+                  ? `${shownOwnRun.own} — Enter`
+                  : `${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
               >
                 <Button
                   onClick={() => void send()}
-                  disabled={!canSend || sending || backlogBusy || modalPending || (!input.trim() && sendRefs.length === 0)}
+                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0)))}
                   aria-label="Send"
                   className="shrink-0 gap-1.5 px-3"
                 >
@@ -5951,17 +6520,16 @@ function RunPanelBody({
                 // the first run, or while a prompt is pending). Swallowing
                 // Enter there would be a dead key, so it does the thing the
                 // user means: stash the draft. `send()` guards both states
-                // too, so this is the only place that decides.
-                if (!canSend || modalPending) {
-                  // Archived tasks can't stash drafts (server freezes the
-                  // backlog) — swallow Enter instead of surfacing a 400.
-                  if (!archived) void saveForLater();
-                  return;
-                }
-                void send();
+                // too, so this is the only place that decides. Archived
+                // tasks can't stash drafts (server freezes the backlog) —
+                // swallow Enter instead of surfacing a 400. A manager
+                // command goes first: `send()` opens the manager with it.
+                const action = composerEnterAction({ manager: enterManagerSlash(extensions, input, sendRefs, shownOwnCommands), canSend, modalPending, archived });
+                if (action === "save") void saveForLater();
+                else if (action !== "nothing") void send();
               }
             }}
-            hint={sendHint}
+            hint={routingSlash ? LOOKING_UP_HINT : sendHint}
             // Keeps this dock's hint paragraph's rendered class list
             // byte-identical to before `hintClassName` existed on
             // `PromptComposer` (see that prop's doc).
@@ -6051,7 +6619,7 @@ const BACKLOG_ICON_BTN =
  * house collapse idiom (`CompactionSummaryBlock`). Collapse is blocked while a
  * row is inline-editing so an unsaved edit can never be discarded.
  */
-function BacklogTray({
+export function BacklogTray({
   fileScope,
   fileScopes,
   items,
@@ -6059,6 +6627,7 @@ function BacklogTray({
   busy,
   readOnly,
   startingFolder,
+  opensManager,
   onSend,
   onEdit,
   onDelete,
@@ -6082,6 +6651,8 @@ function BacklogTray({
    *  tasks. The drafts stay visible so they aren't silently hidden. */
   readOnly: boolean;
   startingFolder: string;
+  /** Whether "sending" a message opens the extensions manager, which needs no session to send to. */
+  opensManager: (item: BacklogMessage) => boolean;
   onSend: (item: BacklogMessage) => void;
   onEdit: (
     itemId: string,
@@ -6202,6 +6773,7 @@ function BacklogTray({
                 await onEdit(item.id, patch);
                 setEditingId(null);
               }}
+              opensManager={opensManager(item)}
               onSend={() => onSend(item)}
               onDelete={() => onDelete(item.id)}
               onMove={(dir) => onMove(item.id, dir)}
@@ -6229,6 +6801,7 @@ function BacklogItemRow({
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
+  opensManager,
   onSend,
   onDelete,
   onMove,
@@ -6246,6 +6819,7 @@ function BacklogItemRow({
   onStartEdit: () => void;
   onCancelEdit: () => void;
   onSaveEdit: (patch: { text: string; references: TaskReference[] }) => Promise<void> | void;
+  opensManager: boolean;
   onSend: () => void;
   onDelete: () => void;
   onMove: (dir: -1 | 1) => void;
@@ -6423,6 +6997,8 @@ function BacklogItemRow({
             <button
               type="button"
               className={BACKLOG_ICON_BTN}
+              // A message on its way is used up when it arrives, and an edit begun meanwhile with it.
+              disabled={busy}
               onClick={onStartEdit}
               aria-label="Edit"
             >
@@ -6436,7 +7012,9 @@ function BacklogItemRow({
             align="end"
             side="top"
             label={
-              canSend
+              opensManager
+                ? "Open the extensions manager"
+                : canSend
                 ? "Send now"
                 : "Can't send right now — run the task, or answer the pending prompt first"
             }
@@ -6444,11 +7022,11 @@ function BacklogItemRow({
             <button
               type="button"
               className={BACKLOG_ICON_BTN}
-              disabled={!canSend || busy}
+              disabled={!(canSend || opensManager) || busy}
               onClick={onSend}
-              aria-label="Send now"
+              aria-label={opensManager ? "Open the extensions manager" : "Send now"}
             >
-              <Send className="size-3.5" />
+              {opensManager ? <Blocks className="size-3.5" /> : <Send className="size-3.5" />}
             </button>
           </Tooltip>
           <Tooltip align="end" side="top" label="Delete">
@@ -6759,14 +7337,18 @@ function TaskPanelTabs({
   counts,
   changesDot,
   waiting,
+  waitingSaid,
 }: {
   tab: TaskPanelTab;
   onSelect: (tab: TaskPanelTab) => void;
   counts: Partial<Record<TaskPanelTab, number>>;
   /** The checkout has uncommitted or unpushed work. */
   changesDot: boolean;
-  /** A card waits on the person (marks Conversation). */
+  /** A card waits on the person, or the extensions' notice has something for
+   *  them (marks Conversation, where both are). */
   waiting: boolean;
+  /** What waits is already read out where it is: the dot has no words of its own. */
+  waitingSaid: boolean;
 }) {
   const refs = useRef<Partial<Record<TaskPanelTab, HTMLButtonElement | null>>>({});
   const move = (next: TaskPanelTab) => {
@@ -6804,7 +7386,7 @@ function TaskPanelTabs({
           >
             {TASK_PANEL_TAB_LABEL[t]}
             {t === "conversation" && waiting && (
-              <span className="size-1.5 rounded-full bg-warning" aria-label="waiting for you" />
+              <span className="size-1.5 rounded-full bg-warning" data-testid="task-panel-waiting-dot" {...(waitingSaid ? { "aria-hidden": true } : { "aria-label": "waiting for you" })} />
             )}
             {t === "changes" && changesDot && (
               <span className="size-1.5 rounded-full bg-warning" aria-label="uncommitted or unpushed work" />
@@ -7027,6 +7609,9 @@ const RunEventList = memo(function RunEventList({
   plans = [],
   onOpenPlan,
   agentKind,
+  claudeExt = false,
+  ownCommands,
+  knownServers,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -7093,6 +7678,12 @@ const RunEventList = memo(function RunEventList({
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
    *  per-tool_use JSON-parse cost for a value nothing consumes). */
   agentKind?: AgentKind;
+  /** The task has the extensions manager (`claudeExtensionsOf`): an earlier `/mcp`-family message gets an "Open" action. */
+  claudeExt?: boolean;
+  /** The person's, the repository's and the plugins' own commands (`ownCommandNames`): one of these that was sent gets none. */
+  ownCommands?: ReadonlySet<string>;
+  /** Whether the task has a server or connector of a name (`shownServerNames`): a connector's name of several words decides. */
+  knownServers?: (name: string) => boolean;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -7101,6 +7692,10 @@ const RunEventList = memo(function RunEventList({
   // runs renders as ugly prefixed text while only the in-flight events get
   // proper cards.
   const normalised = useMemo(() => events.map(normalizeLegacyEvent), [events]);
+  const managerCommands = useMemo(
+    () => (claudeExt ? managerCommandLines(normalised, ownCommands, knownServers) : null),
+    [claudeExt, normalised, ownCommands, knownServers],
+  );
 
   // Formatted handoff usage (`docs/plans/formatted-handoff.md` D21): for an
   // assistant event holding a real `<handoff>` block, whether the runner
@@ -7327,7 +7922,7 @@ const RunEventList = memo(function RunEventList({
             wrap(
               key,
               evid,
-              <UserMessageBlock text={e.data} taskId={taskId} pathRoots={pathRoots} />,
+              <UserMessageBlock text={e.data} taskId={taskId} pathRoots={pathRoots} managerCommand={managerCommands?.get(evid)} />,
               stickyUserMessages ? "sticky top-0 z-10" : undefined,
             ),
           ];
@@ -7501,7 +8096,7 @@ const RunEventList = memo(function RunEventList({
     // finished") spill out at the bottom.
     out.push(...(interactionByIndex.get(normalised.length) ?? []).map(renderInteraction));
     return out;
-  }, [normalised, interactionByIndex, resultByToolId, onInteractionResolved, taskId, pathRoots, planByToolCallId, onOpenPlan, latestPlanMarkdown, latestPlanPromptId, stickyUserMessages, handoffUsageByRun]);
+  }, [normalised, interactionByIndex, resultByToolId, onInteractionResolved, taskId, pathRoots, planByToolCallId, onOpenPlan, latestPlanMarkdown, latestPlanPromptId, stickyUserMessages, handoffUsageByRun, managerCommands]);
 
   // Scopes every `MdImage` under this list (assistant/user bubbles, tagged
   // segments, the plan-approval preview) to this task's id + roots without
@@ -7923,7 +8518,13 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
 // importing back from this file (that used to be a circular import: PlanDialog
 // -> RunPanel -> PlanDialog). See md-components.tsx's doc comment.
 
-const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoots }: { text: string; taskId?: string; pathRoots?: readonly (string | null | undefined)[] }) {
+export const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoots, managerCommand }: {
+  text: string;
+  taskId?: string;
+  pathRoots?: readonly (string | null | undefined)[];
+  /** The manager command this turn sent, or got answered (`managerCommandLines`): offers to open the manager with it. */
+  managerCommand?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [needsToggle, setNeedsToggle] = useState(false);
   const expandedRef = useRef(expanded);
@@ -8125,6 +8726,8 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
     expanded ? "max-h-[40vh] overflow-y-auto" : "max-h-[4.8rem] overflow-hidden",
   );
 
+  const openManager = managerCommand && taskId ? <OpenManagerButton taskId={taskId} command={managerCommand} /> : null;
+
   return (
     <div className="flex justify-end">
       <div ref={bubbleRef} className="max-w-[85%] rounded-2xl rounded-br-md border border-primary/30 bg-card px-3 py-1.5 text-foreground shadow-sm">
@@ -8135,17 +8738,19 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
             <div ref={contentRef} className={collapseClassName}>
               <CommandOutputBody output={parsed.output} />
             </div>
+            {openManager && <div className="mt-1">{openManager}</div>}
           </>
         ) : parsed?.kind === "command" ? (
           <>
             <div className="mb-0.5 text-[9px] font-semibold uppercase tracking-wide text-primary/80">
               you
             </div>
-            <div className="mb-1">
+            <div className="mb-1 flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary">
                 <SquareSlash className="size-3" />
                 {parsed.command.name}
               </span>
+              {openManager}
             </div>
             {commandArgsText && (
               <div ref={contentRef} className={collapseClassName}>
@@ -10614,7 +11219,7 @@ export function AskQuestionsCard({
 // `cleanPromptPane` (see `@/lib/prompt-noise` for the pattern list and the
 // rationale for each). Display-only; the parsed choices are unaffected.
 
-function TmuxPromptCard({
+export function TmuxPromptCard({
   req,
   onResolved,
   planMarkdown = null,
@@ -10733,6 +11338,8 @@ function TmuxPromptCard({
     );
   }
 
+  // The card's last line is its address when it is a link card (`claudeLinkCardAddress`); the actions judge it again themselves.
+  const linkAddress = claudeLinkCardAddress(req) === null ? null : req.paneText.split("\n").at(-1)!;
   return (
     <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
       <div className="mb-2 flex items-center justify-between">
@@ -10743,6 +11350,9 @@ function TmuxPromptCard({
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
         {cleanPromptPane(req.paneText)}
       </pre>
+      {/* An MCP server asks to visit an address: the text above cannot be clicked. The actions say where it goes, or why it is
+          not opened, out of the box above, which the server's own words can fill. */}
+      {linkAddress !== null && <div className="mt-2"><ClaudeLinkActions url={linkAddress} /></div>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         {req.choices.map((c) => {
           // Visual hint only: dim out the "negative" choice so it doesn't

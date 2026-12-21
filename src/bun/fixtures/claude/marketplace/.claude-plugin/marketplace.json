@@ -1,0 +1,31 @@
+{
+  "name": "fixture-market",
+  "owner": {
+    "name": "Fixture"
+  },
+  "plugins": [
+    {
+      "name": "notes",
+      "source": "./plugins/notes",
+      "description": "A skill and nothing else"
+    },
+    {
+      "name": "tickets",
+      "source": "./plugins/tickets",
+      "description": "An HTTP MCP server with the address a connector can have too"
+    },
+    {
+      "name": "reports",
+      "source": "./plugins/reports",
+      "description": "Options, one of them sensitive, and a hook"
+    },
+    {
+      "name": "built",
+      "source": {
+        "source": "command",
+        "command": "echo \"$PWD/plugins/built\""
+      },
+      "description": "Installed by running a command"
+    }
+  ]
+}

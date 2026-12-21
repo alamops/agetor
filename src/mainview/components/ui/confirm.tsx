@@ -15,6 +15,11 @@ export interface ConfirmOptions {
 
 type Resolver = (ok: boolean) => void;
 
+/** One question; `id` tells it from the one it replaced, which may have asked the same thing. */
+interface Question extends ConfirmOptions {
+  id: number;
+}
+
 const ConfirmContext = React.createContext<
   ((opts: ConfirmOptions) => Promise<boolean>) | null
 >(null);
@@ -37,16 +42,26 @@ const DESC_ID = "agetor-confirm-desc";
  * The dialog portals to `document.body`: `Dialog` renders nothing while
  * closed, so an opening confirm is appended after every other body-level
  * dialog (the bundle import/export dialogs portal there too) and stacks above
- * the dialog that asked, instead of under it.
+ * the dialog that asked, instead of under it. It stays there (`question`)
+ * while another dialog is opened or raised, and a question that replaces the
+ * one shown comes to the front again (`frontKey`). Only the quit question is
+ * above it.
  */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [pending, setPending] = React.useState<ConfirmOptions | null>(null);
+  const [pending, setPending] = React.useState<Question | null>(null);
   // Single source of truth for the active resolver. `pending` only describes
   // what to render.
   const activeResolver = React.useRef<Resolver | null>(null);
+  const lastId = React.useRef(0);
 
-  const cancelBtnRef = React.useRef<HTMLButtonElement>(null);
-  const confirmBtnRef = React.useRef<HTMLButtonElement>(null);
+  // A pair of refs per question: a new question is a new initial focus, which the dialog applies again, so a question that
+  // replaces another one of the same kind starts on its own button, not on the one the user had moved to in the last one. Beneath
+  // the quit question the dialog leaves the focus where it is.
+  const questionId = pending?.id;
+  const { cancelBtnRef, confirmBtnRef } = React.useMemo(
+    () => ({ cancelBtnRef: React.createRef<HTMLButtonElement>(), confirmBtnRef: React.createRef<HTMLButtonElement>(), questionId }),
+    [questionId],
+  );
 
   const confirm = React.useCallback((opts: ConfirmOptions) => {
     // If a dialog is already open and a new confirm() is requested, resolve
@@ -54,7 +69,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     activeResolver.current?.(false);
     return new Promise<boolean>((resolve) => {
       activeResolver.current = resolve;
-      setPending(opts);
+      setPending({ ...opts, id: ++lastId.current });
     });
   }, []);
 
@@ -65,8 +80,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // For destructive variants, focus Cancel; otherwise focus Confirm. The ref
-  // identity changes between stacked calls, which causes the Dialog to
-  // re-apply initial focus correctly.
+  // identity changes with each question, which causes the Dialog to re-apply
+  // initial focus.
   const initialFocusRef =
     pending?.variant === "destructive" ? cancelBtnRef : confirmBtnRef;
 
@@ -77,16 +92,20 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         <Dialog
           open={!!pending}
           onClose={() => settle(false)}
-          className="max-w-sm"
+          // A long description scrolls here: the buttons stay in reach on a small window.
+          className="max-h-[85vh] max-w-sm overflow-y-auto"
           labelledBy={TITLE_ID}
           describedBy={pending?.description !== undefined ? DESC_ID : undefined}
           initialFocusRef={initialFocusRef}
+          question
+          frontKey={pending?.id}
         >
           {pending && (
-            <>
-              <h2 id={TITLE_ID} className="text-sm font-semibold">{pending.title}</h2>
+            // Its own elements: nothing of the question it replaced stays, the focus included.
+            <React.Fragment key={pending.id}>
+              <h2 id={TITLE_ID} className="break-words text-sm font-semibold">{pending.title}</h2>
               {pending.description !== undefined && (
-                <div id={DESC_ID} className="mt-2 text-xs text-muted-foreground">
+                <div id={DESC_ID} className="mt-2 break-words text-xs text-muted-foreground">
                   {pending.description}
                 </div>
               )}
@@ -106,7 +125,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
                   {pending.confirmLabel ?? "Confirm"}
                 </Button>
               </div>
-            </>
+            </React.Fragment>
           )}
         </Dialog>,
         document.body,

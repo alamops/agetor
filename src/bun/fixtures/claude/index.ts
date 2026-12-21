@@ -1,11 +1,14 @@
 // The Claude stub's public surface: where it lives, the environment that steers
 // it, and a reader for its log. The stub itself is claude-stub.ts (documented at
-// its top); every message shape is in protocol.ts.
+// its top); every message shape is in protocol.ts. Servers, plugins, skills, rules, hooks and sign-in are in
+// ext-state.ts (seed file, knobs and records at its top) and ext-cli.ts.
 
 import { chmodSync, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { EXT_COMMANDS_FILE, EXT_EVENTS_FILE, EXT_SEED_FILE, EXT_STARTS_FILE, type Obj, type StubExtSeed, writeJson } from "./ext-state.ts";
 
 export * from "./protocol.ts";
+export type { StubExtSeed } from "./ext-state.ts";
 
 const STUB = path.join(import.meta.dir, "claude-stub.ts");
 
@@ -44,6 +47,8 @@ export interface ClaudeStubEnvOptions {
   newFileDelayMs?: number;
   /** CLAUDE_STUB_STRICT_ARGV=1: an unknown flag exits 2. */
   strictArgv?: boolean;
+  /** CLAUDE_STUB_EXT_*: see ext-state.ts. */
+  ext?: { connectMs?: number; connectTimeoutMs?: number; rulesLagMs?: number; authDoneMs?: number; unsupported?: string[] | "all"; probeFail?: boolean; cliFail?: Record<string, string>; cliDelayMs?: number; elicitFile?: string };
 }
 
 /** The environment variables the stub reads, from an options object. */
@@ -58,6 +63,16 @@ export function claudeStubEnv(o: ClaudeStubEnvOptions): Record<string, string> {
   if (o.caps !== undefined) env.CLAUDE_STUB_CAPS = o.caps.join(",");
   if (o.newFileDelayMs !== undefined) env.CLAUDE_STUB_NEWFILE_DELAY_MS = String(o.newFileDelayMs);
   if (o.strictArgv) env.CLAUDE_STUB_STRICT_ARGV = "1";
+  const x = o.ext ?? {};
+  if (x.connectMs !== undefined) env.CLAUDE_STUB_EXT_CONNECT_MS = String(x.connectMs);
+  if (x.connectTimeoutMs !== undefined) env.CLAUDE_STUB_EXT_CONNECT_TIMEOUT_MS = String(x.connectTimeoutMs);
+  if (x.rulesLagMs !== undefined) env.CLAUDE_STUB_EXT_RULES_LAG_MS = String(x.rulesLagMs);
+  if (x.authDoneMs !== undefined) env.CLAUDE_STUB_EXT_AUTH_DONE_MS = String(x.authDoneMs);
+  if (x.unsupported !== undefined) env.CLAUDE_STUB_EXT_UNSUPPORTED = String(x.unsupported);
+  if (x.probeFail) env.CLAUDE_STUB_EXT_PROBE_FAIL = "1";
+  if (x.cliFail !== undefined) env.CLAUDE_STUB_EXT_CLI_FAIL = JSON.stringify(x.cliFail);
+  if (x.cliDelayMs !== undefined) env.CLAUDE_STUB_EXT_CLI_DELAY_MS = String(x.cliDelayMs);
+  if (x.elicitFile !== undefined) env.CLAUDE_STUB_EXT_ELICIT_FILE = x.elicitFile;
   return env;
 }
 
@@ -86,11 +101,62 @@ export function stubIn(log: StubLogEntry[]): Array<Record<string, unknown>> {
   return log.flatMap((e) => (e.dir === "in" ? [JSON.parse(e.line) as Record<string, unknown>] : []));
 }
 
-/** The transcript lines of a session file, parsed. */
-export function readTranscript(file: string): Array<Record<string, unknown>> {
+function readJsonl<T>(file: string): T[] {
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8")
     .split("\n")
     .filter((l) => l.trim().length > 0)
-    .map((l) => JSON.parse(l) as Record<string, unknown>);
+    .map((l) => JSON.parse(l) as T);
 }
+
+/** The transcript lines of a session file, parsed. */
+export function readTranscript(file: string): Array<Record<string, unknown>> {
+  return readJsonl(file);
+}
+
+// ---------------------------------------------------------------------------
+// Servers, plugins, sign-in (ext-state.ts)
+// ---------------------------------------------------------------------------
+
+/** Writes `.stub-ext.json` of an account whole; what the stub wrote there before is gone. */
+export function seedStubExt(configDir: string, seed: StubExtSeed): void {
+  writeJson(path.join(configDir, EXT_SEED_FILE), seed);
+}
+
+/** The fixture marketplace `fixture-market`: `notes`, `tickets`, `reports` and `built`. */
+export const STUB_MARKETPLACE = path.join(import.meta.dir, "marketplace");
+/** The address of the server of its plugin `tickets`; a seeded connector with the same one hides that server (F1). */
+export const STUB_SHARED_MCP_URL = "https://tickets.example.invalid/mcp";
+
+export interface StubServerStart {
+  at: number;
+  pid: number;
+  sessionId: string | null;
+  cwd: string;
+  name: string;
+  scope: string;
+  source: string;
+  definition: Obj;
+  serverPid?: number;
+}
+
+export interface StubCommand {
+  at: number;
+  pid: number;
+  cwd: string;
+  argv: string[];
+  envNames: string[];
+  stdin: boolean;
+}
+
+export interface StubExtEvent extends Obj {
+  at: number;
+  pid: number;
+  event: "session" | "session-file" | "prompt" | "hook" | "elicitation-answer";
+}
+
+/** Every server any stub process of this account started, in order. */
+export const readStubStarts = (configDir: string): StubServerStart[] => readJsonl(path.join(configDir, EXT_STARTS_FILE));
+/** Every `claude mcp|plugin|auth …` of this account, in order. */
+export const readStubCommands = (configDir: string): StubCommand[] => readJsonl(path.join(configDir, EXT_COMMANDS_FILE));
+export const readStubExtEvents = (configDir: string): StubExtEvent[] => readJsonl(path.join(configDir, EXT_EVENTS_FILE));

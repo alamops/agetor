@@ -270,7 +270,10 @@ describe("member picker (N5)", () => {
 describe("mirror copy (S6)", () => {
   test("safe mode states exactly what it skips and what still mirrors", () => {
     expect(MIRROR_MODE_COPY.safe).toBe(
-      "Safe skips settings hooks, permissions, status line and helper commands (Codex: notify); plugins and MCP servers are still mirrored.",
+      "Safe skips settings hooks, permissions, status line and helper commands (Codex: notify); plugins, MCP servers and the on/off switches of skills and servers are still mirrored.",
+    );
+    expect(MIRROR_MODE_COPY.full).toBe(
+      "Full also mirrors settings hooks, permissions, status line and helper commands (Codex: notify), plus plugins, MCP servers and the on/off switches of skills and servers.",
     );
   });
 

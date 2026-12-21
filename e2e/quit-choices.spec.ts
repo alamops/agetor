@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { QUIT_CLAUDE_EXT_MS } from "../src/bun/quit-budget.ts";
+import { EXT_BACKEND_ENV, EXT_TIMEOUT, expectServerStatus, managerWindow, openManagerFromSettings } from "./claude-ext-helpers";
 import { test, expect, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp, putPreference } from "./helpers";
-import { alive, auth, column, createAndStart, deleteTask, hostsOf, openTask, runs, taskCard, untilAgentRunning, untilBooted, untilGone } from "./host-e2e-util";
+import { alive, auth, claudeCommands, column, createAndStart, deleteTask, hostsOf, openTask, runs, taskCard, untilAgentRunning, untilBooted, untilGone } from "./host-e2e-util";
 
 /**
  * E2E for the confirm-on-quit dialog and its two choices (docs/plans/agent-host-claude-sdk.md 7.2 "Quit, keep" and "Stop all and
@@ -47,18 +51,24 @@ interface ForceQuit {
  * Makes the app receive a `quit_request` (every `GET /app/events` of the page is answered with it until the test calls `disarm`
  * once the dialog is up, so a stream the page aborted while loading cannot use it up; the stream's reconnects then go to the real backend) and answers `POST /app/force-quit` the way the desktop shell would: it records the body, and
  * `shutdown` carries it out through the backend's shutdown route. Returns what was posted.
+ *
+ * `later`: the request comes only once the test calls `arm`. Until then every `GET /app/events` is answered with an empty stream
+ * that ends at once, so the page opens it again about every second and the request reaches the page soon after `arm`.
  */
 async function armQuitRequest(
   page: Page,
   backend: E2EBackend,
   ev: { titles: string[]; completely?: boolean; backgroundArmed?: boolean },
-  opts: { shutdown: boolean },
-): Promise<{ posted: ForceQuit[]; disarm: () => void }> {
+  opts: { shutdown: boolean; later?: boolean },
+): Promise<{ posted: ForceQuit[]; disarm: () => void; arm: () => void }> {
   const posted: ForceQuit[] = [];
-  let armed = true;
+  let state: "waiting" | "armed" | "off" = opts.later ? "waiting" : "armed";
   await page.route("**/app/events", async (route) => {
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
-    if (!armed) return route.fallback();
+    if (state === "off") return route.fallback();
+    if (state === "waiting") {
+      return route.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream", "cache-control": "no-cache" }, body: ": connected\n\n" });
+    }
     const event = { type: "quit_request", runningRunCount: ev.titles.length, runningTaskTitles: ev.titles, backgroundArmed: ev.backgroundArmed ?? false, completely: ev.completely ?? false, ts: Date.now() };
     await route.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/event-stream", "cache-control": "no-cache" }, body: `: connected\n\ndata: ${JSON.stringify(event)}\n\n` });
   });
@@ -72,7 +82,7 @@ async function armQuitRequest(
       expect(res.ok(), `POST /daemon/shutdown -> ${res.status()}`).toBeTruthy();
     }
   });
-  return { posted, disarm: () => void (armed = false) };
+  return { posted, disarm: () => void (state = "off"), arm: () => void (state = "armed") };
 }
 
 async function untilCoreGone(backend: E2EBackend): Promise<void> {
@@ -203,4 +213,45 @@ test("'Stop all tasks and quit' ends the agent: its host is gone, the run is can
   await expect.poll(() => column(request, backend, id), { timeout: 30_000 }).toBe("ready");
   expect(hostsOf(backend)).toEqual([]); // no new host: nothing was restarted
   await deleteTask(request, backend, id);
+});
+
+test.describe("with the Claude extensions window open", () => {
+  test.use({ backendEnv: EXT_BACKEND_ENV });
+
+  test("an edit of a server under way holds the quit back at most for the manager's wait", async ({ page, freshBackend: backend }) => {
+    backend.claude.editClaudeJson((json) => { json.mcpServers = { files: { type: "stdio", command: "npx", args: ["files-mcp"] } }; });
+    // Every `claude mcp` command takes far longer than the quit may wait.
+    const COMMAND_MS = 30_000;
+    const { posted, disarm, arm } = await armQuitRequest(page, backend, { titles: ["Only task"] }, { shutdown: true, later: true });
+    await gotoApp(page, backend.bootBase);
+    const manager = await openManagerFromSettings(page);
+    const files = await expectServerStatus(page, "files", "connected");
+
+    // The edit takes the old entry out first, and that command is still running when the quit comes.
+    backend.claude.edit((seed) => { seed.knobs = { ...seed.knobs, cliDelayMs: COMMAND_MS }; });
+    await files.getByTestId("claude-ext-servers-edit").click();
+    await manager.getByTestId("claude-ext-servers-edit-args").fill("files-mcp@2");
+    await manager.getByTestId("claude-ext-servers-edit-submit").click();
+    await expect.poll(() => claudeCommands(backend).some((c) => c.argv[0] === "mcp" && c.argv[1] === "remove"), { timeout: EXT_TIMEOUT }).toBe(true);
+    await expect(manager.getByTestId("claude-ext-servers-edit-form")).toBeVisible();
+
+    arm();
+    const dialog = page.getByTestId("quit-dialog");
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    disarm();
+    await expect(managerWindow(page)).toBeVisible();
+    const started = Date.now();
+    await dialog.getByRole("button", { name: KEEP, exact: true }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]!.body).toEqual({ tasks: "keep" });
+    await untilCoreGone(backend);
+    const took = Date.now() - started;
+    expect(took, `the quit took ${took} ms`).toBeLessThan(QUIT_CLAUDE_EXT_MS + 10_000);
+    expect(took).toBeLessThan(COMMAND_MS);
+    await backend.stop();
+
+    // The edit was cut halfway: the old entry is kept for the next start to put back.
+    const journal = path.join(backend.dataDir, "claude-ext-server-edits");
+    expect(existsSync(journal) ? readdirSync(journal).filter((f) => f.endsWith(".json")) : []).toHaveLength(1);
+  });
 });

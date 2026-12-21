@@ -3,6 +3,7 @@ import {
   diffTotals,
   formatElapsed,
   gitStateLines,
+  extensionAsk,
   interactionAsk,
   stepTaskPanelTab,
   taskPanelStatus,
@@ -114,5 +115,17 @@ describe("interactionAsk", () => {
   test("counts several", () => {
     expect(interactionAsk([{ kind: "ask_questions" }, { kind: "fx_permission" }], isPlan)).toBe("The agent is waiting on 2 answers from you");
     expect(interactionAsk([], isPlan)).toBe("");
+  });
+});
+
+describe("extensionAsk", () => {
+  test("names the one server, with its name escaped and capped", () => {
+    expect(extensionAsk(["crm"])).toBe("The MCP server “crm” is waiting on your answer");
+    expect(extensionAsk(["crm\u001b[2J"])).toBe("The MCP server “crm\\u001b[2J” is waiting on your answer");
+    expect(extensionAsk(["x".repeat(200)])).toBe(`The MCP server “${"x".repeat(59)}…” is waiting on your answer`);
+  });
+  test("counts several, and says nothing for none", () => {
+    expect(extensionAsk(["crm", "shop"])).toBe("MCP servers are waiting on 2 answers from you");
+    expect(extensionAsk([])).toBe("");
   });
 });

@@ -30,7 +30,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 **Agetor doesn't replace your agents, and it doesn't replace your harness.** Claude Code is still Claude Code, with the same login, skills, MCP servers, slash commands and settings. Agetor adds what one terminal can't give you: many agents working in parallel, isolation between them, and one place to review, answer and ship their work.
 
 - **Local-first.** Everything runs on your machine. There's no Agetor account, no cloud relay and no telemetry.
-- **Non-invasive.** Agetor installs no hooks and no MCP server, and it doesn't edit your `CLAUDE.md`. It drives the real CLI the way you would.
+- **Non-invasive.** Agetor installs no hooks and no MCP server, and it doesn't edit your `CLAUDE.md`. It changes Claude's configuration only when you ask for it, in the extensions manager. It drives the real CLI the way you would.
 - **Restart-safe.** Every agent runs in its own small background process (an *agent host*) with a log of everything it does, on macOS, Windows and Linux. Quitting, crashing or updating Agetor doesn't stop a turn in progress: the next launch reconnects, replays the log without duplicates, and brings back questions and permission requests that were waiting for you. A turn that finished while Agetor was closed is loaded and moves the card as usual. No `tmux` is needed. See [Agent hosts](docs/architecture/agent-host.md).
 
 ---
@@ -51,7 +51,8 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 - **A live, structured transcript.** Assistant text, thinking, tool calls, subagents, plans, TODO progress and files the agent sends you each render as their own UI components, not as raw terminal output.
 - **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Pick an option, add a note beside it (Claude receives the note beside the option, and OpenCode, Antigravity and Cursor send them together, like `Red. Notes: use a darker shade`), or click the picked option again to unselect it. Agetor sends your answer back to the agent and the same turn carries on. fx and Rovo CLI permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
 - **Follow-ups at any time.** You can message a running agent and the message folds into its current turn. Drafts you're not ready to send go to a per-task **Save for later** tray.
-- **An autocompleting composer.** `/` completes slash commands, skills, MCP servers and plugins. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
+- **An autocompleting composer.** `/` completes slash commands and skills, and the Extensions picker mentions an MCP server or a plugin. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
+- **Claude's MCP servers, plugins and skills, without a terminal.** **Manage extensions** on a Claude task or account adds, edits, signs in to and switches MCP servers and claude.ai connectors, and manages plugins, skills, permission rules, hooks and the account's sign-in. `/mcp`, `/plugin` and the like open it from the message box. An MCP server that a repository brings starts only after you approved it. See [Claude extensions](docs/architecture/claude-extensions.md).
 - **Built-in terminals.** Every task has terminal tabs rooted in its worktree. They are ordinary shells in the app, separate from the agents, and they end when you quit.
 - **Voice dictation.** Speak into any prompt, comment or search box and Agetor types what you said, on your Mac, in about 99 languages. See [Dictation](#dictation).
 
@@ -342,6 +343,7 @@ agetor rm <id> --yes         # delete a task, its worktree and its branch
 agetor clone <url>           # clone a GitHub/GitLab/Bitbucket repo as a new project
 agetor projects <sub>        # list | add <path> | rm <path> | branches <path>
 agetor harness <sub>         # list | add | edit | enable | disable | rm | shell
+agetor claude <sub> --task <id>|--harness <id>  # Claude's mcp | plugin | marketplace | skills | permissions | hooks | status | login | …
 agetor sessions [ls|import] # list or import Claude Code and OpenCode sessions started outside Agetor
 agetor profile <sub>         # ls | show | add | edit | rm | export | import (saved Agents)
 agetor pipeline <sub>        # ls | show | rm | export | import | status | retry | advance | restart

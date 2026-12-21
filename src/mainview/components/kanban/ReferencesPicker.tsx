@@ -87,9 +87,12 @@ export function ReferencesPicker({
     if (wasEmptyRef.current && refs.length > 0) setOpen(true);
     wasEmptyRef.current = refs.length === 0;
   }, [refs.length]);
+  // What is picked or dropped lands after a wait: it is added to what is attached by then, not to the list of the click.
+  const refsRef = useRef(refs);
+  refsRef.current = refs;
   const append = (additions: TaskReference[]) => {
-    const next = mergeRefs(refs, additions);
-    if (next !== refs) onChange(next);
+    const next = mergeRefs(refsRef.current, additions);
+    if (next !== refsRef.current) onChange(next);
   };
 
   const remove = (p: string) => onChange(refs.filter((r) => r.path !== p));

@@ -61,6 +61,9 @@
  *        `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, and a live background
  *        task does not hold `running`.
  *
+ * MCP servers, connectors, plugins, skills, permission rules, hooks, sign-in and the `claude mcp|plugin|auth …`
+ * subcommands are ext-state.ts and ext-cli.ts; the header of ext-state.ts has their facts, seed file, knobs and records.
+ *
  * Prompt markers (anywhere in a user message; the first message of a turn
  * chooses the scenario):
  *   (none)               one Read tool call, then `stub reply: <text>`
@@ -109,8 +112,10 @@
  *                          old claude to be gone) gives the leftover a window in which the next message could race it.
  *   CLAUDE_STUB_STEP_MS    how long a plain tool call takes (default 40)
  *   CLAUDE_STUB_MODEL      the model named in init (default claude-haiku-stub)
+ *   ANTHROPIC_BASE_URL     an address on 127.0.0.1 is asked for every turn, and the turn waits for its answer (of any
+ *                          kind): a test that never answers holds a turn open. Another address is not contacted.
  *   CLAUDE_STUB_VERSION    the version `--version`, `init` and `initialize` report
- *                          (default 2.1.339; 2.1.300 when CLAUDE_STUB_CAPS lacks
+ *                          (default 2.1.350; 2.1.300 when CLAUDE_STUB_CAPS lacks
  *                          interrupt_receipt_v1; `unknown`: no version field at all
  *                          and `--version` fails). P19's three cases.
  *   CLAUDE_STUB_CAPS       comma list of the capabilities init advertises (default
@@ -121,6 +126,7 @@
  *                          appears (default 0). The `/clear` command lines are
  *                          written to the OLD file either way.
  *   CLAUDE_STUB_STRICT_ARGV=1  an unknown flag exits 2, as claude does
+ *   CLAUDE_STUB_EXT_*      see ext-state.ts
  *
  * CLAUDE_CONFIG_DIR must be set: the stub never writes a transcript into the
  * real ~/.claude, so it exits 2 with a message when it is not.
@@ -128,6 +134,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { EXT_EVENTS_FILE, ExtRefusal, ExtSession, knobs, readSeed, record } from "./ext-state.ts";
 import * as P from "./protocol.ts";
 
 const argv = process.argv.slice(2);
@@ -171,6 +178,13 @@ function exitNow(code: number, reason: string): never {
 const cwd = process.cwd();
 log({ dir: "argv", argv, cwd, pid: process.pid, configDir: process.env.CLAUDE_CONFIG_DIR ?? null });
 
+if (process.env.CLAUDE_CONFIG_DIR && ["mcp", "plugin", "auth"].includes(argv[0] ?? "")) {
+  const { runExtCommand } = await import("./ext-cli.ts");
+  const code = await runExtCommand(argv);
+  // null: `auth status` with no account in the seed, which stays what it was before the stub knew any: an unknown command.
+  if (code !== null) exitNow(code, "subcommand");
+}
+
 if (opt("--input-format") !== "stream-json" || opt("--output-format") !== "stream-json") {
   process.stderr.write("claude stub: only `--input-format stream-json --output-format stream-json` is supported\n");
   exitNow(2, "bad-args");
@@ -201,6 +215,12 @@ if (process.env.CLAUDE_STUB_STRICT_ARGV === "1") {
       exitNow(2, "unknown-option");
     }
   }
+}
+
+const persist = !argv.includes("--no-session-persistence");
+if (!persist && knobs().probeFail) {
+  process.stderr.write("claude stub: told not to start\n");
+  exitNow(1, "probe-fail");
 }
 
 const emitStates = process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS === "1";
@@ -250,18 +270,26 @@ if (resumeId !== undefined) {
 
 const sctx = (): P.SessionCtx => ({ sessionId, cwd });
 const tctx = (): P.TranscriptCtx => ({ sessionId, cwd, parentUuid, permissionMode: mode, version: stubVersion === P.STUB_UNKNOWN_VERSION ? undefined : stubVersion });
-const initOpts = (): { uuid: string; model: string; permissionMode: string; version: string; capabilities: string[] } => ({
+const initOpts = (): Parameters<typeof P.systemInit>[1] => ({
   uuid: randomUUID(),
   model,
   permissionMode: mode,
   version: stubVersion,
   capabilities: caps,
+  mcpServers: ext.statusRows().map((r) => ({ name: r.name, status: r.status })),
 });
 
 function writeT(line: Record<string, unknown>): void {
-  mkdirSync(path.dirname(transcriptFile), { recursive: true });
-  appendFileSync(transcriptFile, `${JSON.stringify(line)}\n`);
+  if (persist) {
+    if (!existsSync(transcriptFile)) noteSessionFile(transcriptFile);
+    mkdirSync(path.dirname(transcriptFile), { recursive: true });
+    appendFileSync(transcriptFile, `${JSON.stringify(line)}\n`);
+  }
   if (typeof line.uuid === "string") parentUuid = line.uuid;
+}
+
+function noteSessionFile(file: string): void {
+  record(EXT_EVENTS_FILE, { sessionId, cwd, event: "session-file", path: file });
 }
 
 // ---------------------------------------------------------------------------
@@ -312,6 +340,17 @@ let queue: QMsg[] = [];
 let turn: Turn | null = null;
 let closing = false;
 let bgTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+const ext = new ExtSession({
+  cwd,
+  argv,
+  version: stubVersion,
+  model: () => model,
+  sessionId: () => sessionId,
+  busy: () => turn !== null || queue.length > 0 || inbox.length > 0,
+  cached: () => parentUuid !== null,
+  send,
+});
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -461,6 +500,7 @@ async function askHost(t: Turn, name: string, input: Record<string, unknown>, to
 
 function handleControlResponse(msg: P.StdinControlResponse): void {
   const requestId = msg.response.request_id;
+  if (ext.answered(requestId, msg.response.subtype === "success" ? msg.response.response : { error: msg.response.error })) return;
   const ask = pendingAsks.get(requestId);
   if (!ask) return;
   pendingAsks.delete(requestId);
@@ -771,7 +811,8 @@ function doClear(first: QMsg): void {
   const file = transcriptFile;
   const line = P.tPermissionMode(tctx(), mode);
   const create = (): void => {
-    if (existsSync(file)) return;
+    if (!persist || existsSync(file)) return;
+    noteSessionFile(file);
     mkdirSync(path.dirname(file), { recursive: true });
     appendFileSync(file, `${JSON.stringify(line)}\n`);
   };
@@ -791,6 +832,14 @@ function doClear(first: QMsg): void {
       localCommand: "/clear",
     }),
   );
+}
+
+/** Waits for the model's address when a test gave one on this machine. */
+async function askModel(signal: AbortSignal): Promise<void> {
+  const base = process.env.ANTHROPIC_BASE_URL ?? "";
+  if (!URL.canParse(base) || new URL(base).hostname !== "127.0.0.1") return;
+  await fetch(`${base}/v1/messages`, { method: "POST", body: "{}", signal }).catch(() => {});
+  if (signal.aborted) throw new TurnAborted();
 }
 
 async function runTurn(first: QMsg): Promise<void> {
@@ -813,9 +862,14 @@ async function runTurn(first: QMsg): Promise<void> {
       writeT(P.tQueueDequeue(tctx()));
     }
     writeT(P.tUser(tctx(), { uuid: first.uuid, content: first.text, origin: first.origin }));
+    if (first.origin?.kind !== "task-notification") {
+      record(EXT_EVENTS_FILE, { sessionId, cwd, event: "prompt", text: first.text });
+      ext.noteHooks("UserPromptSubmit");
+    }
     let outcome: Outcome;
     let aborted = false;
     try {
+      await askModel(t.abort.signal);
       outcome = await script(t);
     } catch (e) {
       if (!(e instanceof TurnAborted)) throw e;
@@ -855,29 +909,31 @@ const NOOP_SUBTYPES = new Set([
   "set_max_thinking_tokens",
   "rename_session",
   "set_color",
-  "mcp_status",
   "get_context_usage",
   "get_session_cost",
   "list_models",
   "get_usage",
   "get_binary_version",
-  "apply_flag_settings",
   "get_settings",
   "set_has_subscribers",
-  "update_settings",
-  "list_permission_rules",
   "register_repo_root",
-  "reload_plugins",
-  "reload_skills",
   "reload_output_styles",
 ]);
 
 function handleControl(msg: P.StdinControlRequest): void {
   const id = msg.request_id;
   const req = msg.request;
+  const answer = ext.handle(req);
+  if (answer) {
+    void answer.then(
+      (response) => send(P.controlSuccess(id, response)),
+      (e: unknown) => send(P.controlError(id, e instanceof Error ? e.message : String(e), e instanceof ExtRefusal ? e.code : undefined)),
+    );
+    return;
+  }
   switch (req.subtype) {
     case "initialize":
-      send(P.controlSuccess(id, P.initializeResponse([...pendingAsks.values()].map((a) => a.msg), stubVersion)));
+      send(P.controlSuccess(id, P.initializeResponse([...pendingAsks.values()].map((a) => a.msg), stubVersion, readSeed().account)));
       return;
     case "interrupt": {
       // Without interrupt_receipt_v1 the field is unknown: ignored, and the answer is empty.
@@ -945,7 +1001,7 @@ function handleControl(msg: P.StdinControlRequest): void {
     }
     default:
       if (NOOP_SUBTYPES.has(String(req.subtype))) send(P.controlSuccess(id));
-      else send(P.controlError(id, `Unsupported control request subtype: ${String(req.subtype)}`));
+      else send(P.controlError(id, `Unsupported control request subtype: ${String(req.subtype)}`, "unsupported_request"));
   }
 }
 
@@ -1006,6 +1062,8 @@ function handleLine(line: string): void {
       return; // keep_alive and anything newer
   }
 }
+
+ext.start(persist);
 
 let buf = "";
 process.stdin.on("data", (chunk: Buffer) => {

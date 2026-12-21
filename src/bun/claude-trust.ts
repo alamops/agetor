@@ -30,6 +30,7 @@
 //   Stop, delete, archive, harness switch          withdrawClaudeTrust / ForTask: the flag is cleared, the wait resolves `withdrawn`
 //   Pipeline step                                  nothing here is special: the wait has no timer, so the step and its pipeline wait
 //   Lookup fails                                   the path is asked about, never trusted
+//   Git cannot say which repository it is          the folder is its own key: the card names it, and the answer covers no other
 //   Other agents                                   decideTrust answers `not-needed`
 //   Phone                                          the card's two labels are in src/shared/tmux-choice-class.ts
 
@@ -40,7 +41,9 @@ import { runs, trust } from "./db-async.ts";
 import type { RunHostFields } from "./db-core/runs.ts";
 import { IS_WINDOWS } from "./platform.ts";
 import { CLAUDE_AGENT_KIND } from "./queued-inputs.ts";
-import type { Run } from "../shared/types.ts";
+import { readTaskDirFile, taskDirLexists } from "./task-dir-fs.ts";
+import { isMultiRepoTask } from "../shared/multi-repo.ts";
+import type { Run, Task } from "../shared/types.ts";
 import {
   CLAUDE_TRUST_LABEL_DONT_TRUST,
   CLAUDE_TRUST_LABEL_TRUST,
@@ -80,7 +83,7 @@ export function trustApplies(agentKind: string): boolean {
 export interface TrustTarget {
   /** The path as the task holds it (a repository's source path, a worktree, or the workdir). Absolute. */
   given: string;
-  /** The real path of the main checkout (or of the folder, outside git). Null: the lookup failed. */
+  /** The real path of the main checkout (or of the folder, outside git and when git could not say). Null: the folder was not reached. */
   real: string | null;
 }
 
@@ -143,7 +146,8 @@ export function decideTrust(input: {
 // ---------------------------------------------------------------------------
 
 const LOOKUP_TIMEOUT_MS = 10_000;
-const LOOKUP_STDOUT_CAP = 64 * 1024;
+/** `git worktree list` prints about 250 bytes per worktree, and a repository can have a thousand (one per task). */
+const LOOKUP_STDOUT_CAP = 4 * 1024 * 1024;
 
 /**
  * Every `GIT_*` variable of the core, set to undefined for `childEnv`. A core
@@ -158,8 +162,32 @@ function stripGitEnv(): Record<string, undefined> {
   return out;
 }
 
-/** Run `argv` in `cwd` through `coreSpawn`; its stdout, or null when it could not run, timed out or exited non-zero. Never throws. */
-async function lookupChild(argv: string[], cwd: string): Promise<string | null> {
+/** The most of what git says went wrong that is read: the first lines say it, and the rest may name any file. */
+const LOOKUP_STDERR_CAP = 64 * 1024;
+
+let lookupTimeoutMs = LOOKUP_TIMEOUT_MS;
+
+/** A pipe of a child, to its end: null when it held more than `cap` bytes, or with `cut` only its first ones. */
+async function readPipe(pipe: ReadableStream<Uint8Array>, cap: number, cut = false): Promise<string | null> {
+  const reader = pipe.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString("utf8");
+    if (!value) continue;
+    total += value.length;
+    if (cut && total > cap) continue;
+    if (total > cap) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
+/** What a child said, whatever its exit code; null when it could not run, was ended at the time limit or printed too much. */
+async function askChild(argv: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string } | null> {
   let proc: ReturnType<typeof coreSpawn>;
   try {
     proc = coreSpawn(argv, {
@@ -167,46 +195,47 @@ async function lookupChild(argv: string[], cwd: string): Promise<string | null> 
       env: childEnv({ ...stripGitEnv(), GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }),
       stdin: "ignore",
       stdout: "pipe",
-      stderr: "ignore",
+      stderr: "pipe",
     });
   } catch {
     return null;
   }
-  const timer = setTimeout(() => {
+  const kill = (): void => {
     try {
       proc.kill("SIGKILL");
     } catch {
       /* already gone */
     }
-  }, LOOKUP_TIMEOUT_MS);
+  };
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    kill();
+  }, lookupTimeoutMs);
   try {
-    const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.length;
-      if (total > LOOKUP_STDOUT_CAP) {
-        await reader.cancel().catch(() => {});
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          /* already gone */
-        }
-        return null;
-      }
-      chunks.push(value);
-    }
+    const [stdout, stderr] = await Promise.all([
+      readPipe(proc.stdout as ReadableStream<Uint8Array>, LOOKUP_STDOUT_CAP).then((text) => {
+        if (text === null) kill();
+        return text;
+      }),
+      readPipe(proc.stderr as ReadableStream<Uint8Array>, LOOKUP_STDERR_CAP, true),
+    ]);
     const code = await proc.exited;
-    if (code !== 0) return null;
-    return Buffer.concat(chunks).toString("utf8");
+    return late || stdout === null ? null : { code, stdout, stderr: stderr ?? "" };
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Run `argv` in `cwd` through `coreSpawn`, with no `GIT_*` variable of the core; its stdout, or null when it could not run, timed
+ * out, printed more than 4 MB or exited non-zero. Never throws. For short questions about a task's folder, such as git's.
+ */
+export async function lookupChild(argv: string[], cwd: string): Promise<string | null> {
+  const said = await askChild(argv, cwd);
+  return said?.code === 0 ? said.stdout : null;
 }
 
 const WORKTREE_BLOCK_FIELD = /^(?:HEAD [0-9a-f]+|branch .+|detached|bare|locked.*|prunable.*)$/;
@@ -254,28 +283,207 @@ async function folderRealPath(dir: string): Promise<string | null> {
 }
 
 /**
- * The trust key of `dir`: the main checkout of its repository (a linked
- * worktree, a subfolder: the repository's own main folder), else the folder's
- * real path outside git, or when its `.git` points at a repository it is not a worktree of. Null when neither could be told (a missing folder, git
- * or the shell failing, a timeout). Never throws, never reads the folder
- * in-process.
+ * The repository a folder is in: `top`, the root of the checkout the folder belongs to, and `main`, its main checkout (the same
+ * path for a plain checkout).
+ *
+ * `bare`: `main` is a bare repository, which has no checkout. It is still the key of trust and of approvals, but no file of
+ * the project is in it: what Claude keeps in the main checkout is looked up in `top` then.
+ *
+ * `recalled`: what git says now, where this is what it said before (`claude-ext/known-repos.ts`). Another folder may be there by
+ * now. Never set by a lookup.
  */
-export async function resolveTrustKey(dir: string): Promise<string | null> {
-  const given = path.resolve(dir);
-  const [listed, top] = await Promise.all([
-    lookupChild(["git", "worktree", "list", "--porcelain", "-z"], given),
-    lookupChild(["git", "rev-parse", "--show-toplevel"], given),
+export interface RepoRoots {
+  top: string;
+  main: string;
+  bare: boolean;
+  recalled?: "unknown" | "broken";
+}
+
+/**
+ * Why a folder certainly has no repository to be filed under.
+ *
+ *   outside     no repository holds it
+ *   elsewhere   git answers for a repository this folder is no checkout of: its `.git` points at one it is not a worktree of
+ *               (a submodule, a `gitdir:` line), or it is inside a bare repository or a `.git`
+ *   broken      there is a `.git`, and git or the files themselves say that it is no repository git can read
+ */
+export type NoRepository = "outside" | "elsewhere" | "broken";
+
+/**
+ * `unknown`: git could not say. It was refused (macOS gives Git a protected folder or an external volume only for what the
+ * user does in the app), timed out, could not start, or said something this module does not know. It is NOT one of the three
+ * above: what is worked out from it would be filed under the wrong folder, so nothing may be stored or concluded from it.
+ */
+export type RepoLookup = RepoRoots | NoRepository | "unknown";
+
+export const isRepository = (l: RepoLookup): l is RepoRoots => typeof l === "object";
+
+/** What a failed git said, in the C locale. Null: something else, which decides nothing. */
+function whyGitFailed(stderr: string): "none" | "gitfile" | "bare" | "broken" | null {
+  const line = stderr.split("\n").find((l) => l.startsWith("fatal: "))?.slice("fatal: ".length) ?? "";
+  // An older git begins it with a capital.
+  if (/^not a git repository \(or any/i.test(line)) return "none";
+  // A gitfile git cannot follow: "not a git repository: (null)" before 2.56, its own words since.
+  if (/^not a git repository: /i.test(line) || line.startsWith("gitfile does not point to a valid repository: ")) return "gitfile";
+  if (line.startsWith("this operation must be run in a work tree") || line.startsWith("cannot use bare repository")) return "bare";
+  if (line.startsWith("invalid gitfile format: ") || line.startsWith("Expected git repo version") || line.startsWith("unknown repository extension")
+    || line.startsWith("detected dubious ownership in repository") || line.startsWith("unsafe repository (")
+    // Only the repository's own file: a broken one of the user's own makes git fail in every folder.
+    || /^bad config line \d+ in file (?:.*\/)?\.git\/(?:.*\/)?config(?:\.worktree)?$/.test(line)) return "broken";
+  return null;
+}
+
+/** The folder a file system starts at, when git stopped looking there. */
+const mountPointOf = (stderr: string): string | null => /^fatal: not a git repository \(or any parent up to mount point (.+)\)$/im.exec(stderr)?.[1] ?? null;
+
+/** The most of a `.git` file, a `HEAD` or a `commondir`. */
+const GIT_FILE_MAX_BYTES = 64 * 1024;
+
+/**
+ * Whether the files themselves show that git can read no repository in `dir`, a folder a `.git` is or names. False also when
+ * they cannot be read: macOS refuses Git with the same words as for a folder with no repository, and there the files are fine.
+ */
+async function gitFolderIsBroken(dir: string): Promise<boolean> {
+  const head = await readTaskDirFile(path.join(dir, "HEAD"), GIT_FILE_MAX_BYTES);
+  if (head.kind === "missing" || (head.kind === "error" && head.folder === true)) return true;
+  if (head.kind === "error") return false;
+  if (!/^(?:ref:\s*refs\/|[0-9a-f]{40}(?:[0-9a-f]{24})?\s*$)/.test(head.text)) return true;
+  const common = await readTaskDirFile(path.join(dir, "commondir"), GIT_FILE_MAX_BYTES);
+  if (common.kind === "error") return false;
+  const holds = common.kind === "ok" ? path.resolve(dir, common.text.trim()) : dir;
+  for (const part of ["objects", "refs"]) {
+    const found = await readTaskDirFile(path.join(holds, part), GIT_FILE_MAX_BYTES);
+    if (found.kind !== "error") return true;
+  }
+  return false;
+}
+
+/** `gitFolderIsBroken` for a `.git` that is there: a folder, or a file that names one. */
+async function dotGitIsBroken(dotGit: string): Promise<boolean> {
+  const file = await readTaskDirFile(dotGit, GIT_FILE_MAX_BYTES);
+  // There, and nothing behind it: a link to a folder that is gone.
+  if (file.kind === "missing") return true;
+  if (file.kind === "error") return file.folder === true && (await gitFolderIsBroken(dotGit));
+  const target = /^gitdir: ([\s\S]+?)[\r\n]*$/.exec(file.text)?.[1];
+  return target === undefined || (await gitFolderIsBroken(path.resolve(path.dirname(dotGit), target)));
+}
+
+/**
+ * One letter for each path given: Y something is there, N nothing is, U the look failed, so nothing can be said. `[ -e ]`
+ * cannot tell the last two apart; what `ls` says can, and only in the C locale (`askChild`).
+ */
+const LOOK_FOR_EACH = `PATH="/bin:/usr/bin:$PATH"
+for p do
+  if said=$(ls -d -- "$p" 2>&1 >/dev/null); then printf Y; else
+    case $said in *": No such file or directory") printf N;; *) printf U;; esac
+  fi
+done`;
+
+/**
+ * Every `.git` in `real` and the folders above it, up to the root, or to where git itself stops (`mount`). Null when one of them
+ * could not be looked at: there may be one.
+ */
+async function dotGitsUpFrom(real: string, mount: string | null): Promise<string[] | null> {
+  const looked: string[] = [];
+  for (let dir = real; ; dir = path.dirname(dir)) {
+    looked.push(path.join(dir, ".git"));
+    if (dir === mount || path.dirname(dir) === dir) break;
+  }
+  if (IS_WINDOWS) {
+    const there = await Promise.all(looked.map(taskDirLexists));
+    return there.includes(null) ? null : looked.filter((_, i) => there[i]);
+  }
+  const signs = await lookupChild(["/bin/sh", "-c", LOOK_FOR_EACH, "sh", ...looked], path.parse(real).root || "/");
+  return signs === null || signs.length !== looked.length || signs.includes("U") ? null : looked.filter((_, i) => signs[i] === "Y");
+}
+
+/**
+ * The worktrees of the repository `top` is the checkout of, from a git before 2.36, which has no `worktree list -z`. Null when
+ * they cannot be told: that git prints a path as it is, so one with a line break reads like more lines. The main checkout is
+ * the one that decides a key, so it must also be where `rev-parse` says the repository is.
+ */
+async function olderWorktreeList(top: string): Promise<string | null> {
+  const [listed, common] = await Promise.all([
+    lookupChild(["git", "worktree", "list", "--porcelain"], top),
+    lookupChild(["git", "rev-parse", "--git-common-dir"], top),
   ]);
-  const worktrees = listed === null ? null : parseWorktreeList(listed);
-  if (worktrees && top !== null) {
+  if (listed === null || common === null || !common.endsWith("\n")) return null;
+  const dir = path.resolve(top, common.slice(0, -1));
+  const main = path.basename(dir) === ".git" ? path.dirname(dir) : dir;
+  const fields = listed.replaceAll("\n", "\0");
+  return parseWorktreeList(fields)?.[0] === main ? fields : null;
+}
+
+/** The exit code of git for a switch it does not know. */
+const GIT_USAGE = 129;
+
+/**
+ * The repository `dir` is in, why it certainly has none, or `unknown`. Never throws, never reads the folder in-process.
+ *
+ * "None" needs a positive sign, for a refused git fails as fast, as often and largely with the same words as one that found
+ * nothing: git's own text where it names the cause, else that no folder up to the root holds a `.git`, or that each one there
+ * is visibly no repository. Where none holds one, that is the answer also when git cannot run at all (it is not installed, the
+ * user's own configuration is broken): a folder with no `.git` above it is in no repository whatever git would say. The table
+ * of what git says is in claude-trust.git.test.ts. The oldest git it works with is 2.7.
+ */
+export async function lookupRepoRoots(dir: string): Promise<RepoLookup> {
+  const given = path.resolve(dir);
+  const [listed, shown] = await Promise.all([
+    askChild(["git", "worktree", "list", "--porcelain", "-z"], given),
+    askChild(["git", "rev-parse", "--show-toplevel"], given),
+  ]);
+  if (shown?.code === 0) {
+    const said = shown.stdout.endsWith("\n") ? shown.stdout.slice(0, -1) : shown.stdout;
+    // Before 2.25 what `bare` below says: a repository, and no checkout here.
+    if (said === "") return "elsewhere";
+    const top = path.resolve(said);
+    const list = listed?.code === 0 ? listed.stdout : listed?.code === GIT_USAGE && !top.includes("\n") ? await olderWorktreeList(top) : null;
+    const worktrees = list === null ? null : parseWorktreeList(list);
+    if (list === null || worktrees === null) return "unknown";
     // `git worktree list` is the answer of the repository the folder's own `.git` points to, and a `.git` file can point at
     // any repository (`gitdir: ../trusted/.git`). The folder takes that repository's key only when it really is part of it:
     // its own top level is the main checkout or one of the listed worktrees. A subfolder shares its top level's answer.
-    const toplevel = path.resolve(top.endsWith("\n") ? top.slice(0, -1) : top);
-    if (worktrees.includes(toplevel)) return worktrees[0]!;
+    if (!worktrees.includes(top)) return "elsewhere";
+    // The first block is the main checkout's; `bare` is a field of its own there, never part of the path.
+    const bare = list.split("\0\0", 1)[0]!.split("\0").slice(1).includes("bare");
+    return { top, main: worktrees[0]!, bare };
   }
-  // Not a repository, a bare one, a folder that only points at another repository, or git could not say: the folder itself, if it can be reached.
-  return folderRealPath(given);
+  const why = whyGitFailed(shown?.stderr ?? "");
+  const whyListed = whyGitFailed(listed?.stderr ?? "");
+  // The list is printed in a bare repository too, and where there is none git says that before it looks at a switch.
+  const lists = listed?.code === 0 || listed?.code === GIT_USAGE || whyListed === "bare";
+  if (why === "bare" || lists) return why === "bare" && lists ? "elsewhere" : "unknown";
+  if (why === "broken" && whyListed === "broken") return "broken";
+
+  const real = await folderRealPath(given);
+  const marks = real === null ? null : await dotGitsUpFrom(real, mountPointOf(shown?.stderr ?? ""));
+  if (marks === null) return "unknown";
+  if (marks.length === 0) return "outside";
+  // Git says it of a `.git` it was not let read too, so the files have to show it.
+  if ((why !== "none" && why !== "gitfile") || whyListed !== why) return "unknown";
+  for (const mark of marks) if (!(await dotGitIsBroken(mark))) return "unknown";
+  return "broken";
+}
+
+/**
+ * The key of `dir`'s repository: the main checkout (a linked worktree, a subfolder: the repository's own main folder), else the
+ * folder's real path where it certainly has none. Null when that could not be told.
+ */
+export async function resolveRepoKey(dir: string): Promise<string | null> {
+  const given = path.resolve(dir);
+  const repo = await lookupRepoRoots(given);
+  if (repo === "unknown") return null;
+  return isRepository(repo) ? repo.main : folderRealPath(given);
+}
+
+/**
+ * The trust key of `dir`: `resolveRepoKey`'s, and the folder's own real path also when git could not say. The card then names
+ * exactly that folder, and an answer covers no other: a repository trusted before is asked about again at worst, and a folder
+ * git has nothing to say about can still be trusted. Null when the folder cannot be reached. Never throws, never reads the
+ * folder in-process.
+ */
+export async function resolveTrustKey(dir: string): Promise<string | null> {
+  return (await resolveRepoKey(dir)) ?? folderRealPath(path.resolve(dir));
 }
 
 const RESOLVE_CONCURRENCY = 4;
@@ -399,6 +607,48 @@ export interface EnsureTrustInput {
   workdir: string;
 }
 
+/** The folders a run's trust is asked about, absolute, each once. */
+function trustFolders(input: Pick<EnsureTrustInput, "repositories" | "workdir">): string[] {
+  return [...new Set((input.repositories.length > 0 ? input.repositories : [input.workdir]).filter((p) => p.length > 0).map((p) => path.resolve(p)))];
+}
+
+/** The real paths of `folders` and the stored answers, as one decision. It reads only: recording and asking are the caller's. */
+async function decideFolders(folders: readonly string[]): Promise<{ targets: TrustTarget[]; decision: TrustDecision }> {
+  const targets = await resolveTargets(folders);
+  const forms = [...new Set(targets.flatMap((t) => (t.real === null ? [] : t.given === t.real ? [t.real] : [t.real, t.given])))];
+  let trusted = new Set<string>();
+  let storedForms = new Set<string>();
+  if (forms.length > 0) {
+    try {
+      const missing = new Set(await trust.missing(forms));
+      trusted = new Set(forms.filter((p) => !missing.has(p)));
+      const given = forms.filter((p) => trusted.has(p) && targets.some((t) => t.given === p && t.real !== p));
+      if (given.length > 0) storedForms = new Set(await trust.migrated(given));
+    } catch (err) {
+      // The list could not be read: nothing is known to be trusted.
+      console.warn("[agetor] could not read the trusted repositories; taking them as not trusted:", err);
+    }
+  }
+  return { targets, decision: decideTrust({ agentKind: CLAUDE_AGENT_KIND, targets, isTrusted: (p) => trusted.has(p), isStoredForm: (p) => storedForms.has(p) }) };
+}
+
+/**
+ * Whether every repository of a Claude task (or its folder) is trusted already: the decision of `ensureClaudeTrust` and nothing
+ * else of it. It records no path, asks no one and makes no grant, so it lets nothing launch. False when any folder is not
+ * trusted and on any failure. The one trust check of the Claude extensions manager (`claude-ext/`).
+ */
+export async function isClaudeTrusted(task: Pick<Task, "workdir" | "repositories" | "multiRepo">): Promise<boolean> {
+  try {
+    // The same folders as the orchestrator's `claudeTrustGrantFor`.
+    const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
+    const folders = trustFolders({ repositories, workdir: task.workdir });
+    if (folders.length === 0) return false;
+    return (await decideFolders(folders)).decision.kind === "trusted";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Before any Claude launch. Looks up the real path of each repository's main
  * checkout, then the stored answers:
@@ -414,25 +664,10 @@ export async function ensureClaudeTrust(input: EnsureTrustInput): Promise<Ensure
   const existing = waiters.get(input.runId);
   if (existing && existing.state !== "done") return needsCard(existing);
 
-  const folders = [...new Set((input.repositories.length > 0 ? input.repositories : [input.workdir]).filter((p) => p.length > 0).map((p) => path.resolve(p)))];
+  const folders = trustFolders(input);
   if (folders.length === 0) throw new Error("ensureClaudeTrust: there is no folder to check");
 
-  const targets = await resolveTargets(folders);
-  const forms = [...new Set(targets.flatMap((t) => (t.real === null ? [] : t.given === t.real ? [t.real] : [t.real, t.given])))];
-  let trusted = new Set<string>();
-  let storedForms = new Set<string>();
-  if (forms.length > 0) {
-    try {
-      const missing = new Set(await trust.missing(forms));
-      trusted = new Set(forms.filter((p) => !missing.has(p)));
-      const given = forms.filter((p) => trusted.has(p) && targets.some((t) => t.given === p && t.real !== p));
-      if (given.length > 0) storedForms = new Set(await trust.migrated(given));
-    } catch (err) {
-      // The list could not be read: nothing is known to be trusted.
-      console.warn("[agetor] could not read the trusted repositories; asking instead:", err);
-    }
-  }
-  const decision = decideTrust({ agentKind: CLAUDE_AGENT_KIND, targets, isTrusted: (p) => trusted.has(p), isStoredForm: (p) => storedForms.has(p) });
+  const { targets, decision } = await decideFolders(folders);
   if (decision.kind === "not-needed") throw new Error("ensureClaudeTrust is for Claude launches only");
 
   if (decision.kind === "trusted") {
@@ -575,10 +810,15 @@ export async function withdrawClaudeTrustForTask(taskId: string): Promise<string
 
 /** Test seam: the runs waiting for an answer now (production reads the cards from the interactions registry, never from here), and forget every waiter without touching the database. */
 export const __testing = {
+  dotGitsUpFrom,
   listWaiting(): Array<{ taskId: string; runId: string; paths: string[] }> {
     return [...waiters.values()]
       .filter((w) => w.state !== "done")
       .map((w) => ({ taskId: w.taskId, runId: w.runId, paths: [...w.paths] }));
+  },
+  /** How long one lookup child may take; null puts the real limit back. */
+  setLookupTimeoutMs(ms: number | null): void {
+    lookupTimeoutMs = ms ?? LOOKUP_TIMEOUT_MS;
   },
   resetWaiters(): void {
     for (const w of waiters.values()) w.settle({ kind: "withdrawn" });

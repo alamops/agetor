@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "store": {
+      "type": "http",
+      "url": "https://${user_config.region}.reports.example.invalid/mcp"
+    }
+  }
+}

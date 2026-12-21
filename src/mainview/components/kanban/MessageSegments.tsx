@@ -23,11 +23,14 @@ import type React from "react";
 import { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ChevronRight, GitFork, Terminal } from "lucide-react";
+import { ChevronRight, GitFork, Settings2, Terminal } from "lucide-react";
+import { openClaudeExt } from "@/lib/claude-ext-store";
 import { cn } from "@/lib/utils";
 import {
   isMachineEmittedMessage,
+  normalizeDeliveredUserText,
   parseForkedSkillLaunch,
+  parseUserMessage,
   forkedSkillLabel,
   parseMessageSegments,
   stripAnsiSgr,
@@ -37,6 +40,7 @@ import {
   type TagSegment,
 } from "../../../shared/user-message.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "../../../shared/agent-profile.ts";
+import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { USER_MD_COMPONENTS, MD_URL_TRANSFORM } from "./md-components";
 import { UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 
@@ -79,6 +83,73 @@ export function CommandOutputBody({ output }: { output: string }) {
     >
       {output || "—"}
     </div>
+  );
+}
+
+/** The command of a line (`/mcp` of `/mcp reconnect docs`): it ends at any blank, a tab or a second space included. */
+export function slashCommandWord(line: string): string {
+  return /^\S*/.exec(line.trim())![0];
+}
+
+/** Cheap look before a user turn is parsed: a typed or expanded slash command, or a local command's output. */
+const MAYBE_COMMAND = /^\s*(?:\/[a-z]|<command-(?:message|name|args)>|<local-command-stdout>)/;
+
+/**
+ * The manager commands (`/mcp`, `/plugin install x`, …) among a Claude task's
+ * user turns, by position: at the command itself and at the output that
+ * answered it. Such a turn went to Claude before the manager took these
+ * commands over, and Claude answered that they are not available. An output
+ * whose command is out of view is recognized by naming the command first.
+ * A sentence that starts with a command, and a command of the person's own
+ * with that name (`own`, which Claude ran), get nothing, nor does what
+ * answered them. `known` answers whether the task has a connector of a name
+ * (`managerSlashTarget`): a known one of several words gets the action, and
+ * a sentence after "claude.ai" does not.
+ */
+export function managerCommandLines(
+  events: readonly { stream: string; data: string }[],
+  own?: ReadonlySet<string>,
+  known?: (name: string) => boolean,
+): Map<number, string> {
+  const out = new Map<number, string>();
+  const isManager = (line: string): boolean => managerSlashTarget(line, known) !== null && !own?.has(slashCommandWord(line));
+  // The manager command of the last command turn; null after a command turn that was not one; undefined before any.
+  let last: string | null | undefined;
+  events.forEach((e, i) => {
+    if (e.stream !== "user") return;
+    const parsed = MAYBE_COMMAND.test(e.data) ? parseUserMessage(normalizeDeliveredUserText(e.data.replace(/\r\n?/g, "\n"))) : null;
+    if (parsed?.kind === "command" && parsed.command.references.length === 0) {
+      const line = `${parsed.command.name} ${parsed.command.args}`.trim();
+      last = isManager(line) ? line : null;
+      if (last !== null) out.set(i, last);
+    } else if (parsed?.kind === "command-output") {
+      const named = last === undefined ? (/^\/[a-z-]+(?= isn['’]t available)/.exec(parsed.output)?.[0] ?? null) : last;
+      if (named !== null && isManager(named)) out.set(i, named);
+      last = undefined;
+    } else {
+      last = undefined;
+    }
+  });
+  return out;
+}
+
+/** "Open" beside a manager command of an earlier turn: shows its tab and row, and starts nothing, not even a question. */
+export function OpenManagerButton({ taskId, command }: { taskId: string; command: string }) {
+  const open = () => {
+    // `managerCommandLines` decided the line, also a connector's name of several words, which a target without `known` drops.
+    const target = managerSlashTarget(command, () => true);
+    if (target) openClaudeExt({ scope: { task: taskId }, tab: target.tab, ...(target.focus === undefined ? {} : { focus: target.focus }) });
+  };
+  return (
+    <button
+      type="button"
+      data-testid="open-claude-ext"
+      onClick={open}
+      aria-label={`Open the extensions manager for ${slashCommandWord(command)}`}
+      className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Settings2 className="size-3" aria-hidden /> Open
+    </button>
   );
 }
 

@@ -13,6 +13,8 @@
  * a signed answer, like a permission card). Its two labels, "Trust" and "Don't trust", are accepted ONLY when the prompt text
  * is that card's (`isClaudeTrustCard`): on any other card they stay `unknown`. On the trust card nothing else is accepted,
  * not even "Yes": the card offers exactly two rows.
+ *
+ * The MCP link card (`claudeLinkCardAddress`) is recognised here too, for the webview's "Open link"; its rows stay `unknown` to a phone.
  * Pure: no imports from either process.
  */
 
@@ -45,6 +47,10 @@ export const CLAUDE_TRUST_CARD_TITLE = "Trust these folders for Claude Code?";
 /** The trust card's two rows, exactly as the card (and the phone) shows them. */
 export const CLAUDE_TRUST_LABEL_TRUST = "Trust";
 export const CLAUDE_TRUST_LABEL_DONT_TRUST = "Don't trust";
+
+/** The MCP link card's two rows, exactly as `buildLinkCard` (src/bun/claude-cards.ts) writes them. */
+export const CLAUDE_LINK_LABEL_CONTINUE = "I opened the link";
+export const CLAUDE_LINK_LABEL_DECLINE = "Decline";
 
 const PLAN_AUTO = "Yes, and use auto mode";
 const PLAN_MANUAL = "Yes, manually approve edits";
@@ -84,6 +90,53 @@ export function isClaudeTrustCard(promptText: string): boolean {
   const lines = promptText.split("\n");
   if (lines.length < 2 || lines[0] !== CLAUDE_TRUST_CARD_TITLE) return false;
   return lines.slice(1).every((l) => l.startsWith("  ") && CARD_PATH_RE.test(l.slice(2)));
+}
+
+/** An address a link card may open: `url` as it is opened, `host` as it is shown beside the button. */
+export interface ClaudeLinkAddress {
+  url: string;
+  /** The host and port, in ASCII: a name with other letters is shown in its punycode form (`xn--…`), as the browser reaches it. */
+  host: string;
+}
+
+/**
+ * What an MCP link card's address is, or `null` when the card is not one or ends with no address. The card's title and message
+ * are the server's own words, so it is known by its two rows, which no other card has, and the address is its last line. Only an
+ * `http` or `https` address with no user name or password is opened: `https://accounts.example.com@other.example/` goes to
+ * `other.example`, and the part before the `@` is there to mislead. Anything else is `refused`, with the reason to show.
+ */
+export function claudeLinkCardAddress(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): ClaudeLinkAddress | { refused: string } | null {
+  const [yes, no] = card.choices;
+  if (card.choices.length !== 2 || yes?.label !== CLAUDE_LINK_LABEL_CONTINUE || no?.label !== CLAUDE_LINK_LABEL_DECLINE) return null;
+  const lines = card.paneText.split("\n");
+  const last = lines[lines.length - 1]!;
+  // Line 0 is always the title; a card with no address ends with that or with the message, which may end with a colon ("Continue:").
+  if (lines.length < 2 || !/^[a-z][a-z0-9+.-]*:\S+$/i.test(last)) return null;
+  return webLinkAddress(last);
+}
+
+/**
+ * An address somebody else supplied (a server, an agent), as it may be opened in the browser: `http` or `https`, with no user
+ * name or password, which only serve to make one host look like another. Else `refused`, with the reason to show.
+ */
+export function webLinkAddress(raw: string): ClaudeLinkAddress | { refused: string } {
+  if (!/^https?:\/\//i.test(raw)) return { refused: "Only a web address (http or https) is opened from here." };
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return { refused: "This address cannot be read, so it is not opened from here." };
+  }
+  if (u.username !== "" || u.password !== "") {
+    return { refused: "This address has a user name or a password in it, so it is not opened from here." };
+  }
+  return { url: u.href, host: u.host };
+}
+
+/** The address an MCP link card opens, or `null` when it is not one or has none that is opened (`claudeLinkCardAddress`). */
+export function claudeLinkCardUrl(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): string | null {
+  const address = claudeLinkCardAddress(card);
+  return address !== null && "url" in address ? address.url : null;
 }
 
 /** True when the prompt text is the ExitPlanMode approval modal: its first two rows are both on screen. */

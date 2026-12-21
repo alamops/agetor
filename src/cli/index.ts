@@ -18,6 +18,7 @@ import { cmdFiles } from "./commands/files.ts";
 import { cmdEdit, cmdMove, cmdArchive, cmdUnarchive } from "./commands/manage.ts";
 import { cmdDiff } from "./commands/diff.ts";
 import { cmdHarness } from "./commands/harness.ts";
+import { cmdClaudeExt } from "./commands/claude-ext.ts";
 import { cmdSwitchAccount } from "./commands/switch-account.ts";
 import { cmdAgentProfile } from "./commands/agent-profile.ts";
 import { cmdPipeline } from "./commands/pipeline.ts";
@@ -67,6 +68,9 @@ Commands:
   harness <sub>       list | add | edit | enable | disable | rm | stack | cooldown | restore | shell agent harnesses
                       (stack: an ordered same-kind account train with failover;
                       cooldown clear <id>; restore <id> puts a mirrored account back)
+  claude <sub>        mcp | plugin | marketplace | skills | permissions | hooks | status | login |
+                      reload | apply | restart | undo | asks | answer: Claude's extensions and
+                      settings, for a task (--task <id>) or an account (--harness <id>)
   profile <sub>       list | show | add | edit | duplicate | rm | export | import reusable agent profiles
   pipeline <sub>      list | show | rm | export | import pipelines; retry [--from] |
                       advance | restart | status control a pipeline task's run
@@ -107,6 +111,11 @@ function parseArgs(argv: string[]): Parsed {
   let version = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
+    // `agetor claude` takes names from repositories, after a `--` when one looks like a flag: `--json` is a name there.
+    if (a === "--" && positionals[0] === "claude") {
+      positionals.push(...argv.slice(i));
+      break;
+    }
     switch (a) {
       case "--json": flags.json = true; break;
       case "--plain": flags.plain = true; break;
@@ -220,6 +229,8 @@ async function main(): Promise<void> {
     case "harness":
     case "harnesses":
       return cmdHarness(args, flags);
+    case "claude":
+      return cmdClaudeExt(args, flags);
     case "profile":
     case "profiles":
       return cmdAgentProfile(args, flags);

@@ -23,6 +23,8 @@ import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
 import { openContinuationRun } from "./claude-session-tailer.ts";
 import { buildClaudeSessionEnv, claudeReadRootsForLaunch, pinClaudeConfigDir } from "./claude-launch-env.ts";
+import { claudeExtLaunchHold, claudeExtSessionLaunched } from "./claude-ext/index.ts";
+import type { LaunchHold } from "./claude-ext/types.ts";
 import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
 import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
@@ -4538,6 +4540,24 @@ export function resolveClaudeResume(a: {
 }
 
 /**
+ * What this launch may start of its MCP servers (`claude-ext/launch-hold.ts`). Never throws, and never answers "no hold" for
+ * what could not be judged: such a launch starts no MCP server.
+ */
+async function claudeLaunchHold(a: { taskId: string; harness: Harness; cwd: string; claudeVersion: string | null }): Promise<LaunchHold> {
+  let hold: LaunchHold;
+  try {
+    hold = await claudeExtLaunchHold({ ...a, census: "run" });
+  } catch {
+    hold = { settings: {}, strict: true, pending: [], reason: "error" };
+  }
+  // No error text: it can quote a server's definition.
+  if (hold.strict && hold.reason === "error") {
+    console.warn(`[agetor] task ${a.taskId}: Claude starts without MCP servers, because Agetor could not check which ones may start`);
+  }
+  return hold;
+}
+
+/**
  * Launch a claude-code run on an agent host (`claude-sdk-driver.ts`). The environment is the terminal driver's, built
  * by the same functions, without the pipeline step token or Agetor's API tokens (`childEnv` scrubs the tokens; the step
  * token only ever rides in the 0600 MCP file).
@@ -4566,7 +4586,7 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
     && DISCOVERED_SPEED_KINDS.has("claude-code")
     && getDiscoveredModels("claude-code").some((m) => m.id === opts.model && m.fast === true);
   const readRoots = claudeReadRootsForLaunch(launch);
-  return await spawnClaudeSdk({
+  const agent = await spawnClaudeSdk({
     taskId,
     runId,
     trustGrant,
@@ -4588,9 +4608,13 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
       : null,
     fast,
     claudeVersion,
+    extHold: () => claudeLaunchHold({ taskId, harness, cwd, claudeVersion }),
+    ...(args.launchCancelled ? { launchCancelled: args.launchCancelled } : {}),
     onChunk,
     onSessionId,
   });
+  claudeExtSessionLaunched(taskId);
+  return agent;
 }
 
 function isFakeOneshotDriver(kind: AgentKind): boolean {

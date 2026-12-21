@@ -98,7 +98,7 @@ test("migration 092 backfills prs from pr_url on a 091 database and leaves pr_ur
   insert("no-pr", null, "feature/d", null);
   insert("empty-pr", "", "feature/e", null);
 
-  expect(migrate(mem, migrations)).toEqual(["092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers", "100_agent_host", "101_queued_inputs", "102_trusted_repositories", "103_trusted_repositories_not_imported", "104_message_authorship", "105_rovo_harness"]);
+  expect(migrate(mem, migrations)).toEqual(["092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers", "100_agent_host", "101_queued_inputs", "102_trusted_repositories", "103_trusted_repositories_not_imported", "104_message_authorship", "105_rovo_harness", "106_claude_ext", "107_claude_mcp_approvals_by_definition"]);
   const rows = Object.fromEntries(
     mem
       .query<{ id: string; prs: string; pr_url: string | null; base_branch: string | null }, []>(
