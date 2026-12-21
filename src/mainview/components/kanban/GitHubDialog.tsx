@@ -7404,7 +7404,8 @@ function GitHubItemDetail({
     | { purpose: "address-reviews"; threads: PullAgentComment[] }
     | null
   >(null);
-  const [agentLaunchConfirmed, setAgentLaunchConfirmed] = useState(false);
+  // What the last agent launch did: created a task, or sent a message to one.
+  const [agentLaunchConfirmed, setAgentLaunchConfirmed] = useState<LaunchOutcome | null>(null);
   const agentContext: PullAgentTaskContext | null =
     agentLaunch && agentPull
       ? {
@@ -7421,7 +7422,7 @@ function GitHubItemDetail({
 
   // "Work on this with Agetor" for an issue: the page's main action.
   const [issueTaskOpen, setIssueTaskOpen] = useState(false);
-  const [issueTaskConfirmed, setIssueTaskConfirmed] = useState(false);
+  const [issueTaskConfirmed, setIssueTaskConfirmed] = useState<LaunchOutcome | null>(null);
   // Stable identity across re-renders (the board's 2s poll re-renders this
   // whole tree): CreateTaskFromIssueDialog's fetch/reset effect must not see a
   // new object every render, or it refetches and wipes the user's edits.
@@ -7742,7 +7743,9 @@ function GitHubItemDetail({
         {(agentLaunchConfirmed || issueTaskConfirmed) && (
           <div className="mt-2 inline-flex items-center gap-1.5 text-xs text-success" data-testid={isPull ? "pull-agent-started" : undefined}>
             <CheckCircle2 className="size-3.5" />
-            {isPull ? "Task started — check the board" : "Task created and started"}
+            {(agentLaunchConfirmed ?? issueTaskConfirmed) === "sent"
+              ? "Sent to the task — check the board"
+              : isPull ? "Task started — check the board" : "Task created and started"}
           </div>
         )}
         {pullOpen && (
@@ -7985,8 +7988,12 @@ function GitHubItemDetail({
           onClose={() => setAgentLaunch(null)}
           context={agentContext}
           onCreated={() => {
-            setAgentLaunchConfirmed(true);
-            setTimeout(() => setAgentLaunchConfirmed(false), 5_000);
+            setAgentLaunchConfirmed("created");
+            setTimeout(() => setAgentLaunchConfirmed(null), 5_000);
+          }}
+          onSent={() => {
+            setAgentLaunchConfirmed("sent");
+            setTimeout(() => setAgentLaunchConfirmed(null), 5_000);
           }}
           onManagePipelines={onOpenPipelines}
           onManageAgents={onOpenSettingsAgents}
@@ -7998,8 +8005,12 @@ function GitHubItemDetail({
           onClose={() => setIssueTaskOpen(false)}
           context={issueTaskContext}
           onCreated={() => {
-            setIssueTaskConfirmed(true);
-            setTimeout(() => setIssueTaskConfirmed(false), 5_000);
+            setIssueTaskConfirmed("created");
+            setTimeout(() => setIssueTaskConfirmed(null), 5_000);
+          }}
+          onSent={() => {
+            setIssueTaskConfirmed("sent");
+            setTimeout(() => setIssueTaskConfirmed(null), 5_000);
           }}
           onManagePipelines={onOpenPipelines}
           onManageAgents={onOpenSettingsAgents}
@@ -8010,6 +8021,9 @@ function GitHubItemDetail({
 }
 
 type PullTab = "conversation" | "commits" | "checks" | "files";
+
+/** What an agent launch from the Git dialog did: created a task, or sent the prompt to an existing one. */
+type LaunchOutcome = "created" | "sent";
 
 /** A short mergeability chip label; the full sentence is the chip's tooltip. */
 function shortMergeLabel(m: GitHubPullMergeability): string {
@@ -8949,7 +8963,7 @@ function PullActions({
     !mergeability.crossRepo &&
     !mergeability.merged;
   const [resolveOpen, setResolveOpen] = useState(false);
-  const [resolveConfirmed, setResolveConfirmed] = useState(false);
+  const [resolveConfirmed, setResolveConfirmed] = useState<LaunchOutcome | null>(null);
   const resolveContext: ResolveConflictsContext | null =
     canResolveConflicts && mergeability
       ? {
@@ -9067,7 +9081,7 @@ function PullActions({
                   {resolveConfirmed && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-success">
                       <CheckCircle2 className="size-3.5" />
-                      Task created and started — check the board
+                      {resolveConfirmed === "sent" ? "Sent to the task — check the board" : "Task created and started — check the board"}
                     </span>
                   )}
                 </>
@@ -9129,8 +9143,12 @@ function PullActions({
         onClose={() => setResolveOpen(false)}
         context={resolveContext}
         onCreated={() => {
-          setResolveConfirmed(true);
-          setTimeout(() => setResolveConfirmed(false), 5_000);
+          setResolveConfirmed("created");
+          setTimeout(() => setResolveConfirmed(null), 5_000);
+        }}
+        onSent={() => {
+          setResolveConfirmed("sent");
+          setTimeout(() => setResolveConfirmed(null), 5_000);
         }}
         onManagePipelines={onOpenPipelines}
         onManageAgents={onOpenSettingsAgents}

@@ -850,3 +850,13 @@ describe("agentFacingCommentsError", () => {
     expect(renderIssueThreadMarkdown(t)).not.toContain("Settings");
   });
 });
+
+describe("buildIssueTaskPrompt for an existing task", () => {
+  test("names the local clone and protects the task's own work", () => {
+    const t = makeThread({});
+    const { prompt } = buildIssueTaskPrompt({ ...t, snapshotAttached: false }, { existingTaskRepoPath: "/src/widgets" });
+    expect(prompt.split("\n\n")[1]).toContain("its local clone is `/src/widgets`");
+    expect(prompt).toContain("Never stash, reset or discard work in progress there");
+    expect(buildIssueTaskPrompt({ ...t, snapshotAttached: false }).prompt).not.toContain("new to this conversation");
+  });
+});

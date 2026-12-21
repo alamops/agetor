@@ -1,0 +1,143 @@
+import { describe, expect, test } from "bun:test";
+import type { PipelineRunState, Task } from "../../shared/types.ts";
+import {
+  existingTaskCandidates,
+  existingTaskUnavailableReason,
+  messageRunId,
+  pipelineMessageTarget,
+  taskOnBranch,
+} from "./existing-task-target";
+
+function task(overrides: Partial<Task>): Task {
+  return {
+    id: "t",
+    title: "Task",
+    column: "review",
+    workdir: "/repo",
+    branch: null,
+    runId: null,
+    hasOpenableRun: true,
+    archivedAt: null,
+    pipelineParentId: null,
+    helperOfTaskId: null,
+    pipelineRun: null,
+    pipelineId: null,
+    updatedAt: 0,
+    ...overrides,
+  } as unknown as Task;
+}
+
+function run(overrides: Partial<PipelineRunState>): PipelineRunState {
+  return {
+    pipelineId: "p",
+    pipelineName: "P",
+    snapshot: {
+      graph: {
+        steps: [
+          { id: "plan", name: "Plan" },
+          { id: "build", name: "Build" },
+          { id: "gate", name: "Approve", type: "human" },
+        ],
+        edges: [],
+        startStepId: "plan",
+      },
+      maxSteps: 10,
+      profiles: {},
+      capturedAt: 0,
+    },
+    status: "running",
+    active: [],
+    joins: {},
+    blocked: [],
+    history: [],
+    stepCount: 0,
+    startedAt: 0,
+    endedAt: null,
+    ...overrides,
+  } as unknown as PipelineRunState;
+}
+
+function record(seq: number, stepId: string, taskId: string | null, human = false) {
+  return { seq, stepId, taskId, startedAt: 0, endedAt: 1, outcome: "succeeded", handoff: null, nextStepIds: [], human: human ? { decision: "approve" } : null };
+}
+
+describe("existingTaskCandidates", () => {
+  test("leaves out archived tasks, pipeline steps and helpers", () => {
+    const list = existingTaskCandidates([
+      task({ id: "a" }),
+      task({ id: "archived", archivedAt: 1 }),
+      task({ id: "step", pipelineParentId: "p" }),
+      task({ id: "helper", helperOfTaskId: "a" }),
+    ], "/repo");
+    expect(list.map((t) => t.id)).toEqual(["a"]);
+  });
+
+  test("same project first, then running before review, newest first", () => {
+    const list = existingTaskCandidates([
+      task({ id: "other-running", workdir: "/other", column: "running", updatedAt: 9 }),
+      task({ id: "review-old", column: "review", updatedAt: 1 }),
+      task({ id: "review-new", column: "review", updatedAt: 5 }),
+      task({ id: "running", column: "running", updatedAt: 0 }),
+    ], "/repo");
+    expect(list.map((t) => t.id)).toEqual(["running", "review-new", "review-old", "other-running"]);
+  });
+});
+
+describe("existingTaskUnavailableReason", () => {
+  test("a task that never ran can't take a message", () => {
+    expect(existingTaskUnavailableReason(task({ hasOpenableRun: false }))).toBe("This task hasn't run yet");
+    expect(existingTaskUnavailableReason(task({ hasOpenableRun: false, runId: "r" }))).toBeNull();
+    expect(existingTaskUnavailableReason(task({}))).toBeNull();
+  });
+
+  test("a pipeline needs a step that ran", () => {
+    expect(existingTaskUnavailableReason(task({ pipelineId: "p", pipelineRun: run({}) }))).toBe("No step of this pipeline has run yet");
+    expect(existingTaskUnavailableReason(task({ pipelineId: "p", pipelineRun: run({ history: [record(1, "plan", "s1")] as never }) }))).toBeNull();
+  });
+});
+
+describe("pipelineMessageTarget", () => {
+  test("the running agent step wins", () => {
+    const r = run({
+      active: [{ stepId: "build", taskId: "s2", seq: 2 }] as never,
+      history: [record(1, "plan", "s1"), record(2, "build", "s2")] as never,
+    });
+    expect(pipelineMessageTarget(r)).toEqual({ taskId: "s2", stepId: "build", stepName: "Build", running: true });
+  });
+
+  test("the latest of parallel running steps", () => {
+    const r = run({ active: [{ stepId: "plan", taskId: "s1", seq: 3 }, { stepId: "build", taskId: "s2", seq: 4 }] as never });
+    expect(pipelineMessageTarget(r)?.taskId).toBe("s2");
+  });
+
+  test("a human step is skipped: the last agent step that ran gets it", () => {
+    const r = run({
+      status: "review",
+      history: [record(1, "plan", "s1"), record(2, "build", "s2"), record(3, "gate", null, true)] as never,
+    });
+    expect(pipelineMessageTarget(r)).toEqual({ taskId: "s2", stepId: "build", stepName: "Build", running: false });
+  });
+
+  test("nothing ran yet", () => {
+    expect(pipelineMessageTarget(run({}))).toBeNull();
+    expect(pipelineMessageTarget(null)).toBeNull();
+  });
+});
+
+describe("messageRunId", () => {
+  test("the live run, else the latest", () => {
+    expect(messageRunId({ runId: "live" }, [{ id: "old" }])).toBe("live");
+    expect(messageRunId({ runId: null }, [{ id: "newest" }, { id: "older" }])).toBe("newest");
+    expect(messageRunId({ runId: null }, [])).toBeNull();
+  });
+});
+
+describe("taskOnBranch", () => {
+  test("a single-repository task of the project on the head branch", () => {
+    expect(taskOnBranch(task({ branch: "feat" }), "/repo", "feat")).toBe(true);
+    expect(taskOnBranch(task({ branch: "agetor/x", checkoutBranch: "feat" }), "/repo", "feat")).toBe(true);
+    expect(taskOnBranch(task({ branch: "other" }), "/repo", "feat")).toBe(false);
+    expect(taskOnBranch(task({ branch: "feat", workdir: "/elsewhere" }), "/repo", "feat")).toBe(false);
+    expect(taskOnBranch(task({ branch: "feat", multiRepo: true }), "/repo", "feat")).toBe(false);
+  });
+});

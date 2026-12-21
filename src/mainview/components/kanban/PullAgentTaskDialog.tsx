@@ -29,6 +29,9 @@ import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptCo
 import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
+import { taskOnBranch } from "@/lib/existing-task-target";
+import { appendReferences } from "../../../shared/refs.ts";
+import { ExistingTaskPicker, LaunchTargetSwitch, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 export interface PullAgentTaskContext {
   purpose: PullAgentPurpose;
@@ -48,6 +51,8 @@ interface Props {
   onClose: () => void;
   context: PullAgentTaskContext | null;
   onCreated?: (taskId: string) => void;
+  /** The prompt was sent as a message to an existing task (the one whose agent got it). */
+  onSent?: (taskId: string) => void;
   /** Closes this dialog (after any draft confirmation) and opens the Pipelines page. */
   onManagePipelines?: () => void;
   /** Closes this dialog (after any draft confirmation) and opens Settings → Agents. */
@@ -102,8 +107,19 @@ const PURPOSE_ICONS: Record<PullAgentPurpose, typeof ScanSearch> = {
   "address-reviews": MessagesSquare,
 };
 
-export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManagePipelines, onManageAgents }: Props) {
+export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent, onManagePipelines, onManageAgents }: Props) {
   const launch = useTaskLaunch(open, { withPipelines: true });
+  // "Existing task" sends the prompt as a message to a task the user has
+  // instead of creating one (docs/architecture/pr-reviews-and-comments.md).
+  const [target, setTarget] = useState<LaunchTarget>("new");
+  const toExisting = target === "existing";
+  const existing = useExistingTaskTarget(
+    open && toExisting,
+    context?.path ?? null,
+    launch.harnesses,
+    context && !context.pull.crossRepo ? context.pull.headRef : null,
+  );
+  const existingOnHead = !!context && !!existing.resolved && taskOnBranch(existing.resolved.task, context.path, context.pull.headRef);
   const confirm = useConfirm();
   const uid = useId();
 
@@ -148,6 +164,8 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
     setReferences([]);
     setPost(context?.purpose === "reply" && postable);
     launch.setPipelineId(null);
+    setTarget("new");
+    existing.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, key]);
 
@@ -161,9 +179,10 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
       failedChecks: context.failedChecks,
       threads: context.threads,
       post,
+      existingTask: toExisting ? { onHeadBranch: existingOnHead, repoPath: context.path } : null,
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, key, post, promptDirty]);
+  }, [open, key, post, promptDirty, toExisting, existingOnHead]);
 
   const overage = launch.overageKind === null
     ? null
@@ -185,11 +204,14 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
   });
-  const canSubmit = !!context && !submitting && gate.canRun;
+  const sendBlockedReason = !prompt.trim() ? "Write a prompt" : existing.blockedReason;
+  const canSubmit = !!context && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   const formShown = !launch.loading && !launch.loadError && !!context;
-  const footerReason = formShown ? gate.runBlockedReason : launch.loading ? "Loading harnesses…" : null;
+  const footerReason = formShown
+    ? (toExisting ? sendBlockedReason : gate.runBlockedReason)
+    : launch.loading ? "Loading harnesses…" : null;
 
-  const draftDirty = promptDirty || references.length > 0 || launch.pipelineId !== null;
+  const draftDirty = promptDirty || references.length > 0 || launch.pipelineId !== null || existing.taskId !== null;
 
   const leaveForPage = async (destination: string, navigate: (() => void) | undefined) => {
     if (submitting) return;
@@ -212,6 +234,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
 
   const submitNow = async () => {
     if (!context || !canSubmit) return;
+    if (toExisting) return sendToExisting();
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -248,6 +271,21 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
       }
       launch.rememberPicks();
       onCreated?.(created);
+      onClose();
+    } catch (e) {
+      setSubmitError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const sendToExisting = async () => {
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const sentTo = await existing.sendConfirmed(appendReferences(prompt.trim(), references), confirm);
+      if (sentTo === null) return;
+      onSent?.(sentTo);
       onClose();
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));
@@ -329,7 +367,12 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
             <div className="md:grid md:h-full md:min-h-0 md:grid-cols-[minmax(0,1fr)_22rem]">
               <div className="space-y-4 px-5 py-4 md:min-h-0 md:overflow-y-auto">
                 <Notice tone="info" icon={<Info className="size-3.5" />}>
-                  {context.pull.crossRepo ? (
+                  {toExisting ? (
+                    <>
+                      Sent as a message to the task you pick. Its agent works where that task is, so the prompt tells it
+                      how to reach the {abbrev}'s code without touching the task's own work.
+                    </>
+                  ) : context.pull.crossRepo ? (
                     <>
                       The {abbrev} comes from a fork, so the worktree starts on{" "}
                       <span className="font-mono">origin/{context.pull.baseRef}</span> and the agent fetches the {abbrev}'s
@@ -437,6 +480,12 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
               </div>
 
               <div className="space-y-3 border-t border-border bg-muted/20 px-5 py-4 md:min-h-0 md:overflow-y-auto md:border-l md:border-t-0">
+                <LaunchTargetSwitch value={target} onChange={setTarget} disabled={submitting} />
+
+                {toExisting ? (
+                  <ExistingTaskPicker state={existing} projectPath={context.path} disabled={submitting} />
+                ) : (
+                <>
                 <WorkspaceSection
                   surface="dialog"
                   locked={{
@@ -456,6 +505,8 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
                   onManageProfiles={onManageAgents ? () => { void leaveForPage("Settings → Agents", onManageAgents); } : undefined}
                   disabled={submitting}
                 />
+                </>
+                )}
               </div>
             </div>
           )}
@@ -466,7 +517,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onManag
             reason={footerReason}
             error={submitError}
             cancel={{ label: "Cancel", onClick: onClose, disabled: submitting, testId: "launch-cancel" }}
-            primary={{ label: "Run task", onClick: () => void submit(), disabled: !canSubmit, testId: "pull-agent-submit", busy: submitting }}
+            primary={{ label: toExisting ? "Send to task" : "Run task", onClick: () => void submit(), disabled: !canSubmit, testId: "pull-agent-submit", busy: submitting }}
           />
         </DialogFooter>
       </div>

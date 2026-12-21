@@ -408,7 +408,12 @@ function truncateToUtf8ByteBudget(s: string, maxBytes: number): string {
  */
 export function buildIssueTaskPrompt(
   t: GitHubIssueThreadResult & { snapshotAttached: boolean },
-  opts?: { inlineMaxBytes?: number },
+  opts?: {
+    inlineMaxBytes?: number;
+    /** Sent as a message to a task the user already has, whose working
+     *  directory holds its own work: the local clone of the issue's repository. */
+    existingTaskRepoPath?: string | null;
+  },
 ): { prompt: string; inlinedComments: number } {
   const { repo, item, comments, truncated, refetchCommand, snapshotAttached, commentsError } = t;
   const partial = Boolean(commentsError) && comments.length > 0;
@@ -418,6 +423,12 @@ export function buildIssueTaskPrompt(
 
   const paragraphs: string[] = [];
   paragraphs.push(`Work on ${repo} issue #${number} — "${item.title}" (${item.htmlUrl}).`);
+  if (opts?.existingTaskRepoPath) {
+    paragraphs.push(
+      `This issue is new to this conversation: your working directory may be on other work, and may not be a checkout of ${repo} at all (its local clone is \`${opts.existingTaskRepoPath}\`). `
+        + "Never stash, reset or discard work in progress there; if the issue needs a clean branch, make the change in a separate worktree (`git worktree add`) and say where it is.",
+    );
+  }
   paragraphs.push(
     "Investigate the issue and its comment thread, locate the relevant code, and reproduce it — "
       + "with a failing test or by following the reported steps — before changing anything.",
