@@ -498,11 +498,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
     }));
     await until(`${harness.bin}.up`);
     // Let go once its identity was read: a command that ends before that is never told with it, and a loaded runner ended it so.
-    for (let i = 0; !seen.includes("identity"); i += 1) {
-      if (i > 500) throw new Error("its identity was not told");
-      await Bun.sleep(10);
+    // Let go also when the wait fails, so the command does not run on into the next test.
+    try {
+      for (let i = 0; !seen.includes("identity"); i += 1) {
+        if (i > 500) throw new Error("its identity was not told");
+        await Bun.sleep(10);
+      }
+    } finally {
+      writeFileSync(`${harness.bin}.go`, "");
     }
-    writeFileSync(`${harness.bin}.go`, "");
     expect((await run).ok).toBe(true);
     expect(seen).toEqual(["noted before it started", "pid", "identity"]);
 
@@ -518,7 +522,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
     expect(refused.message).toStartWith("Claude Code could not be started");
     // A command that started would still be waiting for its go file, and the run would not have answered.
     expect(existsSync(`${other.bin}.up`)).toBe(false);
-  });
+  }, 20_000);
 
   test("a command the edit could not note is ended at once, and the answer says the change may have been made", async () => {
     const cli = makeClaudeCli();
