@@ -497,6 +497,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
       onSpawn: async (id) => void seen.push(id.start === null ? "pid" : "identity"),
     }));
     await until(`${harness.bin}.up`);
+    // Let go once its identity was read: a command that ends before that is never told with it, and a loaded runner ended it so.
+    for (let i = 0; !seen.includes("identity"); i += 1) {
+      if (i > 500) throw new Error("its identity was not told");
+      await Bun.sleep(10);
+    }
     writeFileSync(`${harness.bin}.go`, "");
     expect((await run).ok).toBe(true);
     expect(seen).toEqual(["noted before it started", "pid", "identity"]);
