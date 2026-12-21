@@ -2,10 +2,15 @@ import { describe, expect, test } from "bun:test";
 import type { PipelineRunState, Task } from "../../shared/types.ts";
 import {
   existingTaskCandidates,
+  existingTaskSearchText,
+  existingTaskWhere,
   existingTaskUnavailableReason,
   messageRunId,
   pipelineMessageTarget,
+  referencesBlockedReason,
+  taskInProject,
   taskOnBranch,
+  taskTouchesProject,
 } from "./existing-task-target";
 
 function task(overrides: Partial<Task>): Task {
@@ -159,5 +164,89 @@ describe("taskOnBranch", () => {
   test("no positive observation (never seen, or detached) is not on the branch", () => {
     expect(taskOnBranch(task({ branch: "feat", checkoutBranch: null }), "/repo", "feat")).toBe(false);
     expect(taskOnBranch(task({ branch: "feat" }), "/repo", "feat")).toBe(false);
+  });
+});
+
+describe("referencesBlockedReason", () => {
+  const project = "/repo/app";
+  const single = { workdir: project, repositories: null, multiRepo: false } as unknown as Task;
+  const other = { workdir: "/repo/other", repositories: null, multiRepo: false } as unknown as Task;
+  const multi = {
+    workdir: "/workspaces/both",
+    multiRepo: true,
+    repositories: [
+      { path: project, name: "app" },
+      { path: "/repo/lib", name: "lib" },
+    ],
+  } as unknown as Task;
+
+  test("allows references to a single-project task of the same project", () => {
+    expect(referencesBlockedReason(single, project, "look at @src/a.ts", 2)).toBeNull();
+  });
+
+  test("blocks an @ token sent to a multi-repository task that includes the project", () => {
+    expect(taskInProject(multi, project)).toBe(false);
+    expect(referencesBlockedReason(multi, project, "look at @src/a.ts", 0)).toMatch(/another folder/);
+  });
+
+  test("blocks attached references sent to a multi-repository task", () => {
+    expect(referencesBlockedReason(multi, project, "plain prompt", 1)).toMatch(/another folder/);
+  });
+
+  test("blocks @ tokens and attached references sent to another project's task", () => {
+    expect(referencesBlockedReason(other, project, "see @README.md", 0)).toMatch(/another folder/);
+    expect(referencesBlockedReason(other, project, "plain prompt", 3)).toMatch(/another folder/);
+  });
+
+  test("allows a prompt with no file references anywhere", () => {
+    expect(referencesBlockedReason(multi, project, "plain prompt", 0)).toBeNull();
+    expect(referencesBlockedReason(other, project, "plain prompt", 0)).toBeNull();
+  });
+
+  test("waits for a destination", () => {
+    expect(referencesBlockedReason(null, project, "@a.ts", 1)).toBeNull();
+  });
+});
+
+describe("multi-project tasks", () => {
+  const project = "/repo/app";
+  const multi = task({
+    id: "m",
+    title: "Cross-repo change",
+    column: "running",
+    workdir: "/data/worktrees/m",
+    multiRepo: true,
+    repositories: [
+      { path: "/repo/lib", name: "lib", branch: "agetor/m-lib", checkoutBranch: "agetor/m-lib" },
+      { path: project, name: "app", branch: "agetor/m-app", checkoutBranch: "feat/pr" },
+    ] as unknown as Task["repositories"],
+  });
+  const elsewhere = task({
+    id: "e",
+    workdir: "/data/worktrees/e",
+    multiRepo: true,
+    repositories: [
+      { path: "/repo/lib", name: "lib", branch: "b1", checkoutBranch: "b1" },
+      { path: "/repo/web", name: "web", branch: "b2", checkoutBranch: "b2" },
+    ] as unknown as Task["repositories"],
+  });
+
+  test("a multi-project task that includes the project counts as this project's", () => {
+    expect(taskTouchesProject(multi, project)).toBe(true);
+    expect(taskTouchesProject(elsewhere, project)).toBe(false);
+  });
+
+  test("lists it among this project's tasks, ahead of other projects", () => {
+    const other = task({ id: "o", column: "running", workdir: "/repo/other", updatedAt: 9e12 });
+    expect(existingTaskCandidates([other, elsewhere, multi], project).map((t) => t.id)).toEqual(["m", "o", "e"]);
+  });
+
+  test("its row names the projects, this one first, and this project's branch", () => {
+    expect(existingTaskWhere(multi, project)).toBe("Running · 2 projects: app, lib · feat/pr");
+  });
+
+  test("search matches the names of its projects", () => {
+    expect(existingTaskSearchText(multi)).toContain("app");
+    expect(existingTaskSearchText(multi)).toContain("/repo/lib");
   });
 });

@@ -8,6 +8,8 @@
  */
 import type { ColumnId, PipelineRunState, Run, Task } from "../../shared/types.ts";
 import { isHumanStep } from "../../shared/pipeline.ts";
+import { findAtTokens } from "../../shared/at-refs.ts";
+import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 
 /** The board columns a task can sit in, in the order the picker groups them. */
 const COLUMN_ORDER: ColumnId[] = ["running", "blocked", "review", "ready", "done", "backlog"];
@@ -50,8 +52,7 @@ export function existingTaskUnavailableReason(task: Task): string | null {
  */
 export function existingTaskCandidates(tasks: Task[], projectPath: string | null): Task[] {
   const rank = (t: Task) => COLUMN_ORDER.indexOf(t.column);
-  const sameProject = (t: Task) =>
-    projectPath != null && (t.workdir === projectPath || (t.repositories ?? []).some((r) => r.path === projectPath));
+  const sameProject = (t: Task) => taskTouchesProject(t, projectPath);
   return tasks
     .filter((t) => t.archivedAt == null && t.pipelineParentId == null && t.helperOfTaskId == null)
     .sort((a, b) => {
@@ -122,4 +123,74 @@ export function taskOnBranch(
   if (task.multiRepo || (task.repositories ?? []).length > 1) return false;
   if (task.workdir !== projectPath) return false;
   return task.checkoutBranch === headRef;
+}
+
+/**
+ * True when project-relative paths mean the same files in `task`: a
+ * single-repository task of the project's own folder. A multi-repository task
+ * resolves paths from its workspace root, so it never qualifies, even when it
+ * includes the project.
+ */
+export function taskInProject(
+  task: Pick<Task, "workdir" | "repositories" | "multiRepo">,
+  projectPath: string,
+): boolean {
+  return !isMultiRepoTask(task) && task.workdir === projectPath;
+}
+
+/**
+ * Why `@` tokens or attached references can't go to `dest`: they name this
+ * project's files, and `dest` works in another folder. Null when there is no
+ * destination yet, nothing references a file, or the paths line up.
+ */
+export function referencesBlockedReason(
+  dest: Pick<Task, "workdir" | "repositories" | "multiRepo"> | null | undefined,
+  projectPath: string | null | undefined,
+  prompt: string,
+  referenceCount: number,
+): string | null {
+  if (!dest || !projectPath || taskInProject(dest, projectPath)) return null;
+  if (referenceCount === 0 && findAtTokens(prompt).length === 0) return null;
+  return "File references point at this project's files, but the task works in another folder (another project, or a multi-repository workspace). Remove them, or pick a single-project task of this project.";
+}
+
+/**
+ * The task works on this project: in its folder, or as one of the
+ * repositories of a multi-project task. Such tasks are listed first, under
+ * "This project".
+ */
+export function taskTouchesProject(
+  task: Pick<Task, "workdir" | "repositories">,
+  projectPath: string | null | undefined,
+): boolean {
+  if (projectPath == null) return false;
+  return task.workdir === projectPath || (task.repositories ?? []).some((r) => r.path === projectPath);
+}
+
+function baseName(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
+/**
+ * The picker row's "where" line. A multi-project task names its projects
+ * (this project first) and the branch it has checked out in this project, so
+ * it reads as a task of this project too.
+ */
+export function existingTaskWhere(task: Task, projectPath: string | null | undefined): string {
+  const lead = [isPipelineTask(task) ? "Pipeline" : null, columnLabel(task.column)];
+  if (isMultiRepoTask(task)) {
+    const repos = task.repositories ?? [];
+    const own = projectPath != null ? repos.find((r) => r.path === projectPath) : undefined;
+    const names = [...(own ? [own] : []), ...repos.filter((r) => r !== own)].map((r) => r.name || baseName(r.path));
+    const projects = `${repos.length} projects: ${names.join(", ")}`;
+    return [...lead, projects, own ? (own.checkoutBranch ?? own.branch) : null].filter(Boolean).join(" · ");
+  }
+  return [...lead, baseName(task.workdir), task.checkoutBranch ?? task.branch].filter(Boolean).join(" · ");
+}
+
+/** What the picker's search box matches for a task, project names included. */
+export function existingTaskSearchText(task: Task): string {
+  const repos = (task.repositories ?? []).map((r) => `${r.name} ${r.path} ${r.branch ?? ""}`);
+  return [task.title, task.branch ?? "", task.workdir, ...repos].join(" ");
 }

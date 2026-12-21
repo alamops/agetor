@@ -348,6 +348,24 @@ test.describe("Review and Reply with Agetor", () => {
       expect(row.column).not.toBe("running");
     }).toPass({ timeout: CONVERGE_TIMEOUT });
 
+    // A multi-project task that includes this project is listed as one of its tasks.
+    const otherRepo = await initRepo();
+    const multiTitle = "e2e multi-project task";
+    const multiCreated = await fetch(`${backend.apiBase}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: multiTitle,
+        prompt: "p",
+        agent: "claude-code",
+        isolation: "worktree",
+        repositories: [{ path: projectDir }, { path: otherRepo }],
+      }),
+    });
+    expect(multiCreated.ok).toBeTruthy();
+    const multiId = ((await multiCreated.json()) as { id: string }).id;
+    createdTaskIds.push(multiId);
+
     await gotoApp(page, backend.bootBase);
     const gitDialog = await openPullDetail(page);
     await gitDialog.getByTestId("pull-review-with-agent").click();
@@ -361,6 +379,9 @@ test.describe("Review and Reply with Agetor", () => {
     await expect(submit).toBeDisabled();
 
     await dlg.getByTestId("existing-task-picker").click();
+    const multiOption = page.locator(`[data-testid="existing-task-picker-option"][data-value="${multiId}"]`);
+    await expect(multiOption).toBeVisible();
+    await expect(multiOption).toContainText("2 projects");
     await page.locator(`[data-testid="existing-task-picker-option"][data-value="${taskId}"]`).click();
     await expect(dlg.getByTestId("existing-task-route")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
@@ -384,5 +405,6 @@ test.describe("Review and Reply with Agetor", () => {
       const { messages } = (await res.json()) as { messages: { taskId: string; text: string }[] };
       expect(messages.some((m) => m.taskId === taskId && m.text.includes("Do a thorough code review"))).toBe(true);
     }).toPass({ timeout: CONVERGE_TIMEOUT });
+    await rm(otherRepo, { recursive: true, force: true });
   });
 });

@@ -6,17 +6,19 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Field, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { api } from "@/lib/api";
 import {
-  columnLabel,
   existingTaskCandidates,
+  existingTaskSearchText,
+  existingTaskWhere,
   existingTaskUnavailableReason,
   isPipelineTask,
   messageRunId,
   pipelineMessageTarget,
+  referencesBlockedReason as referencesBlockedReasonFor,
   taskOnBranch,
+  taskTouchesProject,
   type PipelineMessageTarget,
 } from "@/lib/existing-task-target";
 import type { Harness, Task } from "../../../shared/types.ts";
-import { findAtTokens } from "../../../shared/at-refs.ts";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
 import { type FileScope } from "@/lib/use-project-files";
@@ -80,9 +82,6 @@ const CARD_BLOCKS_SEND = "The agent is waiting for an answer to a question or pe
  * resolves paths from its workspace root, where each repository is a
  * subdirectory, so it never counts.
  */
-function inProject(task: Pick<Task, "workdir" | "repositories" | "multiRepo">, projectPath: string): boolean {
-  return !isMultiRepoTask(task) && task.workdir === projectPath;
-}
 
 /** Where a message to `picked` goes now: its own run, or a pipeline's step agent. */
 async function resolveTarget(listed: Task, harnesses: Harness[]): Promise<ResolvedTarget> {
@@ -223,12 +222,8 @@ export function useExistingTaskTarget(
    * the server resolves them in the destination's directory. In a task of
    * another project they would name other files (or none), so they block.
    */
-  const referencesBlockedReason = (prompt: string, referenceCount: number): string | null => {
-    const dest = resolved?.task;
-    if (!dest || !projectPath || inProject(dest, projectPath)) return null;
-    if (referenceCount === 0 && findAtTokens(prompt).length === 0) return null;
-    return "File references point at this project's files, but the task works in another folder (another project, or a multi-repository workspace). Remove them, or pick a single-project task of this project.";
-  };
+  const referencesBlockedReason = (prompt: string, referenceCount: number): string | null =>
+    referencesBlockedReasonFor(resolved?.task, projectPath, prompt, referenceCount);
 
   const blockedReason = !taskId
     ? "Pick a task to send this to"
@@ -288,11 +283,6 @@ export function pipelineSendConfirm(r: ResolvedTarget): { title: string; descrip
   };
 }
 
-function basename(p: string): string {
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? p;
-}
-
 /**
  * The task picker and a line saying where the message goes. Replaces the
  * workspace and agent sections of a launch dialog while "Existing task" is on.
@@ -302,17 +292,15 @@ export function ExistingTaskPicker({ state, projectPath, disabled }: { state: Ex
   const pickerId = `${uid}-task`;
   const items: PickerItem[] = useMemo(() => state.candidates.map((t) => {
     const unavailable = existingTaskUnavailableReason(t);
-    const sameProject = projectPath != null && (t.workdir === projectPath || (t.repositories ?? []).some((r) => r.path === projectPath));
-    const where = [isPipelineTask(t) ? "Pipeline" : null, columnLabel(t.column), basename(t.workdir), t.checkoutBranch ?? t.branch]
-      .filter(Boolean)
-      .join(" · ");
+    const sameProject = taskTouchesProject(t, projectPath);
+    const where = existingTaskWhere(t, projectPath);
     return {
       value: t.id,
       label: t.title || "Untitled task",
       hint: unavailable ? `${where} — ${unavailable}` : where,
       disabled: !!unavailable,
       group: sameProject ? "This project" : "Other projects",
-      searchText: `${t.title} ${t.branch ?? ""} ${t.workdir}`,
+      searchText: existingTaskSearchText(t),
       dataAttrs: { "data-task-id": t.id },
     };
   }), [state.candidates, projectPath]);
