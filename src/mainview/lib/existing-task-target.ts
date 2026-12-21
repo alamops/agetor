@@ -138,19 +138,40 @@ export function taskInProject(
   return !isMultiRepoTask(task) && task.workdir === projectPath;
 }
 
+export interface ReferenceCheckOptions {
+  /** The prompt the dialog seeded: `@` mentions in it (an issue's author, a
+   *  quoted comment's) were written by the app and name people, not files. */
+  seed?: string;
+  /** The references were picked across several projects (the issue dialog's
+   *  New task selection), so they are named for a multi-project workspace. */
+  sourceMultiRepo?: boolean;
+}
+
+/** The `@` tokens of `prompt` that may be file references: those the seed didn't write. */
+export function fileReferenceTokens(prompt: string, seed = ""): string[] {
+  const seeded = new Set(findAtTokens(seed).map((t) => t.raw));
+  return findAtTokens(prompt).map((t) => t.raw).filter((raw) => !seeded.has(raw));
+}
+
 /**
  * Why `@` tokens or attached references can't go to `dest`: they name this
- * project's files, and `dest` works in another folder. Null when there is no
- * destination yet, nothing references a file, or the paths line up.
+ * project's files, and `dest` works in another folder, or they were picked
+ * for a multi-project workspace. Null when there is no destination yet,
+ * nothing references a file, or the paths line up.
  */
 export function referencesBlockedReason(
   dest: Pick<Task, "workdir" | "repositories" | "multiRepo"> | null | undefined,
   projectPath: string | null | undefined,
   prompt: string,
   referenceCount: number,
+  opts: ReferenceCheckOptions = {},
 ): string | null {
-  if (!dest || !projectPath || taskInProject(dest, projectPath)) return null;
-  if (referenceCount === 0 && findAtTokens(prompt).length === 0) return null;
+  if (!dest || !projectPath) return null;
+  if (referenceCount === 0 && fileReferenceTokens(prompt, opts.seed).length === 0) return null;
+  if (opts.sourceMultiRepo) {
+    return "File references were picked across several projects, and a message goes to one task's folder. Remove them, or pick only this project.";
+  }
+  if (taskInProject(dest, projectPath)) return null;
   return "File references point at this project's files, but the task works in another folder (another project, or a multi-repository workspace). Remove them, or pick a single-project task of this project.";
 }
 

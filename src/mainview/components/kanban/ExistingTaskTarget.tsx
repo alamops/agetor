@@ -17,6 +17,7 @@ import {
   taskOnBranch,
   taskTouchesProject,
   type PipelineMessageTarget,
+  type ReferenceCheckOptions,
 } from "@/lib/existing-task-target";
 import type { Harness, Task } from "../../../shared/types.ts";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
@@ -222,8 +223,8 @@ export function useExistingTaskTarget(
    * the server resolves them in the destination's directory. In a task of
    * another project they would name other files (or none), so they block.
    */
-  const referencesBlockedReason = (prompt: string, referenceCount: number): string | null =>
-    referencesBlockedReasonFor(resolved?.task, projectPath, prompt, referenceCount);
+  const referencesBlockedReason = (prompt: string, referenceCount: number, opts?: ReferenceCheckOptions): string | null =>
+    referencesBlockedReasonFor(resolved?.task, projectPath, prompt, referenceCount, opts);
 
   const blockedReason = !taskId
     ? "Pick a task to send this to"
@@ -268,7 +269,12 @@ export function useDestinationCapabilities(task: Task | null) {
     return s.ref ? { dir: s.dir, ref: s.ref } : { dir: s.dir };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id, task?.worktreePath, task?.workdir, task?.branch, task?.isolation]);
-  const capabilities = useAgentCapabilities(task?.agent ?? "", scope, { enabled: !!task });
+  // A multi-repository task's Claude session runs at its workspace root: the
+  // task id lets the server list what that session loads, not each repository's own.
+  const capabilities = useAgentCapabilities(task?.agent ?? "", scope, {
+    enabled: !!task,
+    task: task && isMultiRepoTask(task) ? task.id : null,
+  });
   return task ? capabilities : undefined;
 }
 

@@ -234,14 +234,14 @@ describe("buildPullAgentPrompt for an existing task", () => {
     const p = buildPullAgentPrompt({ purpose: "review", pull: base, post: false, existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
     expect(p).toContain("its local clone is `/src/w`");
     expect(p).toContain("never stash, reset or discard it");
-    expect(p).toContain("git diff origin/main...origin/feature/resize");
+    expect(p).toContain("git diff 'origin/main...origin/feature/resize'");
     expect(p).not.toContain("fresh checkout");
     expect(p).not.toContain("this task is only the review");
   });
 
   test("a code change goes in a separate worktree", () => {
     const p = buildPullAgentPrompt({ purpose: "fix-checks", pull: base, post: true, failedChecks: [], existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
-    expect(p).toContain("git worktree add --detach <new directory> origin/feature/resize");
+    expect(p).toContain("git worktree add --detach <new directory> 'origin/feature/resize'");
     expect(p).toContain("HEAD:'feature/resize'");
   });
 
@@ -250,19 +250,39 @@ describe("buildPullAgentPrompt for an existing task", () => {
     const p = buildPullAgentPrompt({ purpose: "review", pull: fork, post: false, existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
     expect(p).toContain("run `git fetch origin 'main'`, then fetch the PR's head with `git fetch origin pull/42/head`");
     expect(p).toContain("git rev-parse FETCH_HEAD");
-    expect(p).toContain("git diff origin/main...<head commit>");
+    expect(p).toContain("git diff 'origin/main'...<head commit>");
   });
 
-  test("a task already on the head branch fast-forwards it", () => {
-    const p = buildPullAgentPrompt({ purpose: "address-reviews", pull: base, post: false, threads: [], existingTask: { onHeadBranch: true, repoPath: "/src/w" } });
+  test("a task already on the head branch fast-forwards it, keeping its own work out", () => {
+    const p = buildPullAgentPrompt({ purpose: "address-reviews", pull: base, post: true, threads: [], existingTask: { onHeadBranch: true, repoPath: "/src/w" } });
     expect(p).toContain("Your working directory is on the PR's head branch `feature/resize`");
-    expect(p).toContain("git merge --ff-only origin/feature/resize");
-    expect(p).not.toContain("git worktree add");
+    expect(p).toContain("git merge --ff-only 'origin/feature/resize'");
+    expect(p).toContain("never stash, reset or discard it");
+    // Uncommitted edits or commits the PR doesn't have never ride along on a push.
+    expect(p).toContain("git log 'origin/feature/resize..HEAD'");
+    expect(p).toContain("git status --porcelain");
+    expect(p).toContain("make your changes in a separate worktree instead");
+    expect(p).toContain("stop and say so rather than clearing it away");
+  });
+
+  test("refs from the provider are quoted wherever they go into a command", () => {
+    const nasty = { ...base, headRef: "x;touch${IFS}pwned", baseRef: "main`id`" };
+    for (const existingTask of [{ onHeadBranch: true, repoPath: "/src/w" }, { onHeadBranch: false, repoPath: "/src/w" }]) {
+      for (const purpose of ["review", "fix-checks"] as const) {
+        const p = buildPullAgentPrompt({ purpose, pull: nasty, post: false, failedChecks: [], existingTask });
+        const commands = [...p.matchAll(/`(git [^`]*)`/g)].map((m) => m[1]!);
+        for (const cmd of commands) {
+          // Outside single quotes, no shell metacharacter from a ref is left.
+          const unquoted = cmd.replace(/'[^']*'/g, "");
+          expect(unquoted).not.toMatch(/[;$`]/);
+        }
+      }
+    }
   });
 
   test("a review on the head branch reads the remote head, never local commits", () => {
     const p = buildPullAgentPrompt({ purpose: "review", pull: base, post: false, existingTask: { onHeadBranch: true, repoPath: "/src/w" } });
-    expect(p).toContain("git diff origin/main...origin/feature/resize");
+    expect(p).toContain("git diff 'origin/main...origin/feature/resize'");
     expect(p).not.toContain("git merge --ff-only");
     expect(p).not.toContain("...HEAD");
   });

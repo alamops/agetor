@@ -71,6 +71,9 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
 
   const [prompt, setPrompt] = useState("");
   const [promptDirty, setPromptDirty] = useState(false);
+  // The last seed: `@` mentions the app wrote (an issue's author, a quoted
+  // comment) are not file references.
+  const [seedText, setSeedText] = useState("");
   const [references, setReferences] = useState<TaskReference[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
@@ -115,10 +118,12 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
   // what you typed" rule.
   useEffect(() => {
     if (!open || !context || promptDirty) return;
-    setPrompt(buildResolveConflictsPrompt({
+    const seeded = buildResolveConflictsPrompt({
       ...context,
       existingTask: toExisting ? { onHeadBranch: existingOnHead, repoPath: context.path } : null,
-    }));
+    });
+    setPrompt(seeded);
+    setSeedText(seeded);
     setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, context, promptDirty, toExisting, existingOnHead]);
@@ -153,7 +158,7 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
   });
   const sendBlockedReason = !prompt.trim()
     ? "Write a prompt"
-    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length);
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText });
   const canSubmit = !!context && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the harnesses have loaded
   // and the PR still has a resolve context: while they load, after a failed fetch, or once the

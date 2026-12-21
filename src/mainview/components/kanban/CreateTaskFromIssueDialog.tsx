@@ -95,6 +95,9 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
 
   const [prompt, setPrompt] = useState("");
   const [promptDirty, setPromptDirty] = useState(false);
+  // The last seed: `@` mentions the app wrote (an issue's author, a quoted
+  // comment) are not file references.
+  const [seedText, setSeedText] = useState("");
   const [references, setReferences] = useState<TaskReference[]>([]);
 
   // This modal now has a Type picker (`TaskTypePicker`, mirroring the New
@@ -207,11 +210,11 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // "don't clobber what you typed" rule.
   useEffect(() => {
     if (!thread || promptDirty) return;
-    setPrompt(
-      toExisting && context
-        ? buildIssueTaskPrompt({ ...thread, snapshotAttached: false }, { existingTaskRepoPath: context.path }).prompt
-        : buildIssueTaskPrompt({ ...thread, snapshotAttached: true }).prompt,
-    );
+    const seeded = toExisting && context
+      ? buildIssueTaskPrompt({ ...thread, snapshotAttached: false }, { existingTaskRepoPath: context.path }).prompt
+      : buildIssueTaskPrompt({ ...thread, snapshotAttached: true }).prompt;
+    setPrompt(seeded);
+    setSeedText(seeded);
     setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread, promptDirty, toExisting]);
@@ -260,7 +263,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   });
   const sendBlockedReason = !prompt.trim()
     ? "Write a prompt"
-    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length);
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText, sourceMultiRepo: multiRepo });
   const canSubmit = !!context && !!thread && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the thread has loaded:
   // while it loads (the prompt is still empty) or after a failed fetch the footer must not ask
@@ -497,7 +500,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   onReferencesChange={setReferences}
                   setReferences={setReferences}
                   fileScope={fileScope}
-                  fileScopes={fileScopes}
+                  fileScopes={toExisting ? null : fileScopes}
                   dictation={dictation}
                   startingFolder={context.path}
                   rows={12}

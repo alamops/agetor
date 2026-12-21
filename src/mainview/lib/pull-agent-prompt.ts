@@ -169,27 +169,38 @@ function headFetchCommand(pull: PullAgentPull): string | null {
 function existingTaskParagraph(pull: PullAgentPull, purpose: PullAgentPurpose, existing: ExistingTaskCheckout): string {
   const abbrev = pullAbbrev(pull.provider);
   const shaNote = pull.headSha ? ` Its head commit was \`${pull.headSha}\` when this message was written.` : "";
+  // Every ref the provider named is quoted where it goes into a command.
+  const q = shellQuote;
+  const base = `origin/${pull.baseRef}`;
+  const keep = "This task's working directory holds its own work: never stash, reset or discard it.";
   if (existing.onHeadBranch && !pull.crossRepo && !purposeChangesCode(purpose)) {
     // The checkout may hold commits that were never pushed: read what the
     // PR holds, without moving the branch.
-    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`, but it may hold commits the ${abbrev} doesn't. Run \`git fetch origin\` and read the ${abbrev} as it is on the remote, without changing the checkout: its changes are \`git diff origin/${pull.baseRef}...origin/${pull.headRef}\`, \`git log origin/${pull.baseRef}..origin/${pull.headRef}\` lists its commits, and \`git show origin/${pull.headRef}:<path>\` reads a file as the ${abbrev} has it.${shaNote} ${TESTS_IN_WORKTREE(`origin/${pull.headRef}`)}`;
+    const head = `origin/${pull.headRef}`;
+    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`, but it may hold commits the ${abbrev} doesn't. ${keep} Run \`git fetch origin\` and read the ${abbrev} as it is on the remote, without changing the checkout: its changes are \`git diff ${q(`${base}...${head}`)}\`, \`git log ${q(`${base}..${head}`)}\` lists its commits, and \`git show ${q(`${head}:<path>`)}\` reads a file as the ${abbrev} has it (put the path in place of \`<path>\`).${shaNote} ${TESTS_IN_WORKTREE(q(head))}`;
   }
   if (existing.onHeadBranch && !pull.crossRepo) {
-    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`. Run \`git fetch origin\` first and, if \`origin/${pull.headRef}\` is ahead, bring the branch up to date with \`git merge --ff-only origin/${pull.headRef}\` (if the two have diverged, stop and say so).${shaNote} The ${abbrev}'s changes are \`git diff origin/${pull.baseRef}...HEAD\`, and \`git log origin/${pull.baseRef}..HEAD\` lists its commits.`;
+    // Commits or edits the PR doesn't have stay out of this work: they would
+    // ride along on a push.
+    const head = `origin/${pull.headRef}`;
+    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`. ${keep} Run \`git fetch origin\` first. If \`git status --porcelain\` shows uncommitted changes, or \`git log ${q(`${head}..HEAD`)}\` lists commits the ${abbrev} doesn't have, leave the checkout as it is and make your changes in a separate worktree instead: \`git worktree add --detach <new directory> ${q(head)}\`, run every command below inside it, and when you are done say where it is and leave it for the user to remove. Otherwise, if \`${head}\` is ahead, bring the branch up to date with \`git merge --ff-only ${q(head)}\` and work here; if the fast-forward fails, stop and say so.${shaNote} The ${abbrev}'s changes are \`git diff ${q(`${base}...HEAD`)}\`, and \`git log ${q(`${base}..HEAD`)}\` lists its commits. If anything later refuses to run because of work already in the checkout (a rebase, a merge), stop and say so rather than clearing it away.`;
   }
   // The base first: a later fetch would move `FETCH_HEAD` off a fork's head.
   const fetch = headFetchCommand(pull);
   const getHead = fetch
-    ? `run \`git fetch origin ${shellQuote(pull.baseRef)}\`, then fetch the ${abbrev}'s head with \`${fetch}\``
-    : `run \`git fetch origin ${shellQuote(pull.baseRef)}\`, then fetch the branch \`${pull.headRef}\` from the fork`;
+    ? `run \`git fetch origin ${q(pull.baseRef)}\`, then fetch the ${abbrev}'s head with \`${fetch}\``
+    : `run \`git fetch origin ${q(pull.baseRef)}\`, then fetch the branch \`${pull.headRef}\` from the fork`;
   // `FETCH_HEAD` moves with the next fetch: a fork's head is pinned to its commit.
   const head = pull.crossRepo ? "<head commit>" : `origin/${pull.headRef}`;
+  const qHead = pull.crossRepo ? head : q(head);
+  const range = (sep: string) => (pull.crossRepo ? `${q(base)}${sep}${head}` : q(`${base}${sep}${head}`));
   const pin = pull.crossRepo ? " Note the commit it fetched (`git rev-parse FETCH_HEAD`) and use that commit wherever `<head commit>` appears below." : "";
   const lead = `This ${abbrev} is new to this conversation: your working directory may be on other work, and may not be a checkout of ${pull.repo} at all (its local clone is \`${existing.repoPath}\`). Don't check anything out over that work, and never stash, reset or discard it. In the ${pull.repo} clone, ${getHead}.${pin}${shaNote}`;
   if (purposeChangesCode(purpose)) {
-    return `${lead} Make your changes in a separate worktree, so nothing in progress is touched: \`git worktree add --detach <new directory> ${head}\`, and run every command below inside it. When you are done, say where it is and leave it for the user to remove.`;
+    return `${lead} Make your changes in a separate worktree, so nothing in progress is touched: \`git worktree add --detach <new directory> ${qHead}\`, and run every command below inside it. When you are done, say where it is and leave it for the user to remove.`;
   }
-  return `${lead} Read the ${abbrev} from there without checking it out: its changes are \`git diff origin/${pull.baseRef}...${head}\`, \`git log origin/${pull.baseRef}..${head}\` lists its commits, and \`git show ${head}:<path>\` reads a file as the ${abbrev} has it. ${TESTS_IN_WORKTREE(head)}`;
+  const show = pull.crossRepo ? `git show ${head}:<path>` : `git show ${q(`${head}:<path>`)}`;
+  return `${lead} Read the ${abbrev} from there without checking it out: its changes are \`git diff ${range("...")}\`, \`git log ${range("..")}\` lists its commits, and \`${show}\` reads a file as the ${abbrev} has it (put the path in place of \`<path>\`). ${TESTS_IN_WORKTREE(qHead)}`;
 }
 
 /** Keeps a review's test results tied to the revision it reviews. */

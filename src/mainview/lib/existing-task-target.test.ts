@@ -4,6 +4,7 @@ import {
   existingTaskCandidates,
   existingTaskSearchText,
   existingTaskWhere,
+  fileReferenceTokens,
   existingTaskUnavailableReason,
   messageRunId,
   pipelineMessageTarget,
@@ -248,5 +249,28 @@ describe("multi-project tasks", () => {
   test("search matches the names of its projects", () => {
     expect(existingTaskSearchText(multi)).toContain("app");
     expect(existingTaskSearchText(multi)).toContain("/repo/lib");
+  });
+});
+
+describe("referencesBlockedReason: what counts as a file reference", () => {
+  const project = "/repo/app";
+  const other = { workdir: "/repo/other", repositories: null, multiRepo: false } as unknown as Task;
+  const single = { workdir: project, repositories: null, multiRepo: false } as unknown as Task;
+
+  test("an issue author's @login written by the seed is not a file reference", () => {
+    const seed = "Work on acme/app#7\nAuthor: @reporter\n\n**@helper** (2026-01-01):\nthanks";
+    expect(fileReferenceTokens(seed, seed)).toEqual([]);
+    expect(referencesBlockedReason(other, project, seed, 0, { seed })).toBeNull();
+  });
+
+  test("an @ token the user added to the seed still counts", () => {
+    const seed = "Author: @reporter";
+    expect(referencesBlockedReason(other, project, `${seed}\nsee @src/a.ts`, 0, { seed })).toMatch(/another folder/);
+  });
+
+  test("references picked across several projects never go to an existing task", () => {
+    expect(referencesBlockedReason(single, project, "see @backend/src/api.ts", 0, { sourceMultiRepo: true })).toMatch(/several projects/);
+    expect(referencesBlockedReason(single, project, "plain", 1, { sourceMultiRepo: true })).toMatch(/several projects/);
+    expect(referencesBlockedReason(single, project, "plain", 0, { sourceMultiRepo: true })).toBeNull();
   });
 });

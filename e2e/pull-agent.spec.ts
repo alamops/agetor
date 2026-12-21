@@ -390,7 +390,7 @@ test.describe("Review and Reply with Agetor", () => {
     await expect(async () => {
       const value = await promptTextarea.inputValue();
       expect(value).toContain("new to this conversation");
-      expect(value).toContain(`git diff origin/${BASE_BRANCH}...origin/${HEAD_BRANCH}`);
+      expect(value).toContain(`git diff 'origin/${BASE_BRANCH}...origin/${HEAD_BRANCH}'`);
       expect(value).not.toContain("fresh checkout");
     }).toPass({ timeout: CONVERGE_TIMEOUT });
 

@@ -131,6 +131,9 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
 
   const [prompt, setPrompt] = useState("");
   const [promptDirty, setPromptDirty] = useState(false);
+  // The last seed: `@` mentions the app wrote (an issue's author, a quoted
+  // comment) are not file references.
+  const [seedText, setSeedText] = useState("");
   const [references, setReferences] = useState<TaskReference[]>([]);
   // Post the result on the PR through the user's own `gh`. A reply is what the
   // user asked the agent to write, so it posts by default; a review is a
@@ -178,7 +181,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
   // Seed (and re-seed when the post switch flips) while the user hasn't edited it.
   useEffect(() => {
     if (!open || !context || promptDirty) return;
-    setPrompt(buildPullAgentPrompt({
+    const seeded = buildPullAgentPrompt({
       purpose: context.purpose,
       pull: context.pull,
       comment: context.comment,
@@ -186,7 +189,9 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
       threads: context.threads,
       post,
       existingTask: toExisting ? { onHeadBranch: existingOnHead, repoPath: context.path } : null,
-    }));
+    });
+    setPrompt(seeded);
+    setSeedText(seeded);
     setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, key, post, promptDirty, toExisting, existingOnHead]);
@@ -213,7 +218,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
   });
   const sendBlockedReason = !prompt.trim()
     ? "Write a prompt"
-    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length);
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText });
   const canSubmit = !!context && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   const formShown = !launch.loading && !launch.loadError && !!context;
   const footerReason = formShown
