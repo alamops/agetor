@@ -17,7 +17,7 @@ import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { taskOnBranch } from "@/lib/existing-task-target";
 import { appendReferences } from "../../../shared/refs.ts";
-import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useDestinationCapabilities, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 export interface ResolveConflictsContext {
   path: string;
@@ -60,6 +60,8 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
   const [target, setTarget] = useState<LaunchTarget>("new");
   const toExisting = target === "existing";
   const existing = useExistingTaskTarget(open && toExisting, context?.path ?? null, launch.harnesses, context?.headRef ?? null);
+  // The destination agent's `/` commands and extensions, from its own tree.
+  const destinationCapabilities = useDestinationCapabilities(toExisting ? existing.resolved?.task ?? null : null);
   const existingOnHead = !!context && !!existing.resolved && taskOnBranch(existing.resolved.task, context.path, context.headRef);
   // The destination the prompt was last seeded for: an edited prompt keeps
   // its text when the destination changes, with a notice to rewrite it.
@@ -328,6 +330,7 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
                   agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
+                  capabilities={destinationCapabilities}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}

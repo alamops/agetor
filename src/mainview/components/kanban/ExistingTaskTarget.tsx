@@ -17,6 +17,10 @@ import {
 } from "@/lib/existing-task-target";
 import type { Harness, Task } from "../../../shared/types.ts";
 import { findAtTokens } from "../../../shared/at-refs.ts";
+import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
+import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
+import { type FileScope } from "@/lib/use-project-files";
+import { useAgentCapabilities } from "./PromptComposer";
 
 /** Where a Git dialog's agent action goes: a new task, or a message to one the user has. */
 export type LaunchTarget = "new" | "existing";
@@ -70,9 +74,14 @@ const RESOLVE_REFRESH_MS = 5_000;
 
 const CARD_BLOCKS_SEND = "The agent is waiting for an answer to a question or permission. Answer it in the task first.";
 
-/** The task works in `projectPath` (its workdir, or one of its repositories). */
-function inProject(task: Pick<Task, "workdir" | "repositories">, projectPath: string): boolean {
-  return task.workdir === projectPath || (task.repositories ?? []).some((r) => r.path === projectPath);
+/**
+ * The task's working directory is a checkout of `projectPath`, so a
+ * project-relative path means the same file there. A multi-repository task
+ * resolves paths from its workspace root, where each repository is a
+ * subdirectory, so it never counts.
+ */
+function inProject(task: Pick<Task, "workdir" | "repositories" | "multiRepo">, projectPath: string): boolean {
+  return !isMultiRepoTask(task) && task.workdir === projectPath;
 }
 
 /** Where a message to `picked` goes now: its own run, or a pipeline's step agent. */
@@ -218,7 +227,7 @@ export function useExistingTaskTarget(
     const dest = resolved?.task;
     if (!dest || !projectPath || inProject(dest, projectPath)) return null;
     if (referenceCount === 0 && findAtTokens(prompt).length === 0) return null;
-    return "File references point at this project's files, but the task works in another project. Remove them, or pick a task of this project.";
+    return "File references point at this project's files, but the task works in another folder (another project, or a multi-repository workspace). Remove them, or pick a single-project task of this project.";
   };
 
   const blockedReason = !taskId
@@ -246,6 +255,27 @@ export function useExistingTaskTarget(
 }
 
 export type ExistingTaskTargetState = ReturnType<typeof useExistingTaskTarget>;
+
+/**
+ * The destination agent's `/` commands and extensions, discovered in the
+ * destination's own tree (its worktree, or each repository of a multi task),
+ * for `PromptComposer`'s `capabilities` prop. Undefined while there is no
+ * destination, so the composer falls back to its own discovery.
+ */
+export function useDestinationCapabilities(task: Task | null) {
+  const scope = useMemo<FileScope | FileScope[] | null>(() => {
+    if (!task) return null;
+    if (isMultiRepoTask(task)) {
+      const scopes = multiRepoFileScopes(task).map((s) => (s.ref ? { dir: s.dir, ref: s.ref } : { dir: s.dir }));
+      if (scopes.length > 0) return scopes;
+    }
+    const s = fileScopeForTask(task);
+    return s.ref ? { dir: s.dir, ref: s.ref } : { dir: s.dir };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task?.id, task?.worktreePath, task?.workdir, task?.branch, task?.isolation]);
+  const capabilities = useAgentCapabilities(task?.agent ?? "", scope, { enabled: !!task });
+  return task ? capabilities : undefined;
+}
 
 /** The confirm text for a message to a pipeline's step agent. */
 export function pipelineSendConfirm(r: ResolvedTarget): { title: string; description: string } {

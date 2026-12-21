@@ -31,7 +31,7 @@ import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { taskOnBranch } from "@/lib/existing-task-target";
 import { appendReferences } from "../../../shared/refs.ts";
-import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useDestinationCapabilities, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 export interface PullAgentTaskContext {
   purpose: PullAgentPurpose;
@@ -119,6 +119,8 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
     launch.harnesses,
     context && !context.pull.crossRepo ? context.pull.headRef : null,
   );
+  // The destination agent's `/` commands and extensions, from its own tree.
+  const destinationCapabilities = useDestinationCapabilities(toExisting ? existing.resolved?.task ?? null : null);
   const existingOnHead = !!context && !!existing.resolved && taskOnBranch(existing.resolved.task, context.path, context.pull.headRef);
   // The destination the prompt was last seeded for: an edited prompt keeps
   // its text when the destination changes, with a notice to rewrite it.
@@ -453,6 +455,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
                   agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
+                  capabilities={destinationCapabilities}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}

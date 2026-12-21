@@ -28,7 +28,7 @@ import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptCo
 import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
 import { appendReferences } from "../../../shared/refs.ts";
-import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useDestinationCapabilities, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 /** The exact sibling of `ResolveConflictsContext` for issues: enough to
  *  refetch the thread and know where to put the resulting task. */
@@ -78,6 +78,8 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   const [target, setTarget] = useState<LaunchTarget>("new");
   const toExisting = target === "existing";
   const existing = useExistingTaskTarget(open && toExisting, context?.path ?? null, launch.harnesses);
+  // The destination agent's `/` commands and extensions, from its own tree.
+  const destinationCapabilities = useDestinationCapabilities(toExisting ? existing.resolved?.task ?? null : null);
   // The destination the prompt was last seeded for (a new task's prompt
   // points at a snapshot file a message doesn't carry).
   const seedTarget: LaunchTarget = target;
@@ -490,6 +492,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
                   agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
+                  capabilities={destinationCapabilities}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}
