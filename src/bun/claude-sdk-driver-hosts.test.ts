@@ -192,6 +192,43 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  test("a reconnecting notice whose append failed does not hold back the next disconnect's notice", async () => {
+    const id = await newTask("notice-append-fails", "work __stub_sleep_6000__");
+    await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
+    const session = driver.__sdkSessionForTest(id)!;
+    const client = session.client as unknown as { emit: (event: string, arg: unknown) => void };
+    const syncRuns = (await import("./db.ts")).runs as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const notice = "reconnecting to the agent host";
+    const isNotice = (args: unknown[]): boolean =>
+      args.includes(notice) || (Array.isArray(args[1]) && (args[1] as { data?: string }[]).some((it) => it.data === notice));
+    const originals = { appendEvents: syncRuns.appendEvents!, appendEvent: syncRuns.appendEvent! };
+    let failed = 0;
+    for (const name of ["appendEvents", "appendEvent"] as const) {
+      syncRuns[name] = (...args: unknown[]) => {
+        if (isNotice(args)) {
+          failed += 1;
+          throw new Error("disk I/O error");
+        }
+        return originals[name].apply(syncRuns, args);
+      };
+    }
+    try {
+      client.emit("disconnected", { reason: "replaced by a newer connection" });
+      await until(() => Promise.resolve(failed > 0), 5_000, "the failed append");
+    } finally {
+      syncRuns.appendEvents = originals.appendEvents;
+      syncRuns.appendEvent = originals.appendEvent;
+    }
+    await Bun.sleep(100);
+    expect((await eventsOf(id, "status")).filter((e) => e === notice)).toHaveLength(0);
+    // Inside the window a lost notice would have held for, the next disconnect still gets its notice.
+    client.emit("connected", { lastSeq: 1 });
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await eventsOf(id, "status")).filter((e) => e === notice).length === 1, 5_000, "the next notice");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
   test("one run's reconnect notice does not suppress the next run's first notice on the same host", async () => {
     const id = await newTask("run-cooldown-scope", "first");
     await start(id);

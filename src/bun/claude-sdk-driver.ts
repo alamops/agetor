@@ -737,6 +737,18 @@ export class SdkSession {
   }
 
   /**
+   * An event of `runId` was never sent (its append failed): a reconnecting notice among them no longer counts as
+   * pending, so the next disconnect issues a new one. Nothing is issued here, so a database that keeps refusing the
+   * line cannot make a loop of notices.
+   */
+  noteRunEventUnsent(runId: string, stream: string, data: string): void {
+    if (stream !== "status" || !isReconnectingStatusText(data)) return;
+    const unsent = this.reconnectNoticesUnsent.get(runId);
+    if (unsent && unsent.count > 1) unsent.count -= 1;
+    else this.reconnectNoticesUnsent.delete(runId);
+  }
+
+  /**
    * An event of `runId` was sent to the run panel, whoever wrote it (called in the run's send order, from the core's
    * `emit`). Keeps `reconnectBannerUp` equal to what the panel shows, and when an event takes the banner down while
    * the host is still unreachable, issues a notice after it so the outage stays visible.
@@ -2496,6 +2508,11 @@ export function sdkSessionOpen(taskId: string): boolean {
  */
 export function noteSdkRunEvent(taskId: string, runId: string, stream: string, data: string): void {
   sessions.get(taskId)?.noteRunEvent(runId, stream, data);
+}
+
+/** A run event the core was asked to save and send never reached the panel (its append failed, or was a duplicate). */
+export function noteSdkRunEventUnsent(taskId: string, runId: string, stream: string, data: string): void {
+  sessions.get(taskId)?.noteRunEventUnsent(runId, stream, data);
 }
 
 /** The task's open run, if a live host serves one: where a message folds. */

@@ -395,6 +395,7 @@ import {
   cleanupHostFilesWhenDead,
   hostGoneWithin,
   noteSdkRunEvent,
+  noteSdkRunEventUnsent,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -766,6 +767,20 @@ type SaveAndEmitArgs = {
  * in the order it called: it uses {@link queueSaveAndEmit}.
  */
 function saveAndEmit(
+  args: SaveAndEmitArgs,
+  onlyIf?: () => Promise<boolean>,
+): Promise<AppendedEvent | null> {
+  const saved = saveAndEmitInner(args, onlyIf);
+  // An event that is never sent (a failed append, a dedup hit, a refused condition) is reported too, so the Claude
+  // driver does not wait for a reconnecting notice that will never reach the panel.
+  const unsent = (): void => noteSdkRunEventUnsent(args.taskId, args.runId, args.stream, args.data);
+  saved.then((row) => {
+    if (!row) unsent();
+  }, unsent);
+  return saved;
+}
+
+function saveAndEmitInner(
   args: SaveAndEmitArgs,
   onlyIf?: () => Promise<boolean>,
 ): Promise<AppendedEvent | null> {
