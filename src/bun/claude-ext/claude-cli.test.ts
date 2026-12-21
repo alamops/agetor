@@ -600,9 +600,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
   test("one whose reads never agree is known by its pid only", async () => {
     let asked = 0;
     const harness = slow();
-    writeFileSync(`${harness.bin}.go`, "");
     const told: (string | null)[] = [];
-    await makeClaudeCli({ readId: async (pid) => ({ pid, start: "2026-12-17T00:00:05Z", cmd: `line ${(asked += 1)}` }) })
+    // The command ends only once its line was read three times: one that ends at once is read once, and so tells nothing.
+    await makeClaudeCli({
+      readId: async (pid) => {
+        if ((asked += 1) === 3) writeFileSync(`${harness.bin}.go`, "");
+        return { pid, start: "2026-12-17T00:00:05Z", cmd: `line ${asked}` };
+      },
+    })
       .run(harness, { args: ["mcp", "remove", "x", "--scope", "user"], onSpawn: async (id) => void told.push(id.cmd) });
     expect(told).toEqual([null]);
     expect(asked).toBeGreaterThan(2);

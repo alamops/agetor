@@ -19,6 +19,8 @@ const MODES = {
   generic: fails("fatal: not a git repository (or any of the parent directories): .git"),
   /** The same for a worktree, whose `.git` names the repository's folder. */
   "null-gitfile": fails("fatal: not a git repository: (null)"),
+  /** The same from git 2.56 on, which names the cause. */
+  "invalid-gitfile": fails("fatal: gitfile does not point to a valid repository: .git"),
   hangs: "exec sleep 60",
   "no-list": `[ "$1" = worktree ] && { ${fails(REFUSED)}; }`,
   /** The list with `-z` fails, and one without it would answer. */

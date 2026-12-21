@@ -264,7 +264,7 @@ const CALLERS: { name: string; ask(w: World): Promise<unknown>; unknown(w: World
     before: () => null,
   },
 ];
-const FAILS: readonly GitSays[] = ["refused", "generic", "null-gitfile", "hangs", "no-list", "no-top", "crashes"];
+const FAILS: readonly GitSays[] = ["refused", "generic", "null-gitfile", "invalid-gitfile", "hangs", "no-list", "no-top", "crashes"];
 
 /** Run in order in one world: an answer is given before the others find the server approved. */
 describe.skipIf(AGETOR_WINDOWS_SKIP)("git cannot say which repository a task's worktree belongs to", () => {

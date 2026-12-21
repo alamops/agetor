@@ -323,7 +323,8 @@ function whyGitFailed(stderr: string): "none" | "gitfile" | "bare" | "broken" | 
   const line = stderr.split("\n").find((l) => l.startsWith("fatal: "))?.slice("fatal: ".length) ?? "";
   // An older git begins it with a capital.
   if (/^not a git repository \(or any/i.test(line)) return "none";
-  if (/^not a git repository: /i.test(line)) return "gitfile";
+  // A gitfile git cannot follow: "not a git repository: (null)" before 2.56, its own words since.
+  if (/^not a git repository: /i.test(line) || line.startsWith("gitfile does not point to a valid repository: ")) return "gitfile";
   if (line.startsWith("this operation must be run in a work tree") || line.startsWith("cannot use bare repository")) return "bare";
   if (line.startsWith("invalid gitfile format: ") || line.startsWith("Expected git repo version") || line.startsWith("unknown repository extension")
     || line.startsWith("detected dubious ownership in repository") || line.startsWith("unsafe repository (")

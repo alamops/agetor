@@ -11,6 +11,7 @@
  *     a .git linked to nothing                      both: the same words
  *   .git or its HEAD not readable (also by macOS)   both: the same words, so only the files tell the two apart
  *   a gitfile to nothing, or to no repository       both: not a git repository: (null)
+ *                                                   (2.56 on: gitfile does not point to a valid repository: <path>)
  *   a gitfile to a repository that is not readable  both: the same words
  *   junk in a gitfile                               both: invalid gitfile format: <file>
  *   a broken config                                 both: bad config line 1 in file .git/config
@@ -145,7 +146,7 @@ describe.skipIf(IS_WINDOWS)("the real git", () => {
 });
 
 describe.skipIf(IS_WINDOWS)("a git that fails says nothing about a repository that is there", () => {
-  for (const how of ["refused", "generic", "null-gitfile", "hangs", "no-list", "no-top", "crashes", "no-tools"] as const) {
+  for (const how of ["refused", "generic", "null-gitfile", "invalid-gitfile", "hangs", "no-list", "no-top", "crashes", "no-tools"] as const) {
     test(how, async () => {
       const main = repo();
       const tree = worktree(main);

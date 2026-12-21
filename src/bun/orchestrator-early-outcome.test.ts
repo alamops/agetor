@@ -13,8 +13,8 @@ import type { Run, Task } from "../shared/types.ts";
 
 const FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER = "__agetor_fake_claude_limit_clean__";
 const FAKE_CLAUDE_API_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_api_limit__";
-/** The fake says everything within 10 ms of its launch. */
-const SLOW_READ_MS = 60;
+/** The fake says everything within 10 ms of its launch on an idle machine; a loaded CI runner has taken more than 60. */
+const SLOW_READ_MS = 150;
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-early-outcome-"));
 const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_DRIVER", "AGETOR_CODEX_BIN", "AGETOR_FAKE_CLAUDE_SESSION_DIED"] as const;
