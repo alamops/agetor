@@ -4,8 +4,12 @@
  * session's switch or sign-in does not reach another (F12).
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { ExtStackView, McpStatusRow } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
+import { discoveryFs } from "../discovery-fs.ts";
 import { makePropagate, type Propagate } from "./propagate.ts";
 import { changesUnderWay, whileChanging } from "./session.ts";
 import { ExtError, type ClaudeExtOp, type ExtChange, type ExtSession } from "./types.ts";
@@ -120,8 +124,11 @@ interface World {
   onMayEnable?: (s: FakeSession) => void;
   /** Each account's `.claude.json`. */
   accounts: Record<string, unknown>;
+  /** Every account there is, for the ones that share a folder. */
+  all: () => Promise<Harness[]>;
   now: number;
   p: Propagate;
+  deps: Parameters<typeof makePropagate>[0];
   /** A core that started again: a new instance over the same sessions. */
   restart(): void;
 }
@@ -129,8 +136,8 @@ interface World {
 /** A core whose sessions were all started by it, unless `seen: false`. */
 function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?: boolean } = {}): World {
   const w: World = {
-    sessions, stack: o.stack ?? null, told: [], refreshed: [], closed: [], stale: [], forgot: [], mayEnable: true, accounts: {}, now: 1_000_000_000,
-    p: undefined as never, restart: () => void (w.p = makePropagate(deps)),
+    sessions, stack: o.stack ?? null, told: [], refreshed: [], closed: [], stale: [], forgot: [], mayEnable: true, accounts: {}, all: async () => [], now: 1_000_000_000,
+    p: undefined as never, deps: undefined as never, restart: () => void (w.p = makePropagate(deps)),
   };
   const deps: Parameters<typeof makePropagate>[0] = {
     sessions: {
@@ -160,8 +167,10 @@ function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?:
     getHarness: async (id) => ({ id: id === "claude-code" ? "first" : id, kind: "claude-code" }) as Harness,
     stackView: async (id) => (w.stack?.members.includes(id) ? w.stack : null),
     readAccountJson: async (h) => w.accounts[h.id] ?? null,
+    listAccounts: () => w.all(),
     now: () => w.now,
   };
+  w.deps = deps;
   w.p = makePropagate(deps);
   if (o.seen !== false) {
     for (const s of sessions) if (s.taskId !== undefined && s.kind === "live") w.p.sessionLaunched(s.taskId);
@@ -245,6 +254,40 @@ describe("who takes a change (§3.11, §7.2)", () => {
     await until("it is switched", () => s.changes.includes("toggle srv false"));
   });
 
+  test("accounts that keep their configuration in one folder are told of each other's changes, in a stack or not (review 9, S20)", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "agetor-propagate-"));
+    try {
+      const home = (name: string): string => (mkdirSync(path.join(root, name), { recursive: true }), path.join(root, name));
+      symlinkSync(home("backup"), path.join(root, "link"));
+      const account = (id: string, folder: string, kind = "claude-code"): Harness => ({ id, kind, home: folder }) as Harness;
+      const all = [
+        account("first", home("first")), account("backup", home("backup")), account("twin", path.join(root, "link")),
+        account("elsewhere", home("elsewhere")), account("codex", home("backup"), "codex"),
+      ];
+      const told = async (on: string, change: ExtChange, list = async () => all): Promise<string[]> => {
+        const sessions = ["first", "backup", "twin", "elsewhere", "codex"].map((id) => new FakeSession(`t-${id}`, id));
+        for (const s of sessions) s.rows = [row("srv", "connected")];
+        const w = world(sessions, { stack: STACK });
+        w.all = list;
+        w.accounts = { first: SWITCHED_OFF, backup: SWITCHED_OFF, twin: SWITCHED_OFF };
+        await w.p.afterChange(on, change);
+        await until("told", () => w.told.includes(on));
+        await until("every session is done", () => sessions.every((s) => s.changes.length === 0 || w.refreshed.includes(s.taskId!)));
+        return sessions.filter((s) => s.changes.length > 0).map((s) => s.harnessId);
+      };
+      expect(await told("first", CONFIG)).toEqual(["first", "backup", "twin"]);
+      expect(await told("twin", CONFIG)).toEqual(["backup", "twin"]);
+      expect(await told("backup", { kind: "config", own: true })).toEqual(["backup", "twin"]);
+      expect(await told("backup", { kind: "auth", name: "srv" })).toEqual(["backup", "twin"]);
+      expect(await told("first", { kind: "toggle", name: "srv", enabled: false, key: "/repo" })).toEqual(["first", "backup", "twin"]);
+      expect(await told("elsewhere", CONFIG)).toEqual(["elsewhere"]);
+      // The accounts cannot be listed: the change still reaches the stack.
+      expect(await told("first", CONFIG, async () => { throw new Error("database is restarting"); })).toEqual(["first", "backup"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("when the stack cannot be read, every session looks, and the change is not lost", async () => {
     const a = new FakeSession("a", "first");
     const b = new FakeSession("b", "backup");
@@ -255,6 +298,7 @@ describe("who takes a change (§3.11, §7.2)", () => {
       notices: { changed: (id) => void w.told.push(id), refresh: async () => {} },
       getHarness: async (id) => ({ id }) as Harness,
       stackView: async () => { throw new Error("database is restarting"); },
+      listAccounts: async () => [],
     });
     p.sessionLaunched("a");
     p.sessionLaunched("b");
@@ -567,6 +611,8 @@ describe("switches and sign-ins from another session", () => {
     for (const s of [first, backup]) s.rows = [row("srv", "disabled")];
     const w = world([first, backup], { stack: STACK });
     const on: ExtChange = { kind: "toggle", name: "srv", enabled: true, key: "/repo" };
+    // A server that is on by default: switching it on takes it off the first account's list and names it nowhere.
+    w.accounts.first = { projects: { "/repo": { disabledMcpServers: [] } } };
     const takes = async (backupJson: unknown): Promise<boolean> => {
       w.accounts.backup = backupJson;
       for (const s of [first, backup]) s.log = [];
@@ -583,6 +629,36 @@ describe("switches and sign-ins from another session", () => {
     expect(await takes({ projects: { "/other": { disabledMcpServers: [] }, "/repo": { disabledMcpServers: ["srv", "x"] } } })).toBe(false);
     expect(await takes({ projects: { "/repo": { disabledMcpServers: ["x"] } } })).toBe(true);
     expect(await takes({ projects: { "/repo": { disabledMcpServers: ["srv"], enabledMcpServers: ["srv"] } } })).toBe(true);
+    expect(await takes({ projects: {} })).toBe(true);
+
+    // Off by default: the first account's file has to name it as on, so a file that does not name it has it off (review 9, S11).
+    w.accounts.first = { projects: { "/repo": { enabledMcpServers: ["srv"] } } };
+    expect(await takes({ projects: { "/repo": { enabledMcpServers: ["x"] } } })).toBe(false);
+    expect(await takes({ projects: {} })).toBe(false);
+    expect(await takes({ projects: { "/repo": { enabledMcpServers: ["srv"] } } })).toBe(true);
+    // Which of the two it is cannot be told.
+    delete w.accounts.first;
+    expect(await takes({ projects: {} })).toBe(false);
+  });
+
+  test("a backup's file is read as it is now, not as an earlier read had it", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "agetor-propagate-"));
+    // What a read that timed out answers: the value of the last one that did not.
+    const stale = spyOn(discoveryFs(), "readJsonCached").mockImplementation(async () => ({ projects: { "/repo": { enabledMcpServers: ["srv"] } } }));
+    try {
+      writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ projects: { "/repo": { disabledMcpServers: ["srv"] } } }));
+      const backup = new FakeSession("t-backup", "backup");
+      backup.rows = [row("srv", "disabled")];
+      const w = world([backup], { stack: STACK });
+      const p = makePropagate({ ...w.deps, getHarness: async (id) => ({ id, kind: "claude-code", home }) as Harness, readAccountJson: undefined });
+      p.sessionLaunched("t-backup");
+      await p.afterChange("first", { kind: "toggle", name: "srv", enabled: true, key: "/repo" });
+      await until("told", () => w.told.includes("first"));
+      expect(backup.changes).toEqual([]);
+    } finally {
+      stale.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("a switch off reaches another account of the stack only when that account holds it off (R8-T1)", async () => {

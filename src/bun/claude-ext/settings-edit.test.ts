@@ -1051,6 +1051,27 @@ describe.skipIf(WIN)("git's exclude file", () => {
     });
   }
 
+  for (const on of MODES) {
+    test(`S2: an info folder that is a link is left alone: no file outside the repository is read or written (disclaim ${on ? "on" : "off"})`, async () => {
+      git(project, "init", "-q");
+      const outside = path.join(dir, "outside-info");
+      for (const has of [true, false]) {
+        rmSync(path.dirname(exclude()), { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
+        mkdirSync(outside);
+        if (has) writeFileSync(path.join(outside, "exclude"), "*.log\n");
+        symlinkSync(outside, path.dirname(exclude()));
+        disclaim(on);
+        const { backupId, changed } = await editor().edit(target("local"), ALLOW("Read"));
+        expect(changed).toBe(true);
+        expect(readdirSync(outside)).toEqual(has ? ["exclude"] : []);
+        if (has) expect(text(path.join(outside, "exclude"))).toBe("*.log\n");
+        await editor().undo(backupId!);
+        disclaim(false);
+      }
+    });
+  }
+
   test("an exclude file that cannot be read does not fail the edit", async () => {
     git(project, "init", "-q");
     rmSync(exclude(), { force: true });

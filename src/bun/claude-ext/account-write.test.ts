@@ -166,7 +166,10 @@ describe("withAccountWrite", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       expect(await w.write("first", async () => "stored")).toBe("stored");
-      expect(warn.mock.calls.flat().join(" ")).toContain("disk full");
+      // The kind of error is logged, not its text, which can quote a file.
+      const said = warn.mock.calls.flat().join(" ");
+      expect(said).toContain("copying a change to the other accounts of a stack failed: Error");
+      expect(said).not.toContain("disk full");
     } finally {
       warn.mockRestore();
     }
@@ -189,6 +192,64 @@ describe("withAccountWrite", () => {
     gate.resolve();
     await Promise.all([one, two]);
     expect(w.log.indexOf("two")).toBeGreaterThan(w.log.indexOf("one done"));
+  });
+
+  test("S9: a change waits for the copy of the one before it, so each copy brings its own change alone, in the order they were made", async () => {
+    const order: string[] = [];
+    let n = 0;
+    const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const reached = Promise.withResolvers<void>();
+    const write = makeAccountWrite({
+      getHarness: async (id) => harness(id),
+      stackOf: async (id) => (id === "other" ? null : stackOf(["first", "backup"])),
+      withLock: (id, fn) => withAccountConfigLock(`test:${id}`, fn),
+      mirror: async () => {
+        const mine = n++;
+        order.push(`copy ${mine} begins`);
+        reached.resolve();
+        await holds[mine]!.promise;
+        order.push(`copy ${mine} ends`);
+        return { copied: [], warnings: [] };
+      },
+      replacements: async () => [],
+    });
+    const one = write("first", async () => void order.push("change 0"));
+    await reached.promise;
+    const two = write("backup", async () => void order.push("change 1"));
+    // Another account's change is not held up: the second one had its chance to run.
+    await write("other", async () => {});
+    expect(order).toEqual(["change 0", "copy 0 begins"]);
+    for (const hold of holds) hold.resolve();
+    await Promise.all([one, two]);
+    expect(order).toEqual(["change 0", "copy 0 begins", "copy 0 ends", "change 1", "copy 1 begins", "copy 1 ends"]);
+  });
+
+  test("S9: a change that failed does not hold up the next one", async () => {
+    const w = setup(stackOf(["first", "backup"]));
+    const failed = w.write("first", async () => { throw new Error("refused"); }).catch((e: Error) => e.message);
+    expect(await w.write("backup", async () => "next")).toBe("next");
+    expect(await failed).toBe("refused");
+  });
+
+  test("N6: what is logged of a failed copy or gate names the kind of error, not its text", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const secret = "sk-ant-THESECRET";
+      const failing = Object.assign(new Error(`cannot parse ${secret}`), { code: "EACCES" });
+      const deps = {
+        getHarness: async (id: string) => harness(id),
+        stackOf: async () => stackOf(["first", "backup"]),
+        withLock: <T>(id: string, fn: () => Promise<T>) => withAccountConfigLock(`test:${id}`, fn),
+      };
+      await makeAccountWrite({ ...deps, replacements: async () => [], mirror: async () => { throw failing; } })("first", async () => {});
+      await makeAccountWrite({ ...deps, replacements: async () => [], mirror: async () => ({ copied: [], warnings: [`backup: settings.json: Unexpected token ${secret}`] }) })("first", async () => {});
+      await makeAccountWrite({ ...deps, replacements: async () => { throw failing; }, mirror: async () => ({ copied: [], warnings: [] }) })("first", async () => {}).catch(() => {});
+      const said = warn.mock.calls.flat().join("\n");
+      expect(said).toContain("EACCES");
+      expect(said).not.toContain(secret);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a stack reordered while the change waited: the new first account is written, under its own lock", async () => {
@@ -664,7 +725,7 @@ describe("what the copy would replace", () => {
       replacements: async () => [],
     });
     const done = await write.withCopy("first", async () => "made", { touched: ["settings.json", "plugins/cache"], giveBack });
-    expect(given).toEqual([{ only: ["settings.json", "plugins/cache"], giveBack }]);
+    expect(given).toEqual([{ only: ["settings.json", "plugins/cache"], giveBack, around: expect.any(Function) }]);
     expect(done).toEqual({
       // Its own switch of one plugin does not take the change itself from an account.
       result: "made", copied: false, stacked: true, replaced, reached: ["third"],

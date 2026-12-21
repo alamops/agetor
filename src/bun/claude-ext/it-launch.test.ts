@@ -865,8 +865,11 @@ describe.skipIf(WINDOWS_SKIP)("a file that changes under a running session", () 
 
     const reconnects = spyOn(getClaudeExt().approvals, "guardedReconnect");
     try {
+      // The address is not handed on to Claude, so nobody is signed in and no session is told of it.
       expect(await failed("POST /claude-ext/servers/:name/sign-in/callback", `task=${signing}`, { name: "alpha", body: { url: `http://localhost:41999/callback?code=c1&state=${state}` } })).toEqual([409, "ext-changed"]);
-      // The other session is told of the sign-in, and what it does with it is refused too.
+      expect(reconnects).not.toHaveBeenCalled();
+      // A session that is told of a sign-in, one that ended right before the definition changed, is refused too.
+      await getClaudeExt().propagate.afterChange(a.id, { kind: "auth", name: "alpha" });
       const told = () => reconnects.mock.calls.findIndex(([s]) => s.taskId === other);
       await until(async () => told() >= 0, 20_000, "the other session to be told of the sign-in");
       const refusal = await (reconnects.mock.results[told()]!.value as Promise<void>).then(() => null, (e: unknown) => e);

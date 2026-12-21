@@ -84,22 +84,32 @@ export async function claudeAccountFolders(): Promise<string[]> {
   return [path.join(home, ".claude"), ...accounts.map((h) => claudeConfigDirFor(h))];
 }
 
-/** The real path of `p`; for a part that is not there yet, the real path of what is there with the rest of `p` after it. */
-function plannedRealpath(p: string): string {
+/**
+ * The real path of `p`; for a part that is not there yet, the real path of what is there with the rest of `p` after it. It asks
+ * the file system in this process, so only for a folder Agetor itself knows (an account's configured one): a path read from a
+ * file an agent can write goes through {@link recordedFolderKey}, or it could point the core at a folder macOS protects.
+ */
+export function realFolderPath(p: string): string {
   const abs = path.resolve(p);
   try {
     return realpathSync.native(abs);
   } catch {
     const parent = path.dirname(abs);
-    return parent === abs ? abs : path.join(plannedRealpath(parent), path.basename(abs));
+    return parent === abs ? abs : path.join(realFolderPath(parent), path.basename(abs));
   }
 }
 
 /** macOS and Windows folders are case-blind by default: one folder can be spelled two ways. */
 const sameFolderKey = (p: string): string => (IS_MAC || IS_WINDOWS ? p.toLowerCase() : p);
 
-/** What two spellings of one folder have in common: its real path, case-folded where folders are case-blind. */
-export const folderKeyOf = (dir: string): string => sameFolderKey(plannedRealpath(dir));
+/** What two spellings of one folder have in common: its real path, case-folded where folders are case-blind. As {@link realFolderPath}, for a folder Agetor knows. */
+export const folderKeyOf = (dir: string): string => sameFolderKey(realFolderPath(dir));
+
+/**
+ * The key of a folder a backup or a journal file names, from its text alone: nothing is looked up. Records keep an account's
+ * folder by its real path, so this equals {@link folderKeyOf} of any spelling of that folder.
+ */
+export const recordedFolderKey = (p: string): string => sameFolderKey(path.resolve(p));
 
 /**
  * Whether `<folder>/.claude` is where a Claude account keeps its own settings (`accounts`, from `claudeAccountFolders`): a task in
@@ -113,7 +123,7 @@ export async function isAccountSettingsFolder(folder: string, accounts: readonly
   const parent = real === null ? await taskDirRealpath(dir) : null;
   if (real === null && parent === null) return null;
   const own = sameFolderKey(real ?? path.join(parent!, ".claude"));
-  return accounts.some((a) => sameFolderKey(plannedRealpath(a)) === own);
+  return accounts.some((a) => folderKeyOf(a) === own);
 }
 
 /** For a project's file about to be changed: refuses one in an account's own settings folder, and one that could not be told. */
@@ -423,7 +433,10 @@ export async function excludeLocalSettings(folder: string): Promise<void> {
     if (!path.isAbsolute(gitDir)) return;
     const file = path.join(gitDir, "info", "exclude");
     await withSettingsPathLock(file, async () => {
-      if ((await taskDirIsSymlink(file)) !== false) throw new Error("the exclude file is, or may be, a symbolic link");
+      // The folder too: through a linked `info` the file itself is a plain one, somewhere else.
+      for (const at of [path.dirname(file), file]) {
+        if ((await taskDirIsSymlink(at)) !== false) throw new Error("the exclude file or its folder is, or may be, a symbolic link");
+      }
       const read = await readTaskDirFile(file, EXCLUDE_MAX_BYTES);
       if (read.kind === "error") throw new Error(read.message);
       const text = read.kind === "ok" ? read.text : "";
@@ -443,6 +456,8 @@ export async function excludeLocalSettings(folder: string): Promise<void> {
 export interface SettingsBackup {
   target: SettingsTarget;
   path: string;
+  /** For an account's own file: the real path of its folder as it was then, so that a removal compares it by its text (`recordedFolderKey`). */
+  folder?: string;
   /** The text before the edit; null when the edit created the file. */
   before: string | null;
   /** `textHash` of what the edit wrote. */
@@ -508,7 +523,9 @@ export async function saveBackup(dataDir: string, backup: SettingsBackup): Promi
   const times = plain ? backupTimes(dir) : [];
   // Later than every other one, also when the clock went back or two edits share a millisecond.
   const time = Math.max(Date.now(), (times.at(-1) ?? 0) + 1);
-  await atomicWriteFile(path.join(dir, `${time}.json`), JSON.stringify(backup), { root: dataDir });
+  // An account's file is in a folder Agetor knows, so its real path is asked for here and never of a record.
+  const record = "folder" in backup.target ? backup : { ...backup, folder: realFolderPath(path.dirname(backup.path)) };
+  await atomicWriteFile(path.join(dir, `${time}.json`), JSON.stringify(record), { root: dataDir });
   chmodSync(base, 0o700);
   chmodSync(dir, 0o700);
   for (const old of [...times, time].slice(0, -BACKUPS_KEPT)) unlinkSync(path.join(dir, `${old}.json`));
@@ -546,6 +563,7 @@ function readBackup(file: string, hash: string): SettingsBackup | null {
 function isBackup(b: SettingsBackup): boolean {
   const t = b.target as { kind?: unknown; harnessId?: unknown; folder?: unknown } | null | undefined;
   if (typeof b.path !== "string" || typeof b.wrote !== "string" || !(b.before === null || typeof b.before === "string")) return false;
+  if (b.folder !== undefined && !((t?.kind === "user" || t?.kind === "own") && typeof b.folder === "string")) return false;
   if (b.also !== undefined && !(typeof b.also === "string" && isProjectKind(t?.kind))) return false;
   if (b.own !== undefined && !(t?.kind === "user" && typeof b.own?.harnessId === "string" && typeof b.own.name === "string")) return false;
   if (b.replaced !== undefined && !(t?.kind === "user" && Array.isArray(b.replaced) && b.replaced.every(isReplaced))) return false;
@@ -588,7 +606,8 @@ export async function dropBackupsOfRemovedAccounts(dataDir: string): Promise<voi
   if (!isPlainDirBelow(dataDir, base)) return;
   const all = await harnesses.list();
   const ids = new Set(all.map((h) => h.id));
-  const inUse = new Set((await claudeAccountFolders()).map(folderKeyOf));
+  // Both spellings of each account's folder; a record's folder is compared by its text only, for an agent can write a record.
+  const inUse = new Set((await claudeAccountFolders()).flatMap((dir) => [folderKeyOf(dir), recordedFolderKey(dir)]));
   for (const hash of readdirSync(base)) {
     // One settings file's originals at a time: the core has other work to do in between.
     await new Promise((next) => setImmediate(next));
@@ -596,7 +615,8 @@ export async function dropBackupsOfRemovedAccounts(dataDir: string): Promise<voi
     if (!isPlainDirBelow(dataDir, dir)) continue;
     const saved = backupTimes(dir).map((time) => path.join(dir, `${time}.json`)).map((file) => ({ file, backup: readBackup(file, hash) }));
     const known = saved.flatMap(({ backup }) => (backup ? [backup] : []));
-    const left = known.some(({ target, path: of }) => "folder" in target || ids.has(target.harnessId) || inUse.has(folderKeyOf(path.dirname(of))));
+    const left = known.some(({ target, path: of, folder }) => "folder" in target || ids.has(target.harnessId)
+      || [path.dirname(of), folder].some((at) => at !== undefined && inUse.has(recordedFolderKey(at))));
     if (known.length === 0 || left) continue;
     for (const { file } of saved) {
       try {

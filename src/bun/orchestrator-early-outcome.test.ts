@@ -17,9 +17,9 @@ const FAKE_CLAUDE_API_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_api_limit__";
 const SLOW_READ_MS = 60;
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-early-outcome-"));
-process.env.AGETOR_DATA_DIR = DATA_DIR;
-const ENV_KEYS = ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_DRIVER", "AGETOR_CODEX_BIN", "AGETOR_FAKE_CLAUDE_SESSION_DIED"] as const;
+const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_DRIVER", "AGETOR_CODEX_BIN", "AGETOR_FAKE_CLAUDE_SESSION_DIED"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_DRIVER = "fake";
@@ -29,7 +29,7 @@ let db: typeof import("./db.ts");
 let dbRpc: typeof import("./db-rpc.ts");
 let orch: typeof import("./orchestrator.ts");
 let stacks: typeof import("./harness-stacks.ts");
-let restoreHarnesses: () => void;
+let restoreHarnesses: (() => void) | undefined;
 let undo: (() => void)[] = [];
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
@@ -45,9 +45,12 @@ afterEach(() => {
   undo = [];
 });
 
-if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
-  (await import("./harness-failover.ts")).stopAllAutoRetryTimers();
-  restoreHarnesses();
+// On Windows too, where nothing above ran: the variables were set when this file was loaded.
+afterAll(async () => {
+  if (!AGETOR_WINDOWS_SKIP) {
+    (await import("./harness-failover.ts")).stopAllAutoRetryTimers();
+    restoreHarnesses?.();
+  }
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -211,6 +214,38 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what an agent says about its turn before i
     expect((await settled(task.id, 2)).map((r) => [r.agent, r.status])).toEqual([[first, "failed"], [backup, "succeeded"]]);
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
+
+  test("what a run that never registers said is not kept: one stopped or deleted before it registered, one that spoke after its end", async () => {
+    const told = `no tools ${FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER}`;
+    const stopped = makeTask(account(), told);
+    slowReadsFrom(stopped.id, (runId) => orch.cancelRun(runId).then(() => {}));
+    expect(await orch.startTask(stopped.id)).toHaveProperty("runId");
+    expect((await settled(stopped.id, 1)).map((r) => r.status)).toEqual(["cancelled"]);
+    expect(await orch.__heldOutcomeRunsForTest()).toEqual([]);
+
+    // A line that comes after its run settled, and one of a run whose task is gone.
+    const late = makeTask(account(), "work");
+    expect(await orch.startTask(late.id)).toHaveProperty("runId");
+    const [run] = await settled(late.id, 1);
+    const limit = `harness-limit: ${JSON.stringify({ kind: "usage", source: "test" })}`;
+    await orch.__dispatchChunkForTest(run!.id, late.id, "claude-code", "status", limit);
+    await orch.__dispatchChunkForTest(randomUUID(), randomUUID(), "claude-code", "status", limit).catch(() => {});
+    expect(await orch.__heldOutcomeRunsForTest()).toEqual([]);
+  }, 15_000);
+
+  test("however many runs wait to register at once, none loses what its agent said", async () => {
+    const held: string[] = [];
+    for (let i = 0; i < 80; i++) {
+      const task = makeTask("claude-code", "work");
+      const id = randomUUID();
+      db.runs.insert({ id, taskId: task.id, agent: "claude-code", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null, tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, fxSessionId: null, antigravitySessionId: null } as never);
+      await orch.__dispatchChunkForTest(id, task.id, "claude-code", "status", "session ended: it died");
+      held.push(id);
+    }
+    expect((await orch.__heldOutcomeRunsForTest()).sort()).toEqual([...held].sort());
+    for (const id of held) db.runs.update(id, { status: "failed", endedAt: Date.now() });
+    expect(await orch.__heldOutcomeRunsForTest()).toEqual([]);
+  }, 30_000);
 
   test("a turn that says nothing of the kind is a success, and the next run of the task starts with nothing held against it", async () => {
     const task = makeTask(account(), "work");

@@ -6,7 +6,7 @@
  * Changes go out with `broadcastAppEvent` only. The phone's gateway listens to the global events and must not see these.
  */
 
-import type { CapabilitiesResult, ExtStackView, McpStatusRow, Overview, PendingServer, RestartReason } from "../../shared/claude-ext.ts";
+import type { CapabilitiesResult, McpStatusRow, Overview, PendingServer, RestartReason } from "../../shared/claude-ext.ts";
 import { PIPELINE_MCP_SERVER_NAME } from "../../shared/pipeline.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import type { ClaudeSeenServer } from "../db-core/ops/claude-ext.ts";
@@ -38,7 +38,6 @@ export interface NoticesDeps {
   getTask(taskId: string): Promise<Task | null | undefined>;
   /** `harnesses.getByIdOrKind`. */
   getHarness(id: string): Promise<Harness | null | undefined>;
-  stackView(harnessId: string): Promise<ExtStackView | null>;
   /** `propagate.ts`, which needs this module too: call it through a closure. */
   waitingChanges(taskId: string): number;
   /** `launch-hold.ts`. */
@@ -67,6 +66,9 @@ interface SessionFacts {
   cancelFirstLook: (() => void) | null;
   /** The last status anyone read; null until the first. */
   rows: StatusRow[] | null;
+  /** How many reads of the status were begun, and which of them `rows` are from: one begun earlier can answer later. */
+  begun: number;
+  noted: number;
   /** It was read before the servers had their time to connect. */
   early: boolean;
   /** Where `rows` come from: the source repository, "" outside one; null while git could not say. */
@@ -83,7 +85,7 @@ interface SessionFacts {
 }
 
 const noFacts = (): SessionFacts => ({
-  launchedAt: null, cancelFirstLook: null, rows: null, early: false, scopeKey: "", caps: null, cwd: null, pending: [], shown: new Set(), restart: new Set(), violations: new Set(),
+  launchedAt: null, cancelFirstLook: null, rows: null, begun: 0, noted: 0, early: false, scopeKey: "", caps: null, cwd: null, pending: [], shown: new Set(), restart: new Set(), violations: new Set(),
 });
 
 /**
@@ -221,13 +223,7 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     }
     const f = facts.get(taskId) ?? (live ? factsOf(taskId) : noFacts());
     if (live) f.cwd = live.cwd;
-    const [caps, stack] = await Promise.all([
-      live ? capabilitiesOf(live, f) : null,
-      deps.stackView(harnessId).catch((e: unknown) => {
-        warn("could not read the stack of an account", e);
-        return null;
-      }),
-    ]);
+    const caps = live ? await capabilitiesOf(live, f) : null;
     const base: Overview = {
       session: live ? "live" : "none",
       supported: caps !== "unsupported",
@@ -240,7 +236,6 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
       strict: null,
       holdOff: deps.holdSwitchedOff(),
       violations: [],
-      stack,
     };
     // It started every server and cannot say so; the manager offers "Restart session" and nothing else.
     if (caps === "unsupported") return base;
@@ -345,12 +340,14 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     for (const r of loaded) if (held.has(r.name)) f.violations.add(r.name);
   }
 
-  async function note(s: ExtSession, rows: McpStatusRow[], f: SessionFacts | null): Promise<void> {
+  /** `nr`: which read of the task's status these rows are the answer of. */
+  async function note(s: ExtSession, rows: McpStatusRow[], f: SessionFacts | null, nr = 0): Promise<void> {
     const parts: [string, Promise<unknown>][] = [["recording connected servers", recordSeen(s, rows)]];
     // A helper session says nothing about the task's own one, and speaks for the task only while that one is not running.
     let read: StatusRow[] | null = null;
     if (f && (s.kind === "live" || liveOf(s.taskId!) === undefined)) {
       f.rows = read = rows.map(({ name, status, scope }) => ({ name, status, scope }));
+      f.noted = nr;
       f.early = f.launchedAt !== null && now() - f.launchedAt < FIRST_LOOK_MS;
       f.scopeKey = s.repoKey ?? (s.repoUnknown === true ? null : "");
     }
@@ -372,12 +369,14 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     });
   }
 
-  async function noteStatus(s: ExtSession, all: McpStatusRow[]): Promise<void> {
+  /** `nr`: the read `all` is the answer of, when the caller counted it; else it is taken for the newest one. */
+  async function noteRead(s: ExtSession, all: McpStatusRow[], nr?: number): Promise<void> {
     // Agetor gives a pipeline step this server itself; it is not the user's to see, sign in to or restart.
     // A server of the user's that happens to have its name has another scope.
     const rows = all.filter((r) => r.name !== PIPELINE_MCP_SERVER_NAME || (r.scope !== undefined && r.scope !== "dynamic"));
     if (s.taskId === undefined) return note(s, rows, null);
-    await note(s, rows, factsOf(s.taskId));
+    const f = factsOf(s.taskId);
+    await note(s, rows, f, nr ?? (f.begun += 1));
     changed(s.harnessId, s.taskId);
   }
 
@@ -385,6 +384,7 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     const s = liveOf(taskId);
     if (!s) return;
     const f = factsOf(taskId);
+    const nr = (f.begun += 1);
     let rows: McpStatusRow[] | null = null;
     try {
       rows = await s.call<McpStatusRow[]>("status", undefined, { timeoutMs: CALL_TIMEOUT_MS });
@@ -393,13 +393,14 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
     }
     // Launched again while this was asked: the answer is about the process before.
     if (facts.get(taskId) !== f) return;
-    if (rows) await noteStatus(s, rows);
+    // A read begun after this one has answered already: what this one says is from before it.
+    if (rows && nr > f.noted) await noteRead(s, rows, nr);
     else changed(s.harnessId, taskId);
   }
 
   return {
     overview,
-    noteStatus,
+    noteStatus: (s, rows) => noteRead(s, rows),
     changed,
     refresh,
 
@@ -418,7 +419,7 @@ export function makeNotices(deps: NoticesDeps): NoticesService {
       facts.set(taskId, f);
       f.cancelFirstLook = schedule(() => {
         f.cancelFirstLook = null;
-        void refresh(taskId);
+        void refresh(taskId).catch((e: unknown) => warn("could not read a session's status", e));
       }, FIRST_LOOK_MS);
     },
 

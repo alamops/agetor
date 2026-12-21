@@ -59,6 +59,8 @@ export interface Account {
   startSignIn(scope: ExtScope): Promise<AccountSignInResponse>;
   /** The code of `manualUrl`. Answers when Claude has taken it; whether the sign-in worked shows in `get`. */
   submitCode(scope: ExtScope, request: AccountSignInCodeRequest): Promise<void>;
+  /** The account was removed from Agetor: its sign-in is no open work any more, and nothing is kept or told of it. */
+  forgetHarness(harnessId: string): void;
 }
 
 interface SignIn {
@@ -137,6 +139,8 @@ export function makeAccount(deps: AccountDeps): Account {
   const retired = new Map<string, number>();
   /** The last difference between the files and a child that was acted on. It can be there for good: an API key has no address. */
   const settledDifference = new Map<string, string>();
+  /** How often an account of this id was removed: a sign-in that was starting or open then is recorded nowhere. */
+  const removals = new Map<string, number>();
 
   /** A child goes on reporting the account it was started with. It may hold a server's sign-in, so it is not closed from here. */
   function retireChildren(harnessId: string): void {
@@ -242,6 +246,7 @@ export function makeAccount(deps: AccountDeps): Account {
 
   /** Waits for the end of one sign-in and records it. */
   async function watch(harnessId: string, signIn: SignIn): Promise<void> {
+    const removed = removals.get(harnessId);
     let error: string | null = null;
     let expired = false;
     try {
@@ -257,6 +262,7 @@ export function makeAccount(deps: AccountDeps): Account {
 
     // A start under way ends this sign-in inside Claude, and only its answer says whether it took over.
     for (let start = starting.get(harnessId); start; start = starting.get(harnessId)) await start.catch(() => {});
+    if (removals.get(harnessId) !== removed) return;
     const current = signIns.get(harnessId) === signIn;
     if (current) {
       signIn.state = signedIn ? "done" : "failed";
@@ -278,10 +284,12 @@ export function makeAccount(deps: AccountDeps): Account {
   }
 
   async function begin(harnessId: string): Promise<AccountSignInResponse> {
+    const removed = removals.get(harnessId);
     const session = await sessions.accountChild(harnessId);
     const answer = await session.call<ClaudeExtOpResult<"login-start">>("login-start", undefined, { timeoutMs: CALL_TIMEOUT_MS }).catch((err: unknown) => {
       throw signInError(err);
     });
+    if (removals.get(harnessId) !== removed) throw new ExtError("not-found", "That account no longer exists");
     const automaticUrl = webAddress(answer?.automaticUrl);
     const manualUrl = webAddress(answer?.manualUrl);
     if (automaticUrl === null || manualUrl === null) throw new ExtError("ext-claude-failed", "Claude Code gave no sign-in address");
@@ -323,7 +331,9 @@ export function makeAccount(deps: AccountDeps): Account {
       const { id } = await harnessFor(scope);
       const underWay = starting.get(id);
       if (underWay) return underWay;
-      const start = begin(id).finally(() => starting.delete(id));
+      const start = begin(id).finally(() => {
+        if (starting.get(id) === start) starting.delete(id);
+      });
       starting.set(id, start);
       return start;
     },
@@ -336,6 +346,15 @@ export function makeAccount(deps: AccountDeps): Account {
       await signIn.session.call("login-code", { code, state }, { timeoutMs: CALL_TIMEOUT_MS }).catch((err: unknown) => {
         throw signInError(err, [code, state]);
       });
+    },
+
+    forgetHarness(harnessId) {
+      removals.set(harnessId, (removals.get(harnessId) ?? 0) + 1);
+      const signIn = signIns.get(harnessId);
+      signIns.delete(harnessId);
+      starting.delete(harnessId);
+      settledDifference.delete(harnessId);
+      if (signIn?.state === "open") sessions.holdOpen(signIn.session, 0, "account");
     },
   };
 }

@@ -4269,20 +4269,45 @@ async function runChunksSettled(runId: string): Promise<void> {
  * error, the death of its session), in order. Something is awaited between the launch and the registration (a start reads the task
  * again), and only a Claude host launched or attached for the run waits for it (`beginSdkAgent`): any other agent that fails at
  * once says so meanwhile. Without a handle to mark, its turn would be settled as a success, or as a plain failure with no account
- * switch and no blocked card. {@link registerActiveRun} takes the entry.
+ * switch and no blocked card. {@link registerActiveRun} takes the entry; {@link dropOverOutcomes} drops the ones nobody will take.
  */
-const outcomesBeforeRegistration = new Map<string, ((handle: ActiveRun) => void)[]>();
-/** Nobody takes the entry of a run that never registers (stopped or deleted in that window) or that has settled already: the oldest go first. */
-const OUTCOMES_BEFORE_REGISTRATION_MAX = 64;
+const outcomesBeforeRegistration = new Map<string, { taskId: string; applies: ((handle: ActiveRun) => void)[] }>();
 
-function holdOutcome(runId: string, apply: (handle: ActiveRun) => void): void {
+function holdOutcome(runId: string, taskId: string, apply: (handle: ActiveRun) => void): void {
   const held = outcomesBeforeRegistration.get(runId);
-  if (held) return void held.push(apply);
-  for (const oldest of outcomesBeforeRegistration.keys()) {
-    if (outcomesBeforeRegistration.size < OUTCOMES_BEFORE_REGISTRATION_MAX) break;
-    outcomesBeforeRegistration.delete(oldest);
-  }
-  outcomesBeforeRegistration.set(runId, [apply]);
+  if (held) return void held.applies.push(apply);
+  outcomesBeforeRegistration.set(runId, { taskId, applies: [apply] });
+  void dropOverOutcomes();
+}
+
+/**
+ * Whether a run will never register: it ended before it could (its launch failed, or it was stopped, archived, replaced or
+ * deleted in that window), or it had settled when its last chunk came. Whatever ends a run writes its row, so the row says it,
+ * whichever way it ended. A continuation's row is written after its first chunks: with no row, its task decides.
+ */
+async function neverRegisters(runId: string, taskId: string): Promise<boolean> {
+  const run = await runs.get(runId);
+  if (run) return run.status !== "running";
+  const task = await tasks.get(taskId);
+  return !task || task.archivedAt != null;
+}
+
+/**
+ * Drops the held outcomes of runs that will never register. Asked whenever one more is held and whenever a run registers, so
+ * what is kept is what live runs wait for, and never cut down to a number: that would drop a limit of a run about to register.
+ * A run that cannot be looked up now keeps its entry.
+ */
+async function dropOverOutcomes(): Promise<void> {
+  await Promise.all([...outcomesBeforeRegistration].map(async ([runId, held]) => {
+    const over = await neverRegisters(runId, held.taskId).catch(() => false);
+    if (over && outcomesBeforeRegistration.get(runId) === held) outcomesBeforeRegistration.delete(runId);
+  }));
+}
+
+/** Test seam: the runs whose outcome is held, once those that will never register are dropped. */
+export async function __heldOutcomeRunsForTest(): Promise<string[]> {
+  await dropOverOutcomes();
+  return [...outcomesBeforeRegistration.keys()];
 }
 
 /** The status chunks that say how a turn ended, whatever the exit code: the ones a run's handle is marked by. */
@@ -4393,7 +4418,7 @@ function makeChunkHandlerInner(
     const handle = active.get(runId);
     const flipSessionDied = handle !== undefined && noteOutcome(handle, stream, data);
     if (!handle && isOutcomeChunk(stream, data)) {
-      holdOutcome(runId, (registered) => {
+      holdOutcome(runId, taskId, (registered) => {
         if (noteOutcome(registered, stream, data)) queueRunChunkWork(runId, blockForDeadSession);
       });
     }
@@ -4575,9 +4600,9 @@ function registerActiveRun(
   });
   trackOpencodeServerTurn(runId, taskId, task, agent);
   const held = outcomesBeforeRegistration.get(runId);
-  if (!held) return;
   outcomesBeforeRegistration.delete(runId);
-  for (const apply of held) apply(active.get(runId)!);
+  if (outcomesBeforeRegistration.size > 0) void dropOverOutcomes();
+  for (const apply of held?.applies ?? []) apply(active.get(runId)!);
 }
 
 /**

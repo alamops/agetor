@@ -171,7 +171,11 @@ describe.skipIf(WINDOWS_SKIP)("an account, through a real child", () => {
     const other = await edit("ext-a");
     const copies = (): string[] => readdirSync(path.join(DATA, SERVER_EDITS_DIR)).filter((f) => f.endsWith(".json"));
     db.run("DELETE FROM harnesses WHERE id = 'ext-gone'");
-    await claudeExtForgetHarness("ext-gone");
+    // Its open sign-ins end with it, a server's and the account's own (S12).
+    const ended: string[] = [];
+    const spies = (["servers", "account"] as const).map((part) => spyOn(ext[part], "forgetHarness").mockImplementation((id) => void ended.push(`${part} ${id}`)));
+    await claudeExtForgetHarness("ext-gone").finally(() => spies.forEach((s) => s.mockRestore()));
+    expect(ended).toEqual(["servers ext-gone", "account ext-gone"]);
     expect(claudePids().filter(pidAlive)).toEqual([]);
     expect(store.seen("ext-gone")).toEqual([]);
     expect(preferences.get(claudeExtCensusKey("ext-gone"))).toBeNull();
@@ -336,7 +340,7 @@ describe.skipIf(WINDOWS_SKIP)("a task", () => {
     writeFileSync(path.join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { "repo-tool": { command: "npx", args: ["tool"] } } }));
     const task = await taskOn("ext-t", folder);
     const scope = { task };
-    expect(await ext.notices.overview(task)).toMatchObject({ session: "none", supported: true, waitingChanges: 0, asks: [], stack: null });
+    expect(await ext.notices.overview(task)).toMatchObject({ session: "none", supported: true, waitingChanges: 0, asks: [] });
     expect(claudePids()).toEqual([]);
 
     // No version is given, so the account's own `claude` is asked for it.

@@ -636,6 +636,35 @@ describe("sign-in", () => {
     expect(r.signInError).toBeUndefined();
   });
 
+  test("S12: removing the account ends its open sign-in: no open work, no hold, and nobody is told of its end", async () => {
+    const s = setup({ live: [liveSession("t1", A)] });
+    await s.account.startSignIn({ harness: A });
+    await s.account.startSignIn({ harness: "other" });
+    s.account.forgetHarness("other");
+    expect(s.account.signInOpen()).toBe(true);
+    s.account.forgetHarness(A);
+    expect(s.account.signInOpen()).toBe(false);
+    expect([s.children[0]!.open.size, s.children[1]!.open.size]).toEqual([0, 0]);
+    // It is finished in the browser before its child is closed.
+    s.children[0]!.finishInBrowser();
+    await settle();
+    expect([s.restarts, s.changed, s.refreshed, s.stale]).toEqual([[], [], [], []]);
+    await refusal(s.account.submitCode({ harness: A }, { code: "code-0001#state-1" }), "not-found");
+  });
+
+  test("S12: a sign-in that was starting when its account was removed is not recorded, and holds nothing", async () => {
+    const s = setup();
+    const gate = Promise.withResolvers<void>();
+    (await s.deps.sessions.accountChild(A) as FakeChild).gate = gate.promise;
+    const start = s.account.startSignIn({ harness: A });
+    await settle();
+    s.account.forgetHarness(A);
+    expect(s.account.signInOpen()).toBe(false);
+    gate.resolve();
+    await refusal(start, "not-found");
+    expect([s.account.signInOpen(), s.holds]).toEqual([false, []]);
+  });
+
   test("two accounts sign in side by side", async () => {
     const t = setup();
     await t.account.startSignIn({ harness: A });

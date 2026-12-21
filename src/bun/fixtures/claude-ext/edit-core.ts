@@ -18,6 +18,10 @@ import type { Harness } from "../../../shared/types.ts";
 import { withAccountConfigLock } from "../../harness-mirror.ts";
 import { systemProcessTable, type ProcessTable } from "../../host/process-tree.ts";
 
+/** The answer is alone on stdout: the lock reads the accounts from the database, which says that it was opened. */
+const say = console.log.bind(console);
+console.log = console.info = console.error;
+
 const [home, ...steps] = process.argv.slice(2) as [string, ...string[]];
 const dataDir = process.env.AGETOR_DATA_DIR!;
 const known = process.env.EDIT_CORE_ACCOUNTS ? (JSON.parse(process.env.EDIT_CORE_ACCOUNTS) as { id: string; label: string; home: string }[]) : [{ id: "a", label: "A", home }];
@@ -81,7 +85,7 @@ if (steps[0] === "forget") {
     if (looking === 0) break;
     await Bun.sleep(10);
   }
-  console.log(JSON.stringify({ ok: true }));
+  say(JSON.stringify({ ok: true }));
   process.exit(0);
 }
 if (steps[0] === "recover") {
@@ -89,7 +93,7 @@ if (steps[0] === "recover") {
   const recovery = recoverServerEdits({ dataDir, cli, getHarness, accounts: async () => accounts, log: () => {}, commandWaitMs: 1_000 });
   if (steps.length === 0) {
     await recovery;
-    console.log(JSON.stringify({ ok: true }));
+    say(JSON.stringify({ ok: true }));
     process.exit(0);
   }
   await Bun.sleep(100);
@@ -101,5 +105,5 @@ const answer = steps[0] === "edit"
     : steps[0] === "list"
       ? servers.list({ harness: as }).then((r) => r.servers)
       : servers.remove({ harness: as }, "acme", "user", steps[1] === "own");
-console.log(JSON.stringify(await answer.catch((e: Error) => ({ failed: e.message }))));
+say(JSON.stringify(await answer.catch((e: Error) => ({ failed: e.message }))));
 process.exit(0);

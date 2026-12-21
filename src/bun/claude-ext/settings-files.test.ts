@@ -3,7 +3,7 @@
  * kind, with the platform and the owners injected where the machine cannot show them.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
@@ -21,7 +21,10 @@ process.env.GIT_CONFIG_GLOBAL = path.join(ROOT, "gitconfig-none");
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 mkdirSync(process.env.HOME, { recursive: true });
 
-const { settingsFoldersOf, realSettingsFoldersDeps, claudeAccountFolders, isAccountSettingsFolder, projectSettingsFile, settingsFileIo } = await import("./settings-files.ts");
+const {
+  settingsFoldersOf, realSettingsFoldersDeps, claudeAccountFolders, isAccountSettingsFolder, projectSettingsFile, settingsFileIo,
+  dropBackupsOfRemovedAccounts, folderKeyOf, loadBackup, realFolderPath, recordedFolderKey, saveBackup, textHash,
+} = await import("./settings-files.ts");
 const { makeConfigRead } = await import("./config-read.ts");
 type Deps = Parameters<typeof settingsFoldersOf>[2];
 
@@ -196,5 +199,56 @@ describe.skipIf(WIN)("a folder whose .claude is where an account keeps its setti
     Bun.spawnSync(["/bin/rmdir", gone]);
     expect(await codeOf(settingsFileIo.write(at, "{}\n"))).toBe("not-found");
     expect(existsSync(gone)).toBe(false);
+  });
+});
+
+describe.skipIf(WIN)("the originals of a removed account, by the folder a record names", () => {
+  const inUse = () => process.env.CLAUDE_CONFIG_DIR!;
+  const save = (harnessId: string, folder: string) =>
+    saveBackup(DATA_DIR, { target: { kind: "user", harnessId }, path: path.join(folder, "settings.json"), before: "{}\n", wrote: textHash("{}") });
+  const stays = (id: string): boolean => {
+    try {
+      return loadBackup(DATA_DIR, id).before === "{}\n";
+    } catch {
+      return false;
+    }
+  };
+
+  test("a recorded folder's key comes from its text alone, and equals the key of any spelling of the folder it was recorded from", () => {
+    const real = fresh("Real");
+    const link = path.join(fresh("spelled"), "link");
+    symlinkSync(real, link);
+    expect(realFolderPath(link)).toBe(real);
+    expect(recordedFolderKey(realFolderPath(link))).toBe(folderKeyOf(real));
+    expect(recordedFolderKey(`${real}/./x/..`)).toBe(recordedFolderKey(real));
+    // Not followed: the link's own spelling stays.
+    expect(recordedFolderKey(link)).not.toBe(folderKeyOf(link));
+    expect(recordedFolderKey("/A/b") === recordedFolderKey("/a/B")).toBe(process.platform === "darwin");
+  });
+
+  test("S8: a path in a planted record is not looked up in this process: one that only leads to an account's folder is nobody's", async () => {
+    mkdirSync(inUse(), { recursive: true });
+    const lead = path.join(fresh("planted"), "lead");
+    symlinkSync(inUse(), lead);
+    const id = await save("gone", lead);
+    // As an agent could write it: with no real folder in it.
+    const [hash, time] = id.split("-");
+    const file = path.join(DATA_DIR, "claude-ext-backups", hash!, `${time}.json`);
+    const { folder: _, ...planted } = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    await Bun.write(file, JSON.stringify(planted));
+    await dropBackupsOfRemovedAccounts(DATA_DIR);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("the original of a removed account that reached its folder through a link stays while another account keeps its settings there", async () => {
+    mkdirSync(inUse(), { recursive: true });
+    const lead = path.join(fresh("removed"), "lead");
+    symlinkSync(inUse(), lead);
+    const shared = await save("gone", lead);
+    const spelled = await save("gone-too", inUse());
+    const alone = await save("gone", fresh("alone"));
+    await dropBackupsOfRemovedAccounts(DATA_DIR);
+    expect([stays(shared), stays(spelled), stays(alone)]).toEqual([true, true, false]);
+    expect(readdirSync(path.join(DATA_DIR, "claude-ext-backups")).length).toBeGreaterThan(0);
   });
 });

@@ -395,6 +395,6 @@ export interface AccountWrite {
 
 /**
  * Records the stack mirror as the owner of an on/off entry Agetor itself wrote on a backup account, so a later switch on the
- * first account removes it there too.
+ * first account removes it there too. `enabled` is what the server was switched to: the opposite entry is never claimed.
  */
-export type ClaimServerSwitch = (harnessId: string, repoKey: string, name: string) => Promise<void>;
+export type ClaimServerSwitch = (harnessId: string, repoKey: string, name: string, enabled: boolean) => Promise<void>;

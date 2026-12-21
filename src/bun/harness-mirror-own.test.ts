@@ -6,10 +6,15 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 // POSIX-only, as harness-mirror.test.ts (symlinks, POSIX paths).
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
-process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-mirror-own-"));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
+/** Every folder this file makes is in here, and goes with it. */
+const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-mirror-own-"));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 type Json = Record<string, unknown>;
 type Stack = Awaited<ReturnType<typeof import("./harness-stacks.ts").harnessStacks.create>>;
@@ -18,7 +23,7 @@ let dbm: typeof import("./db.ts");
 let mirror: typeof import("./harness-mirror.ts");
 let stacks: typeof import("./harness-stacks.ts");
 let rows: typeof import("./harness-mirror-provenance.ts").mirrorProvenance;
-let restoreHarnesses: () => void;
+let restoreHarnesses: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
@@ -27,7 +32,11 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   rows = (await import("./harness-mirror-provenance.ts")).mirrorProvenance;
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
 });
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => restoreHarnesses());
+afterAll(() => {
+  restoreHarnesses?.();
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
+});
 
 const SETTINGS = "settings.json";
 const INSTALLED = "plugins/installed_plugins.json";
@@ -52,7 +61,7 @@ let seq = 0;
 async function pair(kind: "claude-code" | "codex" = "claude-code") {
   const n = ++seq;
   const account = (name: string) => {
-    const home = mkdtempSync(path.join(tmpdir(), `agetor-own-${name}-`));
+    const home = mkdtempSync(path.join(ROOT, `agetor-own-${name}-`));
     const id = `mirror-own-${name}-${n}`;
     dbm.harnesses.insert({ id, kind, label: id, home, env: {} } as never);
     return { id, root: kind === "codex" ? path.join(home, ".codex") : home };
@@ -571,7 +580,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a value the person sets on the backup is t
     const fs = await import("node:fs");
     for (const instead of ["nothing", "a folder", "no skills folder"]) {
       const p = await pair();
-      const [theirs, own] = ["theirs", "own"].map((n) => mkdtempSync(path.join(tmpdir(), `agetor-own-skill-${n}-`))) as [string, string];
+      const [theirs, own] = ["theirs", "own"].map((n) => mkdtempSync(path.join(ROOT, `agetor-own-skill-${n}-`))) as [string, string];
       const link = (root: string) => path.join(root, "skills", "notes");
       const make = (root: string, to: string) => {
         mkdirSync(path.join(root, "skills"), { recursive: true });
@@ -684,7 +693,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a plugin's switch, where the backup's regi
         const p = await pair();
         theirs(p);
         if (through === "a third folder") {
-          const dotfiles = mkdtempSync(path.join(tmpdir(), "agetor-own-dotfiles-"));
+          const dotfiles = mkdtempSync(path.join(ROOT, "agetor-own-dotfiles-"));
           rmSync(dotfiles, { recursive: true });
           (await import("node:fs")).renameSync(path.join(p.first, "plugins"), dotfiles);
           symlinkSync(dotfiles, path.join(p.first, "plugins"));
@@ -702,7 +711,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a plugin's switch, where the backup's regi
     for (const there of [false, true]) {
       const p = await pair();
       theirs(p);
-      const elsewhere = mkdtempSync(path.join(tmpdir(), "agetor-own-elsewhere-"));
+      const elsewhere = mkdtempSync(path.join(ROOT, "agetor-own-elsewhere-"));
       if (there) cpSync(path.join(p.first, "plugins"), elsewhere, { recursive: true });
       symlinkSync(elsewhere, path.join(p.backup, "plugins"));
       const done = await mirror.mirrorStack(p.stack, {});
@@ -1296,6 +1305,37 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an undo and a removal leave the backup onl
       await mirror.restoreMirror(p.id);
       expect([name, get$(p.backup)]).toEqual([name, { [name]: "own" }]);
     }
+  });
+
+  test("S16: a change through the manager takes no part of an entry for the mirror's that the backup set to the same itself", async () => {
+    const p = await pair();
+    const same = { a: 1, b: { c: ["x"] } };
+    put$(p.backup, SETTINGS, { sandbox: same });
+    put$(p.first, SETTINGS, { sandbox: same });
+    const done = await mirror.mirrorStack(p.stack, { only: [SETTINGS], keepOwn: true });
+    expect(done.replaced).toBeUndefined();
+    expect(await savedOf(p.id, SETTINGS, "sandbox")).toBeUndefined();
+    expect(await rows.listForPath(p.id, SETTINGS)).toEqual([]);
+    // So the first account taking its own away changes nothing there.
+    put$(p.first, SETTINGS, {});
+    await mirror.mirrorStack(p.stack, { only: [SETTINGS], keepOwn: true });
+    expect(get$(p.backup)).toEqual({ sandbox: same });
+  });
+
+  test("N7: a Restore that leaves something behind forgets what the mirror wrote under the keys it put back", async () => {
+    const p = await pair();
+    put$(p.first, SETTINGS, { sandbox: { a: 1 }, pluginConfigs: options({ "x@m": { k: 1 } }) });
+    put$(p.backup, SETTINGS, { sandbox: { a: 0 } });
+    await mirror.mirrorStack(p.stack, {});
+    // The backup edits the one, so Restore leaves that and puts the other back.
+    put$(p.backup, SETTINGS, { ...get$(p.backup), sandbox: { a: 5 } });
+    const done = await mirror.restoreMirror(p.id);
+    expect(done.kept.length).toBeGreaterThan(0);
+    const { readKeyBackups } = await import("./harness-mirror-backup.ts");
+    const wrote = (await readKeyBackups(p.id, SETTINGS))["(the parts the mirror wrote)"] as Json | undefined;
+    const records = (await rows.listForPath(p.id, SETTINGS)).map((r) => r.key);
+    expect(records).not.toContain("pluginConfigs");
+    expect(Object.keys(wrote ?? {}).filter((key) => !records.includes(key))).toEqual([]);
   });
 
   test("what is kept to tell the parts apart holds no value, and goes with the record", async () => {

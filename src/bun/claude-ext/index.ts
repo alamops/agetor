@@ -128,7 +128,7 @@ function build(): ClaudeExt {
   });
 
   const notices: NoticesService = makeNotices({
-    sessions, approvals, census, driver: asks, seen: store, getTask, getHarness, stackView, holdSwitchedOff,
+    sessions, approvals, census, driver: asks, seen: store, getTask, getHarness, holdSwitchedOff,
     waitingChanges: (taskId) => propagate.waitingChanges(taskId),
   });
   const propagate = makePropagate({ sessions, approvals, notices, getHarness, stackView });
@@ -389,6 +389,13 @@ export async function claudeExtForgetHarness(harnessId: string): Promise<void> {
     others = null;
   }
   dropHarnessServerEdits(dataDir, harnessId, { others });
+  // Before anything is waited for: a sign-in to an account that is gone keeps no core from its exit (`claudeExtWorking`).
+  try {
+    built?.servers.forgetHarness(harnessId);
+    built?.account.forgetHarness(harnessId);
+  } catch (e) {
+    console.warn(`[agetor:claude-ext] ending a removed account's sign-ins failed: ${e instanceof Error ? e.name : "unknown error"}`);
+  }
   try {
     // Behind an edit of that account under way, which saves one more copy.
     await withAccountConfigLock(harnessId, () => dropBackupsOfRemovedAccounts(dataDir));

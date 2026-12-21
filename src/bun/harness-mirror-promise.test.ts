@@ -16,10 +16,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 // POSIX-only, as harness-mirror.test.ts.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
-process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-mirror-promise-"));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
+/** Every folder this file makes is in here, and goes with it. */
+const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-mirror-promise-"));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 type Json = Record<string, any>;
 type Kind = "claude-code" | "codex";
@@ -30,7 +35,7 @@ let stacks: typeof import("./harness-stacks.ts");
 let backups: typeof import("./harness-mirror-backup.ts");
 let rows: typeof import("./harness-mirror-provenance.ts").mirrorProvenance;
 let dataDir: string;
-let restoreHarnesses: () => void;
+let restoreHarnesses: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
@@ -41,7 +46,11 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ dataDir } = await import("./db-path.ts"));
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
 });
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => restoreHarnesses());
+afterAll(() => {
+  restoreHarnesses?.();
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
+});
 
 // ---- values and where they are ------------------------------------------------
 
@@ -412,8 +421,10 @@ async function run(h: History): Promise<string | null> {
 
 async function steps(h: History): Promise<string | null> {
   const n = ++seq;
+  const homes: string[] = [];
   const accounts = Array.from({ length: h.accounts }, (_, i) => {
-    const home = mkdtempSync(path.join(tmpdir(), "agetor-promise-"));
+    const home = mkdtempSync(path.join(ROOT, "agetor-promise-"));
+    homes.push(home);
     const id = `mirror-promise-${i + 1}-${n}`;
     dbm.harnesses.insert({ id, kind: h.kind, label: id, home, env: {} } as never);
     const root = h.kind === "codex" ? path.join(home, ".codex") : home;
@@ -574,7 +585,7 @@ async function steps(h: History): Promise<string | null> {
   } catch (err) {
     return `${doing}: threw ${err instanceof Error ? err.stack : String(err)}`;
   } finally {
-    for (const a of accounts) rmSync(a.root, { recursive: true, force: true });
+    for (const home of homes) rmSync(home, { recursive: true, force: true });
   }
 }
 

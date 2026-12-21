@@ -7,14 +7,19 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
-process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-toml-cost-"));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
+/** Every folder this file makes is in here, and goes with it. */
+const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-toml-cost-"));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 let dbm: typeof import("./db.ts");
 let mirror: typeof import("./harness-mirror.ts");
 let stacks: typeof import("./harness-stacks.ts");
-let restoreHarnesses: () => void;
+let restoreHarnesses: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
@@ -22,7 +27,11 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   stacks = await import("./harness-stacks.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
 });
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => restoreHarnesses());
+afterAll(() => {
+  restoreHarnesses?.();
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
+});
 
 const N = 40;
 const PROJECTS = 50;
@@ -31,7 +40,7 @@ let seq = 0;
 async function pair() {
   const n = ++seq;
   const account = (name: string) => {
-    const home = mkdtempSync(path.join(tmpdir(), `agetor-toml-cost-${name}-`));
+    const home = mkdtempSync(path.join(ROOT, `agetor-toml-cost-${name}-`));
     const id = `toml-cost-${name}-${n}`;
     dbm.harnesses.insert({ id, kind: "codex", label: id, home, env: {} } as never);
     const root = path.join(home, ".codex");

@@ -37,10 +37,10 @@ import {
   leftOutKey,
   mirrorReplacements,
   mirrorStack,
-  oppositeSwitchKey,
   withAccountConfigLock,
   type MirrorGateDocs,
   type MirrorFate,
+  type MirrorOptions,
   type MirrorReplacement,
   type MirrorResult,
   type ReplacedOriginal,
@@ -77,7 +77,7 @@ export interface AccountWriteDeps {
   readText(p: string): string;
 }
 
-type CopyRun = { only?: readonly string[]; giveBack?: readonly ReplacedOriginal[]; targetHarnessId?: string };
+type CopyRun = { only?: readonly string[]; giveBack?: readonly ReplacedOriginal[]; targetHarnessId?: string; around?: MirrorOptions["around"] };
 
 /** The files a prediction may name (`PredictedChange`). */
 const PREDICTED_FILES = ["settings.json", ".claude.json", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"] as const;
@@ -740,6 +740,30 @@ const stackKey = (stack: HarnessStack): string =>
 
 const labelIn = (stack: HarnessStack, harnessId: string): string => stack.members.find((m) => m.harnessId === harnessId)?.label ?? harnessId;
 
+/** What is logged of an error: its kind and code. Its text can hold a piece of the file it is about, and that can hold a secret. */
+const kindOf = (e: unknown): string => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return `${e instanceof Error ? e.name : "unknown error"}${typeof code === "string" ? ` ${code}` : ""}`;
+};
+
+/** The tail of the changes queued for each account that is written ({@link inTurnOf}). */
+const changeTails = new Map<string, Promise<void>>();
+
+/**
+ * One change of an account and its copy at a time, in the order they were asked for. The copy cannot run under the account's lock (it
+ * takes the lock of every account it writes, and the first account can share a folder with one of them), so without this a later
+ * change could land between a change and its copy: that copy would bring both, and say of the first what is true of the second.
+ */
+function inTurnOf<T>(writeAccount: string, work: () => Promise<T>): Promise<T> {
+  const run = (changeTails.get(writeAccount) ?? Promise.resolve()).then(work);
+  const tail = run.then(() => undefined, () => undefined);
+  changeTails.set(writeAccount, tail);
+  void tail.then(() => {
+    if (changeTails.get(writeAccount) === tail) changeTails.delete(writeAccount);
+  });
+  return run;
+}
+
 export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): AccountWrite {
   const deps: AccountWriteDeps = { ...realDeps, ...overrides };
 
@@ -785,7 +809,8 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
       } catch (e) {
         // The change is stored, so a copy that fails never turns into "your change failed". Nothing repeats it by itself: the next
         // copy of the same files makes it good (another change of them, the stack's Save, a swap), and the answer says who lacks it.
-        all.warnings.push(`the copy failed: ${e instanceof Error ? e.message : String(e)}`);
+        all.warnings.push(`the copy failed: ${kindOf(e)}`);
+        console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack failed: ${kindOf(e)}`);
         all.leftOut.push(...none);
       }
     }
@@ -821,7 +846,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
       // Read again: the stack can have been edited or removed while the change ran, and its mode says what may be copied.
       stack = await deps.stackOf(writeAccount);
     } catch (e) {
-      console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack failed: ${e instanceof Error ? e.message : String(e)}`);
+      console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack failed: ${kindOf(e)}`);
       // The stack could not be read: whether anything was copied is not known, and the answer says so.
       return stacked
         ? { copied: false, stacked: true, kept: [], note: copyNote({ savedOn: await nameOf(writeAccount), notCopiedTo: [], why: "unknown" }) }
@@ -843,19 +868,27 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
     // The mirror says that an account has its own entry again also when it never lost it, and does not name one that was the same
     // as the stack's all along. The accounts' files, before and after the copy, tell which it was.
     const keyed = [...(counted ?? [])].filter((rel) => rel.includes(":")).map((rel) => ({ file: rel.slice(0, rel.indexOf(":")), key: rel.slice(rel.indexOf(":") + 1) }));
-    const files = new Set([...keyed, ...(giveBack ?? [])].map((t) => t.file));
-    const filesOf = async () => new Map(await Promise.all(others.filter((id) => !out.has(id)).map(async (id) => [id, await docsOf(id, files)] as const)));
-    const filesBefore = await filesOf();
+    // They are read in the account's own turn: what another copy or change did there while this one waited is not its doing. Every
+    // merged file the copy can write counts, not only those the change is about: the plugin registries come with a switch.
+    const files = new Set<string>([
+      ...[...keyed, ...(giveBack ?? [])].map((t) => t.file),
+      ...PREDICTED_FILES.filter((file) => !only || file.startsWith("plugins/") || only.includes(file)),
+    ]);
+    const [filesBefore, filesAfter] = [new Map<string, Map<string, Json | null>>(), new Map<string, Map<string, Json | null>>()];
+    const around = async (id: string, when: "before" | "after") => void (when === "before" ? filesBefore : filesAfter).set(id, await docsOf(id, files));
     const { copied: brought, warnings, leftOut, fates = [], replaced = [] } = await mirrorTo(here, others, others.filter((id) => !out.has(id)), {
-      ...(only ? { only } : {}), ...(giveBack && giveBack.length > 0 ? { giveBack } : {}),
+      ...(only ? { only } : {}), ...(giveBack && giveBack.length > 0 ? { giveBack } : {}), around,
     });
-    const filesAfter = await filesOf();
     const ownOf = (harnessId: string, file: string, key: string) => {
       const [before, then, stacks] = [filesBefore.get(harnessId)?.get(file), filesAfter.get(harnessId)?.get(file), after.now.get(`${harnessId}\0${file}`)];
       return before && then && stacks ? ownAfterCopy(valueAt(before, key), valueAt(then, key), valueAt(stacks, key)) : null;
     };
-    if (warnings.length > 0) console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack: ${warnings.join("; ")}`);
-    const fateOf = new Map(fates.map((f) => [`${f.harnessId}\0${f.rel}`, f.fate]));
+    if (warnings.length > 0) {
+      // Not the warnings themselves: one can quote the file it is about.
+      const names = leftOut.map((l) => `${l.harnessId}: ${l.rel ?? "everything"}`);
+      console.warn(`[agetor:claude-ext] copying a change to the other accounts of a stack: ${warnings.length} warning(s)${names.length > 0 ? `; left out: ${names.join(", ")}` : ""}`);
+    }
+    const fateOf = new Map(fates.map((f) => [`${f.harnessId}\0${f.rel}`, f] as const));
     const whole = new Set<string>();
     const kept = new Map<string, StackReplacement>();
     const left = emptyLeft();
@@ -883,10 +916,11 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
         without.add(harnessId);
         continue;
       }
-      const became = fateOf.get(`${harnessId}\0${rel}`);
+      const fate = fateOf.get(`${harnessId}\0${rel}`);
+      const became = fate?.fate;
       // A kept own server switch is named by the account's own switch; what the change is about is the first account's opposite
       // one, which it did not get.
-      const counts = counted === null || counted.has(rel) || (became === "own" && counted.has(oppositeSwitchKey(rel) ?? ""));
+      const counts = counted === null || counted.has(rel) || (fate?.insteadOf !== undefined && counted.has(fate.insteadOf));
       // A key with fate `absent` or `kept` is a switch or a declaration the copied settings have and that account did not get,
       // whatever the change is about. One that a copy with `keepOwn` left (`own`, `unsure`) says nothing of another change: like a
       // kept entry with no fate, it is skipped (R6-M1).
@@ -939,13 +973,19 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
       if ([...parts].some(([part, value]) => has.get(part) === value)) leave(r, rel);
     }
 
-    /** Whether the copy changed on an account what the change is about: of a file with keys of it only those count. */
+    /** Something else than a merged file that the change named itself: a skill, or the files of a plugin, whole or in part. */
+    const named = (file: string) => !files.has(file) && [...(counted ?? [])].some((rel) => !rel.includes(":") && !files.has(rel) && (file === rel || file.startsWith(`${rel}/`)));
+    /**
+     * Whether the copy changed on an account what the change is about. When that is known by its keys, only those count, and what
+     * the change named besides: a copy also brings what the other settings need (the files of a plugin the account lacked).
+     */
     const gotNow = (id: string): boolean => brought.some((item) => {
       if (!item.startsWith(`${id}:`)) return false;
       const file = item.slice(id.length + 1);
       const mine = keyed.filter((k) => k.file === file);
       const [before, then] = [filesBefore.get(id)?.get(file), filesAfter.get(id)?.get(file)];
-      return mine.length === 0 || !before || !then || mine.some(({ key }) => !isDeepStrictEqual(valueAt(before, key), valueAt(then, key)));
+      if (mine.length === 0) return keyed.length === 0 || named(file);
+      return !before || !then || mine.some(({ key }) => !isDeepStrictEqual(valueAt(before, key), valueAt(then, key)));
     });
     // An account that kept its own entry of what the change is about did not get it, whatever else the copy wrote there.
     const wrote = others.filter((id) => gotNow(id) && !without.has(id));
@@ -1011,7 +1051,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
       found = await deps.replacements(stack, { ...(edit ? { edit: notingKeys(edit, keys) } : {}), ...(only ? { only } : {}), ...(giveBack ? { giveBack } : {}), seen });
     } catch (e) {
       // Unknown is never "nothing would be lost".
-      console.warn(`[agetor:claude-ext] could not work out what copying a change would replace: ${e instanceof Error ? e.message : String(e)}`);
+      console.warn(`[agetor:claude-ext] could not work out what copying a change would replace: ${kindOf(e)}`);
       throw new ExtError("ext-changed", "Agetor could not tell what copying this change to the other accounts of the stack would replace. Nothing was changed; try again.");
     }
     requireAccepted(describeReplacements(found));
@@ -1054,7 +1094,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
         now,
       };
     } catch (e) {
-      console.warn(`[agetor:claude-ext] could not work out what copying a change would replace: ${e instanceof Error ? e.message : String(e)}`);
+      console.warn(`[agetor:claude-ext] could not work out what copying a change would replace: ${kindOf(e)}`);
       const notCopiedTo = stack ? stack.members.filter((m) => m.harnessId !== writeAccount).map((m) => m.label) : [];
       const savedOn = stack ? labelIn(stack, writeAccount) : await nameOf(writeAccount);
       return { ...nothingFound, stopped: { copied: false, stacked: true, kept: [], note: copyNote({ savedOn, notCopiedTo, why: "unknown" }) } };
@@ -1067,7 +1107,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
     return harness;
   }
 
-  /** `fn` must not write to the account through this function again: the lock would wait for itself. */
+  /** `fn` must not write to the account through this function again: the lock, and the account's turn, would wait for themselves. */
   async function withCopy<T>(harnessId: string, fn: (ctx: Ctx) => Promise<T>, opts: AccountWriteOptions = {}): Promise<{ result: T } & CopyOutcome> {
     const harness = await resolve(harnessId);
     const change = settingsChange();
@@ -1079,11 +1119,11 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
 
     // The keys the change touches, as the gates find them (`leftOutKey`). When they found none, no key left out counts.
     const keys = new Set<string>();
-    for (let here = await place(); ; ) {
-      const { writeAccount } = here;
+    /** The change on `writeAccount` and its copy; null when that is not the account to write any more. */
+    const changeAndCopy = async (writeAccount: string): Promise<({ result: T } & CopyOutcome) | null> => {
       const done = await deps.withLock(writeAccount, async () => {
         // A change or a mirror can have been in front of this one for minutes, and the stack edited meanwhile.
-        here = await place();
+        const here = await place();
         if (here.writeAccount !== writeAccount) return null;
         // Nothing of the account's changes: there is nothing to ask about, and nothing to copy.
         if (only?.length === 0) return { result: await fn(here), before: null, after: nothingFound };
@@ -1095,7 +1135,7 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
         const { stopped, ...after } = await afterGate(writeAccount, before, only, keys, opts.unchanged?.() === "nothing-newer", opts.giveBack);
         return { result, before, after, stopped };
       });
-      if (!done) continue;
+      if (!done) return null;
       if (only?.length === 0) return { result: done.result, copied: true, stacked: false, kept: [] };
       if (done.stopped) return { result: done.result, ...done.stopped };
       const copy = await copyToStack({
@@ -1104,6 +1144,11 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
         giveBack: opts.giveBack, settled: opts.settled,
       });
       return { result: done.result, ...copy };
+    };
+    for (;;) {
+      const { writeAccount } = await place();
+      const done = await inTurnOf(writeAccount, () => changeAndCopy(writeAccount));
+      if (done) return done;
     }
   }
 

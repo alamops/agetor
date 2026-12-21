@@ -173,15 +173,18 @@ export interface MirrorResult {
    * credential, safe mode's skips) are not in it, nor is a backup that shares the primary's config folder: it has every file.
    */
   leftOut?: { harnessId: string; rel: string | null }[];
-  /** What a backup has now of an item it did not get, or that it got back ({@link MirrorFate}); absent when there is none. */
-  fates?: { harnessId: string; rel: string; fate: MirrorFate }[];
+  /**
+   * What a backup has now of an item it did not get, or that it got back ({@link MirrorFate}); absent when there is none.
+   * `insteadOf`, with fate `own`: the primary's opposite switch this one was kept in place of, named as `leftOut` names it.
+   */
+  fates?: { harnessId: string; rel: string; fate: MirrorFate; insteadOf?: string }[];
   /** The backups' own entries this run saved and replaced; absent when there is none. */
   replaced?: ReplacedOriginal[];
 }
 
 /**
  * What became of an item, named as `MirrorResult.leftOut` names it. Of an item left out: `absent`, the backup has nothing of its
- * own there; `kept`, a plugin's switch or a marketplace's declaration it keeps as its own because the primary's cannot be loaded
+ * own there, or it is a merged file that could not be merged at all, whatever the backup has in it; `kept`, a plugin's switch or a marketplace's declaration it keeps as its own because the primary's cannot be loaded
  * there. One left out without a fate was kept as the backup's own. Of a key the primary dropped: `given-back`, the backup has its
  * own value again; `files-gone` and `unreadable`, it has none, because the plugin's files are gone or nothing is saved under its
  * record any more; `saved`, what it had added went with the primary's and is saved, because it means nothing alone (the padding of
@@ -229,11 +232,16 @@ export interface MirrorOptions {
    * ({@link leftOutKey}): with no fate when it is the backup's own; with fate `own` for the backup's own on/off switch of a server
    * that the primary sets the other way, named by that switch; with fate `unsure` for a value an earlier version recorded whole, of
    * which what is the backup's own cannot be told ("cannot tell"). A caller counts such an entry against the account only when its
-   * change is about it (for `own`, the opposite switch: {@link oppositeSwitchKey}). Nothing of it is saved as the backup's original,
+   * change is about it (for `own`, the opposite switch: `insteadOf` of its fate). Nothing of it is saved as the backup's original,
    * and it is not in `replaced`: only the stack's Save and a swap, which run without this, replace it. What the mirror wrote there
    * itself is updated as always.
    */
   keepOwn?: boolean;
+  /**
+   * Called for each account this run writes, in that account's queue: `before` the run looks at it, and `after`, also when the run
+   * failed. What the account's files hold then is what this run found and left: no other copy or change of Agetor's is between.
+   */
+  around?(harnessId: string, when: "before" | "after"): Promise<void>;
   /** Per-allowlist-entry copy budget override, used by tests to exercise the
    *  truncation/registry interaction without planting 25,000 files. Any tree
    *  without an entry keeps the defaults (`MIRROR_PAYLOAD_LIMITS`, then the
@@ -328,6 +336,7 @@ export async function mirrorStack(
     only: opts.only,
     giveBack: opts.giveBack,
     keepOwn: opts.keepOwn === true,
+    around: opts.around,
   });
   if (run.fatal) return { copied, warnings: [run.fatal], leftOut: targetIds.map((t) => ({ harnessId: t.id, rel: null })) };
   const leftOut: { harnessId: string; rel: string | null }[] = [];
@@ -494,6 +503,7 @@ interface MirrorRunInput {
   only?: readonly string[];
   giveBack?: readonly ReplacedOriginal[];
   keepOwn?: boolean;
+  around?: MirrorOptions["around"];
 }
 
 interface OneResult extends MirrorResult {
@@ -532,7 +542,14 @@ async function runMirror(input: MirrorRunInput): Promise<{ results: OneResult[];
     try {
       const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate, input.only, input.giveBack, input.keepOwn === true);
       // The gate only reads, and must not wait in a backup's queue while the caller holds the first account's.
-      const one = input.gate ? await run() : await serializeForDestination(target.id, run);
+      const one = input.gate ? await run() : await serializeForDestination(target.id, async () => {
+        await input.around?.(target.id, "before");
+        try {
+          return await run();
+        } finally {
+          await input.around?.(target.id, "after");
+        }
+      });
       results.push({ ...one, harnessId: target.id, label });
     } catch (err) {
       const plan = emptyPlan(target.id, label);
@@ -554,15 +571,19 @@ function emptyPlan(harnessId: string, label: string): MirrorPlan {
  *  and a swap (or two swaps) never interleave writes into the same files. */
 const destinationTails = new Map<string, Promise<void>>();
 
+/** As {@link destinationTails}, for each folder an account keeps its files in: two accounts can be pointed at one. */
+const folderTails = new Map<string, Promise<void>>();
+
 /**
  * Run `fn` alone in one account's queue: the same promise chain
  * ({@link serializeForDestination}) every mirror write, preview and Restore of
  * that account runs on, so a change Agetor itself makes to the account's
  * configuration never overlaps one of them. Pass the resolved account's own id
- * (`harness.id`), the key the mirror uses.
+ * (`harness.id`), the key the mirror uses. Accounts that keep their files in one
+ * folder (the same `CLAUDE_CONFIG_DIR`) wait for each other too.
  *
- * It must not be re-entered. A call for the same account from inside `fn`
- * waits for `fn` itself and never returns, and `mirrorStack`, `mirrorForSwap`,
+ * It must not be re-entered. A call for the same account, or for another one on
+ * the same folder, from inside `fn` waits for `fn` itself and never returns, and `mirrorStack`, `mirrorForSwap`,
  * `previewMirror`, `restoreMirror`, `claimServerSwitch` and
  * `deleteMirrorStateForHarness` are all such calls for every account they write. Do the change under the lock, let it
  * go, then mirror: the mirror reads the primary without any lock and takes the
@@ -573,18 +594,49 @@ export function withAccountConfigLock<T>(harnessId: string, fn: () => Promise<T>
   return serializeForDestination(harnessId, fn);
 }
 
+/**
+ * The account's own queue first, so the work for one account runs in the order
+ * it was asked for, and then the queue of each folder it keeps its files in. The
+ * folders are taken last and all at once, so no two pieces of work can wait for
+ * each other.
+ */
 function serializeForDestination<T>(harnessId: string, work: () => Promise<T>): Promise<T> {
-  const previous = destinationTails.get(harnessId) ?? Promise.resolve();
-  const run = previous.then(work);
+  return inTails(destinationTails, [harnessId], async () => inTails(folderTails, await folderKeysOf(harnessId), work));
+}
+
+/** Runs `work` once everything queued under each of `keys` has settled, and as the last of each. */
+function inTails<T>(tails: Map<string, Promise<void>>, keys: readonly string[], work: () => Promise<T>): Promise<T> {
+  const run = Promise.all(keys.map((key) => tails.get(key) ?? Promise.resolve())).then(work);
   const tail = run.then(
     () => undefined,
     () => undefined,
   );
-  destinationTails.set(harnessId, tail);
+  for (const key of keys) tails.set(key, tail);
   void tail.then(() => {
-    if (destinationTails.get(harnessId) === tail) destinationTails.delete(harnessId);
+    for (const key of keys) if (tails.get(key) === tail) tails.delete(key);
   });
   return run;
+}
+
+/**
+ * The folders of an account as queue keys: one folder is one key, however it is
+ * spelled ({@link resolvePathLexically}). None for an account that is gone or
+ * cannot be looked up: its own queue is all there is then.
+ */
+async function folderKeysOf(harnessId: string): Promise<string[]> {
+  try {
+    const harness = await harnesses.getByIdOrKind(harnessId);
+    if (harness?.kind !== "claude-code" && harness?.kind !== "codex") return [];
+    const folders = harness.kind === "claude-code" ? [claudeConfigDirFor(harness), claudeJsonDirFor(harness)] : [codexHomeFor(harness)];
+    // The file systems of macOS and Windows take two spellings that differ in case for one.
+    const oneCase = process.platform === "darwin" || process.platform === "win32";
+    return [...new Set(folders.map((folder) => {
+      const real = resolvePathLexically(folder).path;
+      return oneCase ? real.toLowerCase() : real;
+    }))];
+  } catch {
+    return [];
+  }
 }
 
 /** Where a test can pause a mirror run of one destination account:
@@ -748,6 +800,8 @@ interface MirrorCtx {
   missed: Set<string>;
   /** {@link MirrorResult.fates} of this account, by the item's name. */
   fates: Map<string, MirrorFate>;
+  /** The `insteadOf` of those with fate `own`, by the same name. */
+  insteadOf: Map<string, string>;
   replaced: ReplacedOriginal[];
   /** {@link MirrorOptions.giveBack} of this account, by {@link rowId}. */
   giveBack: ReadonlyMap<string, ReplacedOriginal>;
@@ -1102,6 +1156,7 @@ async function mirrorOne(
     lastYield: Date.now(),
     missed: new Set(),
     fates: new Map(),
+    insteadOf: new Map(),
     replaced: [],
     giveBack: new Map((giveBack ?? []).filter((g) => g.harnessId === target.id).map((g) => [rowId(g.file, g.key), g] as const)),
     fromJson: kind === "claude-code" ? claudeJsonDirFor(primary) : fromRoot,
@@ -1213,11 +1268,16 @@ async function mirrorOne(
 
   for (const rel of ctx.missed) {
     const file = rel.slice(0, Math.max(0, rel.indexOf(":")));
-    if (!ctx.fates.has(rel) && !spec.merge.includes(file) && !hasItsOwn(ctx, rel)) ctx.fates.set(rel, "absent");
+    if (ctx.fates.has(rel)) continue;
+    // A merged file left out whole was not merged at all: whatever the backup has in it was not weighed against the primary's.
+    if (spec.merge.includes(rel) || (!spec.merge.includes(file) && !hasItsOwn(ctx, rel))) ctx.fates.set(rel, "absent");
   }
   return {
     copied: ctx.copied, warnings: ctx.warnings, plan, dropsRecords, missed: [...ctx.missed],
-    fates: [...ctx.fates].map(([rel, fate]) => ({ harnessId: target.id, rel, fate })),
+    fates: [...ctx.fates].map(([rel, fate]) => {
+      const insteadOf = ctx.insteadOf.get(rel);
+      return { harnessId: target.id, rel, fate, ...(insteadOf === undefined ? {} : { insteadOf }) };
+    }),
     replaced: ctx.replaced,
   };
 }
@@ -2951,7 +3011,22 @@ function gateDocs(ctx: MirrorCtx, rel: string, read: Record<string, unknown>): {
   gate.seen?.set(key, cloneJson(read));
   const edit = gateEditOf(gate, rel);
   const raw = edit ? (edit(cloneJson(read)) ?? read) : read;
-  return { raw, before: gate.before ? (gate.before.get(key) ?? {}) : read };
+  return { raw, before: gate.before ? (gateDocBefore(gate.before, ctx.harnessId, rel) ?? {}) : read };
+}
+
+/** The accounts a dry run judged ({@link MirrorGateDocs}). */
+const judgedIn = (docs: ReadonlyMap<string, unknown>): Set<string> => new Set([...docs.keys()].map((key) => key.slice(0, key.indexOf("\u0000"))));
+
+/**
+ * The primary's file `rel` as an earlier dry run read it for this backup. For a backup that was not in the stack then, as that run
+ * read it for another one: it is the primary's own file, and only a plugin registry reads apart for each. Undefined when that run
+ * does not say.
+ */
+function gateDocBefore(before: ReadonlyMap<string, Record<string, unknown>>, harnessId: string, rel: string): Record<string, unknown> | undefined {
+  const own = before.get(gateDocKey(harnessId, rel));
+  if (own || PLUGIN_REGISTRIES.includes(rel) || judgedIn(before).has(harnessId)) return own;
+  for (const [key, doc] of before) if (key.slice(key.indexOf("\u0000") + 1) === rel) return doc;
+  return undefined;
 }
 
 /** Keys the mirror owns in a JSON file, as (key path, object path). */
@@ -3488,6 +3563,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     if (!reserved && stands(rel, entry.key, getEntry(m.filtered, entry).value)) continue;
     const why = reserved ? "Agetor uses that name itself" : `it has no ${coreOf(rel, entry.key)!.needs} on the primary`;
     miss(ctx, leftOutKey(rel, entry.key), `${rel}: ${entry.key} was not copied, because ${why}`);
+    if (!getEntry(m.backup, entry).found) ctx.fates.set(leftOutKey(rel, entry.key), "absent");
     deleteEntry(m.filtered, entry);
     unfit.add(entry.key);
   }
@@ -3540,9 +3616,10 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
       fates.set(key, "given-back");
     }
     const covered = coveredParts(rel, key, own, old.value, next, getEntry(m.filtered, entry).value);
-    if (ctx.keepOwn && old.found && (covered.lost || covered.parts.some((p) => p.length === 0))) {
-      // Design B: a change of the extensions manager never replaces what the account has of its own here, nor takes a whole value
-      // of its own for the mirror's because it is the same: nothing of it is saved or recorded, so nothing of the stack's can come
+    const equal = old.found && canonicalJson(old.value) === canonicalJson(next);
+    if (ctx.keepOwn && old.found && (covered.lost || covered.parts.some((p) => equal || p.length === 0))) {
+      // Design B: a change of the extensions manager never replaces what the account has of its own here, nor takes a value of its
+      // own for the mirror's because it is the same (whole, or in parts of an entry that is right already): nothing of it is saved or recorded, so nothing of the stack's can come
       // back later as the account's own. Only the stack's Save and a swap replace it.
       if (covered.lost) {
         setEntry(merged, entry, old.value);
@@ -3556,7 +3633,6 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
       continue;
     }
     const row = getRow(ctx, rel, key);
-    const equal = old.found && canonicalJson(old.value) === canonicalJson(next);
     const nextOf = partsOf(rel, key, next);
     const wrote = inParts(rel, key) ? wrotePartsOf(rel, nextOf) : undefined;
     const right = row !== undefined && !isUnownedRow(row) && rowHolds(rel, row, next) && (!nextOf.parts || (typeof own.wrote === "object" && own.wrote !== null));
@@ -3675,6 +3751,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
       fates.delete(other.key);
       // Named by the account's own switch, which it keeps: the primary's opposite one is what it did not get.
       fates.set(key, "own");
+      ctx.insteadOf.set(leftOutKey(rel, key), leftOutKey(rel, other.key));
       miss(ctx, leftOutKey(rel, key), `${rel}: ${other.key} was not copied — this account switched that server the other way itself (${key}), and a change made through the extensions manager leaves that as it is; the stack's Save replaces it`);
       continue;
     }
@@ -3962,12 +4039,17 @@ export function changedSettingsKeys(before: Record<string, unknown>, after: Reco
 /**
  * The keys of the primary's gated files that changed between two dry runs ({@link MirrorGateDocs}: an earlier run's `seen`, and a
  * later one's), as {@link leftOutKey} names them: what a change made in between touched. A file one of them lacks counts as empty.
+ * That a backup joined the stack in between, or left it, is no change of the primary's: one that joined is compared with what the
+ * earlier run read for another ({@link gateDocBefore}), its plugin registries not at all, and one that left is skipped.
  */
 export function changedGateKeys(before: ReadonlyMap<string, Record<string, unknown>>, after: ReadonlyMap<string, Record<string, unknown>>): string[] {
   const out = new Set<string>();
+  const [were, are] = [judgedIn(before), judgedIn(after)];
   for (const docKey of new Set([...before.keys(), ...after.keys()])) {
-    const rel = docKey.slice(docKey.indexOf("\u0000") + 1);
-    for (const key of changedMergedKeys(rel, before.get(docKey) ?? {}, after.get(docKey) ?? {})) out.add(leftOutKey(rel, key));
+    const at = docKey.indexOf("\u0000");
+    const [harnessId, rel] = [docKey.slice(0, at), docKey.slice(at + 1)];
+    if (!are.has(harnessId) || (!were.has(harnessId) && PLUGIN_REGISTRIES.includes(rel))) continue;
+    for (const key of changedMergedKeys(rel, gateDocBefore(before, harnessId, rel) ?? {}, after.get(docKey) ?? {})) out.add(leftOutKey(rel, key));
   }
   return [...out];
 }
@@ -4151,21 +4233,6 @@ function oppositeToggleList(list: string): string {
 }
 
 /**
- * The `leftOut` name ({@link leftOutKey}) of the opposite on/off switch of a project's server: for
- * `.claude.json:projects.<path>.enabledMcpServers.<name>` the same with `disabledMcpServers`, and the other way round. Null for any
- * other name. A kept own switch (fate `own`) is named by the account's own switch; the change it was left in place of is the
- * opposite one.
- */
-export function oppositeSwitchKey(rel: string): string | null {
-  const head = leftOutKey(".claude.json", "projects.");
-  if (!rel.startsWith(head)) return null;
-  // The list is the last one named: a project's path can hold anything.
-  const [at, list] = PROJECT_TOGGLE_LISTS.map((l) => [rel.lastIndexOf(`.${l}.`), l] as const).reduce((a, b) => (b[0] > a[0] ? b : a));
-  if (at < head.length) return null;
-  return `${rel.slice(0, at)}.${oppositeToggleList(list)}.${rel.slice(at + list.length + 2)}`;
-}
-
-/**
  * Merge only the user-level keys of Claude's `.claude.json` blob that carry
  * configuration: `mcpServers`, `enabledPlugins`, and for each project path its
  * `mcpServers` (`claude mcp add` defaults to project scope) and its server
@@ -4254,17 +4321,19 @@ async function mergeClaudeJson(ctx: MirrorCtx, primary: Harness, target: Harness
  * switch and the claim (the copy that ends the extensions manager's write)
  * finds the two entries equal and leaves the backup's alone, so the claim still
  * takes it over. It does nothing for a primary, an unstacked account or an
- * entry that is not there, and never edits the file. It takes the account's
+ * entry that is not there, and never edits the file. `enabled` is what the
+ * server was switched to: an entry in the other list is one the account made
+ * since, and stays its own. It takes the account's
  * lock ({@link withAccountConfigLock}), so never call it under that lock, nor
  * under the first account's: the extensions manager calls it once both are let
  * go (`toggle` in `claude-ext/servers.ts`).
  */
-export async function claimServerSwitch(harnessId: string, repoKey: string, name: string): Promise<void> {
+export async function claimServerSwitch(harnessId: string, repoKey: string, name: string, enabled: boolean): Promise<void> {
   const id = (await harnesses.getByIdOrKind(harnessId))?.id ?? harnessId;
-  await serializeForDestination(id, () => claimSwitchOf(id, repoKey, name));
+  await serializeForDestination(id, () => claimSwitchOf(id, repoKey, name, enabled));
 }
 
-async function claimSwitchOf(harnessId: string, repoKey: string, name: string): Promise<void> {
+async function claimSwitchOf(harnessId: string, repoKey: string, name: string, enabled: boolean): Promise<void> {
   const rel = ".claude.json";
   const harness = await harnesses.getByIdOrKind(harnessId);
   if (harness?.kind !== "claude-code") return;
@@ -4289,7 +4358,7 @@ async function claimSwitchOf(harnessId: string, repoKey: string, name: string): 
   const doc = read?.ok ? parseJsonObject(read.text) : null;
   if (!doc) return skip(`${rel} could not be read safely as a JSON object`);
   for (const entry of enumerateClaudeJson(doc)) {
-    if (entry.member !== name || entry.segs[1] !== repoKey) continue;
+    if (entry.member !== name || entry.segs[1] !== repoKey || entry.segs[2] !== PROJECT_TOGGLE_LISTS[enabled ? 1 : 0]) continue;
     const { value } = getEntry(doc, entry);
     await mirrorProvenance.upsert({
       harnessId, stackId: stack.id, scope: "key", path: rel, key: entry.key, valueHash: hashValue(value),
@@ -5581,7 +5650,7 @@ async function restoreOne(requestedId: string): Promise<MirrorRestoreResult> {
       }
     }
     // Only after the file is back in place do the handled rows go.
-    const left = { ...(await savedIn(at, rel)) };
+    let left: Record<string, unknown> = { ...(await savedIn(at, rel)) };
     for (const [key, original] of outcome.takenOut) {
       setOwn(left, key, original);
       await mirrorProvenance.upsert({
@@ -5591,6 +5660,13 @@ async function restoreOne(requestedId: string): Promise<MirrorRestoreResult> {
     for (const row of outcome.done) {
       await mirrorProvenance.remove(harnessId, rel, row.key);
       delete left[row.key];
+    }
+    // What the mirror wrote under a key is known as long as the key has a record.
+    const { [WROTE_KEY]: noted, ...originals } = left;
+    if (isPlainObject(noted)) {
+      const gone = new Set(outcome.done.map((row) => row.key));
+      const still = Object.entries(noted).filter(([key]) => !gone.has(key));
+      left = still.length > 0 ? { ...originals, [WROTE_KEY]: Object.fromEntries(still) } : originals;
     }
     if (outcome.done.length > 0 || outcome.takenOut.size > 0) await writeKeyBackups(harnessId, rel, left);
     unsure.delete(rel);

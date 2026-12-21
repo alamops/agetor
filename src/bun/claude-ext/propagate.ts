@@ -11,9 +11,11 @@
 import path from "node:path";
 import type { CapabilitiesResult, ClaudeExtOp, ExtStackView, McpStatusRow, ReloadPluginsResult, SessionApplyRequest } from "../../shared/claude-ext.ts";
 import type { Harness } from "../../shared/types.ts";
-import { discoveryFs } from "../discovery-fs.ts";
-import { claudeJsonDirFor } from "../harness-config-root.ts";
+import { harnesses } from "../db-async.ts";
+import { discoveryFs, singleFile } from "../discovery-fs.ts";
+import { claudeConfigDirFor, claudeJsonDirFor } from "../harness-config-root.ts";
 import { whileChangingAlone } from "./session.ts";
+import { folderKeyOf } from "./settings-files.ts";
 import { ExtError, type AfterChange, type Approvals, type ExtChange, type ExtSession, type ExtSessions, type Notices } from "./types.ts";
 
 const CALL_TIMEOUT_MS = 15_000;
@@ -36,7 +38,9 @@ export interface PropagateDeps {
   /** `harnesses.getByIdOrKind`. */
   getHarness(id: string): Promise<Harness | null | undefined>;
   stackView(harnessId: string): Promise<ExtStackView | null>;
-  /** The account's `.claude.json`, where Claude stores a server's switch per repository (F13); null when it cannot be read. */
+  /** Every account, for the ones that share a configuration folder: `harnesses.list` unless a test gives one. */
+  listAccounts?: () => Promise<Harness[]>;
+  /** The account's `.claude.json` as it is now, where Claude stores a server's switch per repository (F13); null when it cannot be read. */
   readAccountJson?: (harness: Harness) => Promise<unknown>;
   /** Tests only. */
   now?: () => number;
@@ -127,20 +131,32 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 const member = (o: unknown, key: string): unknown => (isObj(o) && Object.hasOwn(o, key) ? o[key] : undefined);
 const listHas = (list: unknown, name: string): boolean => Array.isArray(list) && list.includes(name);
 
-/** Whether an account's `.claude.json` has `name` switched on for the repository `key`. Null when the file says nothing readable. */
-function storedOn(claudeJson: unknown, key: string, name: string): boolean | null {
-  if (!isObj(claudeJson)) return null;
+/**
+ * What an account's `.claude.json` says of the switch of `name` for the repository `key`: the list that names it, or `unlisted`
+ * where neither does, which is on for most servers and off for one that is off by default. `unreadable`: the file says nothing.
+ */
+type StoredSwitch = "on" | "off" | "unlisted" | "unreadable";
+function storedSwitch(claudeJson: unknown, key: string, name: string): StoredSwitch {
+  if (!isObj(claudeJson)) return "unreadable";
   const project = member(member(claudeJson, "projects"), key);
-  return listHas(member(project, "enabledMcpServers"), name) || !listHas(member(project, "disabledMcpServers"), name);
+  if (listHas(member(project, "enabledMcpServers"), name)) return "on";
+  return listHas(member(project, "disabledMcpServers"), name) ? "off" : "unlisted";
 }
 
-const defaultReadAccountJson = (harness: Harness): Promise<unknown> =>
-  discoveryFs().readJsonCached(path.join(claudeJsonDirFor(harness), ".claude.json")).catch(() => null);
+/** Never the value of an earlier read: `readJsonCached` answers that one when a read times out, and it is from before the change. */
+async function defaultReadAccountJson(harness: Harness): Promise<unknown> {
+  const file = path.join(claudeJsonDirFor(harness), ".claude.json");
+  return (await discoveryFs().load([singleFile(file)])).json(file, { cached: true });
+}
+
+/** The folders an account's servers, plugins, skills, settings and sign-ins are in. */
+const foldersOf = (harness: Harness): string[] => [claudeConfigDirFor(harness), claudeJsonDirFor(harness)].map(folderKeyOf);
 
 export function makePropagate(deps: PropagateDeps): Propagate {
   const { sessions, approvals, notices } = deps;
   const now = deps.now ?? Date.now;
   const readAccountJson = deps.readAccountJson ?? defaultReadAccountJson;
+  const listAccounts = deps.listAccounts ?? (() => harnesses.list());
   const states = new Map<string, SessionState>();
   /** The changes of the last minute, for a session whose launch is reported after it read its files. */
   let recent: Change[] = [];
@@ -442,20 +458,42 @@ export function makePropagate(deps: PropagateDeps): Propagate {
   /**
    * Whether the account has the switch stored as the change says, on or off. Only one that has is told to switch: a session that
    * switches it stores it on its own account, which would then hold what the copy of the stack did not give it. A backup that
-   * kept its own opposite switch, or whose file cannot be read, keeps its session as it is.
+   * kept its own opposite switch, or whose file cannot be read, keeps its session as it is. One whose lists do not name the
+   * server has it on only when the account the switch was made on (`own`) has it on in the same way: where that one's file names
+   * it, the copy did not bring the switch, and for a server that is off by default it is off here.
    */
-  async function holdsSwitch(harnessId: string, change: Extract<ExtChange, { kind: "toggle" }>): Promise<boolean> {
-    const harness = await deps.getHarness(harnessId);
-    if (!harness) return false;
-    const stored = storedOn(await readAccountJson(harness).catch(() => null), change.key, change.name);
+  async function holdsSwitch(harnessId: string, own: string, change: Extract<ExtChange, { kind: "toggle" }>): Promise<boolean> {
+    const switchOf = async (id: string): Promise<StoredSwitch | null> => {
+      const harness = await deps.getHarness(id);
+      return harness ? storedSwitch(await readAccountJson(harness).catch(() => null), change.key, change.name) : null;
+    };
+    const stored = await switchOf(harnessId);
+    if (stored === null) return false;
     // Its running sessions keep the server as it was until they start again, from the file the copy wrote.
-    if (stored === null) console.warn("[agetor:claude-ext] a server switch did not reach the running sessions of a stack account: its .claude.json could not be read");
-    return stored === change.enabled;
+    if (stored === "unreadable") console.warn("[agetor:claude-ext] a server switch did not reach the running sessions of a stack account: its .claude.json could not be read");
+    if (stored === "unlisted") return change.enabled && (await switchOf(own)) === "unlisted";
+    return stored === (change.enabled ? "on" : "off");
+  }
+
+  /**
+   * `ids`, and the accounts that keep their configuration in the folder of one of them: they have one set of servers, plugins,
+   * skills, settings and sign-ins, so a change of one is a change of the others. When the accounts cannot be listed, `ids` alone.
+   */
+  async function withSharedFolders(ids: string[]): Promise<string[]> {
+    try {
+      const all = (await listAccounts()).filter((h) => h.kind === "claude-code");
+      const folders = new Set(all.filter((h) => ids.includes(h.id)).flatMap(foldersOf));
+      return [...ids, ...all.filter((h) => !ids.includes(h.id) && foldersOf(h).some((f) => folders.has(f))).map((h) => h.id)];
+    } catch (e) {
+      console.warn(`[agetor:claude-ext] could not tell which accounts share a configuration folder: ${reason(e)}`);
+      return ids;
+    }
   }
 
   /**
    * A config, skill or switch change made on a stack is the whole stack's; a sign-in belongs to one account, an approval to a
-   * file. A switch, on or off, reaches the other accounts that hold it so. A change of one account's own file is that account's alone.
+   * file. A switch, on or off, reaches the other accounts that hold it so. A change of one account's own file is that account's
+   * alone. Whoever keeps their configuration in the same folder has the change too.
    */
   async function accountsOf(harnessId: string, change: ExtChange): Promise<{ own: string; harnessIds: string[] | null }> {
     let own = harnessId;
@@ -463,11 +501,11 @@ export function makePropagate(deps: PropagateDeps): Propagate {
       own = (await deps.getHarness(harnessId))?.id ?? harnessId;
       if (change.kind === "approval") return { own, harnessIds: null };
       if ((change.kind !== "config" && change.kind !== "skills" && change.kind !== "toggle") || (change.kind === "config" && change.own)) {
-        return { own, harnessIds: [own] };
+        return { own, harnessIds: await withSharedFolders([own]) };
       }
-      const members = (await deps.stackView(own))?.members ?? [own];
+      const members = await withSharedFolders((await deps.stackView(own))?.members ?? [own]);
       if (change.kind !== "toggle") return { own, harnessIds: members };
-      const holding = await Promise.all(members.map((id) => (id === own ? Promise.resolve(true) : holdsSwitch(id, change).catch(() => false))));
+      const holding = await Promise.all(members.map((id) => (id === own ? Promise.resolve(true) : holdsSwitch(id, own, change).catch(() => false))));
       return { own, harnessIds: members.filter((_, i) => holding[i]) };
     } catch (e) {
       // Which accounts share the change is not known, so every session looks: a reload too many changes nothing. A switch

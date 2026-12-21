@@ -5,8 +5,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
-process.env.AGETOR_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "agetor-mirror-provenance-"));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
+/** Every folder this file makes is in here, and goes with it. */
+const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-mirror-provenance-"));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 const { db } = await import("./db.ts");
 const prov = await import("./harness-mirror-provenance.ts");
@@ -32,6 +37,8 @@ const row = (over: Partial<import("./harness-mirror-provenance.ts").MirrorProven
 
 afterAll(() => {
   db.run(`DELETE FROM harness_mirror_provenance WHERE harness_id IN (?, ?)`, [A, B]);
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
 });
 
 describe("mirrorProvenance CRUD", () => {

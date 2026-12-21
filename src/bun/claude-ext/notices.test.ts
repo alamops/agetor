@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { CapabilitiesResult, CensusRecord, ExtStackView, McpConnectionStatus, McpStatusRow, ParkedAsk, RestartReason } from "../../shared/claude-ext.ts";
+import type { CapabilitiesResult, CensusRecord, McpConnectionStatus, McpStatusRow, ParkedAsk, RestartReason } from "../../shared/claude-ext.ts";
 import { PIPELINE_MCP_SERVER_NAME } from "../../shared/pipeline.ts";
 import type { AppEvent, Harness, Task } from "../../shared/types.ts";
 import type { ClaudeSeenServer } from "../db-core/ops/claude-ext.ts";
@@ -104,7 +104,6 @@ function world() {
     asks: [] as ParkedAsk[],
     waiting: 0,
     switchedOff: false,
-    stack: null as ExtStackView | null,
     events: [] as AppEvent[],
     now: 1_000_000,
     timers: [] as { fn: () => void; ms: number; cancelled: boolean }[],
@@ -154,7 +153,6 @@ function world() {
     },
     getTask: async (id) => (id === "gone" ? null : ({ id, agent: id === "codex-task" ? "codex" : "acc" }) as Task),
     getHarness: async (id) => ({ id, kind: id === "codex" ? "codex" : "claude-code" }) as Harness,
-    stackView: async () => w.stack,
     waitingChanges: () => w.waiting,
     holdSwitchedOff: () => w.switchedOff,
     broadcast: (e) => void w.events.push(e),
@@ -174,7 +172,7 @@ const seenBefore = (w: World, serverName: string, scopeKey = "/repo"): void =>
 
 const QUIET_OVERVIEW = {
   session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0,
-  restart: null, strict: null, holdOff: false, violations: [], stack: null,
+  restart: null, strict: null, holdOff: false, violations: [],
 };
 
 describe("the notice table (§7.5)", () => {
@@ -310,12 +308,11 @@ describe("the overview (§3.12)", () => {
     expect(await w.view()).toEqual(QUIET_OVERVIEW as never);
   });
 
-  test("the stack of the account, and the kill switch: from the host for a live session, from here without one", async () => {
+  test("the kill switch: from the host for a live session, from here without one", async () => {
     const w = world();
-    w.stack = { writeAccount: "first", members: ["first", "acc"], mirrorsSettings: false };
     w.chain = [entry("fresh", "pending-new")];
     w.switchedOff = true; // switched off since: this session was launched with the hold
-    expect(await w.view()).toMatchObject({ stack: w.stack, holdOff: false, pending: [{ name: "fresh" }] });
+    expect(await w.view()).toMatchObject({ holdOff: false, pending: [{ name: "fresh" }] });
     w.session!.caps.launch.reason = "switched-off";
     w.switchedOff = false;
     expect(await w.view()).toMatchObject({ holdOff: true, pending: [], strict: null });
@@ -506,7 +503,7 @@ describe("why a restart is offered", () => {
       return makeNotices({
         sessions: { live: () => live }, approvals: { chainFor: async () => [] }, census,
         driver: { parkedAsksOf: () => [] }, seen: { seen: async () => [], markSeen: async () => {} }, getTask: async () => null, getHarness: harness,
-        stackView: async () => null, waitingChanges: () => 0, holdSwitchedOff: () => false, broadcast: () => {}, schedule: () => () => {},
+        waitingChanges: () => 0, holdSwitchedOff: () => false, broadcast: () => {}, schedule: () => () => {},
       });
     };
     const one = new FakeSession("one");
@@ -696,7 +693,7 @@ describe("the app event", () => {
       const none = async (): Promise<null> => null;
       makeNotices({
         sessions: { live: () => [] }, approvals: { chainFor: async () => [] }, census: { stored: none, noteLiveStatus: async () => false, forgetSession: () => {} },
-        driver: { parkedAsksOf: () => [] }, seen: { seen: async () => [], markSeen: async () => {} }, getTask: none, getHarness: none, stackView: none,
+        driver: { parkedAsksOf: () => [] }, seen: { seen: async () => [], markSeen: async () => {} }, getTask: none, getHarness: none,
         waitingChanges: () => 0, holdSwitchedOff: () => false,
       }).changed("acc");
     } finally {
@@ -759,6 +756,40 @@ describe("the look after a launch", () => {
     gate.resolve();
     await old;
     expect((await w.view()).attention).toEqual([]);
+  });
+
+  test("an answer that comes after the one of a later read is dropped, and the app is still told (review 9, S13)", async () => {
+    const w = world();
+    seenBefore(w, "srv");
+    const late = async (newer: () => Promise<void>): Promise<void> => {
+      const gate = Promise.withResolvers<void>();
+      w.session!.calls.length = 0;
+      w.session!.gate = gate.promise;
+      w.session!.rows = [row("srv", "failed")];
+      const old = w.n.refresh("t");
+      await until("the first read is under way", () => w.session!.calls.includes("status"));
+      w.session!.gate = null;
+      w.session!.rows = [row("srv", "connected")];
+      await newer();
+      gate.resolve();
+      await old;
+      expect((await w.view()).attention).toEqual([]);
+    };
+    await late(() => w.n.refresh("t"));
+    // One that a reconnect or a reload brought is as new.
+    await late(() => w.note([row("srv", "connected")]));
+    // The next read counts again.
+    w.session!.rows = [row("srv", "failed")];
+    await w.n.refresh("t");
+    expect((await w.view()).attention).toEqual([{ name: "srv", status: "failed" }]);
+  });
+
+  test("the first look after a launch that fails is logged, not left to end the core", async () => {
+    const w = world();
+    w.session!.rows = {} as never;
+    w.n.sessionLaunched("t");
+    w.advance(FIRST_LOOK_MS);
+    await until("it is logged", () => warn.mock.calls.some((said: unknown[]) => String(said[0]).includes("could not read a session's status")));
   });
 
   test("a session that does not answer the status still has its overview compared", async () => {

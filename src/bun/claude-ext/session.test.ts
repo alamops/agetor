@@ -1069,6 +1069,21 @@ describe("staleChildren", () => {
     expect(w.started.filter((c) => !c.closed)).toHaveLength(1);
   });
 
+  test("a configuration that changes at every start gives no session rather than one from before the last change", async () => {
+    let calm = false;
+    const w: ReturnType<typeof world> = world({
+      launchHold: async () => {
+        if (!calm) w.sessions.staleChildren([work.id]);
+        return w.hold;
+      },
+    });
+    expect((await refusal(w.sessions.accountChild(work.id))).code).toBe("ext-no-session");
+    await flush();
+    expect(w.started.filter((c) => !c.closed)).toEqual([]);
+    calm = true;
+    expect(await (await w.sessions.accountChild(work.id)).call("info")).toBeNull();
+  });
+
   test("a session handed out before it went stale is asked of the new child, in a folder that is still trusted", async () => {
     const w = world();
     trustedTask(w);

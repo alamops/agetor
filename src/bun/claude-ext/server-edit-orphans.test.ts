@@ -16,14 +16,22 @@ const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ext-orphans-")));
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 /** What was started and may still run when a test fails: the cores by their handle, the orphans by their go file. */
-const cores: { kill(signal: NodeJS.Signals): void; exitCode: number | null }[] = [];
+const cores: { kill(signal: NodeJS.Signals): void; exitCode: number | null; exited: Promise<unknown> }[] = [];
 const homes: string[] = [];
-afterAll(() => {
+const orphans: { pid: number; start: string }[] = [];
+const alive = async (of: { pid: number; start: string }): Promise<boolean> => {
+  const now = await readProcIdRetry(of.pid);
+  return now === "lookup-failed" || (now !== null && now.start === of.start);
+};
+afterAll(async () => {
   for (const c of cores) if (c.exitCode === null) c.kill("SIGKILL");
+  await Promise.all(cores.map((c) => c.exited));
   for (const home of homes) writeFileSync(path.join(home, "go"), "");
+  // An orphan told to go writes into its folder once more: the folder is removed after that, not under it.
+  for (const o of orphans) await until("an orphan to end", async () => !(await alive(o)), 10_000).catch((e: unknown) => console.warn(String(e)));
   restoreEnv();
   rmTestRoot(ROOT, path.join(ROOT, "data"));
-});
+}, 60_000);
 
 /** `claude mcp add-json|remove` on the account's `.claude.json`. With a `hang-<verb>` file beside it, the first such command takes it, says its pid in `hanging`, and makes its change only once `go` is there. */
 const CLAUDE = `#!${process.execPath}
@@ -87,10 +95,7 @@ async function orphaned(verb: "remove" | "add-json", steps = ["edit", url("first
   };
   type Command = { pid: number; start: string | null; cmd: string | null };
   let orphan!: { pid: number; start: string };
-  const runs = async (): Promise<boolean> => {
-    const now = await readProcIdRetry(orphan.pid);
-    return now === "lookup-failed" || (now !== null && now.start === orphan.start);
-  };
+  const runs = (): Promise<boolean> => alive(orphan);
   /** Runs a core until its command `hangs` hangs, and kills it there. */
   const killed = async (hangs: string, ...args: string[]): Promise<void> => {
     rmSync(path.join(home, "hanging"), { force: true });
@@ -101,6 +106,7 @@ async function orphaned(verb: "remove" | "add-json", steps = ["edit", url("first
     const id = await readProcIdRetry(pid);
     if (id === null || id === "lookup-failed") throw new Error("the command has gone");
     orphan = { pid, start: id.start };
+    orphans.push(orphan);
     // Written down whole, as it is a moment after the start. One that is not noted at all is what a test finds then.
     const noted = (): boolean => files().some((f) => (JSON.parse(readFileSync(path.join(journal, f), "utf8")) as { commands: Command[] }).commands.some((c) => c.pid === pid && c.cmd?.includes(` ${hangs} `)));
     await until("the command to be noted", noted, 3_000).catch(() => undefined);

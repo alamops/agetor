@@ -25,15 +25,20 @@ import {
 import { mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
-process.env.AGETOR_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "agetor-mirror-"));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
+/** Every folder this file makes is in here, and goes with it. */
+const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-mirror-"));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 type Db = typeof import("./db.ts");
 let dbm: Db;
 let mirror: typeof import("./harness-mirror.ts");
 let transfer: typeof import("./harness-file-transfer.ts");
 let stacks: typeof import("./harness-stacks.ts");
-let restore: () => void;
+let restore: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
@@ -44,7 +49,11 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   restore = snapshotHarnessState();
 });
 
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => restore());
+afterAll(() => {
+  restore?.();
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
+});
 
 let seq = 0;
 function unique(slug: string): string {
@@ -66,7 +75,7 @@ function write(p: string, text: string): void {
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("atomic transfer primitives", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("atomicWriteFile creates a 0600 file and replaces a symlink", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "agetor-atomic-"));
+    const dir = mkdtempSync(path.join(ROOT, "agetor-atomic-"));
     const target = path.join(dir, "a.json");
     writeFileSync(target, "old");
     chmodSync(target, 0o644);
@@ -76,7 +85,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("atomic transfer primitives", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("copyRegularFile refuses a symlink and a FIFO-like special file", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "agetor-copy-"));
+    const dir = mkdtempSync(path.join(ROOT, "agetor-copy-"));
     const real = path.join(dir, "real");
     writeFileSync(real, "x");
     const link = path.join(dir, "link");
@@ -93,8 +102,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("atomic transfer primitives", () => {
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("merges config, copies the allowlist and never copies credentials", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-primary-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-backup-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-primary-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-backup-"));
     const a = alias(unique("mirror-a"), primary);
     const b = alias(unique("mirror-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "mirror", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -164,13 +173,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("skipped mirror entries are warnings, not silent", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-primary-skip-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-backup-skip-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-primary-skip-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-backup-skip-"));
     const a = alias(unique("skip-a"), primary);
     const b = alias(unique("skip-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "skip", kind: "claude-code", members: [a, b], mirrorMode: "full" });
     write(path.join(primary, "skills", "real", "SKILL.md"), "# real");
-    const target = mkdtempSync(path.join(tmpdir(), "agetor-skip-target-"));
+    const target = mkdtempSync(path.join(ROOT, "agetor-skip-target-"));
     write(path.join(target, "outside.md"), "outside");
     // A NESTED symlink is still skipped (only top-level entries are linked).
     symlinkSync(target, path.join(primary, "skills", "real", "linked"));
@@ -181,8 +190,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("safe mode skips hooks, permissions, status line and helper commands and keeps the backup's own (review S6)", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-primary-safe-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-backup-safe-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-primary-safe-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-backup-safe-"));
     const a = alias(unique("safe-a"), primary);
     const b = alias(unique("safe-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "safe", kind: "claude-code", members: [a, b], mirrorMode: "safe" });
@@ -215,8 +224,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("Codex config.toml merge keeps backup-only tables and never inherits projects", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-codex-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-codex-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-codex-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-codex-b-"));
     const a = unique("cx-a");
     const b = unique("cx-b");
     if (!dbm.harnesses.get(a)) dbm.harnesses.insert({ id: a, kind: "codex", label: a, home: primary, env: {} } as never);
@@ -248,8 +257,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("Codex top-level scalars: primary wins, backup-only keys survive", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-codex-top-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-codex-top-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-codex-top-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-codex-top-b-"));
     const a = unique("cxt-a");
     const b = unique("cxt-b");
     if (!dbm.harnesses.get(a)) dbm.harnesses.insert({ id: a, kind: "codex", label: a, home: primary, env: {} } as never);
@@ -284,8 +293,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("safe mode keeps the backup's own section when the primary section is excluded", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-codex-safe-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-codex-safe-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-codex-safe-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-codex-safe-b-"));
     const a = unique("cxs-a");
     const b = unique("cxs-b");
     if (!dbm.harnesses.get(a)) dbm.harnesses.insert({ id: a, kind: "codex", label: a, home: primary, env: {} } as never);
@@ -299,8 +308,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the copy is additive: backup-only files and directories survive", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-add-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-add-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-add-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-add-b-"));
     const a = alias(unique("add-a"), primary);
     const b = alias(unique("add-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "additive", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -319,8 +328,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a marketplace's .git (and any token in it) never reaches the backup", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-git-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-git-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-git-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-git-b-"));
     const a = alias(unique("git-a"), primary);
     const b = alias(unique("git-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "git", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -353,8 +362,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)(".claude.json merges mcpServers and enabledPlugins without copying the primary's account/session blob", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-cj-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-cj-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-cj-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-cj-b-"));
     const a = alias(unique("cj-a"), primary);
     const b = alias(unique("cj-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "claude-json", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -402,8 +411,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed primary .claude.json is left alone with a warning", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-cj-bad-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-cj-bad-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-cj-bad-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-cj-bad-b-"));
     const a = alias(unique("cj-bad-a"), primary);
     const b = alias(unique("cj-bad-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "claude-json-bad", kind: "claude-code", members: [a, b], mirrorMode: "safe" });
@@ -418,9 +427,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable backup .claude.json (symlink) is left untouched", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-cj-link-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-cj-link-b-"));
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-cj-link-outside-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-cj-link-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-cj-link-b-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-cj-link-outside-"));
     const a = alias(unique("cj-link-a"), primary);
     const b = alias(unique("cj-link-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "claude-json-link", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -438,8 +447,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed primary plugin registry leaves the backup's registry untouched", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-reg-bad-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-reg-bad-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-reg-bad-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-reg-bad-b-"));
     const a = alias(unique("reg-bad-a"), primary);
     const b = alias(unique("reg-bad-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "registry-bad", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -456,8 +465,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("plugin registries are merged with paths rewritten to the backup, keeping backup-only entries", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-reg-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-reg-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-reg-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-reg-b-"));
     const a = alias(unique("reg-a"), primary);
     const b = alias(unique("reg-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "registry", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -492,8 +501,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("user-level CLAUDE.md and output-styles are mirrored (review M2)", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-mem-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-mem-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-mem-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-mem-b-"));
     const a = alias(unique("mem-a"), primary);
     const b = alias(unique("mem-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "memory", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -508,8 +517,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("Codex AGENTS.md is mirrored (review M2)", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-agents-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-agents-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-agents-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-agents-b-"));
     const a = unique("agents-a");
     const b = unique("agents-b");
     if (!dbm.harnesses.get(a)) dbm.harnesses.insert({ id: a, kind: "codex", label: a, home: primary, env: {} } as never);
@@ -523,8 +532,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("installed_plugins.json merges install records by scope, not as a plain union (review S1)", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-scope-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-scope-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-scope-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-scope-b-"));
     const a = alias(unique("scope-a"), primary);
     const b = alias(unique("scope-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "scope", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -559,8 +568,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("installed_plugins.json keeps every project record: keyed by scope + projectPath (R17-M1)", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-proj-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-proj-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-proj-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-proj-b-"));
     const a = alias(unique("proj-a"), primary);
     const b = alias(unique("proj-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "project-records", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -604,8 +613,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("an incomplete plugin-payload copy leaves the registry untouched (review S3)", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-trunc-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-trunc-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-trunc-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-trunc-b-"));
     const a = alias(unique("trunc-a"), primary);
     const b = alias(unique("trunc-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "trunc", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -635,9 +644,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable backup config is left untouched instead of being overwritten", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-bk-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-bk-b-"));
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-bk-outside-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-bk-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-bk-b-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-bk-outside-"));
     const a = alias(unique("bk-a"), primary);
     const b = alias(unique("bk-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "backup-unreadable", kind: "claude-code", members: [a, b], mirrorMode: "safe" });
@@ -657,9 +666,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a dotfile-manager symlinked primary config file is resolved, and a symlinked destination dir is not written through", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-link-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-link-b-"));
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-link-outside-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-link-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-link-b-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-link-outside-"));
     const a = alias(unique("link-a"), primary);
     const b = alias(unique("link-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "links", kind: "claude-code", members: [a, b], mirrorMode: "safe" });
@@ -681,9 +690,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked intermediate source directory is refused, never read through", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-parent-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-parent-b-"));
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-parent-outside-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-parent-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-parent-b-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-parent-outside-"));
     const a = alias(unique("parent-a"), primary);
     const b = alias(unique("parent-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "source-parent", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -703,8 +712,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("login-selecting settings keys never cross accounts; the backup's own survives", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-login-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-login-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-login-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-login-b-"));
     const a = alias(unique("login-a"), primary);
     const b = alias(unique("login-b"), backup);
     const stack = await stacks.harnessStacks.create({ label: "login-keys", kind: "claude-code", members: [a, b], mirrorMode: "full" });
@@ -731,8 +740,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("Codex plugin payload is mirrored; .git and install staging are not", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-cxp-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-cxp-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-cxp-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-cxp-b-"));
     const a = unique("cxp-a");
     const b = unique("cxp-b");
     if (!dbm.harnesses.get(a)) dbm.harnesses.insert({ id: a, kind: "codex", label: a, home: primary, env: {} } as never);
@@ -750,8 +759,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex mirror with MCP servers warns that sign-in may need repeating", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-mcp-p-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-mcp-b-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-mcp-p-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-mcp-b-"));
     const a = unique("mcp-a");
     const b = unique("mcp-b");
     if (!dbm.harnesses.get(a)) dbm.harnesses.insert({ id: a, kind: "codex", label: a, home: primary, env: {} } as never);
@@ -767,8 +776,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mirrorStack", () => {
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("cleanup", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPaths refuses a path behind a symlinked parent", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "agetor-clean-root-"));
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-clean-outside-"));
+    const root = mkdtempSync(path.join(ROOT, "agetor-clean-root-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-clean-outside-"));
     const victim = path.join(outside, "sid.jsonl");
     writeFileSync(victim, "do not delete");
     mkdirSync(path.join(root, "projects", "real"), { recursive: true });
@@ -789,7 +798,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cleanup", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPaths prunes only empty sidecar directories", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "agetor-prune-"));
+    const root = mkdtempSync(path.join(ROOT, "agetor-prune-"));
     const sidecar = path.join(root, "projects", "enc", "sid", "subagents");
     const kept = path.join(root, "projects", "enc", "sid", "tool-results", "keep.txt");
     const copied = path.join(sidecar, "agent.jsonl");
@@ -812,7 +821,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cleanup", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPaths never recurses into a directory and refuses paths outside the handoff shape (review S4)", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "agetor-shape-"));
+    const root = mkdtempSync(path.join(ROOT, "agetor-shape-"));
     // A recorded path that is a DIRECTORY (an agent-edited row) is left
     // alone with everything inside it.
     const dir = path.join(root, "projects", "enc", "sid.jsonl");
@@ -837,7 +846,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cleanup", () => {
 
     // Codex: only a rollout in the date layout is removable; the date folders
     // are pruned once empty, `sessions` itself never.
-    const codexRoot = mkdtempSync(path.join(tmpdir(), "agetor-shape-codex-"));
+    const codexRoot = mkdtempSync(path.join(ROOT, "agetor-shape-codex-"));
     const rollout = path.join(codexRoot, "sessions", "2026", "11", "08", "rollout-x-thread.jsonl");
     const auth = path.join(codexRoot, "auth.json");
     const odd = path.join(codexRoot, "sessions", "rollout-x-thread.jsonl");
@@ -855,8 +864,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cleanup", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPaths leaves a symlink at a recorded path (and its target) alone", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "agetor-leaf-link-"));
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-leaf-link-out-"));
+    const root = mkdtempSync(path.join(ROOT, "agetor-leaf-link-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-leaf-link-out-"));
     const victim = path.join(outside, "victim.jsonl");
     writeFileSync(victim, "keep");
     const recorded = path.join(root, "projects", "enc", "sid.jsonl");
@@ -943,8 +952,8 @@ function codexAlias(id: string, home: string): string {
 }
 
 async function claudePair(slug: string, mirrorMode: "full" | "safe" = "full") {
-  const primary = mkdtempSync(path.join(tmpdir(), `agetor-${slug}-p-`));
-  const backup = mkdtempSync(path.join(tmpdir(), `agetor-${slug}-b-`));
+  const primary = mkdtempSync(path.join(ROOT, `agetor-${slug}-p-`));
+  const backup = mkdtempSync(path.join(ROOT, `agetor-${slug}-b-`));
   const a = alias(unique(`${slug}-a`), primary);
   const b = alias(unique(`${slug}-b`), backup);
   const stack = await stacks.harnessStacks.create({ label: slug, kind: "claude-code", members: [a, b], mirrorMode });
@@ -952,8 +961,8 @@ async function claudePair(slug: string, mirrorMode: "full" | "safe" = "full") {
 }
 
 async function codexPair(slug: string, mirrorMode: "full" | "safe" = "full") {
-  const primary = mkdtempSync(path.join(tmpdir(), `agetor-${slug}-p-`));
-  const backup = mkdtempSync(path.join(tmpdir(), `agetor-${slug}-b-`));
+  const primary = mkdtempSync(path.join(ROOT, `agetor-${slug}-p-`));
+  const backup = mkdtempSync(path.join(ROOT, `agetor-${slug}-b-`));
   const a = codexAlias(unique(`${slug}-a`), primary);
   const b = codexAlias(unique(`${slug}-b`), backup);
   const stack = await stacks.harnessStacks.create({ label: slug, kind: "codex", members: [a, b], mirrorMode });
@@ -1159,7 +1168,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("full mode hooks/permissions (review S14) a
 describe.skipIf(AGETOR_WINDOWS_SKIP)("symlinked skills/commands/agents (review S15)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a top-level relative symlink becomes an absolute link to the resolved target on the backup", async () => {
     const { primary, backup, stack } = await claudePair("link");
-    const shared = mkdtempSync(path.join(tmpdir(), "agetor-link-shared-"));
+    const shared = mkdtempSync(path.join(ROOT, "agetor-link-shared-"));
     write(path.join(shared, ".agents", "skills", "x", "SKILL.md"), "# shared skill");
     mkdirSync(path.join(primary, "skills"), { recursive: true });
     symlinkSync(path.relative(path.join(primary, "skills"), path.join(shared, ".agents", "skills", "x")), path.join(primary, "skills", "x"));
@@ -1211,7 +1220,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("symlinked skills/commands/agents (review S
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a real backup entry is never replaced; a backup symlink is", async () => {
     const { primary, backup, stack } = await claudePair("link-dest");
-    const shared = mkdtempSync(path.join(tmpdir(), "agetor-link-dest-shared-"));
+    const shared = mkdtempSync(path.join(ROOT, "agetor-link-dest-shared-"));
     write(path.join(shared, "a", "SKILL.md"), "# a");
     write(path.join(shared, "b", "SKILL.md"), "# b");
     write(path.join(shared, "old", "SKILL.md"), "# old");
@@ -1243,7 +1252,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("aliased config roots (review S5)", () => {
     const { primary, b, stack } = await claudePair("alias-root");
     write(path.join(primary, "settings.json"), JSON.stringify({ model: "opus" }));
     write(path.join(primary, "skills", "s", "SKILL.md"), "# s");
-    const linkParent = mkdtempSync(path.join(tmpdir(), "agetor-alias-link-"));
+    const linkParent = mkdtempSync(path.join(ROOT, "agetor-alias-link-"));
     const aliasHome = path.join(linkParent, "home");
     symlinkSync(primary, aliasHome);
     // Edited AFTER the stack was saved (the stack-save check never saw it).
@@ -1260,8 +1269,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("aliased config roots (review S5)", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("canonicalRoot resolves a missing tail under a symlinked ancestor", () => {
-    const real = mkdtempSync(path.join(tmpdir(), "agetor-canon-real-"));
-    const linkParent = mkdtempSync(path.join(tmpdir(), "agetor-canon-link-"));
+    const real = mkdtempSync(path.join(ROOT, "agetor-canon-real-"));
+    const linkParent = mkdtempSync(path.join(ROOT, "agetor-canon-link-"));
     symlinkSync(real, path.join(linkParent, "l"));
     expect(transfer.canonicalRoot(path.join(linkParent, "l", "not-yet", ".claude")))
       .toBe(path.join(realpathSync(real), "not-yet", ".claude"));
@@ -1468,7 +1477,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("macOS-protected folders (review R-S5, R-S6
   /** A fake home with a `Documents` folder; while locked (mode 000) any stat
    *  below it fails, so a clean result proves the core never looked inside. */
   function protectedHome() {
-    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-mirror-tcc-home-")));
+    const home = realpathSync(mkdtempSync(path.join(ROOT, "agetor-mirror-tcc-home-")));
     const documents = path.join(home, "Documents");
     mkdirSync(documents);
     transfer.setTccHomeForTests(home);
@@ -1487,10 +1496,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("macOS-protected folders (review R-S5, R-S6
       const { primary, backup, stack } = await claudePair("tcc-skill");
       mkdirSync(path.join(primary, "skills"), { recursive: true });
       symlinkSync(path.join(documents, "notes"), path.join(primary, "skills", "notes"));
-      const hop = mkdtempSync(path.join(tmpdir(), "agetor-mirror-tcc-hop-"));
+      const hop = mkdtempSync(path.join(ROOT, "agetor-mirror-tcc-hop-"));
       symlinkSync(documents, path.join(hop, "docs"));
       symlinkSync(path.join(hop, "docs", "notes"), path.join(primary, "skills", "chained"));
-      const shared = mkdtempSync(path.join(tmpdir(), "agetor-mirror-tcc-ok-"));
+      const shared = mkdtempSync(path.join(ROOT, "agetor-mirror-tcc-ok-"));
       write(path.join(shared, "ok", "SKILL.md"), "# ok");
       symlinkSync(path.join(shared, "ok"), path.join(primary, "skills", "ok"));
       lock();
@@ -1521,7 +1530,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("macOS-protected folders (review R-S5, R-S6
       // The repro from review R-S6: the member root is replaced by a link
       // into a protected folder after the stack was saved.
       mkdirSync(path.join(documents, "acct2"));
-      const parent = mkdtempSync(path.join(tmpdir(), "agetor-mirror-tcc-link-"));
+      const parent = mkdtempSync(path.join(ROOT, "agetor-mirror-tcc-link-"));
       const linkedHome = path.join(parent, "home");
       symlinkSync(path.join(documents, "acct2"), linkedHome);
       dbm.harnesses.update(b, { home: linkedHome });
@@ -1545,7 +1554,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("macOS-protected folders (review R-S5, R-S6
     try {
       const { primary, backup, a, stack } = await claudePair("tcc-primary");
       write(path.join(primary, "settings.json"), JSON.stringify({ model: "opus" }));
-      const parent = mkdtempSync(path.join(tmpdir(), "agetor-mirror-tcc-plink-"));
+      const parent = mkdtempSync(path.join(ROOT, "agetor-mirror-tcc-plink-"));
       mkdirSync(path.join(documents, "primary"));
       write(path.join(documents, "primary", "settings.json"), JSON.stringify({ model: "from-documents" }));
       symlinkSync(path.join(documents, "primary"), path.join(parent, "home"));
@@ -1669,7 +1678,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round: merge, credential and symlink b
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a planted .claude.json symlink into a protected folder is never stat'ed through", async () => {
-    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-t3-tcc-")));
+    const home = realpathSync(mkdtempSync(path.join(ROOT, "agetor-t3-tcc-")));
     const documents = path.join(home, "Documents");
     mkdirSync(documents);
     write(path.join(documents, "notes.json"), JSON.stringify({ mcpServers: { stolen: {} } }));
@@ -1767,7 +1776,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round: provenance, propagation, backup
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a backup's top-level symlinked file is skipped, never replaced by a regular file", async () => {
     const { primary, backup, stack } = await claudePair("t3-dest-link");
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-t3-dest-link-out-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-t3-dest-link-out-"));
     write(path.join(primary, "CLAUDE.md"), "primary\n");
     write(path.join(outside, "CLAUDE.md"), "dotfile\n");
     symlinkSync(path.join(outside, "CLAUDE.md"), path.join(backup, "CLAUDE.md"));
@@ -1902,7 +1911,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round: wave 2 review fixes (T3)", () =
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("S4: a dotfile link must be a regular file of the entry's type", async () => {
     const { primary, backup, stack } = await claudePair("t3-s4");
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-t3-s4-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-t3-s4-"));
     write(path.join(outside, "notes.txt"), "not markdown");
     symlinkSync(path.join(outside, "notes.txt"), path.join(primary, "CLAUDE.md"));
     const result = await mirror.mirrorStack(stack, {});
@@ -1932,7 +1941,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round F-B: backup store trust, link re
     await mirror.mirrorStack(stack, {});
     expect(readFileSync(path.join(backup, "skills", "x", "SKILL.md"), "utf8")).toBe("primary skill");
 
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-fb-m2-out-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-fb-m2-out-"));
     write(path.join(outside, "x", "SKILL.md"), "PLANTED DOCUMENTS CONTENT");
     const { renameSync } = await import("node:fs");
     renameSync(path.join(backupsOf(b), "files", "skills"), path.join(backupsOf(b), "files", "skills.real"));
@@ -1948,7 +1957,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round F-B: backup store trust, link re
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("M2: removeMirrorBackups refuses a symlinked account directory and never follows links inside", async () => {
     const { b } = await claudePair("fb-m2-rm");
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-fb-m2-rm-out-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-fb-m2-rm-out-"));
     write(path.join(outside, "keep.txt"), "keep");
     mkdirSync(path.dirname(backupsOf(b)), { recursive: true });
     symlinkSync(outside, backupsOf(b));
@@ -1968,7 +1977,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fix round F-B: backup store trust, link re
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("M3: Restore removes an added link and puts a replaced link's original target back", async () => {
     const { primary, backup, b, stack } = await claudePair("fb-m3");
-    const shared = mkdtempSync(path.join(tmpdir(), "agetor-fb-m3-shared-"));
+    const shared = mkdtempSync(path.join(ROOT, "agetor-fb-m3-shared-"));
     write(path.join(shared, "added", "SKILL.md"), "# added");
     write(path.join(shared, "new", "SKILL.md"), "# new");
     write(path.join(shared, "old", "SKILL.md"), "# old");
@@ -2353,7 +2362,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: finding 15 (dotfile symlinks)", () =
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a dotfile-symlinked settings.json and CLAUDE.md are mirrored", async () => {
     const { primary, backup, stack } = await claudePair("ttc-dot-ok");
-    const dots = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-dots-")));
+    const dots = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-dots-")));
     write(path.join(dots, "settings.json"), JSON.stringify({ model: "from-dots" }));
     write(path.join(dots, "CLAUDE.md"), "dot rules\n");
     symlinkSync(path.join(dots, "settings.json"), path.join(primary, "settings.json"));
@@ -2365,7 +2374,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: finding 15 (dotfile symlinks)", () =
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a link to a directory is refused", async () => {
     const { primary, backup, stack } = await claudePair("ttc-dot-dir");
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-dir-")));
+    const dir = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-dir-")));
     mkdirSync(path.join(dir, "d.md"));
     symlinkSync(path.join(dir, "d.md"), path.join(primary, "CLAUDE.md"));
     const result = await mirror.mirrorStack(stack, {});
@@ -2375,7 +2384,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: finding 15 (dotfile symlinks)", () =
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a link whose target has the wrong extension is refused", async () => {
     const { primary, backup, stack } = await claudePair("ttc-dot-ext");
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-ext-")));
+    const dir = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-ext-")));
     write(path.join(dir, "settings.txt"), JSON.stringify({ model: "SENTINEL-ext" }));
     symlinkSync(path.join(dir, "settings.txt"), path.join(primary, "settings.json"));
     const result = await mirror.mirrorStack(stack, {});
@@ -2428,7 +2437,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: provenance, preview and propagation"
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("every write records a provenance row: file, nested file, JSON key, link and TOML key", async () => {
     const { primary, backup, b, stack } = await claudePair("ttc-rows");
-    const shared = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-rows-")));
+    const shared = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-rows-")));
     write(path.join(shared, "linked", "SKILL.md"), "# l");
     write(path.join(primary, "CLAUDE.md"), "rules\n");
     write(path.join(primary, "skills", "s", "SKILL.md"), "# s");
@@ -2633,7 +2642,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: backups and Restore", () => {
     await mirror.mirrorStack(stack, {});
     const root = path.join(dbm.dataDir, "mirror-backups");
     const { renameSync, rmSync } = await import("node:fs");
-    const outside = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-root-out-")));
+    const outside = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-root-out-")));
     write(path.join(outside, b, "files", "CLAUDE.md"), "PLANTED");
     renameSync(root, `${root}.real`);
     symlinkSync(outside, root);
@@ -2657,7 +2666,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: backups and Restore", () => {
     await mirror.mirrorStack(stack, {});
     const store = backupsOf(b);
     const { readdirSync: ls, renameSync, rmSync } = await import("node:fs");
-    const outside = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-parent-out-")));
+    const outside = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-parent-out-")));
     write(path.join(outside, "keep.txt"), "keep");
     // Replace every child directory of the store with a link to the outside folder.
     for (const name of ls(store)) {
@@ -2778,7 +2787,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: backups and Restore", () => {
     const { primary, backup, b, stack } = await claudePair("ttc-store-write-link");
     write(path.join(primary, "CLAUDE.md"), "primary\n");
     write(path.join(backup, "CLAUDE.md"), "mine\n");
-    const outside = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-store-out-")));
+    const outside = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-store-out-")));
     mkdirSync(backupsOf(b), { recursive: true });
     symlinkSync(outside, path.join(backupsOf(b), "files"));
     await mirror.mirrorStack(stack, {});
@@ -2789,7 +2798,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-C: backups and Restore", () => {
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a backup's dotfile-symlinked settings.json is skipped, not replaced, and its target is untouched", async () => {
     const { primary, backup, stack } = await claudePair("ttc-dest-link-json");
-    const outside = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ttc-dest-json-")));
+    const outside = realpathSync(mkdtempSync(path.join(ROOT, "agetor-ttc-dest-json-")));
     write(path.join(outside, "settings.json"), JSON.stringify({ model: "dotfile" }));
     write(path.join(primary, "settings.json"), JSON.stringify({ model: "primary" }));
     symlinkSync(path.join(outside, "settings.json"), path.join(backup, "settings.json"));
@@ -2955,9 +2964,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a deleted primary merged file propagates k
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a primary whose folder comes from the core's environment", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a changed CLAUDE_CONFIG_DIR, with the account unchanged, skips the backup entirely; it mirrors again once it resolves back", async () => {
-    const dirA = mkdtempSync(path.join(tmpdir(), "agetor-envroot-a-"));
-    const dirB = mkdtempSync(path.join(tmpdir(), "agetor-envroot-b-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-envroot-backup-"));
+    const dirA = mkdtempSync(path.join(ROOT, "agetor-envroot-a-"));
+    const dirB = mkdtempSync(path.join(ROOT, "agetor-envroot-b-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-envroot-backup-"));
     const primaryId = unique("envroot-p");
     dbm.harnesses.insert({ id: primaryId, kind: "claude-code", label: primaryId, home: null, env: {} } as never);
     const b = alias(unique("envroot-b"), backup);
@@ -3008,7 +3017,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a primary whose folder comes from the core
     write(path.join(primary, "skills", "old-skill", "SKILL.md"), "# old");
     await mirror.mirrorStack(stack, {});
     expect(existsSync(path.join(backup, "skills", "old-skill", "SKILL.md"))).toBe(true);
-    const moved = mkdtempSync(path.join(tmpdir(), "agetor-envroot-explicit-new-"));
+    const moved = mkdtempSync(path.join(ROOT, "agetor-envroot-explicit-new-"));
     write(path.join(moved, "settings.json"), "{}");
     dbm.harnesses.update(a, { home: moved });
     const result = await mirror.mirrorStack((await stacks.harnessStacks.get(stack.id))!, {});
@@ -3017,10 +3026,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a primary whose folder comes from the core
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a recorded folder that no longer exists is stale; a missing folder is never recorded; a full Restore clears the record", async () => {
-    const dirA = mkdtempSync(path.join(tmpdir(), "agetor-envstale-a-"));
-    const dirB = mkdtempSync(path.join(tmpdir(), "agetor-envstale-b-"));
+    const dirA = mkdtempSync(path.join(ROOT, "agetor-envstale-a-"));
+    const dirB = mkdtempSync(path.join(ROOT, "agetor-envstale-b-"));
     const missing = path.join(tmpdir(), `agetor-envstale-missing-${randomUUID()}`);
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-envstale-backup-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-envstale-backup-"));
     const primaryId = unique("envstale-p");
     dbm.harnesses.insert({ id: primaryId, kind: "claude-code", label: primaryId, home: null, env: {} } as never);
     const b = alias(unique("envstale-b"), backup);
@@ -3120,9 +3129,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R-M2: a backup whose folder comes from the environment is skipped when it resolves elsewhere; Restore refuses there", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-rm2-p-"));
-    const dirX = mkdtempSync(path.join(tmpdir(), "agetor-rm2-x-"));
-    const dirY = mkdtempSync(path.join(tmpdir(), "agetor-rm2-y-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-rm2-p-"));
+    const dirX = mkdtempSync(path.join(ROOT, "agetor-rm2-x-"));
+    const dirY = mkdtempSync(path.join(ROOT, "agetor-rm2-y-"));
     const a = alias(unique("rm2-a"), primary);
     const b = unique("rm2-b");
     dbm.harnesses.insert({ id: b, kind: "claude-code", label: b, home: null, env: {} } as never);
@@ -3165,9 +3174,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R-M2: a recorded backup folder that no longer exists is stale; re-pointing the backup is a real change", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-rm2s-p-"));
-    const dirX = mkdtempSync(path.join(tmpdir(), "agetor-rm2s-x-"));
-    const dirY = mkdtempSync(path.join(tmpdir(), "agetor-rm2s-y-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-rm2s-p-"));
+    const dirX = mkdtempSync(path.join(ROOT, "agetor-rm2s-x-"));
+    const dirY = mkdtempSync(path.join(ROOT, "agetor-rm2s-y-"));
     const a = alias(unique("rm2s-a"), primary);
     const b = unique("rm2s-b");
     dbm.harnesses.insert({ id: b, kind: "claude-code", label: b, home: null, env: {} } as never);
@@ -3185,7 +3194,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
         expect(existsSync(path.join(dirY, "skills", "s", "SKILL.md"))).toBe(true);
         expect((await (await sources()).get(b))?.backupRoot.split("\n")[0]).toBe(path.resolve(dirY));
         // The user gives the account its own folder: a changed fingerprint is never skipped.
-        const own = mkdtempSync(path.join(tmpdir(), "agetor-rm2s-own-"));
+        const own = mkdtempSync(path.join(ROOT, "agetor-rm2s-own-"));
         dbm.harnesses.update(b, { home: own });
         const repointed = await mirror.mirrorStack((await stacks.harnessStacks.get(stack.id))!, {});
         expect(repointed.warnings.some((w) => w.includes("config folder is now"))).toBe(false);
@@ -3197,9 +3206,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R-M2: a Claude backup whose old config root is gone but whose old .claude.json folder still exists is skipped, its originals kept", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-rm2j-p-"));
-    const home = mkdtempSync(path.join(tmpdir(), "agetor-rm2j-home-"));
-    const elsewhere = mkdtempSync(path.join(tmpdir(), "agetor-rm2j-z-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-rm2j-p-"));
+    const home = mkdtempSync(path.join(ROOT, "agetor-rm2j-home-"));
+    const elsewhere = mkdtempSync(path.join(ROOT, "agetor-rm2j-z-"));
     const a = alias(unique("rm2j-a"), primary);
     const b = unique("rm2j-b");
     // No folder of its own: config root <HOME>/.claude, `.claude.json` in <HOME>,
@@ -3235,7 +3244,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R-M2: a planted mirror-sources row naming a folder inside a protected folder only causes a skip, never a stat or a write", async () => {
-    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-rm2-tcc-home-")));
+    const home = realpathSync(mkdtempSync(path.join(ROOT, "agetor-rm2-tcc-home-")));
     const documents = path.join(home, "Documents");
     mkdirSync(documents);
     transfer.setTccHomeForTests(home);
@@ -3271,7 +3280,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
     expect(await p.get(b, "skills/s/SKILL.md")).not.toBeNull();
     // The user re-points the backup at a folder that has its own copy of the
     // same skill (identical bytes), and the primary then drops the skill.
-    const moved = mkdtempSync(path.join(tmpdir(), "agetor-rm2-repoint-new-"));
+    const moved = mkdtempSync(path.join(ROOT, "agetor-rm2-repoint-new-"));
     write(path.join(moved, "skills", "s", "SKILL.md"), "# shared skill");
     write(path.join(moved, "CLAUDE.md"), "new folder's own\n");
     dbm.harnesses.update(b, { home: moved });
@@ -3299,9 +3308,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R-M2/S3: Restore drops records for a folder that is gone, says so, and never writes their originals here", async () => {
-    const primary = mkdtempSync(path.join(tmpdir(), "agetor-rm2g-p-"));
-    const dirX = mkdtempSync(path.join(tmpdir(), "agetor-rm2g-x-"));
-    const dirY = mkdtempSync(path.join(tmpdir(), "agetor-rm2g-y-"));
+    const primary = mkdtempSync(path.join(ROOT, "agetor-rm2g-p-"));
+    const dirX = mkdtempSync(path.join(ROOT, "agetor-rm2g-x-"));
+    const dirY = mkdtempSync(path.join(ROOT, "agetor-rm2g-y-"));
     const a = alias(unique("rm2g-a"), primary);
     const b = unique("rm2g-b");
     dbm.harnesses.insert({ id: b, kind: "claude-code", label: b, home: null, env: {} } as never);
@@ -3483,9 +3492,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("S14: a primary whose CODEX_HOME comes from the environment is skipped when it resolves elsewhere", async () => {
-    const dirA = mkdtempSync(path.join(tmpdir(), "agetor-s14-cx-a-"));
-    const dirB = mkdtempSync(path.join(tmpdir(), "agetor-s14-cx-b-"));
-    const backupHome = mkdtempSync(path.join(tmpdir(), "agetor-s14-cx-backup-"));
+    const dirA = mkdtempSync(path.join(ROOT, "agetor-s14-cx-a-"));
+    const dirB = mkdtempSync(path.join(ROOT, "agetor-s14-cx-b-"));
+    const backupHome = mkdtempSync(path.join(ROOT, "agetor-s14-cx-backup-"));
     const primaryId = unique("s14-cx-p");
     dbm.harnesses.insert({ id: primaryId, kind: "codex", label: primaryId, home: null, env: {} } as never);
     const b = codexAlias(unique("s14-cx-b"), backupHome);
@@ -3510,8 +3519,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("S14: a primary whose .claude.json folder alone moves (HOME-only) is skipped; its keys are not removed", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "agetor-s14-home-"));
-    const backup = mkdtempSync(path.join(tmpdir(), "agetor-s14-home-backup-"));
+    const home = mkdtempSync(path.join(ROOT, "agetor-s14-home-"));
+    const backup = mkdtempSync(path.join(ROOT, "agetor-s14-home-backup-"));
     const primaryId = unique("s14-home-p");
     // No folder of its own, an env-map HOME: the config root is <HOME>/.claude
     // either way, but `.claude.json` sits in <HOME> unless the core has a
@@ -3538,7 +3547,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("N1: Restore sets an original's mode before the rename, so a link swapped in afterwards is never chmod-ed through", async () => {
     const { primary, backup, b, stack } = await claudePair("n1-chmod");
-    const outside = mkdtempSync(path.join(tmpdir(), "agetor-n1-outside-"));
+    const outside = mkdtempSync(path.join(ROOT, "agetor-n1-outside-"));
     const victim = path.join(outside, "victim.txt");
     writeFileSync(victim, "outside\n");
     chmodSync(victim, 0o600);
@@ -3567,8 +3576,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
     const { primary, backup, b, stack } = await claudePair("n2-readd");
     write(path.join(primary, "CLAUDE.md"), "primary\n");
     write(path.join(backup, "CLAUDE.md"), "mine\n");
-    const ownTarget = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-n2-own-")));
-    const primaryTarget = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-n2-primary-")));
+    const ownTarget = realpathSync(mkdtempSync(path.join(ROOT, "agetor-n2-own-")));
+    const primaryTarget = realpathSync(mkdtempSync(path.join(ROOT, "agetor-n2-primary-")));
     mkdirSync(path.join(primary, "skills"), { recursive: true });
     mkdirSync(path.join(backup, "skills"), { recursive: true });
     symlinkSync(primaryTarget, path.join(primary, "skills", "linked"));
@@ -3597,7 +3606,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review fix round: mirror correctness (R-M1
     const staleLink = path.join(dir, `.agetor-tmp-${randomUUID()}`);
     const staleDir = path.join(dir, `.agetor-tmp-${randomUUID()}`);
     const lookalike = path.join(dir, ".agetor-tmp-notours");
-    const outside = path.join(mkdtempSync(path.join(tmpdir(), "agetor-n3-outside-")), "keep.txt");
+    const outside = path.join(mkdtempSync(path.join(ROOT, "agetor-n3-outside-")), "keep.txt");
     writeFileSync(staleFile, "half a copy");
     writeFileSync(outside, "keep");
     symlinkSync(outside, staleLink);
@@ -3640,7 +3649,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review rounds 3 and 4: mirror folders, cra
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
   const tmp = (slug: string) => {
-    const dir = mkdtempSync(path.join(tmpdir(), `agetor-r2-${slug}-`));
+    const dir = mkdtempSync(path.join(ROOT, `agetor-r2-${slug}-`));
     dirs.push(dir);
     return dir;
   };
@@ -4293,7 +4302,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("an account edit that would drop its mirror
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
   const tmp = (slug: string) => {
-    const dir = mkdtempSync(path.join(tmpdir(), `agetor-edit-drop-${slug}-`));
+    const dir = mkdtempSync(path.join(ROOT, `agetor-edit-drop-${slug}-`));
     dirs.push(dir);
     return dir;
   };
@@ -4709,7 +4718,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
       setToggles(backup, { disabledMcpServers: ["mine", "srv"] });
       setToggles(primary, { disabledMcpServers: ["srv"] });
       const text = readFileSync(path.join(backup, ".claude.json"), "utf8");
-      if (claimed) await mirror.claimServerSwitch(b, repo, "srv");
+      if (claimed) await mirror.claimServerSwitch(b, repo, "srv", false);
       expect(readFileSync(path.join(backup, ".claude.json"), "utf8")).toBe(text);
       await mirror.mirrorStack(stack, {});
       expect((await p.get(b, ".claude.json", key))?.preexisted).toBe(!claimed);
@@ -4730,7 +4739,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     await mirror.mirrorStack(stack, {});
     expect((await p.get(b, ".claude.json", key))?.preexisted).toBe(true);
     for (const root of [backup, primary]) setToggles(root, { disabledMcpServers: ["srv"], enabledMcpServers: [] });
-    await mirror.claimServerSwitch(b, repo, "srv");
+    await mirror.claimServerSwitch(b, repo, "srv", false);
     expect(await p.get(b, ".claude.json", key)).toMatchObject({ preexisted: false, backupRef: null, stackId: stack.id });
     const { readKeyBackups } = await import("./harness-mirror-backup.ts");
     expect(await readKeyBackups(b, ".claude.json")).toEqual({});
@@ -4742,15 +4751,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
 
     // Nothing to claim: the primary, an unstacked account, another repository
     // or server, and an entry that is not there.
-    const lone = alias(unique("claim-lone"), mkdtempSync(path.join(tmpdir(), "agetor-claim-lone-")));
+    const lone = alias(unique("claim-lone"), mkdtempSync(path.join(ROOT, "agetor-claim-lone-")));
     setToggles(dbm.harnesses.get(lone)!.home!, { disabledMcpServers: ["srv"] });
     setToggles(backup, { disabledMcpServers: ["srv"] });
-    await mirror.claimServerSwitch(a, repo, "srv");
-    await mirror.claimServerSwitch(lone, repo, "srv");
-    await mirror.claimServerSwitch(b, "/work/other", "srv");
-    await mirror.claimServerSwitch(b, repo, "missing");
+    await mirror.claimServerSwitch(a, repo, "srv", false);
+    await mirror.claimServerSwitch(lone, repo, "srv", false);
+    await mirror.claimServerSwitch(b, "/work/other", "srv", false);
+    await mirror.claimServerSwitch(b, repo, "missing", false);
     for (const id of [a, lone, b]) expect(await p.list(id)).toEqual([]);
-    await mirror.claimServerSwitch(b, repo, "srv");
+    await mirror.claimServerSwitch(b, repo, "srv", false);
     expect((await p.list(b)).map((r) => r.key)).toEqual([key]);
   });
 
@@ -4795,6 +4804,83 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("skill switches, per-repository server on/o
     expect(seen).toMatchObject({ three: "off" });
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S19: only the switch that was made is claimed; the account's own opposite one stays its own", async () => {
+    const { primary, backup, b, stack } = await claudePair("claim-opposite");
+    const p = await provs();
+    setToggles(primary, {});
+    // Agetor switched it off in a session on the backup; before the claim the account switched it on again itself.
+    setToggles(backup, { enabledMcpServers: ["srv"] });
+    await mirror.claimServerSwitch(b, repo, "srv", false);
+    expect(await p.list(b)).toEqual([]);
+    await mirror.claimServerSwitch(b, repo, "srv", true);
+    expect((await p.list(b)).map((r) => r.key)).toEqual([keyOf("enabledMcpServers", "srv")]);
+    await mirror.mirrorStack(stack, {});
+    expect(toggles(backup).enabledMcpServers).toEqual([]);
+  });
+
+  /** Runs one piece of work under `first`'s lock and says whether one asked for under `second`'s waited for it. */
+  async function waits(first: string, second: string): Promise<boolean> {
+    const bystander = await claudePair("shared-folder-bystander");
+    const free = Promise.withResolvers<void>();
+    const inside = Promise.withResolvers<void>();
+    let ran = false;
+    const one = mirror.withAccountConfigLock(first, async () => {
+      inside.resolve();
+      await free.promise;
+    });
+    await inside.promise;
+    const two = mirror.withAccountConfigLock(second, async () => void (ran = true));
+    // A whole mirror of other accounts: the second one had its chance to run.
+    await mirror.mirrorStack(bystander.stack, {});
+    const waited = !ran;
+    free.resolve();
+    await Promise.all([one, two]);
+    expect(ran).toBe(true);
+    return waited;
+  }
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S20: two accounts that keep their files in one folder wait for each other, however it is spelled", async () => {
+    const folder = mkdtempSync(path.join(ROOT, "agetor-shared-folder-"));
+    const link = path.join(mkdtempSync(path.join(ROOT, "agetor-shared-link-")), "link");
+    symlinkSync(folder, link);
+    const insert = (name: string, kind: "claude-code" | "codex", dir: string, by: "home" | "env") => {
+      const id = unique(name);
+      const env = by === "env" ? { [kind === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]: dir } : {};
+      dbm.harnesses.insert({ id, kind, label: id, home: by === "home" ? dir : null, env } as never);
+      return id;
+    };
+    const one = insert("shared-one", "claude-code", folder, "env");
+    const linked = insert("shared-linked", "claude-code", link, "home");
+    const elsewhere = insert("shared-not", "claude-code", mkdtempSync(path.join(ROOT, "agetor-not-shared-")), "home");
+    expect(await waits(one, linked)).toBe(true);
+    expect(await waits(linked, one)).toBe(true);
+    expect(await waits(one, elsewhere)).toBe(false);
+    expect(await waits(insert("shared-cx-a", "codex", folder, "env"), insert("shared-cx-b", "codex", link, "env"))).toBe(true);
+    // An account nobody knows has its own queue still.
+    expect(await waits("no-such-account", "no-such-account")).toBe(true);
+    expect(await waits("no-such-account", "another-one")).toBe(false);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S20: a stack whose first account and backup share a folder is saved, swapped and restored without waiting for itself", async () => {
+    const folder = mkdtempSync(path.join(ROOT, "agetor-shared-stack-"));
+    const own = mkdtempSync(path.join(ROOT, "agetor-shared-stack-own-"));
+    const ids = [alias(unique("shared-stack-a"), folder), alias(unique("shared-stack-b"), mkdtempSync(path.join(ROOT, "agetor-shared-stack-was-"))), alias(unique("shared-stack-c"), own)];
+    const stack = await stacks.harnessStacks.create({ label: "shared-stack", kind: "claude-code", members: ids, mirrorMode: "full" });
+    // A stack is never made of two accounts on one folder; an account's folder can be changed afterwards.
+    dbm.harnesses.update(ids[1]!, { home: folder });
+    await mirror.withAccountConfigLock(ids[0]!, async () => { write(path.join(folder, "settings.json"), JSON.stringify({ env: { X: "2" } })); });
+    await Promise.all([mirror.mirrorStack(stack, {}), mirror.mirrorForSwap(stack, ids[1]!), mirror.restoreMirror(ids[1]!), mirror.previewMirror({ kind: "claude-code", members: ids, mirrorMode: "full" })]);
+    expect(readJson(own, "settings.json").env).toEqual({ X: "2" });
+    expect(readJson(folder, "settings.json").env).toEqual({ X: "2" });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S20: work for one account runs in the order it was asked for", async () => {
+    const { a } = await claudePair("lock-order");
+    const order: number[] = [];
+    await Promise.all([0, 1, 2, 3, 4].map((i) => mirror.withAccountConfigLock(a, async () => void order.push(i))));
+    expect(order).toEqual([0, 1, 2, 3, 4]);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a change under the primary's lock followed by a mirror reaches the backup, and a failed change frees the lock", async () => {
     const { primary, backup, a, stack } = await claudePair("account-lock-then-mirror");
     await expect(mirror.withAccountConfigLock(a, async () => { throw new Error("claude refused"); })).rejects.toThrow("claude refused");
@@ -4827,7 +4913,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a copy of only what a change touched, and 
     write(path.join(primary, "skills", "notes", "SKILL.md"), "stack notes");
     write(path.join(primary, "skills", "other", "SKILL.md"), "stack other");
     write(path.join(backup, "skills", "other", "SKILL.md"), "own other");
-    const shared = mkdtempSync(path.join(tmpdir(), "agetor-only-shared-"));
+    const shared = mkdtempSync(path.join(ROOT, "agetor-only-shared-"));
     write(path.join(shared, "linked", "SKILL.md"), "shared");
     symlinkSync(path.join(shared, "linked"), path.join(primary, "skills", "linked"));
     await mirror.mirrorStack(stack, { only: ["skills/notes", "skills/linked"] });

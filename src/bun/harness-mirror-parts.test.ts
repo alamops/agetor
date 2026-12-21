@@ -8,10 +8,15 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 // POSIX-only, as harness-mirror.test.ts (symlinks, POSIX paths, file modes).
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
-process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-mirror-parts-"));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
+/** Every folder this file makes is in here, and goes with it. */
+const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-mirror-parts-"));
+const DATA_DIR = path.join(ROOT, "data");
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 type Json = Record<string, unknown>;
 
@@ -21,7 +26,7 @@ let stacks: typeof import("./harness-stacks.ts");
 let backups: typeof import("./harness-mirror-backup.ts");
 let rows: typeof import("./harness-mirror-provenance.ts").mirrorProvenance;
 let dataDir: string;
-let restoreHarnesses: () => void;
+let restoreHarnesses: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
@@ -32,7 +37,11 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ dataDir } = await import("./db-path.ts"));
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
 });
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => restoreHarnesses());
+afterAll(() => {
+  restoreHarnesses?.();
+  restoreEnv();
+  rmTestRoot(ROOT, DATA_DIR);
+});
 
 const SETTINGS = "settings.json";
 const CLAUDE_JSON = ".claude.json";
@@ -50,7 +59,7 @@ let seq = 0;
 async function accounts(kind: "claude-code" | "codex" = "claude-code", count = 1) {
   const n = ++seq;
   const account = (name: string) => {
-    const home = mkdtempSync(path.join(tmpdir(), `agetor-parts-${name}-`));
+    const home = mkdtempSync(path.join(ROOT, `agetor-parts-${name}-`));
     const id = `mirror-parts-${name}-${n}`;
     dbm.harnesses.insert({ id, kind, label: id, home, env: {} } as never);
     return { id, root: kind === "codex" ? path.join(home, ".codex") : home };
@@ -461,7 +470,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a plugin's switch goes where the folder it
       const p = await accounts();
       theirs(p);
       mkdirSync(path.join(p.backup, "plugins"));
-      symlinkSync(mkdtempSync(path.join(tmpdir(), "agetor-parts-away-")), path.join(p.backup, "plugins", "cache"));
+      symlinkSync(mkdtempSync(path.join(ROOT, "agetor-parts-away-")), path.join(p.backup, "plugins", "cache"));
       const done = await mirror.mirrorStack(p.stack, only ? { only } : {});
       expect(get$(p.backup).enabledPlugins).toBeUndefined();
       expect(done.leftOut?.map((l) => l.rel)).toContain("settings.json:enabledPlugins.notes@m");
@@ -473,7 +482,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a plugin's switch goes where the folder it
       theirs(p);
       const version = path.join(p.first, "plugins", "cache", "m", "notes", "1.0.0");
       rmSync(version, { recursive: true });
-      const work = mkdtempSync(path.join(tmpdir(), "agetor-parts-work-"));
+      const work = mkdtempSync(path.join(ROOT, "agetor-parts-work-"));
       put(path.join(work, "plugin.json"), "work");
       symlinkSync(work, version);
       const done = await mirror.mirrorStack(p.stack, only ? { only } : {});
@@ -500,7 +509,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a plugin's switch goes where the folder it
     theirs(p);
     put$(p.backup, SETTINGS, { enabledPlugins: { "notes@m": false } });
     mkdirSync(path.join(p.backup, "plugins"));
-    symlinkSync(mkdtempSync(path.join(tmpdir(), "agetor-parts-away-")), path.join(p.backup, "plugins", "cache"));
+    symlinkSync(mkdtempSync(path.join(ROOT, "agetor-parts-away-")), path.join(p.backup, "plugins", "cache"));
     expect(await mirror.mirrorReplacements(p.stack)).toEqual([]);
     const plan = (await mirror.previewMirror({ kind: "claude-code", members: p.stack.members.map((m) => m.harnessId), mirrorMode: "full" })).plans[0]!;
     expect(plan.keys.filter((k) => k.file === SETTINGS)).toEqual([]);
