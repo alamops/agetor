@@ -311,6 +311,9 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     try {
       c.reader = log.reader();
     } catch {
+      // A replaced connection already told the listeners `true` and `active` is null now, so `dropConn` would say
+      // nothing: report the loss here.
+      if (replacing) opts.onConnectionChange(false);
       return dropConn(c, false, "log-reader-failed");
     }
     active = c;

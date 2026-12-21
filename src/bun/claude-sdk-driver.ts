@@ -299,8 +299,11 @@ function withTaskSessionLock<T>(taskId: string, fn: () => Promise<T>): Promise<T
 
 /** A connection must stay up this long before emitting "reconnected". */
 const RECONNECT_STABLE_NOTICE_MS = 2_000;
-/** Minimum gap between repeated "reconnecting" status lines per run while the previous one is still showing. */
-const RECONNECT_STATUS_COOLDOWN_MS = 10_000;
+/**
+ * A "reconnecting" notice issued but not seen sent within this long is taken as lost (its append failed), so it no
+ * longer holds back the next one.
+ */
+const RECONNECT_NOTICE_LOST_MS = 10_000;
 const RECONNECTING_STATUS_TEXT = "reconnecting to the agent host";
 const RECONNECTED_STATUS_TEXT = "reconnected to the agent host";
 
@@ -539,16 +542,16 @@ export class SdkSession {
   /** Runs with an active "reconnecting" notice waiting for a "reconnected" recovery line. */
   private reconnectingRuns = new Set<string>();
   /**
-   * Per-run timestamp of the last "reconnecting" notice while that notice is still the run's latest event, so the
-   * banner is still up. Cleared by any later event the panel receives (`noteRunEvent`), by the "reconnected" recovery
-   * line and on run removal, so the cooldown only ever drops a duplicate of a banner that is already showing.
+   * The run panel's reconnect banner follows the run's latest event (`runIsReconnecting`), so the driver mirrors it
+   * from the events in the order they are sent (`noteRunEvent`): a run is in `reconnectBannerUp` while its last sent
+   * event is a reconnecting notice. `reconnectNoticesUnsent` counts the notices issued but not sent yet, with the time
+   * of the last one. A disconnect issues a notice only when neither holds, so connection flaps add one line, and an
+   * event that takes the banner down during an outage puts it back (one notice, after that event).
    */
-  private reconnectNoticeAt = new Map<string, number>();
-  /**
-   * Runs whose last "reconnecting" notice has been issued but not yet sent to the panel. An event sent before it was
-   * written ahead of it in the run's order, so it does not clear the banner the notice is about to raise.
-   */
-  private reconnectNoticeUnsent = new Set<string>();
+  private reconnectBannerUp = new Set<string>();
+  private reconnectNoticesUnsent = new Map<string, { count: number; lastAt: number }>();
+  /** The host connection is down (a disconnect, or a host not reached yet) and not yet back. */
+  private hostDown = false;
   private reconnectedTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(init: SessionInit) {
@@ -703,26 +706,54 @@ export class SdkSession {
     return this.chain;
   }
 
-  /** Record that a "reconnecting" status line was emitted for `runId`, so recovery clears the banner. */
+  /**
+   * Record that a "reconnecting" status line was issued for `runId` by the caller (the host is not reached yet), so
+   * recovery clears the banner. Call it before the line is issued.
+   */
   markReconnecting(runId: string): void {
+    this.hostDown = true;
     this.reconnectingRuns.add(runId);
-    this.reconnectNoticeAt.set(runId, Date.now());
-    this.reconnectNoticeUnsent.add(runId);
+    this.noteNoticeIssued(runId);
+  }
+
+  private noteNoticeIssued(runId: string): void {
+    const unsent = this.reconnectNoticesUnsent.get(runId);
+    this.reconnectNoticesUnsent.set(runId, { count: (unsent?.count ?? 0) + 1, lastAt: Date.now() });
+  }
+
+  /** Whether the run's banner is up, or about to be: a new notice would only repeat it. */
+  private reconnectNoticeShowing(runId: string): boolean {
+    if (this.reconnectBannerUp.has(runId)) return true;
+    const unsent = this.reconnectNoticesUnsent.get(runId);
+    return !!unsent && unsent.count > 0 && Date.now() - unsent.lastAt < RECONNECT_NOTICE_LOST_MS;
+  }
+
+  /** Issue a "reconnecting" notice for `run`, unless its banner is already up or about to be. */
+  private issueReconnectNotice(run: RunEntry): void {
+    if (run.settled || this.reconnectNoticeShowing(run.runId)) return;
+    this.reconnectingRuns.add(run.runId);
+    this.noteNoticeIssued(run.runId);
+    run.onChunk("status", RECONNECTING_STATUS_TEXT);
   }
 
   /**
-   * An event of `runId` was sent to the run panel (called in the run's send order). Anything after the reconnecting
-   * notice, other than the recovery line, clears its banner (`runIsReconnecting`), so the run's cooldown is reset and
-   * a later disconnect can restore the banner.
+   * An event of `runId` was sent to the run panel, whoever wrote it (called in the run's send order, from the core's
+   * `emit`). Keeps `reconnectBannerUp` equal to what the panel shows, and when an event takes the banner down while
+   * the host is still unreachable, issues a notice after it so the outage stays visible.
    */
   noteRunEvent(runId: string, stream: string, data: string): void {
     if (stream === "status" && isReconnectingStatusText(data)) {
-      this.reconnectNoticeUnsent.delete(runId);
+      this.reconnectBannerUp.add(runId);
+      const unsent = this.reconnectNoticesUnsent.get(runId);
+      if (unsent && unsent.count > 1) unsent.count -= 1;
+      else this.reconnectNoticesUnsent.delete(runId);
       return;
     }
+    this.reconnectBannerUp.delete(runId);
     if (stream === "status" && data === RECONNECTED_STATUS_TEXT) return;
-    if (this.reconnectNoticeUnsent.has(runId)) return;
-    this.reconnectNoticeAt.delete(runId);
+    if (!this.hostDown || this.disposed || this.ended) return;
+    const run = this.runs.find((r) => r.runId === runId);
+    if (run) this.issueReconnectNotice(run);
   }
 
   /** Connect and start handling records (from record 1). */
@@ -735,6 +766,7 @@ export class SdkSession {
     this.begun = true;
     this.unsubscribers.push(
       this.client.on("connected", (e) => {
+        this.hostDown = false;
         if (this.reconnectedTimer) clearTimeout(this.reconnectedTimer);
         if (this.reconnectingRuns.size > 0 && !this.disposed && !this.ended) {
           this.reconnectedTimer = setTimeout(() => {
@@ -743,8 +775,6 @@ export class SdkSession {
             for (const run of this.runs) {
               if (!run.settled && this.reconnectingRuns.has(run.runId)) {
                 run.onChunk("status", RECONNECTED_STATUS_TEXT);
-                // The recovery line clears the RunNotes banner, so the next outage must be able to restore it.
-                this.reconnectNoticeAt.delete(run.runId);
               }
             }
             this.reconnectingRuns.clear();
@@ -767,17 +797,10 @@ export class SdkSession {
           clearTimeout(this.reconnectedTimer);
           this.reconnectedTimer = null;
         }
+        this.hostDown = true;
         if (this.disposed || this.ended) return;
-        const now = Date.now();
-        for (const run of this.runs) {
-          if (run.settled) continue;
-          const lastAt = this.reconnectNoticeAt.get(run.runId);
-          if (lastAt !== undefined && now - lastAt < RECONNECT_STATUS_COOLDOWN_MS) continue;
-          this.reconnectingRuns.add(run.runId);
-          this.reconnectNoticeAt.set(run.runId, now);
-          this.reconnectNoticeUnsent.add(run.runId);
-          run.onChunk("status", RECONNECTING_STATUS_TEXT);
-        }
+        // A flap while the banner is still up (or its notice not sent yet) adds no line.
+        for (const run of this.runs) this.issueReconnectNotice(run);
       }),
       this.client.on("record", (r) => {
         this.chain = this.chain.then(() => this.take(r)).catch((e: unknown) => {
@@ -1042,16 +1065,7 @@ export class SdkSession {
       reject = rej;
     });
     done.catch(() => {});
-    // Any event other than the reconnect/recovery notices clears the RunNotes banner (`runIsReconnecting`), so this
-    // run's cooldown is reset as the driver issues it, in issue order with the notices. Events the core writes itself
-    // (a folded message's `user` line, ...) reset it when they are sent (`noteSdkRunEvent`).
-    const rawOnChunk = a.onChunk;
-    const onChunk: ChunkHandler = (stream, data, lineUuid) => {
-      if (!(stream === "status" && (isReconnectingStatusText(data) || data === RECONNECTED_STATUS_TEXT))) {
-        this.reconnectNoticeAt.delete(a.runId);
-      }
-      rawOnChunk(stream, data, lineUuid);
-    };
+    const onChunk = a.onChunk;
     const entry: RunEntry = {
       runId: a.runId,
       onChunk,
@@ -1802,8 +1816,8 @@ export class SdkSession {
     run.slot = null;
     this.runs.splice(this.runs.indexOf(run), 1);
     this.reconnectingRuns.delete(run.runId);
-    this.reconnectNoticeAt.delete(run.runId);
-    this.reconnectNoticeUnsent.delete(run.runId);
+    this.reconnectBannerUp.delete(run.runId);
+    this.reconnectNoticesUnsent.delete(run.runId);
     this.settledRunIds.add(run.runId);
     run.resolve(code);
     await this.maybeCleanup();
@@ -1878,8 +1892,8 @@ export class SdkSession {
     const i = this.runs.indexOf(run);
     if (i >= 0) this.runs.splice(i, 1);
     this.reconnectingRuns.delete(run.runId);
-    this.reconnectNoticeAt.delete(run.runId);
-    this.reconnectNoticeUnsent.delete(run.runId);
+    this.reconnectBannerUp.delete(run.runId);
+    this.reconnectNoticesUnsent.delete(run.runId);
   }
 
   // -- the end of the agent ---------------------------------------------------------------------------------------------
@@ -2015,8 +2029,8 @@ export class SdkSession {
       this.reconnectedTimer = null;
     }
     this.reconnectingRuns.clear();
-    this.reconnectNoticeAt.clear();
-    this.reconnectNoticeUnsent.clear();
+    this.reconnectBannerUp.clear();
+    this.reconnectNoticesUnsent.clear();
     this.resolveExited();
     for (const cb of [...this.goneListeners]) {
       try {
@@ -2126,8 +2140,8 @@ export class SdkSession {
       this.reconnectedTimer = null;
     }
     this.reconnectingRuns.clear();
-    this.reconnectNoticeAt.clear();
-    this.reconnectNoticeUnsent.clear();
+    this.reconnectBannerUp.clear();
+    this.reconnectNoticesUnsent.clear();
     if (this.fileWait) clearTimeout(this.fileWait);
     if (this.sweepRetry) clearTimeout(this.sweepRetry);
     this.sweepRetry = null;
@@ -2447,8 +2461,8 @@ async function spawnClaudeSdkLaunched(a: SdkSpawnArgs): Promise<SdkAgent> {
   const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.messageId, ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}) });
   flushPendingSettings(a.taskId, session);
   if (launched.outcome === "unknown") {
-    a.onChunk("status", "the agent host is still starting — reconnecting");
     session.markReconnecting(a.runId);
+    a.onChunk("status", "the agent host is still starting — reconnecting");
   }
   return agent;
 }
@@ -2478,7 +2492,7 @@ export function sdkSessionOpen(taskId: string): boolean {
 
 /**
  * Every run event the core sends to the panel, whoever wrote it (a folded message's `user` line, a card answer, ...),
- * so an event that clears the reconnect banner also resets the run's reconnect-notice cooldown.
+ * so the driver's mirror of the reconnect banner follows what the panel shows (`SdkSession.noteRunEvent`).
  */
 export function noteSdkRunEvent(taskId: string, runId: string, stream: string, data: string): void {
   sessions.get(taskId)?.noteRunEvent(runId, stream, data);
@@ -2891,8 +2905,8 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
     });
     if (liveness.kind === "dead") deadHostReplays.add(session);
     if (liveness.kind === "unknown") {
-      a.onChunk("status", "reconnecting to the agent host");
       session.markReconnecting(a.runId);
+      a.onChunk("status", "reconnecting to the agent host");
     }
     return { kind: "attached", agent, liveness };
   });

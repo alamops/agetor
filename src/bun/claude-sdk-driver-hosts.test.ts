@@ -168,28 +168,31 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     client.emit("connected", { lastSeq: 1 });
     await until(async () => (await eventsOf(id, "status")).some((e) => e === "reconnected to the agent host"), 5_000, "reconnected status after stability");
     expect((await eventsOf(id, "status")).filter((e) => e === "reconnected to the agent host")).toHaveLength(1);
-    // The recovery line cleared the banner, so a disconnect inside the cooldown restores it with no other output.
+    // The recovery line cleared the banner, so the next disconnect restores it with no other output.
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 2, 5_000, "reconnecting restored after recovery");
-    // While that banner is still showing, a repeat disconnect inside the cooldown stays suppressed.
+    // While that banner is still showing, a repeat disconnect adds no line.
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await Bun.sleep(100);
     expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(2);
-    // Once intervening run output clears the banner, another disconnect inside the cooldown restores it.
+    // Run output takes the banner down; the host is still unreachable, so a notice goes after it.
     session.runs[0]!.onChunk("assistant", "progress");
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 3, 5_000, "reconnecting restored after intervening output");
-    // An event the core writes itself (a folded follow-up's `user` line) clears the banner too, so it resets the cooldown.
+    // An event the core writes itself (a folded follow-up's `user` line) takes the banner down while the host is still
+    // unreachable: one notice goes after it, and a further disconnect adds none.
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await Bun.sleep(100);
     expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(3);
     orchestrator.emitRunEvent({ runId: session.runs[0]!.runId, taskId: id, stream: "user", data: "a folded follow-up", ts: Date.now() });
-    client.emit("disconnected", { reason: "replaced by a newer connection" });
     await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 4, 5_000, "reconnecting restored after a core-written event");
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await Bun.sleep(100);
+    expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(4);
     await orchestrator.deleteTask(id);
   }, 60_000);
 
-  test("one run's reconnect cooldown does not suppress the next run's first notice on the same host", async () => {
+  test("one run's reconnect notice does not suppress the next run's first notice on the same host", async () => {
     const id = await newTask("run-cooldown-scope", "first");
     await start(id);
     await waitColumn(id, "review");
@@ -205,7 +208,7 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await until(async () => (await runs.events(run2Id)).some((e) => e.stream === "status" && e.data === "reconnecting to the agent host"), 5_000, "second run reconnecting notice");
     await waitColumn(id, "review");
-    // Now start run 3 immediately (inside run 2's 10 s cooldown) and confirm run 3 gets its own first notice.
+    // Now start run 3 immediately (right after run 2's notice) and confirm run 3 gets its own first notice.
     const beforeRun3 = (await runs.listForTask(id)).length;
     await orchestrator.sendInput((await runs.latestForTask(id))!.id, "third __stub_sleep_2500__");
     await until(async () => (await runs.listForTask(id)).length === beforeRun3 + 1, 10_000, "third run");
