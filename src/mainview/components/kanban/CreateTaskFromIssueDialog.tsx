@@ -114,6 +114,12 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // the same Select Projects control New Task uses. No auto-select here: the
   // issue's repo is the only correct starting point.
   const { repos, setRepos, multiRepo, refDirty } = useProjectSelection({ enabled: open });
+  // Sticky for this open: references picked while two or more projects were
+  // selected keep their workspace-prefixed paths after a project is removed.
+  const [pickedAcrossProjects, setPickedAcrossProjects] = useState(false);
+  useEffect(() => {
+    if (multiRepo) setPickedAcrossProjects(true);
+  }, [multiRepo]);
 
   // The branch-name field derives live from the current title + taskType
   // (same `issueTaskTitle` the submit path uses), so it shows e.g.
@@ -175,6 +181,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // pipeline") — on every open AND on a context change.
   useEffect(() => {
     setPromptDirty(false);
+    setPickedAcrossProjects(false);
     setSubmitError(null);
     setThread(null);
     setThreadError(null);
@@ -263,7 +270,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   });
   const sendBlockedReason = !prompt.trim()
     ? "Write a prompt"
-    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText, sourceMultiRepo: multiRepo });
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText, sourceMultiRepo: multiRepo || pickedAcrossProjects });
   const canSubmit = !!context && !!thread && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the thread has loaded:
   // while it loads (the prompt is still empty) or after a failed fetch the footer must not ask
