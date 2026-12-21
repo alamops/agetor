@@ -393,6 +393,7 @@ import {
   stopSdkTask,
   cleanupHostFilesWhenDead,
   hostGoneWithin,
+  noteSdkRunEvent,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -735,6 +736,7 @@ export function subscribeTask(taskId: string, fn: Listener): () => void {
  * no `id`.
  */
 function emit(e: RunEvent) {
+  noteSdkRunEvent(e.taskId, e.runId, e.stream, e.data);
   for (const fn of listeners) fn(e);
   const scoped = taskListeners.get(e.taskId);
   if (scoped) {

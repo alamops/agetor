@@ -179,6 +179,13 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     session.runs[0]!.onChunk("assistant", "progress");
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 3, 5_000, "reconnecting restored after intervening output");
+    // An event the core writes itself (a folded follow-up's `user` line) clears the banner too, so it resets the cooldown.
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await Bun.sleep(100);
+    expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(3);
+    orchestrator.emitRunEvent({ runId: session.runs[0]!.runId, taskId: id, stream: "user", data: "a folded follow-up", ts: Date.now() });
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 4, 5_000, "reconnecting restored after a core-written event");
     await orchestrator.deleteTask(id);
   }, 60_000);
 
