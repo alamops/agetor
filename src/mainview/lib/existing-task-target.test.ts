@@ -268,6 +268,12 @@ describe("referencesBlockedReason: what counts as a file reference", () => {
     expect(referencesBlockedReason(other, project, `${seed}\nsee @src/a.ts`, 0, { seed })).toMatch(/another folder/);
   });
 
+  test("a token the seed wrote once still counts when the user adds it again", () => {
+    const seed = "The issue mentions @src/a.ts";
+    expect(fileReferenceTokens(`${seed}\nfix @src/a.ts`, seed)).toEqual(["@src/a.ts"]);
+    expect(referencesBlockedReason(other, project, `${seed}\nfix @src/a.ts`, 0, { seed })).toMatch(/another folder/);
+  });
+
   test("references picked across several projects never go to an existing task", () => {
     expect(referencesBlockedReason(single, project, "see @backend/src/api.ts", 0, { sourceMultiRepo: true })).toMatch(/several projects/);
     expect(referencesBlockedReason(single, project, "plain", 1, { sourceMultiRepo: true })).toMatch(/several projects/);

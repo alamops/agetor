@@ -147,10 +147,21 @@ export interface ReferenceCheckOptions {
   sourceMultiRepo?: boolean;
 }
 
-/** The `@` tokens of `prompt` that may be file references: those the seed didn't write. */
+/**
+ * The `@` tokens of `prompt` that may be file references: those the seed
+ * didn't write. Counted per occurrence, so a token the user adds again after
+ * the seed wrote it once (an issue body that already named `@src/a.ts`) still counts.
+ */
 export function fileReferenceTokens(prompt: string, seed = ""): string[] {
-  const seeded = new Set(findAtTokens(seed).map((t) => t.raw));
-  return findAtTokens(prompt).map((t) => t.raw).filter((raw) => !seeded.has(raw));
+  const seeded = new Map<string, number>();
+  for (const t of findAtTokens(seed)) seeded.set(t.raw, (seeded.get(t.raw) ?? 0) + 1);
+  const out: string[] = [];
+  for (const t of findAtTokens(prompt)) {
+    const left = seeded.get(t.raw) ?? 0;
+    if (left > 0) seeded.set(t.raw, left - 1);
+    else out.push(t.raw);
+  }
+  return out;
 }
 
 /**
