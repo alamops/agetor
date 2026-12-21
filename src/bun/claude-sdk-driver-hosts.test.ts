@@ -148,7 +148,7 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
   }, 40_000);
 
   test("rapid disconnect/connect flaps emit 'reconnecting to the agent host' only once, then emit 'reconnected' once stable", async () => {
-    const id = await newTask("flap-dedupe", "work __stub_sleep_4000__");
+    const id = await newTask("flap-dedupe", "work __stub_sleep_6000__");
     await start(id);
     await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
     const session = driver.__sdkSessionForTest(id)!;
@@ -168,6 +168,41 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     client.emit("connected", { lastSeq: 1 });
     await until(async () => (await eventsOf(id, "status")).some((e) => e === "reconnected to the agent host"), 5_000, "reconnected status after stability");
     expect((await eventsOf(id, "status")).filter((e) => e === "reconnected to the agent host")).toHaveLength(1);
+    // A repeat disconnect inside the cooldown with no intervening output stays suppressed.
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await Bun.sleep(100);
+    expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(1);
+    // Once intervening run output clears the banner, another disconnect inside the cooldown restores it.
+    session.runs[0]!.onChunk("assistant", "progress");
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 2, 5_000, "reconnecting restored after intervening output");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("one run's reconnect cooldown does not suppress the next run's first notice on the same host", async () => {
+    const id = await newTask("run-cooldown-scope", "first");
+    await start(id);
+    await waitColumn(id, "review");
+    const session = driver.__sdkSessionForTest(id)!;
+    const client = session.client as unknown as {
+      emit: (event: string, arg: unknown) => void;
+    };
+    const run2Id = await orchestrator.sendInput((await runs.latestForTask(id))!.id, "second __stub_sleep_2500__").then(async () => {
+      await until(async () => (await runs.listForTask(id)).length === 2, 10_000, "second run");
+      return (await runs.latestForTask(id))!.id;
+    });
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "second run tool call");
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await runs.events(run2Id)).some((e) => e.stream === "status" && e.data === "reconnecting to the agent host"), 5_000, "second run reconnecting notice");
+    await waitColumn(id, "review");
+    // Now start run 3 immediately (inside run 2's 10 s cooldown) and confirm run 3 gets its own first notice.
+    const beforeRun3 = (await runs.listForTask(id)).length;
+    await orchestrator.sendInput((await runs.latestForTask(id))!.id, "third __stub_sleep_2500__");
+    await until(async () => (await runs.listForTask(id)).length === beforeRun3 + 1, 10_000, "third run");
+    const run3Id = (await runs.latestForTask(id))!.id;
+    await until(async () => session.runs.some((r) => r.runId === run3Id && !r.settled), 10_000, "third run registered");
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await runs.events(run3Id)).some((e) => e.stream === "status" && e.data === "reconnecting to the agent host"), 5_000, "third run first reconnecting notice");
     await orchestrator.deleteTask(id);
   }, 60_000);
 

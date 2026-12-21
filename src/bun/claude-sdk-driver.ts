@@ -81,7 +81,7 @@ import {
 } from "./claude-cards.ts";
 import { listAllForTask as listQueuedInputs, markDelivered, moveToTray, requeue, revokeDelivery, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
-import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, type ClaudeSignInStatus } from "../shared/types.ts";
+import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, isReconnectingStatusText, type ClaudeSignInStatus } from "../shared/types.ts";
 
 // -- hooks the orchestrator lends ------------------------------------------------------------------------------------
 
@@ -277,10 +277,12 @@ function withTaskSessionLock<T>(taskId: string, fn: () => Promise<T>): Promise<T
   return next;
 }
 
-/** A connection must stay up this long before emitting "reconnected" and re-arming disconnect notices. */
+/** A connection must stay up this long before emitting "reconnected". */
 const RECONNECT_STABLE_NOTICE_MS = 2_000;
-/** Minimum gap between repeated "reconnecting" status lines during a connection flap. */
+/** Minimum gap between repeated "reconnecting" status lines per run when no output arrived in between. */
 const RECONNECT_STATUS_COOLDOWN_MS = 10_000;
+const RECONNECTING_STATUS_TEXT = "reconnecting to the agent host";
+const RECONNECTED_STATUS_TEXT = "reconnected to the agent host";
 
 /**
  * Boot (N5): every run of a task is added to its session before the first replay starts, or a record could be
@@ -501,9 +503,10 @@ export class SdkSession {
   private sweepRetryMs = SWEEP_RETRY_MS;
   /** Disposed by `stopSdkTask`: a stopped run whose messages could not be put away yet is still settled by this session. */
   private settleAfterDispose = false;
-  /** Runs for which a "reconnecting" notice has been noted since the last stable connection. */
+  /** Runs with an active "reconnecting" notice waiting for a "reconnected" recovery line. */
   private reconnectingRuns = new Set<string>();
-  private lastReconnectNoticeAt = 0;
+  /** Per-run timestamp of the last "reconnecting" notice with no intervening output (cleared on output or run removal). */
+  private reconnectNoticeAt = new Map<string, number>();
   private reconnectedTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(init: SessionInit) {
@@ -659,7 +662,7 @@ export class SdkSession {
   /** Record that a "reconnecting" status line was emitted for `runId`, so recovery clears the banner. */
   markReconnecting(runId: string): void {
     this.reconnectingRuns.add(runId);
-    this.lastReconnectNoticeAt = Date.now();
+    this.reconnectNoticeAt.set(runId, Date.now());
   }
 
   /** Connect and start handling records (from record 1). */
@@ -679,11 +682,10 @@ export class SdkSession {
             if (this.disposed || this.ended || !this.client.connected) return;
             for (const run of this.runs) {
               if (!run.settled && this.reconnectingRuns.has(run.runId)) {
-                run.onChunk("status", "reconnected to the agent host");
+                run.onChunk("status", RECONNECTED_STATUS_TEXT);
               }
             }
             this.reconnectingRuns.clear();
-            this.lastReconnectNoticeAt = 0;
           }, RECONNECT_STABLE_NOTICE_MS);
           this.reconnectedTimer.unref?.();
         }
@@ -700,15 +702,14 @@ export class SdkSession {
         }
         if (this.disposed || this.ended) return;
         const now = Date.now();
-        const mayEmit = now - this.lastReconnectNoticeAt >= RECONNECT_STATUS_COOLDOWN_MS;
-        let emitted = false;
         for (const run of this.runs) {
-          if (run.settled || !mayEmit) continue;
+          if (run.settled) continue;
+          const lastAt = this.reconnectNoticeAt.get(run.runId);
+          if (lastAt !== undefined && now - lastAt < RECONNECT_STATUS_COOLDOWN_MS) continue;
           this.reconnectingRuns.add(run.runId);
-          run.onChunk("status", "reconnecting to the agent host");
-          emitted = true;
+          this.reconnectNoticeAt.set(run.runId, now);
+          run.onChunk("status", RECONNECTING_STATUS_TEXT);
         }
-        if (emitted) this.lastReconnectNoticeAt = now;
       }),
       this.client.on("record", (r) => {
         this.chain = this.chain.then(() => this.handle(r)).then(() => this.noteIdle()).catch((e: unknown) => {
@@ -898,9 +899,18 @@ export class SdkSession {
       reject = rej;
     });
     done.catch(() => {});
+    // Any event other than the reconnect/recovery notices clears the RunNotes banner (`runIsReconnecting`),
+    // so reset this run's cooldown to let a later disconnect restore the banner even inside the cooldown window.
+    const rawOnChunk = a.onChunk;
+    const onChunk: ChunkHandler = (stream, data, lineUuid) => {
+      if (!(stream === "status" && (isReconnectingStatusText(data) || data === RECONNECTED_STATUS_TEXT))) {
+        this.reconnectNoticeAt.delete(a.runId);
+      }
+      rawOnChunk(stream, data, lineUuid);
+    };
     const entry: RunEntry = {
       runId: a.runId,
-      onChunk: a.onChunk,
+      onChunk,
       msgIds: new Set([...(a.msgId ? [a.msgId] : []), ...(a.msgIds ?? [])]),
       firstMsg: a.continuation === true ? null : a.msgId ?? a.msgIds?.[0] ?? null,
       ownTurn: new Set(),
@@ -927,7 +937,7 @@ export class SdkSession {
     if (this.parkedAsks.size > 0) {
       this.chain = this.chain.then(() => this.flushParkedAsks()).catch((e: unknown) => console.warn(`[claude-sdk-driver] making a card failed:`, e));
     }
-    const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null };
+    const slot: TurnSlot = { onChunk, resolve: null, reject: null };
     this.guardSlot(entry, slot);
     entry.slot = slot;
     openTurnSlot(this.tailer, slot);
@@ -1627,6 +1637,7 @@ export class SdkSession {
     run.slot = null;
     this.runs.splice(this.runs.indexOf(run), 1);
     this.reconnectingRuns.delete(run.runId);
+    this.reconnectNoticeAt.delete(run.runId);
     this.settledRunIds.add(run.runId);
     run.resolve(code);
     await this.maybeCleanup();
@@ -1701,6 +1712,7 @@ export class SdkSession {
     const i = this.runs.indexOf(run);
     if (i >= 0) this.runs.splice(i, 1);
     this.reconnectingRuns.delete(run.runId);
+    this.reconnectNoticeAt.delete(run.runId);
   }
 
   // -- the end of the agent ---------------------------------------------------------------------------------------------
@@ -1836,6 +1848,7 @@ export class SdkSession {
       this.reconnectedTimer = null;
     }
     this.reconnectingRuns.clear();
+    this.reconnectNoticeAt.clear();
     this.resolveExited();
     for (const cb of [...this.goneListeners]) {
       try {
@@ -1940,6 +1953,7 @@ export class SdkSession {
       this.reconnectedTimer = null;
     }
     this.reconnectingRuns.clear();
+    this.reconnectNoticeAt.clear();
     if (this.fileWait) clearTimeout(this.fileWait);
     if (this.sweepRetry) clearTimeout(this.sweepRetry);
     this.sweepRetry = null;
