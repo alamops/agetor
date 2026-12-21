@@ -506,6 +506,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
       }
     } finally {
       writeFileSync(`${harness.bin}.go`, "");
+      await run;
     }
     expect((await run).ok).toBe(true);
     expect(seen).toEqual(["noted before it started", "pid", "identity"]);
