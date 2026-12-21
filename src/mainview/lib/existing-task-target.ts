@@ -198,6 +198,23 @@ export function addMultiProjectPicks(
   return { tokens: new Set([...picks.tokens, ...tokens]), refs: new Set([...picks.refs, ...refs]) };
 }
 
+/** `picks` without what the prompt and references no longer hold, so a
+ *  reference removed and later added again from one project's listing is
+ *  not taken for the old one. The same object when nothing was dropped. */
+export function pruneMultiProjectPicks(
+  picks: MultiProjectPicks,
+  prompt: string,
+  references: readonly { path: string }[],
+): MultiProjectPicks {
+  if (picks.tokens.size === 0 && picks.refs.size === 0) return picks;
+  const present = new Set(findAtTokens(prompt).map((t) => t.raw));
+  const paths = new Set(references.map((r) => r.path));
+  const tokens = [...picks.tokens].filter((raw) => present.has(raw));
+  const refs = [...picks.refs].filter((p) => paths.has(p));
+  if (tokens.length === picks.tokens.size && refs.length === picks.refs.size) return picks;
+  return { tokens: new Set(tokens), refs: new Set(refs) };
+}
+
 /** Whether a reference the user still has was picked across several
  *  projects. One added after the extra project was removed is not. */
 export function keepsMultiProjectPicks(

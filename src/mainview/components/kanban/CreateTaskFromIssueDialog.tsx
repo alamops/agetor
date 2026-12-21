@@ -24,7 +24,7 @@ import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
-import { addMultiProjectPicks, keepsMultiProjectPicks, NO_MULTI_PROJECT_PICKS, type MultiProjectPicks } from "@/lib/existing-task-target";
+import { addMultiProjectPicks, keepsMultiProjectPicks, NO_MULTI_PROJECT_PICKS, pruneMultiProjectPicks, type MultiProjectPicks } from "@/lib/existing-task-target";
 import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
 import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
@@ -268,7 +268,10 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     pipelineProblem: launch.pipelineProblem,
   });
   useEffect(() => {
-    if (multiRepo) setMultiPicks((prev) => addMultiProjectPicks(prev, prompt, references));
+    setMultiPicks((prev) => {
+      const kept = pruneMultiProjectPicks(prev, prompt, references);
+      return multiRepo ? addMultiProjectPicks(kept, prompt, references) : kept;
+    });
   }, [multiRepo, prompt, references]);
   const sourceMultiRepo = multiRepo || keepsMultiProjectPicks(multiPicks, prompt, seedText, references);
   const sendBlockedReason = !prompt.trim()

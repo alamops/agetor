@@ -8,6 +8,7 @@ import {
   fileReferenceTokens,
   keepsMultiProjectPicks,
   NO_MULTI_PROJECT_PICKS,
+  pruneMultiProjectPicks,
   existingTaskUnavailableReason,
   messageRunId,
   pipelineMessageTarget,
@@ -302,6 +303,14 @@ describe("multi-project picks", () => {
     // A project picked with nothing referenced leaves nothing behind.
     picks = addMultiProjectPicks(NO_MULTI_PROJECT_PICKS, "plain", []);
     expect(picks).toBe(NO_MULTI_PROJECT_PICKS);
+    // Removed, then the same spelling added again from one project's listing.
+    picks = addMultiProjectPicks(NO_MULTI_PROJECT_PICKS, "see @src/a.ts", [{ path: "/w/b.ts" }]);
+    const kept = pruneMultiProjectPicks(picks, "see @src/a.ts", []);
+    expect(kept.tokens.has("@src/a.ts")).toBe(true);
+    expect(kept.refs.size).toBe(0);
+    expect(pruneMultiProjectPicks(kept, "see @src/a.ts", [])).toBe(kept);
+    const gone = pruneMultiProjectPicks(kept, "plain", []);
+    expect(keepsMultiProjectPicks(gone, "plain\nsee @src/a.ts", "", [{ path: "/w/b.ts" }])).toBe(false);
     // A mention the seed wrote is never a pick.
     const seed = "Author: @reporter";
     picks = addMultiProjectPicks(NO_MULTI_PROJECT_PICKS, seed, []);
