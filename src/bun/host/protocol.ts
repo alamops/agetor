@@ -10,6 +10,9 @@ import { CLAUDE_EXT_OPS, type ClaudeExtOp, type ClaudeExtOpError, type LaunchHol
 /** The start of the failure a host records when its launch file is gone before it read it (the core took the launch away). */
 export const HOST_LAUNCH_FILE_UNREADABLE = "could not read the launch file";
 
+/** Error message sent to the older active connection before closing it when a newer valid client takes over. */
+export const REPLACED_BY_NEWER_CONNECTION = "replaced by a newer connection";
+
 export const HOST_PROTOCOL = 1;
 
 /** Protocol numbers the host accepts in `hello`: the current one and, once there

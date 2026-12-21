@@ -144,6 +144,7 @@ describe("no clock that ends working work", () => {
   /** Every timer of claude-sdk-driver.ts, with what it is for. A new one fails this test until it is listed here with its reason. */
   const DRIVER_TIMERS: Array<{ ms: number | null; why: string }> = [
     { ms: null, why: "the wait for the host's own result of a command (claudeLimits.commandResultMs, 10 s): the answer is 'unconfirmed', nothing is ended" },
+    { ms: 2_000, why: "the stability wait (RECONNECT_STABLE_NOTICE_MS) before emitting 'reconnected to the agent host' to clear the banner after a reconnect; it ends no work" },
     { ms: 100, why: "polls for the transcript file to appear: no deadline, it ends only when the file is there or the session is disposed" },
     { ms: 15_000, why: "how long a caller waits for a host's answer to one prompt (sendTimeoutMs) before it returns with the message still waiting: the command stays with the client, which sends it again after every reconnect; the host and the run are not touched" },
     { ms: null, why: "awaitStoppedAgent (S53): the pause between two looks for the agent of a gone host before a stopped run settles; it waits without end and only keeps a run open longer, it ends no work" },

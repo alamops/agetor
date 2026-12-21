@@ -40,6 +40,7 @@ import { forEachHostRecord, forEachHostRecordAsync, readHostLog, type ReadHostLo
 import {
   HOST_PROTOCOL,
   MAX_FRAME_BYTES,
+  REPLACED_BY_NEWER_CONNECTION,
   encodeCoreMessage,
   isHostId,
   parseEndpoint,
@@ -50,8 +51,11 @@ import {
 
 export const BACKOFF_MIN_MS = 100;
 export const BACKOFF_MAX_MS = 5_000;
+/** A ready connection must stay up at least this long before the reconnect backoff resets. */
+export const STABLE_CONNECTION_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 5_000;
 const HELLO_TIMEOUT_MS = 5_000;
+const DISCONNECT_LOG_COOLDOWN_MS = 10_000;
 
 /** The delay before reconnect attempt number `attempt` (0 for the first): 100 ms growing by doubling to
  *  5 s, with jitter, always inside [100 ms, 5 s]. `random` is in [0, 1). */
@@ -141,6 +145,10 @@ export interface HostClientOptions {
   random?: () => number;
   connectTimeoutMs?: number;
   helloTimeoutMs?: number;
+  /** How long a ready connection must last before the reconnect backoff resets. */
+  stableConnectionMs?: number;
+  /** Clock source for stability and log-throttle timing (tests). */
+  now?: () => number;
 }
 
 interface Pending {
@@ -164,7 +172,10 @@ interface Connection {
   bytes: number;
   out: Buffer[];
   ready: boolean;
+  readyAt: number | null;
   closed: boolean;
+  dropReason: string | null;
+  replaced: boolean;
   handshake: ReturnType<typeof setTimeout> | null;
   /** The requests written to this connection, by id. They end with it. */
   requests: Map<string, OpenRequest>;
@@ -182,6 +193,8 @@ export class HostClient {
   private readonly random: () => number;
   private readonly connectTimeoutMs: number;
   private readonly helloTimeoutMs: number;
+  private readonly stableConnectionMs: number;
+  private readonly now: () => number;
   private readonly listeners: Listeners = { connected: new Set(), disconnected: new Set(), record: new Set(), gone: new Set() };
   private readonly pending = new Map<string, Pending>();
   private conn: Connection | null = null;
@@ -195,6 +208,8 @@ export class HostClient {
   private closedFlag = false;
   private goneReason: HostLivenessReason | null = null;
   private wake: (() => void) | null = null;
+  private lastLogReason: string | null = null;
+  private lastLogAt = 0;
 
   constructor(opts: HostClientOptions) {
     if (!isHostId(opts.id)) throw new Error(`invalid host id: ${JSON.stringify(opts.id)}`);
@@ -205,6 +220,8 @@ export class HostClient {
     this.random = opts.random ?? Math.random;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     this.helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
+    this.stableConnectionMs = opts.stableConnectionMs ?? STABLE_CONNECTION_MS;
+    this.now = opts.now ?? Date.now;
   }
 
   /** Is a connection ready right now? */
@@ -329,8 +346,10 @@ export class HostClient {
     while (!this.closedFlag) {
       const result = await this.attemptOnce();
       if (this.closedFlag) return;
-      if (result === "ended") {
-        attempt = 0; // it worked: the next try comes soon
+      if (result.outcome === "ended") {
+        // Only reset the backoff after a connection stayed up long enough to be healthy;
+        // an immediate post-`ready` drop (e.g. two clients evicting each other) backs off.
+        attempt = result.stable ? 0 : attempt + 1;
       } else {
         let live: HostLiveness;
         try {
@@ -346,7 +365,7 @@ export class HostClient {
         }
         attempt += 1;
       }
-      await this.pause(backoffDelay(result === "ended" ? 0 : attempt - 1, this.random));
+      await this.pause(backoffDelay(attempt === 0 ? 0 : attempt - 1, this.random));
     }
   }
 
@@ -401,43 +420,72 @@ export class HostClient {
 
   // -- one connection ----------------------------------------------------------------------------------------
 
-  private async attemptOnce(): Promise<"ended" | "failed"> {
+  private async attemptOnce(): Promise<{ outcome: "ended"; stable: boolean } | { outcome: "failed" }> {
     const st = readHostState(this.dataDir, this.id);
-    if (st.kind !== "ok") return "failed";
+    if (st.kind !== "ok") return { outcome: "failed" };
     const ep = parseEndpoint(st.state.endpoint);
-    if (!ep) return "failed";
+    if (!ep) return { outcome: "failed" };
     let finish!: () => void;
     const ended = new Promise<void>((r) => {
       finish = r;
     });
-    const c: Connection = { socket: null, chunks: [], bytes: 0, out: [], ready: false, closed: false, handshake: null, requests: new Map(), finish };
-    const close = (): void => this.endConnection(c);
+    const c: Connection = {
+      socket: null,
+      chunks: [],
+      bytes: 0,
+      out: [],
+      ready: false,
+      readyAt: null,
+      closed: false,
+      dropReason: null,
+      replaced: false,
+      handshake: null,
+      requests: new Map(),
+      finish,
+    };
+    const endWith = (reason: string): void => {
+      if (c.dropReason === null) c.dropReason = reason;
+      this.endConnection(c);
+    };
     const handlers: Bun.SocketHandler<undefined> = {
       data: (_s, data) => this.onData(c, data),
       drain: () => this.flush(c),
-      close,
-      error: close,
-      connectError: close,
+      close: () => endWith("socket closed"),
+      error: () => endWith("socket error"),
+      connectError: () => endWith("connect error"),
     };
     try {
       c.socket = await dialEndpoint(ep, handlers, this.connectTimeoutMs);
     } catch {
-      return "failed";
+      return { outcome: "failed" };
     }
     if (this.closedFlag) {
-      this.endConnection(c);
-      return "failed";
+      endWith("client closed");
+      return { outcome: "failed" };
     }
     this.conn = c;
-    c.handshake = setTimeout(() => this.endConnection(c), this.helloTimeoutMs);
+    c.handshake = setTimeout(() => endWith("handshake timed out"), this.helloTimeoutMs);
     this.enqueue(c, Buffer.from(encodeCoreMessage({ t: "hello", v: HOST_PROTOCOL, key: st.state.key, afterSeq: this.delivered })));
     await ended;
     this.endConnection(c);
     if (this.conn === c) this.conn = null;
-    if (!c.ready) return "failed";
+    if (!c.ready) return { outcome: "failed" };
     this.dropLink();
-    if (!this.closedFlag) this.emit("disconnected", { reason: "the connection to the host ended" });
-    return "ended";
+    const stable = c.readyAt !== null && this.now() - c.readyAt >= this.stableConnectionMs;
+    const reason =
+      c.replaced && (c.dropReason === null || c.dropReason === "socket closed")
+        ? REPLACED_BY_NEWER_CONNECTION
+        : (c.dropReason ?? "the connection to the host ended");
+    if (!this.closedFlag) {
+      const t = this.now();
+      if (reason !== this.lastLogReason || t - this.lastLogAt >= DISCONNECT_LOG_COOLDOWN_MS) {
+        this.lastLogReason = reason;
+        this.lastLogAt = t;
+        console.warn(`[host-client ${this.id}] disconnected (${reason})`);
+      }
+      this.emit("disconnected", { reason });
+    }
+    return { outcome: "ended", stable };
   }
 
   private endConnection(c: Connection): void {
@@ -472,10 +520,12 @@ export class HostClient {
       try {
         n = c.socket.write(head);
       } catch {
+        c.dropReason ??= "socket write threw";
         this.endConnection(c);
         return;
       }
       if (n < 0) {
+        c.dropReason ??= "socket write failed";
         this.endConnection(c);
         return;
       }
@@ -514,7 +564,10 @@ export class HostClient {
     while (start < data.length && !c.closed) {
       const nl = data.indexOf(0x0a, start);
       const end = nl < 0 ? data.length : nl;
-      if (c.bytes + (end - start) > MAX_FRAME_BYTES) return this.endConnection(c);
+      if (c.bytes + (end - start) > MAX_FRAME_BYTES) {
+        c.dropReason ??= "frame exceeded MAX_FRAME_BYTES";
+        return this.endConnection(c);
+      }
       if (nl < 0) {
         c.chunks.push(Buffer.from(data.subarray(start)));
         c.bytes += data.length - start;
@@ -546,6 +599,7 @@ export class HostClient {
       case "ready": {
         if (c.ready) return;
         c.ready = true;
+        c.readyAt = this.now();
         if (c.handshake) {
           clearTimeout(c.handshake);
           c.handshake = null;
@@ -591,6 +645,8 @@ export class HostClient {
         if (p) {
           this.pending.delete(p.cmd.id);
           p.reject(new HostCommandError(p.cmd.id, message));
+        } else if (message === REPLACED_BY_NEWER_CONNECTION) {
+          c.replaced = true;
         } else {
           console.warn(`[host-client ${this.id}] the host reported: ${message}`);
         }

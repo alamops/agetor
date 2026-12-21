@@ -48,7 +48,10 @@ const fresh = (name: string): string => {
   mkdirSync(dir, { recursive: true });
   return dir;
 };
-const git = (args: string[], cwd: string): void => shim.run(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", ...args], cwd);
+// No automatic maintenance: a commit of a newer git starts it in the background, and its lock in .git/objects came and went while
+// a case below took that folder away (ENOENT on CI, with git 2.56).
+const git = (args: string[], cwd: string): void =>
+  shim.run(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], cwd);
 function repo(name = "repo"): string {
   const dir = fresh(name);
   git(["init", "-q", "-b", "main"], dir);

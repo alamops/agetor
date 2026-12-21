@@ -357,6 +357,79 @@ describe("a lost connection", () => {
     }
   });
 
+  test("repeated immediate post-ready drops back off instead of looping at 100 ms, and surface the server's replace reason", async () => {
+    const h = scripted();
+    const delays: number[] = [];
+    const reasons: string[] = [];
+    let clock = 1_000;
+    h.onHello = (c) => {
+      h.ready(c, 0);
+      setTimeout(() => {
+        if (delays.length >= 6) return;
+        h.send(c, { t: "error", message: "replaced by a newer connection" });
+        c.end();
+      }, 1);
+    };
+    const client = new HostClient({
+      dataDir: h.dd,
+      id: h.id,
+      random: () => 0,
+      stableConnectionMs: 5_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        delays.push(ms);
+        await new Promise((r) => setTimeout(r, 1));
+      },
+    });
+    client.on("disconnected", (e) => reasons.push(e.reason));
+    try {
+      await client.connect(0);
+      await waitUntil(() => delays.length >= 6, 5000, "six reconnect delays");
+      // 100, 100->200->400... with random=0: lo = max(100, base * 0.5) => 100, 100, 200, 400, 800, 1600
+      expect(delays.slice(0, 6)).toEqual([100, 100, 200, 400, 800, 1600]);
+      expect(reasons.every((r) => r === "replaced by a newer connection")).toBe(true);
+      // Once the connection stays up past stableConnectionMs, backoff resets to 100 ms.
+      await waitUntil(() => client.connected && (h as unknown as { conns: Set<Bun.Socket<{ buf: string }>> }).conns.size > 0, 5000, "seventh connection ready");
+      clock += 6_000;
+      for (const c of [...(h as unknown as { conns: Set<Bun.Socket<{ buf: string }>> }).conns]) h.drop(c);
+      await waitUntil(() => delays.length >= 7, 5000, "seventh delay after stable connection");
+      expect(delays[6]).toBe(100);
+      expect(reasons[reasons.length - 1]).toBe("socket closed");
+    } finally {
+      client.close();
+      h.stop();
+    }
+  });
+
+  test("non-fatal host errors (including ones containing 'replaced') are logged and do not mask a later socket close", async () => {
+    const h = scripted();
+    const reasons: string[] = [];
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    h.onHello = (c) => {
+      h.ready(c, 0);
+      h.send(c, { t: "error", message: "unknown message foo" });
+      h.send(c, { t: "error", message: "the file was replaced" });
+    };
+    const client = new HostClient({ dataDir: h.dd, id: h.id, sleep: () => new Promise((r) => setTimeout(r, 50)) });
+    client.on("disconnected", (e) => reasons.push(e.reason));
+    try {
+      await client.connect(0);
+      await waitUntil(() => warnings.some((w) => w.includes("the file was replaced")), 5000, "unrelated replaced error to be warned");
+      expect(warnings.some((w) => w.includes("unknown message foo"))).toBe(true);
+      for (const c of [...(h as unknown as { conns: Set<Bun.Socket<{ buf: string }>> }).conns]) h.drop(c);
+      await waitUntil(() => reasons.length >= 1, 5000, "disconnect reason");
+      expect(reasons[0]).toBe("socket closed");
+    } finally {
+      console.warn = origWarn;
+      client.close();
+      h.stop();
+    }
+  });
+
   test("it keeps retrying with the backoff while the registry says unknown, and says `gone` when it says dead", async () => {
     const dd = makeDataDir("cb-");
     dirs.push(dd);

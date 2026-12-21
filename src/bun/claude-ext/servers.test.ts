@@ -28,6 +28,12 @@ import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { ProcessTable } from "../host/process-tree.ts";
 import type { AccountWriteOptions, ClassifiedEntry, CopyOutcome, ExtChange, ExtErrorCode, ExtScope, ExtSession, PredictedChange } from "./types.ts";
 
+/**
+ * The pid of a fake `claude` command. Never this process's own, nor next to it: `endVerified` refuses to end this process, and a
+ * table that shows this process alive would show it as the command (a CI run once gave this test process pid 4242).
+ */
+const CHILD_PID = Math.abs(process.pid - 4242) <= 5 ? 4342 : 4242;
+
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "AGETOR_CLAUDE_BIN"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ext-servers-")));
 const DATA_DIR = path.join(ROOT, "data");
@@ -1093,18 +1099,18 @@ describe("edit", () => {
 
   test("M4: an add that ended unseen with its entry stored: the edit is done, and its file names the command while that may still run", async () => {
     const deps = w.deps();
-    w.table.alive.set(4242, { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp add-json acme" });
+    w.table.alive.set(CHILD_PID, { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp add-json acme" });
     servers = makeServers({ ...deps, cli: { ...deps.cli, run: async (h, a) => {
-      if (a.args[1] === "add-json") await a.onSpawn?.({ pid: 4242, start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp add-json acme" });
+      if (a.args[1] === "add-json") await a.onSpawn?.({ pid: CHILD_PID, start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp add-json acme" });
       const res = await deps.cli.run(h, a);
       return a.args[1] === "add-json" ? { ok: false, exitCode: -1, message: UNSEEN, unknown: true } : res;
     } } });
     expect(await servers.edit(TASK, "acme", { definition: MOVED, scope: "user" })).toMatchObject({ ok: true });
     const [file] = journalFiles(w.dataDir);
-    expect(JSON.parse(readFileSync(file!, "utf8"))).toMatchObject({ old: MOVED, ended: true, commands: [{ pid: 4242 }] });
+    expect(JSON.parse(readFileSync(file!, "utf8"))).toMatchObject({ old: MOVED, ended: true, commands: [{ pid: CHILD_PID }] });
     expect(one((await servers.list(TASK)).servers, "acme").error).toContain("was not seen to end, so it may still change this server");
     // A Remove waits for it and ends it; here it has ended by itself.
-    w.table.alive.delete(4242);
+    w.table.alive.delete(CHILD_PID);
     await servers.remove(TASK, "acme", "user");
     expect([stored("acme"), journalFiles(w.dataDir)]).toEqual([undefined, []]);
   });
@@ -1196,7 +1202,7 @@ describe("an edit's file", () => {
         await a.beforeSpawn?.();
         const { spawning, commands } = recordNow();
         atSpawn.push([a.args[1]!, spawning, (commands as unknown[]).length]);
-        await a.onSpawn?.({ pid: 4242 + atSpawn.length, start: null, cmd: null });
+        await a.onSpawn?.({ pid: CHILD_PID + atSpawn.length, start: null, cmd: null });
         expect(recordNow().spawning).toBeNull();
         return deps.cli.run(harness, a);
       } },
@@ -1216,7 +1222,7 @@ describe("an edit's file", () => {
       cli: { ...deps.cli, run: async (harness, a: Run) => {
         await a.beforeSpawn?.();
         atSpawn.push([a.args[1]!, recordNow().spawning, recordNow().old]);
-        await a.onSpawn?.({ pid: 4242, start: null, cmd: null });
+        await a.onSpawn?.({ pid: CHILD_PID, start: null, cmd: null });
         return deps.cli.run(harness, a);
       } },
     });
@@ -1304,20 +1310,20 @@ describe("an edit's file", () => {
   test("M3: Remove of a copy made in another worktree whose repository was never known waits for its command, and is refused while that may still run", async () => {
     const LIVE = { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove lost" };
     const edit = await openServerEdit({ dataDir: w.dataDir, table: w.table }, { harnessId: "a", scope: "local", cwd: "/work/elsewhere", repo: null, name: "lost", old: ACME as unknown as Record<string, unknown> });
-    await edit.noteCommand({ pid: 4242, ...LIVE });
+    await edit.noteCommand({ pid: CHILD_PID, ...LIVE });
     edit.left();
     // It cannot be told whether it still runs.
     const unsure = { ...fakeTable(), read: async () => "lookup-failed" as const };
     servers = makeServers({ ...w.deps(), processTable: unsure, commandWaitMs: 20 });
-    expect((await refused(servers.remove(TASK, "lost", "local"), "ext-changed")).message).toContain("process 4242");
+    expect((await refused(servers.remove(TASK, "lost", "local"), "ext-changed")).message).toContain(`process ${CHILD_PID}`);
     expect(journalFiles(w.dataDir)).toHaveLength(1);
     // It runs: it is ended first, before the account's lock.
     let alive = true;
     const signals: string[] = [];
     const running: ProcessTable = {
       ...fakeTable(),
-      read: async (pid) => (pid === 4242 && alive ? { pid, ppid: 1, ...LIVE } : null),
-      list: async () => (alive ? [{ pid: 4242, ppid: 1, ...LIVE }] : []),
+      read: async (pid) => (pid === CHILD_PID && alive ? { pid, ppid: 1, ...LIVE } : null),
+      list: async () => (alive ? [{ pid: CHILD_PID, ppid: 1, ...LIVE }] : []),
       signal: (pid, signal) => {
         signals.push(`${pid} ${signal} ${w.log.filter((l) => l.startsWith("lock")).length}`);
         alive = false;
@@ -1326,14 +1332,14 @@ describe("an edit's file", () => {
     w.log = [];
     servers = makeServers({ ...w.deps(), processTable: running, commandWaitMs: 20 });
     expect(await servers.remove(TASK, "lost", "local")).toEqual({ ok: true, waiting: 0, held: false });
-    expect([signals, journalFiles(w.dataDir)]).toEqual([["4242 SIGTERM 0"], []]);
+    expect([signals, journalFiles(w.dataDir)]).toEqual([[`${CHILD_PID} SIGTERM 0`], []]);
   });
 
   test("M3: with a server of that name stored here, its Remove neither ends nor drops anything of the other worktree's copy", async () => {
     const edit = await openServerEdit({ dataDir: w.dataDir, table: w.table }, { harnessId: "a", scope: "local", cwd: "/work/elsewhere", repo: null, name: "lost", old: ACME as unknown as Record<string, unknown> });
-    await edit.noteCommand({ pid: 4242, start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove lost" });
+    await edit.noteCommand({ pid: CHILD_PID, start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove lost" });
     edit.left();
-    w.table.alive.set(4242, { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove lost" });
+    w.table.alive.set(CHILD_PID, { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove lost" });
     w.accounts.get("a")!.local = { lost: structuredClone(MOVED) };
     servers = makeServers({ ...w.deps(), commandWaitMs: 20 });
     // The table of this world throws on a signal.
@@ -1633,7 +1639,7 @@ describe("an edit whose command outlives its core", () => {
     w.accounts.get("a")!.user = { acme: structuredClone(ACME) };
   });
   const stored = (name: string): unknown => w.accounts.get("a")!.user[name];
-  const childOf = (verb: string) => ({ pid: 4242, start: "2026-12-17T00:00:05Z", cmd: `/bin/claude mcp ${verb} acme` });
+  const childOf = (verb: string) => ({ pid: CHILD_PID, start: "2026-12-17T00:00:05Z", cmd: `/bin/claude mcp ${verb} acme` });
 
   /** The edit runs until its command `verb` has started; that command never answers this core, which stops there. */
   async function orphaned(verb: "remove" | "add-json"): Promise<{ land: () => void }> {
@@ -1731,7 +1737,7 @@ describe("an edit whose command outlives its core", () => {
     await orphaned("remove");
     const next = nextCore("remove");
     await recover(next.table);
-    expect(next.signals).toEqual(["4242 SIGTERM"]);
+    expect(next.signals).toEqual([`${CHILD_PID} SIGTERM`]);
     // Ended before it removed anything: the entry is there, so the copy only goes.
     expect(stored("acme")).toEqual(ACME);
     expect(journalFiles(w.dataDir)).toEqual([]);
@@ -1756,7 +1762,7 @@ describe("an edit whose command outlives its core", () => {
     await until(() => next.signals.length > 0);
     expect(w.log).toEqual([]);
     expect(await removing).toMatchObject({ ok: true });
-    expect([next.signals, stored("acme"), journalFiles(w.dataDir)]).toEqual([["4242 SIGTERM"], undefined, []]);
+    expect([next.signals, stored("acme"), journalFiles(w.dataDir)]).toEqual([[`${CHILD_PID} SIGTERM`], undefined, []]);
   });
 
   test("its edit does the same, so nothing of the earlier one is left to change what it stores", async () => {
@@ -1768,7 +1774,7 @@ describe("an edit whose command outlives its core", () => {
     await until(() => next.signals.length > 0);
     expect(w.log).toEqual([]);
     expect(await editing).toMatchObject({ ok: true });
-    expect([next.signals, stored("acme"), journalFiles(w.dataDir)]).toEqual([["4242 SIGTERM"], MOVED, []]);
+    expect([next.signals, stored("acme"), journalFiles(w.dataDir)]).toEqual([[`${CHILD_PID} SIGTERM`], MOVED, []]);
   });
 
   test("one that cannot be told: a Remove is refused and says why, and nothing changed; it works once the command has ended", async () => {
@@ -1776,7 +1782,7 @@ describe("an edit whose command outlives its core", () => {
     const runs = w.runs.length;
     nextServers(nextCore("remove", { lookupFails: true }).table);
     const err = await refused(servers.remove(TASK, "acme", "user"), "ext-changed");
-    expect(err.message).toContain("process 4242");
+    expect(err.message).toContain(`process ${CHILD_PID}`);
     expect(err.message).toContain("Try again");
     expect([w.runs.length, stored("acme"), journalFiles(w.dataDir).length]).toEqual([runs, ACME, 1]);
     nextServers(fakeTable());
@@ -1798,7 +1804,7 @@ describe("an edit whose command outlives its core", () => {
     expect(await servers.edit(TASK, "acme", { definition: second, scope: "user" })).toMatchObject({ ok: true });
     expect(stored("acme")).toEqual(second);
     const [file] = journalFiles(w.dataDir);
-    expect(JSON.parse(readFileSync(file!, "utf8"))).toMatchObject({ old: second, commands: [{ pid: 4242 }] });
+    expect(JSON.parse(readFileSync(file!, "utf8"))).toMatchObject({ old: second, commands: [{ pid: CHILD_PID }] });
     // The edit did end, and the row says so: what is open is the earlier command.
     const { error } = one((await servers.list(TASK)).servers, "acme");
     expect(error).not.toContain("did not see an edit");
@@ -1821,7 +1827,7 @@ describe("an edit whose command outlives its core", () => {
     expect((await refused(servers.add(TASK, { name: "acme", definition: ACME, scope: "user" }), "ext-claude-failed")).message).toContain("Not added: a Claude Code command of an earlier change");
     const { added, failed } = await servers.add(TASK, { json: JSON.stringify({ mcpServers: { acme: ACME, other: MOVED } }), scope: "user" });
     expect([added, failed.map((f) => f.name)]).toEqual([["other"], ["acme"]]);
-    expect(failed[0]!.error).toContain("process 4242");
+    expect(failed[0]!.error).toContain(`process ${CHILD_PID}`);
     expect([stored("acme"), journalFiles(w.dataDir).length]).toEqual([undefined, 1]);
     // It has ended: the add goes on, and the old entry an edit kept is out of date with it.
     nextServers(fakeTable());
@@ -1847,7 +1853,7 @@ describe("an edit whose command outlives its core", () => {
     } } });
     await refused(servers.remove(TASK, "acme", "user"), "ext-claude-failed");
     const [file] = journalFiles(w.dataDir);
-    expect(JSON.parse(readFileSync(file!, "utf8"))).toMatchObject({ old: null, commands: [{ pid: 4242 }] });
+    expect(JSON.parse(readFileSync(file!, "utf8"))).toMatchObject({ old: null, commands: [{ pid: CHILD_PID }] });
     const row = one((await servers.list(TASK)).servers, "acme");
     expect(row.error).toBe('A Claude Code command of an earlier change of "acme" was not seen to end, so it may still change this server. Agetor looks again when you change the server or Agetor starts again.');
     // It took the server away, as asked: no row says that something is missing.
