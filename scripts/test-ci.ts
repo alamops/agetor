@@ -200,6 +200,8 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/host/claude-ext-session.test.ts",
   // The extensions manager on the Claude stub: real helper sessions (`host/main.ts ext-session`) and real task hosts.
   "src/bun/claude-ext/session.test.ts",
+  // Real commands ended through the process list, inside bounds of a second or two.
+  "src/bun/claude-ext/claude-cli.test.ts",
   "src/bun/claude-ext/index.test.ts",
   "src/bun/claude-ext/routes.test.ts",
   "src/bun/orchestrator-claude-ext.test.ts",

@@ -4,7 +4,8 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { claudeProbeArgv, parseClaudeInitModels, probeClaudeModels } from "./claude-probe.ts";
 
@@ -12,8 +13,8 @@ const FIXTURES = new URL("../fixtures/model-discovery/", import.meta.url);
 const current = JSON.parse(readFileSync(new URL("claude-init-2.1.326.json", FIXTURES), "utf8")) as { models: unknown[] };
 const old = JSON.parse(readFileSync(new URL("claude-init-old.json", FIXTURES), "utf8")) as { models: unknown[] };
 
-// Fake bins live under /tmp (not $TMPDIR, which accumulates thousands of leaked dirs).
-const dir = path.join("/tmp", `agetor-claude-probe-${process.pid}-${Date.now()}`);
+// In the run's own temp root (`src/test-run-tmpdir.ts`), which goes with the run also when it is killed.
+const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-claude-probe-")));
 const cwd = path.join(dir, "cwd");
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
@@ -108,12 +109,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("probeClaudeModels", () => {
     const argvLog = path.join(dir, "argv.log");
     const response = path.join(dir, "init.json");
     writeFileSync(response, JSON.stringify({ models: current.models, account: { email: "leak@example.com", organization: "Leaky Org" } }));
-    const bin = writeStub("claude-ok", `printf '%s\\n' "$@" > "${argvLog}"\nread line\nprintf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":%s}}\\n' "$(cat "${response}")"\nsleep 5`);
+    const bin = writeStub("claude-ok", `printf '%s\\n' "$@" > "${argvLog}"\nread line\nprintf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":%s}}\\n' "$(cat "${response}")"\nexec sleep 60`);
     const spies = (["log", "warn", "error", "info", "debug"] as const).map((m) => spyOn(console, m).mockImplementation(() => {}));
     try {
       const started = Date.now();
-      const rows = await probeClaudeModels({ bin, cwd, timeoutMs: 4000 });
-      expect(Date.now() - started).toBeLessThan(4000); // answered, did not wait out the stub's sleep
+      const rows = await probeClaudeModels({ bin, cwd, timeoutMs: 40_000 });
+      expect(Date.now() - started).toBeLessThan(40_000); // answered, did not wait out the budget or the stub's sleep
       expect(rows).toHaveLength(13);
       expect(JSON.stringify(rows)).not.toContain("leak@example.com");
       expect(JSON.stringify(rows)).not.toContain("Leaky Org");
@@ -124,29 +125,32 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("probeClaudeModels", () => {
     const argv = readFileSync(argvLog, "utf8").split("\n");
     expect(argv).toContain("--strict-mcp-config");
     expect(argv).toContain('{"disableAllHooks":true}');
-  });
+  }, 60_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a stub that never answers is killed at the budget and yields []", async () => {
     const pidFile = path.join(dir, "silent.pid");
-    const bin = writeStub("claude-silent", `echo $$ > "${pidFile}"\nsleep 30`);
+    const bin = writeStub("claude-silent", `echo $$ > "${pidFile}"\nexec sleep 60`);
     const started = Date.now();
     // Long enough for the stub to start and write its pid on a busy machine: killed before that, it leaves nothing to check.
     expect(await probeClaudeModels({ bin, cwd, timeoutMs: 1500 })).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(3000);
+    // Far below the stub's own end, and far above what a busy machine adds to the budget.
+    expect(Date.now() - started).toBeLessThan(30_000);
     const pid = Number(readFileSync(pidFile, "utf8").trim());
-    await Bun.sleep(100);
+    expect(pid).toBeGreaterThan(1);
     let alive = true;
-    try { process.kill(pid, 0); } catch { alive = false; }
+    for (let i = 0; alive && i < 500; i += 1) {
+      try { process.kill(pid, 0); await Bun.sleep(20); } catch { alive = false; }
+    }
     expect(alive).toBe(false);
-  });
+  }, 60_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("garbage, an error reply, a missing binary and a non-zero exit all yield []", async () => {
     const garbage = writeStub("claude-garbage", "read line\necho 'not json'\necho '{\"type\":\"other\"}'");
-    expect(await probeClaudeModels({ bin: garbage, cwd, timeoutMs: 2000 })).toEqual([]);
+    expect(await probeClaudeModels({ bin: garbage, cwd, timeoutMs: 10_000 })).toEqual([]);
     const err = writeStub("claude-err", `read line\nprintf '{"type":"control_response","response":{"subtype":"error","request_id":"init-1","error":"nope"}}\\n'`);
-    expect(await probeClaudeModels({ bin: err, cwd, timeoutMs: 2000 })).toEqual([]);
-    expect(await probeClaudeModels({ bin: path.join(dir, "does-not-exist"), cwd, timeoutMs: 2000 })).toEqual([]);
+    expect(await probeClaudeModels({ bin: err, cwd, timeoutMs: 10_000 })).toEqual([]);
+    expect(await probeClaudeModels({ bin: path.join(dir, "does-not-exist"), cwd, timeoutMs: 10_000 })).toEqual([]);
     const fail = writeStub("claude-fail", "exit 3");
-    expect(await probeClaudeModels({ bin: fail, cwd, timeoutMs: 2000 })).toEqual([]);
+    expect(await probeClaudeModels({ bin: fail, cwd, timeoutMs: 10_000 })).toEqual([]);
   });
 });

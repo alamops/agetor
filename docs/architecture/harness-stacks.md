@@ -790,16 +790,21 @@ for one destination is serialized, so a stack save and N tasks swapping onto
 the same backup never interleave. The [Claude extensions
 manager](claude-extensions.md#accounts-in-a-stack) makes its own edits of an
 account's configuration in the same queue (`withAccountConfigLock`), so an edit
-and a mirror, preview or Restore of that account never overlap. The lock is not
-re-entrant: `mirrorStack`, `mirrorForSwap`, `previewMirror`, `restoreMirror`,
+and a mirror, preview or Restore of that account never overlap. The queue is the
+account's own and then that of each folder it keeps its files in (the config folder and,
+for Claude, the `.claude.json` one, by their real paths, as `resolvePathLexically`
+finds them), so two accounts pointed at one folder wait for each other too. The folders
+are taken last and all at once, so no two pieces of work can wait for each other; an account
+that cannot be looked up has its own queue only. The lock is not
+re-entrant, for the account or for another one on the same folder: `mirrorStack`, `mirrorForSwap`, `previewMirror`, `restoreMirror`,
 `claimServerSwitch` and `deleteMirrorStateForHarness` take it themselves and are
 called after it is released. Two answers of a mirror run serve the
 manager: `MirrorResult.leftOut` lists what the run did not bring to a backup
 (an allowlist entry or merged file, a path inside an entry, one key of a
 merged file as `<file>:<key>` (`settings.json:env.FOO`, `leftOutKey`) when a
 backup edited a key the primary dropped, or null for a whole account that was
-refused; `fates` says of such an item that the backup has nothing there or
-keeps its own, and of a dropped key that the backup got its own back, could
+refused; `fates` says of such an item that the backup has nothing there (or, of a whole
+merged file, that it could not be merged) or keeps its own, and of a dropped key that the backup got its own back, could
 not, or had added something that is saved and not in the file any more (`saved`); neither what the mirror never copies nor a
 backup that shares the primary's config folder counts), so a change can say
 whether every account has it; and `mirrorReplacements` works out, dry and
@@ -826,18 +831,21 @@ made through the extensions manager copies only what it touched, while a
 stack's Save and a swap copy everything ([claude-extensions.md](claude-extensions.md#accounts-in-a-stack)).
 That copy, and its dry runs, also pass `keepOwn` (design B, owner decisions O11 and
 O17): an entry of a merged JSON file of which a backup has a part of its own that the
-primary's would replace (`coveredParts` lost), or a whole value of its own equal to the
-primary's, is left as it is, unrecorded and unsaved, and an own `.claude.json` on/off
+primary's would replace (`coveredParts` lost), or one that is equal to what the copy would
+write and has something of its own in it, is left as it is, unrecorded and unsaved, and an own `.claude.json` on/off
 switch the primary sets the other way stays while the primary's opposite one is not
 written there (nor an empty list it would have been in). Each is named in `leftOut`
 (`<file>:<key>`), and its fate says how the answer reads it: an entry of the backup's own
 has no fate and is listed as kept; a kept own switch has fate `own` and is named by the
-backup's own switch, not the primary's opposite one, and listed as kept; a value Agetor
+backup's own switch, with the primary's opposite one in `insteadOf`, and listed as kept; a value Agetor
 1.3.0 recorded whole, of which the primary changed a part since (edited by anyone or not),
 has fate `unsure` and is listed under "cannot tell" until the stack's Save records its parts.
 The copy's answer counts such an entry against an account only when the change is about it
-(its key, or for `own` the opposite switch the change sets); one of another key says nothing
-of this change. Nothing of it is ever saved as the backup's original by such a copy,
+(its key, or for `own` the switch in `insteadOf`); one of another key says nothing
+of this change. A backup that joined the stack while the change was made is judged on what the
+earlier run read of the primary for another backup (`changedGateKeys`), so what it has of its own is
+not taken for something the change touched. `around` is called in each account's queue right before
+and after its run, so the manager compares the files the copy found with the ones it left. Nothing of it is ever saved as the backup's original by such a copy,
 so nothing of the stack's can later come back as its own; only a Save or a swap
 replaces it. Before any other I/O, mirror, both transfer
 adapters and cleanup resolve each account root (and, for Claude, each
@@ -980,8 +988,9 @@ when a server is switched in a session that runs on a backup, Claude stores the
 switch there itself, and Agetor makes the same one on the primary. The two are
 then equal and the mirror would take the backup's for the account's own, so
 `claimServerSwitch` records it as the mirror's (an added item; an original saved
-for it is dropped), and switching back on the primary reaches the backup. It
-does nothing for a primary, an account outside a stack or an entry that is not
+for it is dropped), and switching back on the primary reaches the backup. It is told
+which way the server was switched and claims only that entry: one in the opposite list is
+the account's own, made since. It does nothing for a primary, an account outside a stack or an entry that is not
 there, and never edits the file. Re-adding a file or link the backup had deleted keeps the row's
 `preexisted`/`backup_ref`, so Restore still puts the original back.
 
@@ -1632,7 +1641,9 @@ too, so the rule has one implementation).
   agent that fails at once says so meanwhile, so the chunk handler holds a limit, an
   API error or a session death it has no handle for (`outcomesBeforeRegistration`)
   and the registration applies it. Dropped, as it was before, the turn settled as a
-  success or as a plain failure, and the task stayed on the limited account. A run an
+  success or as a plain failure, and the task stayed on the limited account. What is held
+  for a run that will never register (its row says it ended, or it has no row and its
+  task is gone or archived) is dropped (`dropOverOutcomes`), never by a count. A run an
   earlier, tmux-based version left has its whole log read before it registers, so it
   joins `bootLimitHold` too: its switch waits for `releaseBootLimitSettlements`
   (`orchestrator-early-outcome.test.ts`).

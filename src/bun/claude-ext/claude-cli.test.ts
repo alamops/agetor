@@ -34,7 +34,7 @@ const { makeClaudeCli, cliFolderFor, withoutClaudeSessionMarks } = await import(
 const { ExtError } = await import("./types.ts");
 const { extProbeCwd } = await import("../discovery/probe-cwd.ts");
 const { dataDir } = await import("../db-path.ts");
-const { endOwnChild } = await import("../host/process-tree.ts");
+const { endOwnChild, endVerified, readProcIdRetry } = await import("../host/process-tree.ts");
 const { QUIT_CLAUDE_EXT_MS } = await import("../quit-budget.ts");
 
 afterAll(() => {
@@ -220,14 +220,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ClaudeCli.run, what the stub never does", 
   });
 
   test("something claude left running that holds its output open does not hold the answer", async () => {
-    const harness = scripted(`sleep 300 & echo $! > "$0.child"; echo '{"a": 1}'`);
+    // Said whole or not at all: a file read while it is empty would be pid 0.
+    const harness = scripted(`sleep 300 & echo $! > "$0.child.tmp"; mv "$0.child.tmp" "$0.child"; echo '{"a": 1}'`);
     try {
       const res = await makeClaudeCli({ drainMs: 100 }).run(harness, { args: ["plugin", "x"] });
       expect(res).toMatchObject({ ok: true, json: { a: 1 } });
     } finally {
-      process.kill(Number(readFileSync(`${harness.bin}.child`, "utf8")), "SIGKILL"); // started by this test a moment ago
+      const pid = Number(readFileSync(`${harness.bin}.child`, "utf8"));
+      expect(Number.isInteger(pid) && pid > 1).toBe(true);
+      const id = await readProcIdRetry(pid);
+      if (id === null || id === "lookup-failed") throw new Error(`the process ${pid} this test started could not be looked at`);
+      expect(id.cmd).toBe("sleep 300");
+      expect((await endVerified(id)).kind).toBe("ended");
     }
-  });
+  }, 20_000);
 
   test("past the limit the child and what it started are ended through the verified path, and the answer says so", async () => {
     const harness = scripted(`sleep 300 & echo $! > "$0.child.tmp"; mv "$0.child.tmp" "$0.child"; wait`);
@@ -274,13 +280,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () 
     const run = cli.run(harness, { args: ["plugin", "install", "x"], cwd });
     await until(`${harness.bin}.up`);
     let end!: () => void;
-    let closed = false;
-    const closing = cli.closeFolder(cwd, new Promise<void>((resolve) => (end = resolve))).then(() => void (closed = true));
-    await Bun.sleep(50);
-    expect(closed).toBe(false);
+    // What the command writes last is there when the closing ends: it waited for it.
+    let written: boolean | null = null;
+    const closing = cli.closeFolder(cwd, new Promise<void>((resolve) => (end = resolve))).then(() => void (written = existsSync(path.join(cwd, ".claude"))));
+    // A folder nothing runs in closes at once; this one is still open to its command then.
+    await cli.closeFolder(folder(), Promise.resolve());
+    expect(written).toBeNull();
     writeFileSync(`${harness.bin}.go`, "");
     expect((await run).ok).toBe(true);
     await closing;
+    expect(written as boolean | null).toBe(true);
     const refusal = await rejectionOf(cli.run(harness, { args: ["plugin", "list"], cwd }));
     expect(refusal).toMatchObject({ code: "ext-no-session" });
     expect(await rejectionOf(cli.during(cwd, async () => 1))).toMatchObject({ code: "ext-no-session" });
@@ -345,7 +354,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () 
     let closed = false;
     const work = cli.during(path.join(real, "t1"), () => new Promise<void>((resolve) => (finish = resolve)));
     const closing = cli.closeFolder(path.join(worktreesDir, "t1"), open()).then(() => void (closed = true));
-    await Bun.sleep(20);
+    // Its neighbour, in which nothing runs, is closed by then.
+    mkdirSync(path.join(real, "t2"));
+    await cli.closeFolder(path.join(worktreesDir, "t2"), open());
     expect(closed).toBe(false);
     finish();
     await Promise.all([work, closing]);
@@ -356,13 +367,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a folder that is about to be removed", () 
     const cwd = folder();
     const cli = makeClaudeCli({ folderWaitMs: 100 });
     const harness = slow();
-    const run = cli.run(harness, { args: ["plugin", "install", "x"], cwd });
+    let pid = 0;
+    const run = cli.run(harness, { args: ["plugin", "install", "x"], cwd, onSpawn: async (id) => void (pid = id.pid) });
     await until(`${harness.bin}.up`);
     let end!: () => void;
     await cli.closeFolder(cwd, new Promise<void>((resolve) => (end = resolve)));
     expect(await run).toMatchObject({ ok: false, message: "The task was closed before Claude Code had finished, so it was stopped." });
+    // Gone, not only given up on: nothing is left that could still write.
+    expect(pid).toBeGreaterThan(1);
+    expect(() => process.kill(pid, 0)).toThrow();
     writeFileSync(`${harness.bin}.go`, "");
-    await Bun.sleep(100);
     expect(readdirSync(cwd)).toEqual([]);
     end();
     await Bun.sleep(0);
@@ -384,22 +398,24 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
     const cli = makeClaudeCli();
     const harness = slow();
     expect(cli.working()).toBe(false);
+    let edited = false;
     const edit = cli.during(undefined, async () => {
       const removed = await cli.run(harness, { args: ["mcp", "remove", "x", "--scope", "user"] });
-      return [removed.ok, (await cli.run(harness, { args: ["mcp", "add-json", "x", "-", "--scope", "user"] })).ok];
+      const added = await cli.run(harness, { args: ["mcp", "add-json", "x", "-", "--scope", "user"] });
+      edited = true;
+      return [removed.ok, added.ok];
     });
     await until(`${harness.bin}.up`);
     expect(cli.working()).toBe(true);
-    let settled = false;
-    const settling = cli.settle(30_000).then(() => void (settled = true));
+    let editedFirst: boolean | null = null;
+    const settling = cli.settle(30_000).then(() => void (editedFirst = edited));
     expect(await rejectionOf(cli.during(undefined, async () => 1))).toMatchObject({ code: "ext-no-session" });
     expect(await rejectionOf(cli.run(harness, { args: ["plugin", "list"] }))).toMatchObject({ code: "ext-no-session" });
-    await Bun.sleep(50);
-    expect(settled).toBe(false);
+    expect(editedFirst).toBeNull();
     writeFileSync(`${harness.bin}.go`, "");
     expect(await edit).toEqual([true, true]);
     await settling;
-    expect(settled).toBe(true);
+    expect(editedFirst as boolean | null).toBe(true);
     expect(cli.working()).toBe(false);
   });
 

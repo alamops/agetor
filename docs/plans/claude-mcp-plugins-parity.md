@@ -6,7 +6,8 @@
 | Source | the task text; `docs/plans/claude-mcp-plugins-parity-investigation.md`; the owner's grill record (kept out of git, cited below as `owner (grill) D<n>`) |
 | Flags | none |
 | Gates | grilled (33 owner decisions); self-checked by two independent readers (§10); four planner decisions on a trust boundary are unratified (§8, U1–U4); approved by the owner handing the plan over for execution ("apply all changes with no follow ups"); U1–U4 were not ruled on one by one and are built as written; later changes by the executor are in §11 and are unratified |
-| Status | built, with seven review fix rounds after it (§11.5 to §11.11) and `main` merged in twice (`12ad5f07`, `432182aa`); what differs from the plan is in §11 (executor changes E1 to E39, and U1 to U4 of §8 as written: none of them approved by the owner yet). The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
+| Status | built, with eight review fix rounds after it (§11.5 to §11.11, and §11.13) and `main` merged in twice (`12ad5f07`, `432182aa`); what differs from the plan is in §11 (executor changes E1 to E39, and U1 to U4 of §8 as written: none of them approved by the owner yet). The subsystem's contract is now `docs/architecture/claude-extensions.md`. Not done: the live checks L1 to L7 (§5). Not measured: LF13 and F26. The Windows paths have not been run on Windows |
+| Working files | The owner's grill record, the reviews (`code-review*.md`), their finding maps (`fix-map*.md`, `findings.md`) and the red test output (`red-*/`) were kept beside this plan on the author's machine and are left out of git on purpose. What a reader needs from them is repeated in §11; a name of one of those files below is a record of where a row came from, not a link |
 | Branch | `fix/agetor-configure-mcp-plugins-connectors` (the pipeline's own branch, at `main` 42aaa33e, with PR #342's head `4888bd2a` merged in; owner (grill) D22; `main` 12ad5f07 merged on 2026-12-18, O8; `main` 432182aa merged in fix round 4) |
 | Base SHA | `df11fbb9` |
 
@@ -1396,7 +1397,7 @@ No fact the launch design rests on (F3 to F9, F27 to F29) differs, so the fact g
 
 ### 11.5 Fix round 1 (review of `5fcab831`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review.md` and the fixes are mapped in `fix-map.md` beside it. The sections above were corrected where the round made a sentence false; each correction says "fix round 1". `docs/architecture/claude-extensions.md` is the contract.
+The review is `code-review.md` (a working file, not in the repository; see the header) and the fixes are mapped in `fix-map.md` beside it. The sections above were corrected where the round made a sentence false; each correction says "fix round 1". `docs/architecture/claude-extensions.md` is the contract.
 
 **Owner decisions (2026-12).**
 
@@ -1453,7 +1454,7 @@ The e2e run then found a regression: another version of the same package or imag
 
 ### 11.6 Fix round 2 (review of `e59219d4`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-2.md` (3 must-fix, 25 should-fix, 14 nits). The finding map, its sibling sites, gate tables and the status of each finding are in `fix-map-2.md` beside it. `docs/architecture/claude-extensions.md` is the contract.
+The review is `code-review-2.md` (a working file, not in the repository; see the header) (3 must-fix, 25 should-fix, 14 nits). The finding map, its sibling sites, gate tables and the status of each finding are in `fix-map-2.md` beside it. `docs/architecture/claude-extensions.md` is the contract.
 
 **Owner decision (2026-12-17).** O6: a command of the user's or the project's own named like a manager command (`/mcp`, `/skills`, …) wins, and the message box says so. Its row in the `/` list says whose command runs, and Enter sends it with a notice (R2-S17).
 
@@ -1485,7 +1486,7 @@ Docs (R2-S21) and §3.6 and §3.16 above (R2-S22) were corrected.
 
 ### 11.7 Fix round 3 and the merge with `main` (review of `cfe22fce`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-3.md` (3 must-fix, 16 should-fix and nits). The finding map, its sibling sites, gate tables and the status of each finding are in `fix-map-3.md` beside it. `docs/architecture/claude-extensions.md` is the contract.
+The review is `code-review-3.md` (a working file, not in the repository; see the header) (3 must-fix, 16 should-fix and nits). The finding map, its sibling sites, gate tables and the status of each finding are in `fix-map-3.md` beside it. `docs/architecture/claude-extensions.md` is the contract.
 
 **Owner decisions (2026-12-18).**
 
@@ -1534,7 +1535,7 @@ The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-3.md` (3 m
 
 ### 11.8 Fix round 4 and the second merge with `main` (review of `e0d157f6`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-4.md` (7 must-fix, 30 should-fix, 17 nits). From this round on there is one ledger for the branch, `findings.md` beside it: one row per path, with its regression test, the saved red output (`red-4/`), who read the fix, and its state. `docs/architecture/claude-extensions.md` and `harness-stacks.md` are the contracts.
+The review is `code-review-4.md` (a working file, not in the repository; see the header) (7 must-fix, 30 should-fix, 17 nits). From this round on there is one ledger for the branch, `findings.md` beside it: one row per path, with its regression test, the saved red output (`red-4/`), who read the fix, and its state. `docs/architecture/claude-extensions.md` and `harness-stacks.md` are the contracts.
 
 **Owner decisions (2026-12-18).**
 
@@ -1587,7 +1588,7 @@ The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-4.md` (7 m
 
 ### 11.9 Fix round 5: design B (review of `efa9ce51`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-5.md` (1 must-fix, 2 should-fix, 1 nit). It was partial: the webview outside the composer, the CLI and the server edit journal were read lightly. The rows are under "Round 5" in `findings.md`, with the red output in `red-5/`.
+The review is `code-review-5.md` (a working file, not in the repository; see the header) (1 must-fix, 2 should-fix, 1 nit). It was partial: the webview outside the composer, the CLI and the server edit journal were read lightly. The rows are under "Round 5" in `findings.md`, with the red output in `red-5/`.
 
 **Design B is taken (O11, O17).** R5-M1 is a must-fix in the stack copy, the mechanism with must-fixes in every review since the first. So the part-by-part saving was not patched again. Instead, **a change made through the extensions manager never replaces a backup's own entry of a merged file**:
 
@@ -1619,7 +1620,7 @@ Left for the owner: R5-M1j. A Save or a swap still saves a `permissions` or `hoo
 
 ### 11.10 Fix round 6 (review 6 of fix round 5, on `efa9ce51`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-6.md` (1 must-fix, 5 should-fix, 2 nits). The rows are under "Round 6" in `findings.md`, written before any edit, with the red output in `red-6/`. Each fix's test was run against the code the review read (or with the fix's line taken out) and went red on its assertion.
+The review is `code-review-6.md` (a working file, not in the repository; see the header) (1 must-fix, 5 should-fix, 2 nits). The rows are under "Round 6" in `findings.md`, written before any edit, with the red output in `red-6/`. Each fix's test was run against the code the review read (or with the fix's line taken out) and went red on its assertion.
 
 **R6-M1, by the rule, not one more case** (family "answer says what changed", fifth review): an account counts as not having the change only for an entry the change is about, a key `counted` names or, for a kept own server switch (fate `own`), the first account's opposite switch (`oppositeSwitchKey` in `harness-mirror.ts`). Every other kept or "cannot tell" entry is skipped in `copyToStack`, as a kept entry with no fate already was. Fates `absent` and `kept` still count for any change: a plugin the copied settings switch on that an account could not be given. The `own`/`unsure` branch's own `without.add` (R6-S1b) is gone; the one add of the `counts` branch remains. A grid in `stack-copy.test.ts` pins it: fates own, unsure, no fate and absent × about the change and unrelated, each cell asserting `copied`, what is named, `reached` and `wrote` (P1 and P2 are two of its cells), plus the two readers of `reached`/`wrote`: a plugin's secret is saved on the backup (`plugins.ts`), and the undo record names it (`settings-edit.ts`).
 
@@ -1642,7 +1643,7 @@ The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-6.md` (1 m
 
 ### 11.11 Fix round 7 (review 7 of fix round 6, on `efa9ce51`)
 
-The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-7.md` (2 should-fix, 3 nits). The rows are under "Round 7" in `findings.md`, written before any edit, with the red output in `red-7/`. Each fix's test was run against the code the review read, or with the fix's line taken out, and went red on its assertion.
+The review is `code-review-7.md` (a working file, not in the repository; see the header) (2 should-fix, 3 nits). The rows are under "Round 7" in `findings.md`, written before any edit, with the red output in `red-7/`. Each fix's test was run against the code the review read, or with the fix's line taken out, and went red on its assertion.
 
 **R7-S1, by the rule** (family "server edit journal homes", R4-S16, R6-S4, R7-S1): two accounts that keep their servers in one folder have one set of servers, so a user or local copy is the folder's. `leftoverServerEdits` takes the window's accounts with their folders (`ShownAccount`) and lists a copy for an account that wrote it or keeps its servers in the folder it records, whether or not the account that wrote it still exists (`here` and `anywhere` alike). In `servers.ts`, a copy listed by its folder carries `of`, the window's account in that folder (the stack's first account before a backup), and its row's Remove goes there (`buildRows` `own`). Its row says no start puts it back when its writer still exists and keeps its servers elsewhere now, as `recoverOne` does. Found while fixing: a repository's (`project`) copy written by another account was `own: true`, and its Remove was refused; a repository's copy is no account's own now. `agetor claude mcp rm` without `--scope` reads the same rows, so it finds such a copy too.
 
@@ -1664,7 +1665,7 @@ The review is `docs/plans/claude-mcp-plugins-parity-grill/code-review-7.md` (2 s
 
 ### 11.12 Test Writer (after review 8)
 
-Review 8 approved fix round 7 (two nits). Every guard of rounds 5 to 7 already had a unit test with a red proof; what no test drove was the assembled flow those rounds changed. Added, each shown red with its mechanism broken in a scratch copy (the case ledger names the breaks): I4.9 to I4.11 (design B through the routes, the stack's Save and Restore, a backup's own switch and its running session), J1 to J3 (the shared-folder copy of an interrupted server edit after a real SIGKILL; `fixtures/claude-ext/edit-core.ts` now knows several accounts and has `forget` and `list`), and E2.9 (design B's notice in the window). R8-N1 is fixed in `claude-extensions.md`. `scripts/test-ci.ts` weights: `it-propagate` 32 → 38 s, `server-edit-orphans` 15 → 17 s.
+Review 8 approved fix round 7 with two nits: R8-N1, fixed here, and R8-N2 (two leftovers of one name, scope and `own` share a row key in the window, and `agetor claude mcp rm` answers "stored in user and user"), left open here and fixed in §11.13 (M8). Every guard of rounds 5 to 7 already had a unit test with a red proof; what no test drove was the assembled flow those rounds changed. Added, each shown red with its mechanism broken in a scratch copy (the case ledger names the breaks): I4.9 to I4.11 (design B through the routes, the stack's Save and Restore, a backup's own switch and its running session), J1 to J3 (the shared-folder copy of an interrupted server edit after a real SIGKILL; `fixtures/claude-ext/edit-core.ts` now knows several accounts and has `forget` and `list`), and E2.9 (design B's notice in the window). R8-N1 is fixed in `claude-extensions.md`. `scripts/test-ci.ts` weights: `it-propagate` 32 → 38 s, `server-edit-orphans` 15 → 17 s.
 
 **Found: R8-T1 (open, for Test Loop).** I4.11 fails: a switch-off made on a stack reaches the running session of a backup whose own "on" switch the copy kept (`propagate.ts` `holdsSwitch`: "off goes to every account of the stack", the rule from before design B), and that session stores the opposite switch beside the backup's own. The fix belongs with the rule in `claude-extensions.md` ("Which sessions a change reaches" and the table row "off everywhere").
 
@@ -1680,4 +1681,40 @@ Review 8 approved fix round 7 (two nits). Every guard of rounds 5 to 7 already h
 
 **Gate of step 21, on the final files** (CLAUDE*, BASH_DEFAULT_TIMEOUT_MS and BASH_MAX_TIMEOUT_MS unset): typecheck and lint:async clean; `scripts/test-ci.ts` 23,799 pass, 0 fail, 80 skip, 971 files; test:scripts 231 pass, 37 skipped on this machine, 0 fail; test:remote-protocol 134 pass; e2e (every claude-ext-*, harness-stack-*, run-panel-header and task-card-bounds spec) Chromium 83/83 and WebKit 48/48. A run during critical memory pressure on the Mac timed out across the board and was set aside; it was run again once memory was freed.
 
-Run at this step: typecheck and `lint:async` exit 0; `it-propagate` 10 pass, 1 fail (I4.11); `server-edit-orphans` 10 pass; E2.9 pass in Chromium and WebKit, the whole `claude-ext-account` spec 28 of 28 (the agent's run); `scripts/test-ci.test.ts` 13 pass. Not run: the whole unit suite, the other e2e specs, `test:scripts`, `test:remote-protocol`, Windows, Linux (Test Loop).
+Run earlier, by the Test Writer (step 20), before Test Loop fixed R8-T1 and ran the gate above: typecheck and `lint:async` exit 0; `it-propagate` 10 pass, 1 fail (I4.11); `server-edit-orphans` 10 pass; E2.9 pass in Chromium and WebKit, the whole `claude-ext-account` spec 28 of 28 (the agent's run); `scripts/test-ci.test.ts` 13 pass. Not run: the whole unit suite, the other e2e specs, `test:scripts`, `test:remote-protocol`, Windows, Linux (Test Loop).
+
+
+### 11.13 Fix round 8 (review 9 of the branch at `611de2d8`)
+
+The review is `code-review-9.md` (a working file, not in the repository; see the header) (11 must-fix, 26 should-fix, 10 nits, 3 questions). It read the whole branch, not only the last round. The work was split by file between six agents, each with its own files; a test was run against the code the review read, or with the fix's line broken, and went red, except where this section says otherwise.
+
+**Must-fix.**
+
+- M1: a switch made in a session on a backup account starts the first account's session outside every lock. When the stack's order changed meanwhile, the lock is let go and it tries again, three times at most.
+- M2 to M5 (`server-edit-journal.ts`): a put back marks its file as under way until its last note is written; a Remove waits for, or is refused by, a live command filed under an unknown repository; an edit's file stays while one of its own commands may still run; an add that ended unseen and was then put back answers that the outcome is not known.
+- M6: a stopped sign-in is guarded from the moment it is stopped, and no sign-in is judged while its server is edited or removed here.
+- M7 to M9 (window and CLI): every tab tells a partial change by one rule (`changeToast`, `reportChange`); leftover rows have a key of their own (R8-N2), in the CLI too; a client secret typed for a pasted server belongs to the whole definition.
+- M10, M11 (tests): a pid is read from a file that is whole and ended through `endVerified`; the seven mirror test files clean up under one root.
+
+**Should-fix and nits, by area.**
+
+- Security (S1 to S8): the version fallback needs the same environment too; Claude's own approvals count only for a file of the repository or the session's own folder; a copy into a task's folder checks where it stands after each step; one rule for a credential in an address given to git; `.git` in any letter case; launcher options that load code; names and paths written out in the window; a recorded folder is compared as text and never looked up.
+- Reliability (S9 to S14): one change of a stack and its copy at a time; one wait per journal file; a preview belongs to its task or account; removing an account ends its sign-ins; of two status reads the one begun last counts; held outcomes of a run that never registers are dropped.
+- The stack copy (S15 to S19): only the keys the change is about count; an equal entry with parts of the backup's own is left unrecorded; a backup that joined meanwhile is compared with another member's read; a file that could not be merged is "did not get", not "kept its own"; a switch is claimed only in the direction it was made.
+- Servers, plugins, skills, approvals (S20 to S23), the window and the CLI (S24, S25), the tests and these docs (S26), N1 and N3 to N10.
+
+**Refuted.** N2: a helper session that goes stale while it starts has ended before `ready` resolves, and `manager()` already refuses with `ext-no-session`; a test pins it. One part of N5: two imported names cannot collide by case, since names are lowercased and de-duplicated first.
+
+**Done another way than the review proposed.** S25: a job's own poll does not put a list back at once, which would cancel every list slower than 2 s; it waits 10 s, and does it twice at most.
+
+**Without a red test of its own.** N1 (a folder resolved once per pass), the rollback of `inUse` in N5 (the leak cannot be seen from outside), S10 (red only on a counter the old code does not have) and the `clearPick` half of S24 (red together with `pick`). The lock per folder (S20) and the notice to accounts that share one are each tested, but not together.
+
+**Questions of the review.** Q1: accounts that share a configuration folder are supported, as round 7 already treated them; they wait for each other's locks and are told of each other's changes. Q3: the review files stay out of git on purpose; the links to them are plain names now. Q2 is the owner's: R5-M1j, R6-S3, the scope note of design B, E1 to E39, U1 to U4, and whether the live checks L1 to L7 are needed before the merge.
+
+**Behavior that changed.** A marketplace address `ssh://<user>@host/…` with a user other than `git` is refused, as a skill import's already was. A local Add is refused when git cannot name the repository.
+
+**Gate of round 8** (run with the machine's `CLAUDE*`/`BASH_*` variables removed):
+
+- typecheck and `lint:async`: exit 0. `test:scripts` 231 pass, 37 skipped on this machine, 0 fail; `test:remote-protocol` 134 pass.
+- The whole unit suite (`scripts/test-ci.ts --workers 5`) found three files that needed a change, each run again and green: `discovery-fs.test.ts` (one more bounded read, for the real path of the home folder), the token scan of `usage-sources.test.ts` (a parameter name in three fixtures), and I2.19 of `it-launch.test.ts`, which pinned the callback being handed on after the definition had changed (S20). The run had not ended when this was written; its result and that of e2e are in the pull request.
+- Not run: Windows, Linux, the real `claude`.
