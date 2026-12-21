@@ -563,7 +563,9 @@ transfer target the directory the CLI really reads.
   have, so such a name stays as the backup's own; every other nested object still deep-merges, see
   Known limitations); `hooks` and `permissions` are replaced outright by the primary's in
   full mode, so an edited hook does not run twice on the backup and a revoked
-  permission does not survive there; a primary without the key leaves the
+  permission does not survive there (a copy that ends a change of the extensions
+  manager does not replace a value the backup's user edited, `keepOwn` below: that
+  value, with whatever of the stack's it held, stays the backup's own and is named); a primary without the key leaves the
   backup's own alone, and gives it back where the mirror had replaced it, see
   Deletion propagation) and only the `mcpServers` / `enabledPlugins` keys of
   `.claude.json` plus the `mcpServers` of each `projects.<path>` entry
@@ -821,7 +823,23 @@ the primary has a value. `mirrorStack`'s
 `only` copies just the allowlist entries, merged files or folders inside an
 entry (`skills/notes`) it names, a plugin registry with its payload: a change
 made through the extensions manager copies only what it touched, while a
-stack's Save and a swap copy everything ([claude-extensions.md](claude-extensions.md#accounts-in-a-stack)). Before any other I/O, mirror, both transfer
+stack's Save and a swap copy everything ([claude-extensions.md](claude-extensions.md#accounts-in-a-stack)).
+That copy, and its dry runs, also pass `keepOwn` (design B, owner decisions O11 and
+O17): an entry of a merged JSON file of which a backup has a part of its own that the
+primary's would replace (`coveredParts` lost), or a whole value of its own equal to the
+primary's, is left as it is, unrecorded and unsaved, and an own `.claude.json` on/off
+switch the primary sets the other way stays while the primary's opposite one is not
+written there (nor an empty list it would have been in). Each is named in `leftOut`
+(`<file>:<key>`), and its fate says how the answer reads it: an entry of the backup's own
+has no fate and is listed as kept; a kept own switch has fate `own` and is named by the
+backup's own switch, not the primary's opposite one, and listed as kept; a value Agetor
+1.3.0 recorded whole, of which the primary changed a part since (edited by anyone or not),
+has fate `unsure` and is listed under "cannot tell" until the stack's Save records its parts.
+The copy's answer counts such an entry against an account only when the change is about it
+(its key, or for `own` the opposite switch the change sets); one of another key says nothing
+of this change. Nothing of it is ever saved as the backup's original by such a copy,
+so nothing of the stack's can later come back as its own; only a Save or a swap
+replaces it. Before any other I/O, mirror, both transfer
 adapters and cleanup resolve each account root (and, for Claude, each
 `.claude.json` directory) lexically and refuse it when it lands in a
 protected home folder its stored path did not name — a root swapped for a
@@ -1608,6 +1626,16 @@ too, so the rule has one implementation).
   (`queueChunkWork`) and the done handler waits for them (`settleChunkWork`)
   before it reads `apiError`, `limitHit` or `limitRecorded`. The cooldown row
   is therefore visible a database hop after the chunk, not within it.
+- **A limit said before the run is registered counts.** Something is awaited between
+  a launch and `registerActiveRun` (a start reads the task again), and only a Claude
+  host launched or attached for the run waits for it (`beginSdkAgent`). Any other
+  agent that fails at once says so meanwhile, so the chunk handler holds a limit, an
+  API error or a session death it has no handle for (`outcomesBeforeRegistration`)
+  and the registration applies it. Dropped, as it was before, the turn settled as a
+  success or as a plain failure, and the task stayed on the limited account. A run an
+  earlier, tmux-based version left has its whole log read before it registers, so it
+  joins `bootLimitHold` too: its switch waits for `releaseBootLimitSettlements`
+  (`orchestrator-early-outcome.test.ts`).
 - **"Switch to next account" claims first.** An idle task's switch takes the
   account-switch claim (and the switch-now marker) before planning the target,
   so a message arriving while the plan reads the database is held behind the

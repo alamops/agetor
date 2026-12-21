@@ -20,7 +20,7 @@ const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { claudeExtCensusKey } = await import("../db-core/ops/claude-ext.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
 const { amendBackup } = await import("./settings-files.ts");
-const { openServerEdit, SERVER_EDITS_DIR } = await import("./server-edit-journal.ts");
+const { openServerEdit, SERVER_EDITS_DIR, serversHomeOf } = await import("./server-edit-journal.ts");
 const {
   claudeExtAccountSwitchedOff, claudeExtCloseForTask, claudeExtForgetHarness, claudeExtLaunchHold, claudeExtSessionIdle, claudeExtSessionLaunched, claudeExtTaskChanged, getClaudeExt,
 } = await import("./index.ts");
@@ -446,6 +446,75 @@ describe.skipIf(WINDOWS_SKIP)("a task", () => {
       __setClaudeExtRecoveryForTest(null);
     }
   }, 30_000);
+
+  test("R6-S4: removing one of two accounts that share a folder keeps an interrupted edit's copy, and the next start puts it back through the other", async () => {
+    const { __setClaudeExtRecoveryForTest, claudeExtRecoverAtBoot } = await import("./index.ts");
+    const { home } = account("ext-share-b");
+    harnesses.insert({ id: "ext-share-a", kind: "claude-code", label: "Account ext-share-a", home, env: {} });
+    const a = harnesses.getByIdOrKind("ext-share-a")!;
+    const old = { type: "http", url: "https://shared.example.invalid/mcp" };
+    const e = await openServerEdit({ dataDir: DATA }, { harnessId: "ext-share-a", scope: "user", cwd: undefined, name: "shared", home: serversHomeOf(a), old });
+    e.left();
+    // The core that wrote it has ended.
+    const gone = Bun.spawn(["/bin/sh", "-c", "exit 0"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    await gone.exited;
+    const record = JSON.parse(readFileSync(e.file, "utf8")) as { writer: unknown };
+    writeFileSync(e.file, JSON.stringify({ ...record, writer: { pid: gone.pid, start: null, cmd: null } }), { mode: 0o600 });
+    db.run("DELETE FROM harnesses WHERE id = 'ext-share-a'");
+    await claudeExtForgetHarness("ext-share-a");
+    // B keeps its servers in the same folder: the copy is its too.
+    expect(existsSync(e.file)).toBe(true);
+    try {
+      __setClaudeExtRecoveryForTest(null);
+      await claudeExtRecoverAtBoot();
+      expect((JSON.parse(readFileSync(path.join(home, ".claude.json"), "utf8")) as { mcpServers?: Record<string, unknown> }).mcpServers?.shared).toMatchObject(old);
+      expect(existsSync(e.file)).toBe(false);
+    } finally {
+      __setClaudeExtRecoveryForTest(null);
+    }
+  }, 30_000);
+
+  /** An interrupted edit's copy of a user server of the account `id`, which keeps its servers in `home`. */
+  const leftCopy = async (id: string, home: string): Promise<string> => {
+    const e = await openServerEdit({ dataDir: DATA }, { harnessId: id, scope: "user", cwd: undefined, name: "kept", home, old: { type: "http", url: "https://kept.example.invalid/mcp" } });
+    e.left();
+    return e.file;
+  };
+
+  test("R7-S2a: when the accounts cannot be listed at a removal, the copy of an edit stays, as one another account may share; once they can, it goes", async () => {
+    const { home } = account("ext-unlisted");
+    const file = await leftCopy("ext-unlisted", serversHomeOf(harnesses.getByIdOrKind("ext-unlisted")!));
+    db.run("DELETE FROM harnesses WHERE id = 'ext-unlisted'");
+    const list = spyOn(harnesses, "list").mockImplementationOnce(() => {
+      throw new Error("the database worker restarts");
+    });
+    try {
+      await claudeExtForgetHarness("ext-unlisted");
+      expect(list).toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+    }
+    expect(existsSync(file)).toBe(true);
+    // Nobody else keeps servers in that folder: a removal that can list the accounts drops it.
+    await claudeExtForgetHarness("ext-unlisted");
+    expect([existsSync(file), existsSync(home)]).toEqual([false, true]);
+  });
+
+  test("R7-S2b: an account of another kind in the removed account's folder does not keep its copy", async () => {
+    const { home } = account("ext-alone");
+    const mine = serversHomeOf(harnesses.getByIdOrKind("ext-alone")!);
+    harnesses.insert({ id: "ext-codex-there", kind: "codex", label: "Codex there", home, env: {} });
+    try {
+      // The other kind's row names the same folder, so only its kind tells it apart.
+      expect(serversHomeOf(harnesses.getByIdOrKind("ext-codex-there")!)).toBe(mine);
+      const file = await leftCopy("ext-alone", mine);
+      db.run("DELETE FROM harnesses WHERE id = 'ext-alone'");
+      await claudeExtForgetHarness("ext-alone");
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      db.run("DELETE FROM harnesses WHERE id = 'ext-codex-there'");
+    }
+  });
 
   test("a launch that cannot be judged starts no server at all", async () => {
     expect(await claudeExtLaunchHold(null as never)).toEqual({ settings: {}, strict: true, pending: [], reason: "error" });

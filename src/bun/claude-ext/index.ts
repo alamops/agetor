@@ -25,7 +25,7 @@ import { makeAccountWrite, makeStackView } from "./account-write.ts";
 import { makeApprovals } from "./approvals.ts";
 import { makeCensus } from "./census.ts";
 import { makeClaudeCli } from "./claude-cli.ts";
-import { dropHarnessServerEdits, recoverServerEdits } from "./server-edit-journal.ts";
+import { dropHarnessServerEdits, recoverServerEdits, serversHomeOf } from "./server-edit-journal.ts";
 import { makeConfigRead } from "./config-read.ts";
 import { makeContext, type ContextOf } from "./context.ts";
 import { makeHooks, type Hooks } from "./hooks.ts";
@@ -260,7 +260,7 @@ export function claudeExtRecoverAtBoot(): Promise<void> {
       await getClaudeExt().propagate.afterChange(id, { kind: "config" });
     });
   };
-  const p = recovering ?? recoverServerEdits({ dataDir, cli: sharedCli(), getHarness, onRestored: restored }).catch((e: unknown) => {
+  const p = recovering ?? recoverServerEdits({ dataDir, cli: sharedCli(), getHarness, accounts: () => harnesses.list(), onRestored: restored }).catch((e: unknown) => {
     console.warn(`[agetor:claude-ext] recovering an interrupted server edit failed: ${e instanceof Error ? e.name : "unknown error"}`);
   });
   if (p !== recovering) setRecovering(p);
@@ -380,8 +380,15 @@ export function claudeExtAccountSwitchedOff(harnessId: string): void {
  * under way writes its record back. It waits for a request under way. Never rejects.
  */
 export async function claudeExtForgetHarness(harnessId: string): Promise<void> {
-  // First: they hold secrets, and Agetor no longer runs that account, so nothing would put them back into its configuration.
-  dropHarnessServerEdits(dataDir, harnessId);
+  // First: they hold secrets, and Agetor no longer runs that account, so nothing would put them back into its configuration;
+  // unless another account keeps its servers in the same folder, which puts them back at the next start (R6-S4).
+  let others: string[] | null;
+  try {
+    others = (await harnesses.list()).filter((h) => h.kind === "claude-code" && h.id !== harnessId).map(serversHomeOf);
+  } catch {
+    others = null;
+  }
+  dropHarnessServerEdits(dataDir, harnessId, { others });
   try {
     // Behind an edit of that account under way, which saves one more copy.
     await withAccountConfigLock(harnessId, () => dropBackupsOfRemovedAccounts(dataDir));

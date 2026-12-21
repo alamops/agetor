@@ -216,7 +216,9 @@ export function ClaudeExtDialog() {
         <Dialog
           open={open !== null}
           onClose={closeClaudeExt}
-          className="flex max-h-[85vh] w-full max-w-4xl flex-col p-0"
+          // A fixed height: a tab's list arrives late, and a centred window that grows with it moves Close away under the
+          // pointer and puts a row's switch in its place.
+          className="flex h-[85vh] w-full max-w-4xl flex-col p-0"
           labelledBy={titleId}
           describedBy={descriptionId}
           // A click beside the window would throw away a half-filled form.

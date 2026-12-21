@@ -185,9 +185,12 @@ export interface MirrorResult {
  * there. One left out without a fate was kept as the backup's own. Of a key the primary dropped: `given-back`, the backup has its
  * own value again; `files-gone` and `unreadable`, it has none, because the plugin's files are gone or nothing is saved under its
  * record any more; `saved`, what it had added went with the primary's and is saved, because it means nothing alone (the padding of
- * a status line that has no command any more): it comes back with the primary's next one.
+ * a status line that has no command any more): it comes back with the primary's next one. Of an entry a copy with
+ * {@link MirrorOptions.keepOwn} left as it is: `own`, the account's own on/off switch of a server (named by that switch, not by
+ * the primary's opposite one it did not get); `unsure`, an entry an earlier version recorded whole, of which Agetor cannot tell what
+ * is the account's own ({@link Owned.guess}), so it stays as it was. One with no fate is the account's own.
  */
-export type MirrorFate = "absent" | "kept" | "given-back" | "files-gone" | "unreadable" | "saved";
+export type MirrorFate = "absent" | "kept" | "own" | "unsure" | "given-back" | "files-gone" | "unreadable" | "saved";
 
 /**
  * A backup's own entry of a merged file that a copy saved and replaced, or that the primary set to the very value the backup had
@@ -220,6 +223,17 @@ export interface MirrorOptions {
    * saved, and of it only the parts that copy replaced; the value is the backup's own afterwards.
    */
   giveBack?: readonly ReplacedOriginal[];
+  /**
+   * The copy after a change of the extensions manager (design B, owner decisions O11 and O17): an entry of a merged JSON file of
+   * which a backup has something of its own that the primary's would replace is left as it is, and named in `leftOut`
+   * ({@link leftOutKey}): with no fate when it is the backup's own; with fate `own` for the backup's own on/off switch of a server
+   * that the primary sets the other way, named by that switch; with fate `unsure` for a value an earlier version recorded whole, of
+   * which what is the backup's own cannot be told ("cannot tell"). A caller counts such an entry against the account only when its
+   * change is about it (for `own`, the opposite switch: {@link oppositeSwitchKey}). Nothing of it is saved as the backup's original,
+   * and it is not in `replaced`: only the stack's Save and a swap, which run without this, replace it. What the mirror wrote there
+   * itself is updated as always.
+   */
+  keepOwn?: boolean;
   /** Per-allowlist-entry copy budget override, used by tests to exercise the
    *  truncation/registry interaction without planting 25,000 files. Any tree
    *  without an entry keeps the defaults (`MIRROR_PAYLOAD_LIMITS`, then the
@@ -313,6 +327,7 @@ export async function mirrorStack(
     copyLimits: opts.copyLimits,
     only: opts.only,
     giveBack: opts.giveBack,
+    keepOwn: opts.keepOwn === true,
   });
   if (run.fatal) return { copied, warnings: [run.fatal], leftOut: targetIds.map((t) => ({ harnessId: t.id, rel: null })) };
   const leftOut: { harnessId: string; rel: string | null }[] = [];
@@ -445,6 +460,8 @@ export async function mirrorReplacements(
     kept?: MirrorReplacement[];
     /** {@link MirrorOptions.giveBack} of the copy: what goes back is not asked about. */
     giveBack?: readonly ReplacedOriginal[];
+    /** {@link MirrorOptions.keepOwn} of the copy: what it leaves as the backup's own replaces nothing, so it is not found. */
+    keepOwn?: boolean;
   } = {},
 ): Promise<MirrorReplacement[]> {
   const [primary, ...rest] = stack.members;
@@ -459,6 +476,7 @@ export async function mirrorReplacements(
     gate,
     only: opts.only,
     giveBack: opts.giveBack,
+    keepOwn: opts.keepOwn === true,
   });
   return run.fatal ? [] : gate.found;
 }
@@ -475,6 +493,7 @@ interface MirrorRunInput {
   gate?: MirrorGate;
   only?: readonly string[];
   giveBack?: readonly ReplacedOriginal[];
+  keepOwn?: boolean;
 }
 
 interface OneResult extends MirrorResult {
@@ -511,7 +530,7 @@ async function runMirror(input: MirrorRunInput): Promise<{ results: OneResult[];
     if (target.id === primary.id) continue;
     const label = target.label;
     try {
-      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate, input.only, input.giveBack);
+      const run = () => mirrorOne(primary, target, kind, spec, input.safe, input.copyLimits, input.dry, input.stackId, input.gate, input.only, input.giveBack, input.keepOwn === true);
       // The gate only reads, and must not wait in a backup's queue while the caller holds the first account's.
       const one = input.gate ? await run() : await serializeForDestination(target.id, run);
       results.push({ ...one, harnessId: target.id, label });
@@ -750,6 +769,8 @@ interface MirrorCtx {
   /** Plugin files to remove once the registries say what still names them ({@link removePluginFiles}). */
   pluginRemovals: MirrorProvenanceRow[];
   gate?: MirrorGate;
+  /** {@link MirrorOptions.keepOwn}. */
+  keepOwn: boolean;
 }
 
 const rowId = (p: string, key: string) => `${p}\u0000${key}`;
@@ -853,7 +874,7 @@ function miss(ctx: MirrorCtx, rel: string, message: string): void {
   warn(ctx, message);
 }
 
-async function tick(ctx: MirrorCtx): Promise<void> {
+async function tick(ctx: { lastYield: number }): Promise<void> {
   if (Date.now() - ctx.lastYield >= YIELD_EVERY_MS) {
     await Bun.sleep(0);
     ctx.lastYield = Date.now();
@@ -947,6 +968,7 @@ async function mirrorOne(
   gate?: MirrorGate,
   only?: readonly string[],
   giveBack?: readonly ReplacedOriginal[],
+  keepOwn = false,
 ): Promise<MirrorResult & { plan: MirrorPlan; dropsRecords?: boolean; missed?: (string | null)[] }> {
   const plan = emptyPlan(target.id, target.label);
   const fromRoot = mirrorRootFor(primary);
@@ -1092,6 +1114,7 @@ async function mirrorOne(
     sharesPlugins,
     pluginRemovals: [],
     gate,
+    keepOwn,
   };
 
   // 1. Copy the allowlisted dirs/files verbatim FIRST, so the registry merge
@@ -3516,6 +3539,22 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     } else if (own.value !== undefined && !holdsEntry(rel, old.value, own.value) && holdsEntry(rel, next, own.value)) {
       fates.set(key, "given-back");
     }
+    const covered = coveredParts(rel, key, own, old.value, next, getEntry(m.filtered, entry).value);
+    if (ctx.keepOwn && old.found && (covered.lost || covered.parts.some((p) => p.length === 0))) {
+      // Design B: a change of the extensions manager never replaces what the account has of its own here, nor takes a whole value
+      // of its own for the mirror's because it is the same: nothing of it is saved or recorded, so nothing of the stack's can come
+      // back later as the account's own. Only the stack's Save and a swap replace it.
+      if (covered.lost) {
+        setEntry(merged, entry, old.value);
+        fates.delete(key);
+        // Of a value an earlier version recorded whole, what is the account's own is a guess: it stays, and is not called its own.
+        if (own.guess) fates.set(key, "unsure");
+        miss(ctx, leftOutKey(rel, key), own.guess
+          ? `${rel}: ${key} ${UNSURE} — a change made through the extensions manager leaves it as it is; the stack's Save replaces it`
+          : `${rel}: ${key} is this account's own — a change made through the extensions manager leaves it as it is; the stack's Save replaces it`);
+      }
+      continue;
+    }
     const row = getRow(ctx, rel, key);
     const equal = old.found && canonicalJson(old.value) === canonicalJson(next);
     const nextOf = partsOf(rel, key, next);
@@ -3529,8 +3568,7 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
       warn(ctx, `${rel}: ${key}: what was saved of this account's own before is gone; what it has of its own now is saved`);
     }
     upserts.push({
-      key, valueHash: entryHash(rel, next), hasOld: old.found, own, next,
-      covered: coveredParts(rel, key, own, old.value, next, getEntry(m.filtered, entry).value),
+      key, valueHash: entryHash(rel, next), hasOld: old.found, own, next, covered,
       ...(equal ? { unchanged: true } : {}), ...(wrote === undefined ? {} : { wrote }), ...beforeOf(entry),
     });
   }
@@ -3621,6 +3659,25 @@ async function mergeJsonDoc(ctx: MirrorCtx, m: JsonMerge): Promise<void> {
     const { key } = entry;
     const now = getEntry(m.backup, entry);
     const own = await ownIn(ctx, rel, key, undefined, now);
+    if (ctx.keepOwn && now.found && own.value !== undefined && entry.member !== undefined) {
+      // Design B: the account's own switch stays, and the primary's opposite one is not written beside it (Claude would read both).
+      const [, projectPath, list] = entry.segs;
+      const otherList = oppositeToggleList(list!);
+      const other: JsonEntry = { key: `projects.${projectPath!}.${otherList}.${entry.member}`, segs: ["projects", projectPath!, otherList], member: entry.member };
+      if (!getEntry(m.backup, other).found) {
+        deleteEntry(merged, other);
+        // A list the account did not have, emptied by that, is not left behind as an empty one (R6-N1).
+        const list = getAt(merged, other.segs).value;
+        if (!getAt(m.backup, other.segs).found && Array.isArray(list) && list.length === 0) deleteAt(merged, other.segs);
+      }
+      const at = upserts.findIndex((u) => u.key === other.key);
+      if (at >= 0) upserts.splice(at, 1);
+      fates.delete(other.key);
+      // Named by the account's own switch, which it keeps: the primary's opposite one is what it did not get.
+      fates.set(key, "own");
+      miss(ctx, leftOutKey(rel, key), `${rel}: ${other.key} was not copied — this account switched that server the other way itself (${key}), and a change made through the extensions manager leaves that as it is; the stack's Save replaces it`);
+      continue;
+    }
     ends.set(key, takenOutEnd(own));
     changes.set(key, "remove");
     fates.delete(key);
@@ -4091,6 +4148,21 @@ const PROJECT_TOGGLE_LISTS = ["disabledMcpServers", "enabledMcpServers"] as cons
 /** The other list of the pair. */
 function oppositeToggleList(list: string): string {
   return list === PROJECT_TOGGLE_LISTS[0] ? PROJECT_TOGGLE_LISTS[1] : PROJECT_TOGGLE_LISTS[0];
+}
+
+/**
+ * The `leftOut` name ({@link leftOutKey}) of the opposite on/off switch of a project's server: for
+ * `.claude.json:projects.<path>.enabledMcpServers.<name>` the same with `disabledMcpServers`, and the other way round. Null for any
+ * other name. A kept own switch (fate `own`) is named by the account's own switch; the change it was left in place of is the
+ * opposite one.
+ */
+export function oppositeSwitchKey(rel: string): string | null {
+  const head = leftOutKey(".claude.json", "projects.");
+  if (!rel.startsWith(head)) return null;
+  // The list is the last one named: a project's path can hold anything.
+  const [at, list] = PROJECT_TOGGLE_LISTS.map((l) => [rel.lastIndexOf(`.${l}.`), l] as const).reduce((a, b) => (b[0] > a[0] ? b : a));
+  if (at < head.length) return null;
+  return `${rel.slice(0, at)}.${oppositeToggleList(list)}.${rel.slice(at + list.length + 2)}`;
 }
 
 /**
@@ -4656,16 +4728,18 @@ async function mergeCodexConfig(ctx: MirrorCtx): Promise<void> {
   if (fault !== null) return void miss(ctx, "config.toml", `config.toml: merge produced invalid TOML — backup left untouched (${fault})`);
   // Backstop: a top-level key this run removes (and the primary does not define) must really be gone, or its record would be
   // dropped while the key stays.
+  // Parsed once for every key: the cost must not grow with the file times the keys (review 5, R5-S1).
+  const parsedMerged = removeTop.size > 0 ? (Bun.TOML.parse(merged) as Record<string, unknown>) : null;
   for (const key of removeTop) {
     const segments = splitTomlKeyPath(key);
-    if (getAt(Bun.TOML.parse(merged) as Record<string, unknown>, segments).found && !getAt(primaryParsed, segments).found) {
+    if (getAt(parsedMerged!, segments).found && !getAt(primaryParsed, segments).found) {
       return void miss(ctx, "config.toml", `config.toml: the merge would have kept ${key}, which it was removing — backup left untouched`);
     }
   }
+  const fits = await putTomlBack(merged, [...giveBacks].map(([key, own]) => [key, String(own.value)] as const), ctx);
+  merged = fits.text;
   for (const [key, own] of [...giveBacks]) {
-    const back = replaceTomlKey(merged, key, String(own.value));
-    if (tomlFault(back) === null) {
-      merged = back;
+    if (fits.back.has(key)) {
       replacedPrefixes.push(splitTomlKeyPath(key));
       ends.set(key, endOf(rel, key, own, own.value));
       changes.set(key, "update");
@@ -4797,6 +4871,29 @@ class TomlNames {
         || TomlNames.prefixes(path, above + 1, path.length).some((p) => this.tables.has(p) || this.keys.has(p));
     });
   }
+}
+
+/**
+ * `text` with each of `entries` (a key and the TOML it goes back as) put back, in order, and the keys that went back. All are put
+ * in, then the file is checked once; only when that fails is each one tried in turn, yielding between them, and one that would
+ * make the file one Codex refuses is left out. A check reads the whole file, so one per entry blocked the core for seconds on a
+ * large `config.toml` (review 5, R5-S1).
+ */
+async function putTomlBack(text: string, entries: readonly (readonly [string, string])[], ctx: { lastYield: number }): Promise<{ text: string; back: Set<string> }> {
+  if (entries.length === 0) return { text, back: new Set() };
+  let all = text;
+  for (const [key, value] of entries) all = replaceTomlKey(all, key, value);
+  if (tomlFault(all) === null) return { text: all, back: new Set(entries.map(([key]) => key)) };
+  const back = new Set<string>();
+  let current = text;
+  for (const [key, value] of entries) {
+    await tick(ctx);
+    const next = replaceTomlKey(current, key, value);
+    if (tomlFault(next) !== null) continue;
+    current = next;
+    back.add(key);
+  }
+  return { text: current, back };
 }
 
 /** Why Codex would not read `text`, or null. */
@@ -5848,13 +5945,13 @@ async function restoreTomlKeys(
       done.push(row);
     }
   }
-  for (const [row, name, original] of back) {
-    const next = replaceTomlKey(current, row.key, original);
-    if (tomlFault(next) !== null) {
+  const fits = await putTomlBack(current, back.map(([row, , original]) => [row.key, original] as const), { lastYield: Date.now() });
+  current = fits.text;
+  for (const [row, name] of back) {
+    if (!fits.back.has(row.key)) {
       failed(`${name}: it does not fit into the file as it is now — left alone, the saved original is kept`);
       continue;
     }
-    current = next;
     result.restored.push(name);
     done.push(row);
   }

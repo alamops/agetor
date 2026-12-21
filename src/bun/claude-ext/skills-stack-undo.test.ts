@@ -1,6 +1,9 @@
 /**
  * A skill switched from a stack's backup account, and undone, with the real mirror, stacks and settings editor
- * (docs/architecture/claude-extensions.md): the undo leaves both accounts' switches as they were before the change.
+ * (docs/architecture/claude-extensions.md): the undo leaves both accounts' switches as they were before the change. Design B
+ * (owner decisions O11, O17): the copy after a change made here never replaces a backup's own switch, so what an undo can give
+ * back is only what the switch on took out itself; a switch of its own that the stack's Save replaced stays saved for the
+ * give-back when the first account drops it, and for Restore.
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -26,6 +29,8 @@ const { makeSkills } = await import("./skills.ts");
 const { listAgentCapabilities } = await import("../commands.ts");
 const { ExtError } = await import("./types.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
+const { mirrorStack } = await import("../harness-mirror.ts");
+const { readKeyBackups } = await import("../harness-mirror-backup.ts");
 const { harnesses } = await import("../db.ts");
 const { snapshotHarnessState } = await import("../test-harness-state.ts");
 
@@ -58,7 +63,7 @@ async function pair(o: { third?: boolean; as?: "first"; settings?: (real: Settin
   const [first, backup, third] = ids as [string, string, string];
   const asked = o.as === "first" ? first : backup;
   write(first, {});
-  const stack = async () => void (await harnessStacks.create({ label: `stack-${n}`, kind: "claude-code", members: [...ids], mirrorMode: "full" }));
+  const stack = () => harnessStacks.create({ label: `stack-${n}`, kind: "claude-code", members: [...ids], mirrorMode: "full" });
 
   const getHarness = async (id: string) => harnesses.getByIdOrKind(id) as Harness | null;
   const accountWrite = makeAccountWrite();
@@ -85,6 +90,12 @@ async function pair(o: { third?: boolean; as?: "first"; settings?: (real: Settin
   };
 }
 
+/** What is saved of an account's own `skillOverrides` as its original, for the give-back and Restore. */
+async function saved(id: string): Promise<Record<string, unknown>> {
+  const all = await readKeyBackups(id, "settings.json");
+  return Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith("skillOverrides")));
+}
+
 /** The change, with "Replace" pressed when it asks; `asked` is what it asked about. */
 async function accepting<T>(work: () => Promise<T>): Promise<{ asked: string[]; done: T }> {
   try {
@@ -97,7 +108,7 @@ async function accepting<T>(work: () => Promise<T>): Promise<{ asked: string[]; 
 }
 
 describe.skipIf(process.platform === "win32")("a skill switched from a backup account, and undone", () => {
-  test("its own switch, made beside the first account's, is back, and is still its own for the next change", async () => {
+  test("its own switch, made beside the first account's, is back, and is still its own for the next change, which keeps it", async () => {
     const p = await pair();
     p.write(p.first, { notes: "off" });
     p.write(p.backup, { notes: "name-only", other: "off" });
@@ -109,7 +120,12 @@ describe.skipIf(process.platform === "win32")("a skill switched from a backup ac
     expect(undone.asked).toEqual([]);
     expect(undone.done).toMatchObject({ copied: true, stacked: true });
     expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "name-only", other: "off" }]);
-    expect((await accepting(() => p.set("off"))).asked).toEqual([`${p.backup} notes`]);
+    // Its own still: the next change leaves it as it is, unasked (design B), names it, and saves nothing of it.
+    const next = await accepting(() => p.set("off"));
+    expect(next.asked).toEqual([]);
+    expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "name-only", other: "off" }]);
+    expect(next.done).toMatchObject({ mirrored: false, kept: [{ harnessId: p.backup, kind: "skill", text: "notes" }] });
+    expect(await saved(p.backup)).toEqual({});
   }, 60_000);
 
   test("switched on for a backup while a third account keeps its own switch: that one is named, and not every account has it", async () => {
@@ -123,41 +139,72 @@ describe.skipIf(process.platform === "win32")("a skill switched from a backup ac
     expect(done.note).toBe(`${p.third} still has its own switch for this skill, so it is not on there.`);
   }, 60_000);
 
-  test("the switch the change replaced there is back, whether or not the first account had one before", async () => {
+  test("the change leaves the backup's own switch as it is, unasked, whether or not the first account had one before, and so does its undo", async () => {
     for (const before of [{}, { notes: "user-invocable-only" }] as Switches[]) {
       const p = await pair();
       p.write(p.first, before);
       await p.stack();
       p.write(p.backup, { notes: "name-only" });
       const { asked, done } = await accepting(() => p.set("off"));
-      expect(asked).toEqual([`${p.backup} notes`]);
-      expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "off" }]);
+      // Design B: the copy keeps the backup's own switch, so the undo has nothing of its to give back.
+      expect(asked).toEqual([]);
+      expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "name-only" }]);
+      expect(done, JSON.stringify(before)).toMatchObject({ changed: true, mirrored: false, kept: [{ harnessId: p.backup, kind: "skill", text: "notes" }] });
+      expect(await saved(p.backup)).toEqual({});
       const undone = await accepting(() => p.undo(done.backupId!));
       expect(undone.asked).toEqual([]);
       expect([p.read(p.first), p.read(p.backup)], JSON.stringify(before)).toEqual([before, { notes: "name-only" }]);
-      expect(undone.done.note).toContain("its own");
+      expect(await saved(p.backup)).toEqual({});
     }
   }, 60_000);
 
-  test("one that the backup changed since is asked about like any other entry of its own, and nothing is undone before the answer", async () => {
+  test("a switch of its own that the stack's Save replaced stays saved through a change and its undo, and is back once the first account drops the switch", async () => {
     const p = await pair();
     p.write(p.first, { notes: "user-invocable-only" });
-    await p.stack();
     p.write(p.backup, { notes: "name-only" });
-    const { done } = await accepting(() => p.set("off"));
-    p.write(p.backup, { notes: "on" });
-    await expect(withAcceptedReplacements(null, () => p.undo(done.backupId!))).rejects.toMatchObject({ code: "ext-stack-replaces" });
-    expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "on" }]);
-    expect((await accepting(() => p.undo(done.backupId!))).asked).toEqual([`${p.backup} notes`]);
+    const stack = await p.stack();
+    await mirrorStack(stack, {});
+    expect(p.read(p.backup)).toEqual({ notes: "user-invocable-only" });
+    const keptBefore = await saved(p.backup);
+    expect(keptBefore).toEqual({ "skillOverrides.notes": "name-only" });
+    // What the Save wrote is the stack's: a change follows it there, unasked, and its undo puts the stack's switch back.
+    const { asked, done } = await accepting(() => p.set("off"));
+    expect(asked).toEqual([]);
+    expect(done).toMatchObject({ changed: true, mirrored: true });
+    expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "off" }]);
+    expect((await accepting(() => p.undo(done.backupId!))).asked).toEqual([]);
     expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "user-invocable-only" }, { notes: "user-invocable-only" }]);
+    expect(await saved(p.backup)).toEqual(keptBefore);
+    // The first account drops the switch: the next copy gives the backup its own back.
+    p.write(p.first, {});
+    await mirrorStack(stack, {});
+    expect(p.read(p.backup)).toEqual({ notes: "name-only" });
   }, 60_000);
 
-  test("the stack's switch, which had replaced its own, is in force there again", async () => {
+  test("one that the backup changed since is its own like any other entry of its own: the undo keeps it, unasked, and saves nothing of it", async () => {
     const p = await pair();
-    await p.stack();
+    p.write(p.first, { notes: "user-invocable-only" });
     p.write(p.backup, { notes: "name-only" });
-    const off = await accepting(() => p.set("off"));
-    expect(off.asked).toEqual([`${p.backup} notes`]);
+    const stack = await p.stack();
+    await mirrorStack(stack, {});
+    const keptBefore = await saved(p.backup);
+    const { done } = await accepting(() => p.set("off"));
+    expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "off" }]);
+    p.write(p.backup, { notes: "on" });
+    // Design B: the undo's copy is a change made here, so it is not asked about and leaves the backup's switch as it is.
+    const undone = await accepting(() => p.undo(done.backupId!));
+    expect(undone.asked).toEqual([]);
+    expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "user-invocable-only" }, { notes: "on" }]);
+    expect(undone.done).toMatchObject({ copied: false, kept: [{ harnessId: p.backup, kind: "skill", text: "notes" }] });
+    expect(await saved(p.backup)).toEqual(keptBefore);
+  }, 60_000);
+
+  test("the stack's switch, which the stack's Save had put over its own, is in force there again", async () => {
+    const p = await pair();
+    p.write(p.first, { notes: "off" });
+    p.write(p.backup, { notes: "name-only" });
+    // Design B: only the stack's Save replaces the backup's own switch; a change made here would keep it.
+    await mirrorStack(await p.stack(), {});
     expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "off" }]);
     const { done } = await accepting(() => p.set("on"));
     expect([p.read(p.first), p.read(p.backup)]).toEqual([undefined, {}]);
@@ -247,18 +294,18 @@ describe.skipIf(process.platform === "win32")("what a skill's switch answers of 
   }, 60_000);
 
   for (const as of ["first", undefined] as const) {
-    test(`a state the first account has already, agreed to replace another's own (asked of ${as ?? "the backup"}): changed, and the undo gives it back`, async () => {
+    test(`a state the first account has already, and another's own switch (asked of ${as ?? "the backup"}): nothing is asked or replaced, and it is named`, async () => {
       const p = await pair({ as });
       p.write(p.first, { notes: "off" });
       await p.stack();
       p.write(p.backup, { notes: "name-only" });
+      // Design B: the copy keeps the backup's own switch, so there is nothing to agree to and nothing for an undo to give back.
       const { asked, done } = await accepting(() => p.set("off"));
-      expect(asked).toEqual([`${p.backup} notes`]);
-      expect(p.read(p.backup)).toEqual({ notes: "off" });
-      expect(done).toMatchObject({ changed: true, mirrored: true, note: `${p.first} had this already. It was copied to ${p.backup} now.` });
-      expect(done.backupId).toBeString();
-      expect((await accepting(() => p.undo(done.backupId!))).asked).toEqual([]);
+      expect(asked).toEqual([]);
       expect([p.read(p.first), p.read(p.backup)]).toEqual([{ notes: "off" }, { notes: "name-only" }]);
+      expect(done).toMatchObject({ changed: false, backupId: null, mirrored: false, kept: [{ harnessId: p.backup, kind: "skill", text: "notes" }] });
+      expect(done.note).toBe(`${p.first} had this already. ${p.backup} kept its own skill notes: the copy left it as it was.`);
+      expect(await saved(p.backup)).toEqual({});
     }, 60_000);
   }
 });

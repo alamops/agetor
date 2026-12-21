@@ -237,7 +237,9 @@ for (const mode of ["in-process", "disclaimed"] as const) {
           }
         }
         expect(await resolveAtPathsInTaskDir(cwd, items)).toEqual(expected);
-      });
+        // 300 paths through the disclaimed child: well under a second alone, but past bun's 5 s default on a loaded machine
+        // (review 5, R5-N1). The same limit as this file's other slow test.
+      }, 30_000);
     });
 
     describe.skipIf(AGETOR_WINDOWS_SKIP)("taskDirExists", () => {

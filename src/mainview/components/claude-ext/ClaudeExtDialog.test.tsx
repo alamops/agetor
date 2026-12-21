@@ -138,13 +138,13 @@ describe("opening", () => {
     expect([ticks.size, onKeys.size, onVisibility.size]).toEqual([1, 1, 1]);
   });
 
-  test("it has the sizes of Settings, its name and description, and one tab per part of the manager", async () => {
+  test("it has the width of Settings and one height whatever is in it, its name and description, and one tab per part of the manager", async () => {
     await open();
     openClaudeExt({ scope: T1 });
     await listed(T1);
     const dialog = body.children[0] as HostNode;
     const panel = dialog.children[0] as HostNode;
-    for (const size of ["max-w-4xl", "max-h-[85vh]", "w-full"]) expect(String(panel.props.className).split(" ")).toContain(size);
+    for (const size of ["max-w-4xl", "h-[85vh]", "w-full"]) expect(String(panel.props.className).split(" ")).toContain(size);
     const described = JSON.stringify([dialog.props["aria-labelledby"], dialog.props["aria-describedby"]]);
     const header = get("claude-ext-scope");
     expect(described).toBe(JSON.stringify(header.children.map((c) => (c as HostNode).props.id)));

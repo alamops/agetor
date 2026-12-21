@@ -19,7 +19,8 @@ process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude-default");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 
 const { acceptToken, assertReplacements, describeReplacements, makeAccountWrite, makeStackView, withAcceptedReplacements, withSettingsChange } = await import("./account-write.ts");
-const { withAccountConfigLock } = await import("../harness-mirror.ts");
+const { mirrorStack, withAccountConfigLock } = await import("../harness-mirror.ts");
+const { readKeyBackups } = await import("../harness-mirror-backup.ts");
 const { ExtError } = await import("./types.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
 const { harnesses } = await import("../db.ts");
@@ -304,8 +305,8 @@ describe("with the real stacks and the real mirror", () => {
       harnesses.insert({ id, kind: "claude-code", label: id, home, env: {} });
       return { id, settings: path.join(home, "settings.json") };
     });
-    await harnessStacks.create({ label: name, kind: "claude-code", members: homes.map((h) => h.id), mirrorMode });
-    return { first: homes[0]!, backup: homes[1]! };
+    const stack = await harnessStacks.create({ label: name, kind: "claude-code", members: homes.map((h) => h.id), mirrorMode });
+    return { first: homes[0]!, backup: homes[1]!, stack };
   }
   const change = { skillOverrides: { notes: "off" }, permissions: { allow: ["Bash(ls:*)"] } };
 
@@ -805,8 +806,8 @@ describe("the gate against the real mirror", () => {
     });
     writeFileSync(homes[0]!.settings, JSON.stringify(first));
     writeFileSync(homes[1]!.settings, JSON.stringify(backup));
-    await harnessStacks.create({ label: name, kind: "claude-code", members: homes.map((h) => h.id), mirrorMode });
-    return { first: homes[0]!, backup: homes[1]! };
+    const stack = await harnessStacks.create({ label: name, kind: "claude-code", members: homes.map((h) => h.id), mirrorMode });
+    return { first: homes[0]!, backup: homes[1]!, stack };
   }
   const listed = (e: InstanceType<typeof ExtError>) => (e.extra as { replaces: StackReplacement[] }).replaces;
   const BACKUP_OWN = {
@@ -815,30 +816,50 @@ describe("the gate against the real mirror", () => {
     env: { SHARED: "backup-value", ONLY_BACKUP: "kept" },
   };
 
-  test.skipIf(process.platform === "win32")("full mode: what only the backup has is listed, not the first account's own, and the token lets the copy replace it", async () => {
+  /** What is saved of the backup's own `settings.json` entries, for Restore and the give-back. */
+  const savedKeys = async (id: string) => Object.keys(await readKeyBackups(id, "settings.json")).filter((k) => !k.startsWith("("));
+  /** A change that is copied, with the console's warnings of what the copy left out kept quiet. */
+  async function quietly<T>(work: () => Promise<T>): Promise<T> {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      return await work();
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  test.skipIf(process.platform === "win32")("full mode: what only the backup has is kept by a change, unasked and unsaved, and named without a value; the stack's Save replaces it, and it is the stack's then", async () => {
     const firstHooks = { Stop: [{ hooks: [{ type: "command", command: "first-hook" }] }] };
-    const { first, backup } = await pair("full", { permissions: { allow: ["Read"] }, hooks: firstHooks, env: { SHARED: "first-value" } }, BACKUP_OWN);
+    const { first, backup, stack } = await pair("full", { permissions: { allow: ["Read"] }, hooks: firstHooks, env: { SHARED: "first-value" } }, BACKUP_OWN);
     const write = makeAccountWrite();
-    const err = await refused(withAcceptedReplacements(null, () => write(backup.id, async () => {})));
-    expect(listed(err).map((r) => [r.harnessId, r.kind, r.text])).toEqual([
-      [backup.id, "rule", "allow Bash(own *)"],
-      [backup.id, "folder", "/own"],
-      [backup.id, "hook", "Stop: own-hook"],
+    // Design B (owner decisions O11, O17): a change made here asks nothing about a backup's own entry and leaves it as it is.
+    const done = await quietly(() => withAcceptedReplacements(null, () => write.withCopy(backup.id, async () => "made")));
+    expect(done).toMatchObject({ result: "made", copied: false, stacked: true });
+    // A key the copy left whole is named as a key; `env` is merged part by part, so only its part is.
+    expect(done.kept.map((r) => [r.harnessId, r.kind, r.text])).toEqual([
+      [backup.id, "setting", "permissions"],
+      [backup.id, "setting", "hooks"],
       [backup.id, "setting", "env SHARED"],
     ]);
-    expect(err.message).toContain(`4 entries that only ${backup.id} has`);
-    expect(JSON.stringify(err.extra)).not.toContain("backup-value");
+    expect(done.note).toContain(`${backup.id} kept its own`);
+    expect(JSON.stringify(done)).not.toContain("backup-value");
     expect(JSON.parse(readFileSync(backup.settings, "utf8"))).toEqual(BACKUP_OWN);
-    await withAcceptedReplacements((err.extra as { accept: string }).accept, () => write(backup.id, async () => {}));
+    expect(await savedKeys(backup.id)).toEqual([]);
+    // Only the stack's Save replaces it, and saves the backup's own first.
+    await quietly(() => mirrorStack(stack, {}));
     const copied = JSON.parse(readFileSync(backup.settings, "utf8"));
     expect(copied.permissions).toEqual({ allow: ["Read"] });
     expect(copied.hooks).toEqual(firstHooks);
     expect(copied.env).toEqual({ SHARED: "first-value", ONLY_BACKUP: "kept" });
-    // What the copy wrote is the stack's now: the next change asks nothing, also when it changes those entries.
-    expect(await write(backup.id, async () => {
+    expect((await savedKeys(backup.id)).sort()).toEqual(["env.SHARED", "hooks", "permissions"]);
+    // What the Save wrote is the stack's now: the next change asks nothing, also when it changes those entries, and copies them.
+    const next = await write.withCopy(backup.id, async () => {
       writeFileSync(first.settings, JSON.stringify({ permissions: { allow: ["Edit"] }, env: { SHARED: "newer" } }));
       return "done";
-    })).toBe("done");
+    });
+    expect(next).toMatchObject({ result: "done", copied: true });
+    const now = JSON.parse(readFileSync(backup.settings, "utf8"));
+    expect([now.permissions, now.env]).toEqual([{ allow: ["Edit"] }, { SHARED: "newer", ONLY_BACKUP: "kept" }]);
   });
 
   test.skipIf(process.platform === "win32")("safe mode leaves rules and hooks alone, so they are never listed", async () => {
@@ -863,33 +884,44 @@ describe("the gate against the real mirror", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("a change that adds the first rule, or removes one, is judged by the file it leaves", async () => {
+  test.skipIf(process.platform === "win32")("a change that adds the first rule, or removes one, leaves the backup's own rules as they are and names them", async () => {
     const { makeSettingsEdit } = await import("./settings-edit.ts");
     const { first, backup } = await pair("full", { env: { A: "1" } }, { permissions: { allow: ["Bash(own *)"] } });
     const edit = makeSettingsEdit({ accountWrite: makeAccountWrite(), getHarness: async (id) => harnesses.getByIdOrKind(id), dataDir: DATA_DIR });
-    // The copy as it is now touches no `permissions`: only the change makes it replace the backup's.
-    const err = await refused(withAcceptedReplacements(null, () => edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-add", behavior: "allow", rule: "Read" })));
-    expect(listed(err).map((r) => r.text)).toEqual(["allow Bash(own *)"]);
-    const accepted = await withAcceptedReplacements((err.extra as { accept: string }).accept, () =>
-      edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-add", behavior: "allow", rule: "Read" }));
-    expect(accepted).toMatchObject({ changed: true, copied: true });
-    // The backup gets an entry of its own again; removing one of the stack's two rules would replace it too.
+    // The copy as it is now touches no `permissions`; the change would make it replace the backup's. Design B: it keeps them, unasked.
+    const added = await quietly(() => withAcceptedReplacements(null, () =>
+      edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-add", behavior: "allow", rule: "Read" })));
+    expect(added).toMatchObject({ changed: true, copied: false });
+    expect((added.kept ?? []).map((r) => [r.harnessId, r.text])).toEqual([[backup.id, "permissions"]]);
+    expect(JSON.parse(readFileSync(first.settings, "utf8")).permissions).toEqual({ allow: ["Read"] });
+    expect(JSON.parse(readFileSync(backup.settings, "utf8")).permissions).toEqual({ allow: ["Bash(own *)"] });
+    expect(await savedKeys(backup.id)).not.toContain("permissions");
+    // A backup with an entry of its own beside the stack's rules: removing one of the stack's two leaves its list as it is too.
     writeFileSync(first.settings, JSON.stringify({ env: { A: "1" }, permissions: { allow: ["Read", "Grep"] } }));
     writeFileSync(backup.settings, JSON.stringify({ env: { A: "1" }, permissions: { allow: ["Read", "Edit"] } }));
-    const removing = await refused(withAcceptedReplacements(null, () => edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-remove", behavior: "allow", rule: "Read" })));
-    expect(listed(removing).map((r) => r.text)).toEqual(["allow Edit"]);
+    const removed = await quietly(() => withAcceptedReplacements(null, () =>
+      edit.edit({ kind: "user", harnessId: backup.id }, { kind: "rule-remove", behavior: "allow", rule: "Read" })));
+    expect(removed).toMatchObject({ changed: true, copied: false });
+    expect((removed.kept ?? []).map((r) => [r.harnessId, r.text])).toEqual([[backup.id, "permissions"]]);
+    expect(JSON.parse(readFileSync(backup.settings, "utf8")).permissions).toEqual({ allow: ["Read", "Edit"] });
+    expect(await savedKeys(backup.id)).not.toContain("permissions");
   });
 
-  test.skipIf(process.platform === "win32")("asked before the write, the backup's skill folder and the copy's part are one question", async () => {
+  test.skipIf(process.platform === "win32")("asked before the write, the backup's skill folder is the one question; the copy's part of its own is kept, not asked", async () => {
     const { backup } = await pair("full", { permissions: { allow: ["Read"] } }, { permissions: { allow: ["Bash(own *)"] } });
     const skill: StackReplacement = { harnessId: backup.id, label: backup.id, kind: "skill", text: "notes" };
     const write = makeAccountWrite();
     const work = () => {
       assertReplacements([skill]);
-      return write(backup.id, async () => "done");
+      return write.withCopy(backup.id, async () => "done");
     };
     const err = await refused(withAcceptedReplacements(null, async () => work()));
-    expect(listed(err).map((r) => r.text).sort()).toEqual(["allow Bash(own *)", "notes"]);
-    expect(await withAcceptedReplacements((err.extra as { accept: string }).accept, async () => work())).toBe("done");
+    // Design B: the merged `permissions` of the backup's own is not part of the question any more.
+    expect(listed(err).map((r) => r.text)).toEqual(["notes"]);
+    const done = await quietly(() => withAcceptedReplacements((err.extra as { accept: string }).accept, async () => work()));
+    expect(done).toMatchObject({ result: "done", copied: false });
+    expect(done.kept.map((r) => r.text)).toEqual(["permissions"]);
+    expect(JSON.parse(readFileSync(backup.settings, "utf8")).permissions).toEqual({ allow: ["Bash(own *)"] });
+    expect(await savedKeys(backup.id)).not.toContain("permissions");
   });
 });

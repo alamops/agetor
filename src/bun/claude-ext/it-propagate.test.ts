@@ -10,10 +10,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
-  CapabilitiesResult, ExtChangeResult, ExtJob, ExtSettingsResult, McpStatusRow, Overview, ProjectServerDecisionResponse, RulesResponse, ServersResponse, SignInStartResponse,
+  CapabilitiesResult, ExtChangeResult, ExtJob, ExtSettingsResult, McpStatusRow, Overview, ProjectServerDecisionResponse, RulesResponse, ServerAddResponse, ServersResponse,
+  SignInStartResponse,
 } from "../../shared/claude-ext.ts";
 import { isExtPending } from "../../shared/claude-ext.ts";
-import type { AppEvent } from "../../shared/types.ts";
+import type { AppEvent, HarnessStack, MirrorPreview, MirrorRestoreResult } from "../../shared/types.ts";
 import { setupClaudeSdkSuite } from "../claude-sdk-driver-test-util.ts";
 import { readStubCommands, readStubStarts, seedStubExt, STUB_MARKETPLACE, stubIn, type StubExtSeed } from "../fixtures/claude/index.ts";
 import { snapshotTestEnv } from "../test-data-dir.ts";
@@ -38,6 +39,7 @@ const { API_TOKEN } = await import("../api-config.ts");
 const { startApiServer } = await import("../server.ts");
 const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { harnessStacks } = await import("../harness-stacks.ts");
+const { readKeyBackups } = await import("../harness-mirror-backup.ts");
 const { snapshotHarnessState } = await import("../test-harness-state.ts");
 const { snapshotTestTasks } = await import("../test-data-dir.ts");
 const { assertNoLeakedHosts } = await import("../../test-host-sweep.ts");
@@ -90,7 +92,7 @@ const readJson = (file: string): Json => (existsSync(file) ? (JSON.parse(readFil
 interface Account {
   id: string;
   home: string;
-  claudeJson(): { mcpServers?: Json; projects?: Record<string, { disabledMcpServers?: string[] }> };
+  claudeJson(): { mcpServers?: Json; projects?: Record<string, { disabledMcpServers?: string[]; enabledMcpServers?: string[] }> };
   settings(): { skillOverrides?: Json; permissions?: { allow?: string[] } };
   seed(): StubExtSeed;
   /** Changes what the account's servers do from their next connect on. */
@@ -453,6 +455,122 @@ describe.skipIf(WINDOWS_SKIP)("a stack", () => {
     const listed = await ask<RulesResponse>(second, "GET", "rules");
     expect(listed.context.stack).toEqual({ writeAccount: first.id, members: [first.id, second.id], mirrorsSettings: false });
     expect(listed.rules.filter((r) => r.rule === "Bash(pwd)").map((r) => r.path)).toEqual([path.join(first.home, "settings.json")]);
+  });
+});
+
+/* ── The stack's own routes, as Settings calls them ───────────────────── */
+
+/** A request of the app outside `/claude-ext`: the stack editor's and an account's Restore. */
+async function app<T>(method: "GET" | "POST" | "PATCH", route: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${base}${route}`, { method, headers: HEADERS, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const answer = (await res.json()) as unknown;
+  if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${JSON.stringify(answer)}`);
+  return answer as T;
+}
+
+/** The stack editor's Create: the stack is saved, and the first account's configuration is copied to the others. */
+async function newStack(label: string, members: readonly Account[]): Promise<HarnessStack> {
+  const { stack } = await app<{ stack: HarnessStack }>("POST", "/harness-stacks", { label, kind: "claude-code", members: members.map((m) => m.id) });
+  made.stacks.push(stack.id);
+  return stack;
+}
+
+/** What the account's user writes into its `.claude.json` by hand. */
+function handEdit(a: Account, edit: (doc: Json) => void): void {
+  const file = path.join(a.home, ".claude.json");
+  const doc = readJson(file);
+  edit(doc);
+  writeFileSync(file, JSON.stringify(doc));
+}
+
+/** The backup's user switched the server on in the repository themselves, where Claude keeps that switch. */
+const switchOnByHand = (a: Account, repo: string, name: string): void => handEdit(a, (doc) => {
+  const projects = (doc.projects ?? {}) as Record<string, Json>;
+  doc.projects = { ...projects, [repo]: { ...projects[repo], enabledMcpServers: [name] } };
+});
+
+/**
+ * Design B (owner decisions O11, O17; docs/architecture/claude-extensions.md, "Accounts in a stack"): a change made through the
+ * manager never replaces a backup's own entry of a merged file. Only the stack's Save, or a swap, replaces it, saving it first.
+ */
+describe.skipIf(WINDOWS_SKIP)("a stack keeps what a backup has of its own", () => {
+  test("I4.9 a manager change leaves a backup's own server of that name as it is, names it in kept and saves nothing of it; the stack's Save replaces it, saving it first, and Restore gives it back", async () => {
+    const first = account("o1");
+    const backup = account("o2");
+    const stack = await newStack("design B", [first, backup]);
+    const [OWN, STACK, EXTRA] = [http("own.notes.example.invalid"), http("stack.notes.example.invalid"), http("extra.example.invalid")];
+    // Once the stack is there, the backup's user adds a server of their own, under the name the stack's will have.
+    handEdit(backup, (doc) => void (doc.mcpServers = { notes: OWN }));
+    const saved = async (): Promise<string[]> => Object.keys(await readKeyBackups(backup.id, ".claude.json"));
+
+    // Asked on the backup's window, written on the first account. The copy brings `extra`, which the backup has nothing of.
+    const added = await ask<ServerAddResponse>(backup, "POST", "servers", { scope: "user", json: JSON.stringify({ mcpServers: { notes: STACK, extra: EXTRA } }) });
+    expect(added.added).toEqual(["notes", "extra"]);
+    expect(readStubCommands(backup.home).filter((c) => c.argv[1] === "add-json")).toEqual([]);
+    expect(first.claudeJson().mcpServers).toEqual({ notes: STACK, extra: EXTRA });
+    expect(backup.claudeJson().mcpServers).toEqual({ notes: OWN, extra: EXTRA });
+    expect({ mirrored: added.mirrored, kept: added.kept }).toEqual({
+      mirrored: false,
+      kept: [{ harnessId: backup.id, label: `Account ${backup.id}`, kind: "setting", text: "MCP server notes" }],
+    });
+    // Never saved as the backup's original, so nothing of the stack's can come back later as its own.
+    expect(await saved()).not.toContain("mcpServers.notes");
+
+    // The stack's Save, as the editor makes it: the dry run, which shows that the backup's own entry is replaced, then the save.
+    const preview = await app<MirrorPreview>("POST", "/harness-stacks/mirror-preview", { kind: "claude-code", members: [first.id, backup.id], mirrorMode: "safe", stackId: stack.id });
+    expect(preview.overwrites).toBe(true);
+    expect(preview.plans.find((p) => p.harnessId === backup.id)?.backups).toContain(".claude.json:mcpServers.notes");
+    const { stack: shown } = await app<{ stack: HarnessStack }>("GET", `/harness-stacks/${stack.id}`);
+    await app("PATCH", `/harness-stacks/${stack.id}`, { mirrorMode: "safe", expectedUpdatedAt: shown.updatedAt });
+    expect(backup.claudeJson().mcpServers?.notes).toEqual(STACK);
+    expect(await saved()).toContain("mcpServers.notes");
+
+    // Restore gives the backup its own back.
+    const restored = await app<MirrorRestoreResult>("POST", `/harnesses/${backup.id}/mirror-restore`);
+    expect(restored.restored).toContain(".claude.json:mcpServers.notes");
+    expect(backup.claudeJson().mcpServers?.notes).toEqual(OWN);
+  });
+
+  const NOTES = { notes: http("notes.example.invalid") };
+
+  test("I4.10 a server the backup switched on itself stays on when the first account switches it off: no opposite switch and no empty list is written there, and the answer names the backup's own switch", async () => {
+    const [first, own, plain] = [account("o3", NOTES), account("o4", NOTES), account("o5", NOTES)];
+    const repo = repository("own-switch");
+    const onFirst = await idleSession(first.id, repo);
+    await newStack("own switch", [first, own, plain]);
+    switchOnByHand(own, repo, "notes");
+    const ownEntry = own.claudeJson().projects?.[repo];
+    expect(ownEntry?.enabledMcpServers).toEqual(["notes"]);
+    await untilStatus(onFirst, "notes", "connected", "the account has it");
+
+    const off = await ask<ExtChangeResult>(onFirst, "POST", "servers/notes/toggle", { enabled: false });
+    expect(await onFirst.status("notes")).toBe("disabled");
+    // The switch is the stack's: the first account has it, and so has the backup with no switch of its own.
+    expect([first, plain].map((a) => a.claudeJson().projects?.[repo]?.disabledMcpServers)).toEqual([["notes"], ["notes"]]);
+    // The other backup's entry is as its user left it: no opposite switch beside its own, and no empty list of the other kind.
+    expect(own.claudeJson().projects?.[repo]).toEqual(ownEntry);
+    expect({ mirrored: off.mirrored, kept: off.kept }).toEqual({
+      mirrored: false,
+      kept: [{ harnessId: own.id, label: `Account ${own.id}`, kind: "setting", text: `MCP server notes switched on in ${repo}` }],
+    });
+  });
+
+  test("I4.11 the running session of a backup that kept its own switch is not switched off, while one of a backup that got the switch is", async () => {
+    const [first, own, plain] = [account("o6", NOTES), account("o7", NOTES), account("o8", NOTES)];
+    const repo = repository("own-switch-live");
+    const [onFirst, onOwn, onPlain] = await Promise.all([idleSession(first.id, repo), idleSession(own.id, repo), idleSession(plain.id, repo)]);
+    await newStack("own switch, live", [first, own, plain]);
+    switchOnByHand(own, repo, "notes");
+    const ownEntry = own.claudeJson().projects?.[repo];
+    for (const s of [onFirst, onOwn, onPlain]) await untilStatus(s, "notes", "connected", "every account has it");
+
+    expect(await ask<ExtChangeResult>(onFirst, "POST", "servers/notes/toggle", { enabled: false })).toMatchObject({ mirrored: false });
+    await untilStatus(onPlain, "notes", "disabled", "the switch reaches the session of a backup that got it");
+    expect([first, plain].map((a) => a.requests("mcp_toggle"))).toEqual([1, 1]);
+    // Not told to switch it off: the session keeps it on, and the account's file, where Claude stores a session's switch, keeps
+    // only the backup's own switch.
+    await passDone(onOwn);
+    expect([own.requests("mcp_toggle"), await onOwn.status("notes"), own.claudeJson().projects?.[repo]]).toEqual([0, "connected", ownEntry]);
   });
 });
 

@@ -64,6 +64,7 @@ import {
   ServerEditTooBig,
   UnreadServerEdits,
   serverEditsRunning,
+  sameServersHome,
   serversHomeOf,
   settleServerEdits,
   withServerFileLock,
@@ -469,10 +470,11 @@ interface ListInput {
   /** On a stack's backup: the entries it has and the first account has not. Null elsewhere. */
   own: { user: Json; local: Json } | null;
   /**
-   * Edits of these accounts whose old entry the last start could not put back. `moved`: the account keeps its servers in another
-   * folder now, so no start does.
+   * Edits of these accounts whose old entry the last start could not put back. `moved`: the account that wrote it keeps its servers
+   * in another folder now, so no start does. `of`: the account of this window whose servers the copy is of, when that is not the
+   * one that wrote it (it keeps its servers in the same folder, R7-S1); its Remove goes there.
    */
-  leftovers: (LeftoverEdit & { moved?: boolean })[];
+  leftovers: (LeftoverEdit & { moved?: boolean; of?: string })[];
   realCwd: string;
   pipelineStep: boolean;
 }
@@ -679,8 +681,9 @@ function buildRows(input: ListInput): ServerRow[] {
     }
     // Asked for: a Remove that took the name away, or an Add that did not store it, which was told then.
     if (l.kind === "command") continue;
-    // Remove drops the copy, so the entry does not come back at the next start. A backup's own edit is that account's to remove.
-    const own = l.harnessId !== (input.context.stack?.writeAccount ?? input.context.harnessId);
+    // Remove drops the copy, so the entry does not come back at the next start. A backup's own edit is that account's to remove; a
+    // repository's own server is no account's.
+    const own = l.scope !== "project" && (l.of ?? l.harnessId) !== (input.context.stack?.writeAccount ?? input.context.harnessId);
     const what = l.ranIn !== undefined
       ? `An edit of "${l.name}" in ${l.ranIn} did not end in sight, and git could not say which repository that folder belongs to, so whether the server is still stored there is not known.`
       : l.kind === "edit"
@@ -689,7 +692,7 @@ function buildRows(input: ListInput): ServerRow[] {
     out.push({
       name: l.name, source: l.scope, sourceLabel: SCOPE_LABELS[l.scope], scope: null, status: "failed", config: null, toolCount: null,
       error: `${what} A copy of it is in ${l.file}. ${l.moved
-        ? "The account keeps its servers in another folder now, so Agetor does not put it back: remove it once you need the copy no longer."
+        ? "The account that made the edit keeps its servers in another folder now, so Agetor does not put it back: remove it once you need the copy no longer."
         : "Agetor tries to put it back at a start, once no command of that edit can still run, unless you remove it."}`,
       ...(own ? { own: true as const } : {}),
       actions: ["remove"],
@@ -866,15 +869,26 @@ export function makeServers(deps: ServersDeps): Servers {
     // Edits of another task's folder belong to its list, and one whose folder is gone to nobody's (recovery drops it). One of
     // "Only me, this repository" belongs to the repository, which every worktree of it shares.
     const accounts = new Map([[harness.id, harness], [writeAccount, writeAccount === harness.id ? harness : await harnessOf(writeAccount)]]);
-    const leftovers = leftoverServerEdits(
+    const found = leftoverServerEdits(
       deps.dataDir,
-      [...accounts.keys()],
+      [...accounts.values()].map((h) => ({ id: h.id, home: serversHomeOf(h) })),
       inFolder ? [...new Set([realCwd, session.cwd])] : [],
       inFolder && session.repoKey !== null ? [session.repoKey] : [],
-    ).map((l) => {
+    );
+    const leftovers = await Promise.all(found.map(async (l) => {
       const account = accounts.get(l.harnessId);
-      return { ...l, moved: l.home !== undefined && account !== undefined && l.home !== serversHomeOf(account) };
-    });
+      // A repository's own server's copy records no folder (it is listed by the task's folder): it is no account's.
+      if (account !== undefined || l.home === undefined) {
+        return { ...l, moved: l.home !== undefined && account !== undefined && !sameServersHome(l.home, serversHomeOf(account)) };
+      }
+      // Listed by its folder: another account's copy of servers one of these keeps there too (R7-S1), the first account's before a
+      // backup's. A start puts it back through the account that wrote it while that one keeps its servers there, or through one of
+      // these once it is gone; while it keeps them elsewhere, none does (`recoverOne`). Not told: as a start would try.
+      const home = l.home;
+      const of = [writeAccount, harness.id].find((id) => sameServersHome(home, serversHomeOf(accounts.get(id)!)))!;
+      const writer = await deps.getHarness(l.harnessId).catch(() => null);
+      return { ...l, of, moved: writer !== null && writer !== undefined && !sameServersHome(home, serversHomeOf(writer)) };
+    }));
     const answered: ExtContext = {
       ...context,
       answeredBy: session.kind,

@@ -299,7 +299,8 @@ type Op =
   | { op: "delete"; who: number; rel: string }
   | { op: "mode"; safe: boolean }
   | { op: "first"; who: number }
-  | { op: "copy"; only?: string; fault?: Fault }
+  /** `keep`: the copy after a change of the extensions manager (`keepOwn`, design B): it replaces nothing of an account's own. */
+  | { op: "copy"; only?: string; keep?: boolean; fault?: Fault }
   | { op: "restore"; who: number; fault?: Fault };
 interface History {
   kind: Kind;
@@ -344,7 +345,12 @@ function historyOf(seed: number): History {
     if (chance(0.15)) ops.push({ op: "mode", safe: chance(0.6) });
     if (chance(0.08)) ops.push({ op: "first", who: Math.floor(r() * accounts) });
     if (chance(0.15)) ops.push({ op: "restore", who: Math.floor(r() * accounts), ...fault() });
-    else ops.push({ op: "copy", ...(kind === "claude-code" && chance(0.3) ? { only: pick(FILES[kind]) } : {}), ...fault() });
+    else ops.push({
+      op: "copy",
+      ...(kind === "claude-code" && chance(0.3) ? { only: pick(FILES[kind]) } : {}),
+      ...(kind === "claude-code" && chance(0.3) ? { keep: true } : {}),
+      ...fault(),
+    });
   }
   return { kind, accounts, ops };
 }
@@ -448,7 +454,7 @@ async function steps(h: History): Promise<string | null> {
   const about = (a: Account, warnings: string[] | undefined) => (warnings ?? []).filter((w) => w.startsWith(`${a.id}:`));
 
   const copy = async (op: Extract<Op, { op: "copy" }>): Promise<string | null> => {
-    const only = op.only ? { only: [op.only] } : {};
+    const only = { ...(op.only ? { only: [op.only] } : {}), ...(op.keep ? { keepOwn: true } : {}) };
     const first = accounts[order[0]!]!;
     const others = order.slice(1).map((i) => accounts[i]!);
     if (op.fault) {
@@ -462,6 +468,22 @@ async function steps(h: History): Promise<string | null> {
     }
     const theirs = first.docs();
     const before = others.map((a) => a.docs());
+    if (op.keep) {
+      // Design B: nothing is asked, and every value of an account's own that was in its file is there after the copy.
+      const asked = await mirror.mirrorReplacements(stack(), only);
+      if (asked.length > 0) return `a copy that keeps the accounts' own asks about ${asked.map((x) => x.key).join()}`;
+      const done = await mirror.mirrorStack(stack(), only);
+      if (canon(first.docs()) !== canon(theirs)) return "the first account's files changed";
+      for (const [i, a] of others.entries()) {
+        const wrong = await broken(a, about(a, done.warnings));
+        if (wrong) return wrong;
+        const now = a.docs();
+        const gone = a.mine.find((m) => a.has(before[i]!, m) && canon(m.value) !== "{}" && !a.has(now, m));
+        if (gone) return `${a.letter}'s own ${gone.place.join(" ")} = ${canon(gone.value)} was replaced by a copy that keeps it; before ${canon(before[i])}, after ${canon(now)}`;
+      }
+      hit("kept its own");
+      return null;
+    }
     const asked = h.kind === "codex" ? [] : await mirror.mirrorReplacements(stack(), only);
     const done = await mirror.mirrorStack(stack(), only);
     if (canon(first.docs()) !== canon(theirs)) return "the first account's files changed";
@@ -585,7 +607,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the mirror keeps its promise", () => {
       throw new Error(`seed ${seed} (${h.kind}, ${h.accounts} accounts):\n${least.h.ops.map((op) => `  ${JSON.stringify(op)}`).join("\n")}\n${least.wrong}`);
     }
     if (SEED === FIRST_SEED && RUNS >= 120) {
-      const wanted = ["copied", "copied in safe mode", "restored", "asked", "said", "files not written", "originals not saved", "records not written", "refused"];
+      const wanted = ["copied", "copied in safe mode", "kept its own", "restored", "asked", "said", "files not written", "originals not saved", "records not written", "refused"];
       expect(wanted.filter((what) => !hits.get(what))).toEqual([]);
     }
   }, Math.max(60_000, RUNS * 1000));

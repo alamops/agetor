@@ -130,7 +130,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("probeClaudeModels", () => {
     const pidFile = path.join(dir, "silent.pid");
     const bin = writeStub("claude-silent", `echo $$ > "${pidFile}"\nsleep 30`);
     const started = Date.now();
-    expect(await probeClaudeModels({ bin, cwd, timeoutMs: 300 })).toEqual([]);
+    // Long enough for the stub to start and write its pid on a busy machine: killed before that, it leaves nothing to check.
+    expect(await probeClaudeModels({ bin, cwd, timeoutMs: 1500 })).toEqual([]);
     expect(Date.now() - started).toBeLessThan(3000);
     const pid = Number(readFileSync(pidFile, "utf8").trim());
     await Bun.sleep(100);

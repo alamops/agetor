@@ -37,6 +37,7 @@ import {
   leftOutKey,
   mirrorReplacements,
   mirrorStack,
+  oppositeSwitchKey,
   withAccountConfigLock,
   type MirrorGateDocs,
   type MirrorFate,
@@ -158,8 +159,10 @@ const realDeps: AccountWriteDeps = {
   getHarness: (id) => harnesses.getByIdOrKind(id),
   stackOf: (harnessId) => harnessStacks.getByMember(harnessId),
   withLock: withAccountConfigLock,
-  mirror: (stack, opts = {}) => mirrorStack(stack, opts),
-  replacements: (stack, gate = {}) => mirrorReplacements(stack, gate),
+  // Design B (owner decisions O11, O17): the copy after a change made here never replaces a backup's own entry of a merged file;
+  // it leaves it and names it (`keepOwn`). The dry runs decide the same, so they find nothing of that kind to ask about.
+  mirror: (stack, opts = {}) => mirrorStack(stack, { ...opts, keepOwn: true }),
+  replacements: (stack, gate = {}) => mirrorReplacements(stack, { ...gate, keepOwn: true }),
   lexists: taskDirLexists,
   readText: (p) => readAccountFileText(p, CLAUDE_JSON_MAX_BYTES),
 };
@@ -881,17 +884,24 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
         continue;
       }
       const became = fateOf.get(`${harnessId}\0${rel}`);
-      const counts = counted === null || counted.has(rel);
-      // A key with a fate is a switch or a declaration the copied settings have and that account did not get.
-      if (!counts && !(became !== undefined && rel.includes(":"))) continue;
+      // A kept own server switch is named by the account's own switch; what the change is about is the first account's opposite
+      // one, which it did not get.
+      const counts = counted === null || counted.has(rel) || (became === "own" && counted.has(oppositeSwitchKey(rel) ?? ""));
+      // A key with fate `absent` or `kept` is a switch or a declaration the copied settings have and that account did not get,
+      // whatever the change is about. One that a copy with `keepOwn` left (`own`, `unsure`) says nothing of another change: like a
+      // kept entry with no fate, it is skipped (R6-M1).
+      if (!counts && !((became === "absent" || became === "kept") && rel.includes(":"))) continue;
       const r = entry({ harnessId, rel });
       if (became === undefined && rel.includes(":")) {
         leave(r, rel, after.stacks.some((x) => rowOf(x) === rowOf(r)));
         continue;
       }
+      // Left in place of what the change is about (`own`, `unsure`), or not brought: that account did not get it.
       if (counts && !caller.has(rowOf(r))) without.add(harnessId);
       // The mirror says nothing of an entry or file it could not bring. Only what is there can have been kept.
       if (became === "absent" || (became === undefined && !(await holds(harnessId, rel)))) add(left.absent, r);
+      // Of an `unsure` entry what is the account's own is not known, so it is not called its own.
+      else if (became === "unsure") add(left.unsure, r);
       else keep(r);
     }
     // What this copy gave back, or could not, is said whoever took the key away: it happens once.
@@ -937,7 +947,8 @@ export function makeAccountWrite(overrides: Partial<AccountWriteDeps> = {}): Acc
       const [before, then] = [filesBefore.get(id)?.get(file), filesAfter.get(id)?.get(file)];
       return mine.length === 0 || !before || !then || mine.some(({ key }) => !isDeepStrictEqual(valueAt(before, key), valueAt(then, key)));
     });
-    const wrote = others.filter(gotNow);
+    // An account that kept its own entry of what the change is about did not get it, whatever else the copy wrote there.
+    const wrote = others.filter((id) => gotNow(id) && !without.has(id));
     const copied = held.length === 0 && whole.size === 0 && kept.size === 0
       && [left.absent, left.stacks, left.partly, left.unsure].every((list) => list.length === 0);
     // `replaced` also names a value that was the same all along: the files tell which were really replaced.

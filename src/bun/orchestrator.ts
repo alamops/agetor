@@ -1799,6 +1799,8 @@ async function reconcileRunningRuns(): Promise<number> {
         // The reattach replay cannot re-emit an api-error status the earlier process already saved: seed the handle.
         const priorApiError = await runs.hasPriorApiErrorStatus(row.id, CLAUDE_API_ERROR_STATUS_PREFIX);
         registerActiveRun(row.id, row.task_id, task!, followed.agent as LaunchedAgent);
+        // The log was read before this: a limit in it is known already, and its account switch waits for the end of boot.
+        bootLimitHold.add(row.id);
         if (priorApiError) {
           const handle = active.get(row.id);
           if (handle) handle.apiError = true;
@@ -4262,16 +4264,40 @@ async function runChunksSettled(runId: string): Promise<void> {
   await runEventsSettled(runId);
 }
 
+/**
+ * What the agent of a run that is launched but not registered yet has said about how its turn ends (a provider limit, an API
+ * error, the death of its session), in order. Something is awaited between the launch and the registration (a start reads the task
+ * again), and only a Claude host launched or attached for the run waits for it (`beginSdkAgent`): any other agent that fails at
+ * once says so meanwhile. Without a handle to mark, its turn would be settled as a success, or as a plain failure with no account
+ * switch and no blocked card. {@link registerActiveRun} takes the entry.
+ */
+const outcomesBeforeRegistration = new Map<string, ((handle: ActiveRun) => void)[]>();
+/** Nobody takes the entry of a run that never registers (stopped or deleted in that window) or that has settled already: the oldest go first. */
+const OUTCOMES_BEFORE_REGISTRATION_MAX = 64;
+
+function holdOutcome(runId: string, apply: (handle: ActiveRun) => void): void {
+  const held = outcomesBeforeRegistration.get(runId);
+  if (held) return void held.push(apply);
+  for (const oldest of outcomesBeforeRegistration.keys()) {
+    if (outcomesBeforeRegistration.size < OUTCOMES_BEFORE_REGISTRATION_MAX) break;
+    outcomesBeforeRegistration.delete(oldest);
+  }
+  outcomesBeforeRegistration.set(runId, [apply]);
+}
+
+/** The status chunks that say how a turn ended, whatever the exit code: the ones a run's handle is marked by. */
+const isOutcomeChunk = (stream: RunEvent["stream"], data: string): boolean =>
+  stream === "status"
+  && (data.startsWith(HARNESS_LIMIT_STATUS_PREFIX) || data.startsWith(CLAUDE_API_ERROR_STATUS_PREFIX) || data.startsWith(SESSION_DIED_STATUS_PREFIX));
+
 function makeChunkHandlerInner(
   runId: string,
   taskId: string,
   kind: AgentKind,
   _mode: Task["mode"],
 ): RunChunkHandler {
-  return (stream: RunEvent["stream"], data: string, lineUuid?: string) => {
-    // Taken synchronously, so this chunk's row is saved and sent in the order
-    // the driver delivered it.
-    const saved = saveAndEmit({ runId, taskId, stream, data, lineUuid });
+  /** Marks the run's handle by what the chunk says about the end of its turn. True when the card is to be blocked for a dead session. */
+  const noteOutcome = (handle: ActiveRun, stream: RunEvent["stream"], data: string): boolean => {
     // Harness-stack limit signal. The structured sentinel is authoritative;
     // raw text is a conservative backstop for Claude's synthetic API-error
     // line only (`isRawTextLimitChunk`). A limit never flips the column here —
@@ -4285,34 +4311,31 @@ function makeChunkHandlerInner(
     // and swap/duplicate real work. A Claude agent host writes the structured
     // sentinel itself (`source: "claude-sdk"`, `claude-sdk-driver.ts`); Codex emits the structured signal only
     // for a terminal turn failure (contract C1), never from raw text.
-    {
-      const handle = active.get(runId);
-      if (handle && !handle.limitHit) {
-        let signal: HarnessLimitSignal | null = null;
-        if (stream === "status" && data.startsWith(HARNESS_LIMIT_STATUS_PREFIX)) {
-          try {
-            signal = parseHarnessLimitSignal(JSON.parse(data.slice(HARNESS_LIMIT_STATUS_PREFIX.length)));
-          } catch {
-            signal = null;
-          }
-        } else if (isRawTextLimitChunk(kind, stream, data)) {
-          signal = classifyHarnessLimitSignal(kind, { text: data });
+    if (!handle.limitHit) {
+      let signal: HarnessLimitSignal | null = null;
+      if (stream === "status" && data.startsWith(HARNESS_LIMIT_STATUS_PREFIX)) {
+        try {
+          signal = parseHarnessLimitSignal(JSON.parse(data.slice(HARNESS_LIMIT_STATUS_PREFIX.length)));
+        } catch {
+          signal = null;
         }
-        if (signal) {
-          handle.limitHit = signal;
-          // The cooldown write is a database hop; the done handler waits for
-          // it (`settleChunkWork`) before it reads `limitRecorded`.
-          const hit = signal;
-          queueChunkWork(handle, `recording the limit signal for task ${taskId}`, async () => {
-            // Account identity comes from the run, never `task.agent`: a swap
-            // or manual move may already point the task at the next account.
-            const task = await tasks.get(taskId);
-            const harnessId = (await runs.get(runId))?.agent ?? (task ? taskHarnessId(task) : null);
-            if (!harnessId) return;
-            const stored = await recordLimitSignal(harnessId, hit);
-            handle.limitRecorded = { harnessId, model: stored.model ?? null, updatedAt: stored.updatedAt };
-          });
-        }
+      } else if (isRawTextLimitChunk(kind, stream, data)) {
+        signal = classifyHarnessLimitSignal(kind, { text: data });
+      }
+      if (signal) {
+        handle.limitHit = signal;
+        // The cooldown write is a database hop; the done handler waits for
+        // it (`settleChunkWork`) before it reads `limitRecorded`.
+        const hit = signal;
+        queueChunkWork(handle, `recording the limit signal for task ${taskId}`, async () => {
+          // Account identity comes from the run, never `task.agent`: a swap
+          // or manual move may already point the task at the next account.
+          const task = await tasks.get(taskId);
+          const harnessId = (await runs.get(runId))?.agent ?? (task ? taskHarnessId(task) : null);
+          if (!harnessId) return;
+          const stored = await recordLimitSignal(harnessId, hit);
+          handle.limitRecorded = { harnessId, model: stored.model ?? null, updatedAt: stored.updatedAt };
+        });
       }
     }
     // Claude API-error path: the claude transcript reader and the SDK driver emit a sentinel status chunk on
@@ -4327,8 +4350,7 @@ function makeChunkHandlerInner(
       && stream === "status"
       && data.startsWith(CLAUDE_API_ERROR_STATUS_PREFIX)
     ) {
-      const handle = active.get(runId);
-      if (handle && !handle.apiError) {
+      if (!handle.apiError) {
         // A stacked Claude API error that IS a provider limit (429/402) is
         // owned by the swap settlement, which keeps the card `running` while
         // it mirrors + transfers + spawns the successor. Flipping to
@@ -4355,13 +4377,25 @@ function makeChunkHandlerInner(
     // The session-died sentinel marks the handle now, so a done handler that
     // runs right after reads it; its `blocked` column flip is chunk follow-up
     // work below.
-    let flipSessionDied = false;
-    if (stream === "status" && data.startsWith(SESSION_DIED_STATUS_PREFIX)) {
-      const handle = active.get(runId);
-      if (handle && !handle.sessionDied) {
-        handle.sessionDied = true;
-        flipSessionDied = true;
-      }
+    if (stream === "status" && data.startsWith(SESSION_DIED_STATUS_PREFIX) && !handle.sessionDied) {
+      handle.sessionDied = true;
+      return true;
+    }
+    return false;
+  };
+  const blockForDeadSession = async (): Promise<void> => {
+    await updateColumn(taskId, runId, "blocked", "session-died", { runId });
+  };
+  return (stream: RunEvent["stream"], data: string, lineUuid?: string) => {
+    // Taken synchronously, so this chunk's row is saved and sent in the order
+    // the driver delivered it.
+    const saved = saveAndEmit({ runId, taskId, stream, data, lineUuid });
+    const handle = active.get(runId);
+    const flipSessionDied = handle !== undefined && noteOutcome(handle, stream, data);
+    if (!handle && isOutcomeChunk(stream, data)) {
+      holdOutcome(runId, (registered) => {
+        if (noteOutcome(registered, stream, data)) queueRunChunkWork(runId, blockForDeadSession);
+      });
     }
     queueRunChunkWork(runId, async () => {
       let eventId: number | null;
@@ -4429,9 +4463,7 @@ function makeChunkHandlerInner(
       // stops sitting in `running`; the handle (marked above) keeps it there
       // (and records `failed`) when the run settles a beat later. Guarded on
       // the run still being the task's current one at the write.
-      if (flipSessionDied) {
-        await updateColumn(taskId, runId, "blocked", "session-died", { runId });
-      }
+      if (flipSessionDied) await blockForDeadSession();
       // Turn-stall watchdog path (claude-code only today — codex/gemini turns
       // are headless one-shots with no TUI to wedge on): the driver flags an
       // in-flight turn whose transcript has gone silent past the stall
@@ -4542,6 +4574,10 @@ function registerActiveRun(
     ...(isSupervisedOneshot(agent) ? { onHost: true } : {}),
   });
   trackOpencodeServerTurn(runId, taskId, task, agent);
+  const held = outcomesBeforeRegistration.get(runId);
+  if (!held) return;
+  outcomesBeforeRegistration.delete(runId);
+  for (const apply of held) apply(active.get(runId)!);
 }
 
 /**
@@ -16261,7 +16297,7 @@ function sdkQueueMayDrain(taskId: string): void {
   void pumpTaskQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
 }
 
-/** Runs the boot replay of an agent host registered: a limit they find waits for `releaseBootLimitSettlements`. */
+/** Runs boot registered, of an agent host or of an earlier version: a limit they find waits for `releaseBootLimitSettlements`. */
 const bootLimitHold = new Set<string>();
 
 /**

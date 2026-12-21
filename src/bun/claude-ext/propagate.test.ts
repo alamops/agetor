@@ -172,6 +172,8 @@ function world(sessions: FakeSession[], o: { stack?: ExtStackView | null; seen?:
 const STACK: ExtStackView = { writeAccount: "first", members: ["first", "backup"], mirrorsSettings: true };
 const CONFIG: ExtChange = { kind: "config" };
 const RELOADED = ["guard", "reload hold=true", "reconcile asked=false"];
+/** An account the stack's copy gave the switch off in `/repo`. */
+const SWITCHED_OFF = { projects: { "/repo": { disabledMcpServers: ["srv"] } } };
 
 describe("who takes a change (§3.11, §7.2)", () => {
   /** One idle session per place a session can be in; the change is made with no session asking. */
@@ -182,7 +184,8 @@ describe("who takes a change (§3.11, §7.2)", () => {
     otherAccount: new FakeSession("t-other-account", "elsewhere"),
   });
   /** `stale`: the accounts whose idle helper sessions are dropped; none for a change Claude reads by itself. */
-  const ROWS: { name: string; on: string; change: ExtChange; stale?: string[] | null; expected: Record<string, string[]> }[] = [
+  /** `accounts`: each account's `.claude.json`, as the stack's copy left it before the sessions are told. */
+  const ROWS: { name: string; on: string; change: ExtChange; stale?: string[] | null; accounts?: Record<string, unknown>; expected: Record<string, string[]> }[] = [
     { name: "config asked on the first account", on: "first", change: CONFIG, stale: STACK.members, expected: { first: RELOADED, backup: RELOADED, otherRepo: RELOADED } },
     { name: "config asked on a backup", on: "backup", change: CONFIG, stale: STACK.members, expected: { first: RELOADED, backup: RELOADED, otherRepo: RELOADED } },
     { name: "config on an account in no stack", on: "elsewhere", change: CONFIG, stale: ["elsewhere"], expected: { otherAccount: RELOADED } },
@@ -193,8 +196,8 @@ describe("who takes a change (§3.11, §7.2)", () => {
     { name: "a sign-in, on its own account only", on: "first", change: { kind: "auth", name: "srv" }, stale: ["first"], expected: { first: ["reconnect srv"], otherRepo: ["reconnect srv"] } },
     { name: "a sign-in on a backup is never the first account's", on: "backup", change: { kind: "auth", name: "srv" }, stale: ["backup"], expected: { backup: ["reconnect srv"] } },
     // A change made on a stack is the whole stack's, in the repository it was made for.
-    { name: "a switch, on every account of the stack, in its repository only", on: "first", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, stale: STACK.members, expected: { first: ["toggle srv false"], backup: ["toggle srv false"] } },
-    { name: "a switch on a backup reaches the first account too", on: "backup", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, stale: STACK.members, expected: { first: ["toggle srv false"], backup: ["toggle srv false"] } },
+    { name: "a switch, on every account of the stack, in its repository only", on: "first", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, accounts: { first: SWITCHED_OFF, backup: SWITCHED_OFF }, stale: STACK.members, expected: { first: ["toggle srv false"], backup: ["toggle srv false"] } },
+    { name: "a switch on a backup reaches the first account too", on: "backup", change: { kind: "toggle", name: "srv", enabled: false, key: "/repo" }, accounts: { first: SWITCHED_OFF, backup: SWITCHED_OFF }, stale: STACK.members, expected: { first: ["toggle srv false"], backup: ["toggle srv false"] } },
     { name: "an approval, on every account", on: "first", change: { kind: "approval" }, stale: null, expected: {
       first: ["reconcile asked=false"], backup: ["reconcile asked=false"], otherRepo: ["reconcile asked=false"], otherAccount: ["reconcile asked=false"] } },
   ];
@@ -203,6 +206,7 @@ describe("who takes a change (§3.11, §7.2)", () => {
       const at = places();
       for (const s of Object.values(at)) s.rows = [row("srv", "connected")];
       const w = world(Object.values(at), { stack: STACK });
+      Object.assign(w.accounts, r.accounts);
       expect(await w.p.afterChange(r.on, r.change)).toEqual({ waiting: 0, held: false });
       expect(w.stale.map((c) => c.harnessIds)).toEqual(r.stale === undefined ? [] : [r.stale]);
       // Only a config change can be one of the project's files; an approval drops the shared read itself.
@@ -579,6 +583,33 @@ describe("switches and sign-ins from another session", () => {
     expect(await takes({ projects: { "/other": { disabledMcpServers: [] }, "/repo": { disabledMcpServers: ["srv", "x"] } } })).toBe(false);
     expect(await takes({ projects: { "/repo": { disabledMcpServers: ["x"] } } })).toBe(true);
     expect(await takes({ projects: { "/repo": { disabledMcpServers: ["srv"], enabledMcpServers: ["srv"] } } })).toBe(true);
+  });
+
+  test("a switch off reaches another account of the stack only when that account holds it off (R8-T1)", async () => {
+    const first = new FakeSession("t-first", "first");
+    const backup = new FakeSession("t-backup", "backup");
+    for (const s of [first, backup]) s.rows = [row("srv", "connected")];
+    const w = world([first, backup], { stack: STACK });
+    const off: ExtChange = { kind: "toggle", name: "srv", enabled: false, key: "/repo" };
+    const takes = async (backupJson: unknown): Promise<boolean> => {
+      w.accounts.backup = backupJson;
+      for (const s of [first, backup]) s.log = [];
+      w.told = [];
+      await w.p.afterChange("first", off);
+      await until("told", () => w.told.includes("first"));
+      expect(first.changes).toEqual(["toggle srv false"]);
+      return backup.changes.includes("toggle srv false");
+    };
+    // The backup kept its own switch on: its session would store the opposite switch beside it on its own account.
+    expect(await takes({ projects: { "/repo": { enabledMcpServers: ["srv"] } } })).toBe(false);
+    expect(await takes({ projects: { "/repo": { enabledMcpServers: ["srv"], disabledMcpServers: ["srv"] } } })).toBe(false);
+    // Nothing stored is on; a file that cannot be read keeps the session as it is.
+    expect(await takes({ projects: { "/repo": {} } })).toBe(false);
+    expect(await takes(null)).toBe(false);
+    // Another repository's switch says nothing about this one.
+    expect(await takes({ projects: { "/other": { disabledMcpServers: ["srv"] }, "/repo": { enabledMcpServers: ["srv"] } } })).toBe(false);
+    expect(await takes({ projects: { "/repo": { disabledMcpServers: ["srv"] } } })).toBe(true);
+    expect(await takes({ projects: { "/repo": { disabledMcpServers: ["x", "srv"], enabledMcpServers: ["x"] } } })).toBe(true);
   });
 
   test("a switch is not sent when a turn opens while the approvals are asked; it is at the turn's end", async () => {

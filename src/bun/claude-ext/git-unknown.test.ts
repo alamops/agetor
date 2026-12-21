@@ -150,7 +150,7 @@ async function recovered(w: World, cwd = w.tree, repo: string | null = null, nam
   edit.left();
   const putBack: (string | undefined)[] = [];
   await recoverServerEdits({
-    dataDir, table: nobody, config: w.config, getHarness: w.getHarness, log: () => {}, lockAccount: async (_id, work) => work(),
+    dataDir, table: nobody, config: w.config, getHarness: w.getHarness, accounts: async () => [], log: () => {}, lockAccount: async (_id, work) => work(),
     cli: { during: async (_f, work) => work(), closeFolder: async () => {}, run: async (_h, a) => (putBack.push(a.cwd), { ok: true, exitCode: 0, message: "" }) },
   });
   return { putBack, kept: existsSync(edit.file) };

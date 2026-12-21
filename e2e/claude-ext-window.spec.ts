@@ -10,6 +10,7 @@ import {
   managerWindow,
   openManagerFromSettings,
   openManagerFromTask,
+  openManagerTab,
   taskNotice,
   type ManagerAnswers,
 } from "./claude-ext-helpers";
@@ -230,6 +231,40 @@ test("the manager asked for again under an open question stays beneath it, and k
   expect(await isInFront(managerWindow(page))).toBe(true);
   await expect.poll(() => focusIsIn(page.getByRole("dialog", { name: "Claude Code extensions" }))).toBe(true);
   expect(await at()).toBe(before);
+});
+
+test("the window and its Close button stay where they are while a tab is read and when another one is opened", async ({ page, request, backend }) => {
+  // The list that arrives used to make the window taller, and centred it again: Close moved away under the pointer, and a
+  // plugin's switch came in its place.
+  await openIdleTask(page, request, backend, { overview: LIVE, servers: { ...SERVERS, servers: rows(40) } });
+  const { port } = new URL(backend.apiBase);
+  let answer = (): void => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  // Comes before the answers of `answerManagerRoutes`, which get the request once the test lets it go.
+  await page.route((url) => url.port === port && url.pathname === "/claude-ext/servers", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  const manager = await openManagerFromTask(page);
+  const places = async () => ({
+    window: await page.getByRole("dialog", { name: "Claude Code extensions" }).locator("> div").boundingBox(),
+    close: await manager.getByTestId("claude-ext-close").boundingBox(),
+  });
+  // The window's opening animation has ended.
+  await expect.poll(() => manager.evaluate((el) => document.getAnimations().filter((a) => (a.effect as KeyframeEffect).target?.contains(el)).length)).toBe(0);
+  const reading = await places();
+  expect(reading.close).not.toBeNull();
+  await expect(manager.getByTestId("claude-ext-servers-row")).toHaveCount(0);
+
+  answer();
+  await expect(manager.getByTestId("claude-ext-servers-row")).toHaveCount(40);
+  expect(await places()).toEqual(reading);
+  // The other tabs are read from the core itself, as long or short as they come.
+  await page.route((url) => url.port === port && /^\/claude-ext\/(?!servers|overview)/.test(url.pathname), (route) => route.continue());
+  for (const tab of ["plugins", "skills", "permissions", "hooks", "account"] as const) {
+    await openManagerTab(page, tab);
+    expect(await places(), tab).toEqual(reading);
+  }
 });
 
 test("Settings brought to the front keeps its scroll, and the last dialog to close gives the focus back to what opened the first", async ({ page, backend }) => {

@@ -98,6 +98,9 @@ function plannedRealpath(p: string): string {
 /** macOS and Windows folders are case-blind by default: one folder can be spelled two ways. */
 const sameFolderKey = (p: string): string => (IS_MAC || IS_WINDOWS ? p.toLowerCase() : p);
 
+/** What two spellings of one folder have in common: its real path, case-folded where folders are case-blind. */
+export const folderKeyOf = (dir: string): string => sameFolderKey(plannedRealpath(dir));
+
 /**
  * Whether `<folder>/.claude` is where a Claude account keeps its own settings (`accounts`, from `claudeAccountFolders`): a task in
  * the home folder, say. Its `settings.json` is then that account's own file, and an edit of it as the project's would go around
@@ -585,8 +588,7 @@ export async function dropBackupsOfRemovedAccounts(dataDir: string): Promise<voi
   if (!isPlainDirBelow(dataDir, base)) return;
   const all = await harnesses.list();
   const ids = new Set(all.map((h) => h.id));
-  const folderKey = (dir: string) => sameFolderKey(plannedRealpath(dir));
-  const inUse = new Set((await claudeAccountFolders()).map(folderKey));
+  const inUse = new Set((await claudeAccountFolders()).map(folderKeyOf));
   for (const hash of readdirSync(base)) {
     // One settings file's originals at a time: the core has other work to do in between.
     await new Promise((next) => setImmediate(next));
@@ -594,7 +596,7 @@ export async function dropBackupsOfRemovedAccounts(dataDir: string): Promise<voi
     if (!isPlainDirBelow(dataDir, dir)) continue;
     const saved = backupTimes(dir).map((time) => path.join(dir, `${time}.json`)).map((file) => ({ file, backup: readBackup(file, hash) }));
     const known = saved.flatMap(({ backup }) => (backup ? [backup] : []));
-    const left = known.some(({ target, path: of }) => "folder" in target || ids.has(target.harnessId) || inUse.has(folderKey(path.dirname(of))));
+    const left = known.some(({ target, path: of }) => "folder" in target || ids.has(target.harnessId) || inUse.has(folderKeyOf(path.dirname(of))));
     if (known.length === 0 || left) continue;
     for (const { file } of saved) {
       try {

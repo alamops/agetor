@@ -50,7 +50,7 @@ import { isPlainDirBelow, readTextNoFollow } from "../no-follow.ts";
 import { taskDirLexists } from "../task-dir-fs.ts";
 import { isRepository } from "../claude-trust.ts";
 import { makeConfigRead } from "./config-read.ts";
-import { withSettingsPathLock } from "./settings-files.ts";
+import { folderKeyOf, withSettingsPathLock } from "./settings-files.ts";
 import type { WatchedCli } from "./claude-cli.ts";
 import type { CliFolders, ConfigRead } from "./types.ts";
 
@@ -93,6 +93,12 @@ export interface ServerKey {
 
 /** The folder of the account's `.claude.json`, which holds its servers. */
 export const serversHomeOf = (harness: Parameters<typeof claudeJsonDirFor>[0]): string => path.resolve(claudeJsonDirFor(harness));
+
+/**
+ * Whether two `home`s ({@link serversHomeOf}) are one folder: by real path, and without case where folders are case-blind, as the
+ * settings backups compare folders. Two spellings of one folder are one set of servers.
+ */
+export const sameServersHome = (a: string, b: string): boolean => a === b || folderKeyOf(a) === folderKeyOf(b);
 
 /** One edit under way. `cwd`: the folder the commands ran in, null for `user`. */
 export interface ServerEditRecord {
@@ -563,7 +569,7 @@ function readRecord(file: string, full: boolean): Seen<Outline> {
  * An account is the folder it keeps its servers in, where the file says it.
  */
 const keyOf = (r: Outline): string => {
-  const account = r.home ?? r.harnessId;
+  const account = r.home === undefined ? r.harnessId : folderKeyOf(r.home);
   return JSON.stringify(r.scope === "project" ? ["project", r.cwd, r.name] : [account, r.scope, r.scope === "user" ? null : (r.repo ?? r.cwd), r.name]);
 };
 
@@ -617,6 +623,11 @@ export interface RecoverDeps extends WaitDeps {
   dataDir: string;
   cli: WatchedCli & CliFolders;
   getHarness(id: string): Promise<Harness | null | undefined>;
+  /**
+   * Every account (`harnesses.list()`): an edit of an account that no longer exists is put back through another Claude account that
+   * keeps its servers in the same folder. Required: leaving it out would drop such a copy as nobody's (R7-N3).
+   */
+  accounts: () => Promise<readonly Harness[]>;
   /** The put back writes the account's configuration, as an edit does, under its lock: `withAccountConfigLock` unless a test gives one. */
   lockAccount?: <T>(harnessId: string, work: () => Promise<T>) => Promise<T>;
   /** Something was put back on this account: its sessions and the manager are told. */
@@ -634,10 +645,12 @@ export interface RecoverDeps extends WaitDeps {
  * What changes of servers left behind (`LeftoverEdit.kind`): of the files with an entry one per server, its newest. A user's server of these accounts; a
  * local one of these accounts and of one of these repositories (`repos`, keys Claude files a repository's servers under) or
  * folders, and one whose repository could not be told in any folder (`ranIn`): no other list would show it; a repository's own of
- * one of these folders, whichever account's edit left it. Not a change this process still has under way: between its remove and
- * its add the name is missing on purpose. A file that cannot be read now is left out: a later look shows it.
+ * one of these folders, whichever account's edit left it. A user's or local server is of an account when that account wrote it, or
+ * keeps its servers in the folder it was written in (`ShownAccount.home`), whether or not the account that wrote it still exists:
+ * two accounts on one folder have one set of servers (R4-S16, R7-S1). Not a change this process still has under way: between its
+ * remove and its add the name is missing on purpose. A file that cannot be read now is left out: a later look shows it.
  */
-export function leftoverServerEdits(dataDir: string, harnessIds: readonly string[], folders: readonly string[], repos: readonly string[] = []): LeftoverEdit[] {
+export function leftoverServerEdits(dataDir: string, accounts: readonly ShownAccount[], folders: readonly string[], repos: readonly string[] = []): LeftoverEdit[] {
   let all: Seen<Envelope>[];
   try {
     all = readAll(dataDir, false);
@@ -645,18 +658,26 @@ export function leftoverServerEdits(dataDir: string, harnessIds: readonly string
     return [];
   }
   const newest = newestOf(all, (r) => r.holds === "entry");
+  const ofShown = (r: Envelope): boolean =>
+    accounts.some((a) => a.id === r.harnessId || (a.home !== null && r.home !== undefined && sameServersHome(a.home, r.home)));
   return all.flatMap(({ file, record: r }) => {
     if (!r || (r.holds === "entry" && newest.get(keyOf(r)) !== file) || underWay.has(file)) return [];
     const here = r.scope === "project"
       ? r.cwd !== null && folders.includes(r.cwd)
-      : harnessIds.includes(r.harnessId) && (r.scope === "user" || [...folders, ...repos].includes(r.repo!) || folders.includes(r.cwd!));
-    const anywhere = !here && r.scope === "local" && r.repo === null && r.holds === "entry" && folders.length > 0 && harnessIds.includes(r.harnessId);
+      : ofShown(r) && (r.scope === "user" || [...folders, ...repos].includes(r.repo!) || folders.includes(r.cwd!));
+    const anywhere = !here && r.scope === "local" && r.repo === null && r.holds === "entry" && folders.length > 0 && ofShown(r);
     if (!here && !anywhere) return [];
     return [{
       kind: r.holds === "command" ? "command" : r.ended ? "taken-over" : "edit", harnessId: r.harnessId, scope: r.scope, name: r.name, file,
       ...(r.home === undefined ? {} : { home: r.home }), ...(anywhere ? { ranIn: r.cwd! } : {}),
     }];
   });
+}
+
+/** An account a window shows servers of. `home`: where it keeps them ({@link serversHomeOf}); null lists only what it wrote itself. */
+export interface ShownAccount {
+  id: string;
+  home: string | null;
 }
 
 /**
@@ -668,7 +689,7 @@ function sameServer(r: Envelope, a: ServerKey): boolean {
   if (r.scope !== a.scope || r.name !== a.name) return false;
   const cwd = a.cwd ?? null;
   if (r.scope === "project") return r.cwd === cwd;
-  if (r.harnessId !== a.harnessId && (r.home === undefined || r.home !== a.home)) return false;
+  if (r.harnessId !== a.harnessId && (r.home === undefined || a.home === undefined || !sameServersHome(r.home, a.home))) return false;
   return r.scope === "user" || (r.repo !== null && r.repo === repoKeyOf("local", cwd, a.repo)) || r.cwd === cwd;
 }
 
@@ -745,19 +766,31 @@ export function dropServerEdits(dataDir: string, a: ServerKey, o: { repoUnknown?
 
 /**
  * The account was removed from Agetor: nothing would put its servers back any more (its own folder stays as it was, Agetor no
- * longer runs it), and their secrets do not wait for a start. Only a file whose command may still run stays until that one has
- * ended, or for the next start, which drops it then. A repository's own server is the folder's, so its copy stays for the next
- * start, which puts it back with another Claude account. A put back or an edit of the account that is under way may write its file
- * again, so they are looked at once more when it has let go of the account's lock. Never throws.
+ * longer runs it), so the copies only it had go now, secrets included. Only a file whose command may still run stays until that
+ * one has ended, or for the next start, which drops it then. Three kinds wait for the next start instead, secrets included: a
+ * repository's own server's copy, which is the folder's and goes back with another Claude account; one of a folder another account
+ * keeps its servers in (`others`, see `dropEditsOf`), which goes back through that account; and one such copy kept earlier for an
+ * account removed since, which this removal leaves as another account's (`dropEditsOf` looks at the removed account's own files
+ * alone), and which that start drops when no account keeps its servers in that folder any more (R7-N1). A put back or an edit of
+ * the account that is under way may write its file again, so they are looked at once more when it has let go of the account's
+ * lock. Never throws.
  */
-export function dropHarnessServerEdits(dataDir: string, harnessId: string, over: Omit<JournalDeps, "dataDir"> & Pick<RecoverDeps, "lockAccount"> = {}): void {
-  const { lockAccount = withAccountConfigLock, ...rest } = over;
+export function dropHarnessServerEdits(
+  dataDir: string, harnessId: string,
+  over: Omit<JournalDeps, "dataDir"> & Pick<RecoverDeps, "lockAccount"> & { others: readonly string[] | null },
+): void {
+  const { lockAccount = withAccountConfigLock, others, ...rest } = over;
   const deps: JournalDeps = { dataDir, ...rest };
-  dropEditsOf(deps, harnessId);
-  void lockAccount(harnessId, async () => dropEditsOf(deps, harnessId)).catch(() => undefined);
+  dropEditsOf(deps, harnessId, others);
+  void lockAccount(harnessId, async () => dropEditsOf(deps, harnessId, others)).catch(() => undefined);
 }
 
-function dropEditsOf(deps: JournalDeps, harnessId: string): void {
+/**
+ * `others`: where the remaining Claude accounts keep their servers ({@link serversHomeOf}); null when that could not be told. An
+ * account's user or local copy of a folder another account still uses is that one's too: it stays for the next start, which puts
+ * it back through that account (R4-S16's rule, R6-S4). Not knowing keeps every copy that names its folder.
+ */
+function dropEditsOf(deps: JournalDeps, harnessId: string, others: readonly string[] | null): void {
   let all: Seen<Envelope>[];
   try {
     all = readAll(deps.dataDir, false);
@@ -767,6 +800,8 @@ function dropEditsOf(deps: JournalDeps, harnessId: string): void {
   }
   for (const { file, id, record } of all) {
     if (record?.harnessId !== harnessId || record.scope === "project" || underWay.has(file)) continue;
+    const { home } = record;
+    if (home !== undefined && (others === null || others.some((h) => sameServersHome(h, home)))) continue;
     const spawnMs = spawnLeftMs(spawningOf({ file, record }), deps);
     if (record.commands.length === 0 && spawnMs === 0) {
       drop(file);
@@ -863,8 +898,25 @@ async function recoverOne(
   if (!(await commandsOver(deps, record, file, log))) return false;
   let restored = false;
   let dropped = false;
-  // A repository's own server belongs to no account: another Claude account can put it back.
-  const harness = (await deps.getHarness(record.harnessId)) ?? (record.scope === "project" ? await deps.getHarness("claude-code") : null);
+  // A repository's own server belongs to no account: another Claude account can put it back. So can an account that keeps its
+  // servers in the folder of the one that went (R6-S4): they are its servers too.
+  const sharing = async (home: string): Promise<Harness | null | "unknown"> => {
+    try {
+      const all = await deps.accounts();
+      return all.find((h) => h.kind === "claude-code" && h.id !== record.harnessId && sameServersHome(serversHomeOf(h), home)) ?? null;
+    } catch {
+      return "unknown";
+    }
+  };
+  let harness = (await deps.getHarness(record.harnessId)) ?? (record.scope === "project" ? await deps.getHarness("claude-code") : null);
+  if (!harness && record.home !== undefined) {
+    const other = await sharing(record.home);
+    if (other === "unknown") {
+      log(`[agetor:claude-ext] the account of an edit of "${record.name}" that stopped half way no longer exists, and the accounts that may share its folder could not be listed; its old entry stays in ${file}`);
+      return false;
+    }
+    harness = other;
+  }
   if (!harness) {
     // Agetor no longer runs that account: nothing would put the entry back into its configuration.
     if (!stillSame(file, id)) return false;
@@ -872,7 +924,7 @@ async function recoverOne(
     drop(file);
     return true;
   }
-  if (record.home !== undefined && record.home !== serversHomeOf(harness)) {
+  if (record.home !== undefined && !sameServersHome(record.home, serversHomeOf(harness))) {
     // What is missing there is missing there: in the folder the account has now, the entry would be a server nobody added.
     log(`[agetor:claude-ext] the account of an edit of "${record.name}" that stopped half way keeps its servers in another folder now; its old entry stays in ${file}`);
     return false;

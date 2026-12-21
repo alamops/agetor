@@ -569,3 +569,48 @@ test("E2.8 a stacked account says on which account changes are made, and that is
   await expect(account.getByTestId(`claude-ext-account-stack-${CLAUDE}`)).toContainText("Changes are made here");
   await expect(account.getByTestId("claude-ext-account-stack-backup")).toContainText("This account");
 });
+
+/* ── E2.9 ───────────────────────────────────────────────────────────────── */
+
+test("E2.9 a change made in a backup's window leaves the backup's own hand-edited rules as they are, and its notice says so", async ({ page, request, freshBackend: backend }) => {
+  // Design B (docs/plans/claude-mcp-plugins-parity.md §11.9): a change made through the manager never replaces a backup's own entry
+  // of a merged file. The window, the route, the copy and the files, together.
+  backend.claude.editClaudeJson((json) => (json.oauthAccount = { emailAddress: "first@example.invalid" }));
+  writeFileSync(path.join(backend.claude.configDir, "settings.json"), `${JSON.stringify({ permissions: { allow: ["Read"] } }, null, 2)}\n`);
+  const home = backend.claude.addAccount("backup");
+  const made = await request.post(`${backend.apiBase}/harnesses`, { headers: bearerHeaders(backend), data: { id: "backup", kind: CLAUDE, label: "Backup account", home } });
+  expect(made.ok(), `POST /harnesses -> ${made.status()}: ${await made.text()}`).toBeTruthy();
+  await createStackViaApi(backend, "Pair", CLAUDE, [CLAUDE, "backup"], "full");
+  // The stack's own copy has run: the backup holds the stack's rules, and only those.
+  expect(settingsOf(backend, home)).toEqual({ permissions: { allow: ["Read"] } });
+  // Then the backup's user adds a rule of their own by hand.
+  const own = { permissions: { allow: ["Read", "Bash(own *)"] } };
+  writeFileSync(path.join(home, "settings.json"), `${JSON.stringify(own, null, 2)}\n`);
+
+  const manager = await openAccount(page, backend, "Backup account");
+  await expect(manager.getByTestId("claude-ext-scope-stack")).toHaveText("Changes are made on Claude Code and copied to the others.", { timeout: EXT_TIMEOUT });
+  const tab = await openManagerTab(page, "permissions");
+  const rule = (text: string) => tab.locator(`[data-testid="claude-ext-permissions-rule"][data-rule=${JSON.stringify(text)}]`);
+  await expect(rule("Bash(own *)")).toHaveAttribute("data-source", "own", { timeout: EXT_TIMEOUT });
+
+  await tab.getByTestId("claude-ext-permissions-add-rule").click();
+  await tab.getByTestId("claude-ext-permissions-rule-text").fill("Bash(ls *)");
+  const answered = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/claude-ext/rules", { timeout: EXT_TIMEOUT });
+  await tab.getByTestId("claude-ext-permissions-rule-form-submit").click();
+  // Nothing is asked: the copy replaces nothing of the backup's own. The notice says where the rule went, and what the backup kept.
+  const notice = toastWith(page, "Rule added");
+  await expect(notice.locator("[data-description]")).toHaveText("Saved on Claude Code. Backup account kept its own permissions: the copy left it as it was.", { timeout: EXT_TIMEOUT });
+  // Before design B the window asked "This also replaces settings on Backup account" here, and its Replace wrote the stack's list.
+  await expect(page.getByTestId("claude-ext-replace-question")).toHaveCount(0);
+  const answer = await answered;
+  expect(answer.ok(), `POST /claude-ext/rules -> ${answer.status()}`).toBeTruthy();
+  expect(await answer.json()).toMatchObject({
+    changed: true, writeAccount: CLAUDE, mirrored: false, kept: [{ harnessId: "backup", label: "Backup account", kind: "setting", text: "permissions" }],
+  });
+
+  // The list shows the rule on the first account, and the backup's own one still there.
+  await expect(rule("Bash(ls *)")).toHaveAttribute("data-source", "user", { timeout: EXT_TIMEOUT });
+  await expect(rule("Bash(own *)")).toHaveAttribute("data-source", "own");
+  expect(settingsOf(backend)).toEqual({ permissions: { allow: ["Read", "Bash(ls *)"] } });
+  expect(settingsOf(backend, home)).toEqual(own);
+});

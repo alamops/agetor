@@ -440,19 +440,22 @@ export function makePropagate(deps: PropagateDeps): Propagate {
   // -- changes ----------------------------------------------------------------------
 
   /**
-   * Whether the account has the switch stored as the change says. Only one that has is told to switch a server on: a session
-   * that switches it stores it on its own account, which would then hold what the copy of the stack did not give it. Off is the
-   * side that starts nothing, and goes to every account of the stack.
+   * Whether the account has the switch stored as the change says, on or off. Only one that has is told to switch: a session that
+   * switches it stores it on its own account, which would then hold what the copy of the stack did not give it. A backup that
+   * kept its own opposite switch, or whose file cannot be read, keeps its session as it is.
    */
   async function holdsSwitch(harnessId: string, change: Extract<ExtChange, { kind: "toggle" }>): Promise<boolean> {
-    if (!change.enabled) return true;
     const harness = await deps.getHarness(harnessId);
-    return harness ? (storedOn(await readAccountJson(harness).catch(() => null), change.key, change.name) ?? false) : false;
+    if (!harness) return false;
+    const stored = storedOn(await readAccountJson(harness).catch(() => null), change.key, change.name);
+    // Its running sessions keep the server as it was until they start again, from the file the copy wrote.
+    if (stored === null) console.warn("[agetor:claude-ext] a server switch did not reach the running sessions of a stack account: its .claude.json could not be read");
+    return stored === change.enabled;
   }
 
   /**
    * A config, skill or switch change made on a stack is the whole stack's; a sign-in belongs to one account, an approval to a
-   * file. A switch on reaches the other accounts that hold it. A change of one account's own file is that account's alone.
+   * file. A switch, on or off, reaches the other accounts that hold it so. A change of one account's own file is that account's alone.
    */
   async function accountsOf(harnessId: string, change: ExtChange): Promise<{ own: string; harnessIds: string[] | null }> {
     let own = harnessId;

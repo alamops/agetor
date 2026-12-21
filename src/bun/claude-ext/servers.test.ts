@@ -40,6 +40,8 @@ mkdirSync(process.env.HOME, { recursive: true });
 
 const { makeServers, MCP_SIGN_IN_MS } = await import("./servers.ts");
 const { leftoverServerEdits, openServerEdit, recoverServerEdits, SERVER_EDITS_DIR } = await import("./server-edit-journal.ts");
+/** Accounts a window shows by id alone: it lists only what they wrote (`ShownAccount.home` null). */
+const byId = (...ids: string[]) => ids.map((id) => ({ id, home: null }));
 /** Every server-edit file on disk, whatever the list makes of it. */
 const journalFiles = (dataDir: string): string[] => {
   try {
@@ -861,7 +863,7 @@ describe("edit", () => {
   });
 
   test("the old entry is kept in the data folder while it is replaced, and goes once the new one is stored", async () => {
-    const files = (): string[] => leftoverServerEdits(w.dataDir, ["a"], []).map((l) => l.file);
+    const files = (): string[] => leftoverServerEdits(w.dataDir, byId("a"), []).map((l) => l.file);
     let during: string[] = [];
     let leftDuring: string[] = ["not looked at"];
     w.cliFail = (r) => {
@@ -974,14 +976,14 @@ describe("edit", () => {
     w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: UNSEEN, done: true, unknown: true } : undefined);
     await servers.edit(TASK, "acme", { definition: MOVED, scope: "user" });
     expect(stored("acme")).toMatchObject(MOVED);
-    expect(leftoverServerEdits(w.dataDir, ["a"], [])).toEqual([]);
+    expect(leftoverServerEdits(w.dataDir, byId("a"), [])).toEqual([]);
   });
 
   test("a remove that ended unseen with the entry still there may still take it away: the old entry's file stays, sessions are told, and the person checks first", async () => {
     w.cliFail = (r) => (r.args[1] === "remove" ? { exitCode: -1, message: "The task was closed before Claude Code had finished, so it was stopped.", unknown: true } : undefined);
     const err = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
     expect(err.message).toBe(`The task was closed before Claude Code had finished, so it was stopped. ${CHECK_FIRST}`);
-    const files = leftoverServerEdits(w.dataDir, ["a"], []);
+    const files = leftoverServerEdits(w.dataDir, byId("a"), []);
     expect(files).toHaveLength(1);
     expect(stored("acme")).toEqual(ACME);
     // No add after it: Claude refuses a name that exists (F31).
@@ -1017,7 +1019,7 @@ describe("edit", () => {
     await servers.remove(TASK, "acme", "user");
     expect(stored("acme")).toBeUndefined();
     expect(journalFiles(w.dataDir)).toEqual([]);
-    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, config: w.deps().config, table: fakeTable(), log: () => {} });
+    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, accounts: async () => [...w.accounts.values()].map((a) => a.harness), config: w.deps().config, table: fakeTable(), log: () => {} });
     expect(stored("acme")).toBeUndefined();
 
     await servers.add(TASK, { definition: ACME, name: "acme" });
@@ -1040,7 +1042,7 @@ describe("edit", () => {
     expect([w.runs.length, w.changes.length]).toEqual([runs, 1]);
     expect(journalFiles(w.dataDir)).toEqual([]);
     expect(named((await servers.list(TASK)).servers, "acme")).toEqual([]);
-    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, config: w.deps().config, table: fakeTable(), log: () => {} });
+    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, accounts: async () => [...w.accounts.values()].map((a) => a.harness), config: w.deps().config, table: fakeTable(), log: () => {} });
     expect(stored("acme")).toBeUndefined();
     // Nothing left of it at all.
     await refused(servers.remove(TASK, "acme", "user"), "not-found");
@@ -1080,7 +1082,7 @@ describe("edit", () => {
     expect(err.message).not.toContain("so it is removed");
     expect(err.message).toContain("What is stored for it now is not known.");
     expect(err.message).toContain(CHECK_FIRST);
-    expect(leftoverServerEdits(w.dataDir, ["a"], [])).toHaveLength(1);
+    expect(leftoverServerEdits(w.dataDir, byId("a"), [])).toHaveLength(1);
     expect(w.changes.map((c) => c.change)).toEqual([{ kind: "config", reconnect: ["acme"] }]);
   });
 
@@ -1089,7 +1091,7 @@ describe("edit", () => {
     const err = await refused(servers.edit(TASK, "acme", { definition: MOVED, scope: "user" }), "ext-claude-failed");
     expect(err.message).toContain("put back as it was");
     expect(stored("acme")).toEqual(ACME);
-    expect(leftoverServerEdits(w.dataDir, ["a"], [])).toEqual([]);
+    expect(leftoverServerEdits(w.dataDir, byId("a"), [])).toEqual([]);
     expect(w.changes).toEqual([]);
   });
 
@@ -1282,6 +1284,68 @@ describe("an edit's file", () => {
     expect(journalFiles(w.dataDir)).toEqual([]);
   });
 
+  /** What an edit of the user server `acme` through `harnessId`, an account that kept its servers in `home`, left behind. */
+  const leftBy = async (harnessId: string, home: string): Promise<void> => {
+    (await openServerEdit({ dataDir: w.dataDir }, { harnessId, scope: "user", cwd: undefined, name: "acme", home, old: ACME as unknown as Record<string, unknown> })).left();
+  };
+
+  test("R7-S1a: a removed account's copy kept for the account in its folder is listed in that one's window, and its Remove there drops it for good", async () => {
+    await leftBy("gone", path.join(ROOT, "a"));
+    const row = one((await servers.list(TASK)).servers, "acme");
+    expect(row).toMatchObject({ status: "failed", source: "user", actions: ["remove"] });
+    expect(row.error).toContain("tries to put it back");
+    expect(row.own).toBeUndefined();
+    expect(await servers.remove(TASK, "acme", "user", row.own === true)).toEqual({ ok: true, waiting: 0, held: false });
+    expect(journalFiles(w.dataDir)).toEqual([]);
+    await recoverServerEdits({ dataDir: w.dataDir, cli: { ...w.deps().cli, closeFolder: async () => {} }, getHarness: w.deps().getHarness, accounts: async () => [w.accounts.get("a")!.harness], config: w.deps().config, table: fakeTable(), log: () => {} });
+    expect([w.runs, w.accounts.get("a")!.user]).toEqual([[], {}]);
+  });
+
+  test("R7-S1c: on a stack's backup, a copy in the first account's folder is removed through the first account, one in the backup's through the backup", async () => {
+    w.first = "first";
+    await leftBy("gone", path.join(ROOT, "first"));
+    const firsts = one((await servers.list(TASK)).servers, "acme");
+    expect(firsts.own).toBeUndefined();
+    expect(await servers.remove(TASK, "acme", "user", firsts.own === true)).toMatchObject({ ok: true });
+    expect(journalFiles(w.dataDir)).toEqual([]);
+    await leftBy("gone", path.join(ROOT, "a"));
+    const backups = one((await servers.list(TASK)).servers, "acme");
+    expect(backups.own).toBe(true);
+    expect(await servers.remove(TASK, "acme", "user", backups.own === true)).toMatchObject({ ok: true });
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("R7-S1c: a repository's server left by another account's edit is no account's own: its Remove is not refused", async () => {
+    (await openServerEdit({ dataDir: w.dataDir }, { harnessId: "first", scope: "project", cwd: TREE, name: "acme", old: ACME as unknown as Record<string, unknown> })).left();
+    const row = one((await servers.list(TASK)).servers, "acme");
+    expect(row).toMatchObject({ status: "failed", source: "project", actions: ["remove"] });
+    expect(row.own).toBeUndefined();
+    expect(await servers.remove(TASK, "acme", "project", row.own === true)).toMatchObject({ ok: true });
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("R7-S1d: a copy in this account's folder by an account that keeps its servers elsewhere now is listed as one nothing puts back", async () => {
+    await leftBy("first", path.join(ROOT, "a"));
+    const row = one((await servers.list(TASK)).servers, "acme");
+    expect(row.error).toContain("keeps its servers in another folder now");
+    expect(row.error).not.toContain("tries to put it back");
+    expect(row.own).toBeUndefined();
+    await servers.remove(TASK, "acme", "user", row.own === true);
+    expect(journalFiles(w.dataDir)).toEqual([]);
+  });
+
+  test("R7-S1d: when the account that wrote a copy in this account's folder cannot be looked up, the row is listed as a start would treat it", async () => {
+    await leftBy("first", path.join(ROOT, "a"));
+    const deps = w.deps();
+    servers = makeServers({ ...deps, getHarness: async (id) => {
+      if (id === "first") throw new Error("the database worker restarts");
+      return deps.getHarness(id);
+    } });
+    const row = one((await servers.list(TASK)).servers, "acme");
+    expect(row).toMatchObject({ status: "failed", source: "user", actions: ["remove"] });
+    expect(row.error).toContain("tries to put it back");
+  });
+
   const W1 = TREE;
   const W2 = "/work/tree-2";
   /** An edit of the local server `mine` in this worktree, whose remove ended unseen: its file is left. */
@@ -1355,6 +1419,7 @@ describe("a repository's server belongs to the folder, whichever account changes
     const order: string[] = [];
     const recovery = recoverServerEdits({
       dataDir: w.dataDir,
+      accounts: async () => [...w.accounts.values()].map((a) => a.harness),
       cli: { ...base.cli, closeFolder: async () => {}, run: async (harness, a) => {
         order.push("put back starts");
         await putBack.promise;
@@ -1553,6 +1618,7 @@ describe("an edit whose command outlives its core", () => {
   const recover = (table: ProcessTable) =>
     recoverServerEdits({
       dataDir: w.dataDir,
+      accounts: async () => [...w.accounts.values()].map((a) => a.harness),
       cli: { ...w.deps().cli, closeFolder: async () => {} },
       getHarness: w.deps().getHarness,
       config: w.deps().config,
@@ -2921,7 +2987,7 @@ describe.skipIf(process.platform === "win32")("an edit that stops between its co
     const logged: string[] = [];
     /** The next start of a core, with the writer of the file gone or, with `alive`, still there. */
     const restart = (alive = false) =>
-      recoverServerEdits({ dataDir: w.dataDir, cli: real, getHarness: deps.getHarness, config: makeConfigRead(), table: alive ? w.table : fakeGone(), log: (l) => logged.push(l) });
+      recoverServerEdits({ dataDir: w.dataDir, cli: real, getHarness: deps.getHarness, accounts: async () => [...w.accounts.values()].map((a) => a.harness), config: makeConfigRead(), table: alive ? w.table : fakeGone(), log: (l) => logged.push(l) });
     const argv = (): string => JSON.stringify(readStubCommands(home).map((c) => c.argv));
     return { stored, commands, files, restart, logged, argv };
   }
