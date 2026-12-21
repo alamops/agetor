@@ -1249,6 +1249,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.300");
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S5: for the launch hold, a failed probe under another environment does not get the version the old one reported", async () => {
+    // The shim picks the program by a variable: the file is the same one, and what it runs is not.
+    const bin = path.join(dir, "env-shim");
+    writeFileSync(bin, `#!/bin/sh\n[ "$PICK" = new ] || exit 1\necho 2.1.352\n`, { mode: 0o755 });
+    const harness = opencodeHarness(bin, "env-shim");
+    const with_ = (PICK: string) => ({ ...harness, env: { ...harness.env, PICK } });
+    expect(await cachedCliVersionOfThisBinary(with_("new"))).toBe("2.1.352");
+    expect(await cachedCliVersionOfThisBinary(with_("old"))).toBeNull();
+    // The polls' fallback stays: a v1 OpenCode must not read as unknown.
+    expect(await cachedCliVersion(with_("old"))).toBe("2.1.352");
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("probes OpenCode with OPENCODE_DISABLE_AUTOUPDATE=1 unless the harness env sets it", async () => {
     const bin = path.join(dir, "env-echo");
     writeFileSync(bin, `#!/bin/sh\necho "v-$OPENCODE_DISABLE_AUTOUPDATE"\n`, { mode: 0o755 });

@@ -2120,6 +2120,25 @@ describe("claude: the folders a session loads skills and commands from (R2-S11)"
     expect(outside).not.toContain("/in-home");
   });
 
+  test("S23: the home folder is known by its real path, and without case where folders are case-blind", async () => {
+    const base = realpathSync.native(mkdtempSync(path.join(tmpRoot, "home-link-")));
+    const home = path.join(base, "home");
+    const proj = path.join(home, "proj");
+    mkdirSync(proj, { recursive: true });
+    skill(home, "in-home", "x");
+    skill(proj, "in-proj", "x");
+    const link = path.join(base, "link");
+    symlinkSync(home, link);
+    const names = async (workdir: string, HOME: string) =>
+      (await listClaudeProjectEntries({ workdir, harnessEnv: { HOME } })).map((e) => e.name);
+    expect(await names(proj, link)).toEqual(["in-proj"]);
+    // A folder spelled through the same link still ends at the home folder as it is spelled.
+    expect(await names(path.join(link, "proj"), link)).toEqual(["in-proj"]);
+    expect(claudeSkillFolders("/h/p", null, ["/l", "/h"])).toEqual(["/h/p"]);
+    const blind = process.platform === "darwin" || process.platform === "win32";
+    expect(claudeSkillFolders("/H/p", null, "/h")).toEqual(blind ? ["/H/p"] : ["/H/p", "/H", "/"]);
+  });
+
   test("every entry with where it is, in Claude's order: skills nearest first, then commands nearest first", async () => {
     const { repo, pkg, home } = layout();
     writeCmd(path.join(pkg, ".claude", "commands", "ns"), "deeper.md", "nested");

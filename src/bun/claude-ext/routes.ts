@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { stripControls, cutTo } from "../../shared/terminal-text.ts";
+import { cutTo, escapeControlChars, stripControls } from "../../shared/terminal-text.ts";
 import {
   ACCEPT_REPLACE_PARAM,
   isExtPending,
@@ -61,6 +61,8 @@ export interface ClaudeExtRoutesDeps {
   headers(req: Request): Record<string, string>;
   now?: () => number;
   budgetMs?: number;
+  /** Tests only: when each account's duplicates were last asked for. */
+  censusAskedAt?: Map<string, number>;
 }
 
 /* ── The table ──────────────────────────────────────────────────────────── */
@@ -281,7 +283,12 @@ function makeTable(deps: ClaudeExtRoutesDeps, refreshOldCensus: (ext: Services, 
       run: async ({ ext, harnessId, body }) => {
         const account = ext.accountsOfBackup(body.backupId)[0] ?? harnessId;
         const copy = await ext.settings.undo(body.backupId);
-        await ext.propagate.afterChange(account, { kind: "settings" });
+        try {
+          await ext.propagate.afterChange(account, { kind: "settings" });
+        } catch (err) {
+          // The file is put back: saying it failed would be wrong. Claude reads its settings by itself.
+          console.warn(`[agetor:claude-ext] an undo is stored, but the app was not told: ${nameOf(err)}`);
+        }
         return answerWithCopy(copy);
       },
     },
@@ -373,14 +380,19 @@ function failureOf(route: string, err: unknown, secrets: readonly string[]): Fai
   return { status: 500, body: { error: "Something went wrong in Agetor. Try again." } as ExtErrorBody };
 }
 
+const shownCommand = (command: string): string => command.split("\n").map((line) => escapeControlChars(line)).join("\n");
+
 /**
  * What an error carries beside its message, as it may be shown. What another account of a stack holds is the user's own text
  * (a rule, a hook's command, a folder): it is scrubbed and cut like any other text from a settings file. The `accept` token is
- * only ids.
+ * only ids. A command that is to be confirmed is the marketplace's text, shown whole so that it can be judged: only what would
+ * not show, or would show as something else, is written as an escape. What runs is what `claude` has under the hash.
  */
 function extrasOf(err: ExtError, secrets: readonly string[]): object {
   const extra: unknown = err.extra;
-  if (err.code !== "ext-stack-replaces" || !isObject(extra)) return isObject(extra) ? extra : {};
+  if (!isObject(extra)) return {};
+  if (err.code === "ext-confirm-command") return typeof extra.command === "string" ? { ...extra, command: shownCommand(extra.command) } : extra;
+  if (err.code !== "ext-stack-replaces") return extra;
   const replaces = Array.isArray(extra.replaces) ? extra.replaces : [];
   return {
     ...extra,
@@ -418,11 +430,13 @@ export function makeClaudeExtRoutes(deps: ClaudeExtRoutesDeps): ClaudeExtRouter 
   const jobs = new Map<string, Job>();
   /** The reads under way that others may share: callers of one Git authority, as what git could read differs between them. */
   const shared = new Map<string, Promise<unknown>>();
-  const censusAskedAt = new Map<string, number>();
+  const censusAskedAt = deps.censusAskedAt ?? new Map<string, number>();
 
   const table = makeTable(deps, (ext, { context, censusAt }) => {
     if (censusAt === null || now() - censusAt < CENSUS_OLD_MS) return;
-    if (now() - (censusAskedAt.get(context.harnessId) ?? -Infinity) < CENSUS_RETRY_MS) return;
+    // One that is over says nothing any more, and its account may be gone.
+    for (const [id, at] of censusAskedAt) if (now() - at >= CENSUS_RETRY_MS) censusAskedAt.delete(id);
+    if (censusAskedAt.has(context.harnessId)) return;
     censusAskedAt.set(context.harnessId, now());
     ext.census.scheduleRefresh(context.harnessId);
   });

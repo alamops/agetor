@@ -15,7 +15,7 @@ import {
   type DiscoveryReader,
   type DiscoverySelector,
 } from "./discovery-fs.ts";
-import { IS_WINDOWS } from "./platform.ts";
+import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import {
   emptyProjectTree,
   loadDiskProjectTree,
@@ -351,7 +351,7 @@ function isWithin(root: string, folder: string): boolean {
 
 const sameFolder = (a: string, b: string): boolean => {
   const [x, y] = [path.resolve(a), path.resolve(b)];
-  return IS_WINDOWS ? x.toLowerCase() === y.toLowerCase() : x === y;
+  return IS_MAC || IS_WINDOWS ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
 
 /**
@@ -363,13 +363,16 @@ const sameFolder = (a: string, b: string): boolean => {
  *
  * Of two skills, or two commands, of one name the nearest is the one `/name` runs, and a skill is taken before a command of the
  * same name wherever each is. `top` is the checkout's top level as git names it (null outside a repository), and `cwd` must be
- * spelled the same way (`claudeSessionFolder`); one that is not below `top` gives `top` alone. `home` is the session's home.
+ * spelled the same way (`claudeSessionFolder`); one that is not below `top` gives `top` alone. `home` is the session's home, in
+ * every spelling it may be met in (`claudeSessionHome`).
  */
-export function claudeSkillFolders(cwd: string, top: string | null, home: string): string[] {
+export function claudeSkillFolders(cwd: string, top: string | null, home: string | readonly string[]): string[] {
   const start = path.resolve(cwd);
-  if (top !== null && !isWithin(top, start)) return sameFolder(top, home) ? [] : [path.resolve(top)];
+  const homes = typeof home === "string" ? [home] : home;
+  const isHome = (dir: string): boolean => homes.some((h) => sameFolder(dir, h));
+  if (top !== null && !isWithin(top, start)) return isHome(top) ? [] : [path.resolve(top)];
   const out: string[] = [];
-  for (let dir = start; !sameFolder(dir, home); dir = path.dirname(dir)) {
+  for (let dir = start; !isHome(dir); dir = path.dirname(dir)) {
     out.push(dir);
     if ((top !== null && sameFolder(dir, top)) || path.dirname(dir) === dir) break;
   }
@@ -382,8 +385,15 @@ async function claudeSessionFolder(workdir: string, top: string | null): Promise
   return (await taskDirRealpath(workdir)) ?? workdir;
 }
 
-/** The home folder a spawned `claude` has: the harness env map's, else Agetor's. */
-const claudeSessionHome = (opts: { harnessEnv?: Record<string, string> | null }): string => opts.harnessEnv?.HOME || homedir();
+/**
+ * The home folder a spawned `claude` has: the harness env map's, else Agetor's. As it is spelled, and its real path: git names
+ * real folders, and a home folder can be reached through a link.
+ */
+async function claudeSessionHome(opts: { harnessEnv?: Record<string, string> | null }): Promise<string[]> {
+  const home = opts.harnessEnv?.HOME || homedir();
+  const real = await taskDirRealpath(home);
+  return real === null ? [home] : [home, real];
+}
 
 /** A project skill or command a Claude session loads, and where it is. */
 export interface ClaudeProjectEntry {
@@ -423,7 +433,7 @@ function claudeProjectEntriesOf(folders: readonly string[], trees: readonly Proj
  */
 export async function listClaudeProjectEntries(opts: { workdir: string; harnessEnv?: Record<string, string> | null }): Promise<ClaudeProjectEntry[]> {
   const top = await repoRoot(opts.workdir);
-  const folders = claudeSkillFolders(await claudeSessionFolder(opts.workdir, top), top, claudeSessionHome(opts));
+  const folders = claudeSkillFolders(await claudeSessionFolder(opts.workdir, top), top, await claudeSessionHome(opts));
   const reader = await discoveryFs().load(folders.flatMap(claudeFolderSelectors));
   return claudeProjectEntriesOf(folders, folders.map((f) => reader.tree(f)));
 }
@@ -782,7 +792,7 @@ async function prepareDiscovery(opts: DiscoveryOpts): Promise<DiscoveryData> {
   // the top level's too (`projectTree`).
   const claudeFolders = !isClaude || !workdir ? []
     : atRef ? [root!]
-    : claudeSkillFolders(await claudeSessionFolder(workdir, topLevel), topLevel, claudeSessionHome(opts));
+    : claudeSkillFolders(await claudeSessionFolder(workdir, topLevel), topLevel, await claudeSessionHome(opts));
   // The main checkout's local file is read for the session only where Claude keeps "Only me" there.
   const mainLocal = folders && folders.ownLocal !== null && folders.local !== null ? localSettingsPath(folders.local) : null;
   const selectors = [

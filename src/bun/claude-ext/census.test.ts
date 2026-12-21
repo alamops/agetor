@@ -47,6 +47,8 @@ function world(over: Partial<CensusDeps> = {}) {
     own: {} as Record<string, string>,
     strict: false,
     diskReads: 0,
+    /** The task each of those reads was made for. */
+    readFor: [] as (string | undefined)[],
     /** The reads before the connectors arrive. */
     early: 0,
     started: 0,
@@ -66,7 +68,7 @@ function world(over: Partial<CensusDeps> = {}) {
     ];
   };
   const deps: CensusDeps = {
-    config: { readPluginServersOnDisk: async (_h, cwd) => ((w.diskReads += 1), cwd === undefined ? w.plugins : [...w.plugins, ...w.repoPlugins]) },
+    config: { readPluginServersOnDisk: async (_h, cwd, taskId) => ((w.diskReads += 1), w.readFor.push(taskId), cwd === undefined ? w.plugins : [...w.plugins, ...w.repoPlugins]) },
     getHarness: async (id) => (w.gone ? null : ({ id, kind: "claude-code", label: "Test" } as Harness)),
     preferences,
     sessions: () => ({
@@ -270,7 +272,10 @@ describe("noteLiveStatus", () => {
     w.connectors = { "claude.ai Maps": "https://maps.invalid/mcp", "claude.ai Team": "https://team.invalid/mcp" };
     await w.census.run(w.id);
     w.repoPlugins = [plugin("team", "https://team.invalid/mcp")];
+    w.readFor.length = 0;
     expect(await w.census.noteLiveStatus(w.session, w.liveRows())).toBe(true);
+    // The task's folder is read as that task's, so its trust and its worktree are the ones that count (review 9, S21).
+    expect(new Set(w.readFor)).toEqual(new Set([w.session.taskId]));
     const after = await w.census.stored(w.id);
     expect(after?.hidden.map((h) => h.connector)).toEqual(["claude.ai Maps", "claude.ai Team"]);
     expect(after?.checkedAt).toBe(777);

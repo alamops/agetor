@@ -459,6 +459,25 @@ describe("switching a skill", () => {
     expect(await skills().setState(TASK, "mine", { state: "on", scope: "user" })).toMatchObject({ mirrored: true });
   });
 
+  test("S23: the account that became the stack's backup while the switch was made is answered for as a backup", async () => {
+    w.harnessId = "second";
+    w.stack = { writeAccount: "second", members: ["second", "first"], mirrorsSettings: true };
+    w.copies = true;
+    switches(settingsFile.user("first"), { mine: "off" });
+    switches(settingsFile.user("second"), { mine: "name-only", other: "off" });
+    // Reordered between the look at the stack and the edit, which is made on the first account as it is then.
+    const reorder = { get: async () => {
+      w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
+      throw new ExtError("ext-no-session", "no session");
+    }, live: () => [], turnOpen: () => false };
+    const done = await skills({ sessions: reorder }).setState(TASK, "mine", { state: "on", scope: "user" });
+    expect(done).toMatchObject({ changed: true, writeAccount: "first", mirrored: true });
+    expect(done.note).toBeUndefined();
+    expect([stored(settingsFile.user("first")), stored(settingsFile.user("second"))]).toEqual([undefined, { other: "off" }]);
+    await makeSettingsEdit({ accountWrite: plainAccountWrite, getHarness, dataDir: path.join(dir, "data") }).undo(done.backupId!);
+    expect([stored(settingsFile.user("first")), stored(settingsFile.user("second"))]).toEqual([{ mine: "off" }, { mine: "name-only", other: "off" }]);
+  });
+
   test("switched on in the repository while the backup's own file switches it off, the answer names that file", async () => {
     w.harnessId = "second";
     w.stack = { writeAccount: "first", members: ["first", "second"], mirrorsSettings: true };
@@ -918,6 +937,45 @@ describe("importing from a folder", () => {
     const shown = await skills().previewImport(ACCOUNT, { path: source });
     expect(shown.skills).toMatchObject([{ name: "my-skill", description: "x", folder: "" }]);
     expect(shown.files.map((f) => f.path)).toEqual(["SKILL.md"]);
+  });
+
+  test("S3: a git folder is left out in any letter case, at the top and inside a skill, and is not even read", async () => {
+    fillSource();
+    const token = "url = https://user:synthetic-token@example.test/r.git\n";
+    const hidden = [put(path.join(source, ".GIT", "config"), token), put(path.join(source, "good", ".Git", "config"), token)];
+    if (!WIN && process.getuid?.() !== 0) for (const f of hidden) chmodSync(f, 0o000);
+    const s = skills();
+    const shown = await s.previewImport(ACCOUNT, { path: source });
+    expect(shown.files.map((f) => f.path).filter((p) => /git/i.test(p))).toEqual([]);
+    await s.importPreviewed(ACCOUNT, { previewId: shown.previewId, scope: "user" });
+    expect(readdirSync(userSkill("good")).sort()).toEqual(["SKILL.md", "lib", "notes.txt", "run.sh"]);
+  });
+
+  test("S23: a preview is installed for the task or account it was shown for only, and stays there", async () => {
+    fillSource();
+    const s = skills();
+    const { previewId } = await s.previewImport(ACCOUNT, { path: source });
+    expect((await refusal(s.importPreviewed(TASK, { previewId, scope: "project" }))).code).toBe("not-found");
+    expect(existsSync(projectSkill("good"))).toBe(false);
+    expect((await s.importPreviewed(ACCOUNT, { previewId, scope: "user" })).names).toEqual(["good"]);
+  });
+
+  test.skipIf(WIN)("N5: a link among the leftovers of an import never gets the folder it leads to opened up", async () => {
+    fillSource();
+    const s = skills();
+    await s.previewImport(ACCOUNT, { path: source });
+    const outside = path.join(dir, "outside");
+    mkdirSync(outside);
+    chmodSync(outside, 0o755);
+    symlinkSync(outside, path.join(importsDir(), "leftover"));
+    // Nothing can be removed from it, so the removal falls back to opening up what it could not remove.
+    chmodSync(importsDir(), 0o500);
+    try {
+      await s.previewImport(TASK, { path: source });
+    } finally {
+      chmodSync(importsDir(), 0o700);
+    }
+    expect(statSync(outside).mode & 0o777).toBe(0o755);
   });
 
   test("a snapshot another program changed is not installed", async () => {

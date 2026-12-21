@@ -830,8 +830,8 @@ export async function taskDirOwners(dir: string): Promise<{ root: number; git: n
  * path below it, then the folders to copy. Answers `L <n>` when the n-th part of the path is a link, `X <n>` when the n-th
  * folder is there already, `O` when all are in place.
  *
- * Each step into the path is a `cd -P` from the folder before it, which must end below that folder: a link swapped in between
- * the check and the step leads nowhere. Everything after that is relative to the folder the shell stands in. The copies are
+ * Each step into the path is a `cd -P` from the folder before it, which must end in exactly the folder of that name in it: a link
+ * swapped in between the check and the step leads nowhere, also one to another folder of the project (`.git/hooks`). Everything after that is relative to the folder the shell stands in. The copies are
  * made one level down in the temp folder, where nothing looks for them, and `mv` (a rename) puts each in place whole: it
  * refuses a folder that is there by now. `chmod +rX` with no "who" gives what the umask allows, as for any new file.
  */
@@ -847,7 +847,7 @@ while [ "$i" -lt "$depth" ]; do
   if [ -L "./$1" ]; then echo "L $i"; exit 0; fi
   [ -d "./$1" ] || /bin/mkdir "./$1" || exit 11
   cd -P "./$1" || exit 10
-  case "$PWD" in "$at"/*) ;; *) echo "L $i"; exit 0 ;; esac
+  [ "$PWD" = "$at/$1" ] || { echo "L $i"; exit 0; }
   at=$PWD
   shift
   i=$((i + 1))
@@ -880,6 +880,9 @@ done
 /bin/rm -rf "./$tmp"
 echo O
 `;
+
+/** Tests only: the script, to swap a folder for a link between its check and its step. */
+export const COPY_TREE_SCRIPT_FOR_TESTS = COPY_TREE_SCRIPT;
 
 export type TaskDirCopyResult =
   | { kind: "ok" }

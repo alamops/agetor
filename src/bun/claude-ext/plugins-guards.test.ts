@@ -5,7 +5,7 @@
  * over a stand-in git and a store of the test's own.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExtContext } from "../../shared/claude-ext.ts";
@@ -150,19 +150,36 @@ describe("a task's worktree where git cannot say which repository it is in (R4-M
   });
 });
 
+test("an install whose record names no folder is not taken for one in Agetor's own working folder", async () => {
+  const w = worktreeWorld();
+  const record = { scope: "local", projectPath: "" };
+  await w.plugins.uninstall({ task: "t1" }, PLUGIN, { scope: "local" });
+  const real = process.cwd();
+  process.chdir(w.tree);
+  try {
+    expect(w.written[0]!.predict![INSTALLED]!({ plugins: { [PLUGIN]: [record] } })).toBeNull();
+  } finally {
+    process.chdir(real);
+  }
+});
+
 describe("a plugin's secret value on a backup account, after the wait for its lock", () => {
   const SECRET = "tok-abcd-1234";
   const NOT_IN_STACK = "This account was not seen in the stack any more, so its secret values were left as they are.";
 
   /** A stack of `first` and `backup`; the save is asked from the backup. `now`: the stack as `first`'s context says it after the wait. */
-  function stackWorld(now: () => Promise<ExtContext["stack"]>) {
+  function stackWorld(now: () => Promise<ExtContext["stack"]>, o: { reached?: string[]; backupHome?: (first: string) => string } = {}) {
     const [first, backup, other] = [accountOf("first"), accountOf("backup"), accountOf("other")];
+    if (o.backupHome) backup.home = o.backupHome(first.home!);
+    /** What a save answers instead of taking the values. */
+    let saveAnswer: CliAnswer | null = null;
     const accounts = [first, backup, other];
     const stack = { writeAccount: first.id, members: [first.id, backup.id], mirrorsSettings: true };
     const saved: [string, unknown][] = [];
     const cli: Pick<ClaudeCli, "run"> = {
       run: async (h: Harness, a: Run) => {
         if (a.args.includes("--values-stdin")) {
+          if (saveAnswer) return saveAnswer;
           saved.push([h.id, JSON.parse(a.stdin!)]);
           return ok({});
         }
@@ -170,7 +187,7 @@ describe("a plugin's secret value on a backup account, after the wait for its lo
         return ok({ schema: { token: { type: "string", title: "Token", sensitive: true } }, configured: [], inputs: {} });
       },
     };
-    const { write } = recordingWrite(stack, [backup.id]);
+    const { write } = recordingWrite(stack, o.reached ?? [backup.id]);
     const locked: string[] = [];
     const plugins = makePlugins({
       cli: cli as ClaudeCli,
@@ -193,8 +210,13 @@ describe("a plugin's secret value on a backup account, after the wait for its lo
         return { harnessId: backup.id, project: "account", answeredBy: "files", stack } as unknown as ExtContext;
       },
     });
-    const save = () => plugins.setOptions({ harness: backup.id }, PLUGIN, { values: { token: SECRET } });
-    return { first, backup, other, stack, saved, locked, save };
+    const save = (token = SECRET) => plugins.setOptions({ harness: backup.id }, PLUGIN, { values: { token } });
+    return {
+      first, backup, other, stack, saved, locked, save,
+      /** Every save is stopped before it answers. */
+      unseen: () => void (saveAnswer = { ok: false, exitCode: -1, message: "Claude Code did not answer in time.", unknown: true } as unknown as CliAnswer),
+      refuse: (message: string) => void (saveAnswer = { ok: false, exitCode: 1, message } as unknown as CliAnswer),
+    };
   }
 
   test("R5-S2g: is not written once the stack's first account is another one, though the backup is still in the stack", async () => {
@@ -231,5 +253,33 @@ describe("a plugin's secret value on a backup account, after the wait for its lo
     expect(s.saved).toEqual([[s.first.id, { token: SECRET }]]);
     // Said as an account that was not seen in the stack, not as a save that failed.
     expect(answer.notSaved).toEqual([{ harnessId: s.backup.id, label: "backup", message: NOT_IN_STACK }]);
+  });
+
+  test("an account the copy did not reach is said to have left the stack when it has, and to have got no copy while it is in it", async () => {
+    let left = false;
+    const s = stackWorld(async () => (left ? null : s.stack), { reached: [] });
+    expect((await s.save()).notSaved).toMatchObject([{ harnessId: s.backup.id, message: expect.stringContaining("was not copied to this account") }]);
+    left = true;
+    expect((await s.save()).notSaved).toEqual([{ harnessId: s.backup.id, label: "backup", message: NOT_IN_STACK }]);
+    expect(s.saved.map(([id]) => id)).toEqual([s.first.id, s.first.id]);
+  });
+
+  test("an account with the first one's folder, spelled in another way too, has the first one's secrets: neither written twice nor named as left out", async () => {
+    const link = path.join(ROOT, `link-${(seq += 1)}`);
+    const s = stackWorld(async () => s.stack, { backupHome: (first) => (symlinkSync(first, link), link) });
+    expect(await s.save()).not.toHaveProperty("notSaved");
+    expect(s.saved.map(([id]) => id)).toEqual([s.first.id]);
+
+    s.unseen();
+    const err = (await s.save().then(() => null, (e: unknown) => e)) as Error;
+    expect(err.message).toContain("may have been made");
+    expect(err.message).not.toContain("were not given the secret values");
+  });
+
+  test("a value of blanks alone is in every message, so Claude's own words are still shown", async () => {
+    const s = stackWorld(async () => s.stack);
+    s.refuse("the keychain is locked");
+    const err = (await s.save("  ").then(() => null, (e: unknown) => e)) as Error;
+    expect(err.message).toContain("the keychain is locked");
   });
 });

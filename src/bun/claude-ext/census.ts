@@ -218,7 +218,7 @@ export function makeCensus(deps: CensusDeps): Census {
       const age = last ? now() - last.at : Infinity;
       if (last?.rows === seen && age >= 0 && age < NOTED_MS) return last.duplicate;
       const before = forgotten;
-      const servers = await deps.config.readPluginServersOnDisk(await harnessOf(s.harnessId), s.cwd);
+      const servers = await deps.config.readPluginServersOnDisk(await harnessOf(s.harnessId), s.cwd, s.taskId);
       const lost = dropped(servers, rows);
       const found = lost.flatMap((d) => d.hidden);
       if (found.length > 0) await update(s.harnessId, (before) => {

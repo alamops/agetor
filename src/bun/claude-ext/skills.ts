@@ -534,7 +534,7 @@ const NO_ROOM = `The skills before it already fill what Agetor imports at once (
 /** Copies a folder of the user's into `to`. Links are copied as links, to be found and refused there. */
 async function takeFolder(folder: string, to: string): Promise<void> {
   const unreadable = (why: string) => invalid(`Agetor could not read all of ${folder}, so nothing was taken from it${why ? `: ${why}` : ""}`);
-  const packed = await run([TAR, "--exclude", ".git", "--exclude", "._*", "-cf", "-", "-C", folder, "."], { env: TAR_ENV, maxStdout: SOURCE_MAX_BYTES, timeoutMs: TAR_TIMEOUT_MS });
+  const packed = await run([TAR, "--exclude", ".[gG][iI][tT]", "--exclude", "._*", "-cf", "-", "-C", folder, "."], { env: TAR_ENV, maxStdout: SOURCE_MAX_BYTES, timeoutMs: TAR_TIMEOUT_MS });
   if (packed.stopped === "too-large") throw tooBig();
   if (packed.stopped === "timeout") throw unreadable("it took too long. A macOS permission prompt may be waiting");
   if (!packed.ok) throw unreadable(firstLine(packed.stderr));
@@ -591,8 +591,8 @@ const sizeText = (bytes: number): string =>
 
 /* ── What an import holds ───────────────────────────────────────────────── */
 
-/** Never part of a skill: git's own folder, and the files macOS leaves behind. */
-const isLeftOut = (name: string): boolean => name === ".git" || name === ".DS_Store" || name.startsWith("._");
+/** Never part of a skill: git's own folder, which a disk that ignores case opens under any spelling, and the files macOS leaves behind. */
+const isLeftOut = (name: string): boolean => name.toLowerCase() === ".git" || name === ".DS_Store" || name.startsWith("._");
 
 /**
  * By the end of the name: scripts, which a system can run with no `#!` line (Windows by its file types, macOS by the app the
@@ -754,7 +754,8 @@ async function removeTree(folder: string): Promise<void> {
     for (const e of await readdir(dir, { withFileTypes: true })) if (e.isDirectory()) await openUp(path.join(dir, e.name));
   };
   await remove().catch(async () => {
-    await openUp(folder);
+    // `chmod` follows a link, to a folder that is not Agetor's.
+    if ((await lstat(folder)).isDirectory()) await openUp(folder);
     await remove();
   });
 }
@@ -837,7 +838,12 @@ export function makeSkills(deps: SkillsDeps): Skills {
     chmodSync(importsDir, 0o700);
     const folder = path.join(importsDir, randomUUID());
     inUse.add(path.basename(folder));
-    await mkdir(folder, { mode: 0o700 });
+    try {
+      await mkdir(folder, { mode: 0o700 });
+    } catch (e) {
+      inUse.delete(path.basename(folder));
+      throw e;
+    }
     return folder;
   }
 
@@ -1309,15 +1315,17 @@ export function makeSkills(deps: SkillsDeps): Skills {
 
       const { files } = await tab.read(at);
       const held = byPrecedence(files).filter((f) => overrideIn(f, name) !== undefined);
-      const onABackup = to === "user" && at.context.harnessId !== at.writeAccount;
-      // The backup's own entry follows the stack's file: `onBackup` removes it for "on", and the copy replaces it otherwise.
-      const op = { kind: "skill-state", name, state, ...(onABackup && state === "on" ? { clears: at.context.harnessId } : {}) } as const;
+      // The backup's own entry follows the stack's file: `onBackup` removes it for "on", and the copy replaces it otherwise. Named
+      // for every account: the one that is the stack's first now may be a backup when the edit is made, and naming the first says nothing.
+      const op = { kind: "skill-state", name, state, ...(to === "user" && state === "on" ? { clears: at.context.harnessId } : {}) } as const;
       // Claude reads the working folder's own local file too, under the main checkout's: an entry there changes with the main
       // checkout's, or it decides once that one holds none. The main checkout's goes last, so that the answer's undo belongs to
       // the file that decides.
       const inWorktree = to === "local" && held.some((f) => f.source === "local-worktree");
       const targets = inWorktree ? [tab.target(at, "local-worktree"), target] : [target];
       let result = await editAll(at, targets, op);
+      // The account the edit was made on, which a reorder of the stack since `place` can have changed.
+      const onABackup = to === "user" && at.context.harnessId !== (result.writeAccount ?? at.writeAccount);
       // The file Claude goes by now. An edited one holds the new state, or no entry when that is "on": then the next one decides.
       const edited = new Set<SettingsFileRead["source"]>(targets.map((t) => t.kind));
       if (onABackup) edited.add("own");
@@ -1331,7 +1339,11 @@ export function makeSkills(deps: SkillsDeps): Skills {
         result = { ...result, note: result.note === undefined ? where : `${result.note} ${where}` };
       }
       const before = (source: "own" | "user") => held.flatMap((f) => (f.source === source ? [overrideIn(f, name)] : []))[0];
-      if (onABackup) return { ...result, ...(await onBackup(at, op, result, before("own"), before("user"))) };
+      if (onABackup) {
+        // Read as the stack's first account, its own file was the stack's: what the new first one holds was not looked at.
+        const was = at.context.harnessId === at.writeAccount;
+        return { ...result, ...(await onBackup(at, op, result, was ? before("user") : before("own"), was ? undefined : before("user"))) };
+      }
       return result;
     },
 
@@ -1491,8 +1503,9 @@ export function makeSkills(deps: SkillsDeps): Skills {
     async importPreviewed(scope, { previewId, scope: to, names }) {
       const at = await tab.place(scope);
       const preview = typeof previewId === "string" ? previews.get(previewId) : undefined;
-      if (!preview || now() >= preview.expiresAt) {
-        if (preview) await dropPreview(preview);
+      // One shown for another task or account was approved for that one: it stays there, and is not known here.
+      if (!preview || preview.key !== JSON.stringify(scope) || now() >= preview.expiresAt) {
+        if (preview && now() >= preview.expiresAt) await dropPreview(preview);
         throw new ExtError("not-found", "This preview is no longer kept. Look at the files again, then import them");
       }
       const chosen = choose(preview.skills, names);

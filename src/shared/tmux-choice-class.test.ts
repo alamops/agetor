@@ -8,7 +8,6 @@ import {
   claudeLinkCardUrl,
   claudeTrustPromptText,
   classifyTmuxChoice,
-  isClaudeLinkCard,
   isClaudePlanModal,
   isClaudeTrustCard,
   normalizeChoiceLabel,
@@ -203,7 +202,6 @@ describe("the MCP link card", () => {
     ]) {
       const card = buildLinkCard(payload);
       expect(claudeLinkCardUrl(card)).toBe(payload.url);
-      expect(isClaudeLinkCard(card)).toBe(true);
       // The phone still refuses both rows ("Answer on your Mac").
       for (const c of card.choices) expect(classifyTmuxChoice(card.paneText, c)).toBe("unknown");
     }
@@ -226,7 +224,7 @@ describe("the MCP link card", () => {
     const permission = buildPermissionCard({ toolName: "WebFetch", input: { url } });
     expect(permission.paneText.endsWith(url)).toBe(true);
     const declined = { paneText: `Share this?\n${url}`, choices: [{ label: "Yes" }, { label: "Decline" }] };
-    for (const card of [trust, declined, plan, { ...plan, paneText: `${plan.paneText}\n${url}` }, permission]) expect(isClaudeLinkCard(card)).toBe(false);
+    for (const card of [trust, declined, plan, { ...plan, paneText: `${plan.paneText}\n${url}` }, permission]) expect(claudeLinkCardUrl(card)).toBeNull();
   });
 });
 
@@ -279,7 +277,7 @@ describe("what a link card opens", () => {
     for (const message of ["Continue:", "To go on, press Continue:", "Note:"]) {
       const card = buildLinkCard({ serverName: "example", message });
       expect(claudeLinkCardAddress(card)).toBeNull();
-      expect(isClaudeLinkCard(card)).toBe(false);
+      expect(claudeLinkCardUrl(card)).toBeNull();
     }
     // An address that is not a web one still says why it is not opened.
     expect(claudeLinkCardAddress(buildLinkCard({ serverName: "example", message: "Continue:", url: "mailto:a@b.example" }))).toMatchObject({ refused: expect.any(String) });

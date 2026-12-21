@@ -359,7 +359,8 @@ describe.skipIf(WINDOWS)("the key of a file", () => {
     expect(await keysOf(path.join(tree, "packages", "a"))).toEqual({
       low: [path.join(main, "packages", "a"), "approved"],
       top: [main, "approved"],
-      above: [parent, "approved"],
+      // Read by every repository below it, so this repository's record of a name does not decide for it (review 9, S21).
+      above: [parent, "pending-new"],
     });
   });
 
@@ -367,6 +368,16 @@ describe.skipIf(WINDOWS)("the key of a file", () => {
     const dir = fresh();
     put(dir, "alone");
     expect(await keysOf(dir)).toEqual({ alone: [dir, "approved"] });
+  });
+
+  test("outside any repository, Claude's record of a folder says nothing of a file above it, but what it rejects stays rejected", async () => {
+    const above = fresh();
+    const dir = path.join(above, "below");
+    put(dir, "alone");
+    put(above, "above");
+    expect(await keysOf(dir)).toEqual({ alone: [dir, "approved"], above: [above, "pending-new"] });
+    const rejects = { ...config, readClaudeOwnApprovals: async () => ({ approved: new Set<string>(), rejected: new Set(["above"]) }) };
+    expect((await keysOf(dir, { config: rejects })).above).toEqual([above, "rejected"]);
   });
 
   test("git could not say: no key, and pending although Claude's record approves it", async () => {

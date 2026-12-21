@@ -333,6 +333,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeOwnApprovals", () => {
     expect((await asAsked.readClaudeOwnApprovals(account().harness, { main: third, cwd: third })).approved.size).toBe(0);
   });
 
+  // Only macOS here: its disks ignore case, and the real path is the spelling on disk. Windows does the same, and has no run here.
+  test.skipIf(process.platform !== "darwin")("S23: the user's own file counts however the disk spells its folder, still not when git tracks it", async () => {
+    const main = repo();
+    put(path.join(main, ".Claude", "Settings.local.json"), local);
+    expect(await localApproved(main)).toBe(true);
+    git(["add", "-f", ".Claude"], main);
+    expect(await localApproved(main)).toBe(false);
+  });
+
   test("a local settings file reached through a link the repository ships counts as absent", async () => {
     const main = repo();
     put(path.join(main, "shipped", "settings.local.json"), local);

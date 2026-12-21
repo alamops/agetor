@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   EXT_MASK,
+  gitAddressCredentials,
   redactUrl,
   scrubSecrets,
   type AvailablePluginRow,
@@ -44,6 +45,7 @@ import { claudeConfigDirFor } from "../harness-config-root.ts";
 import { IS_WINDOWS } from "../platform.ts";
 import { assertReplacements, isAccepted } from "./account-write.ts";
 import { cliFolderFor } from "./claude-cli.ts";
+import { folderKeyOf } from "./settings-files.ts";
 import {
   ExtError,
   type AccountWrite,
@@ -187,7 +189,7 @@ function recordOf(records: readonly unknown[], at: ExtConfigScope, folders: read
   const inScope = records.filter((r) => isObj(r) && r.scope === at) as Obj[];
   if (at === "user") return inScope[0];
   for (const folder of folders) {
-    const here = inScope.find((r) => typeof r.projectPath === "string" && samePath(folder, r.projectPath));
+    const here = inScope.find((r) => isInstalledIn(r, folder));
     if (here) return here;
   }
   return undefined;
@@ -289,12 +291,9 @@ function sourceArgument(value: unknown): string {
   const text = argument(value, "The marketplace's address or folder");
   if (text === "~" || text.startsWith("~/")) return path.join(os.homedir(), text.slice(1));
   if (/^\.\.?(?:[\\/]|$)/.test(text)) throw invalid("Give the folder's full path.");
-  const withoutUser = redactUrl(text).replace(/[?#][\s\S]*$/, "");
-  // `ssh://git@host` names a login and holds no secret.
-  const carriesUser = !text.startsWith(withoutUser) && !/^(?:git\+)?ssh:\/\/[^/:@]+@[^@]*$/i.test(text);
-  const secretName = /key|token|secret|passw|signature|credential|(?:^|[^a-z])(?:auth|sig)(?:[^a-z]|$)/i;
-  if (carriesUser || [...text.matchAll(/[?&#]([^=&#]+)=/g)].some(([, name]) => secretName.test(name!))) {
-    throw invalid("This address carries a user name, password or token, which every program on this computer could read while Claude adds it. Use the address without it and let git sign in.");
+  const held = gitAddressCredentials(text);
+  if (held !== null) {
+    throw invalid(`This address carries ${held}, which every program on this computer could read while Claude adds it. Use the address without it and let git sign in.`);
   }
   return text;
 }
@@ -312,6 +311,9 @@ const samePath = (a: string, b: string): boolean => {
   const [x, y] = [path.resolve(a), path.resolve(b)];
   return IS_WINDOWS ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
+
+/** Whether an install names `folder` as its repository's. An empty `projectPath` names none: resolved, it would be Agetor's own working folder. */
+const isInstalledIn = (r: Obj, folder: string): boolean => str(r.projectPath) !== undefined && samePath(folder, r.projectPath as string);
 
 function pluginRow(r: Obj, id: string): PluginRow {
   const builtIn = isBuiltIn(id);
@@ -424,7 +426,7 @@ function failure(res: CliResult, confirm?: { accepted?: string }): ExtError {
   const kind = ask && typeof json.failureCode === "string" && Object.hasOwn(CONFIRM_KINDS, json.failureCode) ? CONFIRM_KINDS[json.failureCode] : undefined;
   const [command, hash] = [str(ask?.command), str(ask?.sha256)];
   // The same hash again: that command was accepted and Claude refuses it all the same, so asking once more would never end.
-  if (ask && kind !== undefined && ask.kind === kind && command !== undefined && hash !== undefined && /^[0-9a-f]{64}$/i.test(hash) && hash !== confirm?.accepted) {
+  if (ask && kind !== undefined && ask.kind === kind && command !== undefined && hash !== undefined && /^[0-9a-f]{64}$/i.test(hash) && hash.toLowerCase() !== confirm?.accepted?.toLowerCase()) {
     const plugin = shown(ask.pluginId) ?? "This plugin";
     const what = kind === "command_source" ? "is installed by running a command on this computer" : "is downloaded with the help of a command that runs on this computer";
     const changed = confirm?.accepted === undefined ? "" : " The command is not the one you confirmed.";
@@ -584,7 +586,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const repo = await deps.configRead.resolveRepoRoots(cwd, { known: true, taskId: task?.id });
       // Where git cannot say, what is not under the folder the task was made with stays apart, with its own folder named.
       const folders = isRepository(repo) ? [cwd, repo.top, repo.main] : [cwd, ...(repo === "unknown" && task ? [task.workdir] : [])];
-      isHere = (r) => !ofRepository(r) || typeof r.projectPath !== "string" || folders.some((p) => samePath(p, r.projectPath as string));
+      isHere = (r) => !ofRepository(r) || str(r.projectPath) === undefined || folders.some((p) => isInstalledIn(r, p));
     }
     return { here: list.filter(isHere), elsewhere: list.filter((r) => !isHere(r)) };
   }
@@ -607,7 +609,8 @@ export function makePlugins(deps: PluginsDeps): Plugins {
     });
     if (res.ok) return;
     // `run` leaves a short plain word in its message even when it is a secret.
-    const repeats = secrets.some((s) => res.message.includes(s.trim()));
+    // One of blanks alone is in every message: it says nothing about this one, and shows nothing.
+    const repeats = secrets.some((s) => s.trim() !== "" && res.message.includes(s.trim()));
     // Stopped before it answered, the values may be saved: the change is then followed up as one that was made.
     if (outcomeUnknown(res)) throw new OutcomeUnknown(repeats ? "Claude Code did not say whether it took these values." : res.message);
     if (repeats) throw new ExtError("ext-claude-failed", "Claude Code did not take these values. Its message is not shown because it repeats a secret one.");
@@ -619,11 +622,12 @@ export function makePlugins(deps: PluginsDeps): Plugins {
    * share its secure storage, so one is asked and written for all of them. `harness` is null for one that no longer exists.
    */
   async function apart(ids: readonly string[], first: Harness): Promise<{ harnessId: string; harness: Harness | null }[]> {
-    const folders = new Set([claudeConfigDirFor(first)]);
+    const folderOf = (harness: Harness): string => folderKeyOf(claudeConfigDirFor(harness));
+    const folders = new Set([folderOf(first)]);
     const out: { harnessId: string; harness: Harness | null }[] = [];
     for (const harnessId of new Set(ids)) {
       const harness = harnessId === first.id ? first : ((await deps.getHarness(harnessId).catch(() => null)) ?? null);
-      const folder = harness && claudeConfigDirFor(harness);
+      const folder = harness && folderOf(harness);
       if (folder !== null && folders.has(folder)) continue;
       if (folder !== null) folders.add(folder);
       out.push({ harnessId, harness });
@@ -823,6 +827,9 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       const onOthers = async (others: string[], place: Place, reached: readonly string[]): Promise<void> => {
         if (sensitive.length === 0) return;
         const cwd = await readFolder(place).catch(() => null);
+        const LEFT_THE_STACK = "This account was not seen in the stack any more, so its secret values were left as they are.";
+        const stillInStack = (id: string): Promise<boolean> =>
+          deps.context({ harness: first!.id }).then(({ stack }) => stack?.writeAccount === first!.id && stack.members.includes(id), () => false);
         const save = async (harness: Harness): Promise<string | null> => {
           if (cwd === null) return "Agetor could not save the values on this account.";
           let options: PluginOption[];
@@ -840,8 +847,7 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           const plain = options.filter((o) => !o.sensitive && sensitive.some(([key]) => key === o.key));
           const here = sensitive.filter(([key]) => !plain.some((o) => o.key === key));
           // It can have left the stack while it waited for its turn and its options were read.
-          const still = await deps.context({ harness: first!.id }).then(({ stack }) => stack?.writeAccount === first!.id && stack.members.includes(harness.id), () => false);
-          if (!still) return "This account was not seen in the stack any more, so its secret values were left as they are.";
+          if (!(await stillInStack(harness.id))) return LEFT_THE_STACK;
           if (here.length > 0) await saveOptions(harness, id, cwd, here, secrets);
           return plain.length === 0 ? null
             : `This account’s version of the plugin keeps ${plain.map((o) => o.label).join(", ")} in plain text in its settings file, so Agetor did not change ${plain.length === 1 ? "it" : "them"} there.`;
@@ -851,7 +857,8 @@ export function makePlugins(deps: PluginsDeps): Plugins {
           let message: string | null;
           try {
             message = !harness ? "That account no longer exists."
-              : !reached.includes(harnessId) ? "The change was not copied to this account, so its secret values were left as they are."
+              // One that left the stack got no copy for that reason.
+              : !reached.includes(harnessId) ? ((await stillInStack(harnessId)) ? "The change was not copied to this account, so its secret values were left as they are." : LEFT_THE_STACK)
               : await deps.lockAccount(harnessId, () => save(harness));
           } catch (err) {
             message = err instanceof ExtError ? err.message : "Agetor could not save the values on this account.";
@@ -863,7 +870,9 @@ export function makePlugins(deps: PluginsDeps): Plugins {
       // Not seen to end, the save is not made on the other accounts: they would then hold values the first may not have.
       const leftOut = async (others: string[]): Promise<string | undefined> => {
         if (sensitive.length === 0) return undefined;
-        const labels = await Promise.all(others.map(async (harnessId) => (await deps.getHarness(harnessId).catch(() => null))?.label ?? harnessId));
+        // An account that keeps its secrets where the first one does has whatever that one has.
+        const labels = (await apart(others, first!)).map(({ harnessId, harness }) => harness?.label ?? harnessId);
+        if (labels.length === 0) return undefined;
         const named = `The stack's other accounts (${labels.join(", ")})`;
         return secrets.length > 0
           ? `${named} were not given the secret values. Save them again to give them these values.`

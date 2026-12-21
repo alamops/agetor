@@ -218,23 +218,30 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
   /**
    * The key of each folder's file. A folder of the repository is named after its main checkout, so an answer follows the
    * repository into every task; any other goes by its real path, and one whose `.git` is broken by `OWN_FOLDER_KEY` and its real
-   * path. Null: not known, so nothing can be decided on. `named`: Claude's own record, which holds names only, may be believed.
+   * path. Null: not known, so nothing can be decided on. `named`: the folders whose servers Claude's own record of approvals, which
+   * holds names only, may be believed for. The record is this repository's (or, outside one, this folder's): of a file above it,
+   * which other repositories read too, it cannot say which server of the name was approved, and an answer kept there would count
+   * in all of them.
    */
-  async function fileKeys(cwd: string, folders: readonly string[], taskId: string | undefined, asked: AskedRepo): Promise<{ keys: Map<string, FileKey | null>; main: string | null; named: boolean }> {
+  async function fileKeys(cwd: string, folders: readonly string[], taskId: string | undefined, asked: AskedRepo): Promise<{ keys: Map<string, FileKey | null>; main: string | null; named: ReadonlySet<string> }> {
     const { repo, fresh } = await repositoryOf(cwd, taskId, asked);
     // Taken for "not in a repository", a failure of git would lose the user's rejections and bind their approvals to the wrong file.
-    if (repo === "unknown") return { keys: new Map(folders.map((f) => [f, null])), main: null, named: false };
+    if (repo === "unknown") return { keys: new Map(folders.map((f) => [f, null])), main: null, named: new Set() };
     const roots = isRepository(repo) ? repo : null;
     // Of a `.git` that names no repository this folder is a checkout of, Claude's record cannot say for which repository it
     // holds a name, so it is not believed. Nor of a repository git named before and not now, be it seconds ago in this decision:
     // the folder may have been replaced, and a name approved for the one is then another server in the other. An answer about
     // the exact definition still counts, and what the first read of a decision took over is one.
-    const named = fresh && (roots === null ? repo === "outside" : roots.recalled === undefined);
+    const believed = fresh && (roots === null ? repo === "outside" : roots.recalled === undefined);
     const broken = repo === "broken" || roots?.recalled === "broken";
+    const pathInRepo = (folder: string): string | null => {
+      const below = roots ? path.relative(roots.top, folder) : "..";
+      return roots && below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below) ? path.join(roots.main, below) : null;
+    };
+    const named = new Set(believed ? folders.filter((f) => (roots ? pathInRepo(f) !== null : path.relative(cwd, f) === "")) : []);
     const keys = await Promise.all(
       folders.map(async (folder): Promise<[string, FileKey | null]> => {
-        const below = roots ? path.relative(roots.top, folder) : "..";
-        const inRepo = roots && below !== ".." && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below) ? path.join(roots.main, below) : null;
+        const inRepo = pathInRepo(folder);
         if (inRepo !== null && !broken) return [folder, { key: inRepo }];
         const real = await io.taskDirRealpath(folder);
         if (real === null) return [folder, null];
@@ -288,11 +295,12 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     const own = found.some((e) => keys.get(e.folder) && rowsOf(e).length === 0)
       ? await deps.config.readClaudeOwnApprovals(harness, { main, cwd })
       : { approved: new Set<string>(), rejected: new Set<string>() };
-    const ownDecision = (name: string): Decision | null => (own.rejected.has(name) ? "rejected" : named && own.approved.has(name) ? "approved" : null);
+    const ownDecision = ({ folder, name }: { folder: string; name: string }): Decision | null =>
+      own.rejected.has(name) ? "rejected" : named.has(folder) && own.approved.has(name) ? "approved" : null;
 
     for (const e of found) {
       const fileKey = keys.get(e.folder)?.key;
-      if (fileKey === undefined || classify(rowsOf(e), e.fingerprint, ownDecision(e.name)) !== "adopt") continue;
+      if (fileKey === undefined || classify(rowsOf(e), e.fingerprint, ownDecision(e)) !== "adopt") continue;
       // What stands may be another caller's answer, about this definition or another.
       rows.set(rowKey(fileKey, e.name), await deps.store.adoptTerminalApproval({ fileKey, serverName: e.name, fingerprint: e.fingerprint, decidedAt: now() }).finally(dropReads));
     }
@@ -302,7 +310,7 @@ export function makeApprovals(deps: ApprovalsDeps): Approvals {
     // Nothing below waits.
     return last.map((e): Judged => {
       const answers = rowsOf(e);
-      const state = classify(answers, e.fingerprint, ownDecision(e.name));
+      const state = classify(answers, e.fingerprint, ownDecision(e));
       const of = keys.get(e.folder);
       return { ...e, fileKey: of?.key ?? null, also: of?.also, state: state === "adopt" ? "pending-new" : state, refused: answers.filter((r) => r.decision === "rejected").map((r) => r.fingerprint) };
     });

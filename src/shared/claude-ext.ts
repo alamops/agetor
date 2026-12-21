@@ -619,7 +619,6 @@ export interface Overview {
   holdOff: boolean;
   /** Servers Claude started although they were held. */
   violations: string[];
-  stack: ExtStackView | null;
 }
 
 /* ── Servers ────────────────────────────────────────────────────────────── */
@@ -2497,6 +2496,9 @@ type VersionForm = "npm" | "pip" | "requirement" | "image";
  * or a command. `sub`: words before it, which are not it (`docker run`, `uv tool run`); `needsSub`: without one of them next it is
  * another program of that name; `value`: options whose value is the next argument; `names`: options whose value is (part of) what
  * runs (`npx --package p`, a folder: `uv --directory /p`); `extras`: options whose value is loaded beside it (`uv run --with p`);
+ * `loads`: options whose value decides what else runs or is read there, which a sentence does not name: a file of code, of
+ * settings or of variables, the program it runs with, a folder of this computer it is given (`npx --node-options …`,
+ * `docker run -v /p:/app`); `joined`: the same, with a value only after `=`;
  * `runs`: options whose value is the word that runs (`python -m mod`); `ends`: options whose value is code or a line and stands
  * for the whole program (`node -e code`); `line`: an option after which everything, itself included, is the program (`sh -c`,
  * `bash -lc`); `plus`: `+o` is an option too. `booleans`: the options known to take no value. Any other option may take the next
@@ -2513,6 +2515,8 @@ interface Launcher {
   value?: readonly string[];
   names?: readonly string[];
   extras?: readonly string[];
+  loads?: readonly string[];
+  joined?: readonly string[];
   runs?: readonly string[];
   ends?: readonly string[];
   line?: RegExp;
@@ -2526,13 +2530,17 @@ interface Launcher {
 }
 /** uv's options with a value, for `uv` and `uvx`, those that say which folder or package runs, and those that add packages to it. */
 const UV_VALUE = [
-  "-p", "--python", "--index", "-i", "--index-url", "--default-index", "--extra-index-url", "-f", "--find-links", "--cache-dir", "--config-file", "--env-file",
+  "--index", "-i", "--index-url", "--default-index", "--extra-index-url", "--cache-dir",
   "--color", "--python-preference", "--index-strategy", "--keyring-provider", "--resolution", "--prerelease", "--exclude-newer", "-P", "--upgrade-package",
   "--reinstall-package", "--refresh-package", "--no-binary-package", "--no-build-package", "-C", "--config-setting", "--link-mode", "--allow-insecure-host",
   "--extra", "--group", "--only-group", "--no-group", "--python-platform", "--torch-backend", "--fork-strategy", "-b", "--build-constraints",
 ];
 const UV_NAMES = ["--directory", "--project", "--package", "--from"];
 const UV_EXTRAS = ["--with", "--with-editable", "--with-requirements"];
+const UV_LOADS = ["-p", "--python", "-f", "--find-links", "--config-file", "--env-file"];
+/** Which Python uv or pipx runs with, when it is only a version (`3.12`, `cpython@3.12`, `>=3.11`) and no program's path. */
+const PYTHON_FLAGS: ReadonlySet<string> = new Set(["-p", "--python"]);
+const PYTHON_VERSION_RE = /^(?:(?:cpython|python|pypy|graalpy|cp|py|pp)[@-]?)?(?:\d[\w.+-]*|[<>=!~][\d\s.,<>=!~*]*)$/i;
 const UV_BOOLEANS = new RegExp(`^(?:-[qvnU]+|--(?:${[
   "quiet", "verbose", "no-cache", "offline", "isolated", "no-sync", "frozen", "locked", "no-project", "no-config", "native-tls", "no-progress",
   "no-python-downloads", "managed-python", "no-managed-python", "preview", "no-preview", "all-extras", "no-dev", "dev", "only-dev", "no-default-groups",
@@ -2540,7 +2548,8 @@ const UV_BOOLEANS = new RegExp(`^(?:-[qvnU]+|--(?:${[
   "no-binary", "no-build-isolation", "no-sources", "script", "gui-script", "system",
 ].join("|")}))$`);
 const NPM_EXEC: Launcher = {
-  value: ["--registry", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--node-options", "--shell", "--script-shell", "--before", "--location"],
+  value: ["--registry", "--cache", "--loglevel", "--before", "--location"],
+  loads: ["--node-options", "--userconfig", "--globalconfig", "--shell", "--script-shell", "--git"],
   names: ["-w", "--workspace", "--prefix", "-p", "--package"], ends: ["-c", "--call"],
   booleans: /^(?:-[yqsd]+|-ws|--(?:yes|no|quiet|silent|verbose|no-install|ignore-existing|prefer-offline|prefer-online|offline|no-audit|no-fund|legacy-peer-deps|force|workspaces|include-workspace-root|no-update-notifier|no-progress))$/,
   form: "npm",
@@ -2548,31 +2557,36 @@ const NPM_EXEC: Launcher = {
 const DOCKER: Launcher = {
   sub: ["container", "run", "exec", "compose"],
   value: [
-    "--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "--add-host", "--annotation", "-a", "--attach",
+    "-c", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "--add-host", "--annotation", "-a", "--attach",
     "--blkio-weight", "--blkio-weight-device", "--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period", "--cpu-quota",
     "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus", "--cpuset-cpus", "--cpuset-mems", "--detach-keys", "--device", "--device-cgroup-rule",
     "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops", "--dns", "--dns-option", "--dns-search", "--domainname", "-e",
-    "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd", "--health-interval", "--health-retries", "--health-start-interval",
+    "--env", "--expose", "--gpus", "--group-add", "--health-interval", "--health-retries", "--health-start-interval",
     "--health-start-period", "--health-timeout", "-h", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory", "--label", "--label-file",
     "--link", "--link-local-ip", "--log-driver", "--log-opt", "--mac-address", "-m", "--memory", "--memory-reservation", "--memory-swap",
-    "--memory-swappiness", "--mount", "--name", "--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
-    "--platform", "-p", "--publish", "--pull", "--restart", "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout", "--storage-opt",
-    "--sysctl", "--tmpfs", "--ulimit", "-u", "--user", "--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir",
+    "--memory-swappiness", "--name", "--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
+    "--platform", "-p", "--publish", "--pull", "--restart", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout", "--storage-opt",
+    "--sysctl", "--tmpfs", "--ulimit", "-u", "--user", "--userns", "--uts", "--volume-driver", "-w", "--workdir",
   ],
   names: ["--entrypoint"],
+  loads: [
+    "-v", "--volume", "--mount", "--volumes-from", "--env-file", "--runtime", "--health-cmd", "--config", "--context", "-f", "--file", "--project-directory",
+  ],
   booleans: /^(?:-[dDPqit]+|--(?:debug|detach|help|init|interactive|no-healthcheck|oom-kill-disable|privileged|publish-all|quiet|read-only|rm|sig-proxy|tls|tlsverify|tty|use-api-socket|disable-content-trust))$/,
   form: "image",
 };
 /** A shell: after `-c` (or `-lc`, `-ec`) stand more options, the line it runs and the words it gives to that line; `-o pipefail` takes a value. */
 const SHELL: Launcher = {
-  value: ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
+  value: ["-o", "+o", "-O", "+O"],
+  loads: ["--rcfile", "--init-file"],
   line: /^-[a-zA-Z]*c[a-zA-Z]*$/,
   plus: true,
   booleans: /^(?:[-+][abefhikmnprstuvxBCEHPTl]+|--(?:login|norc|noprofile|posix|verbose|restricted|noediting|debugger|protected))$/,
 };
 const NODE: Launcher = {
-  value: ["-C", "--conditions", "--env-file", "--input-type", "--inspect-port", "--title"],
+  value: ["-C", "--conditions", "--input-type", "--inspect-port", "--title"],
   extras: ["-r", "--require", "--import", "--loader", "--experimental-loader"],
+  loads: ["--env-file", "--env-file-if-exists", "--experimental-config-file", "--snapshot-blob"],
   ends: ["-e", "--eval", "-p", "--print"],
   booleans: new RegExp(`^(?:-i|--(?:${[
     "inspect(?:-brk|-wait)?", "enable-source-maps", "no-warnings", "no-deprecation", "throw-deprecation", "pending-deprecation", "trace-[\\w-]+",
@@ -2588,29 +2602,34 @@ const LAUNCHERS: Readonly<Record<string, Launcher>> = {
   npm: { ...NPM_EXEC, sub: ["exec", "x", "run", "run-script"], form: undefined, subForm: { exec: "npm", x: "npm" } },
   pnpm: {
     sub: ["dlx", "exec", "run"], value: ["--registry", "--reporter", "--loglevel", "--allow-build", "--resume-from"], names: ["-C", "--dir", "-F", "--filter", "--package"],
+    loads: ["--pnpmfile", "--global-pnpmfile", "--node-options", "--script-shell", "--userconfig", "--globalconfig"],
     booleans: /^(?:-[srwc]+|--(?:silent|recursive|workspace-root|shell-mode|parallel|stream|aggregate-output|use-stderr|no-bail|bail|if-present|reporter-hide-prefix|prefer-offline|offline|verbose))$/,
     subForm: { dlx: "npm" },
   },
-  yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"], booleans: /^(?:-q|--(?:quiet|silent|verbose|offline|prefer-offline|top-level))$/, subForm: { dlx: "npm" } },
+  yarn: { sub: ["dlx", "exec", "run"], names: ["-p", "--package", "--cwd"], loads: ["--use-yarnrc"], booleans: /^(?:-q|--(?:quiet|silent|verbose|offline|prefer-offline|top-level))$/, subForm: { dlx: "npm" } },
   bunx: { names: ["-p", "--package"], booleans: /^(?:-b|--(?:bun|silent|verbose|no-install|force|no-cache))$/, form: "npm" },
   pnpx: { ...NPM_EXEC, names: ["--prefix", "-p", "--package"], ends: ["-c"] },
-  uvx: { value: UV_VALUE, names: UV_NAMES, extras: UV_EXTRAS, booleans: UV_BOOLEANS, form: "pip", direct: true },
-  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, extras: UV_EXTRAS, runs: ["-m", "--module"], booleans: UV_BOOLEANS, subForm: { tool: "pip" }, direct: true },
+  uvx: { value: UV_VALUE, names: UV_NAMES, extras: UV_EXTRAS, loads: UV_LOADS, booleans: UV_BOOLEANS, form: "pip", direct: true },
+  uv: { sub: ["run", "tool"], value: UV_VALUE, names: UV_NAMES, extras: UV_EXTRAS, loads: UV_LOADS, runs: ["-m", "--module"], booleans: UV_BOOLEANS, subForm: { tool: "pip" }, direct: true },
   pipx: {
-    sub: ["run"], value: ["--python", "--pip-args", "--index-url", "-i"], names: ["--spec"],
+    sub: ["run"], value: ["--index-url", "-i"], names: ["--spec"], loads: ["--python", "--pip-args"],
     booleans: /^(?:-[vq]+|--(?:verbose|quiet|no-cache|system-site-packages|pypackages|include-deps|force))$/, subForm: { run: "pip" }, direct: true,
   },
   node: NODE,
-  tsx: { ...NODE, sub: ["watch"], value: [...NODE.value!, "--tsconfig"] },
-  "ts-node": { ...NODE, value: ["-P", "--project", "-O", "--compiler-options", "--compilerOptions", "--cwd"], booleans: /^(?:-[TFHs]+|--(?:esm|files|swc|pretty|transpile-only|transpileOnly|prefer-ts-exts))$/ },
+  tsx: { ...NODE, sub: ["watch"], loads: [...NODE.loads!, "--tsconfig"] },
+  "ts-node": {
+    ...NODE, value: [], loads: [...NODE.loads!, "-P", "--project", "-O", "--compiler-options", "--compilerOptions", "-C", "--compiler", "--cwd"],
+    booleans: /^(?:-[TFHs]+|--(?:esm|files|swc|pretty|transpile-only|transpileOnly|prefer-ts-exts))$/,
+  },
   python: { value: ["-W", "-X", "--check-hash-based-pycs"], runs: ["-m"], ends: ["-c"], booleans: /^-[bBdEhiIOPqRsSuvVx]+$/ },
   bun: {
-    sub: ["run", "x"], value: ["-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define", "-l", "--loader", "--port"], names: ["--cwd"], extras: ["-r", "--preload"],
+    sub: ["run", "x"], value: ["-l", "--loader", "--port"], names: ["--cwd"],
+    extras: ["-r", "--preload", "--require", "--import"], loads: ["-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define"],
     booleans: /^(?:-b|--(?:bun|watch|hot|smol|silent|no-install|if-present|inspect(?:-brk|-wait)?|no-clear-screen|verbose|no-env-file|no-deprecation|throw-deprecation|prefer-offline|prefer-latest|no-macros|no-addons))$/,
     subForm: { x: "npm" },
   },
   deno: {
-    sub: ["run"], value: ["-c", "--config", "--import-map", "-L", "--log-level", "--lock", "--cert", "--location"],
+    sub: ["run"], value: ["-L", "--log-level", "--lock", "--cert", "--location"], extras: ["--preload"], loads: ["-c", "--config", "--import-map"], joined: ["--env-file", "--env"],
     booleans: /^(?:-[AqrRWNSE]+|--(?:allow-[\w-]+|deny-[\w-]+|quiet|unstable[\w-]*|no-check|check|watch|reload|no-prompt|no-remote|no-npm|cached-only|node-modules-dir|no-lock|no-config|frozen|no-code-cache|inspect(?:-brk|-wait)?))$/,
   },
   docker: DOCKER,
@@ -2662,6 +2681,8 @@ interface ProgramPart {
   form?: VersionForm;
   /** No word: the reading went on past where it was unsure (`commandWords`). */
   on?: true;
+  /** Compared, and not named in a sentence (`launchedProgram`): an option that loads something beside the program (`Launcher.loads`). */
+  unsaid?: true;
   /**
    * The program this word names for sure, without its version: only another one lets a sentence say "another program". Absent
    * for a command line, code, an option's extra and every word that only an unsure reading takes for a program.
@@ -2704,10 +2725,14 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
       continue;
     }
     const next = list[i + 1];
-    const listed = (f: string): boolean => [l.value, l.names, l.extras, l.runs, l.ends].some((known) => known?.includes(f) === true);
+    const listed = (f: string): boolean => [l.value, l.names, l.extras, l.loads, l.runs, l.ends].some((known) => known?.includes(f) === true);
     const eq = arg.indexOf("=");
     // The flag as written first (`-it`, `--rm`, `-o`), and only then with a value joined to it (`-eA=1`, `-mmod`).
     const whole = eq < 0 ? arg : arg.slice(0, eq);
+    if (l.joined?.includes(whole)) {
+      parts.push({ text: arg, unsaid: true });
+      continue;
+    }
     let option: { flag: string; value: string | undefined };
     if (listed(whole)) option = { flag: whole, value: eq < 0 ? undefined : arg.slice(eq + 1) };
     else if (l.booleans?.test(whole)) continue;
@@ -2732,6 +2757,10 @@ function launcherWords(l: Launcher, list: readonly string[], i: number, parts: P
     value ??= list[++i] ?? "";
     if (l.names?.includes(flag)) parts.push({ text: flag }, { text: value, ...(sure ? { named: nameOfProgram(value, packages) } : {}) });
     else if (l.extras?.includes(flag)) parts.push({ text: flag }, { text: value });
+    else if (l.loads?.includes(flag)) {
+      // Another version of Python runs the same program, as another version of the package does.
+      if (!(PYTHON_FLAGS.has(flag) && PYTHON_VERSION_RE.test(value))) parts.push({ text: flag, unsaid: true }, { text: value, unsaid: true });
+    }
     else if (l.runs?.includes(flag) || l.ends?.includes(flag)) {
       parts.push({ text: flag });
       return { word: value, at: i + 1, sure, ...(l.ends?.includes(flag) ? { line: true } : {}) };
@@ -2947,7 +2976,7 @@ function compareProgram(a: Record<string, unknown>, b: Record<string, unknown>):
 export function launchedProgram(definition: unknown): string | null {
   const d = asRecord(definition);
   if (d === null || typeof d.command !== "string") return null;
-  const parts = programParts(d.command, d.args, false);
+  const parts = programParts(d.command, d.args, false).filter((p) => p.unsaid !== true);
   return parts.length === 1 ? null : parts.slice(1).map((p) => p.text).join(" ");
 }
 
@@ -3054,4 +3083,87 @@ export function normalizeMcpUrl(url: string): string | null {
   let end = path.length;
   while (end > 0 && path[end - 1] === "/") end -= 1;
   return `${u.protocol}//${u.host}${path.slice(0, end)}`;
+}
+
+/* ── Addresses given to git ─────────────────────────────────────────────── */
+
+/** Names of an address's parameters that hold a credential, besides those of `isSecretName`: `?code=`, `?session=`, `X-Amz-Signature`. */
+const CREDENTIAL_PARAMETERS: ReadonlySet<string> = new Set(["code", "session", "sid", "sas", "ticket", "pin", "passcode", "signature", "cred", "creds", "private"]);
+/** Names of parameters that say which version or folder is meant: a long hash there is a commit. */
+const VERSION_PARAMETERS: ReadonlySet<string> = new Set(["ref", "refs", "rev", "revision", "branch", "tag", "commit", "sha", "version", "path", "dir", "subdir", "subdirectory"]);
+/** A folder of this computer: `/srv/x`, `~/x`, `./x`, `C:\x`, `\\server\share`. */
+const LOCAL_PATH_RE = /^(?:[/~\\]|\.\.?(?:[\\/]|$)|[A-Za-z]:[\\/])/;
+const DOTTED_HOST_START_RE = new RegExp(`^(?:${IP}|${HOST_NAME})(?=[:/?#]|$)`, "i");
+
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    // A `%` that encodes nothing: what is written is all there is.
+    return text;
+  }
+}
+
+/** Whether `a=b&c=d` (or `;` between them) holds a credential: by a parameter's name, or by what its value looks like. */
+function parametersHoldCredential(text: string): boolean {
+  return text.split(/[?&;]/).some((pair) => {
+    const eq = pair.indexOf("=");
+    const value = decoded(eq < 0 ? pair : pair.slice(eq + 1));
+    if (value.trim() === "" || value === EXT_MASK) return false;
+    if (value.split("/").some(isPathToken)) return true;
+    if (eq < 0) return false;
+    const name = decoded(pair.slice(0, eq));
+    const words = nameWords(name);
+    if (isSecretName(name) || words.some((w) => CREDENTIAL_PARAMETERS.has(w))) return true;
+    return !words.some((w) => VERSION_PARAMETERS.has(w)) && value.split(/[^A-Za-z0-9]+/).some((run) => run.length >= 20 && /\d/.test(run) && /[A-Za-z]/.test(run));
+  });
+}
+
+/** The user part of an address without a scheme (`git@h:o/r`), and what follows it; no user for `owner/repo@v1` or `h:o/r@v1`. */
+function splitPlainAddress(text: string): { user: string | null; rest: string } {
+  const at = text.indexOf("@");
+  if (at < 0) return { user: null, rest: text };
+  const colon = text.indexOf(":");
+  const slash = text.indexOf("/");
+  // `user@host:path`: whatever the host is called.
+  if (colon > at && (slash < 0 || at < slash)) return { user: text.slice(0, at), rest: text.slice(at + 1) };
+  // `user@host.example/path`, and `user:password@host…`, whose password may hold any sign: an `@` that a host stands behind.
+  const last = text.lastIndexOf("@");
+  const rest = text.slice(last + 1);
+  const user = colon >= 0 && colon < last ? text.slice(0, last) : slash < 0 || at < slash ? text.slice(0, at) : null;
+  // With nothing behind it, what stands after `h:o/r@` is a branch (`release.next`), and no host.
+  const branch = user !== null && user.includes("/") && !/[:/]/.test(rest);
+  const host = user !== null && !branch && (DOTTED_HOST_START_RE.test(rest) || (user.includes(":") && /^[\w.-]{1,253}:/.test(rest)));
+  return host ? { user, rest: user.length === at ? text.slice(at + 1) : rest } : { user: null, rest: text };
+}
+
+/**
+ * What of a credential an address given to git holds, in words that never repeat it (`a user name or password`), or null. An
+ * address goes to `claude` and `git` as an argument, which every program on this computer can read, so every surface that takes
+ * one refuses it by this rule. It covers `https://`, `git+https://`, `ssh://` and `user@host:path`: a user name or password, one
+ * with an unencoded `/`, `?` or `#` included; a token in the path; and a query or fragment that holds one, by its name or its
+ * looks. `git`, the user every Git host shares, is no name in that sense. A folder of this computer holds none.
+ */
+export function gitAddressCredentials(source: string): string | null {
+  // `git::https://…` hands the rest on.
+  const text = source.trim().replace(/^[a-z][a-z0-9+.-]{0,20}::(?=[a-z][a-z0-9+.-]{0,20}:\/\/)/i, "");
+  if (LOCAL_PATH_RE.test(text)) return null;
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(text)?.[0].toLowerCase() ?? "";
+  let user: string | null;
+  let rest: string;
+  if (scheme === "") ({ user, rest } = splitPlainAddress(text));
+  else {
+    const parts = splitUrl(text);
+    user = parts.userInfo;
+    rest = parts.path + parts.query + parts.fragment;
+  }
+  const shared = scheme === "" || /^(?:git\+)?ssh:/.test(scheme);
+  if (user !== null && !/^:?$/.test(user) && !(shared && /^git:?$/.test(user))) return "a user name or password";
+  const [, , path = "", query = "", fragment = ""] = URL_PARTS_RE.exec(scheme === "" ? `/${rest}` : `h${rest}`)!;
+  if (scheme !== "file://" && path.split(/[/:]/).some((segment) => {
+    const [first, ...parameters] = segment.split(";");
+    return isPathToken(decoded(first!)) || (parameters.length > 0 && parametersHoldCredential(parameters.join(";")));
+  })) return "a token in its path";
+  if (parametersHoldCredential(query.slice(1))) return "a token after its ?";
+  return parametersHoldCredential(fragment.slice(1)) ? "a token after its #" : null;
 }

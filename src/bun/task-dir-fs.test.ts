@@ -28,6 +28,7 @@ import path from "node:path";
 import { disclaimEnabled, getDisclaimSwitch, setDisclaimSwitch } from "./disclaim.ts";
 import {
   CLAUDE_DIR_SCRIPT_FOR_TESTS,
+  COPY_TREE_SCRIPT_FOR_TESTS,
   checkClaudeDirFile,
   claudeDirStat,
   noFollowMove,
@@ -517,6 +518,22 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         symlinkSync("beside", path.join(d, ...INTO));
         expect(await copyTreeIntoTaskDir({ from, root: d, into: INTO, names: ["one"] })).toEqual({ kind: "link", path: path.join(d, ...INTO) });
         expect(readdirSync(beside)).toEqual([]);
+      });
+
+      test("S1: a link swapped in after the check, to another folder of the project, is refused and nothing is written behind it", () => {
+        if (mode !== "disclaimed") return; // The script's own check; the core's twin has no shell to swap under.
+        const step = '  cd -P "./$1" || exit 10\n';
+        expect(COPY_TREE_SCRIPT_FOR_TESTS.split(step)).toHaveLength(2);
+        // `$at` is the folder the shell stands in: `.git/hooks` and `src` are below it as much as `.claude` is.
+        for (const to of [".git/hooks", "src", ".claude-other"]) {
+          const d = freshDir("swap");
+          mkdirSync(path.join(d, ".claude"));
+          mkdirSync(path.join(d, to), { recursive: true });
+          const swap = `  if [ "$1" = .claude ]; then /bin/rmdir ./.claude; /bin/ln -s '${to}' ./.claude; fi\n`;
+          const script = COPY_TREE_SCRIPT_FOR_TESTS.replace(step, () => swap + step);
+          const r = Bun.spawnSync(["/bin/sh", "-c", script, "sh", source(), ".agetor-tmp-x", "2", d, ...INTO, "one"], { stdout: "pipe", stderr: "pipe" });
+          expect([to, r.stdout.toString(), readdirSync(path.join(d, to))]).toEqual([to, "L 0\n", []]);
+        }
       });
 
       test.skipIf(AGETOR_WINDOWS_SKIP)("a copy that fails leaves nothing behind", async () => {

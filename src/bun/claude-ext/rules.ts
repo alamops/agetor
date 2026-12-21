@@ -313,7 +313,7 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
     // The edit is made on the stack's first account as it is under the account lock, which a reorder since `place` can have
     // changed: the answer names the account read again after it. The editor does not say which one it wrote (types.ts).
     let writeAccount = at.writeAccount;
-    if (user && changed) {
+    if (user) {
       try {
         const now = (await deps.context(at.scope)).stack?.writeAccount ?? at.context.harnessId;
         if (now !== writeAccount) {
@@ -321,7 +321,7 @@ export function makeSettingsTab(deps: SettingsTabDeps): SettingsTab {
           writeAccount = now;
         }
       } catch {
-        // The change is stored: its answer, with the undo, is never lost to a second look.
+        // A change that is stored: its answer, with the undo, is never lost to a second look.
       }
     }
     let left = { waiting: 0, held: false };

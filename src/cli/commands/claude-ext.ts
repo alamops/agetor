@@ -32,6 +32,7 @@ import {
   keptHookSecretsForNewAddress,
   keptSecretsForNewAddress,
   sameEndpoint,
+  gitAddressCredentials,
   launchedProgram,
   mcpDefinitionNote,
   redactHookConfig,
@@ -890,15 +891,19 @@ async function storedServer(run: Run, t: Target, name: string, action: "edit" | 
   // the remove drops Agetor's copy of the old entry, so it is not put back at the next start.
   const leftover = (s: ServerRow): ExtConfigScope | null =>
     action === "remove" && s.scope === null && s.status === "failed" && (CONFIG_SCOPES as readonly string[]).includes(s.source) ? s.source as ExtConfigScope : null;
-  const rows = named
+  const found = named
     .map((s) => (s.scope === null && leftover(s) !== null ? { ...s, scope: leftover(s) } : s))
     .filter((s): s is ServerRow & { scope: ExtConfigScope } =>
       s.actions.includes(action) && s.scope !== null && (scope === undefined || s.scope === scope) && (!run.args.has("--own") || s.own === true));
+  // Edits can leave several copies of one name (in two folders, or beside the server itself). A remove names a place, not a
+  // row, and takes all of them there away: rows of one place are one answer.
+  const places = new Map(found.map((r) => [`${r.scope}\0${r.own === true}`, r]));
+  const rows = action === "remove" ? [...places.values()] : found;
   const verb = action === "edit" ? "edited" : "removed";
   if (rows.length === 1) return { row: rows[0]!, context };
   if (rows.length > 1) {
-    const places = rows.map((r) => (r.own ? `${r.scope} only on ${id(context.harnessLabel)}` : r.scope));
-    throw new Error(`"${id(name)}" is stored in ${places.join(" and ")}. Say which with --scope${rows.some((r) => r.own) ? " or --own" : ""}`);
+    const where = rows.map((r) => (r.own ? `${r.scope} only on ${id(context.harnessLabel)}` : r.scope));
+    throw new Error(`"${id(name)}" is stored in ${where.join(" and ")}. Say which with --scope${rows.some((r) => r.own) ? " or --own" : ""}`);
   }
   if (named.length > 0) throw new Error(`"${id(name)}" can't be ${verb} here${scope ? ` in "${SCOPE_LABELS[scope]}"` : ""}: it comes from ${id(named[0]!.sourceLabel)}`);
   throw new Error(`there is no server "${id(name)}"`);
@@ -930,6 +935,11 @@ const SECRET_FLAG = /^(?:-[eH].*|--(?:env|header|client-secret)(?:=.*)?)$/s;
 const ADD_LINE_FORM =
   `pass the whole command on stdin instead: agetor claude mcp add --line - …   (or a definition as JSON: agetor claude mcp add-json <name> - …)`;
 
+/** The core refuses it too, but only once the change was confirmed and sent. */
+function refuseSecretOfProgram(definition: McpServerDefinition, clientSecret: string | undefined): void {
+  if (clientSecret !== undefined && typeof definition.url !== "string") throw new Error("--client-secret works only with a server at an address, and this one is a program");
+}
+
 async function mcpAdd(run: Run): Promise<void> {
   if (run.args.get("--line") !== "-") throw new Error(`a server is not added from arguments: ${ADD_LINE_FORM}`);
   const { text, clientSecret } = await readWithSecret(run, 'one "claude mcp add …" command');
@@ -939,6 +949,10 @@ async function mcpAdd(run: Run): Promise<void> {
     throw new Error("this line uses --client-secret: run 'agetor claude mcp add --line - --client-secret', with the secret on a line of its own below the command");
   }
   const scope = scopeFlag(run.args);
+  if (line.kind === "connector") {
+    const given = clientSecret !== undefined ? "--client-secret" : scope !== undefined ? "--scope" : null;
+    if (given !== null) throw new Error(`${given} does not apply to a claude.ai connector: it is added to the claude.ai account, and you sign in to it there. Leave ${given} out`);
+  } else refuseSecretOfProgram(line.definition, clientSecret);
   const to = scope ?? (line.kind === "server" ? line.scope : undefined) ?? "user";
   requireConsent(run);
   const t = await run.connect();
@@ -961,6 +975,7 @@ async function mcpAddJson(run: Run): Promise<void> {
   const { text, clientSecret } = await readWithSecret(run, named ? "the server's definition as JSON" : 'the servers as JSON: {"mcpServers": {"<name>": {…}, …}}');
   const list = definitionsOf(text, named ? run.args.pos[0]! : null, "Leave the name out to add all of them: agetor claude mcp add-json - …");
   if (list.length > 1 && clientSecret !== undefined) throw new Error("--client-secret is for one server. Add the one that needs it on its own");
+  for (const s of list) refuseSecretOfProgram(s.definition, clientSecret);
   const to = scopeFlag(run.args) ?? "user";
   requireConsent(run);
   const t = await run.connect();
@@ -1082,6 +1097,7 @@ async function mcpEdit(run: Run): Promise<void> {
   const name = run.args.pos[0]!;
   const { text, clientSecret } = await readWithSecret(run, "the server's new definition as JSON");
   const [{ definition }] = definitionsOf(text, name, "An edit takes one.") as [NamedDefinition];
+  refuseSecretOfProgram(definition, clientSecret);
   requireConsent(run);
   const t = await run.connect();
   const { row, context } = await storedServer(run, t, name, "edit", scopeFlag(run.args));
@@ -1490,11 +1506,10 @@ async function pluginDetails(run: Run): Promise<void> {
   for (const line of printableLines(body.text.replace(/\s+$/, ""))) out(line);
 }
 
-/** An address git is given. What signs in to it has no place in arguments. */
+/** An address git is given. What signs in to it has no place in arguments (`gitAddressCredentials`, which the core asks too). */
 function refuseCredentials(source: string): void {
-  if (/^https?:\/\/[^/?#]*@/i.test(source)) {
-    throw new Error("this address holds a user name or password, which every program on this computer could read here. Use the address without it and let git sign in");
-  }
+  const held = gitAddressCredentials(source);
+  if (held !== null) throw new Error(`this address holds ${held}, which every program on this computer could read here. Use the address without it and let git sign in`);
 }
 
 async function marketplaceLs(run: Run): Promise<void> {

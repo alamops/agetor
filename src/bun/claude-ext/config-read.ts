@@ -14,7 +14,7 @@ import { isRepository, lookupChild, lookupRepoRoots } from "../claude-trust.ts";
 import { discoveryFs } from "../discovery-fs.ts";
 import { claudeConfigDirFor, claudeJsonDirFor } from "../harness-config-root.ts";
 import { isPlainDirBelow, readTextNoFollow } from "../no-follow.ts";
-import { IS_WINDOWS } from "../platform.ts";
+import { IS_MAC, IS_WINDOWS } from "../platform.ts";
 import { readTaskDirFile, taskDirOwners, taskDirRealpath } from "../task-dir-fs.ts";
 import { makeKnownRepos, type KnownReposDeps } from "./known-repos.ts";
 import { realSettingsFoldersDeps, settingsFoldersOf, type SettingsFoldersDeps } from "./settings-files.ts";
@@ -90,10 +90,13 @@ const isBelow = (dir: string, file: string): boolean => {
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 };
 
-/** git prints `C:/repo` where Windows says `C:\repo`, and case says nothing there. */
+/**
+ * git prints `C:/repo` where Windows says `C:\repo`, and case says nothing there nor on macOS: a disk gives the spelling a folder
+ * was made with, whichever Claude asks for.
+ */
 const samePath = (a: string, b: string): boolean => {
   const [x, y] = [path.resolve(a), path.resolve(b)];
-  return IS_WINDOWS ? x.toLowerCase() === y.toLowerCase() : x === y;
+  return IS_MAC || IS_WINDOWS ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
 
 /** The servers of a plugin's JSON file: under `mcpServers`, or the whole file. */
@@ -183,7 +186,7 @@ export function makeConfigRead(overrides: Partial<ConfigReadDeps> = {}): ConfigR
     if (listed === null || nearest === null || realCheckout === null) return null;
     const shipped = listed.split("\0").map((p) => p.toLowerCase());
     if (shipped.includes(".claude") || shipped.includes(".claude/settings.local.json")) return null;
-    if (!samePath(nearest.replace(/\r?\n$/, ""), realCheckout) || realFile !== path.join(realCheckout, LOCAL_SETTINGS)) return null;
+    if (!samePath(nearest.replace(/\r?\n$/, ""), realCheckout) || realFile === null || !samePath(realFile, path.join(realCheckout, LOCAL_SETTINGS))) return null;
     return readFolderJson(file);
   }
 

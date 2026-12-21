@@ -139,11 +139,6 @@ export function claudeLinkCardUrl(card: { paneText: string; choices: ReadonlyArr
   return address !== null && "url" in address ? address.url : null;
 }
 
-/** True for an MCP server's link card with an address that can be opened. */
-export function isClaudeLinkCard(card: { paneText: string; choices: ReadonlyArray<{ label: string }> }): boolean {
-  return claudeLinkCardUrl(card) !== null;
-}
-
 /** True when the prompt text is the ExitPlanMode approval modal: its first two rows are both on screen. */
 export function isClaudePlanModal(promptText: string): boolean {
   return promptText.includes(PLAN_AUTO) && promptText.includes(PLAN_MANUAL);

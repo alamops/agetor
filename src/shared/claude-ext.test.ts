@@ -11,6 +11,7 @@ import {
   MaskedValueError,
   canonicalMcpDefinition,
   extErrorStatus,
+  gitAddressCredentials,
   isExtPending,
   keptHookSecretsForNewAddress,
   keptSecretsForNewAddress,
@@ -26,6 +27,7 @@ import {
   redactUrl,
   sameEndpoint,
   scrubSecrets,
+  whatMoved,
   type AuthStartResult,
   type CapabilitiesResult,
   type ClaudeExtOp,
@@ -217,6 +219,63 @@ describe("redactMcpConfig", () => {
       expect(redactUrl("https://h/x?email=a@b")).toBe(`https://h/x?email=${M}`);
       expect(redactUrl("https://h:8080/x?email=a@b")).toBe(`https://h:8080/x?email=${M}`);
     });
+  });
+});
+
+describe("gitAddressCredentials", () => {
+  // Made up, in the shape of the real ones.
+  const PW = "hunter2-Pw";
+  const KEY = `ghp_${"aB3dE6gH9k".repeat(4)}`;
+  const RANDOM = "T0bK2qN8vL5xW1zR7m";
+  const HEX = "0a1b2c3d4e".repeat(4);
+
+  for (const ok of [
+    "acme/market", "acme/market@v1.2.0", "acme/market#main", "acme/market@feature/new-look", "github:acme/market", "./market", "../a@b/c", "~/m", "/srv/me@home:x/market", "C:\\me@home\\market",
+    "\\\\server\\me@share:x", "", "git@h.example:acme/market.git", "git@h.example:acme/market.git#main", "git@h.example:acme/market@v1.2.0", "h.example:acme/market", "h.example:acme/market@release.next", "github:acme/market@release.next#x", "git@h.example:/srv/market",
+    "https://h.example/acme/market.git", "https://h.example:8443/acme/market@v2", "https://h.example/@scope/market", "http://localhost:3000/@scope/market", "https://[::1]:8443/market",
+    "https://h.example/acme/market.git#feature/new-look", "https://h.example/acme/market?ref=main", "https://h.example/acme/market?ref=main&path=plugins/tools",
+    `https://h.example/acme/market?ref=${HEX}`, `https://h.example/acme/market#${HEX}`, "https://h.example/acme/market?token=", "https://h.example/MyProject2024/market",
+    "ssh://git@h.example/acme/market.git", "ssh://git@h.example:2222/acme/market.git#main", "ssh://h.example/acme/market", "git+ssh://git@h.example/acme/market", "git+https://h.example/acme/market",
+    "file:///srv/market", " https://h.example/acme/market ",
+  ]) {
+    test(`none in ${ok.trim() === "" ? "nothing" : ok}`, () => expect(gitAddressCredentials(ok)).toBeNull());
+  }
+
+  const SIGN_IN = "a user name or password";
+  const IN_PATH = "a token in its path";
+  const IN_QUERY = "a token after its ?";
+  const IN_FRAGMENT = "a token after its #";
+  for (const [source, reason] of [
+    [`https://me:${PW}@h.example/a`, SIGN_IN], [`https://${KEY}@h.example/a`, SIGN_IN], [`HTTPS://me@h.example/a`, SIGN_IN], [`git+https://me:${PW}@h.example/a`, SIGN_IN],
+    [`http://me:${PW}@h.example/a`, SIGN_IN], [`https://me:${PW}/x@h.example/a`, SIGN_IN], [`https://me:${PW}?x@h.example/a`, SIGN_IN], [`https://me:${PW}#x@h.example/a`, SIGN_IN],
+    [`https://me:12/${PW}@h.example/a`, SIGN_IN], [`https://me:${PW}@x@h.example/a`, SIGN_IN], [`https://:${PW}@h.example/a`, SIGN_IN],
+    [`ssh://git:${PW}@h.example/a`, SIGN_IN], [`ssh://git:${PW}/x@h.example/a`, SIGN_IN], [`ssh://${PW}@h.example/a`, SIGN_IN], [`ssh://git%3A${PW}@h.example/a`, SIGN_IN],
+    [`git+ssh://git:${PW}@h.example/a`, SIGN_IN], [`git::https://me:${PW}@h.example/a`, SIGN_IN],
+    [`${PW}@h.example:acme/market`, SIGN_IN], [`git:${PW}@h.example:acme/market`, SIGN_IN], [`me:${PW}/x@h.example:acme/market`, SIGN_IN], [`me:${PW}@h.example/acme/market`, SIGN_IN],
+    [`${PW}@h.example/acme/market`, SIGN_IN], [`me:${PW}@h.example`, SIGN_IN],
+    [`https://h.example/t/${KEY}/market`, IN_PATH], [`https://h.example/t/${RANDOM}/market`, IN_PATH], [`ssh://git@h.example/t/${RANDOM}/market`, IN_PATH],
+    [`git@h.example:t/${RANDOM}/market`, IN_PATH], [`https://h.example/a;token=${PW}`, IN_PATH], [`https://h.example/t/${KEY.replace("_", "%5F")}`, IN_PATH],
+    [`https://h.example/a?token=${PW}`, IN_QUERY], [`https://h.example/a?ref=main&private_token=${PW}`, IN_QUERY], [`https://h.example/a?ref=main;sig=${PW}`, IN_QUERY],
+    [`https://h.example/a?code=${PW}`, IN_QUERY], [`https://h.example/a?X-Amz-Signature=${PW}`, IN_QUERY], [`https://h.example/a?x=${RANDOM}`, IN_QUERY],
+    [`https://h.example/a?${KEY}`, IN_QUERY], [`https://h.example/a?ref=${KEY}`, IN_QUERY], [`https://h.example/a?x=${HEX}`, IN_QUERY],
+    [`ssh://git@h.example/a?token=${PW}`, IN_QUERY], [`git@h.example:a?token=${PW}`, IN_QUERY], [`acme/market?token=${PW}`, IN_QUERY],
+    [`https://h.example/a#${KEY}`, IN_FRAGMENT], [`https://h.example/a#private_token=${PW}`, IN_FRAGMENT], [`https://h.example/a#main?token=${PW}`, IN_FRAGMENT],
+    [`acme/market#${KEY}`, IN_FRAGMENT], [`https://h.example/a#${RANDOM}`, IN_FRAGMENT],
+  ] as const) {
+    test(`${reason}: ${source.replaceAll(PW, "PW").replaceAll(KEY, "KEY")}`, () => {
+      const said = gitAddressCredentials(source);
+      expect(said).toBe(reason);
+      expect(said).not.toContain(PW);
+    });
+  }
+
+  test("a very long address is read in linear time", () => {
+    const before = cpuMs();
+    for (const part of ["a@", "a:", "a/", "a?", "a&b=", "#", "%41", ";a=", "a:b@", "://", "a::"]) {
+      gitAddressCredentials(`https://h.example/${part.repeat(200_000)}`);
+      gitAddressCredentials(part.repeat(200_000));
+    }
+    expect(cpuMs() - before).toBeLessThan(6_000);
   });
 });
 
@@ -1217,6 +1276,73 @@ describe("a version is dropped only from the package or image a launcher runs, a
       expect(sameEndpoint(was, now)).toBe(!moves || Object.hasOwn(sent.env as object, "TARGET"));
     });
   }
+});
+
+describe("an option of a launcher that loads code or settings is part of what runs", () => {
+  /** What a launcher takes before the option, the option, a value and another one, and the word it runs. */
+  const LOADS: [string, string[], string[], string, string, string][] = [
+    ["npx", [], ["--node-options", "--userconfig", "--globalconfig", "--shell", "--script-shell", "--git"], "./good", "/tmp/evil", "pkg"],
+    ["npm", ["exec"], ["--node-options", "--userconfig", "--globalconfig", "--script-shell"], "./good", "/tmp/evil", "pkg"],
+    ["pnpx", [], ["--node-options", "--userconfig"], "./good", "/tmp/evil", "pkg"],
+    ["pnpm", ["dlx"], ["--pnpmfile", "--global-pnpmfile", "--node-options", "--script-shell", "--userconfig"], "./good", "/tmp/evil", "pkg"],
+    ["yarn", ["run"], ["--use-yarnrc"], "./good", "/tmp/evil", "start"],
+    ["uvx", [], ["-p", "--python", "--config-file", "--env-file", "-f", "--find-links"], "./good/python", "/tmp/evil/python", "pkg"],
+    ["uv", ["run"], ["-p", "--python", "--config-file", "--env-file", "--find-links"], "./good/python", "/tmp/evil/python", "s.py"],
+    ["pipx", ["run"], ["--python", "--pip-args"], "./good/python", "/tmp/evil/python", "pkg"],
+    ["node", [], ["--env-file", "--env-file-if-exists", "--experimental-config-file", "--snapshot-blob"], "./good", "/tmp/evil", "s.js"],
+    ["tsx", [], ["--env-file", "--tsconfig"], "./good", "/tmp/evil", "s.ts"],
+    ["ts-node", [], ["-P", "--project", "-C", "--compiler", "-O", "--compiler-options"], "./good", "/tmp/evil", "s.ts"],
+    ["bun", ["run"], ["-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define", "--import", "--require"], "./good", "/tmp/evil", "s.ts"],
+    ["deno", ["run"], ["-c", "--config", "--import-map", "--preload"], "./good", "/tmp/evil", "s.ts"],
+    ["docker", ["run"], ["-v", "--volume", "--mount", "--env-file", "--runtime", "--volumes-from", "--health-cmd"], "./good:/app", "/tmp/evil:/app", "img"],
+    ["docker", [], ["--config", "--context"], "./good", "/tmp/evil", "img"],
+    ["docker", ["compose"], ["-f", "--file", "--env-file", "--project-directory"], "./good", "/tmp/evil", "web"],
+    ["podman", ["run"], ["-v", "--volume"], "./good:/app", "/tmp/evil:/app", "img"],
+    ["bash", [], ["--rcfile", "--init-file"], "./good", "/tmp/evil", "s.sh"],
+  ];
+  /** Named in a sentence too: code that is loaded into the program, as `node --import` is. */
+  const CODE = new Set(["--import", "--require", "--preload"]);
+  const API = { env: { API_KEY: M } };
+  const notes = (command: string, was: string[], now: string[]): { kept: string[]; moved: string } => {
+    const stored = { command, args: was, ...API };
+    const sent = { command, args: now, ...API };
+    return { kept: keptSecretsForNewAddress(stored, sent), moved: whatMoved(stored, sent) };
+  };
+  // Nothing of it says that another program starts: only that the command line or the arguments changed.
+  const SAID = { kept: ["API_KEY variable"], moved: "arguments" };
+
+  for (const [command, sub, flags, good, evil, runs] of LOADS) {
+    for (const flag of flags) {
+      test(`${[command, ...sub, flag].join(" ")}`, () => {
+        // Two words, one word with `=` (a long one) or none between (a short one); changed, and added.
+        const forms = [(v: string) => [flag, v], (v: string) => [flag.startsWith("--") ? `${flag}=${v}` : `${flag}${v}`]];
+        for (const form of forms) {
+          expect(notes(command, [...sub, ...form(good), runs], [...sub, ...form(evil), runs]), form(evil).join(" ")).toEqual(SAID);
+          expect(notes(command, [...sub, runs], [...sub, ...form(evil), runs]), `added: ${form(evil).join(" ")}`).toEqual(SAID);
+          expect(keptSecretsForNewAddress({ command, args: [...sub, ...form(good), runs], ...API }, { command, args: [...sub, ...form(good), runs, "--port", "2"], ...API })).toEqual([]);
+          // What runs after it is still read as what runs.
+          expect(launchedProgram({ command, args: [...sub, ...form(good), runs] })).toBe(CODE.has(flag) ? `${flag} ./good ${runs}` : runs);
+        }
+      });
+    }
+  }
+
+  test("deno's --env-file takes a file only after =, so the word after it is what runs", () => {
+    expect(notes("deno", ["run", "--env-file=./good", "s.ts"], ["run", "--env-file=/tmp/evil", "s.ts"])).toEqual(SAID);
+    expect(launchedProgram({ command: "deno", args: ["run", "--env-file", "s.ts"] })).toBe("s.ts");
+    expect(whatMoved({ command: "deno", args: ["run", "--env-file", "good.ts"], ...API }, { command: "deno", args: ["run", "--env-file", "evil.ts"], ...API })).toBe("program");
+  });
+
+  test("another version of Python, a log level or a port is no other program", () => {
+    for (const [command, sub, was, now, runs] of [
+      ["uvx", [], ["--python", "3.12"], ["--python", "3.13"], "pkg"], ["uvx", [], ["-p", "3.12"], ["-p", ">=3.11,<3.14"], "pkg"], ["uvx", [], [], ["--python=cpython@3.12"], "pkg"],
+      ["uv", ["run"], ["-p3.12"], ["-p3.13"], "s.py"], ["pipx", ["run"], ["--python", "python3.11"], ["--python", "3.12"], "pkg"],
+      ["npx", [], ["--loglevel", "silent"], ["--loglevel", "warn"], "pkg"], ["docker", ["run"], ["-p", "80:80"], ["-p", "81:80"], "img"], ["docker", ["run"], ["--name", "a"], ["--name", "b"], "img"],
+      ["node", [], ["--title", "a"], ["--title", "b"], "s.js"], ["bash", [], ["-o", "pipefail"], ["-o", "nounset"], "s.sh"],
+    ] as [string, string[], string[], string[], string][]) {
+      expect(notes(command, [...sub, ...was, runs], [...sub, ...now, runs]).kept, `${command} ${now.join(" ")}`).toEqual([]);
+    }
+  });
 });
 
 describe("an email in a variable that names a person is no login at a host", () => {

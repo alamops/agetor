@@ -361,6 +361,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("install and update that run a command (F23
       const err = await rejectionOf(s.plugins.install(s.harness, { plugin: "a@m", scope: "user", acceptCommand }));
       expect({ name, code: (err as { code: string }).code, message: (err as Error).message }).toEqual({ name, code: "ext-claude-failed", message: "Claude's own words" });
     }
+    // The same hash in capitals is the same command (review 9, S22).
+    const loud = setup({ cli: { run: async () => refused({ ...good, shownCommand: { ...good.shownCommand, sha256: hash.toUpperCase() } }) } });
+    expect(await rejectionOf(loud.plugins.install(loud.harness, { plugin: "a@m", scope: "user", acceptCommand: hash }))).toMatchObject({ code: "ext-claude-failed" });
     // Only an install and an update take a confirmation, so nothing else may ask for one.
     expect(await rejectionOf(control.plugins.enable(control.harness, "a@m", { scope: "user" }))).toMatchObject({ code: "ext-claude-failed" });
     expect(await rejectionOf(control.plugins.enable(control.harness, "a@m", { scope: "user", acceptCommand: hash }))).toMatchObject({ code: "invalid" });
@@ -513,6 +516,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("marketplaces", () => {
   }, 30_000);
 
   test("an address with a credential in it never becomes an argument; the ones without pass as they are", async () => {
+    const TOKEN = `ghp_${"a1B2c3D4e5".repeat(4)}`.slice(0, 40);
     const seen: string[] = [];
     const s = setup({ cli: { run: async (_h, a) => (seen.push(a.args[3]!), ran({ json: {} })) } });
     const withSecret = [
@@ -522,11 +526,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("marketplaces", () => {
       "user:pass@git.example.invalid/m.git",
       "https://git.example.invalid/m.json?access=1&private_token=abcd",
       "https://git.example.invalid/m.json?sig=abcd",
+      // A password with a character an address would have to encode, and a token where no rule of names finds it (review 9, S4).
+      "https://user:pa/ss@git.example.invalid/m.git",
+      "https://user:pa?ss@git.example.invalid/m.git",
+      "git+https://user:pass@git.example.invalid/m.git",
+      `ssh://git@git.example.invalid/${TOKEN}/m.git`,
+      `ssh://git@git.example.invalid/m.git#private_token=${TOKEN}`,
+      `ssh://git@git.example.invalid/m.git?code=${TOKEN}`,
+      `https://git.example.invalid/${TOKEN}/m.git`,
     ];
     for (const source of withSecret) {
       const err = await rejectionOf(addMarket(s, source));
-      expect(err).toMatchObject({ code: "invalid" });
-      expect((err as Error).message).not.toMatch(/pass@|tok-1234|abcd/);
+      expect([source, (err as Error).constructor.name, (err as { code?: string }).code]).toEqual([source, "ExtError", "invalid"]);
+      expect((err as Error).message).not.toMatch(/pass@|tok-1234|abcd|pa[/?]|ss@/);
+      expect((err as Error).message).not.toContain(TOKEN);
     }
     expect(seen).toEqual([]);
     const without = [

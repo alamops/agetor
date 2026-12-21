@@ -161,7 +161,7 @@ const HOOK: HookRow = {
 };
 const OVERVIEW: Overview = {
   session: "live", supported: true, pending: [], attention: [], asks: [{ id: "ask-1", server: "weather", message: "Which city?" }], quiet: 0, waitingChanges: 0,
-  restart: null, strict: null, holdOff: false, violations: [], stack: null,
+  restart: null, strict: null, holdOff: false, violations: [],
 };
 const ACCOUNT: AccountResponse = { harnessId: "claude-code", label: "Work account", claudeVersion: "2.1.300", account: { email: "dev@example.test" }, sections: [], stack: null, signIn: "done" };
 const CENSUS = { checkedAt: 1_700_000_000_000, hidden: [], unidentified: [], connectors: ["Weather"] };
@@ -460,6 +460,22 @@ describe("the account and the scope", () => {
     expect(lastUrl()).toBe(`DELETE /claude-ext/servers/weather${q}&scope=local`);
   });
 
+  test("several rows of one name that one remove takes away are one place", async () => {
+    const left = { scope: null, status: "failed" as const, config: null, actions: ["remove" as const], source: "user" as const };
+    // Two copies that edits left in two folders, and one beside the stored server itself.
+    handlers["GET /claude-ext/servers"] = () => servers([row({ ...left }), row({ ...left }), row({ ...left, name: "docs" }), row({ name: "docs" })]);
+    for (const name of ["weather", "docs"]) {
+      await cli(["mcp", "rm", name, ...T]);
+      expect(lastUrl()).toBe(`DELETE /claude-ext/servers/${name}${q}&scope=user`);
+    }
+    // Another scope, or the backup account's own, is still another place, named once.
+    calls.length = 0;
+    handlers["GET /claude-ext/servers"] = () => servers([row({ ...left }), row({ ...left }), row({ scope: "local" }), row({ ...left, name: "docs" }), row({ ...left, name: "docs" }), row({ ...left, name: "docs", own: true })]);
+    expect(await fails(["mcp", "rm", "weather", ...T])).toBe('"weather" is stored in user and local. Say which with --scope');
+    expect(await fails(["mcp", "rm", "docs", ...T])).toMatch(/^"docs" is stored in user and user only on .+\. Say which with --scope or --own$/);
+    expect(changes()).toEqual([]);
+  });
+
   test("what an edit left of a server is removed where the edit was made, with no --scope", async () => {
     const left = { scope: null, status: "failed" as const, config: null, actions: ["remove" as const] };
     handlers["GET /claude-ext/servers"] = () => servers([row({ ...left, source: "project", sourceLabel: "This repository (.mcp.json)" }), row({ ...left, name: "docs", source: "user", own: true })]);
@@ -517,6 +533,28 @@ describe("nothing secret is taken from arguments", () => {
     expect(calls).toEqual([]);
   });
 
+  test("a credential anywhere in an address given to git is refused, in every form git takes", async () => {
+    for (const verb of [["marketplace", "add"], ["skills", "import"]]) {
+      for (const address of [
+        `git+https://user:${SECRET}@git.example.test/tools.git`, `ssh://git:${SECRET}@git.example.test/tools.git`, `ssh://${SECRET}@git.example.test/tools.git`,
+        `https://user:${SECRET}/x@git.example.test/tools.git`, `https://user:${SECRET}?x@git.example.test/tools.git`, `https://user:${SECRET}#x@git.example.test/tools.git`,
+        `user:${SECRET}@git.example.test:team/tools.git`, `https://git.example.test/tools.git?token=${SECRET}`, `https://git.example.test/tools.git?code=${SECRET}`,
+        `ssh://git@git.example.test/tools.git?private_token=${SECRET}`, `https://git.example.test/tools.git#private_token=${SECRET}`,
+        `https://git.example.test/t/ghp_${"aB3dE6gH9k".repeat(4)}/tools.git`,
+      ]) {
+        const message = await fails([...verb, address, ...T, "--yes"]);
+        expect(message, address).toContain("which every program on this computer could read here");
+        expect(message).not.toContain(SECRET);
+        expect(message).not.toContain("ghp_");
+      }
+    }
+    expect(calls).toEqual([]);
+    for (const source of ["example/tools", "git@git.example.test:team/tools.git", "ssh://git@git.example.test/team/tools.git", "https://git.example.test/team/tools.git#main"]) {
+      await cli(["marketplace", "add", source, ...T, "--yes"]);
+      expect(calls.at(-1)!.body).toEqual({ source, scope: "user" });
+    }
+  });
+
   test("add-json reads its definition from stdin, and the question shows it without the values", async () => {
     await cli(["mcp", "add-json", "weather", "-", ...T], { stdin: JSON.stringify(DEFINITION), answers: [true] });
     expect(calls.at(-1)!.body).toEqual({ name: "weather", definition: DEFINITION, scope: "user" });
@@ -530,6 +568,28 @@ describe("nothing secret is taken from arguments", () => {
     expect(calls.at(-1)!.body).toEqual({ name: "weather", definition: DEFINITION, scope: "user", clientSecret: "client-secret-1" });
     expect(text()).not.toContain("client-secret-1");
     expect(await fails(["mcp", "add-json", "weather", "-", "--client-secret", ...T, "--yes"], { stdin: "only-one-line" })).toContain("on a line of its own");
+  });
+
+  test("a client secret for a program or a connector, and a scope for a connector, are refused before anything is asked or sent", async () => {
+    const web = "claude mcp add --web notes https://mcp.notes.example/mcp";
+    const program = JSON.stringify({ command: "node", args: ["tool.js"] });
+    for (const [args, stdin, said] of [
+      [["mcp", "add", "--line", "-", "--client-secret"], `${web}\n${SECRET}\n`, "--client-secret does not apply to a claude.ai connector"],
+      [["mcp", "add", "--line", "-", "--scope", "user"], web, "--scope does not apply to a claude.ai connector"],
+      [["mcp", "add", "--line", "-", "--scope", "local"], web, "--scope does not apply to a claude.ai connector"],
+      [["mcp", "add", "--line", "-", "--client-secret"], `claude mcp add local -- node tool.js\n${SECRET}\n`, "--client-secret works only with a server at an address"],
+      [["mcp", "add-json", "local", "-", "--client-secret"], `${program}\n${SECRET}\n`, "--client-secret works only with a server at an address"],
+      [["mcp", "edit", "weather", "-", "--client-secret"], `${program}\n${SECRET}\n`, "--client-secret works only with a server at an address"],
+    ] as [string[], string, string][]) {
+      const message = await fails([...args, ...T], { stdin, answers: [true] });
+      expect(message, args.join(" ")).toContain(said);
+      expect(message).not.toContain(SECRET);
+    }
+    expect(text()).not.toContain(SECRET);
+    expect(calls).toEqual([]);
+    // Without them the connector is added.
+    await cli(["mcp", "add", "--line", "-", ...T, "--yes"], { stdin: web });
+    expect(calls.at(-1)!.body).toEqual({ line: web });
   });
 
   test("broken input is refused without being quoted", async () => {

@@ -220,6 +220,18 @@ describe("every route", () => {
     expect(r.calls).toContainEqual(["propagate.afterChange", "other", { kind: "settings" }]);
   });
 
+  test("an undo whose sessions could not be told is still an undo that was made (review 9, S22)", async () => {
+    const log = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const r = rig({ "propagate.afterChange": () => Promise.reject(new Error("TOKEN=abc-123")) });
+      expect(await r.ask("POST /claude-ext/settings/undo", { body: { backupId: "b" } })).toMatchObject({ status: 200, body: { ok: true } });
+      expect(log.mock.calls.flat().join(" ")).toContain("an undo is stored");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("abc-123");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test("an undo on a stack answers what the copy after it did, as every other change does (R2-S2)", async () => {
     const kept = [{ harnessId: "backup", label: "Backup", kind: "setting", text: "MCP server files" }];
     const answer = async (copy: object) => (await rig({ "settings.undo": async () => copy }).ask("POST /claude-ext/settings/undo", { body: { backupId: "b" } })).body;
@@ -366,6 +378,18 @@ describe("the response budget", () => {
     expect((await job(r, body.jobId)).body).toEqual({ state: "failed", status: 409, error: { error: "Confirm it.", code: "ext-confirm-command", command: "npx thing", hash: "h" } });
   });
 
+  test("a command to confirm is shown with what would hide or turn its text written out; its hash is as Claude gave it (review 9, S7)", async () => {
+    const command = "npx thing\n\u001b[2Ksafe \u202egnp.sj\u0007";
+    const r = rig({ "plugins.install": () => { throw new ExtError("ext-confirm-command", "Confirm it.", { command, hash: "h\u0007" }); } });
+    const { status, body } = await r.ask("POST /claude-ext/plugins/install", { body: BODY });
+    expect([status, body.hash]).toEqual([409, "h\u0007"]);
+    const shown = body.command as string;
+    expect(shown.split("\n")).toHaveLength(2);
+    expect(shown.split("\n")[0]).toBe("npx thing");
+    expect(shown).toContain("safe ");
+    expect(shown).not.toMatch(/[\u001b\u0007\u202e]/);
+  });
+
   test("a job that fails with anything else says nothing of it, and a database failure is told as the routes layer does", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -390,6 +414,8 @@ describe("the response budget", () => {
   test("exactly the routes whose type says so answer pending", async () => {
     expect(LONG).toHaveLength(4);
     const contract = readFileSync(path.join(import.meta.dir, "../../shared/claude-ext.ts"), "utf8");
+    const ends = Promise.withResolvers<unknown>();
+    const control = rig({ "plugins.install": () => ends.promise }, { budgetMs: 1 });
     for (const [route, { query, param, body, calls }] of ROUTES) {
       if (route.startsWith("GET ") || route.endsWith("/cancel")) continue;
       const line = contract.split("\n").find((l) => l.startsWith(`  "${route}":`))!;
@@ -401,13 +427,16 @@ describe("the response budget", () => {
       if (pending) expect((await asked).status, route).toBe(202);
       else {
         await until(async () => r.calls.length > 0, 5_000, `${route} to be asked`);
-        // A timer started after the budget's, and longer: by its end a route with a budget has answered.
-        expect(await Promise.race([asked.then(() => "answered"), Bun.sleep(30).then(() => "waits")]), route).toBe("waits");
+        // One with a budget, asked after it: once that one's budget is over, so would this one's be. It answers 200 below only
+        // when it has none.
+        expect((await control.ask("POST /claude-ext/plugins/install", { body: BODY })).status).toBe(202);
       }
       resolve({ ok: true, failed: [], options: [] });
       if (!pending) expect((await asked).status, route).toBe(200);
       else await until(async () => r.told.length > 0, 5_000, route);
     }
+    ends.resolve({ ok: true });
+    await until(async () => control.told.length === control.calls.length, 5_000, "the controls to end");
   }, 30_000);
 
   test("a change of a skill, a rule, a folder, a hook or an undo answers within the budget and goes on as a job", async () => {
@@ -668,6 +697,16 @@ describe("an old check for duplicate connectors", () => {
     at += 60 * 60_000;
     await r.ask("GET /claude-ext/servers");
     expect(refreshes()).toBe(2);
+  });
+
+  test("an account asked for over an hour ago is not kept, so one that was removed is not either", async () => {
+    let at = 1_000 * 60 * 60_000;
+    const asked = new Map<string, number>();
+    const r = rig({ "servers.list": (scope: { harness: string }) => ({ ...SERVERS_EMPTY, context: { ...SERVERS_EMPTY.context, harnessId: scope.harness }, censusAt: 0 }) }, { now: () => at, censusAskedAt: asked });
+    await r.ask("GET /claude-ext/servers", { query: "harness=solo" });
+    at += 60 * 60_000;
+    await r.ask("GET /claude-ext/servers", { query: "harness=other" });
+    expect([...asked.keys()]).toEqual(["other"]);
   });
 });
 
