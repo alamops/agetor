@@ -1,12 +1,11 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Clock, ExternalLink, Info, MessageCircleQuestion, Plug } from "lucide-react";
 import { api } from "@/lib/api";
 import { isClaudeExtBusy, isClaudeExtDeclined, runClaudeExtAction, useClaudeExt, type ClaudeExtAction } from "@/lib/claude-ext-store";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE, managerSigns } from "@/lib/claude-ext-view";
-import { APPLY_KEY, RESTART_KEY, errorText, freeText, toastFailure, useMountedRef, type ChangeSubject } from "@/components/claude-ext/common";
+import { APPLY_KEY, RESTART_KEY, errorText, freeText, reportChange, toastFailure, useMountedRef, type ChangeSubject } from "@/components/claude-ext/common";
 import { ExtTextField } from "@/components/claude-ext/fields";
-import { reportChange } from "@/components/claude-ext/ServerForm";
 import { strictNote } from "@/components/claude-ext/ServersTab";
 import { copyText } from "@/components/handoff/HandoffArtifactChips";
 import { Button } from "@/components/ui/button";
@@ -231,9 +230,16 @@ export function AskRow({ ask, busy, onAnswer }: AskRowProps) {
   const [answered, setAnswered] = useState<AskAnswerRequest["action"] | null>(null);
   const mounted = useMountedRef();
   const waiting = busy || answered !== null;
+  // From the press: `busy` is drawn only later, and a second press, or Enter in the form, can come before that.
+  const sending = useRef(false);
   const answer = async (body: AskAnswerRequest) => {
-    if (waiting) return;
-    if ((await onAnswer(ask, body)) && mounted.current) setAnswered(body.action);
+    if (waiting || sending.current) return;
+    sending.current = true;
+    try {
+      if ((await onAnswer(ask, body)) && mounted.current) setAnswered(body.action);
+    } finally {
+      sending.current = false;
+    }
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();

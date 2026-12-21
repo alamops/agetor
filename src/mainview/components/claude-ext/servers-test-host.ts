@@ -251,14 +251,18 @@ export interface Told {
 export const toasts: Told[] = [];
 /** The buttons the recorded toasts carry, apart from `toasts` so that a test can compare those whole. */
 export const toastActions: { title: string; label: string; press: () => void }[] = [];
+/** Each toast's text as it is drawn, apart from `toasts` for the same reason: whether its line breaks are kept. */
+export const toastMarkup: string[] = [];
 /** Records the toasts instead of showing them, until the returned function is called. */
 export function fakeToasts(): () => void {
   toasts.length = 0;
   toastActions.length = 0;
+  toastMarkup.length = 0;
   type Options = { description?: ReactNode; duration?: number; action?: { label: string; onClick: () => void } };
   const spies = (["success", "error", "warning", "info"] as const).map((kind) =>
     spyOn(toast, kind).mockImplementation(((title: string, o?: Options) => {
       toasts.push({ kind, title, text: words(o?.description), stays: o?.duration === Infinity });
+      toastMarkup.push(renderToStaticMarkup(o?.description as ReactElement));
       if (o?.action) toastActions.push({ title, label: o.action.label, press: o.action.onClick });
       return 0;
     }) as never));
@@ -339,6 +343,5 @@ export const overview = (over: Partial<Overview> = {}): Overview => ({
   strict: null,
   holdOff: false,
   violations: [],
-  stack: null,
   ...over,
 });

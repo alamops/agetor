@@ -3,7 +3,8 @@ import { ClaudeExtApiError, api } from "../../lib/api.ts";
 import { __forTest } from "../../lib/claude-ext-store.ts";
 import { ApiTransitError } from "../../lib/net-retry.ts";
 import { EXT_MASK, keptSecretsForNewAddress, mergeMaskedDefinition, redactMcpConfig, type ExtConfigScope, type McpServerDefinition } from "../../../shared/claude-ext.ts";
-import { ConnectorForm, ServerForm, buildDefinition, reportChange, fieldsOf, fitsFields, movedSecretsNote, type ServerFields } from "./ServerForm.tsx";
+import { reportChange } from "./common.tsx";
+import { ConnectorForm, ServerForm, buildDefinition, fieldsOf, fitsFields, movedSecretsNote, type ServerFields } from "./ServerForm.tsx";
 import { context, fakeToasts, mount, textOf, toasts, until, type Screen } from "./servers-test-host.ts";
 
 const built = (config: Record<string, unknown> | null, f: ServerFields): McpServerDefinition => {
@@ -268,6 +269,20 @@ describe("the forms", () => {
     await connector.type(`${c}-url`, "https://a.example/mcp");
     await connector.submit(`${c}-form`);
     expect(textOf(connector.get(`${c}-error`))).toStartWith("The connector “docs” may or may not have been added.");
+  });
+  test("what others named is written out where it would hide or reorder the text", async () => {
+    const odd = "\u202e";
+    const edit = { name: `do${odd}cs`, scope: "local" as const, scopeLabel: `/repo${odd}`, config: { command: "npx" } };
+    const s = (screen = await mount(<ServerForm scope={TASK} context={context()} edit={edit} onClose={() => closed++} />));
+    expect(s.text()).toContain("Stored in “/repo\\u202e”");
+    expect(s.get("claude-ext-servers-edit-form").props["aria-label"]).toBe("Edit do\\u202ecs");
+    answer = async () => ({ ok: true, waiting: 0, held: false });
+    await s.submit("claude-ext-servers-edit-form");
+    await until("the toast", () => toasts.length === 1);
+    expect(toasts[0]!.title).toBe("“do\\u202ecs” is saved");
+    await s.unmount();
+    const c = (screen = await mount(<ConnectorForm scope={TASK} context={context({ harnessLabel: `Wo${odd}rk`, email: `dev${odd}@example.com` })} onClose={() => closed++} />));
+    expect(c.text()).toContain("the claude.ai account of Wo\\u202erk (dev\\u202e@example.com), not on");
   });
   test("a change the stack's other accounts did not all get is a warning that stays, also with no note", () => {
     reportChange("“docs” is added", { waiting: 0, held: false, mirrored: false });

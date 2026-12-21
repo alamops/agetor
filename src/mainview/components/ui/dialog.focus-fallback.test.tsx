@@ -75,6 +75,26 @@ describe("a dialog brought to the front", () => {
     expect(idOf(page.focused())).toBe("settings-title");
   });
 
+  test("is not left beneath anything once the one over it closed: the dialogs that stay are layered again", async () => {
+    await twoOpen();
+    await page.show(app({ settings: 2, manager: true }));
+    const layers = () => (page.overlays() as { type?: string; style: { zIndex: string } }[]).filter((o) => o.type === "div").map((o) => o.style.zIndex);
+    // The manager is later in the page, so it went down for Settings to be over it.
+    expect(layers()).toEqual(["", "49"]);
+    await page.show(
+      <>
+        <button type="button" data-testid="opener">Open</button>
+        <Dialog open={false} onClose={noop} frontKey={2}><span /></Dialog>
+        <Dialog open onClose={noop}>
+          <button type="button" data-testid="manager-first">Close</button>
+          <input data-testid="manager-name" />
+        </Dialog>
+      </>,
+    );
+    // A menu portaled to the body at 50 is over it as before.
+    expect(layers()).toEqual([""]);
+  });
+
   test("with that field gone, the dialog itself takes the focus, without scrolling", async () => {
     await twoOpen();
     const calls = recordFocusCalls();
@@ -102,6 +122,20 @@ describe("a question asked again", () => {
       <Dialog open={second} onClose={noop} question><button type="button" data-testid="second">OK</button></Dialog>
     </>
   );
+
+  test("takes the focus back from the dialog beneath it without scrolling", async () => {
+    await page.show(
+      <>
+        <Dialog open onClose={noop}><input data-testid="beneath" /></Dialog>
+        <First front={1} />
+      </>,
+    );
+    page.focusOn(page.byId("first-field"));
+    page.focusCalls.length = 0;
+    page.focusOn(page.byId("beneath"));
+    expect(page.focusCalls.map((c) => ({ ...c, to: idOf(c.to) }))).toEqual([{ to: "first-field", options: { preventScroll: true } }]);
+    expect(idOf(page.focused())).toBe("first-field");
+  });
 
   test("starts anew at its home, without scrolling to it", async () => {
     await page.show(two(1, false));

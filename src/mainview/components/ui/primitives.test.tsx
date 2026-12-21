@@ -34,11 +34,11 @@ test("a blocked button or switch refuses the press and stays focusable", () => {
   const draw = (component: unknown, props: object) => (component as { render(p: object, ref: null): { props: object } }).render(props, null);
   // A submit button's default is the form's submit.
   expect(press(draw(Button, { blocked: true, type: "submit", onClick: () => pressed.push("button") }))).toBe(true);
-  press(draw(Switch, { blocked: true, checked: false, onCheckedChange: () => pressed.push("switch") }));
+  press(draw(Switch, { blocked: true, checked: false, onClick: () => pressed.push("click"), onCheckedChange: () => pressed.push("switch") }));
   expect(pressed).toEqual([]);
   press(draw(Button, { onClick: () => pressed.push("button") }));
-  press(draw(Switch, { checked: false, onCheckedChange: () => pressed.push("switch") }));
-  expect(pressed).toEqual(["button", "switch"]);
+  press(draw(Switch, { checked: false, onClick: () => pressed.push("click"), onCheckedChange: () => pressed.push("switch") }));
+  expect(pressed).toEqual(["button", "click", "switch"]);
 });
 
 describe("Field", () => {

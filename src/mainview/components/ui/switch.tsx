@@ -23,11 +23,13 @@ export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
       disabled={disabled}
       aria-disabled={blocked || undefined}
       onClick={(e) => {
+        // As `Button`: a blocked one tells nobody of the press, and its default is not taken.
+        if (blocked) return e.preventDefault();
         onClick?.(e);
         // Defensive: native `disabled` blocks user clicks, but a future caller
         // could still drive the switch via `ref.current.click()`. Bail before
         // we fire onCheckedChange in that case.
-        if (disabled || blocked || e.defaultPrevented) return;
+        if (disabled || e.defaultPrevented) return;
         onCheckedChange(!checked);
       }}
       className={cn(

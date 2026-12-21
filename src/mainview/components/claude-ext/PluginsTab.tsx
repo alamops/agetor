@@ -51,7 +51,7 @@ import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.
 import { MarketplacesSection, type MarketplaceBusy } from "./MarketplacesSection.tsx";
 import { PluginInstallConfirm, afterTurnText, type PluginCommand, type PluginContents } from "./PluginInstallConfirm.tsx";
 import { PluginOptionsForm, type PluginOptionsState } from "./PluginOptionsForm.tsx";
-import { APPLY_KEY, changeToast, ExactText, freeText, readErrorText, RELOAD_KEY, toastFailure, type ChangeSubject } from "./common.tsx";
+import { APPLY_KEY, changeToast, ExactText, freeText, readErrorText, RELOAD_KEY, toastFailure, toastText, type ChangeSubject } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
 import { ExtTextField } from "./fields.tsx";
 
@@ -189,7 +189,7 @@ export function createPluginsController({ scope, formShown, api = realApi, toast
     const { kind, description } = changeTold(result);
     toast[kind](title, {
       // Claude's own lines can be several paragraphs.
-      ...(description === undefined ? {} : { description: <span className="whitespace-pre-line break-words">{description}</span> }),
+      ...(description === undefined ? {} : { description: toastText(description) }),
       ...(kind === "warning" ? { duration: Infinity } : {}),
       ...options,
     });

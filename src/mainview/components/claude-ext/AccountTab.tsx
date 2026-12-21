@@ -130,16 +130,24 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
     if (!mounted.current) toastFailure(title, e, undefined, subject);
   }
 
+  /** The last page asked for: what became of an earlier one says nothing about the sign-in that is open now. */
+  const pages = useRef(0);
+
   /** A core with no screen, or the system, can refuse; the link stays. */
   async function openPage(url: string): Promise<void> {
+    const page = ++pages.current;
     const title = "Your browser did not open";
     let refused: unknown = null;
+    /** The reason somebody gave. An answer that was lost has none, and its title says all there is to say. */
+    let why: string | null = null;
     try {
       if (!(await api.openExternal(url)).opened) refused = new Error("Start the sign-in again from the Account tab.");
     } catch (e) {
       refused = e;
+      if (failureTitle(title, e, SUBJECT.page) === title) why = errorText(e);
     }
-    setOpenFailed(refused === null ? null : failureTitle(title, refused, SUBJECT.page));
+    if (pages.current !== page) return;
+    setOpenFailed(refused === null ? null : why === null ? failureTitle(title, refused, SUBJECT.page) : `${title}: ${why}`);
     if (refused !== null && !mounted.current) toastFailure(title, refused, undefined, SUBJECT.page);
   }
 
@@ -148,6 +156,7 @@ export function useAccountSignIn({ scope, read, intent, onIntentDone, confirm, a
     setCodeText("");
     setCodeError(null);
     setCodeSent(false);
+    pages.current++;
     setOpenFailed(null);
     let given: AccountSignInResponse;
     try {
@@ -256,7 +265,7 @@ function OpenSignIn({ flow }: { flow: AccountSignIn }) {
       {addresses ? (
         <>
           {flow.openFailed ? (
-            <Notice tone="warning" role="alert" data-testid="claude-ext-account-open-failed">
+            <Notice tone="warning" role="alert" className="whitespace-pre-line break-words" data-testid="claude-ext-account-open-failed">
               {sentence(flow.openFailed)} Try “Open in browser” again, or use the link below.
             </Notice>
           ) : null}
@@ -268,7 +277,7 @@ function OpenSignIn({ flow }: { flow: AccountSignIn }) {
               </Button>
             ) : null}
             {manual && "url" in manual ? (
-              <Button type="button" size="sm" variant="outline" data-testid="claude-ext-account-copy-link" onClick={() => void copyLink(addresses.manualUrl)}>
+              <Button type="button" size="sm" variant="outline" data-testid="claude-ext-account-copy-link" onClick={() => void copyLink(manual.url)}>
                 Copy link
               </Button>
             ) : null}
@@ -284,6 +293,11 @@ function OpenSignIn({ flow }: { flow: AccountSignIn }) {
             <code data-testid="claude-ext-account-link" className="block max-h-20 select-all overflow-y-auto break-all rounded bg-muted px-2 py-1 text-2xs">
               {escapeControlChars(addresses.manualUrl)}
             </code>
+            {manual && "url" in manual ? (
+              <p className="break-all text-2xs text-muted-foreground" data-testid="claude-ext-account-link-host">
+                Goes to <span className="font-mono font-medium text-foreground">{manual.host}</span>
+              </p>
+            ) : null}
           </div>
         </>
       ) : null}

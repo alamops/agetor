@@ -5,7 +5,7 @@ import { __forTest, publishClaudeExtChanged, type ClaudeExtIntent } from "../../
 import { ApiTransitError } from "../../lib/net-retry.ts";
 import { CONVERSATION_COST_NOTE, RESTART_SESSION_NOTE, SERVER_SWITCH_NOTE } from "../../lib/claude-ext-view.ts";
 import type { ExtChangeResult, ExtScope, Overview, ServerRow, ServersResponse } from "../../../shared/claude-ext.ts";
-import { FOLDER, confirms, context, fakeConfirm, fakeDocument, fakeToasts, focus, mount, overview, declineStackQuestion, pendingRow, response, row, stackReplaces, textOf, toastActions, toasts, until, type Screen } from "./servers-test-host.ts";
+import { FOLDER, confirms, context, fakeConfirm, fakeDocument, fakeToasts, focus, mount, overview, declineStackQuestion, pendingRow, response, row, stackReplaces, textOf, toastActions, toastMarkup, toasts, until, type Screen } from "./servers-test-host.ts";
 
 fakeConfirm();
 const { ServersTab, findServer, strictNote } = await import("./ServersTab.tsx");
@@ -232,6 +232,8 @@ describe("the repository's own servers", () => {
       [{ status: "needs-auth" }, ["warning", "“docs” is approved. It needs a sign-in"]],
       [{ status: null }, ["info", "“docs” is approved"]],
       [{}, ["info", "“docs” is approved"]],
+      // Something to know: it stays, as with every other status.
+      [{ status: null, note: "Backup did not get it." }, ["warning", "“docs” is approved"]],
     ] as const;
     for (const [answer, told] of cases) {
       const s = await open({ list: response([pendingRow("docs")]) });
@@ -246,9 +248,10 @@ describe("the repository's own servers", () => {
   });
   test("approved, it needs a sign-in: the toast stays and its Sign in begins the sign-in in the row", async () => {
     const s = await open({ list: response([pendingRow("docs")]) });
-    reply = (name) => (name === "approveClaudeExtProjectServer" ? { ...CHANGED, connects: "now", status: "needs-auth" } : { authUrl: "https://auth.example.com/a", callbackExpected: true, requiresUserAction: true, expiresAt: Date.now() + 60_000 });
+    reply = (name) => (name === "approveClaudeExtProjectServer" ? { ...CHANGED, connects: "now", status: "needs-auth", note: "Backup did not get it.\nApprove it there." } : { authUrl: "https://auth.example.com/a", callbackExpected: true, requiresUserAction: true, expiresAt: Date.now() + 60_000 });
     await s.press("claude-ext-servers-approve");
     expect(toasts[0]).toMatchObject({ kind: "warning", stays: true });
+    expect(toastMarkup[0]).toBe('<span class="whitespace-pre-line break-words">Backup did not get it.\nApprove it there.</span>');
     expect(toastActions.map((a) => a.label)).toEqual(["Sign in"]);
     toastActions[0]!.press();
     await until("the sign-in began", () => sent.some(([n]) => n === "startServerSignIn"));
@@ -399,6 +402,18 @@ describe("actions", () => {
       "“notes” may or may not have been removed.",
       "“proj” may or may not have been approved.",
       "“proj” may or may not have been rejected.",
+    ]);
+  });
+  test("what others named is written out in the questions, where it would hide or reorder the text", async () => {
+    confirms.answer = false;
+    const s = await open({
+      list: response([row("docs", { sourceLabel: "/repo\u202e", own: true, actions: ["remove", "sign-out"] })], { context: context({ harnessLabel: "Wo\u202erk" }) }),
+    });
+    await s.press("claude-ext-servers-remove");
+    await s.press("claude-ext-servers-sign-out");
+    expect(confirms.asked.map((a) => a.text)).toEqual([
+      "Its entry in “/repo\\u202e” on Wo\\u202erk is deleted. Its sign-in and client secret go with it.",
+      "Sessions of Wo\\u202erk cannot use it until you sign in again.",
     ]);
   });
   test("a change that goes on as a job keeps the row busy until the job ends", async () => {
@@ -624,6 +639,33 @@ describe("a connector hidden for a plugin's server", () => {
     expect(sent.length).toBe(2);
     expect(toasts[0]).toMatchObject({ kind: "error", title: "The choice was saved for some of the plugin servers only", text: "No." });
   });
+  test("a move the user called off after a part of it, at the question about the stack's other accounts, says what was saved", async () => {
+    const s = await open({ list: response([picked({ pickedFor: ["plugin:kit:docs", "plugin:desk:api"] })]) });
+    await s.type("claude-ext-servers-pick-select", "claude.ai B");
+    reply = () => (sent.length === 2 ? stackReplaces() : { census: null });
+    await s.press("claude-ext-servers-pick");
+    await declineStackQuestion();
+    await until("it was told", () => toasts.length === 1);
+    expect(toasts[0]).toEqual({
+      kind: "warning", title: "The choice was saved for some of the plugin servers only", text: "Saved for plugin:kit:docs. Not for plugin:desk:api.", stays: true,
+    });
+  });
+  test("a choice taken back for a part of the plugin servers says so, whether the rest failed or was called off", async () => {
+    const s = await open({ list: response([picked({ pickedFor: ["plugin:kit:docs", "plugin:desk:api"] })]) });
+    reply = () => (sent.length === 2 ? refusal("ext-failed", "No.") : { census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await until("it was told", () => toasts.length === 1);
+    expect(toasts[0]).toMatchObject({ kind: "error", title: "The choice was taken back for some of the plugin servers only", text: "No." });
+    toasts.length = 0;
+    sent.length = 0;
+    reply = () => (sent.length === 2 ? stackReplaces() : { census: null });
+    await s.press("claude-ext-servers-clear-pick");
+    await declineStackQuestion();
+    await until("it was told", () => toasts.length === 1);
+    expect(toasts[0]).toEqual({
+      kind: "warning", title: "The choice was taken back for some of the plugin servers only", text: "Taken back for plugin:kit:docs. Not for plugin:desk:api.", stays: true,
+    });
+  });
   test("Show it again takes the choice back, for the plugin's server it was made for", async () => {
     const s = await open({ list: response([picked()]) });
     reply = () => ({ census: null });
@@ -782,6 +824,33 @@ describe("rows the session does not run", () => {
       const left = row("notes", { scope: null, config: null, status: "failed", actions: ["remove"], error: "left" });
       await open({ list: response([row("notes"), row("notes", { own: true }), left]) });
       expect(said.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("same key"))).toEqual([]);
+    } finally {
+      said.mockRestore();
+    }
+  });
+  test("what several edits left of one name are rows of their own, each its own when the list is read again", async () => {
+    const said = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const left = (file: string, over: Partial<ServerRow> = {}) =>
+        row("notes", { source: "local", sourceLabel: "Only me, this repository", scope: null, config: null, status: "failed", actions: ["remove"], error: `A copy of it is in ${file}.`, ...over });
+      // Edits that ran in two folders, one moved with its folder beside one made in the new one, and two project folders.
+      const project = (file: string) => left(file, { source: "project", sourceLabel: "This repository (.mcp.json)" });
+      const [a, b, c, d] = [left("/data/1.json"), left("/data/2.json"), project("/data/3.json"), project("/data/4.json")];
+      const s = await open({ list: response([a, b, c, d]) });
+      const at = (file: string) => s.all("claude-ext-servers-row").find((r) => textOf(r).includes(file))!;
+      const files = ["/data/2.json", "/data/4.json"];
+      const before = files.map(at);
+      list = response([b, d]);
+      publishClaudeExtChanged({ type: "claude_ext_changed", taskId: "t1" } as never);
+      await until("the list was read again", () => s.all("claude-ext-servers-row").length === 2);
+      // The same elements, so the focus in one stays there: neither took the place of the one that left.
+      expect(files.map((f, i) => at(f) === before[i])).toEqual([true, true]);
+      // Two that nothing tells apart still have a key each.
+      list = response([b, { ...b }]);
+      publishClaudeExtChanged({ type: "claude_ext_changed", taskId: "t1" } as never);
+      await until("the list was read again", () => s.all("claude-ext-servers-row").every((r) => textOf(r).includes("/data/2.json")));
+      expect(s.all("claude-ext-servers-row")).toHaveLength(2);
+      expect(said.mock.calls.map((m) => String(m[0])).filter((m) => m.includes("same key"))).toEqual([]);
     } finally {
       said.mockRestore();
     }

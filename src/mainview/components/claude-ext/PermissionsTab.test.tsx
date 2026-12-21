@@ -47,7 +47,7 @@ const UNPARSABLE = refusal({ error: "Agetor did not change /acct/settings.json: 
 const LOST = [new ApiTransitError("lost"), refusal({ error: "The answer did not come.", code: "ext-not-confirmed" })];
 const words = (opts: { description?: ReactNode }) => renderToStaticMarkup(<>{opts.description}</>);
 const overview = (over: Partial<Overview> = {}): Overview => ({
-  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null, ...over,
+  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], ...over,
 });
 
 const has = (markup: string, testId: string) => markup.includes(`data-testid="${testId}"`);
@@ -255,6 +255,25 @@ describe("a failure", () => {
     // Named by the message already: not twice.
     expect(notice(UNPARSABLE)).not.toContain(">/acct/settings.json</p>");
   });
+  test("a path is written out where characters in it would hide or reorder the text", () => {
+    const path = "/acct/\u202esgnittes.json";
+    const shown = "/acct/\\u202esgnittes.json";
+    const failure = (error: string) => renderToStaticMarkup(
+      <SettingsFailureNotice failure={{ error: refusal({ error, code: "ext-settings-unparsable", path }) }} onReveal={() => {}} testId="f" />,
+    );
+    // Named by the message or not: once, and in the button's title.
+    for (const message of [`Agetor did not change ${path}.`, "Agetor did not change it."]) {
+      const markup = failure(message);
+      expect(markup).not.toContain("\u202e");
+      expect(markup).toContain(`title="${shown}"`);
+      expect(markup.split(shown)).toHaveLength(3);
+    }
+    __forTest.seedRead(SCOPE, "permissions", { data: data({ problems: [{ code: "ext-settings-unparsable", path }] }) });
+    const problem = renderToStaticMarkup(<PermissionsTab scope={SCOPE} overview={null} intent={null} onIntentDone={() => {}} />);
+    expect(problem).toContain(`title="${shown}"`);
+    expect(problem.replace(/data-path="[^"]*"/, "")).not.toContain("\u202e");
+  });
+
   test("about anything else has only its message", () => {
     const markup = notice(refusal({ error: "Claude would not accept that rule.", code: "invalid" }));
     expect(markup).toContain("Claude would not accept that rule.");
@@ -286,12 +305,12 @@ interface ToastOptions { description?: ReactNode; duration?: number; action?: { 
 
 describe("a stored change", () => {
   function ports(over: Partial<SettingsPorts> = {}) {
-    const said: { kind: "success" | "error"; title: string; opts: ToastOptions }[] = [];
-    const say = (kind: "success" | "error") => ((title: string, opts: ToastOptions = {}) => said.push({ kind, title, opts })) as unknown as SettingsPorts["toast"]["success"];
+    const said: { kind: "success" | "warning" | "error"; title: string; opts: ToastOptions }[] = [];
+    const say = (kind: "success" | "warning" | "error") => ((title: string, opts: ToastOptions = {}) => said.push({ kind, title, opts })) as unknown as SettingsPorts["toast"]["success"];
     const undone: [unknown, string][] = [];
     const revealed: string[] = [];
     const p: SettingsPorts = {
-      toast: { success: say("success"), error: say("error") },
+      toast: { success: say("success"), warning: say("warning"), error: say("error") },
       undo: async (scope, id) => (undone.push([scope, id]), { ok: true }),
       reveal: async (path) => (revealed.push(path), { revealed: true }),
       ...over,
@@ -319,7 +338,31 @@ describe("a stored change", () => {
     await makeSettingsChange(change(async () => stored()), p);
     said[0]!.opts.action!.onClick();
     await until(() => said.length === 2);
-    expect(said[1]).toMatchObject({ kind: "success", title: "Undone", opts: { description: note } });
+    expect(said[1]).toMatchObject({ kind: "warning", title: "Undone", opts: { duration: Infinity } });
+    expect(words(said[1]!.opts)).toContain(note);
+  });
+
+  test("one with a note, or that a stack's copy did not bring everywhere, is a warning that stays, keeps its Undo and its line breaks", async () => {
+    const first = { writeAccount: "first" };
+    const answers: [Partial<ExtSettingsResult>, string][] = [
+      [{ ...first, mirrored: false, note: "Backup did not get it.\nCopy it by hand." }, "Backup did not get it.\nCopy it by hand."],
+      [{ ...first, note: "Backup kept its own." }, "Backup kept its own."],
+      [{ ...first, mirrored: false }, "Saved on First account. It was not copied to the stack’s other accounts."],
+    ];
+    for (const [over, text] of answers) {
+      const { p, said, undone } = ports();
+      await makeSettingsChange(change(async () => stored(over)), p);
+      expect(said.map((s) => [s.kind, s.title, s.opts.duration, s.opts.action?.label])).toEqual([["warning", "Rule added", Infinity, "Undo"]]);
+      expect(words(said[0]!.opts)).toBe(`<span class="whitespace-pre-line break-words">${text}</span>`);
+      said[0]!.opts.action!.onClick();
+      await until(() => said.length === 2);
+      expect(undone).toEqual([[SCOPE, "b1"]]);
+      // Nothing left out this time.
+      expect(said[1]).toMatchObject({ kind: "success", title: "Undone" });
+    }
+    const { p, said } = ports();
+    await makeSettingsChange(change(async () => stored({ ...first, mirrored: false, backupId: null, changed: false })), p);
+    expect(said.map((s) => [s.kind, s.opts.duration, s.opts.action])).toEqual([["warning", Infinity, undefined]]);
   });
 
   test("an Undo that is refused says why, and shows the file", async () => {
@@ -438,6 +481,7 @@ describe("the tab at work", () => {
     (globalThis as { document?: unknown }).document = { activeElement: null, body: {} };
     spies.push(
       spyOn(toast, "success").mockImplementation(((title: string, opts: ToastOptions) => said.push({ title, opts })) as never) as never,
+      spyOn(toast, "warning").mockImplementation(((title: string, opts: ToastOptions) => said.push({ title, opts })) as never) as never,
       spyOn(toast, "error").mockImplementation(((title: string, opts: ToastOptions) => said.push({ title, opts })) as never) as never,
     );
   });
@@ -563,7 +607,8 @@ describe("the tab at work", () => {
     t.view()!.onRemoveRule(own);
     await until(() => said.length === 1);
     expect(sent).toEqual([{ behavior: "deny", rule: "Bash(rm:*)", source: "own" }]);
-    expect(said[0]).toMatchObject({ title: "Rule removed", opts: { description: "Changed on Work only." } });
+    expect(said[0]!.title).toBe("Rule removed");
+    expect(words(said[0]!.opts)).toContain("Changed on Work only.");
     t.unmount();
   });
 
@@ -635,7 +680,7 @@ describe("the tab at work", () => {
     await until(() => find<Parameters<typeof RuleForm>[0]>(t.view()!.ruleForm, RuleForm)?.props.scopeNotes?.user?.includes("First account"));
     t.view()!.onRemoveRule(rule());
     await until(() => said.length === 1);
-    expect(said[0]!.opts.description).toBe("Saved on First account. It was not copied to Work.");
+    expect(words(said[0]!.opts)).toContain("Saved on First account. It was not copied to Work.");
     t.unmount();
   });
 

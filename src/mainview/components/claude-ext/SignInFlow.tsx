@@ -274,8 +274,8 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
 
   const who = (
     <p className="break-words" data-testid={`${testId}-account`}>
-      For the account <span className="font-medium">{context.harnessLabel}</span>
-      {context.email ? <> (<span className="font-medium">{context.email}</span>)</> : null}.
+      For the account <span className="font-medium">{escapeControlChars(context.harnessLabel)}</span>
+      {context.email ? <> (<span className="font-medium">{escapeControlChars(context.email)}</span>)</> : null}.
       {start && !start.callbackExpected ? " Use the same account on claude.ai." : null}
     </p>
   );
@@ -339,7 +339,7 @@ export function SignInFlow({ scope, context, signIn, status, onBegin, onClose }:
                 <Button type="button" size="sm" variant={step === "browser" ? "default" : "outline"} onClick={() => void openLink(link.url)} data-testid={`${testId}-open`}>
                   <ExternalLink aria-hidden className="size-3.5" /> Open in browser
                 </Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => void copyLink(url)} data-testid={`${testId}-copy`}>
+                <Button type="button" size="sm" variant="outline" onClick={() => void copyLink(link.url)} data-testid={`${testId}-copy`}>
                   {copied ? "Copied" : "Copy link"}
                 </Button>
               </>

@@ -1,6 +1,6 @@
 /** What the tabs of the extensions manager say and do the same way. */
 import { useEffect, useRef, type Ref } from "react";
-import { toast } from "sonner";
+import { toast, type ExternalToast } from "sonner";
 import type { ExtChangeResult, StackReplacement } from "../../../shared/claude-ext.ts";
 import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
@@ -111,6 +111,18 @@ export function changeToast(result: ChangeLeft): { kind: "success" | "warning"; 
   return { kind: warn ? "warning" : "success", ...(description === undefined ? {} : { description }), ...(warn ? { duration: Infinity } : {}) };
 }
 
+/** A toast's text with its line breaks: sonner draws a plain string on one line. */
+export const toastText = (text: string) => <span className="whitespace-pre-line break-words">{text}</span>;
+
+/**
+ * Says a change was made, what running sessions still have to do with it, and what is left for the user to know (`changeToast`).
+ * Every tab tells its changes with this, so that none calls a change done that was done in part. `options` add a button.
+ */
+export function reportChange(title: string, result: ChangeLeft, options: Pick<ExternalToast, "action"> = {}): void {
+  const { kind, description, ...rest } = changeToast(result);
+  toast[kind](title, { ...rest, ...(description === undefined ? {} : { description: toastText(description) }), ...options });
+}
+
 export interface FailurePorts {
   toast: Pick<typeof toast, "error">;
   reveal(path: string): Promise<{ revealed: boolean }>;
@@ -125,7 +137,7 @@ export function toastFailure(title: string, e: unknown, ports: FailurePorts = ap
   if (isClaudeExtDeclined(e)) return;
   const file = settingsFileOf(e);
   ports.toast.error(failureTitle(title, e, subject), {
-    description: <span className="whitespace-pre-line break-words">{errorText(e)}</span>,
+    description: toastText(errorText(e)),
     duration: Infinity,
     ...(file === null ? {} : { action: { label: "Show file", onClick: () => void revealPath(file, ports) } }),
   });

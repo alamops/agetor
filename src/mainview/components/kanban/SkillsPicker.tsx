@@ -18,9 +18,23 @@ let suggestionVersion = 0;
 // The last list of each harness that could be read, whatever its version: what a failed re-read falls back to.
 const lastSuggestions = new Map<string, AvailableExtension[]>();
 
-/** `version`: the store's, at the call. A list read before it changed is not used again. */
-export async function fetchSkillSuggestions(harnessId: string, version: number): Promise<AvailableExtension[]> {
-  if (version !== suggestionVersion) {
+/** The cache is the process's, and only a newer version starts it again: a test that counts versions from its own start clears it. */
+export const __skillSuggestionsForTest = {
+  reset(): void {
+    suggestionVersion = 0;
+    suggestionCache.clear();
+    suggestionInFlight.clear();
+    lastSuggestions.clear();
+  },
+};
+
+/**
+ * `asked`: the store's version, at the call. A list read before it changed is not used again; a call that comes late, for an
+ * older version, takes nothing from the newer one and gets its list.
+ */
+export async function fetchSkillSuggestions(harnessId: string, asked: number): Promise<AvailableExtension[]> {
+  const version = Math.max(asked, suggestionVersion);
+  if (version > suggestionVersion) {
     suggestionVersion = version;
     suggestionCache.clear();
     suggestionInFlight.clear();
@@ -84,18 +98,19 @@ export function SkillsPicker({ value, onChange, harnessId, disabled, className }
   const listboxId = useId();
   const version = useClaudeExtVersion();
 
-  useEffect(() => {
-    if (!harnessId) {
-      setSuggestions([]);
-      return;
-    }
-    let cancelled = false;
-    void fetchSkillSuggestions(harnessId, version).then((rows) => {
-      if (!cancelled) setSuggestions(rows);
+  // The read whose list is shown: one asked for before it, for another account, an older version or a picker that is gone by
+  // then, is not.
+  const lastRead = useRef(0);
+  const readSuggestions = (id: string): void => {
+    const read = ++lastRead.current;
+    void fetchSkillSuggestions(id, version).then((rows) => {
+      if (lastRead.current === read) setSuggestions(rows);
     });
-    return () => {
-      cancelled = true;
-    };
+  };
+  useEffect(() => {
+    if (harnessId) readSuggestions(harnessId);
+    else setSuggestions([]);
+    return () => void lastRead.current++;
   }, [harnessId, version]);
 
   useEffect(() => {
@@ -236,7 +251,7 @@ export function SkillsPicker({ value, onChange, harnessId, disabled, className }
           }}
           onFocus={() => {
             setOpen(true);
-            if (harnessId) void fetchSkillSuggestions(harnessId, version).then(setSuggestions);
+            if (harnessId) readSuggestions(harnessId);
           }}
           onKeyDown={onKeyDown}
           placeholder={atLimit ? "" : "Add a skill…"}

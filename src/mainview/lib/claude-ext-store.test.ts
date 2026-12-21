@@ -39,7 +39,7 @@ import {
 const TASK: ExtScope = { task: "t1" };
 const overview = (patch: Partial<Overview> = {}): Overview => ({
   session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null,
-  strict: null, holdOff: false, violations: [], stack: null, ...patch,
+  strict: null, holdOff: false, violations: [], ...patch,
 });
 
 /** A request that the test answers. */
@@ -510,6 +510,40 @@ describe("lanes", () => {
     await settle();
     expect(r.get().data).toBe(4);
     expect(jobs.made).toHaveLength(4);
+  });
+
+  test("a poll's look does not wait behind a slow list for ever: it lets it run a while, then goes first, and leaves an event a turn", async () => {
+    const { reads, r } = await openTab();
+    install();
+    await settle();
+    void r.reload();
+    await settle();
+    for (let i = 0; i < 2; i++) {
+      expect(fire()).toBe(2_000);
+      await settle();
+      // The list may be about to end.
+      expect([reads.made[1 + i]!.signal!.aborted, jobs.made.length]).toEqual([false, i]);
+      expect(fire()).toBe(10_000);
+      await settle();
+      expect([reads.made[1 + i]!.signal!.aborted, jobs.made.length]).toEqual([true, i + 1]);
+      jobs.made[i]!.resolve({ state: "running" });
+      await settle();
+      expect(reads.made).toHaveLength(3 + i);
+    }
+    // A third poll takes no more of its turns, so the event that says the job ended still can.
+    fire();
+    await settle();
+    fire();
+    await settle();
+    expect([reads.made[3]!.signal!.aborted, jobs.made.length]).toEqual([false, 2]);
+    publishClaudeExtChanged(EVENT);
+    await settle();
+    expect([reads.made[3]!.signal!.aborted, jobs.made.length]).toEqual([true, 3]);
+    jobs.made[2]!.resolve({ state: "running" });
+    await settle();
+    reads.made[4]!.resolve(9);
+    await settle();
+    expect(r.get().data).toBe(9);
   });
 
   test("looks use up none of a list's turns: with two jobs it gives way to three events, and every look goes before it", async () => {

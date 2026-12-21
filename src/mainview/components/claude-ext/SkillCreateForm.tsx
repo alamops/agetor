@@ -1,6 +1,5 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
@@ -9,10 +8,10 @@ import { allowedScopes } from "@/lib/claude-ext-view";
 import type { ExtConfigScope, ExtContext, ExtScope, SkillScope } from "../../../shared/claude-ext.ts";
 import {
   BUSY_BUTTON_CLASS,
-  changeToast,
   errorText,
   failureTitle,
   readErrorText,
+  reportChange,
   revealPath,
   settingsFileOf,
   subjectText,
@@ -140,14 +139,13 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
     const subject = { what: `The skill ${subjectText(body.name)}`, done: "created" };
     try {
       const made = await runClaudeExtAction({ scope, key: CREATE_KEY, run: () => api.createClaudeExtSkill(scope, body) });
-      const { kind, ...told } = changeToast(made);
-      toast[kind](`Created the skill ${made.name}`, { ...told, action: { label: "Open", onClick: () => void revealPath(made.path) } });
+      reportChange(`Created the skill ${subjectText(made.name)}`, made, { action: { label: "Open", onClick: () => void revealPath(made.path) } });
       if (mounted.current) onClose();
     } catch (err) {
       // "Cancel" to what the stack's other accounts would lose: nothing was written, as the user chose.
       if (isClaudeExtDeclined(err)) return;
       if (mounted.current) setFailure({ error: err, subject });
-      else toastFailure(`Couldn't create the skill ${body.name}`, err, undefined, subject);
+      else toastFailure(`Couldn't create the skill ${subjectText(body.name)}`, err, undefined, subject);
     }
   }
 
@@ -193,7 +191,8 @@ export function SkillCreateForm({ scope, context, onClose }: SkillCreateFormProp
       <TurnOpenNote context={context} />
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" size="sm" variant="outline" onClick={onClose} data-testid="claude-ext-skills-create-cancel">
-          Cancel
+          {/* Leaving does not take back what was sent. */}
+          {busy ? "Close" : "Cancel"}
         </Button>
         <Button type="submit" size="sm" aria-disabled={busy || undefined} className={BUSY_BUTTON_CLASS} data-testid="claude-ext-skills-create-submit">
           {busy ? "Creating…" : "Create skill"}

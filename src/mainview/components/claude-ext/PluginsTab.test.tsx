@@ -56,7 +56,7 @@ const list = (over: Partial<PluginsResponse> = {}): PluginsResponse => ({
   ...over,
 });
 const overview = (over: Partial<Overview> = {}): Overview => ({
-  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null, ...over,
+  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], ...over,
 });
 const refusal = (body: ExtErrorBody): ClaudeExtApiError => new ClaudeExtApiError(body.error, extErrorStatus(body.code), body);
 const wantsCommand = (command: string, hash: string): ExtErrorBody => ({ code: "ext-confirm-command", error: `It is installed by running a command: ${hash}`, command, hash });

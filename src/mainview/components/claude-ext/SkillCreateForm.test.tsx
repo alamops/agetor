@@ -1,6 +1,7 @@
 // The form as static markup (no DOM), and the rules it checks before it asks the core.
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { toast } from "sonner";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ExtContext, ExtScope } from "../../../shared/claude-ext.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
@@ -63,6 +64,10 @@ describe("the form", () => {
     __forTest.seed({ busy: new Map([["task:t1 skill-create", 1]]) });
     const html = form(context());
     expect(html).toMatch(/aria-disabled="true"[^>]*data-testid="claude-ext-skills-create-submit"[^>]*>Creating…/);
+    // Leaving the form does not take the request back, so its button does not say it does.
+    expect(html).toMatch(/data-testid="claude-ext-skills-create-cancel"[^>]*>Close</);
+    __forTest.reset();
+    expect(form(context())).toMatch(/data-testid="claude-ext-skills-create-cancel"[^>]*>Cancel</);
   });
   test("during a turn it says when the skill applies", () => {
     expect(form(context({ turnOpen: true }))).toContain("It applies when this turn ends.");
@@ -134,7 +139,7 @@ describe("a creation that was made", () => {
     // Its own spies, made and taken back here: the other describe spies on the same method.
     const create = spyOn(api, "createClaudeExtSkill");
     const said = { success: spyOn(toast, "success").mockImplementation(() => 0), warning: spyOn(toast, "warning").mockImplementation(() => 0) };
-    const note = "Backup did not get it: it kept its own skill kit.";
+    const note = "Backup did not get it:\nit kept its own skill kit.";
     create.mockReset().mockImplementation(async () => ({
       ok: true, waiting: 0, held: false, name: "kit", path: "/home/me/.claude/skills/kit", mirrored: false,
       kept: [{ harnessId: "h2", label: "Backup", kind: "skill", text: "kit" }], note,
@@ -145,9 +150,10 @@ describe("a creation that was made", () => {
     await s.submit("claude-ext-skills-create-form");
     await until("it was told", () => said.warning.mock.calls.length + said.success.mock.calls.length > 0);
     expect(said.success).not.toHaveBeenCalled();
-    const [title, options] = said.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number; action: { label: string } }];
+    const [title, options] = said.warning.mock.calls[0]! as unknown as [string, { description: ReactElement; duration: number; action: { label: string } }];
     expect(title).toBe("Created the skill kit");
-    expect(options).toMatchObject({ description: note, duration: Infinity, action: { label: "Open" } });
+    expect(options).toMatchObject({ duration: Infinity, action: { label: "Open" } });
+    expect(renderToStaticMarkup(options.description)).toBe(`<span class="whitespace-pre-line break-words">${note}</span>`);
     await s.unmount();
     create.mockRestore();
     for (const spy of Object.values(said)) spy.mockRestore();

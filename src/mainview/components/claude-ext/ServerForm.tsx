@@ -28,15 +28,14 @@ import { escapeControlChars } from "../../../shared/terminal-text.ts";
 import { webLinkAddress } from "../../../shared/tmux-choice-class.ts";
 import {
   BUSY_BUTTON_CLASS,
-  changeToast,
   errorText,
   ExactText,
   failureTitle,
   readErrorText,
+  reportChange,
   subjectText,
   toastFailure,
   useMountedRef,
-  type ChangeLeft,
   type ChangeSubject,
 } from "./common.tsx";
 import { ExtCodeField, ExtSecretField, ExtTextField } from "./fields.tsx";
@@ -78,15 +77,6 @@ export function RequestError({ title, error, read, subject, testId }: { title: s
       ) : null}
     </Notice>
   );
-}
-
-/**
- * Says a change was made, what running sessions still have to do with it, and what is left for the user to know. A note, or a
- * copy that did not reach every account of the stack, is a warning that stays until it was read.
- */
-export function reportChange(title: string, result: ChangeLeft): void {
-  const { kind, description, ...rest } = changeToast(result);
-  toast[kind](title, { ...rest, ...(description === undefined ? {} : { description: <span className="whitespace-pre-line break-words">{description}</span> }) });
 }
 
 /**
@@ -376,13 +366,13 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
       }
       void request.send<ExtChangeResult>(
         () => api.editClaudeExtServer(scope, edit.name, { definition, scope: edit.scope, ...secret, ...(edit.own ? { own: true } : {}) }),
-        done(`“${edit.name}” is saved`),
+        done(`“${subjectText(edit.name)}” is saved`),
       );
     } else {
       const to = name.trim();
       void request.send<ServerAddResponse>(
         () => api.addClaudeExtServer(scope, { definition, name: to, scope: scopeChoice(picked, allowed), ...secret }),
-        done(`“${to}” is added`),
+        done(`“${subjectText(to)}” is added`),
       );
     }
   }
@@ -394,10 +384,10 @@ export function ServerForm({ scope, context, edit: editNow, onClose }: ServerFor
   const typeLabelId = `${testId}-type-label`;
 
   return (
-    <form onSubmit={submit} noValidate aria-label={edit ? `Edit ${edit.name}` : "Add a server"} className="space-y-3" data-ext-form="" data-testid={`${testId}-form`}>
+    <form onSubmit={submit} noValidate aria-label={edit ? `Edit ${subjectText(edit.name)}` : "Add a server"} className="space-y-3" data-ext-form="" data-testid={`${testId}-form`}>
       {edit ? (
         <p className="break-words text-xs text-muted-foreground">
-          Stored in “{edit.scopeLabel}”{edit.own ? ", on this account only" : ""}. A value shown as ••• keeps what is stored, unless you replace it.
+          Stored in “{escapeControlChars(edit.scopeLabel)}”{edit.own ? ", on this account only" : ""}. A value shown as ••• keeps what is stored, unless you replace it.
           What you delete is deleted.
         </p>
       ) : (
@@ -514,16 +504,16 @@ export function ConnectorForm({ scope, context, onClose }: Omit<ServerFormProps,
     setErrors(found);
     if (found.name || found.url) return;
     void request.send<ExtChangeResult>(() => api.addClaudeExtConnector(scope, { name: name.trim(), url: url.trim() }), (result, mounted) => {
-      reportChange(`The connector “${name.trim()}” is added`, result);
+      reportChange(`The connector “${subjectText(name.trim())}” is added`, result);
       if (mounted) onClose();
     });
   }
 
-  const who: ReactNode = context?.email ? <> ({context.email})</> : null;
+  const who: ReactNode = context?.email ? <> ({escapeControlChars(context.email)})</> : null;
   return (
     <form onSubmit={submit} noValidate aria-label="Add a claude.ai connector" className="space-y-3" data-testid={`${testId}-form`}>
       <p className="break-words text-xs text-muted-foreground">
-        A connector is kept in the claude.ai account of {context?.harnessLabel ?? "this account"}{who}, not on this computer. It also appears in Claude’s other apps.
+        A connector is kept in the claude.ai account of {context ? escapeControlChars(context.harnessLabel) : "this account"}{who}, not on this computer. It also appears in Claude’s other apps.
       </p>
       <ExtTextField label="Name" required mono autoFocus value={name} onChange={(v) => { setName(v); setErrors((x) => ({ ...x, name: null })); }} error={errors.name} description={NAME_HELP} testId={`${testId}-name`} />
       <ExtTextField label="Address" required mono value={url} onChange={(v) => { setUrl(v); setErrors((x) => ({ ...x, url: null })); }} error={errors.url} placeholder="https://mcp.example.com/mcp" testId={`${testId}-url`} />

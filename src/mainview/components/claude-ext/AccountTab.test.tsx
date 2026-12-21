@@ -23,7 +23,7 @@ const account = (over: Partial<AccountResponse> = {}): AccountResponse => ({
   sections: [{ title: "Session", rows: [{ label: "Model", value: "Example" }] }], stack: null, signIn: "none", ...over,
 });
 const overview = (over: Partial<Overview> = {}): Overview => ({
-  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null, ...over,
+  session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], ...over,
 });
 const refusal = (body: ExtErrorBody): ClaudeExtApiError => {
   expect(EXT_ERROR_CODES).toContain(body.code);
@@ -279,20 +279,38 @@ describe("signing in", () => {
     t.app.unmount();
   });
 
-  for (const [name, openExternal] of [
-    ["says no", async (url: string) => ({ opened: false, url })],
-    ["is refused by a core with no screen", async () => { throw new ApiError("not available", 501, {}); }],
+  for (const [name, openExternal, says] of [
+    ["says no", async (url: string) => ({ opened: false, url }), "Your browser did not open"],
+    // Why is not lost.
+    ["is refused by a core with no screen", async () => { throw new ApiError("not available", 501, {}); }, "Your browser did not open: not available"],
   ] as const) {
     test(`a browser that does not open (${name}) leaves the sign-in open`, async () => {
       const t = mount({ api: { openExternal }, read: { data: account({ signIn: "open" }) } });
       await t.flow().start();
-      await until(() => t.flow().openFailed === "Your browser did not open");
+      await until(() => t.flow().openFailed !== null);
+      expect(t.flow().openFailed).toBe(says);
       expect(t.flow().phase).toBe("open");
       expect(t.flow().addresses).toMatchObject(URLS);
       expect(t.flow().problem).toBeNull();
       t.app.unmount();
     });
   }
+
+  test("a browser that refuses the page of an earlier start says nothing about the one started since", async () => {
+    const opens: ((opened: boolean) => void)[] = [];
+    const t = mount({ api: { openExternal: (url) => new Promise((resolve) => void opens.push((opened) => resolve({ opened, url }))) } });
+    const first = t.flow().start();
+    await until(() => opens.length === 1);
+    const second = t.flow().start();
+    await until(() => opens.length === 2);
+    opens[1]!(true);
+    await second;
+    opens[0]!(false);
+    await first;
+    await Bun.sleep(10);
+    expect(t.flow().openFailed).toBeNull();
+    t.app.unmount();
+  });
 
   test("a claude that cannot sign in from here: the terminal opens on the account that was asked", async () => {
     const api = { startClaudeExtAccountSignIn: async () => { throw UNSUPPORTED; } };
@@ -554,6 +572,21 @@ describe("the mounted tab", () => {
     await s.submit("claude-ext-account-code-form");
     await untilShown("the code was sent", () => s.text().includes("The code was sent."));
     expect(sent).toEqual([["code", TASK, { code: "abc#def" }]]);
+  });
+
+  test("the link names where it goes, and what is copied is the address that was checked", async () => {
+    const copied: string[] = [];
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+    restore.push(() => (clipboard ? Object.defineProperty(navigator, "clipboard", clipboard) : Reflect.deleteProperty(navigator, "clipboard")));
+    const s = await open();
+    answer = account({ signIn: "open" });
+    reply = (name) => (name === "start" ? { automaticUrl: URLS.automaticUrl, manualUrl: "https://other.example/manual?a=\u202eb" } : { opened: true });
+    await s.press("claude-ext-account-sign-in");
+    await untilShown("the link", () => s.has("claude-ext-account-link"));
+    await s.press("claude-ext-account-copy-link");
+    expect(copied).toEqual(["https://other.example/manual?a=%E2%80%AEb"]);
+    expect(textOf(s.get("claude-ext-account-link-host"))).toBe("Goes to other.example");
   });
 
   test("a start that failed is headed by what did not happen, and offers the terminal, whose failure is told", async () => {

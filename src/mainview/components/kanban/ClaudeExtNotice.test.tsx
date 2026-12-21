@@ -171,6 +171,25 @@ describe("requests of servers", () => {
     expect(toasts).toEqual([]);
   });
 
+  test("two presses before the first is seen send one answer, and one that failed leaves the next press free", async () => {
+    const s = await show({ asks: [link] });
+    // The buttons as drawn before either press: nothing has been drawn again between the two.
+    const accept = s.get("claude-ext-notice-ask-accept").props.onClick as (e: object) => void;
+    const decline = s.get("claude-ext-notice-ask-decline").props.onClick as (e: object) => void;
+    const e = { preventDefault() {}, stopPropagation() {} };
+    const answers = () => sent.filter(([name]) => name === "answerClaudeExtAsk").map(([, , , body]) => body);
+    reply = () => new Error("it broke");
+    accept(e);
+    decline(e);
+    await until("the failure is told", () => toasts.length > 0);
+    expect(answers()).toEqual([{ action: "accept" }]);
+    expect(toasts.map((t) => t.title)).toEqual(["The answer was not sent"]);
+    reply = () => ({ ok: true });
+    await s.press("claude-ext-notice-ask-decline");
+    await until("it is declined", () => s.text().includes("Declined"));
+    expect(answers()).toEqual([{ action: "accept" }, { action: "decline" }]);
+  });
+
   test("Decline declines, and a refused answer is told and can be tried again", async () => {
     reply = () => new ClaudeExtApiError("This request is not waiting any more.", 404, { error: "This request is not waiting any more.", code: "not-found" });
     const s = await show({ asks: [link] });

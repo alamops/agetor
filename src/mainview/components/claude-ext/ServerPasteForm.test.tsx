@@ -159,6 +159,21 @@ describe("the form", () => {
     await s.submit(`${id}-form`);
     expect(sent).toEqual([[TASK, { line: line("https://b.example"), scope: "user" }]]);
   });
+  test("nor to the same server when its client ID, or a masked part of its address, is another one", async () => {
+    const line = (url: string, client: string) => `claude mcp add docs ${url} --transport http --client-id ${client}`;
+    const s = await open();
+    const typed = async (from: string, to: string) => {
+      await s.type(`${id}-text`, from);
+      await s.type(`${id}-client-secret`, "hush");
+      await s.type(`${id}-text`, to);
+      return s.get(`${id}-client-secret`).props.value;
+    };
+    expect(await typed(line("https://a.example", "abc"), line("https://a.example", "xyz"))).toBe("");
+    expect(await typed(line("https://a.example/mcp?team=one", "abc"), line("https://a.example/mcp?team=two", "abc"))).toBe("");
+    // The same definition, written another way.
+    const json = (space: number) => JSON.stringify({ docs: { url: "https://a.example", oauth: { clientId: "abc" } } }, null, space);
+    expect(await typed(json(0), json(2))).toBe("hush");
+  });
   test("text that is not understood shows why and sends nothing; so does an empty box", async () => {
     const s = await open();
     await s.submit(`${id}-form`);
@@ -175,6 +190,19 @@ describe("the form", () => {
     answer = { ok: true, waiting: 0, held: false, added: ["a"], failed: [{ name: "b", error: "already exists" }] };
     await s.submit(`${id}-form`);
     expect(textOf(s.get(`${id}-partly`))).toBe("Added: a. These were not:b: already exists");
-    expect([closed, toasts[0]!.title]).toEqual([0, "“a” is added"]);
+    // Not a green "is added": it is told as what it is.
+    expect([closed, toasts.length]).toEqual([0, 1]);
+    expect(toasts[0]).toMatchObject({ kind: "warning", title: "“a” added, others were not", stays: true });
+  });
+  test("what the core and the pasted text name is written out where it would hide or reorder the text", async () => {
+    const s = await open();
+    await s.type(`${id}-text`, '{"a": {"command": "x"}, "b": {"command": "y"}}');
+    answer = { ok: true, waiting: 0, held: false, added: ["a\u202e"], failed: [{ name: "b\u202e", error: "no\u202e" }] };
+    await s.submit(`${id}-form`);
+    expect(textOf(s.get(`${id}-partly`))).toBe("Added: a\\u202e. These were not:b\\u202e: no\\u202e");
+    expect(toasts[0]!.title).toBe("“a\\u202e” added, others were not");
+    await s.type(`${id}-text`, '{"a\u202eb": {"command": "x"}}');
+    expect(s.text()).toContain("a\\u202eb");
+    expect(s.text()).not.toContain("\u202e");
   });
 });

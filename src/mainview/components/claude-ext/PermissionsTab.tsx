@@ -40,16 +40,17 @@ import { allowedScopes, PROJECT_ACCESS_NOTE } from "@/lib/claude-ext-view";
 import { cn } from "@/lib/utils";
 import {
   BUSY_BUTTON_CLASS,
+  changeToast,
   errorText,
   failureTitle,
   freeText,
   keptText,
-  leftToDo,
   readErrorText,
   revealPath,
   settingsFileOf,
   subjectText,
   toastFailure,
+  toastText,
   useMountedRef,
   type ChangeSubject,
 } from "./common.tsx";
@@ -106,7 +107,7 @@ export function changeNotice(
 
 /** What a change reaches outside the store. */
 export interface SettingsPorts {
-  toast: Pick<typeof toast, "success" | "error">;
+  toast: Pick<typeof toast, "success" | "warning" | "error">;
   /** An undo is copied to the stack like the change was, so its answer can say what the copy left out. */
   undo(scope: ExtScope, backupId: string): Promise<ExtReply<ExtOk & Partial<Pick<ExtChangeResult, "waiting" | "held" | "note" | "mirrored" | "kept">>>>;
   reveal(path: string): Promise<{ revealed: boolean }>;
@@ -126,8 +127,8 @@ const undoSubject = ({ what }: ChangeSubject): ChangeSubject => ({ what: `The ch
 async function undoSettingsChange(scope: ExtScope, backupId: string, subject: ChangeSubject, ports: SettingsPorts): Promise<void> {
   try {
     const undone = await runClaudeExtAction({ scope, key: `settings-undo:${backupId}`, run: () => ports.undo(scope, backupId) });
-    const left = leftToDo({ waiting: 0, held: false, ...undone });
-    ports.toast.success("Undone", left === undefined ? undefined : { description: left });
+    const { kind, description, ...rest } = changeToast({ waiting: 0, held: false, ...undone });
+    ports.toast[kind]("Undone", { ...rest, ...(description === undefined ? {} : { description: toastText(description) }) });
   } catch (e) {
     // "Cancel" to what putting it back would replace on the stack's other accounts: nothing changed, as they chose.
     if (isClaudeExtDeclined(e)) return;
@@ -161,12 +162,15 @@ export async function makeSettingsChange(change: SettingsChange, ports: Settings
     return isClaudeExtDeclined(error) ? "declined" : { error, subject: change.subject };
   }
   const { title, description, backupId } = changeNotice(result, change.done, change.accountLabel, change.stack ?? null);
-  ports.toast.success(title, {
-    ...(description === undefined ? {} : { description }),
+  // The same rule as every other change of the manager: one that not every account has, or that comes with a note, stays.
+  const { kind, duration = UNDO_TOAST_MS } = changeToast(result);
+  ports.toast[kind](title, {
+    ...(description === undefined ? {} : { description: toastText(description) }),
+    ...(kind === "success" && backupId === null ? {} : { duration }),
     // A sonner action: the window's Tab ring reaches it, so nobody moves the focus to it.
     ...(backupId === null
       ? {}
-      : { duration: UNDO_TOAST_MS, action: { label: "Undo", onClick: () => void undoSettingsChange(change.scope, backupId, change.subject, ports) } }),
+      : { action: { label: "Undo", onClick: () => void undoSettingsChange(change.scope, backupId, change.subject, ports) } }),
   });
   return null;
 }
@@ -335,16 +339,18 @@ export function SettingsFailureNotice({ failure, onReveal, onDismiss, testId }: 
 }) {
   const message = errorText(failure.error);
   const path = settingsFileOf(failure.error);
+  /** As it is shown; `errorText` writes the message's own characters out the same way. */
+  const shownPath = path === null ? null : escapeControlChars(path);
   return (
     <Notice tone="danger" data-testid={testId}>
       <p className="break-words font-medium">{failureTitle(NOT_CHANGED, failure.error, failure.subject)}</p>
       <p className="whitespace-pre-line break-words">{message}</p>
       {/* The message comes from the core and names the file; a path it left out is not kept from the user. */}
-      {path !== null && !message.includes(path) && <p className="break-all font-mono text-2xs">{path}</p>}
+      {shownPath !== null && !message.includes(shownPath) && <p className="break-all font-mono text-2xs">{shownPath}</p>}
       {(path !== null || onDismiss) && (
         <div className="flex flex-wrap gap-2">
           {path !== null && (
-            <Button type="button" size="sm" variant="outline" data-testid={`${testId}-reveal`} title={path} onClick={() => onReveal(path)}>
+            <Button type="button" size="sm" variant="outline" data-testid={`${testId}-reveal`} title={shownPath ?? undefined} onClick={() => onReveal(path)}>
               Show file
             </Button>
           )}
@@ -420,7 +426,7 @@ export function SettingsTabFrame({ testId, what, read, supported, failures, onRe
           data-testid={`${testId}-problem`}
           data-path={p.path}
           action={
-            <Button type="button" size="sm" variant="outline" data-testid={`${testId}-problem-reveal`} title={p.path} onClick={() => onReveal(p.path)}>
+            <Button type="button" size="sm" variant="outline" data-testid={`${testId}-problem-reveal`} title={escapeControlChars(p.path)} onClick={() => onReveal(p.path)}>
               Show file
             </Button>
           }

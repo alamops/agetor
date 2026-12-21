@@ -120,7 +120,7 @@ import { BackgroundCommands } from "@/components/kanban/BackgroundCommands";
 import { QueuedMessages } from "@/components/kanban/QueuedMessages";
 import { shouldPollBackgroundCommands } from "@/lib/background-commands";
 import { runIsReconnecting } from "@/lib/run-notes";
-import { openClaudeExt, useClaudeExtOverview } from "@/lib/claude-ext-store";
+import { getClaudeExtState, openClaudeExt, useClaudeExtOverview, useClaudeExtVersion } from "@/lib/claude-ext-store";
 import { managerSigns } from "@/lib/claude-ext-view";
 import { ClaudeExtNotice, ClaudeLinkActions } from "@/components/kanban/ClaudeExtNotice";
 import { focusHomeRef } from "@/components/claude-ext/focus-home";
@@ -4272,16 +4272,23 @@ function RunPanelBody({
   };
   // The names of the task's servers, as last read for a message (`readServerNames`): what the Send button, the saved messages
   // and the earlier turns show they would do with a connector's name. Kept with the task it was read for, so another task's
-  // list is never used (`shownServerNames`).
-  const [knownServers, setKnownServers] = useState<{ taskId: string; names: readonly string[] } | null>(null);
-  const shownKnownServers = useMemo(() => shownServerNames(knownServers, task.id), [knownServers, task.id]);
+  // list is never used (`shownServerNames`), and with the extensions' version it was asked at: once they change it is as if none
+  // was read, and the next press reads the list again.
+  const [knownServers, setKnownServers] = useState<{ taskId: string; names: readonly string[]; version: number } | null>(null);
+  const extVersion = useClaudeExtVersion();
+  const shownKnownServers = useMemo(
+    () => shownServerNames(knownServers?.version === extVersion ? knownServers : null, task.id),
+    [knownServers, extVersion, task.id],
+  );
   /** The names of the task's servers and connectors, read now (`routeManagerSlash`). Null for a session started without MCP servers: its list has no connector to name. */
   const readServerNames = async (signal: AbortSignal): Promise<readonly string[] | null> => {
     const taskId = task.id;
+    const { version } = getClaudeExtState();
     const { servers, strict } = await api.listClaudeExtServers({ task: taskId }, { signal });
     if (strict !== null) return null;
     const names = servers.map((s) => s.name);
-    setKnownServers({ taskId, names });
+    // A list that comes after a switch, or after the press gave it up, would take the place of the shown task's.
+    if (showsTask(taskId) && !signal.aborted) setKnownServers({ taskId, names, version });
     return names;
   };
 

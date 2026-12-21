@@ -30,6 +30,8 @@ export interface DialogPage {
   /** How high the overlay holding `node` paints, as a number to compare: by its `z-index`, then by its place in the page. */
   layerOf(node: HostNode): number;
   /** The body's children, in the page's order. */
+  /** Every call of an element's `focus`, with what it was asked, whether it took the focus or not. */
+  focusCalls: { to: HostNode; options: unknown }[];
   overlays(): readonly unknown[];
   /** Ends the page and gives back the real globals. */
   close(): Promise<void>;
@@ -64,6 +66,7 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
   const realDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const realNode = Object.getOwnPropertyDescriptor(globalThis, "Node");
   const realStyle = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  const focusCalls: { to: HostNode; options: unknown }[] = [];
   const onKeys = new Set<(e: Key) => void>();
   const onFocusIn = new Set<(e: { target: HostNode; relatedTarget: HostNode | null }) => void>();
   let screen: Screen | null = null;
@@ -122,7 +125,10 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
   const dress = (): void => {
     for (const n of page()) {
       const methods: Record<string, unknown> = {
-        focus: () => void (takesFocus(n) && (focus.on = n)),
+        focus: (options?: unknown) => {
+          focusCalls.push({ to: n, options: options ?? null });
+          if (takesFocus(n)) focus.on = n;
+        },
         ...(checkVisibility
           ? { checkVisibility: (o?: { visibilityProperty?: boolean }) => hasBox(n) && !(o?.visibilityProperty && invisible(n)) }
           : { getClientRects: () => (hasBox(n) ? [{}] : []) }),
@@ -221,6 +227,7 @@ export function openDialogPage({ checkVisibility = true, tabToButtons = true }: 
       focus.on = node;
     },
     blur: () => void (focus.on = null),
+    focusCalls,
     focused: () => focus.on,
     async show(content) {
       const element = <>{createPortal(content, document.body as never)}</>;

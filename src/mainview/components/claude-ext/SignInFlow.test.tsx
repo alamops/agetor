@@ -167,13 +167,21 @@ describe("signing in to a server", () => {
     expect([`${id}-open`, `${id}-copy`, `${id}-host`].map((t) => other.s.has(t))).toEqual([false, false, false]);
     expect(other.s.has(`${id}-cancel`)).toBe(true);
   });
-  test("a bidi or control character in the address is shown as an escape, and the address is still the server's", async () => {
+  test("a label or an address of the account that would hide or reorder the text is written out", async () => {
+    const { s } = await begin({ ctx: { harnessLabel: "Wo\u202erk", email: "dev\u202e@example.com" } });
+    expect(textOf(s.get(`${id}-account`))).toStartWith("For the account Wo\\u202erk (dev\\u202e@example.com).");
+  });
+  test("a bidi or control character in the address is shown as an escape, and what is copied is the address the button opens", async () => {
     const tricky = "https://auth.example.com/authorize?state=1\u202Eexe.txt\u0007";
     answers.startClaudeExtServerSignIn = () => start({ authUrl: tricky });
     const { s } = await begin();
     expect(textOf(s.get(`${id}-link`))).toBe("https://auth.example.com/authorize?state=1\\u202eexe.txt\\u0007");
     await s.press(`${id}-copy`);
-    expect(copied).toEqual([tricky]);
+    expect(copied).toEqual([new URL(tricky).href]);
+    expect(copied[0]).not.toContain("\u202e");
+    await s.press(`${id}-open`);
+    await until("it was opened", () => calls.some((c) => c.startsWith("openExternal")));
+    expect(calls.at(-1)).toBe(`openExternal ${copied[0]}`);
   });
   test("a start the user cancelled when asked what the stack's other accounts would lose closes without a word", async () => {
     answers.startClaudeExtServerSignIn = () => stackReplaces();

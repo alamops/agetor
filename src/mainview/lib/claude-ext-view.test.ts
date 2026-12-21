@@ -61,7 +61,7 @@ describe("serverStatusView", () => {
 describe("the signs of what waits for the user", () => {
   const overview = (patch: Partial<Overview> = {}): Overview => ({
     session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null,
-    strict: null, holdOff: false, violations: [], stack: null, ...patch,
+    strict: null, holdOff: false, violations: [], ...patch,
   });
   const pending = { name: "a", folder: "/r", entry: {}, fingerprint: "f", state: "new", liveConnect: true } as const;
   const TITLE = "MCP servers, plugins and skills";
@@ -102,7 +102,6 @@ describe("the signs of what waits for the user", () => {
     ],
     // Said in the manager alone: neither asks the user for anything.
     holdOff: [{ patch: { holdOff: true }, waiting: 0, badge: null, title: TITLE }],
-    stack: [{ patch: { stack: { position: 1, label: "Work" } as never }, waiting: 0, badge: null, title: TITLE }],
   };
 
   test("there is a row for every field of the overview", () => {

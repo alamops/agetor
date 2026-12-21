@@ -83,7 +83,7 @@ function mount() {
 describe("importing", () => {
   test("looks first, and copies only what was shown, when asked", async () => {
     preview.mockImplementation(async () => found());
-    install.mockImplementation(async () => imported({ waiting: 1 }));
+    install.mockImplementation(async () => imported({ waiting: 1, note: "Backup did not get it.\nImport it there." }));
     const t = mount();
     await t.flow().look({ git: "https://example.com/team/skills.git" });
     await until(() => t.shown() === "shows p1");
@@ -91,7 +91,12 @@ describe("importing", () => {
     expect(install).not.toHaveBeenCalled();
     await t.flow().install("project", ["notes"]);
     expect(install.mock.calls).toEqual([[TASK, { previewId: "p1", scope: "project", names: ["notes"] }]]);
-    expect(success.mock.calls[0]).toEqual(["Imported notes", { description: "It applies in this session when this turn ends." }]);
+    const [title, options] = warned.mock.calls[0]! as unknown as [string, { description: ReactElement; duration: number }];
+    expect([title, options.duration]).toEqual(["Imported notes", Infinity]);
+    // Sonner draws a plain string on one line.
+    expect(renderToStaticMarkup(options.description)).toBe(
+      '<span class="whitespace-pre-line break-words">Backup did not get it.\nImport it there.\nIt applies in this session when this turn ends.</span>',
+    );
     expect(t.done()).toBe(1);
     t.app.unmount();
   });
@@ -300,7 +305,9 @@ describe("importing", () => {
     await until(() => t.shown() === "shows p1");
     await t.flow().install("user", ["notes"]);
     expect(success).not.toHaveBeenCalled();
-    expect(warned.mock.calls[0]).toEqual(["Imported notes", { description: note, duration: Infinity }]);
+    const [title, options] = warned.mock.calls[0]! as unknown as [string, { description: ReactElement; duration: number }];
+    expect([title, options.duration]).toEqual(["Imported notes", Infinity]);
+    expect(renderToStaticMarkup(options.description)).toContain(note);
     t.app.unmount();
   });
 

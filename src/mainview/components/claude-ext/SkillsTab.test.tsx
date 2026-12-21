@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import type { ExtContext, ExtScope, ExtSettingsResult, Overview, SkillRow, SkillsResponse, SkillState } from "../../../shared/claude-ext.ts";
 import { api, ClaudeExtApiError } from "@/lib/api";
-import { __forTest, answerClaudeExtReplace, getClaudeExtState, type ClaudeExtReadState } from "@/lib/claude-ext-store";
+import { __forTest, answerClaudeExtReplace, getClaudeExtState, isClaudeExtBusy, useClaudeExt, type ClaudeExtReadState } from "@/lib/claude-ext-store";
 import { ApiTransitError } from "@/lib/net-retry";
 import { mount as mountScreen, until as happens, type Screen } from "./servers-test-host.ts";
 import { __skillImportsForTest } from "./SkillImportFlow.tsx";
@@ -28,7 +28,7 @@ const pluginSkill = skill({ name: "kit:lint", displayName: "kit:lint", source: "
 const response = (skills: SkillRow[], over: Partial<SkillsResponse> = {}): SkillsResponse => ({ context: context(), skills, problems: [], ...over });
 const overview = (over: Partial<Overview> = {}): Overview => ({
   session: "live", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null,
-  strict: null, holdOff: false, violations: [], stack: null, ...over,
+  strict: null, holdOff: false, violations: [], ...over,
 });
 
 const toasts = { error: spyOn(toast, "error"), warning: spyOn(toast, "warning"), success: spyOn(toast, "success") };
@@ -243,6 +243,9 @@ describe("a row's controls", () => {
 });
 
 describe("switching a skill", () => {
+  /** A toast's text, which keeps its line breaks. */
+  const drawn = ({ description }: { description: ReactElement }): string =>
+    renderToStaticMarkup(description).replace(/^<span class="whitespace-pre-line break-words">([^<]*)<\/span>$/, "$1");
   const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
   async function until(ok: () => boolean): Promise<void> {
     for (let i = 0; i < 500 && !ok(); i++) await settle();
@@ -288,6 +291,25 @@ describe("switching a skill", () => {
     await t.choose("on");
     expect(setState).not.toHaveBeenCalled();
     t.app.unmount();
+  });
+
+  test("two skills of one name, in two scopes, have a switch each", async () => {
+    let answer!: (r: ExtSettingsResult) => void;
+    setState.mockImplementation(() => new Promise((resolve) => void (answer = resolve)));
+    const mine = skill();
+    const theirs = skill({ source: "project", stateScope: "local", path: "/repo/.claude/skills/notes" });
+    let hook!: ReturnType<typeof useSkillSwitches>;
+    function Probe() {
+      hook = useSkillSwitches(TASK, async () => {});
+      return <Text>{`${hook.stateOf(mine)} ${hook.stateOf(theirs)} ${isClaudeExtBusy(useClaudeExt(), TASK, hook.keyOf(mine))} ${isClaudeExtBusy(useClaudeExt(), TASK, hook.keyOf(theirs))}`}</Text>;
+    }
+    const app = render(<Probe />);
+    const done = hook.choose(theirs, "off");
+    await until(() => setState.mock.calls.length === 1);
+    await until(() => app.lastFrame() === "on off false true");
+    answer(stored());
+    await done;
+    app.unmount();
   });
 
   test("two quick choices are stored in order, and the first one's end does not take the second away", async () => {
@@ -356,9 +378,9 @@ describe("switching a skill", () => {
     await until(() => reads.length === 1);
     reads[0]!();
     await done;
-    const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number }];
+    const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: ReactElement; duration: number }];
     expect(title).toBe("notes was switched to “Off”, but not yet on every account");
-    expect(options.description).toBe("It changed on Main, the stack’s first account. Claude and the stack’s other accounts do not have it yet.");
+    expect(drawn(options)).toBe("It changed on Main, the stack’s first account. Claude and the stack’s other accounts do not have it yet.");
     expect(options.duration).toBe(Infinity);
     app.unmount();
   });
@@ -378,9 +400,9 @@ describe("switching a skill", () => {
       await until(() => t.reads.length === 1);
       t.reads[0]!();
       await done;
-      const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: string; duration: number }];
+      const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: ReactElement; duration: number }];
       expect(title).toBe("notes was switched to “Off”, but not yet on every account");
-      expect(options).toMatchObject({ description: said, duration: Infinity });
+      expect([drawn(options), options.duration]).toEqual([said, Infinity]);
       t.app.unmount();
     }
   });
@@ -416,7 +438,9 @@ describe("switching a skill", () => {
       await until(() => t.reads.length === 1);
       t.reads[0]!();
       await done;
-      expect(toasts.warning.mock.calls).toEqual([["notes: the switch is saved", { description: note }]] as never);
+      expect(toasts.warning).toHaveBeenCalledTimes(1);
+      const [title, options] = toasts.warning.mock.calls[0]! as unknown as [string, { description: ReactElement; duration: number }];
+      expect([title, drawn(options), options.duration]).toEqual(["notes: the switch is saved", note, Infinity]);
       t.app.unmount();
     }
   });

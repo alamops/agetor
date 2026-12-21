@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from "react";
 import { AlertTriangle, FolderOpen, Loader2 } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Field, FieldLabel, Label } from "@/components/ui/field";
@@ -32,7 +31,7 @@ import type {
   SkillScope,
 } from "../../../shared/claude-ext.ts";
 import { escapeControlChars, escapeFreeText } from "../../../shared/terminal-text.ts";
-import { BUSY_BUTTON_CLASS, changeToast, ExactText, errorText, subjectText, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
+import { BUSY_BUTTON_CLASS, ExactText, errorText, reportChange, subjectText, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { ScopePicker } from "./ScopePicker.tsx";
 import { allowedSkillScopes, SkillErrorNotice, skillScopeChoice, TurnOpenNote } from "./SkillCreateForm.tsx";
@@ -195,8 +194,7 @@ export function useSkillImport(scope: ExtScope, onDone: () => void): SkillImport
           run: () => api.importClaudeExtSkills(scope, { previewId: preview.previewId, scope: to, names: [...names] }),
         });
         if (looks.get(key)?.preview === preview) putLook(key, null);
-        const { kind, ...told } = changeToast(made);
-        toast[kind](`Imported ${listed(made.names)}`, told);
+        reportChange(`Imported ${subjectText(listed(made.names))}`, made);
         if (mounted.current) onDone();
       } catch (e) {
         // "Cancel" to what the stack's other accounts would lose: nothing was written, as the user chose.

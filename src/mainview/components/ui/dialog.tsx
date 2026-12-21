@@ -385,12 +385,12 @@ export function Dialog({
     };
 
     // What is drawn in a dialog beneath a question can take the focus by itself (the row a toast's "Review" brings into view, a
-    // field with `autoFocus`): the question, while it is the top one, takes it back, to where it was.
+    // field with `autoFocus`): the question, while it is the top one, takes it back, to where it was, and stays scrolled as it is.
     const onFocusIn = (e: FocusEvent) => {
       const at = e.target as HTMLElement;
       if (!panel || openDialogStack[openDialogStack.length - 1] !== panel || panel.contains(at) || !at.closest("[aria-modal]")) return;
       const from = e.relatedTarget as HTMLElement | null;
-      (from && panel.contains(from) ? from : (dialogHomes.get(panel)?.() ?? panel)).focus();
+      (from && panel.contains(from) ? from : (dialogHomes.get(panel)?.() ?? panel)).focus({ preventScroll: true });
     };
 
     document.addEventListener("keydown", onKey);
@@ -417,6 +417,8 @@ export function Dialog({
         for (const other of openDialogStack) {
           dialogOpeners.set(other, handOpeners(dialogOpeners.get(other) ?? [], openers, (o) => panel.contains(o), (o) => other.contains(o)));
         }
+        // One that went down for this one is not left there.
+        paintInOrder();
       }
       // Back to whatever opened us, unless another dialog is open over this one: the focus is the top one's. An opener that is
       // gone (a toast's button, a row) or takes no focus now (a button switched off) is passed over, and the dialog beneath, if

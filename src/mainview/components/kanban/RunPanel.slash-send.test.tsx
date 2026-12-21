@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from 
 import { createPortal } from "react-dom";
 import type { AvailableCommand, BacklogMessage, Harness, Run, Task } from "../../../shared/types.ts";
 import { api } from "../../lib/api.ts";
-import { __forTest, closeClaudeExt, getClaudeExtState } from "../../lib/claude-ext-store.ts";
+import { __forTest, closeClaudeExt, getClaudeExtState, publishClaudeExtChanged } from "../../lib/claude-ext-store.ts";
 import { fakeToasts, focus, mount, response, row, textOf, toasts, until, type HostNode, type Screen } from "../claude-ext/servers-test-host.ts";
 import { ConfirmProvider } from "../ui/confirm.tsx";
 import { Dialog } from "../ui/dialog.tsx";
@@ -259,6 +259,42 @@ describe("a connector's name of several words, when the task's server list does 
     await until("the sentence is sent", () => sent().length === 1);
     expect(sent()).toEqual(["/mcp reconnect claude.ai keeps failing"]);
     expect(limits.size).toBe(0);
+  });
+});
+
+describe("the server names the saved messages are shown with", () => {
+  const SENTENCE = "/mcp reconnect claude.ai keeps failing";
+  const manages = (): boolean => byLabel("Open the extensions manager") !== undefined;
+  const settled = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+  };
+
+  test("a list read for one task that comes after a switch does not take the place of the other task's", async () => {
+    const lists = new Map<string, (names: string[]) => void>();
+    answers.listClaudeExtServers = ((scope: { task: string }) =>
+      new Promise((r) => lists.set(scope.task, (names) => r(response(names.map((n) => row(n))))))) as never;
+    await open();
+    await enter(SENTENCE);
+    await until("the first task's list is read", () => lists.has("t1"));
+    await show({ id: "t2", title: "Other", runId: "r2", backlog: [saved(DRIVE)] });
+    // Any name may be a connector's until this task's list was read.
+    await until("the other task is shown", manages);
+    await enter(SENTENCE);
+    await until("the other task's list is read", () => lists.has("t2"));
+    lists.get("t2")!(["docs"]);
+    await until("its names are known", () => !manages());
+    lists.get("t1")!(["claude.ai Example Drive"]);
+    await settled();
+    expect(manages()).toBe(false);
+  });
+
+  test("are not used any more once the extensions changed: a connector added since may be meant", async () => {
+    await open({ backlog: [saved(DRIVE)] });
+    await enter(SENTENCE);
+    await until("the names are known", () => !manages());
+    publishClaudeExtChanged({ type: "claude_ext_changed", harnessId: "claude-code", taskId: "t1" });
+    await settled();
+    expect(manages()).toBe(true);
   });
 });
 

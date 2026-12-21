@@ -226,6 +226,8 @@ interface Answers {
   title: string;
   label: string;
   email: string;
+  /** The account is the first of a stack in Agetor's own list of accounts (the window's header says so). */
+  stacked: boolean;
   overview: Overview;
   servers: ServersResponse;
   signIn: SignInStartResponse;
@@ -263,8 +265,9 @@ const REALISTIC: Answers = {
   title: "Add invoice export to the billing page",
   label: "Claude Code",
   email: "dana@example.invalid",
+  stacked: false,
   overview: {
-    session: "live", supported: true, quiet: 1, waitingChanges: 1, restart: null, strict: null, holdOff: false, violations: [], stack: null,
+    session: "live", supported: true, quiet: 1, waitingChanges: 1, restart: null, strict: null, holdOff: false, violations: [],
     pending: [{ name: "shop-docs", folder: "/Users/me/Projects/shop", entry: docsEntry, fingerprint: "f1", state: "new", liveConnect: true }],
     attention: [{ name: "issues", status: "needs-auth" }],
     asks: [],
@@ -392,15 +395,16 @@ while (worstServers.length < 60) {
 }
 const worstContext = context({ harnessLabel: LABEL, email: EMAIL, turnOpen: true });
 const worstProblems: RulesResponse["problems"] = [{ path: `${FOLDER}/.claude/settings.json`, code: "ext-settings-unparsable" }, { path: `${FOLDER}/.claude/settings.local.json`, code: "ext-settings-symlink" }];
-const worstStack: Overview["stack"] = { writeAccount: HARNESS, members: [HARNESS, "claude-second", "claude-third"], mirrorsSettings: false };
+const worstStack = { writeAccount: HARNESS, members: [HARNESS, "claude-second", "claude-third"], mirrorsSettings: false };
 
 const WORST: Answers = {
   title: `Move ${WORD} to the new service, and keep every report that reads from the old one working while both are there`,
   label: LABEL,
   email: EMAIL,
+  stacked: true,
   overview: {
     session: "live", supported: true, quiet: 14, waitingChanges: 12, restart: "duplicate-found", strict: "claude-too-old", holdOff: true,
-    violations: [`new_${WORD}`, `other_${WORD}`], stack: worstStack,
+    violations: [`new_${WORD}`, `other_${WORD}`],
     pending: worstServers.slice(0, 2).map((s) => ({ name: s.name, folder: FOLDER, entry: longEntry, fingerprint: s.name, state: s.project!.state as "new" | "changed", liveConnect: true })),
     attention: [{ name: `user_${WORD}`, status: "failed" }, { name: `remote_${WORD}`, status: "needs-auth" }],
     asks: [
@@ -550,7 +554,7 @@ async function answerRoutes(page: Page, backend: E2EBackend, answers: Answers): 
       ...body,
       harnesses: body.harnesses.map((h) => (h.id === HARNESS ? { ...h, label: answers.label } : h)),
       statuses: body.statuses.map((s) => (s.harnessId === HARNESS ? { ...s, account: { ...s.account, email: answers.email } as typeof s.account } : s)),
-      stacks: answers.overview.stack
+      stacks: answers.stacked
         ? [{ id: "stack-1", label: "Work", kind: "claude-code", mirrorMode: "safe", members: [member(HARNESS, 0, answers.label), member("claude-second", 1, WORD)], createdAt: 1, updatedAt: 1, warnings: [] }]
         : [],
     };

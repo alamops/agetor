@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -48,11 +48,11 @@ import {
   type StrictReason,
 } from "../../../shared/claude-ext.ts";
 import { escapeCapped, escapeControlChars } from "../../../shared/terminal-text.ts";
-import { FORM_OPEN_REASON, useFormSlot } from "./PermissionsTab.tsx";
+import { FORM_OPEN_REASON, stableKeys, useFormSlot } from "./PermissionsTab.tsx";
 import { FileEntry, NO_ENTRY, ProjectServersSection, approvalConfirm, costsConversation, entryText, hasDecisionCard } from "./ProjectServersSection.tsx";
-import { APPLY_KEY, BUSY_BUTTON_CLASS, ExactText, freeText, leftToDo, readErrorText, RESTART_KEY, toastFailure, useMountedRef, type ChangeSubject } from "./common.tsx";
+import { APPLY_KEY, BUSY_BUTTON_CLASS, ExactText, freeText, readErrorText, reportChange, RESTART_KEY, subjectText, toastFailure, toastText, useMountedRef, type ChangeSubject } from "./common.tsx";
 import { FOCUS_HOME } from "./focus-home.ts";
-import { ConnectorForm, RequestError, ServerForm, reportChange } from "./ServerForm.tsx";
+import { ConnectorForm, RequestError, ServerForm } from "./ServerForm.tsx";
 import { ServerPasteForm } from "./ServerPasteForm.tsx";
 import { SignInFlow, useSignIns } from "./SignInFlow.tsx";
 
@@ -71,6 +71,8 @@ export function strictNote(reason: StrictReason, claudeVersion: string | null, l
       return `Agetor could not check this repository’s servers, so ${effect}.${live ? " Restart the session to try again." : ""}`;
   }
 }
+
+const CONNECTED_UNREAD = "Whether it connected could not be read.";
 
 const RESTART_WHY: Record<RestartReason, string> = {
   "stale-server": "A server that is not approved any more still runs in this session. A restart stops it.",
@@ -98,9 +100,19 @@ const isLeftover = (row: Pick<ServerRow, "source" | "scope" | "status" | "action
   (row.source === "user" || row.source === "local" || row.source === "project") && row.scope === null && row.status === "failed"
   && row.actions.includes("remove");
 
-/** A backup's own entry and an edit's leftover can have the name and the group of another row. */
-export const rowKey = (row: Pick<ServerRow, "name" | "source" | "sourceLabel" | "own" | "scope" | "status" | "actions">): string =>
-  JSON.stringify([row.source, row.sourceLabel, row.name, ...(row.own ? ["own"] : []), ...(isLeftover(row) ? ["left"] : [])]);
+/**
+ * What a row is, which is not its place in the list. A backup's own entry and an edit's leftover can have the name and the group
+ * of another row, and several edits can leave one of the same name (they ran in different folders, or their folder moved): only
+ * what each row says tells those apart, the file its copy is in.
+ */
+const rowIdentity = (row: ServerRow): string =>
+  JSON.stringify([row.source, row.sourceLabel, row.name, ...(row.own ? ["own"] : []), ...(isLeftover(row) ? ["left", row.error ?? ""] : [])]);
+
+/** The key of every row of a list, for React and for what the tab remembers of a row: no two are the same. */
+const rowKeysOf = (rows: readonly ServerRow[]): ReadonlyMap<ServerRow, string> => {
+  const keys = stableKeys(rows, rowIdentity);
+  return new Map(rows.map((row, i) => [row, keys[i]!]));
+};
 
 /** Rows that wait for the user first; the rest keep the core's order. */
 const waitsFirst = (rows: ServerRow[]): ServerRow[] => [...rows.filter(hasDecisionCard), ...rows.filter((r) => !hasDecisionCard(r))];
@@ -440,6 +452,10 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const rowEls = useRef(new Map<string, HTMLLIElement>());
 
+  /** The key of a row of the list that is shown. */
+  const rowKeys = useMemo(() => rowKeysOf(data?.servers ?? []), [data]);
+  const keyOf = (row: ServerRow): string => rowKeys.get(row) ?? rowIdentity(row);
+
   const mounted = useMountedRef();
 
   const taskId = "task" in scope ? scope.task : null;
@@ -484,13 +500,14 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         return toastFailure(`${name} is approved, but did not connect`, new Error(r.error ?? "Claude Code gave no reason."));
       case "needs-auth":
         toast.warning(`${name} is approved. It needs a sign-in`, {
-          description: leftToDo(left),
+          ...(left.note === undefined ? {} : { description: toastText(freeText(left.note)) }),
           duration: Infinity,
           action: { label: "Sign in", onClick: () => signInLater(server) },
         });
         return;
       case null:
-        toast.info(`${name} is approved`, { description: [leftToDo(left), "Whether it connected could not be read."].filter(Boolean).join("\n") });
+        if (left.note === undefined) toast.info(`${name} is approved`, { description: CONNECTED_UNREAD });
+        else reportChange(`${name} is approved`, { ...left, note: `${left.note}\n${CONNECTED_UNREAD}` });
     }
   };
 
@@ -562,7 +579,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       signInOpeners.current.set(row.name, opener);
       void signIns.begin(row.name);
     },
-    edit: (row, opener) => slot.open({ kind: "edit", key: rowKey(row) }, opener),
+    edit: (row, opener) => slot.open({ kind: "edit", key: keyOf(row) }, opener),
     async toggle(row, on) {
       // It changes the tools of a conversation at once, so there it is asked for; elsewhere the switch is enough.
       if (costsConversation(context)) {
@@ -576,9 +593,10 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       setOn(row, on);
     },
     async signOut(row) {
+      const account = escapeControlChars(context.harnessLabel);
       const ok = await confirm({
         title: `Sign out of “${shown(row)}”?`,
-        description: `Sessions of ${context.harnessLabel} cannot use it until you sign in again.`,
+        description: `Sessions of ${account} cannot use it until you sign in again.`,
         confirmLabel: "Sign out",
       });
       if (!ok) return;
@@ -591,15 +609,16 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       const leftover = isLeftover(row);
       const storedIn = row.scope ?? (leftover ? row.source : null);
       if (storedIn === null) return;
+      const where = `“${escapeControlChars(row.sourceLabel)}”${row.own ? ` on ${escapeControlChars(context.harnessLabel)}` : ""}`;
       const ok = await confirm({
         title: `Remove “${shown(row)}”?`,
         description: leftover
           ? sentences(
             `Agetor’s copy of its old entry is deleted, so it is not put back when Agetor starts again.`,
-            `An entry of that name in “${row.sourceLabel}”${row.own ? ` on ${context.harnessLabel}` : ""}, if there is one by then, is removed too.`,
+            `An entry of that name in ${where}, if there is one by then, is removed too.`,
           )
           : sentences(
-            `Its entry in “${row.sourceLabel}”${row.own ? ` on ${context.harnessLabel}` : ""} is deleted${storedIn === "project" ? ", in this task’s copy of the repository" : ""}.`,
+            `Its entry in ${where} is deleted${storedIn === "project" ? ", in this task’s copy of the repository" : ""}.`,
             "Its sign-in and client secret go with it.",
           ),
         confirmLabel: "Remove",
@@ -656,6 +675,12 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
     return (census?.hidden ?? []).filter((h) => h.picked && h.connector === row.name).map((h) => h.server);
   }
 
+  /** One choice about several plugin servers ended after some of them. `done`: "Saved", "Taken back". */
+  const toldPart = (title: string, done: string, servers: readonly string[], saved: number): void => {
+    const named = (of: readonly string[]) => of.map((s) => subjectText(s)).join(", ");
+    toast.warning(title, { description: toastText(`${done} for ${named(servers.slice(0, saved))}. Not for ${named(servers.slice(saved))}.`), duration: Infinity });
+  };
+
   /**
    * Hides `connector` for a plugin's server. A hidden row is the connector picked before: the choice is about every plugin server
    * it was picked for, each of which moves to the new one, as "Show it again" takes each back.
@@ -669,10 +694,12 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
         saved++;
       }
     } catch (e) {
+      const partly = "The choice was saved for some of the plugin servers only";
       if (!isClaudeExtDeclined(e)) {
         const subject = { what: `The choice to hide “${escapeControlChars(connector)}”`, done: saved === 0 ? "saved" : "saved for every plugin server" };
-        toastFailure(saved === 0 ? "The choice was not saved" : "The choice was saved for some of the plugin servers only", e, undefined, subject);
-      }
+        toastFailure(saved === 0 ? "The choice was not saved" : partly, e, undefined, subject);
+        // Called off before anything was saved: nothing changed, as the user chose.
+      } else if (saved > 0) toldPart(partly, "Saved", servers, saved);
       return;
     }
     toast.success(`“${escapeControlChars(connector)}” is hidden from the next session`);
@@ -692,12 +719,18 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       toast.info(`No choice to hide “${shown(row)}” was found`, { description: "Check for duplicates, then try again." });
       return;
     }
+    let taken = 0;
     try {
       for (const server of servers) {
         await runClaudeExtAction<CensusResponse>({ scope, key, run: () => api.pickClaudeExtConnector(scope, { server, connector: null }) });
+        taken++;
       }
     } catch (e) {
-      if (!isClaudeExtDeclined(e)) toastFailure(`“${shown(row)}” is still hidden`, e, undefined, { what: `The choice to hide “${shown(row)}”`, done: "taken back" });
+      const partly = "The choice was taken back for some of the plugin servers only";
+      if (!isClaudeExtDeclined(e)) {
+        const subject = { what: `The choice to hide “${shown(row)}”`, done: taken === 0 ? "taken back" : "taken back for every plugin server" };
+        toastFailure(taken === 0 ? `“${shown(row)}” is still hidden` : partly, e, undefined, subject);
+      } else if (taken > 0) toldPart(partly, "Taken back", servers, taken);
       return;
     }
     toast.success(`“${shown(row)}” is shown again from the next session`);
@@ -706,7 +739,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   const closeSignIn = (row: ServerRow, hadFocus: boolean, signedIn: boolean) => {
     if (hadFocus) {
       const opener = signInOpeners.current.get(row.name);
-      (opener?.isConnected && !signedIn ? opener : rowEls.current.get(rowKey(row)))?.focus();
+      (opener?.isConnected && !signedIn ? opener : rowEls.current.get(keyOf(row)))?.focus();
     }
     signIns.close(row.name);
   };
@@ -741,7 +774,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
       toast.info(`There is no server “${escapeControlChars(asked)}” here`);
       return;
     }
-    const key = rowKey(row);
+    const key = keyOf(row);
     setHighlighted(key);
     const el = rowEls.current.get(key);
     el?.scrollIntoView({ block: "center" });
@@ -768,7 +801,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   // A row that left the list took its form with it: the form does not come back with the row.
   useLayoutEffect(() => {
     const { form } = slot;
-    if (data && form?.kind === "edit" && !data.servers.some((r) => rowKey(r) === form.key && editable(r))) slot.close(form);
+    if (data && form?.kind === "edit" && !data.servers.some((r) => keyOf(r) === form.key && editable(r))) slot.close(form);
   }, [data, slot.form]);
 
   /* ── Rendering ────────────────────────────────────────────────────────── */
@@ -812,7 +845,7 @@ export function ServersTab({ scope, overview, intent, onIntentDone }: ServersTab
   // The answer decides about the form it was sent from, so that one stays in view.
   const addBusy = isBusy("add") || isBusy("connector");
   const renderRow = (row: ServerRow, decision: ReactNode): ReactNode => {
-    const key = rowKey(row);
+    const key = keyOf(row);
     const signIn = signIns.of(row.name);
     return (
       <ServerRowItem

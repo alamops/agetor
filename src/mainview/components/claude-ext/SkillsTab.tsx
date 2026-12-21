@@ -10,7 +10,7 @@ import { EXT_TONE_CLASS, PROJECT_ACCESS_NOTE } from "@/lib/claude-ext-view";
 import { cn } from "@/lib/utils";
 import type { ExtConfigScope, ExtContext, ExtFileProblem, ExtScope, ExtSettingsResult, SkillRow, SkillState } from "../../../shared/claude-ext.ts";
 import { escapeControlChars, escapeFreeText } from "../../../shared/terminal-text.ts";
-import { BUSY_BUTTON_CLASS, changeToast, keptText, revealPath, toastFailure } from "./common.tsx";
+import { BUSY_BUTTON_CLASS, keptText, reportChange, revealPath, toastFailure, toastText } from "./common.tsx";
 import { stableKeys } from "./PermissionsTab.tsx";
 import { ExtTextField } from "./fields.tsx";
 import { SkillCreateForm, SkillErrorNotice } from "./SkillCreateForm.tsx";
@@ -75,6 +75,9 @@ export async function stackSwitchNote(result: Pick<ExtSettingsResult, "mirrored"
   return [where, keptText(result.kept)].filter((p) => p !== null).join(" ");
 }
 
+/** What a switch is about, also `runClaudeExtAction`'s key: the skill and where its switch is stored, as two can have one name. */
+const switchKey = (row: SkillRow): string => `skill-state:${row.stateScope}:${row.name}`;
+
 /**
  * What each skill is switched to, shown from the click on. Arrow keys pass over a choice on their way to the next one, so the
  * control stays usable while a change is stored; changes are stored in the order they were made, and the last one stays.
@@ -82,26 +85,27 @@ export async function stackSwitchNote(result: Pick<ExtSettingsResult, "mirrored"
 export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>, context: ExtContext | null = null) {
   const [chosen, setChosen] = useState<ReadonlyMap<string, SkillState>>(new Map());
   const turns = useRef(new Map<string, number>());
-  const stateOf = (row: SkillRow): SkillState => chosen.get(row.name) ?? row.state;
+  const stateOf = (row: SkillRow): SkillState => chosen.get(switchKey(row)) ?? row.state;
 
   async function choose(row: SkillRow, state: SkillState): Promise<void> {
     if (state === stateOf(row)) return;
-    const turn = (turns.current.get(row.name) ?? 0) + 1;
-    turns.current.set(row.name, turn);
-    setChosen((m) => new Map(m).set(row.name, state));
+    const key = switchKey(row);
+    const turn = (turns.current.get(key) ?? 0) + 1;
+    turns.current.set(key, turn);
+    setChosen((m) => new Map(m).set(key, state));
     const shownName = escapeControlChars(row.displayName);
     try {
       const result = await runClaudeExtAction({
         scope,
-        key: `skill-state:${row.name}`,
+        key,
         run: () => api.setClaudeExtSkillState(scope, row.name, { state, scope: row.stateScope }),
       });
       const notEverywhere = !result.mirrored && result.writeAccount !== null;
       // The core's note says what the copy left out; the tab's own words only stand in for one it did not give.
       const said = result.note ? escapeFreeText(result.note) : await stackSwitchNote(result, context);
-      if (notEverywhere) toast.warning(`${shownName} was switched to “${stateLabel(state)}”, but not yet on every account`, { description: said ?? undefined, duration: Infinity });
+      if (notEverywhere) toast.warning(`${shownName} was switched to “${stateLabel(state)}”, but not yet on every account`, { ...(said === null ? {} : { description: toastText(said) }), duration: Infinity });
       // What it says can be something to do, or only what happened on another account.
-      else if (said) toast.warning(`${shownName}: the switch is saved`, { description: said });
+      else if (said) toast.warning(`${shownName}: the switch is saved`, { description: toastText(said), duration: Infinity });
     } catch (e) {
       // "Cancel" to what the stack's other accounts would lose: nothing was changed, as the user chose.
       if (!isClaudeExtDeclined(e)) {
@@ -110,15 +114,15 @@ export function useSkillSwitches(scope: ExtScope, reload: () => Promise<void>, c
     }
     // Until the list says it itself, or it would jump back to the old state for a moment.
     await reload();
-    if (turns.current.get(row.name) !== turn) return;
+    if (turns.current.get(key) !== turn) return;
     setChosen((m) => {
       const next = new Map(m);
-      next.delete(row.name);
+      next.delete(key);
       return next;
     });
   }
 
-  return { stateOf, choose };
+  return { stateOf, choose, keyOf: switchKey };
 }
 
 /* ── A row ──────────────────────────────────────────────────────────────── */
@@ -253,7 +257,7 @@ function FileProblemNotice({ problem }: { problem: ExtFileProblem }) {
 export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabProps) {
   const read = useClaudeExtRead(scope, "skills", api.listClaudeExtSkills);
   const state = useClaudeExt();
-  const { stateOf, choose } = useSkillSwitches(scope, read.reload, read.data?.context ?? null);
+  const { stateOf, choose, keyOf } = useSkillSwitches(scope, read.reload, read.data?.context ?? null);
   const [mode, setMode] = useState<"list" | "create" | "import">("list");
   const [query, setQuery] = useState("");
   const [focused, setFocused] = useState<{ name: string } | null>(null);
@@ -307,8 +311,7 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
     if (reloading) return;
     try {
       const done = await runClaudeExtAction({ scope, key: SKILLS_RELOAD_KEY, run: () => api.reloadClaudeExtSkills(scope) });
-      const { kind, ...told } = changeToast(done);
-      toast[kind](`Claude has ${done.count} ${done.count === 1 ? "skill" : "skills"}`, told);
+      reportChange(`Claude has ${done.count} ${done.count === 1 ? "skill" : "skills"}`, done);
     } catch (e) {
       if (!isClaudeExtDeclined(e)) toastFailure("Couldn't reload the skills", e, undefined, { what: "The skills", done: "reloaded" });
     }
@@ -427,7 +430,7 @@ export function SkillsTab({ scope, overview, intent, onIntentDone }: SkillsTabPr
               key={rowKeys[i]}
               row={row}
               state={stateOf(row)}
-              saving={isClaudeExtBusy(state, scope, `skill-state:${row.name}`)}
+              saving={isClaudeExtBusy(state, scope, keyOf(row))}
               blocked={blocked}
               highlighted={focused?.name === row.name}
               onState={(next) => void choose(row, next)}

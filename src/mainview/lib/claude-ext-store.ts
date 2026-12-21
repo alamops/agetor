@@ -41,6 +41,8 @@ export const CLAUDE_EXT_POLL_MS = 5_000;
 /** The wait between two looks at a running job that no event asked for; it doubles up to the second while the core does not answer. */
 const JOB_POLL_MS = 2_000;
 const JOB_POLL_MAX_MS = 10_000;
+/** How long such a look waits for a list or an overview that is under way, before that is put back for it. */
+const JOB_LOOK_PATIENCE_MS = 10_000;
 /** An overview that could not be read is tried again after this. */
 const OVERVIEW_RETRY_MS = 5_000;
 /**
@@ -274,8 +276,11 @@ interface ReadLane {
   busy(): boolean;
   /** `owner` ends it: waiting or sent, it rejects at once. */
   read<T>(a: { rank: ReadRank; owner?: AbortSignal; send: (signal: AbortSignal) => Promise<T> }): LaneRead<T>;
-  /** Puts a sent read that is less urgent than `rank` back in the line, to be sent again later. */
-  makeWayFor(rank: ReadRank): void;
+  /**
+   * Puts a sent read that is less urgent than `rank` back in the line, to be sent again later. `leave`: how many of the read's
+   * turns to give way are not used for this.
+   */
+  makeWayFor(rank: ReadRank, leave?: number): void;
   /** The action lane wants its connection: a read that borrowed it is put back, to be sent again. */
   giveBack(): void;
   /** The action lane is free again: a read may borrow it. */
@@ -401,9 +406,9 @@ function makeReadLane(lend: () => boolean): ReadLane {
       pump();
       return { done, isSent: () => request.abort !== null };
     },
-    makeWayFor(rank) {
+    makeWayFor(rank, leave = 0) {
       for (const r of [sent, beside]) {
-        if (!r?.abort || r.rank === "look" || rankOf(r.rank) <= rankOf(rank) || r.givenWay >= MAX_GIVEN_WAY) continue;
+        if (!r?.abort || r.rank === "look" || rankOf(r.rank) <= rankOf(rank) || r.givenWay >= MAX_GIVEN_WAY - leave) continue;
         r.givenWay++;
         putBack(r, "A more urgent request goes first.");
       }
@@ -954,6 +959,10 @@ function followJob<T>(action: ClaudeExtAction<T>, jobId: string): Promise<T> {
     let looking: LaneRead<ExtJob> | null = null;
     let again = false;
     let wait = JOB_POLL_MS;
+    const stopWaiting = (): void => {
+      cancel?.();
+      cancel = null;
+    };
 
     const end = (outcome: { result: T } | { error: Error }): void => {
       followed.delete(jobId);
@@ -976,8 +985,7 @@ function followJob<T>(action: ClaudeExtAction<T>, jobId: string): Promise<T> {
         return;
       }
       again = false;
-      cancel?.();
-      cancel = null;
+      stopWaiting();
       try {
         looking = readLane.read({ rank: "job", send: (signal) => api.getClaudeExtJob(action.scope, jobId, { signal }) });
         const ended = handle(await looking.done);
@@ -991,19 +999,32 @@ function followJob<T>(action: ClaudeExtAction<T>, jobId: string): Promise<T> {
         wait = Math.min(wait * 2, JOB_POLL_MAX_MS);
       } finally {
         looking = null;
+        stopWaiting();
       }
       if (again) void look();
-      else cancel = schedule(() => void look(), wait);
+      else cancel = schedule(poll, wait);
+    }
+
+    /**
+     * A look nobody asked for. A list under way is let finish, as most do in seconds, but one that takes minutes does not keep
+     * the job from being seen to end. The last of its turns stays for an event, which can be the one that says the job ended.
+     */
+    function poll(): void {
+      void look();
+      cancel = schedule(() => {
+        cancel = null;
+        if (looking && !looking.isSent()) readLane.makeWayFor("job", 1);
+      }, JOB_LOOK_PATIENCE_MS);
     }
 
     followed.set(jobId, {
       look: () => void look(),
       stop: () => {
         followed.delete(jobId);
-        cancel?.();
+        stopWaiting();
       },
     });
-    cancel = schedule(() => void look(), wait);
+    cancel = schedule(poll, wait);
   });
 }
 

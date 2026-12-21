@@ -45,6 +45,18 @@ describe("fetchSkillSuggestions", () => {
     expect(s).toHaveBeenCalledTimes(2);
   });
 
+  test("a late call for an older version takes nothing from the newer one", async () => {
+    let answer = caps("new");
+    const s = spyOn(api, "listAgentCapabilities").mockImplementation(async () => answer);
+    spy = s;
+    expect(await names(fetchSkillSuggestions("acc", 252))).toEqual(["new"]);
+    answer = caps("later");
+    // The one that asks late gets the newer list too, not one of its own.
+    expect(await names(fetchSkillSuggestions("acc", 251))).toEqual(["new"]);
+    expect(await names(fetchSkillSuggestions("acc", 252))).toEqual(["new"]);
+    expect(s).toHaveBeenCalledTimes(1);
+  });
+
   test("a failed read keeps the list this account had, gives another account nothing, and is tried again", async () => {
     let answer: () => Promise<Caps> = async () => caps("old");
     const s = spyOn(api, "listAgentCapabilities").mockImplementation(() => answer());

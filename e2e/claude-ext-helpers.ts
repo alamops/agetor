@@ -146,7 +146,7 @@ export async function captureClipboard(page: Page): Promise<() => Promise<string
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
 
 export const OVERVIEW: Overview = {
-  session: "none", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [], stack: null,
+  session: "none", supported: true, pending: [], attention: [], asks: [], quiet: 0, waitingChanges: 0, restart: null, strict: null, holdOff: false, violations: [],
 };
 export const PENDING: Overview["pending"][number] = { name: "shop-db", folder: "/repos/shop", entry: { command: "node" }, fingerprint: "f1", state: "new", liveConnect: true };
 export const SERVERS: ServersResponse = {
