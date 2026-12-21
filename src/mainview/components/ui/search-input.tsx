@@ -6,6 +6,7 @@ import { useIsDictationSessionTarget } from "../../lib/dictation/store.ts";
 import {
   DictationMic,
   resolveDictate,
+  dictationPlaceholder,
   useDictationAvailable,
   useDictationField,
   type DictateProp,
@@ -65,6 +66,7 @@ const DictatedSearchInput = React.forwardRef<HTMLInputElement, Omit<SearchInputP
       <SearchInputView
         ref={setRef}
         {...props}
+        placeholder={dictatable ? dictationPlaceholder(props.placeholder, !props.disabled && !props.readOnly) : props.placeholder}
         data-dictation-kind={dictatable ? options.kind : undefined}
         data-dictation-task={dictatable ? options.taskId : undefined}
         trailing={showMic ? <DictationMic fieldRef={elRef} options={options} placement="inline" /> : null}

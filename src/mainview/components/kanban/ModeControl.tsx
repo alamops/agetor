@@ -4,7 +4,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Picker, type PickerItem } from "@/components/ui/picker";
 import { CODE_MODE_TOOLTIP, planModeTooltip } from "@/lib/launch-copy";
 import { modeForPrimary } from "@/lib/launch-state";
-import type { AgentKind, AgentOption } from "../../../shared/types.ts";
+import { AGENT_OPTIONS, type AgentKind, type AgentOption } from "../../../shared/types.ts";
 
 /**
  * Code | Plan: the one decision a launch always makes about autonomy, as a
@@ -30,6 +30,18 @@ export function ModeControl({
   disabled?: boolean;
   "aria-labelledby"?: string;
 }) {
+  const modes = AGENT_OPTIONS[kind].modes;
+  if (modes.length === 1) {
+    const only = modes[0]!;
+    return (
+      <div
+        data-testid="launch-mode" data-value="code" data-mode={only.id} data-kind={kind}
+        className="flex h-8 items-center text-sm" aria-labelledby={labelledBy} title={only.hint}
+      >
+        {only.label}
+      </div>
+    );
+  }
   return (
     <div data-testid="launch-mode" data-value={primary} data-mode={mode} data-kind={kind}>
       <SegmentedControl

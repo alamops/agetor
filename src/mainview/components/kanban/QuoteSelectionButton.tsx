@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { TextQuote } from "lucide-react";
+import { Mic, TextQuote } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useDictationAvailable } from "@/components/dictation/DictationMic";
+import { useDictationSelector } from "@/lib/dictation/store";
 import { formatQuote } from "@/lib/quote-selection";
 
 /** Margin kept between the pill and the viewport edge when clamping. */
@@ -12,6 +14,8 @@ const SELECTION_GAP = 8;
  *  cheap and good enough since the pill's real size only differs by a few
  *  px, well inside VIEWPORT_MARGIN. */
 const PILL_WIDTH = 84;
+/** The same footprint with the "Quote with voice" button beside "Quote". */
+const PILL_WIDTH_WITH_VOICE = 224;
 const PILL_HEIGHT = 32;
 
 interface Position {
@@ -28,6 +32,12 @@ interface Props {
    *  resolving `setInput("")` + `clearTaskDraft`. */
   disabled?: boolean;
   onQuote: (quoted: string) => void;
+  /** "Quote with voice": insert the quote like `onQuote`, then start dictating
+   *  into the composer. `eventTime` is the click's `timeStamp`, so the
+   *  dictation controller reads the click as a tap (recording keeps going
+   *  until the next tap, Enter or Escape). The button shows only when this is
+   *  given, dictation is available and no recording is running anywhere. */
+  onQuoteWithVoice?: (quoted: string, eventTime: number) => void;
 }
 
 /** Whether `node` lives inside `container` — Range.commonAncestorContainer
@@ -59,10 +69,10 @@ function readValidSelection(container: HTMLElement): Selection | null {
 /** Compute the pill's `position: fixed` coordinates from a selection rect:
  *  centered above the selection, falling back to below it when there isn't
  *  room, then clamped to the viewport with a small margin. */
-function computePosition(rect: DOMRect): Position {
+function computePosition(rect: DOMRect, pillWidth: number): Position {
   const left = Math.min(
-    Math.max(rect.left + rect.width / 2 - PILL_WIDTH / 2, VIEWPORT_MARGIN),
-    window.innerWidth - PILL_WIDTH - VIEWPORT_MARGIN,
+    Math.max(rect.left + rect.width / 2 - pillWidth / 2, VIEWPORT_MARGIN),
+    window.innerWidth - pillWidth - VIEWPORT_MARGIN,
   );
 
   const above = rect.top - PILL_HEIGHT - SELECTION_GAP;
@@ -84,8 +94,17 @@ function computePosition(rect: DOMRect): Position {
  * selection handling fully outside the message stream's render path (no
  * selection state is threaded through `RunEventList`/`sections`).
  */
-export function QuoteSelectionButton({ containerRef, disabled = false, onQuote }: Props) {
+export function QuoteSelectionButton({ containerRef, disabled = false, onQuote, onQuoteWithVoice }: Props) {
   const [position, setPosition] = useState<Position | null>(null);
+  // "Quote with voice" needs dictation on in Settings and a window that can
+  // record, and no session running anywhere: a press on the composer while
+  // its own recording runs would be read as the "tap again" that stops it.
+  const dictationAvailable = useDictationAvailable();
+  const dictationIdle = useDictationSelector((s) => s.recording.phase === "idle");
+  const showVoice = onQuoteWithVoice !== undefined && dictationAvailable && dictationIdle;
+  // Read by `recompute` (inside the listeners' effect) without re-adding them.
+  const pillWidthRef = useRef(PILL_WIDTH);
+  pillWidthRef.current = showVoice ? PILL_WIDTH_WITH_VOICE : PILL_WIDTH;
   const rafRef = useRef<number | null>(null);
   // Mirrors `position !== null` but readable synchronously inside listeners
   // without depending on the latest render's closure.
@@ -143,7 +162,7 @@ export function QuoteSelectionButton({ containerRef, disabled = false, onQuote }
       }
 
       visibleRef.current = true;
-      setPosition(computePosition(rect));
+      setPosition(computePosition(rect, pillWidthRef.current));
     };
 
     const onSelectionChange = () => {
@@ -189,6 +208,17 @@ export function QuoteSelectionButton({ containerRef, disabled = false, onQuote }
 
   if (disabled || !position) return null;
 
+  /** Read the selection as a blockquote, clear it and hide the pill. "" when the selection is gone. */
+  const takeQuote = (): string => {
+    const container = containerRef.current;
+    const sel = container ? readValidSelection(container) : null;
+    const quoted = sel ? formatQuote(sel.toString()) : "";
+    sel?.removeAllRanges();
+    visibleRef.current = false;
+    setPosition(null);
+    return quoted;
+  };
+
   // Portaled to `document.body`: RunPanel's slide-over `<aside>` carries a
   // `translate-x-*` transform, which makes it the containing block for any
   // `position: fixed` descendant (per the CSS spec, a transformed ancestor
@@ -208,26 +238,40 @@ export function QuoteSelectionButton({ containerRef, disabled = false, onQuote }
       style={{ position: "fixed", top: position.top, left: position.left }}
       className="z-50"
     >
-      <Button
-        size="sm"
-        variant="secondary"
-        className="h-8 gap-1.5 px-2.5 text-xs shadow"
-        // Prevent the mousedown from collapsing the selection before onClick
-        // gets a chance to read it.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          const container = containerRef.current;
-          const sel = container ? readValidSelection(container) : null;
-          const quoted = sel ? formatQuote(sel.toString()) : "";
-          if (quoted) onQuote(quoted);
-          sel?.removeAllRanges();
-          visibleRef.current = false;
-          setPosition(null);
-        }}
-      >
-        <TextQuote className="size-3.5" />
-        Quote
-      </Button>
+      <div className="flex items-center gap-1">
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-8 gap-1.5 px-2.5 text-xs shadow"
+          // Prevent the mousedown from collapsing the selection before onClick
+          // gets a chance to read it.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const quoted = takeQuote();
+            if (quoted) onQuote(quoted);
+          }}
+        >
+          <TextQuote className="size-3.5" />
+          Quote
+        </Button>
+        {showVoice && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-8 gap-1.5 px-2.5 text-xs shadow"
+            data-testid="quote-with-voice"
+            title="Quote the selection and start dictating"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              const quoted = takeQuote();
+              if (quoted) onQuoteWithVoice?.(quoted, e.timeStamp);
+            }}
+          >
+            <Mic className="size-3.5" />
+            Quote with voice
+          </Button>
+        )}
+      </div>
     </div>,
     document.body,
   );

@@ -292,7 +292,7 @@ export function isApprovalPrompt(text: string): boolean {
   return APPROVAL_PROMPT_PATTERNS.some((re) => re.test(text));
 }
 
-export type AgentKind = "claude-code" | "codex" | "cursor" | "gemini" | "fx" | "antigravity" | "opencode" | "copilot";
+export type AgentKind = "claude-code" | "codex" | "cursor" | "gemini" | "fx" | "antigravity" | "opencode" | "copilot" | "rovo";
 
 /**
  * Retired (`docs/plans/opencode-server-driver.md` D2): stored, exported and
@@ -324,11 +324,12 @@ export const AUTO_ENABLE_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>([
   "fx",
   "antigravity",
   "opencode",
+  "rovo",
 ]);
 
 /**
  * A "harness" is the user-facing name for an agent configuration. Built-in
- * harnesses (`claude-code`, `codex`, `cursor`, `gemini`, `fx`, `antigravity`, `copilot`) wrap each CLI directly;
+ * harnesses (`claude-code`, `codex`, `cursor`, `gemini`, `fx`, `antigravity`, `copilot`, `rovo`) wrap each CLI directly;
  * user-created harnesses are *aliases* that wrap the same underlying `kind`
  * with extra env, an alternate `bin` path, or a per-account `home` override
  * so the CLI's login/config writes to a separate dir (multi-account support).
@@ -3867,6 +3868,7 @@ export const DEFAULT_MODEL: Record<AgentKind, string> = {
   // per token/credit; the flagships stay one click away in the picker. The
   // driver reports which model `auto` actually used as a status line (D23).
   "copilot": "auto",
+  "rovo": "auto",
 };
 
 /**
@@ -3922,6 +3924,7 @@ export const DEFAULT_EFFORT: Record<AgentKind, string> = {
   // docs/plans/github-copilot-harness-grill.md). Explicit levels stay one
   // click away in the picker.
   "copilot": "auto",
+  "rovo": "auto",
 };
 
 /**
@@ -4685,6 +4688,8 @@ export const CODE_PLAN_MODE: Record<AgentKind, { code: string; plan: string }> =
   // Plan is Copilot's own `--mode plan`; approving the plan switches an
   // unbound task to Auto (D4, D5).
   "copilot": { code: "auto", plan: "plan" },
+  // No Plan option: Ask is the sole code mode.
+  "rovo": { code: "ask", plan: "plan" },
 };
 
 /**
@@ -5038,6 +5043,7 @@ export const MODEL_EFFORT_SUPPORT: Record<AgentKind, Record<string, string[]>> =
   opencode: {
     [OPENCODE_DEFAULT_MODEL]: [],
   },
+  rovo: { auto: [] },
   // GitHub Copilot's `--reasoning-effort` accepts none|minimal|low|medium|high|
   // xhigh|max (no `ultra`), and an unsupported level is reported and ignored
   // rather than failing the run (changelog 1.0.88). Per-model support is
@@ -5378,6 +5384,7 @@ const MODEL_MODE_DENY: Record<AgentKind, Record<string, string[]>> = {
   opencode: {},
   // All three Copilot modes (auto / plan / ask) are universally available.
   copilot: {},
+  rovo: {},
 };
 
 export function supportedModes(agent: AgentKind, model: string | null): AgentOption[] {
@@ -5783,6 +5790,11 @@ export const AGENT_OPTIONS: Record<AgentKind, AgentOptions> = {
     // "Model default" (`auto`) row omits --reasoning-effort.
     efforts: EFFORT_OPTIONS,
   },
+  rovo: {
+    models: [{ id: "auto", label: "CLI default", hint: "Use the model configured in Rovo CLI." }],
+    modes: [{ id: "ask", label: "Ask", hint: "Answer permission requests from Rovo CLI. Tools already allowed by your Rovo settings can run without a prompt." }],
+    efforts: [],
+  },
 };
 
 export type RunStatus =
@@ -5871,6 +5883,8 @@ export interface Run {
    * `COPILOT_HOME` can't see it). NULL for every other agent kind.
    */
   copilotSessionId?: string | null;
+  /** Rovo CLI session/new id, used for session/load on the next turn. */
+  rovoSessionId?: string | null;
   /**
    * How this run came to exist. `null`/undefined = user-initiated (Run
    * button, a follow-up message typed into the panel — every run before

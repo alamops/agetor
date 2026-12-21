@@ -111,10 +111,11 @@ test("for every AgentKind, CODE_PLAN_MODE[kind].code equals AGENT_OPTIONS[kind].
   }
 });
 
-test("for every AgentKind, CODE_PLAN_MODE[kind].plan is a mode id that kind actually offers", () => {
+test("only plan-capable kinds offer CODE_PLAN_MODE[kind].plan", () => {
   for (const kind of KINDS) {
     const validIds = AGENT_OPTIONS[kind].modes.map((m) => m.id);
-    expect(validIds).toContain(CODE_PLAN_MODE[kind].plan);
+    if (kind === "rovo") expect(validIds).toEqual(["ask"]);
+    else expect(validIds).toContain(CODE_PLAN_MODE[kind].plan);
   }
 });
 
@@ -772,9 +773,9 @@ test("the built-in antigravity row is one of the kinds turned on once its CLI is
 
 /* ── defaultModeFor (docs/plans/fx-recovery-follow-ups.md §3.6) ─────────── */
 
-test("defaultModeFor: auto for every AgentKind except fx (yolo, Full access)", () => {
+test("defaultModeFor: auto for every AgentKind except fx (yolo) and Rovo (ask)", () => {
   for (const kind of KINDS) {
-    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : "auto");
+    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : kind === "rovo" ? "ask" : "auto");
   }
   // Explicit, non-loop pins so a future kind added to the union can't
   // silently change fx's own expectation without this test noticing.

@@ -28,15 +28,22 @@ function notify(): void {
   for (const fn of subscribers) fn();
 }
 
+// Each fetch takes a number; only the newest one may publish, so an older
+// response that lands last can't replace a newer list.
+let fetchSeq = 0;
+
 async function fetchProfiles(): Promise<void> {
+  const seq = ++fetchSeq;
   const promise = api.listAgentProfiles();
   inFlight = promise;
   try {
     const profiles = await promise;
+    if (seq !== fetchSeq) return;
     cache = profiles;
     lastError = null;
     loaded = true;
   } catch (err) {
+    if (seq !== fetchSeq) return;
     lastError = err instanceof Error ? err.message : String(err);
   } finally {
     if (inFlight === promise) inFlight = null;

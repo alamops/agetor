@@ -251,6 +251,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/orchestrator-acp-host.test.ts",
   "src/bun/orchestrator-acp-host-fx.test.ts",
   "src/bun/orchestrator-acp-host-antigravity.test.ts",
+  "src/bun/orchestrator-acp-host-rovo.test.ts",
   "src/bun/orchestrator-oneshot-host.test.ts",
   "src/bun/orchestrator-stop-all.test.ts",
   "src/bun/orchestrator-held-stop.test.ts",

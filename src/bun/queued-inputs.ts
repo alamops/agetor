@@ -25,9 +25,9 @@
 //   codexTurnQueue, cursorTurnQueue, geminiTurnQueue,   turn            FIFO behind the active turn, appended at
 //   opencodeTurnQueue, copilotTurnQueue                                 the end; the done handler claims the next
 //                                                                       one for the new turn (claimForRun).
-//                                                                       codex and copilot keep `raw` (what the
-//                                                                       tray gets) apart from `expanded` (what
-//                                                                       the turn runs): the same two columns.
+//                                                                       codex, copilot, cursor and rovo keep
+//                                                                       `raw` (what the tray gets) apart from
+//                                                                       `expanded` (what the turn runs).
 //   antigravityTurnQueue, fxTurnQueue (QueuedSteerLine) turn            Queued behind the turn when steering is
 //                                                                       not possible. A steer that was dropped
 //                                                                       keeps its original `pos`, so `requeue`

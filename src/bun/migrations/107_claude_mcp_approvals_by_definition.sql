@@ -1,7 +1,7 @@
 -- An answer about a project MCP server is about one definition
 -- (docs/architecture/claude-extensions.md, docs/plans/claude-mcp-plugins-parity.md 3.12).
 --
--- 105 kept one row per file and name, so an answer about a new definition
+-- 106 kept one row per file and name, so an answer about a new definition
 -- replaced the answer about the old one. Two worktrees of one repository share
 -- the key: approving v1 in one and rejecting v2 in the other took v1 away from
 -- the first, which still runs v1. The key now holds the fingerprint too: an

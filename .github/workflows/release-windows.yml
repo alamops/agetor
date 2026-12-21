@@ -8,7 +8,7 @@
 #
 # The release tag is `v<package.json version>`; the job builds the installer,
 # updater bundle/manifest and the standalone CLI, verifies the app layout
-# (`scripts/verify-release.ts --windows-layout`) and the CLI checksum, and
+# (`scripts/verify-release.ts --windows-layout` on the unpacked updater bundle) and the CLI checksum, and
 # adds the Windows assets to that release. upload-release.ts replaces only the
 # asset names this build produces, so the macOS DMG/tarball on the same release
 # are preserved.
@@ -73,6 +73,11 @@ jobs:
       - name: Build Windows app, updater and CLI
         shell: pwsh
         run: |
+          # electrobun unpacks the Bun it bundles with `powershell -command Expand-Archive`, which is Windows PowerShell 5.1. Started
+          # from this pwsh step, it inherits pwsh's PSModulePath and loads PowerShell 7's Archive module, which fails on .NET
+          # Framework ("Cannot find an overload for ExtractToDirectory", the v1.3.0 build). The machine's own module path keeps 5.1
+          # on its own modules.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
           bun run build:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           bun run build:cli
@@ -80,8 +85,22 @@ jobs:
 
       - name: Verify the Windows app layout
         shell: pwsh
+        # Electrobun deletes the app folder once it has packed it into the updater bundle, so the layout is checked on that
+        # bundle, unpacked here, which is also exactly what an update installs. This step does the unpacking itself (not
+        # verify-release.ts) so it also works when an older tag is built.
         run: |
-          bun scripts/verify-release.ts --windows-layout build-win/stable-win-x64/Agetor --channel stable
+          $root = Join-Path $env:RUNNER_TEMP 'agetor-win-app'
+          Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force (Join-Path $root 'out') | Out-Null
+          $env:AGETOR_BUNDLE = (Resolve-Path 'artifacts-win/stable-win-x64-Agetor.tar.zst').Path
+          $env:AGETOR_TAR = Join-Path $root 'app.tar'
+          bun -e 'await Bun.write(process.env.AGETOR_TAR, Bun.zstdDecompressSync(await Bun.file(process.env.AGETOR_BUNDLE).bytes()))'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:SystemRoot\System32\tar.exe" -xf $env:AGETOR_TAR -C (Join-Path $root 'out')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $apps = @(Get-ChildItem -Directory (Join-Path $root 'out'))
+          if ($apps.Count -ne 1) { throw "expected one folder in the updater bundle, found $($apps.Name -join ', ')" }
+          bun scripts/verify-release.ts --windows-layout $apps[0].FullName --channel stable
           exit $LASTEXITCODE
 
       - name: Verify the CLI checksum

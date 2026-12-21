@@ -40,6 +40,7 @@ export const LAUNCH_KINDS: readonly AgentKind[] = [
   "fx",
   "opencode",
   "copilot",
+  "rovo",
 ];
 
 /** The manual picks of one harness kind. */
@@ -222,6 +223,7 @@ export function primaryModeOf(kind: AgentKind, mode: string): "code" | "plan" {
  * acceptEdits/ask choice instead of resetting it to auto.
  */
 export function modeForPrimary(kind: AgentKind, mode: string, target: "code" | "plan", codeMode?: string): string | null {
+  if (kind === "rovo" && target === "plan") return null;
   if (primaryModeOf(kind, mode) === target) return null;
   // `codeMode` is the harness's own Code target when it differs from the kind's
   // (Antigravity: Auto on a Google account, Full access on an API key).

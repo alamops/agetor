@@ -116,7 +116,7 @@ test.describe("cursor ask card (worker backend)", () => {
 
     // The text box is on the card with its placeholder as its label, and nothing says it is refused.
     const text = card.getByTestId("ask-questions-custom-0");
-    await expect(text).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(text).toHaveAttribute("placeholder", /^Type your own answer/);
     await expect(text).toHaveAttribute("aria-label", "Type your own answer");
     await expect(card.getByPlaceholder("Type your own answer")).toBeVisible();
     await expect(card.getByText(/can't accept typed text/)).toHaveCount(0);
@@ -141,7 +141,7 @@ test.describe("cursor ask card (worker backend)", () => {
     // Picking an option turns the same text into a note, and keeps it.
     await card.getByRole("radio", { name: "Alpha" }).check();
     await expect(text).toHaveValue("typed only");
-    await expect(text).toHaveAttribute("placeholder", "Add a note (optional)");
+    await expect(text).toHaveAttribute("placeholder", /^Add a note \(optional\)/);
     await expect(text).toHaveAttribute("aria-label", "Add a note (optional)");
     await text.fill("use a darker shade");
     await review.click();
@@ -189,7 +189,7 @@ test.describe("cursor ask card (worker backend)", () => {
     await alpha.click();
     await expect(alpha).not.toBeChecked();
     await expect(review).toBeDisabled();
-    await expect(text).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(text).toHaveAttribute("placeholder", /^Type your own answer/);
 
     // The same through the keyboard: Space on a picked radio.
     await alpha.check();

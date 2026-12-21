@@ -606,6 +606,30 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness account roots and the CLI path gat
     if (lockedParent) rmSync(lockedParent, { recursive: true, force: true });
   });
 
+  test("Rovo CLI inherits HOME and rejects either spelling of an account home", async () => {
+    const id = `rovo-${randomUUID().slice(0, 8)}`;
+    const home = path.join(DATA_DIR, "homes", id);
+    const row = { id, kind: "rovo", label: id };
+    const overrides = [{ home }, { env: { HOME: home } }];
+    try {
+      for (const patch of overrides) {
+        const add = await call("POST", "/harnesses", { ...row, ...patch });
+        expect(add.status).toBe(400);
+        expect(add.body.error).toContain("custom home");
+      }
+      const created = await call("POST", "/harnesses", { ...row, env: { OTHER: "kept" } });
+      expect(created.body.kind).toBe("rovo");
+      for (const patch of overrides) {
+        const edit = await call("PATCH", `/harnesses/${id}`, patch);
+        expect(edit.status).toBe(400);
+        expect(edit.body.error).toContain("custom home");
+      }
+      expect(db.harnesses.get(id)?.env).toEqual({ OTHER: "kept" });
+    } finally {
+      db.harnesses.delete(id);
+    }
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("POST/PATCH /harnesses refuse a `..` segment in home, bin and a config-root env value, and store paths exactly as given", async () => {
     const id = `api-norm-${randomUUID().slice(0, 8)}`;
     const home = path.join(DATA_DIR, "homes", id);

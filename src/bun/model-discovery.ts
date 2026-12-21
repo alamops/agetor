@@ -172,7 +172,7 @@ interface StoredCatalog {
 }
 
 const ALL_KINDS: ReadonlySet<string> = new Set<AgentKind>([
-  "claude-code", "codex", "cursor", "gemini", "fx", "antigravity", "opencode", "copilot",
+  "claude-code", "codex", "cursor", "gemini", "fx", "antigravity", "opencode", "copilot", "rovo",
 ]);
 
 function storageKey(key: DiscoveryCacheKey): string | null {

@@ -29,6 +29,23 @@ A compose view (New PR, New issue) and a repository panel replace the list and d
 
 The issue task dialog (`CreateTaskFromIssueDialog`) is opened from the header, so the issue page has one way in. The project picker is disabled while a create is in flight, so the created item can't land in another project's view.
 
+## Credential errors
+
+A missing or refused token is never a dead end. `classifyCredentialError` (`src/mainview/lib/credential-error.ts`) recognizes three shapes and reads the provider, the host and whether a token was refused (`rejected`) or absent (`missing`):
+
+- the adapters' hints, which all carry `Settings → Git host tokens` (`GIT_HOST_TOKENS_SECTION`): github.ts `privateRepoHint` (404, and 401 with "rejected the token" or "requires authentication"), gitlab.ts `authHint`, bitbucket.ts `bitbucketAccessHint` and `bitbucketViewerAccessHint`;
+- a write's up-front refusal, "<GitHub|GitLab|Bitbucket> authentication required to …";
+- GitHub's bare 401 body on the routes that skip `privateRepoHint` ("Bad credentials", "Requires authentication"), matched whole.
+
+`CredentialFixButton` (`components/git-credentials/GitCredentialsFix.tsx`) renders nothing for any other error, so it sits beside every error line of the Git dialog, the issue task dialog and Create PRs. The list's own failure gets `CredentialErrorPanel` instead of the red row: one sentence, **Connect <provider>** (or **Replace token**), Open Settings, and the raw error under Details.
+
+The button opens `GitCredentialsFixDialog`, two steps in place:
+
+1. **Create a token.** One button opens the provider's page pre-filled where it allows (`tokenCreateUrl` in `lib/git-credentials-fix.ts`): GitHub's classic form with `repo,workflow,read:org,project,notifications` ticked and the name Agetor, GitLab's token page with `api` and the name on the repository's own instance (`webHost` from `GET /github/provider-info`, which resolves an ssh alias to its HostName the way gitlab.ts addresses the API; without a project, a host with a `gitlab` label, else gitlab.com), Atlassian's API-token page for Bitbucket. A browser that doesn't open is reported with the address.
+2. **Paste it here.** The host comes from the error, else the repository's remote host, else the provider's domain, and can be changed. Bitbucket asks for the account email and the API token and saves `email:api_token` (`credentialToSave`). Save writes the same store as Settings (`PUT /github/tokens`). When the surface names a project path and the token was saved under that repository's own remote host, it is checked with `GET /github/viewer`: a login means connected (**verified**), a refusal stays in the dialog with the token still filled in, and **Check again** re-runs the check. Otherwise the result reads "Token saved", not "works". Only a verified token calls the surface's `onFixed`.
+
+A GitHub user on github.com can instead sign in with the `gh` CLI (copyable `gh auth login`); Agetor falls back to `gh auth token` when no token is saved, which has no hostname, so the option is not offered for an ssh alias. **Full setup guide** opens `GitHubSetupDialog`. The Git dialog wraps its content in `GitCredentialsProvider`: the project path (in the all-projects view, the open item's own repository), its provider, and `onFixed`, which reloads the list and re-runs the viewer-login and push-permission probes. The issue task dialog refetches its thread on `onFixed`, and Create PRs passes each row's project path.
+
 ## Screenshots
 
 `e2e/git-workspace-shots.spec.ts` tours the workspace in light and dark against the `acme/rocket` fixture (`e2e/git-workspace-fixture.ts`). It is skipped unless `AGETOR_GIT_SHOTS_DIR` names a folder for the PNGs.

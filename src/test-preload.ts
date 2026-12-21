@@ -44,6 +44,7 @@ process.env.AGETOR_CURSOR_BIN ??= "/nonexistent/agetor-test/cursor-agent";
 process.env.AGETOR_GEMINI_BIN ??= "/nonexistent/agetor-test/gemini";
 process.env.AGETOR_FX_BIN ??= "/nonexistent/agetor-test/fx";
 process.env.AGETOR_COPILOT_BIN ??= "/nonexistent/agetor-test/copilot";
+process.env.AGETOR_ROVO_BIN ??= "/nonexistent/agetor-test/rovo";
 
 /**
  * The pins above only hold while a file leaves them alone. This one is checked where every process is started

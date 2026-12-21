@@ -26,6 +26,8 @@ import { markDelivered, requeue } from "./queued-inputs.ts";
 export interface AcpDriverAgent {
   kill(): void;
   readonly done: Promise<number>;
+  /** A binding to include in the final run update even if the early session write failed. */
+  readonly sessionIdForSettlement?: string | null;
   /** Let go of the host without ending it (the driver drops what is half done and settles nothing). */
   dispose(): void;
   steer?: (line: string, msg?: string) => boolean | Promise<boolean>;
@@ -53,6 +55,7 @@ export function acpHandleOf(a: SupervisedAcp): AcpHandle {
     agent: {
       kill: () => a.kill(),
       done: a.done,
+      get sessionIdForSettlement() { return a.sessionIdForSettlement; },
       dispose: () => a.detach(),
       steer: a.steerAcked ? (line, msg) => a.steerAcked!(line, msg) : a.steer ? (line, msg) => a.steer!(line, msg) : undefined,
     },
@@ -61,6 +64,7 @@ export function acpHandleOf(a: SupervisedAcp): AcpHandle {
 
 /** The handle the orchestrator registers for an ACP run. */
 export interface SupervisedAcp extends SupervisedOneshot {
+  readonly sessionIdForSettlement?: string | null;
   /** fx: fold a follow-up into the turn. `msg` is the saved message's id; without it the steer is declined (the caller queues). */
   steer?: (line: string, msg?: string) => boolean;
   /** Antigravity: the same, answered once the agent took the text. */
@@ -142,7 +146,11 @@ const UNREADABLE_LOG_TRIES = 5;
 const DELIVERY_POLL_MS = 150;
 const DELIVERY_POLL_MAX_MS = 2_000;
 
-/** Saves each waiting message as delivered once the host's log has a `sent` record for it. Idle while nothing waits. */
+/**
+ * Saves each waiting message as delivered once the host's log has a `sent` record for it. Idle while nothing waits.
+ * `drained` resolves after the last pass, once the run is over: the run's `done` waits for it, so nothing that follows the
+ * run's end (boot's queue sweep in particular) sees a message the log shows sent still `sending`.
+ */
 function watchDelivery(o: {
   dataDir: string;
   runId: string;
@@ -150,7 +158,7 @@ function watchDelivery(o: {
   waiting: Set<string>;
   finished: Promise<unknown>;
   pollMs: number;
-}): { add(msg: string): void } {
+}): { add(msg: string): void; drained: Promise<void> } {
   let over = false;
   let wake: (() => void) | null = null;
   const nudge = (): void => {
@@ -179,7 +187,7 @@ function watchDelivery(o: {
       await markDelivered(msg, o.runId).catch((err: unknown) => console.warn(`[agetor] marking message ${msg} delivered failed:`, err));
     }
   };
-  void (async () => {
+  const drained = (async () => {
     let pause = o.pollMs;
     while (!over) {
       if (o.waiting.size === 0) {
@@ -199,7 +207,7 @@ function watchDelivery(o: {
     }
     // The run is over: what the log shows sent now is the last word.
     await pass().catch(() => undefined);
-  })();
+  })().catch(() => undefined);
   void o.finished.then(
     () => {
       over = true;
@@ -215,6 +223,7 @@ function watchDelivery(o: {
       o.waiting.add(msg);
       nudge();
     },
+    drained,
   };
 }
 
@@ -378,10 +387,25 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
     finished: done,
     pollMs: o.deliveryPollMs ?? DELIVERY_POLL_MS,
   });
+  // The run ends once the delivery watcher's last pass is saved: a message the log shows sent is `delivered` before anything
+  // that follows the run's end looks at it. Without this, boot's queue sweep could find it still `sending` on a run that has
+  // just settled, call it "may not have been delivered", and the watcher would then mark it delivered under that line.
+  const runDone: Promise<number> = done.then(
+    async (code) => {
+      await delivery.drained;
+      return code;
+    },
+    async (err: unknown) => {
+      await delivery.drained;
+      throw err;
+    },
+  );
+  runDone.catch(() => undefined);
 
   const agent: SupervisedAcp = {
     oneshotHost: true,
     kind: o.kind,
+    get sessionIdForSettlement() { return current.agent.sessionIdForSettlement; },
     get hostId(): string {
       return current.hostId;
     },
@@ -390,7 +414,7 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       current.agent.kill();
       forceIfUnknown();
     },
-    done,
+    done: runDone,
     stop: async (timeoutMs) => {
       if (settled) return true;
       killed = true;
@@ -441,7 +465,7 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       : {}),
   };
   follow(o.first);
-  trackHostedRun(agent, { dataDir: o.dataDir, taskId: o.taskId, runId: o.runId, done, findHosts: findAcpHostsOfRun });
+  trackHostedRun(agent, { dataDir: o.dataDir, taskId: o.taskId, runId: o.runId, done: runDone, findHosts: findAcpHostsOfRun });
   return agent;
 }
 

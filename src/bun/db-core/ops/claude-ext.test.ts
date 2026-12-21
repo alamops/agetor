@@ -1,5 +1,5 @@
 /**
- * The Claude extensions ops (migrations 105 and 106, docs/plans/claude-mcp-plugins-parity.md
+ * The Claude extensions ops (migrations 106 and 107, docs/plans/claude-mcp-plugins-parity.md
  * 3.16) through `db-async.ts`, in both database modes: on the in-process `db.ts`
  * singleton, and on a real worker thread with its own temp database, the way
  * production runs them.

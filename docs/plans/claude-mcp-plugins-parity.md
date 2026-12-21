@@ -1711,6 +1711,8 @@ The review is `code-review-9.md` (a working file, not in the repository; see the
 
 **Questions of the review.** Q1: accounts that share a configuration folder are supported, as round 7 already treated them; they wait for each other's locks and are told of each other's changes. Q3: the review files stay out of git on purpose; the links to them are plain names now. Q2 is the owner's: R5-M1j, R6-S3, the scope note of design B, E1 to E39, U1 to U4, and whether the live checks L1 to L7 are needed before the merge.
 
+**Merge with `main` after the round.** `main` had a migration 105 of its own (Rovo), so this branch's 105 and 106 are `106_claude_ext.sql` and `107_claude_mcp_approvals_by_definition.sql` now, with the old ids as aliases. The sections above use the numbers they were written with.
+
 **Behavior that changed.** A marketplace address `ssh://<user>@host/…` with a user other than `git` is refused, as a skill import's already was. A local Add is refused when git cannot name the repository.
 
 **Gate of round 8** (run with the machine's `CLAUDE*`/`BASH_*` variables removed):

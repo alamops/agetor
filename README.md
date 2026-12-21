@@ -5,7 +5,7 @@
 # Agetor
 
 **The harness orchestrator.**<br />
-A local-first kanban for running Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot and OpenCode in parallel, with each task in its own git worktree.
+A local-first kanban for running Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI in parallel, with each task in its own git worktree.
 
 [![Latest release](https://img.shields.io/github/v/release/alamops/agetor?style=flat-square&label=release&color=4c1)](https://github.com/alamops/agetor/releases/latest)
 [![Platform](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-111?style=flat-square&label=platform)](#install)
@@ -41,7 +41,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 
 - **Kanban workflow.** Tasks move through *Backlog → Ready → Running → Blocked → Review → Done* as their runs start, stall, fail or finish. You can drag a card to override the flow at any time.
 - **A git worktree for every task.** Each task runs on its own branch (`agetor/<id>-<slug>`) under `~/.agetor/worktrees/`, so two agents can work on the same repo at once without colliding. The base commit is pinned when the task is created, so the task keeps the same starting point even after the source branch moves on.
-- **Eight harnesses, many accounts.** Run Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot and OpenCode side by side. To use a second account, add a harness with its own home directory (`$HOME`, or the CLI's own config-dir variable). For GitHub Copilot that is a separate `COPILOT_HOME`; whether it also keeps the login separate isn't verified yet, see the [GitHub Copilot notes](#github-copilot-notes).
+- **Nine harnesses, many accounts.** Run Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI side by side. Rovo CLI uses your current account. For CLIs that support a second account, add a harness with its own home directory (`$HOME`, or the CLI's own config-dir variable). For GitHub Copilot that is a separate `COPILOT_HOME`; whether it also keeps the login separate isn't verified yet, see the [GitHub Copilot notes](#github-copilot-notes).
 - **Agents (reusable profiles).** Save a harness, model, effort, mode, speed, instructions and skills as a named **Agent**, then launch tasks from it in one click.
 - **Pipelines.** Chain Agents into a reusable graph on a canvas, such as *Plan → Implement → Review*. Steps hand context to each other, branch, fan out and loop, all from a single board card. See [Pipelines](#pipelines).
 - **Model discovery.** Model and effort pickers start from a curated list, and every harness CLI that can report its own models is asked at runtime, so a new model shows up without an Agetor release: Claude Code reports its models and each one's effort levels (including levels Agetor has never heard of) and whether it has a Fast mode; Codex reports the models your account offers, their default effort and Fast tier; Cursor's flat model list is grouped into one row per model with its effort and Fast choices; Gemini CLI 0.67 or newer lists its models; and fx, Antigravity and OpenCode report what your account offers. The CLI's order comes first and the curated list stays behind it as the fallback for an older CLI, an offline start or a logged-out account. The last list is remembered across restarts. For OpenCode that includes each model's variants, which show up as its effort choices. For GitHub Copilot, they include the models the CLI reports over its ACP server (with the current model's effort levels), falling back to the list your installed CLI version knows about. If the CLI's own list (Codex, Copilot) lacks the model you picked, or a model needs a newer CLI than you have installed, Agetor refuses the run with an upgrade hint instead of letting the CLI fail with a confusing error.
@@ -49,7 +49,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Converse
 
 - **A live, structured transcript.** Assistant text, thinking, tool calls, subagents, plans, TODO progress and files the agent sends you each render as their own UI components, not as raw terminal output.
-- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Pick an option, add a note beside it (Claude receives the note beside the option, and OpenCode, Antigravity and Cursor send them together, like `Red. Notes: use a darker shade`), or click the picked option again to unselect it. Agetor sends your answer back to the agent and the same turn carries on. fx permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
+- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Pick an option, add a note beside it (Claude receives the note beside the option, and OpenCode, Antigravity and Cursor send them together, like `Red. Notes: use a darker shade`), or click the picked option again to unselect it. Agetor sends your answer back to the agent and the same turn carries on. fx and Rovo CLI permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
 - **Follow-ups at any time.** You can message a running agent and the message folds into its current turn. Drafts you're not ready to send go to a per-task **Save for later** tray.
 - **An autocompleting composer.** `/` completes slash commands and skills, and the Extensions picker mentions an MCP server or a plugin. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
 - **Claude's MCP servers, plugins and skills, without a terminal.** **Manage extensions** on a Claude task or account adds, edits, signs in to and switches MCP servers and claude.ai connectors, and manages plugins, skills, permission rules, hooks and the account's sign-in. `/mcp`, `/plugin` and the like open it from the message box. An MCP server that a repository brings starts only after you approved it. See [Claude extensions](docs/architecture/claude-extensions.md).
@@ -85,8 +85,9 @@ A **harness** is the agent CLI Agetor drives. Agetor launches the real binary on
 | **Antigravity** <sup>experimental</sup> | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
 | **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn in an agent host, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
 | **OpenCode** <sup>experimental</sup> | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn in an agent host. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
+| **Rovo CLI** <sup>experimental</sup> | `rovo` | `rovo acp` in an agent host for each turn, with [permission cards and session loading](#rovo-cli-notes) | Rovo CLI’s configured model | [Install the standalone CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) and run `rovo login` |
 
-Claude Code and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx, Antigravity and OpenCode turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and logged in, and give an install hint if it isn't.
+Claude Code and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx, Antigravity, OpenCode and Rovo CLI turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and, when available, its sign-in status, and give an install hint if it isn't.
 
 ### Harness stacks (backup accounts)
 
@@ -136,6 +137,12 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 - **To-do progress.** The to-do card and the board badge need OpenCode 2's `experimental.todo` setting turned on in your own OpenCode config. Agetor doesn't change your config.
 - **Stopping.** *Stop* interrupts the turn, and Agetor settles it anyway if OpenCode hasn't confirmed after about 10 seconds. A message you sent into the turn that OpenCode hadn't picked up yet is sent as the next turn instead. If Agetor can't confirm OpenCode withdrew it, or the task was archived or switched to another harness meanwhile, the message goes to the task's backlog tray for you to resend. Deleting or archiving a task interrupts whatever OpenCode is still running for it, its background subagents included.
 - **Importing sessions.** **Projects → Import sessions…** (or `agetor sessions`) lists OpenCode sessions started outside Agetor, for each enabled OpenCode harness and each project folder you've added. A session OpenCode reports as unfinished is refused only if it was also updated in the last 10 minutes; an older unfinished session imports with a status line saying so. A session whose folder no longer exists is listed but can't be imported. Launch-time discovery shares the Claude Code toggle in Settings → General.
+
+### Rovo CLI notes
+
+- **Account and model.** Sign in with `rovo login` in a terminal first. Agetor checks for the CLI at startup. It cannot check your login in advance. Rovo uses its own account and model settings. A separate home directory, effort selection and Plan mode are unavailable.
+- **Permissions.** In *Ask*, Agetor shows a card when Rovo requests a decision. Tools your Rovo settings already allow can run without a prompt.
+- **Follow-ups.** Agetor asks Rovo to load the previous session by ID. If the CLI cannot load it, the turn fails so you can see that the conversation could not be continued.
 
 ### fx notes
 
@@ -401,7 +408,7 @@ flowchart LR
     Core -- "socket + log" --> Host["agent hosts<br/>(one detached process per agent)"]
     Host -- "Agent SDK" --> Claude["claude"]
     Host -- "one-shot per turn" --> OneShot["codex · gemini · copilot · opencode 1.x"]
-    Host -- "ACP over stdio" --> FX["fx · cursor-agent · agy acp"]
+    Host -- "ACP over stdio" --> FX["fx · cursor-agent · agy acp · rovo acp"]
     Host --> OC["opencode serve<br/>(OpenCode 2)"]
     Core -- "HTTP + SSE" --> OC
     Claude --> WT[("git worktree<br/>per task")]
@@ -456,6 +463,7 @@ Most settings live in the app under **Settings**: General, Harnesses, Stacks, Ag
 | `AGETOR_ANTIGRAVITY_BIN` | Same, for Antigravity. | `agy` on `PATH` |
 | `AGETOR_COPILOT_BIN` / `AGETOR_COPILOT_ARGS` | Same, for GitHub Copilot. | `copilot` on `PATH` |
 | `AGETOR_OPENCODE_BIN` / `AGETOR_OPENCODE_ARGS` | Same, for OpenCode. | `opencode` on `PATH` |
+| `AGETOR_ROVO_BIN` / `AGETOR_ROVO_ARGS` | Override the standalone Rovo executable or append space-separated arguments after `acp`. | `rovo` on `PATH` |
 | `AGETOR_OPENCODE_TRANSPORT` | Set to `run` to make OpenCode 2 use one `opencode run` per turn, as OpenCode 1.x does, instead of Agetor's managed server. | the managed server |
 | `AGETOR_HARNESS_AUTO_ENABLE` | Set to `0` to stop Agetor turning installed built-in harnesses on by itself (see [Supported harnesses](#supported-harnesses)). | on |
 | `AGETOR_SKIP_CLI_VERSION_FLOOR` | Set to `1` to skip the per-model minimum CLI version check and the "model not in the CLI's list" check. | unset |
@@ -548,7 +556,7 @@ bun run build:cli                               # standalone CLI binary → arti
 
 1. Extend the `AgentKind` union and add an entry to `AGENT_OPTIONS` in `src/shared/types.ts`, along with the other per-kind tables there (default model and effort, effort support, Code/Plan mode).
 2. Add a migration that widens the `harnesses.kind` check, seeds the built-in row and adds a session id column to `runs`.
-3. Teach `resolveBin`, `harnessEnv`, `buildCommand` and `spawnAgent` in `src/bun/agents.ts` how to launch it, and add a driver if it needs one (see `copilot-exec.ts`, `codex-exec.ts` or `fx-acp.ts`, which run on an agent host).
+3. Teach `resolveBin`, `harnessEnv`, `buildCommand` and `spawnAgent` in `src/bun/agents.ts` how to launch it, and add a driver if it needs one (see `copilot-exec.ts`, `codex-exec.ts`, `fx-acp.ts` or `rovo-acp.ts`, which run on an agent host).
 4. Add availability and install hints in `src/bun/agent-status.ts`, and model discovery in `src/bun/agent-discovery.ts`.
 5. Wire the follow-up queue, restart reconnect (the host boot row in `reconcileOrphans`) and session id handling in `src/bun/orchestrator.ts`, then the Settings, onboarding and picker surfaces in the webview and the e2e fixtures.
 
@@ -559,7 +567,7 @@ The type checker catches most of the tables, and the dispatch functions end in a
 ## Roadmap
 
 - Linux builds. The target is configured in `electrobun.config.ts` but not yet built or tested.
-- Graduating Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot and OpenCode from experimental to stable.
+- Graduating Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI from experimental to stable.
 - More harnesses as new agent CLIs mature.
 
 Have an idea? [Open an issue](https://github.com/alamops/agetor/issues).
@@ -569,7 +577,7 @@ Have an idea? [Open an issue](https://github.com/alamops/agetor/issues).
 ## Acknowledgements
 
 - [Electrobun](https://github.com/blackboardsh/electrobun) and [Bun](https://bun.sh): the runtime Agetor is built on.
-- [Claude Code](https://github.com/anthropics/claude-code), [Codex CLI](https://github.com/openai/codex), [Cursor CLI](https://cursor.com/cli), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [fx](https://fx.sh), [Antigravity CLI](https://antigravity.google), [GitHub Copilot CLI](https://github.com/github/copilot-cli) and [OpenCode](https://opencode.ai): the agents Agetor orchestrates.
+- [Claude Code](https://github.com/anthropics/claude-code), [Codex CLI](https://github.com/openai/codex), [Cursor CLI](https://cursor.com/cli), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [fx](https://fx.sh), [Antigravity CLI](https://antigravity.google), [GitHub Copilot CLI](https://github.com/github/copilot-cli), [OpenCode](https://opencode.ai) and [Rovo CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) are the agents Agetor orchestrates.
 - The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`): how Agetor drives Claude Code.
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT), the [Whisper](https://github.com/openai/whisper) models by OpenAI (MIT) and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT): the speech-to-text behind [Dictation](#dictation).
 - [React](https://react.dev), [React Flow](https://reactflow.dev), [dagre](https://github.com/dagrejs/dagre), [Motion](https://motion.dev), [dnd-kit](https://dndkit.com), [shadcn/ui](https://ui.shadcn.com), [Tailwind CSS](https://tailwindcss.com), [Lucide](https://lucide.dev), [Sonner](https://sonner.emilkowal.ski), [xterm.js](https://xtermjs.org), [Ink](https://github.com/vadimdemedes/ink) and [Clack](https://github.com/bombshell-dev/clack): the UI and TUI stack.

@@ -32,7 +32,7 @@ export interface HostLaunch {
   disclaim: { on: boolean; bin: string | null }; // absolute, resolved by the core
   first?: { msg: string; text: string; typed?: boolean }; // first prompt, its queued_inputs id, and whether the person typed it
   driver: unknown; // frozen launch options, with a version; no secrets
-  acp?: { autoReply: AcpAutoReply; redact: string[] };
+  acp?: { autoReply: AcpAutoReply; redact: string[]; keepSetupAlive?: boolean };
   claude?: ClaudeLaunch; // SDK options; no environment
   idleMs: number | null;
 }

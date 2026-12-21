@@ -23,7 +23,7 @@
 
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
-import { open, stat, unlink } from "node:fs/promises";
+import { link, open, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { BUILD_ID } from "../build-id.ts";
 import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn } from "../core-spawn.ts";
@@ -33,7 +33,7 @@ import { forEachHostRecord } from "./log.ts";
 import { scrubHostEnv } from "./host-env.ts";
 import { ensureHostsDir, hostPaths, hostsDir, newHostId } from "./paths.ts";
 import { type ProcessTable } from "./process-tree.ts";
-import type { AcpAutoReply, ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";
+import type { ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";
 import { HostRuntimeCopyError, hostRuntimeDirName, pruneHostRuntimes, prepareHostRuntime, prepareHostScript, runtimeDiscriminator, type PruneResult, type RuntimeCopyFs } from "./runtime-copy.ts";
 import { endHostLeftovers, findHostsOfTask, hostLiveness } from "./registry.ts";
 
@@ -84,7 +84,7 @@ export interface LaunchHostOptions {
   first?: { msg: string; text: string; typed?: boolean };
   /** Frozen launch options with a version; no secrets. */
   driver: unknown;
-  acp?: { autoReply: AcpAutoReply; redact: string[] };
+  acp?: HostLaunch["acp"];
   /**
    * As a function: asked once per launch, after every wait (an earlier host, the agent it left, the runtime copy) and right
    * before the host is started, so what it reads is not from before them. A refused launch does not ask. It runs under the
@@ -156,14 +156,27 @@ function prepareHostsDir(dataDir: string): void {
   ensureHostsDir(dataDir);
 }
 
-/** Write `<id>.launch`: new file only (a planted link or file at that name makes this fail), 0600. Exported for `security.test.ts`. */
+/**
+ * Write `<id>.launch`: new file only (a planted link or file at that name makes this fail), 0600. Exported for `security.test.ts`.
+ *
+ * The file appears whole or not at all: the launch is written to a temporary name no host scan matches, then hard-linked to
+ * `<id>.launch` (a link never replaces a name that exists, and does not follow a link planted there). A scan that ran
+ * while the file was half written would class it as a host of unknown task, and a zero-grace liveness check could
+ * delete a sibling task's launch before its host read it.
+ */
 export async function writeLaunchFile(file: string, launch: HostLaunch): Promise<void> {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-  const fh = await open(file, flags, 0o600);
+  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  const fh = await open(tmp, flags, 0o600);
   try {
-    await fh.writeFile(JSON.stringify(launch));
+    try {
+      await fh.writeFile(JSON.stringify(launch));
+    } finally {
+      await fh.close();
+    }
+    await link(tmp, file);
   } finally {
-    await fh.close();
+    await unlink(tmp).catch(() => undefined);
   }
 }
 

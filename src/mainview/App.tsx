@@ -1,3 +1,4 @@
+import { writeOnboardingChoice } from "@/lib/onboarding-choice";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
@@ -58,6 +59,7 @@ import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { ClaudeExtDialog } from "@/components/claude-ext/ClaudeExtDialog";
 import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist";
+import { AgentProfileFormDialog, type AgentProfileStarter } from "@/components/kanban/AgentProfileFormDialog";
 import type { UpdateSnapshot } from "@/lib/api";
 import { useConfirm } from "@/components/ui/confirm";
 import { BOARD_KEYBOARD_CODES, BOARD_SCREEN_READER_INSTRUCTIONS, boardKeyboardCoordinates, isBoardCancelInProgress, makeBoardAnnouncements, setBoardDragging } from "@/lib/board-keyboard";
@@ -281,7 +283,7 @@ function AppInner() {
   // tabs/panels never re-triggers a redundant `GET /agent-profiles` — see
   // `useAgentProfiles`'s own doc comment.
   const { profiles, loaded: profilesLoaded, refresh: refreshProfiles } = useAgentProfiles();
-  const [agentModels, setAgentModels] = useState<AgentModelMap>({ "claude-code": [], codex: [], cursor: [], gemini: [], antigravity: [], fx: [], opencode: [], copilot: [] });
+  const [agentModels, setAgentModels] = useState<AgentModelMap>({ "claude-code": [], codex: [], cursor: [], gemini: [], antigravity: [], fx: [], opencode: [], copilot: [], rovo: [] });
   // Per-harness model catalog (fx account-scoped) — see `HarnessModelMap`.
   // `discoveryReady` mirrors the daemon's boot discovery sweep: false until
   // the first `GET /agent-models/harnesses` reports `ready: true`, which is
@@ -384,6 +386,11 @@ function AppInner() {
   // "Get started" in WelcomeDialog is session-only (doesn't write the
   // server pref) — only "Skip" and the checklist's own dismiss persist.
   const [welcomeAcknowledged, setWelcomeAcknowledged] = useState(false);
+  // The setup guide's "Take the tour": the welcome tour again, on demand.
+  const [tourReplayOpen, setTourReplayOpen] = useState(false);
+  // The setup guide's agent step: the New agent dialog, with an optional
+  // starter (name + instructions) the user reviews before saving.
+  const [onboardingAgentDialog, setOnboardingAgentDialog] = useState<{ starter: AgentProfileStarter | null } | null>(null);
   const [newTaskFocus, setNewTaskFocus] = useState<NewTaskFocusRequest>();
   const [githubOpen, setGithubOpen] = useState(false);
   // Set by RunPanel's "Open PR" chip to open GitHubDialog pre-seeded for a
@@ -813,9 +820,29 @@ function AppInner() {
     (): Promise<Task[] | null> => taskDeltaRef.current!.refresh(),
     [],
   );
-  const refreshAgents = useCallback(async () => {
+  // Harness fetches overlap (the 2 s poll, a refocus, onboarding's Check
+  // again): a response older than one already applied is dropped, so a slow
+  // cached poll can't put back a sign-in state a fresh check just cleared.
+  // While a fresh check is out, an ordinary (cached) response is not applied
+  // at all: it may carry the sign-in state the fresh check is replacing.
+  const harnessFetchSeqRef = useRef(0);
+  const harnessAppliedSeqRef = useRef(0);
+  const freshHarnessChecksRef = useRef(0);
+  const refreshAgents = useCallback(async (opts?: { fresh?: boolean }) => {
+    const seq = ++harnessFetchSeqRef.current;
+    const fresh = opts?.fresh === true;
+    // An ordinary request that starts while a fresh check is out may read the
+    // cache that check is replacing, so it is never applied, even if it lands
+    // after the check has finished.
+    const startedDuringFresh = !fresh && freshHarnessChecksRef.current > 0;
+    if (fresh) freshHarnessChecksRef.current += 1;
     try {
-      const payload = await api.listHarnesses();
+      const payload = await api.listHarnesses(opts).finally(() => {
+        if (fresh) freshHarnessChecksRef.current -= 1;
+      });
+      if (seq < harnessAppliedSeqRef.current) return;
+      if (!fresh && (startedDuringFresh || freshHarnessChecksRef.current > 0)) return;
+      harnessAppliedSeqRef.current = seq;
       setHarnesses((prev) => reconcileById(prev, payload.harnesses, (h) => h.id));
       // Reconcile by id like tasks/harnesses: TaskCard's memo and every
       // Column's stack prop depend on an unchanged array staying
@@ -2028,8 +2055,16 @@ function AppInner() {
     [harnessesLoaded, harnesses],
   );
   const onboardingSteps = useMemo(
-    () => deriveOnboardingSteps({ statuses: agents, enabledHarnessIds, projectCount: projects.length, tasks }),
-    [agents, enabledHarnessIds, projects.length, tasks],
+    () =>
+      deriveOnboardingSteps({
+        statuses: agents,
+        enabledHarnessIds,
+        projectCount: projects.length,
+        tasks,
+        agentCount: profiles.length,
+        pipelineCount: pipelines.length,
+      }),
+    [agents, enabledHarnessIds, projects.length, tasks, profiles.length, pipelines.length],
   );
   const onboardingVisibility = useMemo(
     () => resolveOnboardingVisibility({
@@ -2058,6 +2093,20 @@ function AppInner() {
       welcomeAcknowledged,
     ],
   );
+  // While the guide shows, an agent or a pipeline made elsewhere (the CLI, a
+  // bundle import in another window) checks its step off when the window
+  // regains focus. Neither list is polled otherwise.
+  useEffect(() => {
+    if (!onboardingVisibility.showChecklist) return;
+    const onFocus = () => {
+      if (document.hidden) return;
+      void refreshProfiles();
+      void refreshPipelines();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [onboardingVisibility.showChecklist, refreshProfiles, refreshPipelines]);
+
   // Existing-user upgrade path: write the dismissal pref once, the instant
   // `resolveOnboardingVisibility` signals every step already derives as
   // done and the pref was never set — a ref guard (not just relying on the
@@ -2079,10 +2128,33 @@ function AppInner() {
   // both permanently hide onboarding.
   const dismissOnboarding = useCallback(() => {
     setOnboardingDismissedPref("true");
-    void api.setPreference(ONBOARDING_DISMISSED_PREF, "true").catch(() => {
-      /* best-effort, matching the theme/defaultHarness write idiom elsewhere */
-    });
+    void writeOnboardingChoice("true");
   }, []);
+  // "Get started" (or Escape) on the first-run tour: starts the setup guide.
+  // Writing "false" (in progress) keeps the guide up through its completion
+  // state, and keeps the existing-user auto-dismiss from hiding it the moment
+  // the core steps are done.
+  const startOnboarding = useCallback(() => {
+    setWelcomeAcknowledged(true);
+    setOnboardingDismissedPref("false");
+    void writeOnboardingChoice("false");
+  }, []);
+  const onboardingAgentNames = useMemo(() => profiles.map((p) => p.name), [profiles]);
+  const readyHarnessLabels = useMemo(() => {
+    const labelById = new Map(harnesses.map((h) => [h.id, h.label] as const));
+    return agents
+      .filter((a) => a.available && a.loggedIn !== false && (enabledHarnessIds === null || enabledHarnessIds.has(a.harnessId)))
+      .map((a) => labelById.get(a.harnessId) ?? a.harnessId);
+  }, [agents, harnesses, enabledHarnessIds]);
+  const onboardingCreateAgent = useCallback((starter: AgentProfileStarter | null) => {
+    setOnboardingAgentDialog({ starter });
+  }, []);
+  const onboardingNewPipeline = useCallback(() => {
+    navigate({ kind: "pipelines", pipelineId: null, editing: true });
+  }, [navigate]);
+  const onboardingCheckHarnesses = useCallback(async () => {
+    await refreshAgents({ fresh: true });
+  }, [refreshAgents]);
   const openSettingsHarnesses = useCallback(() => {
     setSettingsInitialSection("harnesses");
     setSettingsInitialAgentId(null);
@@ -3015,13 +3087,23 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   <div className="px-4 pt-3">
                     <OnboardingChecklist
                       steps={onboardingSteps}
+                      complete={onboardingVisibility.complete}
                       statuses={agents}
                       harnessRows={harnessesLoaded ? harnesses : null}
-                      compact
+                      projects={projects}
+                      agentNames={onboardingAgentNames}
                       onOpenSettingsHarnesses={openSettingsHarnesses}
+                      onOpenSettingsAgents={openSettingsAgents}
                       onFocusNewTask={onFocusNewTask}
                       onOpenTerminal={onOpenOnboardingTerminal}
+                      onCheckHarnesses={onboardingCheckHarnesses}
+                      onCreateAgent={onboardingCreateAgent}
+                      onNewPipeline={onboardingNewPipeline}
+                      onOpenPipelines={openPipelinesPage}
+                      onOpenGit={openGitDialog}
+                      onTakeTour={() => setTourReplayOpen(true)}
                       onDismiss={dismissOnboarding}
+                      compact
                     />
                   </div>
                 )}
@@ -3100,16 +3182,26 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                           must scroll inside the card, never push the board past
                           the viewport. `max-h-full` resolves against the
                           fixed top/bottom wrapper. */}
-                      <div className="pointer-events-auto max-h-full overflow-y-auto overscroll-contain">
+                      <div className="pointer-events-auto flex h-fit max-h-full w-full max-w-4xl overscroll-contain">
                         <OnboardingChecklist
                           steps={onboardingSteps}
+                          complete={onboardingVisibility.complete}
                           statuses={agents}
                           harnessRows={harnessesLoaded ? harnesses : null}
-                          compact={false}
+                          projects={projects}
+                          agentNames={onboardingAgentNames}
                           onOpenSettingsHarnesses={openSettingsHarnesses}
+                          onOpenSettingsAgents={openSettingsAgents}
                           onFocusNewTask={onFocusNewTask}
                           onOpenTerminal={onOpenOnboardingTerminal}
+                          onCheckHarnesses={onboardingCheckHarnesses}
+                          onCreateAgent={onboardingCreateAgent}
+                          onNewPipeline={onboardingNewPipeline}
+                          onOpenPipelines={openPipelinesPage}
+                          onOpenGit={openGitDialog}
+                          onTakeTour={() => setTourReplayOpen(true)}
                           onDismiss={dismissOnboarding}
+                          compact={false}
                         />
                       </div>
                     </div>
@@ -3367,9 +3459,24 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onOpenPipelines={onSettingsOpenPipelines}
       />, document.body)}
       <WelcomeDialog
-        open={onboardingVisibility.showWelcome}
-        onAcknowledge={() => setWelcomeAcknowledged(true)}
-        onSkip={dismissOnboarding}
+        open={onboardingVisibility.showWelcome || tourReplayOpen}
+        variant={onboardingVisibility.showWelcome ? "first-run" : "replay"}
+        readyHarnessLabels={readyHarnessLabels}
+        onAcknowledge={() => {
+          if (onboardingVisibility.showWelcome) startOnboarding();
+          setTourReplayOpen(false);
+        }}
+        onSkip={() => {
+          setTourReplayOpen(false);
+          dismissOnboarding();
+        }}
+      />
+      <AgentProfileFormDialog
+        open={onboardingAgentDialog !== null}
+        profileId={null}
+        starter={onboardingAgentDialog?.starter ?? null}
+        onClose={() => setOnboardingAgentDialog(null)}
+        onSaved={() => void refreshProfiles()}
       />
       {/* Claude's MCP servers, plugins, skills, permissions, hooks and account.
           Once for the whole app: `openClaudeExt` opens it from a task or from

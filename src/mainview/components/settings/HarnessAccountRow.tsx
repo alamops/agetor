@@ -20,7 +20,7 @@ import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInFie
  *  badge everywhere a harness/template kind is shown. Extend this list (not
  *  the individual call sites) as a kind graduates out of experimental. */
 export function isExperimentalKind(kind: AgentKind): boolean {
-  return kind === "codex" || kind === "cursor" || kind === "gemini" || kind === "antigravity" || kind === "fx" || kind === "opencode" || kind === "copilot";
+  return kind === "codex" || kind === "cursor" || kind === "gemini" || kind === "antigravity" || kind === "fx" || kind === "opencode" || kind === "copilot" || kind === "rovo";
 }
 
 type HarnessStatusRow = HarnessesPayload["statuses"][number];

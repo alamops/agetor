@@ -1,5 +1,5 @@
 // The Claude extensions ops (docs/plans/claude-mcp-plugins-parity.md, 3.7, 3.12
-// and 3.16, migrations 105 and 106).
+// and 3.16, migrations 106 and 107).
 //
 // `claude_mcp_approvals` holds the user's answers about the servers of one
 // `.mcp.json` file, one per definition they answered about (its fingerprint).
@@ -7,7 +7,7 @@
 // definitions of a server, so an answer about one definition never replaces an
 // answer about another. Nothing here compares fingerprints: a row says what was
 // answered, and `claude-ext/approvals.ts` picks the row of the definition the
-// file holds now. Rows are never pruned (migration 106 says why).
+// file holds now. Rows are never pruned (migration 107 says why).
 // `claude_ext_seen_servers` holds which servers have connected on an account.
 //
 // Every op runs whole inside the database worker. `makeClaudeExtApi` is the typed

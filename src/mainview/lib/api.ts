@@ -266,6 +266,7 @@ export interface AgentModelMap {
   "fx": DiscoveredModel[];
   "opencode": DiscoveredModel[];
   "copilot": DiscoveredModel[];
+  "rovo": DiscoveredModel[];
 }
 
 /** Per-harness model id list from `GET /agent-models/harnesses` — one entry
@@ -392,7 +393,7 @@ export interface PendingFxPermission {
    *  surface as a card — `yolo` auto-allows and never reaches here. */
   mode: "auto" | "ask" | "plan" | (string & {});
   /** Which harness raised the card. Absent means fx. */
-  harness?: "fx" | "opencode" | "antigravity";
+  harness?: "fx" | "opencode" | "antigravity" | "rovo";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }
@@ -843,7 +844,10 @@ export const api = {
   checkForUpdate: () => j<UpdateSnapshot>("/updates/check", { method: "POST" }),
   applyUpdate: () => j<{ ok: true }>("/updates/apply", { method: "POST" }),
   listAgents: () => j<AgentStatus[]>("/agents"),
-  listHarnesses: () => j<HarnessesPayload>("/harnesses"),
+  /** `fresh` re-runs the login probes instead of reading their cache (an
+   *  explicit "Check again"); the polls leave it off. */
+  listHarnesses: (opts?: { fresh?: boolean }) =>
+    j<HarnessesPayload>(opts?.fresh ? "/harnesses?fresh=1" : "/harnesses"),
   listHarnessStacks: () => j<HarnessStacksPayload>("/harness-stacks"),
   getHarnessStack: (id: string) =>
     j<{ stack: HarnessStack; limitStates: HarnessLimitState[] }>(`/harness-stacks/${encodeURIComponent(id)}`),
@@ -1457,7 +1461,7 @@ export const api = {
   // Bitbucket) a project's git remote resolves to.
   getProviderInfo: (path: string) => {
     const q = new URLSearchParams({ path });
-    return j<{ ok: true; provider: GitProvider; owner: string; name: string; host: string; remoteHost: string }>(
+    return j<{ ok: true; provider: GitProvider; owner: string; name: string; host: string; remoteHost: string; webHost?: string }>(
       `/github/provider-info?${q.toString()}`,
     );
   },
@@ -1874,11 +1878,14 @@ export const api = {
   deleteGitHubToken: (host: string) =>
     j<{ ok: true }>(`/github/tokens/${encodeURIComponent(host)}`, { method: "DELETE" }),
   listPreferences: () => j<Record<string, string>>("/preferences"),
-  setPreference: (key: string, value: string) =>
-    j<void>(`/preferences/${encodeURIComponent(key)}`, {
-      method: "PUT",
-      body: JSON.stringify({ value }),
-    }),
+  /** `retry: false` where a replay after a lost answer could overwrite a
+   *  newer write of the same key (onboarding's start and dismiss). */
+  setPreference: (key: string, value: string, opts?: { retry?: boolean }) =>
+    j<void>(
+      `/preferences/${encodeURIComponent(key)}`,
+      { method: "PUT", body: JSON.stringify({ value }) },
+      opts?.retry === false ? { retry: false } : undefined,
+    ),
   listClaudeSessions: () => j<ClaudeSessionList>("/claude-sessions"),
   recheckClaudeSessions: () =>
     j<ClaudeSessionList>("/claude-sessions/recheck", { method: "POST" }),

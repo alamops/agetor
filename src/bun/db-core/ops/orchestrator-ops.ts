@@ -116,6 +116,7 @@ export interface StaleRunningRun {
   antigravity_session_id: string | null;
   opencode_session_id: string | null;
   copilot_session_id: string | null;
+  rovo_session_id: string | null;
   agent: string;
   started_at: number;
 }
@@ -389,7 +390,7 @@ export const orchestratorOps = {
     tx: false,
     run: ({ conn }): StaleRunningRun[] =>
       conn.query<StaleRunningRun, []>(
-        `SELECT id, task_id, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, agent, started_at FROM runs WHERE status = 'running' ORDER BY started_at DESC, id DESC`,
+        `SELECT id, task_id, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, rovo_session_id, agent, started_at FROM runs WHERE status = 'running' ORDER BY started_at DESC, id DESC`,
       ).all(),
   }),
 

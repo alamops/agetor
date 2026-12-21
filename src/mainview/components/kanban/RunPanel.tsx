@@ -203,7 +203,7 @@ import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
-import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation/controller";
+import { isDictationActive, registerSink, registerTaskSink, releaseDictation, startDictation, trackDraftWrite } from "@/lib/dictation/controller";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
 import { collapseRepeatedStatusChips } from "@/lib/status-collapse";
@@ -3861,8 +3861,8 @@ function RunPanelBody({
   // its tracked caret on the native `focus` event, so focusing first would
   // read the stale pre-insert offset (same fix as ExtensionPicker's `insert`,
   // commit bcf0d07).
-  const handleQuote = useCallback(
-    (quoted: string) => {
+  const insertQuote = useCallback(
+    (quoted: string, then?: (el: HTMLTextAreaElement) => void) => {
       const { text, caret } = appendQuote(input, quoted);
       noteTextInserted();
       setInput(text);
@@ -3877,9 +3877,32 @@ function RunPanelBody({
         // the fold until the user scrolls. Bottom IS the caret here, so
         // pinning scrollTop to scrollHeight is exact, not approximate.
         el.scrollTop = el.scrollHeight;
+        then?.(el);
       });
     },
     [input, noteTextInserted],
+  );
+  const handleQuote = useCallback((quoted: string) => insertQuote(quoted), [insertQuote]);
+  // "Quote with voice": the quote lands exactly as above, then a recording
+  // starts on the send box, as if its mic had been tapped (the press and the
+  // release carry the click's own time stamp, so the controller reads a tap:
+  // it records until the next tap, Enter or Escape). It starts after the
+  // caret is placed at the end of the quote, where the transcript is inserted.
+  // A box that can't take dictation right now (disabled, read-only, no mic
+  // mark) or a recording already running starts nothing; the quote stays.
+  const handleQuoteWithVoice = useCallback(
+    (quoted: string, eventTime: number) => {
+      insertQuote(quoted, (el) => {
+        if (el.disabled || el.readOnly || !el.hasAttribute("data-dictation-kind") || isDictationActive()) return;
+        startDictation(
+          { el, kind: "prose", taskId: sendDictation.taskId, taskTitle: sendDictation.taskTitle, projectWords: sendDictation.projectWords },
+          "button",
+          eventTime,
+        );
+        releaseDictation(eventTime);
+      });
+    },
+    [insertQuote, sendDictation],
   );
 
   // Poll the task's git status every 5s for as long as the panel is
@@ -6524,7 +6547,12 @@ function RunPanelBody({
           is in flight would otherwise get wiped by the resolving
           `setInput("")` + `clearTaskDraft`. */}
       {!(archived && !canSend) && activeStream === "main" && (
-        <QuoteSelectionButton containerRef={logRef} disabled={sending || backlogBusy} onQuote={handleQuote} />
+        <QuoteSelectionButton
+          containerRef={logRef}
+          disabled={sending || backlogBusy}
+          onQuote={handleQuote}
+          onQuoteWithVoice={handleQuoteWithVoice}
+        />
       )}
       {/* Keyed by plan id (stable across in-place status/edit updates as
           `plans` refreshes from the poll or a mutation's returned Task) so
@@ -11449,7 +11477,7 @@ function FxPermissionCard({
       ref={submitScope.ref}
       className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40"
       data-testid="permission-card"
-      data-harness={opencode ? "opencode" : antigravity ? "antigravity" : "fx"}
+      data-harness={req.harness ?? "fx"}
     >
       <div className="mb-2 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-primary">
@@ -11460,7 +11488,9 @@ function FxPermissionCard({
               : "OpenCode is requesting permission"
             : antigravity
               ? "Antigravity asks to do this"
-              : "Fx is requesting permission"}
+              : req.harness === "rovo"
+                ? "Rovo is requesting permission"
+                : "Fx is requesting permission"}
         </span>
         {/* The agetor mode (`auto`/`ask`) that caused this to surface as a
          *  card — `yolo` auto-allows and never reaches here, so an auto-mode

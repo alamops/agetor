@@ -165,7 +165,7 @@ test.describe("quote-on-select", () => {
     // matters for `position: fixed` to be viewport-relative.
     expect(await pill.evaluate((el) => el.parentElement === document.body)).toBe(true);
 
-    const pillButton = page.getByRole("button", { name: /Quote/ });
+    const pillButton = page.getByRole("button", { name: "Quote", exact: true });
     await expect(pillButton).toBeVisible();
 
     // --- (2) clicking it inserts a markdown blockquote into the composer -
@@ -198,7 +198,7 @@ test.describe("quote-on-select", () => {
     expect(found2, `no text node containing "${responseMarker}" to select (second pass)`).toBeTruthy();
     await expect(quotePill(page)).toBeVisible();
 
-    await page.getByRole("button", { name: /Quote/ }).click();
+    await page.getByRole("button", { name: "Quote", exact: true }).click();
     await expect(quotePill(page)).toHaveCount(0);
 
     const afterSecond = `${quotedLine}\n\n${quotedLine}\n\n`;

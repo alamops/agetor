@@ -60,6 +60,16 @@ export interface AgentProfileFormProps {
   variant?: "card" | "page";
   /** Page variant only: shows a Duplicate button on an edit form. */
   onDuplicate?: () => void;
+  /** A create form only: prefills Name and Instructions from a starter
+   *  (onboarding's agent ideas). The pickers keep their defaults. Ignored
+   *  for an edit or a duplicate. */
+  starter?: AgentProfileStarter | null;
+}
+
+/** Name and instructions a create form can open with. */
+export interface AgentProfileStarter {
+  name: string;
+  instructions: string;
 }
 
 const CARD_ROOT_CLASS = "rounded-md border border-border/60 p-3";
@@ -96,6 +106,7 @@ export function AgentProfileForm({
   onDirtyChange,
   variant = "card",
   onDuplicate,
+  starter = null,
 }: AgentProfileFormProps) {
   const { profiles, loaded, refresh } = useAgentProfiles();
 
@@ -129,9 +140,10 @@ export function AgentProfileForm({
   if (profileId === null && !duplicating) {
     return (
       <AgentProfileFormBody
-        key="new"
+        key={starter ? `starter-${starter.name}` : "new"}
         profileId={null}
         editingProfile={null}
+        starter={starter}
         onSaved={onSaved}
         onCancel={onCancel}
         autoFocus={autoFocus}
@@ -205,12 +217,15 @@ function AgentProfileFormBody({
   duplicateFromId = null,
   onDuplicate,
   refreshProfiles,
+  starter = null,
 }: AgentProfileFormBodyProps) {
   const [copyTasks, setCopyTasks] = useState(false);
   const [form, setForm] = useState<FormState>(() =>
     editingProfile
       ? { name: editingProfile.name, instructions: editingProfile.instructions, skills: editingProfile.skills }
-      : EMPTY_FORM,
+      : starter
+        ? { name: starter.name, instructions: starter.instructions, skills: [] }
+        : EMPTY_FORM,
   );
   // What the form opened with — `editingProfile` is fixed for this body's
   // lifetime (the parent keys the body on its id), so the first render's
@@ -273,7 +288,11 @@ function AgentProfileFormBody({
     };
   }, []);
 
-  const disabled = saving || !form.name.trim();
+  // Also wait for the pickers to load, and stay off if loading failed: until
+  // they load they hold placeholder values, not the user's default harness
+  // (or the profile's own), and a starter's prefilled name would otherwise
+  // let Save persist them.
+  const disabled = saving || !form.name.trim() || launch.loading || launch.loadError !== null;
 
   // The fieldset below is inert while a save is in flight, but a transcript that
   // was already being transcribed is still delivered into the Instructions box,
@@ -391,6 +410,12 @@ function AgentProfileFormBody({
       )}
       </fieldset>
 
+      {!launch.loading && launch.loadError && (
+        <Notice tone="danger" data-testid="agent-profile-form-load-error">
+          Couldn't load your harnesses: {launch.loadError}. Close this form and open it again to retry.
+        </Notice>
+      )}
+
       {saveError && (
         <Notice tone="danger" data-testid="agent-profile-form-error">
           {saveError}
@@ -424,6 +449,8 @@ interface AgentProfileFormDialogProps {
   profileId: string | null;
   onClose: () => void;
   onSaved: (profile: AgentProfile) => void;
+  /** A create dialog only: open with this name and these instructions. */
+  starter?: AgentProfileStarter | null;
 }
 
 /**
@@ -437,7 +464,7 @@ interface AgentProfileFormDialogProps {
  * `requestClose`, which asks "Discard unsaved changes?" when the form
  * reports dirty; the form's own Cancel and a successful Save close at once.
  */
-export function AgentProfileFormDialog({ open, profileId, onClose, onSaved }: AgentProfileFormDialogProps) {
+export function AgentProfileFormDialog({ open, profileId, onClose, onSaved, starter = null }: AgentProfileFormDialogProps) {
   const title = profileId ? "Edit agent" : "New agent";
   const confirm = useConfirm();
   const dirtyRef = useRef(false);
@@ -480,6 +507,7 @@ export function AgentProfileFormDialog({ open, profileId, onClose, onSaved }: Ag
         <DialogBody>
           <AgentProfileForm
             profileId={profileId}
+            starter={starter}
             onSaved={(p) => {
               onSaved(p);
               onClose();

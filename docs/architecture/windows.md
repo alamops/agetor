@@ -152,8 +152,10 @@ multiplexer on Windows any more. What differs on Windows:
   (`Resources/version.json`) is the release address on a stable build, and **no file or folder named
   `tmux`, `psmux`, `pmux` (with or without `.exe`), `tmux-*`, `*.terminfo`, `terminfo` or `license-ncurses*` is
   anywhere in the tree** (`verifyNoMultiplexer`, which fails closed when the folder is missing). The macOS release
-  verification runs the same multiplexer and update-script checks on the inner bundle. `release-windows.yml` runs
-  `--windows-layout` on `build-win/stable-win-x64/Agetor` after the build; run it by hand on any built app folder.
+  verification runs the same multiplexer and update-script checks on the inner bundle. Electrobun deletes the app
+  folder once it has packed it, so `release-windows.yml` unpacks the updater bundle
+  (`artifacts-win/stable-win-x64-Agetor.tar.zst`) after the build and runs `--windows-layout` on the one folder inside it;
+  run it by hand on any built or unpacked app folder.
 - **A task an earlier build left in psmux** is followed by `src/bun/legacy-tmux/`, which reads its files and
   the process table and never starts a multiplexer ([agent-host.md](agent-host.md#legacy-tmux-sessions)). Its
   Windows paths follow the plan and a fake process table; no psmux session has been run against them.

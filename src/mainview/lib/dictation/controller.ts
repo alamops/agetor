@@ -18,6 +18,8 @@
  *                                 judged on their difference, not on when the main thread got to them)
  *   stopDictation()               stop and transcribe (cancels while still starting)
  *   cancelDictation(reason)       'escape' | 'closed': drop the recording, nothing inserted
+ *   finishDictationForSubmit(el)  Enter in the session's field: stop, place the final text, then answer whether the
+ *                                 Enter may do what it does (send); null when no session of this field is running
  *                                 (a session also cancels itself, with a notice, when dictation is switched off or its field stops taking dictation)
  *   notifyWindowBlur()            window lost focus: applies the hold rule, tap mode continues
  *   retryDictation()              transcribe the audio kept after a failure
@@ -55,6 +57,15 @@ import type { Task } from "../../../shared/types.ts";
 import { drainCapture, mapCaptureError, startCapture, type Capture, type CaptureErrorCode } from "./capture.ts";
 import { isComposingIn, waitForCompositionEnd } from "./composition.ts";
 import { insertTranscript } from "./insert.ts";
+import {
+  joinLiveText,
+  openLiveRegion,
+  quietestCut,
+  reconcileLiveRegion,
+  restoreLiveRegion,
+  writeLivePreview,
+  type LiveRegion,
+} from "./live.ts";
 import {
   dictationApi,
   dismissNotice,
@@ -125,6 +136,15 @@ const COMPOSITION_WAIT_MS = 5_000;
 /** A composition that sends updates for this long without ending still lets the words land (every wait has an exit). */
 const COMPOSITION_MAX_WAIT_MS = 60_000;
 const NOTICE_TTL_MS = 6_000;
+/** The live preview asks again once this much new audio has arrived (docs/architecture/dictation.md, "Live transcript"). */
+const LIVE_STEP_SECONDS = 1;
+/** A preview piece longer than this is cut at its quietest point after `LIVE_CUT_FROM_SECONDS`, and the next piece starts there. */
+const LIVE_PIECE_SECONDS = 24;
+const LIVE_CUT_FROM_SECONDS = 14;
+/** A preview request that fails for a passing reason (busy, cancelled, a timeout) is asked again after this long. */
+const LIVE_RETRY_MS = 1_500;
+/** A preview request slower than this is dropped, and so is the preview for the rest of the recording: the Mac is too slow for it. */
+const LIVE_REQUEST_LIMIT_MS = 20_000;
 
 const defaultDeps: ControllerDeps = {
   now: () => Date.now(),
@@ -159,6 +179,7 @@ const TEXT = {
   retired: "Dictation was cancelled because the field no longer takes dictation.",
   switchedOff: "Dictation was switched off in Settings, so the recording was cancelled.",
   discarded: "The field was closed before the text arrived.",
+  editedMeanwhile: "The text changed while the dictation was finishing. The dictated text is ready to copy.",
   tooLong: "That recording is too long to transcribe.",
   badRequest: "Couldn't transcribe that recording.",
   failed: "Couldn't transcribe that recording.",
@@ -320,6 +341,38 @@ interface Session {
   hadSink: boolean;
   /** The field or task went away, but the text still has somewhere to go (§7.2). */
   detached: boolean;
+  /** The live transcript, or null when this session shows none (a capture that cannot give slices, a retry). */
+  live: Live | null;
+  /** Callers waiting for this session to end (`finishDictationForSubmit`). They get `outcome` unless the text is still being placed. */
+  waiters: Array<(ok: boolean) => void>;
+  /** What the waiters hear when the session ends: true when the Enter that waits may go on (nothing to place, or it was placed). */
+  outcome: boolean;
+}
+
+/**
+ * The live transcript of one recording (docs/architecture/dictation.md, "Live transcript"). Sample offsets count from the start
+ * of the recording. The preview is the text of the audio from `base`: `committed` (finished pieces) then `current` (the newest
+ * answer for the piece that starts at `pieceStart`), and covers the audio up to `covered`.
+ */
+interface Live {
+  region: LiveRegion | null;
+  /** The first sample the final transcript covers: what came before it is already in the field as the user's own text. */
+  base: number;
+  pieceStart: number;
+  committed: string;
+  current: string;
+  covered: number;
+  /** The audio the field's preview covers (it can lag `covered` while a send is pending or a composition is open). */
+  shownCovered: number;
+  /** Words of this recording were kept in the field as the user's own (the region was lost after they were shown). */
+  adopted: boolean;
+  /** Bumped when `base` moves: an answer for an older base is dropped. */
+  gen: number;
+  request: { id: string; abort: AbortController; timer: unknown } | null;
+  /** The cancel of the last preview request, which the final transcript waits for before it asks for the core's one slot. */
+  cancelled: Promise<unknown> | null;
+  failed: boolean;
+  retryAt: number;
 }
 
 interface RetrySlot {
@@ -428,6 +481,9 @@ function newSession(target: DictationTarget, via: "button" | "keys", phase: Sess
     timedOut: false,
     hadSink: Boolean(target.taskId && taskSinks.has(target.taskId)),
     detached: false,
+    live: null,
+    waiters: [],
+    outcome: false,
   };
 }
 
@@ -447,10 +503,165 @@ function finish(s: Session): void {
   try { s.capture?.cancel(); } catch { /* released */ }
   s.capture = null;
   s.pcm = null;
+  if (s.live) {
+    stopLiveRequest(s.live);
+    // Nothing was placed: the words of the preview come out again (a cancel, a failure kept for Try again, no speech).
+    const region = s.live.region;
+    s.live.region = null;
+    if (region && regionUsable(s, region)) {
+      try { restoreLiveRegion(region); } catch { /* the field went away */ }
+    }
+  }
   resetRecordingState();
   // Audio kept for Try again outlives a session that recorded nothing: the pill's `error` keeps saying so.
   if (retrySlot) setRecordingState({ error: retrySlot.code });
+  for (const w of s.waiters.splice(0)) w(s.outcome);
 }
+
+/** The session's field can still show its preview: on the page, still a dictation field, still on its task, not detached. */
+function regionUsable(s: Session, region: LiveRegion): boolean {
+  const el = s.target.el;
+  if (s.detached || fieldGone(el) || fieldRetired(el) || showsAnotherTask(s.target)) return false;
+  return reconcileLiveRegion(region);
+}
+
+function stopLiveRequest(live: Live): void {
+  const req = live.request;
+  if (!req) return;
+  live.request = null;
+  if (req.timer !== null) deps.clearTimeout(req.timer);
+  try { req.abort.abort(); } catch { /* aborted */ }
+  // The core is told too, so its one transcribe slot is free by the time the final transcript asks for it.
+  live.cancelled = Promise.resolve()
+    .then(() => dictationApi().cancelDictationTranscribe(req.id))
+    .catch(() => undefined);
+}
+
+/**
+ * The preview's region was lost (an edit reached into it, the field was cleared or switched task). The words it showed stay
+ * as the user's text, and from now on the preview and the final transcript cover only the audio after them.
+ */
+function adoptLive(s: Session): void {
+  const live = s.live;
+  if (!live) return;
+  if (live.region && live.shownCovered > live.base) live.adopted = true;
+  live.region = null;
+  live.base = live.shownCovered;
+  live.pieceStart = live.base;
+  live.covered = live.base;
+  live.committed = "";
+  live.current = "";
+  live.gen++;
+  stopLiveRequest(live);
+}
+
+/** Put the preview's text in the field, when the field can take it now. */
+function showLive(s: Session): void {
+  const live = s.live;
+  if (!live || current !== s) return;
+  const t = s.target;
+  if (s.detached || fieldGone(t.el) || fieldRetired(t.el) || showsAnotherTask(t)) return;
+  // A send or save in flight would take the new words with it when it clears the box; a composition owns the caret.
+  const keys: Array<string | Element> = [t.el];
+  if (t.taskId) keys.push(t.taskId);
+  if (t.sinkId) keys.push(t.sinkId);
+  if (hasPendingWrite(keys) || isComposingIn(t.el)) return;
+  // A lost region gives its words to the user first: what is left to show is only what was heard after them.
+  if (live.region && !reconcileLiveRegion(live.region)) adoptLive(s);
+  const raw = joinLiveText(live.committed, live.current, t.kind);
+  if (!live.region) {
+    if (!raw.trim()) return;
+    live.region = openLiveRegion(t.el);
+  }
+  let ok = false;
+  try {
+    ok = writeLivePreview(live.region, raw, t.kind);
+  } catch {
+    ok = false;
+  }
+  if (ok) live.shownCovered = live.covered;
+  else adoptLive(s);
+}
+
+/** Ask for the next preview piece when enough new audio has arrived and no request is out. */
+function liveTick(s: Session, now: number): void {
+  const live = s.live;
+  const capture = s.capture;
+  if (!live || !capture || typeof capture.range !== "function" || live.failed || live.request || now < live.retryAt) return;
+  const rate = DICTATION_LIMITS.sampleRate;
+  const total = Math.floor(capture.seconds() * rate);
+  if (total - live.covered < LIVE_STEP_SECONDS * rate) return;
+  let pcm = capture.range(live.pieceStart, total);
+  let end = live.pieceStart + pcm.length;
+  let piece = false;
+  if (pcm.length > LIVE_PIECE_SECONDS * rate) {
+    const cut = quietestCut(pcm, LIVE_CUT_FROM_SECONDS * rate, pcm.length - rate / 2);
+    pcm = pcm.subarray(0, cut);
+    end = live.pieceStart + cut;
+    piece = true;
+  }
+  if (pcm.length === 0) return;
+  const id = deps.randomId();
+  const abort = new AbortController();
+  const gen = live.gen;
+  const req: NonNullable<Live["request"]> = { id, abort, timer: null };
+  req.timer = deps.setTimeout(() => {
+    if (live.request !== req) return;
+    // Too slow to keep up: the final transcript still comes at the end.
+    live.failed = true;
+    stopLiveRequest(live);
+  }, LIVE_REQUEST_LIMIT_MS);
+  live.request = req;
+  const body = encodeDictationBody({ requestId: id, languageHint: languageFor(s), projectWords: s.target.projectWords ?? [] }, pcm);
+  Promise.resolve(dictationApi().transcribeDictation(body, abort.signal)).then(
+    (r) => {
+      if (current !== s || live.request !== req || live.gen !== gen) return;
+      deps.clearTimeout(req.timer);
+      live.request = null;
+      const text = r && !r.noSpeech && typeof r.text === "string" && /[\p{L}\p{N}]/u.test(r.text) ? r.text : "";
+      if (piece) {
+        live.committed = joinLiveText(live.committed, text, s.target.kind);
+        live.current = "";
+        live.pieceStart = end;
+      } else {
+        live.current = text;
+      }
+      live.covered = end;
+      showLive(s);
+    },
+    (e: unknown) => {
+      if (current !== s || live.request !== req) return;
+      deps.clearTimeout(req.timer);
+      live.request = null;
+      const code = failureCode(e);
+      // A passing refusal is asked again; anything else ends the preview for this recording (the final transcript still comes).
+      if (code === "busy" || code === "cancelled" || code === "timeout" || code === "helper-crashed") live.retryAt = deps.now() + LIVE_RETRY_MS;
+      else live.failed = true;
+    },
+  );
+}
+
+/**
+ * Enter in the session's field while a recording runs (or is being transcribed): stop, put the final words in the field,
+ * and answer whether the Enter may now do what it does (send the message). Answers null when no session of `el` is running,
+ * and false when the words did not land in the field (a failure kept for Try again, an Escape, the field gone), so a send
+ * never goes out without the words the user just spoke. While still starting there is nothing to wait for: it cancels and
+ * answers true.
+ */
+export function finishDictationForSubmit(el: Element | null | undefined): Promise<boolean> | null {
+  const s = current;
+  if (!s || !el || (s.target.el as Element) !== el || s.detached || showsAnotherTask(s.target)) return null;
+  const done = new Promise<boolean>((resolve) => s.waiters.push(resolve));
+  s.pressHeld = false;
+  if (s.phase === "starting") {
+    s.outcome = true;
+    cancelSession(s, "submit");
+  } else if (s.phase === "recording") {
+    stopRecording(s);
+  }
+  return done;
+}
+
 
 function ignoreRejection(p: unknown): void {
   if (p && typeof (p as Promise<unknown>).catch === "function") (p as Promise<unknown>).catch(() => undefined);
@@ -550,7 +761,7 @@ export function cancelDictation(reason: "escape" | "closed"): void {
   cancelSession(s, reason);
 }
 
-function cancelSession(s: Session, reason: "escape" | "closed" | "tap" | "release" | "disabled" | "retired"): void {
+function cancelSession(s: Session, reason: "escape" | "closed" | "tap" | "release" | "disabled" | "retired" | "submit"): void {
   if (current !== s) return;
   // Every exit of `starting` after the mic opened says why nothing was recorded (R2-M4). The user's own Escape is the one
   // silent exit: they asked for nothing to happen. Before the mic opened there was nothing to hear, so that stays silent too.
@@ -629,6 +840,24 @@ async function begin(s: Session): Promise<void> {
   }
   s.capture = capture;
   s.captureOpenedAt = deps.now();
+  // The live transcript needs slices of the audio while it is recorded; a capture that cannot give them gets only the final text.
+  if (typeof capture.range === "function") {
+    s.live = {
+      region: null,
+      base: 0,
+      pieceStart: 0,
+      committed: "",
+      current: "",
+      covered: 0,
+      shownCovered: 0,
+      adopted: false,
+      gen: 0,
+      request: null,
+      cancelled: null,
+      failed: false,
+      retryAt: 0,
+    };
+  }
   // Loading the model takes 1 to 10 s, so it starts now, while the user speaks (§2.3).
   ignoreRejection(dictationApi().warmDictation(s.bgAbort.signal));
   s.unsub.push(capture.onEnded(() => onCaptureEnded(s)));
@@ -683,6 +912,8 @@ function tick(s: Session): void {
   if (current !== s) return;
   syncOutOfView(s);
   const now = deps.now();
+  // An edit before or after the preview moves it along; one that reached into it hands its words to the user.
+  if (s.live?.region && s.phase === "recording" && !reconcileLiveRegion(s.live.region)) adoptLive(s);
 
   if (s.phase === "starting") {
     if (s.captureOpenedAt !== null && now - s.captureOpenedAt >= NO_AUDIO_TIMEOUT_MS) {
@@ -704,6 +935,12 @@ function tick(s: Session): void {
     if (seconds >= DICTATION_LIMITS.maxSeconds) {
       onLimit(s);
       if (current !== s) return;
+    }
+    if (s.phase === "recording") {
+      liveTick(s, now);
+      // A preview held back by a pending send or a composition goes in once they are over.
+      const live = s.live;
+      if (live && live.shownCovered < live.covered) showLive(s);
     }
   }
   scheduleTick(s);
@@ -824,6 +1061,8 @@ function stopRecording(s: Session, drain = true): void {
   setRecordingState({ phase: "transcribing" });
   // The transcription brings its own load and its own language detection: no warm-up or early detect still waiting is worth a connection.
   try { s.bgAbort.abort(); } catch { /* aborted */ }
+  // Nor is a preview request: the final transcript covers the same audio and needs the core's one slot.
+  if (s.live) stopLiveRequest(s.live);
   for (const off of s.unsub.splice(0)) {
     try { off(); } catch { /* gone */ }
   }
@@ -880,9 +1119,26 @@ function runTranscribe(s: Session): void {
 }
 
 async function transcribe(s: Session): Promise<void> {
-  const pcm = s.pcm;
+  let pcm = s.pcm;
+  const live = s.live;
+  if (live && pcm) {
+    // The preview's last request was cancelled at the stop: wait until the core has heard it, so the final transcript
+    // finds the one transcribe slot free instead of answering busy.
+    if (live.cancelled) {
+      await live.cancelled;
+      if (current !== s) return;
+    }
+    if (live.region && !regionUsable(s, live.region)) adoptLive(s);
+    // Words kept in the field as the user's own are not transcribed again: the final text covers the audio after them.
+    if (live.base > 0) {
+      pcm = pcm.subarray(Math.min(live.base, pcm.length));
+      s.pcm = pcm;
+    }
+  }
   if (!pcm || pcm.length === 0) {
-    info(TEXT.noSpeech);
+    // Everything heard is already in the field (adopted from the preview): nothing more to say.
+    s.outcome = true;
+    if (!live?.adopted) info(TEXT.noSpeech);
     finish(s);
     return;
   }
@@ -912,17 +1168,38 @@ async function transcribe(s: Session): Promise<void> {
   // Noise that comes back as only punctuation or symbols ("." from music that got past the speech detector) is no speech either:
   // a prose box would get a stray mark (R6-S4). Any letter or digit, in any script, is speech.
   if (result.noSpeech || !/[\p{L}\p{N}]/u.test(result.text)) {
-    info(TEXT.noSpeech);
+    // Enter may still send what the box holds. Words adopted from the preview are speech: no "No speech heard" for them.
+    s.outcome = true;
+    if (!live?.adopted) info(TEXT.noSpeech);
     finish(s);
     return;
   }
+  // The final text takes the preview's place. A preview that showed words and was lost while this request ran (the user
+  // edited them, a send took them) cannot be replaced: the words go behind Copy rather than in twice.
+  let region: LiveRegion | null = null;
+  let lostPreview = false;
+  if (live?.region) {
+    if (regionUsable(s, live.region)) region = live.region;
+    else lostPreview = live.shownCovered > live.base;
+    live.region = null;
+  }
   const delivery = { target: s.target, titleAtStart: s.titleAtStart, hadSink: s.hadSink };
+  const waiters = s.waiters.splice(0);
   // The recording is over: free the machine for the next one while the text is placed.
   finish(s);
-  deliver(delivery, result.text).catch((err: unknown) => {
+  const settle = (ok: boolean): void => {
+    for (const w of waiters) w(ok);
+  };
+  if (lostPreview) {
+    problem(TEXT.editedMeanwhile, { label: "Copy", type: "copy", text: result.text });
+    settle(false);
+    return;
+  }
+  deliver(delivery, result.text, region).then(settle, (err: unknown) => {
     // Whatever went wrong, the words are not lost: they go behind a Copy button.
     console.warn("[agetor] dictation delivery failed", err);
     problem(TEXT.discarded, { label: "Copy", type: "copy", text: result.text });
+    settle(false);
   });
 }
 
@@ -1097,8 +1374,12 @@ interface Delivery {
  *  3. wait for the task's pending draft write, look at 2 again, then `POST /tasks/:id/draft/append`
  *  4. the run panel opened that task while the append ran: `adopt`
  * A transcript reaches a task only through `deliverToTask` (§7.1).
+ *
+ * `region` is where the live preview stands in the field: rule 1 puts the final text in its place. A preview that cannot be
+ * replaced any more (lost while the text waited, or a field that is no longer the place for it) sends the words behind Copy,
+ * never to a sink or a draft that already holds the preview's words. Answers true when the words went into the original field.
  */
-async function deliver(d: Delivery, text: string): Promise<void> {
+async function deliver(d: Delivery, text: string, region: LiveRegion | null = null): Promise<boolean> {
   const { target } = d;
   const keys: Array<string | Element> = [target.el];
   if (target.taskId) keys.push(target.taskId);
@@ -1110,7 +1391,7 @@ async function deliver(d: Delivery, text: string): Promise<void> {
   // not showing it (no sink) still goes to the server's draft below, as before.
   if (waitedOut && (!target.taskId || taskSinks.has(target.taskId))) {
     problem(TEXT.heldTooLong, { label: "Copy", type: "copy", text });
-    return;
+    return false;
   }
   // A field with an open IME composition keeps its half-typed word: wait for the composition to end (with a time limit, so the words
   // always land). Everything below is evaluated after the wait, so the field, its task and its sink are re-checked (R6-S3).
@@ -1119,23 +1400,42 @@ async function deliver(d: Delivery, text: string): Promise<void> {
   const compositionEnded = !isComposingIn(target.el) || (await waitForCompositionEnd(target.el, COMPOSITION_WAIT_MS, deps, COMPOSITION_MAX_WAIT_MS));
   const stillItsTask = !target.taskId || (taskSinks.has(target.taskId) && !showsAnotherTask(target));
   if (!fieldGone(target.el) && !fieldRetired(target.el) && stillItsTask) {
-    const r = insertTranscript(target.el, target.kind, text, compositionEnded ? {} : { replaceSelection: false });
+    let range: { start: number; end: number } | null = null;
+    if (region) {
+      range = restoreLiveRegion(region);
+      if (!range) {
+        problem(TEXT.editedMeanwhile, { label: "Copy", type: "copy", text });
+        return false;
+      }
+    }
+    const r = insertTranscript(
+      target.el,
+      target.kind,
+      text,
+      range ? { range } : compositionEnded ? {} : { replaceSelection: false },
+    );
     // Words the field's length limit cut are not lost: the notice's Copy carries the whole transcript.
     if (r.truncated) problem(TEXT.truncated, { label: "Copy", type: "copy", text });
     else if (r.inserted === "") info(TEXT.noSpeech);
-    return;
+    return true;
+  }
+  if (region) {
+    // The preview's words went with the field's text (a draft, a sink's state): adding the final text there would say them twice.
+    problem(TEXT.editedMeanwhile, { label: "Copy", type: "copy", text });
+    return false;
   }
   const fieldSink = target.sinkId ? fieldSinks.get(target.sinkId) : undefined;
   if (fieldSink) {
     fieldSink(text);
-    return;
+    return false;
   }
   if (target.taskId) {
     await deliverToTask(target.taskId, text, d.titleAtStart, waitedOut);
-    return;
+    return false;
   }
   // The field closed in the moment between the answer and now.
   problem(TEXT.discarded, { label: "Copy", type: "copy", text });
+  return false;
 }
 
 /** The composer element now renders another task than the session's (it is one long-lived textarea that follows the open task). */
