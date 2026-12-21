@@ -270,9 +270,10 @@ function withTaskSessionLock<T>(taskId: string, fn: () => Promise<T>): Promise<T
   const prev = taskSessionLocks.get(taskId) ?? Promise.resolve();
   const next = prev.then(fn, fn);
   taskSessionLocks.set(taskId, next);
-  void next.finally(() => {
+  const cleanup = (): void => {
     if (taskSessionLocks.get(taskId) === next) taskSessionLocks.delete(taskId);
-  });
+  };
+  next.then(cleanup, cleanup);
   return next;
 }
 
@@ -702,7 +703,7 @@ export class SdkSession {
         const mayEmit = now - this.lastReconnectNoticeAt >= RECONNECT_STATUS_COOLDOWN_MS;
         let emitted = false;
         for (const run of this.runs) {
-          if (run.settled || this.reconnectingRuns.has(run.runId) || !mayEmit) continue;
+          if (run.settled || !mayEmit) continue;
           this.reconnectingRuns.add(run.runId);
           run.onChunk("status", "reconnecting to the agent host");
           emitted = true;

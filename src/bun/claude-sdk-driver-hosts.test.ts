@@ -148,7 +148,7 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
   }, 40_000);
 
   test("rapid disconnect/connect flaps emit 'reconnecting to the agent host' only once, then emit 'reconnected' once stable", async () => {
-    const id = await newTask("flap-dedupe", "work __stub_sleep_1500__");
+    const id = await newTask("flap-dedupe", "work __stub_sleep_4000__");
     await start(id);
     await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
     const session = driver.__sdkSessionForTest(id)!;
