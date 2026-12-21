@@ -52,7 +52,7 @@ async function branchExists(repo: string, name: string): Promise<boolean> {
 /** Create a worktree task, run it once under the fake driver (materializing
  *  the worktree), wait for the settle, and return its ids/paths. */
 async function startedWorktreeTask(opts: { title: string; prompt?: string }) {
-  const { createTask, startTask } = await import("./orchestrator.ts");
+  const { createTask, startTask, settledCheckoutIdle } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
   harnesses.setEnabled("claude-code", true);
   const repo = await makeRepo();
@@ -62,6 +62,9 @@ async function startedWorktreeTask(opts: { title: string; prompt?: string }) {
   const started = await startTask(taskId);
   if ("error" in started) throw new Error(started.error);
   await waitFor(() => tasks.get(taskId)?.column === "review");
+  // The settle's checkout refresh is fire-and-forget: let it land before a
+  // test drifts the worktree, or it records the drifted branch.
+  await settledCheckoutIdle(taskId);
   const t = tasks.get(taskId)!;
   return { repo, taskId, wt: t.worktreePath!, taskBranch: t.branch! };
 }

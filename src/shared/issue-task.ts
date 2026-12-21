@@ -408,16 +408,32 @@ function truncateToUtf8ByteBudget(s: string, maxBytes: number): string {
  */
 export function buildIssueTaskPrompt(
   t: GitHubIssueThreadResult & { snapshotAttached: boolean },
-  opts?: { inlineMaxBytes?: number },
+  opts?: {
+    inlineMaxBytes?: number;
+    /** Sent as a message to a task the user already has, whose working
+     *  directory holds its own work: the local clone of the issue's repository. */
+    existingTaskRepoPath?: string | null;
+  },
 ): { prompt: string; inlinedComments: number } {
   const { repo, item, comments, truncated, refetchCommand, snapshotAttached, commentsError } = t;
   const partial = Boolean(commentsError) && comments.length > 0;
   const number = item.number;
   const provider = parseIssueUrl(item.htmlUrl)?.provider ?? "github";
   const inlineMaxBytes = opts?.inlineMaxBytes ?? ISSUE_PROMPT_INLINE_MAX_BYTES;
+  // Where the rest of a cut thread is: the snapshot file when one rides the
+  // task, else the issue itself (a message carries no file).
+  const restIn = snapshotAttached
+    ? "see the snapshot file"
+    : refetchCommand ? `run \`${refetchCommand}\` or open ${item.htmlUrl}` : `open ${item.htmlUrl}`;
 
   const paragraphs: string[] = [];
   paragraphs.push(`Work on ${repo} issue #${number} — "${item.title}" (${item.htmlUrl}).`);
+  if (opts?.existingTaskRepoPath) {
+    paragraphs.push(
+      `This issue is new to this conversation: your working directory may be on other work, and may not be a checkout of ${repo} at all (its local clone is \`${opts.existingTaskRepoPath}\`). `
+        + "Never stash, reset or discard work in progress there; if the issue needs a clean branch, make the change in a separate worktree (`git worktree add`) and say where it is.",
+    );
+  }
   paragraphs.push(
     "Investigate the issue and its comment thread, locate the relevant code, and reproduce it — "
       + "with a failing test or by following the reported steps — before changing anything.",
@@ -448,7 +464,7 @@ export function buildIssueTaskPrompt(
   const hasBody = item.body.trim().length > 0;
   let bodyForPrompt: string;
   if (hasBody && encoder.encode(item.body).length > halfBudget) {
-    bodyForPrompt = `${truncateToUtf8ByteBudget(item.body, halfBudget)}\n\n_(description truncated — see the snapshot file)_`;
+    bodyForPrompt = `${truncateToUtf8ByteBudget(item.body, halfBudget)}\n\n_(description truncated — ${restIn})_`;
   } else {
     bodyForPrompt = hasBody ? item.body : "_(no description)_";
   }
@@ -498,7 +514,7 @@ export function buildIssueTaskPrompt(
     let threadSection = threadLines.join("\n\n");
     const remaining = comments.length - inlinedComments;
     if (remaining > 0) {
-      threadSection += `\n\n_(… ${remaining} more comments — see the snapshot file)_`;
+      threadSection += `\n\n_(… ${remaining} more comments — ${restIn})_`;
     }
     if (partial) {
       threadSection += `\n\n_(thread is partial — some comments could not be fetched)_`;

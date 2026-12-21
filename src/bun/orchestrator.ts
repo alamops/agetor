@@ -5013,6 +5013,12 @@ function queueRunSettledCheckout(taskId: string): void {
   });
 }
 
+/** Test seam: resolves once every queued settle refresh of `taskId`'s
+ *  checkout has landed, so a test can drift the worktree after it. */
+export function settledCheckoutIdle(taskId: string): Promise<void> {
+  return checkoutNoteTails.get(taskId) ?? Promise.resolve();
+}
+
 async function noteRunSettledCheckout(taskId: string): Promise<void> {
   try {
     const task = await tasks.get(taskId);

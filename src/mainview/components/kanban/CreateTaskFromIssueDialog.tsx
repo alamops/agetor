@@ -24,9 +24,12 @@ import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
+import { addMultiProjectPicks, keepsMultiProjectPicks, NO_MULTI_PROJECT_PICKS, pruneMultiProjectPicks, type MultiProjectPicks } from "@/lib/existing-task-target";
 import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
 import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
+import { appendReferences } from "../../../shared/refs.ts";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useDestinationCapabilities, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 /** The exact sibling of `ResolveConflictsContext` for issues: enough to
  *  refetch the thread and know where to put the resulting task. */
@@ -42,6 +45,8 @@ interface Props {
   onClose: () => void;
   context: IssueTaskContext | null;
   onCreated?: (taskId: string) => void;
+  /** The prompt was sent as a message to an existing task (the one whose agent got it). */
+  onSent?: (taskId: string) => void;
   /** Closes this dialog (after any draft confirmation) and navigates to the
    *  Pipelines page. Optional so other mounts render no manage row. */
   onManagePipelines?: () => void;
@@ -66,8 +71,20 @@ interface Props {
  * embedded (inline in the prompt, and in full as a referenced snapshot
  * file).
  */
-export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, onManagePipelines, onManageAgents }: Props) {
+export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, onSent, onManagePipelines, onManageAgents }: Props) {
   const launch = useTaskLaunch(open, { withPipelines: true });
+  // "Existing task" sends the prompt as a message to a task the user has
+  // instead of creating one (docs/architecture/pr-reviews-and-comments.md).
+  // No snapshot file rides a message, so the prompt inlines what fits.
+  const [target, setTarget] = useState<LaunchTarget>("new");
+  const toExisting = target === "existing";
+  const existing = useExistingTaskTarget(open && toExisting, context?.path ?? null, launch.harnesses);
+  // The destination agent's `/` commands and extensions, from its own tree.
+  const destinationCapabilities = useDestinationCapabilities(toExisting ? existing.resolved?.task ?? null : null);
+  // The destination the prompt was last seeded for (a new task's prompt
+  // points at a snapshot file a message doesn't carry).
+  const seedTarget: LaunchTarget = target;
+  const [seededFor, setSeededFor] = useState<LaunchTarget>(seedTarget);
   const confirm = useConfirm();
 
   const [thread, setThread] = useState<GitHubIssueThreadResult | null>(null);
@@ -79,6 +96,9 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
 
   const [prompt, setPrompt] = useState("");
   const [promptDirty, setPromptDirty] = useState(false);
+  // The last seed: `@` mentions the app wrote (an issue's author, a quoted
+  // comment) are not file references.
+  const [seedText, setSeedText] = useState("");
   const [references, setReferences] = useState<TaskReference[]>([]);
 
   // This modal now has a Type picker (`TaskTypePicker`, mirroring the New
@@ -95,6 +115,10 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // the same Select Projects control New Task uses. No auto-select here: the
   // issue's repo is the only correct starting point.
   const { repos, setRepos, multiRepo, refDirty } = useProjectSelection({ enabled: open });
+  // References picked while two or more projects were selected keep their
+  // workspace-prefixed paths after a project is removed, so they are
+  // remembered for this open; one added afterwards is a single-project one.
+  const [multiPicks, setMultiPicks] = useState<MultiProjectPicks>(NO_MULTI_PROJECT_PICKS);
 
   // The branch-name field derives live from the current title + taskType
   // (same `issueTaskTitle` the submit path uses), so it shows e.g.
@@ -156,6 +180,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // pipeline") — on every open AND on a context change.
   useEffect(() => {
     setPromptDirty(false);
+    setMultiPicks(NO_MULTI_PROJECT_PICKS);
     setSubmitError(null);
     setThread(null);
     setThreadError(null);
@@ -166,6 +191,8 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     // A fresh seed carries no base ref, so `refDirty` starts false.
     setRepos(context?.path ? [{ path: context.path, root: null }] : []);
     launch.setPipelineId(null);
+    setTarget("new");
+    existing.reset();
     if (!open || !context) return;
     setThreadLoading(true);
     let cancelled = false;
@@ -189,9 +216,14 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   // "don't clobber what you typed" rule.
   useEffect(() => {
     if (!thread || promptDirty) return;
-    setPrompt(buildIssueTaskPrompt({ ...thread, snapshotAttached: true }).prompt);
+    const seeded = toExisting && context
+      ? buildIssueTaskPrompt({ ...thread, snapshotAttached: false }, { existingTaskRepoPath: context.path }).prompt
+      : buildIssueTaskPrompt({ ...thread, snapshotAttached: true }).prompt;
+    setPrompt(seeded);
+    setSeedText(seeded);
+    setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thread, promptDirty]);
+  }, [thread, promptDirty, toExisting]);
 
   // Seed (and re-seed) the Type picker from the fetched thread's labels, but
   // only while the user hasn't picked one themselves — same "don't clobber
@@ -235,12 +267,24 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
   });
-  const canSubmit = !!context && !!thread && !submitting && gate.canRun;
+  useEffect(() => {
+    setMultiPicks((prev) => {
+      const kept = pruneMultiProjectPicks(prev, prompt, references);
+      return multiRepo ? addMultiProjectPicks(kept, prompt, references) : kept;
+    });
+  }, [multiRepo, prompt, references]);
+  const sourceMultiRepo = multiRepo || keepsMultiProjectPicks(multiPicks, prompt, seedText, references);
+  const sendBlockedReason = !prompt.trim()
+    ? "Write a prompt"
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length, { seed: seedText, sourceMultiRepo });
+  const canSubmit = !!context && !!thread && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the thread has loaded:
   // while it loads (the prompt is still empty) or after a failed fetch the footer must not ask
   // for a prompt the user cannot type yet.
   const formShown = !loading && !error && !!context && !!thread;
-  const footerReason = formShown ? gate.runBlockedReason : loading ? "Loading the issue…" : null;
+  const footerReason = formShown
+    ? (toExisting ? sendBlockedReason : gate.runBlockedReason)
+    : loading ? "Loading the issue…" : null;
 
   // Anything the user changed since the dialog opened: the prompt, attached
   // references, the Type picker, a worktree option, a base ref picked in the
@@ -255,7 +299,8 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     refDirty ||
     wt.branchDirty ||
     repos.length > 1 ||
-    launch.pipelineId !== null;
+    launch.pipelineId !== null ||
+    existing.taskId !== null;
 
   /** "Manage pipelines…" / "Manage agents…": confirm before discarding a dirty
    *  draft, then close this dialog (the inner one) so the Git dialog beneath can
@@ -285,6 +330,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
 
   const submitNow = async () => {
     if (!context || !thread || !canSubmit) return;
+    if (toExisting) return sendToExisting();
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -325,6 +371,21 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
       });
       launch.rememberPicks();
       onCreated?.(created);
+      onClose();
+    } catch (e) {
+      setSubmitError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const sendToExisting = async () => {
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const sentTo = await existing.sendConfirmed(appendReferences(prompt.trim(), references), confirm);
+      if (sentTo === null) return;
+      onSent?.(sentTo);
       onClose();
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));
@@ -390,6 +451,12 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
             // own; one column with one scroll below it. The footer sits outside.
             <div className="md:grid md:h-full md:min-h-0 md:grid-cols-[minmax(0,1fr)_22rem]">
               <div className="space-y-4 px-5 py-4 md:min-h-0 md:overflow-y-auto">
+                {toExisting ? (
+                  <Notice tone="info" icon={<Info className="size-3.5" />}>
+                    Sent as a message to the task you pick. The issue and as much of its thread as fits are in the
+                    prompt; a message carries no snapshot file.
+                  </Notice>
+                ) : (
                 <Notice tone="info" icon={<Info className="size-3.5" />}>
                   <p>
                     {wt.effectiveIsolate
@@ -414,6 +481,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                     </p>
                   )}
                 </Notice>
+                )}
 
                 {thread.commentsError && (
                   <Notice tone="warning" icon={<AlertTriangle className="size-3.5" />}>
@@ -424,21 +492,28 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   </Notice>
                 )}
 
-                <TaskTypePicker
-                  value={taskType}
-                  onChange={(t) => { setTaskType(t); setTypeDirty(true); }}
-                />
+                {!toExisting && (
+                  <TaskTypePicker
+                    value={taskType}
+                    onChange={(t) => { setTaskType(t); setTypeDirty(true); }}
+                  />
+                )}
+
+                {promptDirty && seededFor !== seedTarget && (
+                  <StalePromptNotice onRewrite={() => setPromptDirty(false)} disabled={submitting} />
+                )}
 
                 <PromptComposer
                   value={prompt}
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
-                  agent={launch.effectiveAgent}
+                  agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
+                  capabilities={destinationCapabilities}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}
                   fileScope={fileScope}
-                  fileScopes={fileScopes}
+                  fileScopes={toExisting ? null : fileScopes}
                   dictation={dictation}
                   startingFolder={context.path}
                   rows={12}
@@ -453,6 +528,12 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
               </div>
 
               <div className="space-y-3 border-t border-border bg-muted/20 px-5 py-4 md:min-h-0 md:overflow-y-auto md:border-l md:border-t-0">
+                <LaunchTargetSwitch value={target} onChange={setTarget} disabled={submitting} />
+
+                {toExisting ? (
+                  <ExistingTaskPicker state={existing} projectPath={context.path} disabled={submitting} />
+                ) : (
+                <>
                 <WorkspaceSection
                   surface="dialog"
                   state={wt}
@@ -472,6 +553,8 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   onManageProfiles={onManageAgents ? () => { void leaveForPage("Settings → Agents", onManageAgents); } : undefined}
                   disabled={submitting}
                 />
+                </>
+                )}
               </div>
             </div>
           )}
@@ -482,7 +565,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
             reason={footerReason}
             error={submitError}
             cancel={{ label: "Cancel", onClick: onClose, disabled: submitting, testId: "launch-cancel" }}
-            primary={{ label: "Run task", onClick: () => void submit(), disabled: !canSubmit, testId: "issue-task-submit", busy: submitting }}
+            primary={{ label: toExisting ? "Send to task" : "Run task", onClick: () => void submit(), disabled: !canSubmit, testId: "issue-task-submit", busy: submitting }}
           />
         </DialogFooter>
       </div>

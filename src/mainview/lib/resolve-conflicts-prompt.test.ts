@@ -123,3 +123,23 @@ test("null title drops the dash/quotes clause but keeps the rest of the template
   expect(prompt).toContain("Commit the merge locally");
   expect(prompt).toContain("references PR #42");
 });
+
+test("an existing task off the head branch merges in a separate worktree", () => {
+  const p = buildResolveConflictsPrompt(input({ existingTask: { onHeadBranch: false, repoPath: "/src/w" } }));
+  expect(p).toContain("its local clone is `/src/w`");
+  expect(p).toContain("git worktree add --detach <new directory> 'origin/");
+  expect(p).not.toContain("You're already on the PR's head branch");
+});
+
+test("an existing task on the head branch fast-forwards before merging", () => {
+  const p = buildResolveConflictsPrompt(input({ existingTask: { onHeadBranch: true, repoPath: "/src/w" } }));
+  expect(p).toContain("git merge --ff-only 'origin/");
+  expect(p).toContain("stop and say so");
+  expect(p).toContain("never stash, reset or discard it");
+  // Uncommitted edits keep the checkout untouched: the merge goes elsewhere.
+  expect(p).toContain("git status --porcelain");
+  expect(p).toContain("git branch --show-current");
+  expect(p).toContain("git log 'origin/feature/resize..HEAD'");
+  expect(p).toContain("do the merge in a separate worktree instead");
+  expect(p).toContain("rather than clearing it away");
+});

@@ -326,4 +326,85 @@ test.describe("Review and Reply with Agetor", () => {
     await dlg.getByTestId("launch-cancel").click();
     await expect(dlg).toBeHidden();
   });
+
+  test("Send to an existing task: the review prompt goes to a task that already ran, as a message", async ({ page, backend }) => {
+    test.setTimeout(90_000);
+    const headers = { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" };
+    const title = "e2e existing task for a review";
+    const created = await fetch(`${backend.apiBase}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title, prompt: "warm up", agent: "claude-code", workdir: projectDir, isolation: "none" }),
+    });
+    expect(created.ok).toBeTruthy();
+    const taskId = ((await created.json()) as { id: string }).id;
+    createdTaskIds.push(taskId);
+    const started = await fetch(`${backend.apiBase}/tasks/${taskId}/start`, { method: "POST", headers });
+    expect(started.ok).toBeTruthy();
+    await expect(async () => {
+      const res = await fetch(`${backend.apiBase}/tasks/${taskId}`, { headers });
+      const row = (await res.json()) as { hasOpenableRun: boolean; column: string };
+      expect(row.hasOpenableRun).toBe(true);
+      expect(row.column).not.toBe("running");
+    }).toPass({ timeout: CONVERGE_TIMEOUT });
+
+    // A multi-project task that includes this project is listed as one of its tasks.
+    const otherRepo = await initRepo();
+    const multiTitle = "e2e multi-project task";
+    const multiCreated = await fetch(`${backend.apiBase}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: multiTitle,
+        prompt: "p",
+        agent: "claude-code",
+        isolation: "worktree",
+        repositories: [{ path: projectDir }, { path: otherRepo }],
+      }),
+    });
+    expect(multiCreated.ok).toBeTruthy();
+    const multiId = ((await multiCreated.json()) as { id: string }).id;
+    createdTaskIds.push(multiId);
+
+    await gotoApp(page, backend.bootBase);
+    const gitDialog = await openPullDetail(page);
+    await gitDialog.getByTestId("pull-review-with-agent").click();
+    const dlg = page.getByTestId("pull-agent-dialog");
+    await expect(dlg).toBeVisible();
+
+    await dlg.getByTestId("launch-target-existing").click();
+    await expect(dlg.getByTestId("launch-section-agent")).toBeHidden();
+    const submit = dlg.getByTestId("pull-agent-submit");
+    await expect(submit).toHaveText(/Send to task/);
+    await expect(submit).toBeDisabled();
+
+    await dlg.getByTestId("existing-task-picker").click();
+    const multiOption = page.locator(`[data-testid="existing-task-picker-option"][data-value="${multiId}"]`);
+    await expect(multiOption).toBeVisible();
+    await expect(multiOption).toContainText("2 projects");
+    await page.locator(`[data-testid="existing-task-picker-option"][data-value="${taskId}"]`).click();
+    await expect(dlg.getByTestId("existing-task-route")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+
+    // The seed no longer claims a fresh checkout: the task's directory holds its own work.
+    const promptTextarea = dlg.getByTestId("prompt-textarea");
+    await expect(async () => {
+      const value = await promptTextarea.inputValue();
+      expect(value).toContain("new to this conversation");
+      expect(value).toContain(`git diff 'origin/${BASE_BRANCH}...origin/${HEAD_BRANCH}'`);
+      expect(value).not.toContain("fresh checkout");
+    }).toPass({ timeout: CONVERGE_TIMEOUT });
+
+    await expect(submit).toBeEnabled({ timeout: CONVERGE_TIMEOUT });
+    await submit.click();
+    await expect(dlg).toBeHidden({ timeout: CONVERGE_TIMEOUT });
+    await expect(gitDialog.getByTestId("pull-agent-started")).toContainText("Sent to the task");
+
+    // The message landed on that task; no new task was created.
+    await expect(async () => {
+      const res = await fetch(`${backend.apiBase}/tasks/${taskId}/messages/history?limit=200`, { headers });
+      const { messages } = (await res.json()) as { messages: { taskId: string; text: string }[] };
+      expect(messages.some((m) => m.taskId === taskId && m.text.includes("Do a thorough code review"))).toBe(true);
+    }).toPass({ timeout: CONVERGE_TIMEOUT });
+    await rm(otherRepo, { recursive: true, force: true });
+  });
 });

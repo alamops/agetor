@@ -210,3 +210,86 @@ describe("address-reviews prompt", () => {
     }
   });
 });
+
+describe("buildPullAgentPrompt for an existing task", () => {
+  const base: PullAgentPull = {
+    provider: "github",
+    repo: "acme/w",
+    number: 42,
+    title: "Add resizing",
+    url: null,
+    headRef: "feature/resize",
+    baseRef: "main",
+    headSha: "abc1234",
+    crossRepo: false,
+    headRepo: "acme/w",
+  };
+
+  test("a new task's prompt is unchanged without existingTask", () => {
+    expect(buildPullAgentPrompt({ purpose: "review", pull: base, post: false, existingTask: null }))
+      .toBe(buildPullAgentPrompt({ purpose: "review", pull: base, post: false }));
+  });
+
+  test("a review reads the fetched head without checking it out", () => {
+    const p = buildPullAgentPrompt({ purpose: "review", pull: base, post: false, existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
+    expect(p).toContain("its local clone is `/src/w`");
+    expect(p).toContain("never stash, reset or discard it");
+    expect(p).toContain("git diff 'origin/main...origin/feature/resize'");
+    expect(p).not.toContain("fresh checkout");
+    expect(p).not.toContain("this task is only the review");
+  });
+
+  test("a code change goes in a separate worktree", () => {
+    const p = buildPullAgentPrompt({ purpose: "fix-checks", pull: base, post: true, failedChecks: [], existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
+    expect(p).toContain("git worktree add --detach <new directory> 'origin/feature/resize'");
+    expect(p).toContain("HEAD:'feature/resize'");
+  });
+
+  test("a fork reads FETCH_HEAD after fetching the base first", () => {
+    const fork = { ...base, crossRepo: true, headRepo: "someone/w" };
+    const p = buildPullAgentPrompt({ purpose: "review", pull: fork, post: false, existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
+    expect(p).toContain("run `git fetch origin 'main'`, then fetch the PR's head with `git fetch origin pull/42/head`");
+    expect(p).toContain("git rev-parse FETCH_HEAD");
+    expect(p).toContain("git diff 'origin/main'...<head commit>");
+  });
+
+  test("a task already on the head branch fast-forwards it, keeping its own work out", () => {
+    const p = buildPullAgentPrompt({ purpose: "address-reviews", pull: base, post: true, threads: [], existingTask: { onHeadBranch: true, repoPath: "/src/w" } });
+    expect(p).toContain("Your working directory is on the PR's head branch `feature/resize`");
+    expect(p).toContain("git merge --ff-only 'origin/feature/resize'");
+    expect(p).toContain("never stash, reset or discard it");
+    // Uncommitted edits or commits the PR doesn't have never ride along on a push.
+    expect(p).toContain("git log 'origin/feature/resize..HEAD'");
+    expect(p).toContain("git status --porcelain");
+    expect(p).toContain("git branch --show-current");
+    expect(p).toContain("make your changes in a separate worktree instead");
+    expect(p).toContain("stop and say so rather than clearing it away");
+  });
+
+  test("refs from the provider are quoted wherever they go into a command", () => {
+    const nasty = { ...base, headRef: "x;touch${IFS}pwned", baseRef: "main`id`" };
+    for (const existingTask of [{ onHeadBranch: true, repoPath: "/src/w" }, { onHeadBranch: false, repoPath: "/src/w" }]) {
+      for (const purpose of ["review", "fix-checks"] as const) {
+        const p = buildPullAgentPrompt({ purpose, pull: nasty, post: false, failedChecks: [], existingTask });
+        // A single-quoted span may hold a backtick; match it as a whole.
+        const commands = [...p.matchAll(/`(git (?:'[^']*'|[^`'])*)`/g)].map((m) => m[1]!);
+        expect(commands.length).toBeGreaterThan(0);
+        // The refs do reach commands, so the check below has something to check.
+        expect(commands.some((c) => c.includes("x;touch${IFS}pwned"))).toBe(true);
+        if (purpose === "review") expect(commands.some((c) => c.includes("'origin/main`id`"))).toBe(true);
+        for (const cmd of commands) {
+          // Outside single quotes, no shell metacharacter from a ref is left.
+          const unquoted = cmd.replace(/'[^']*'/g, "");
+          expect(unquoted).not.toMatch(/[;$`]/);
+        }
+      }
+    }
+  });
+
+  test("a review on the head branch reads the remote head, never local commits", () => {
+    const p = buildPullAgentPrompt({ purpose: "review", pull: base, post: false, existingTask: { onHeadBranch: true, repoPath: "/src/w" } });
+    expect(p).toContain("git diff 'origin/main...origin/feature/resize'");
+    expect(p).not.toContain("git merge --ff-only");
+    expect(p).not.toContain("...HEAD");
+  });
+});

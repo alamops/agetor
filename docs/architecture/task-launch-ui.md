@@ -16,6 +16,8 @@ One component and style pattern for every surface that starts a task, so they ca
 | Settings → Agents form | `kanban/AgentProfileFormDialog.tsx` | `layout="flat"` with `hideProfilePicker` |
 | RunPanel send box | `kanban/RunPanel.tsx` (dock) | composer, toolbar with the actions and Send at its end |
 
+The three Git launch dialogs also offer **Send to: Existing task**, which swaps the Workspace and agent sections for a task picker and sends the prompt as a message ([pr-reviews-and-comments.md](pr-reviews-and-comments.md#send-to-an-existing-task)).
+
 ### Section and field order
 
 Panel: **Type**, **Title**, **Prompt** (its label, then the full-width **MCP · Skills · Plugins · Prompts** picker, then the text box; + Files / Folders), then the collapsible **Workspace** and **Agent** sections, then the footer. The launch surfaces (panel and both Git dialogs) render the composer with `extensionPickerVariant="launch"`: the picker spans the prompt's width and has no Agents group (an agent is picked in the Agent section). RunPanel's send box keeps the compact `toolbar` variant, Agents included. The dialogs put Type and Prompt in the left column and the two sections in a fixed 22 rem right column; each column scrolls on its own, the footer never scrolls.
