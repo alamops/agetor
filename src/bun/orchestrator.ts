@@ -2524,6 +2524,11 @@ async function raceSpawnBudget<T>(
  */
 const startingTaskIds = new Set<string>();
 
+/** Test-only: whether `runId` is registered in the active-run map. */
+export function __isRunActiveForTest(runId: string): boolean {
+  return active.has(runId);
+}
+
 /**
  * How many agent runs this process is driving right now: registered runs
  * (`active`) plus spawns that have claimed a task but not yet registered

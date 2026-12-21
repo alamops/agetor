@@ -13,8 +13,8 @@ import type { Run, Task } from "../shared/types.ts";
 
 const FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER = "__agetor_fake_claude_limit_clean__";
 const FAKE_CLAUDE_API_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_api_limit__";
-/** The fake says everything within 10 ms of its launch on an idle machine; a loaded CI runner has taken more than 60. */
-const SLOW_READ_MS = 150;
+/** The fake says everything within 10 ms of its launch. */
+const SLOW_READ_MS = 60;
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-early-outcome-"));
 const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_DRIVER", "AGETOR_CODEX_BIN", "AGETOR_FAKE_CLAUDE_SESSION_DIED"] as const;
@@ -89,18 +89,19 @@ function slowReadsFrom(taskId: string, meanwhile?: (runId: string) => Promise<vo
   const rpc = dbRpc.getDbRpc();
   const real = rpc.call.bind(rpc);
   let slow = false;
-  let registeredBefore = 0;
+  // Once the run is registered, nothing later counts as said before it.
+  let registered = false;
   const early = new Set<string>();
   const prevTap = orch.__setChunkHandlerTapForTest((_runId, tapped) => {
     if (tapped !== taskId || slow) return;
     slow = true;
-    registeredBefore = orch.activeRunCount();
   });
   const spy = spyOn(rpc, "call").mockImplementation((async (module: string, method: string, args: unknown[]) => {
     if (slow && module === "tasks" && method === "get" && args[0] === taskId) {
       await Bun.sleep(SLOW_READ_MS);
       const run = db.runs.listForTask(taskId)[0];
-      if (run && orch.activeRunCount() === registeredBefore) for (const e of db.runs.events(run.id)) early.add(e.data);
+      if (run && orch.__isRunActiveForTest(run.id)) registered = true;
+      if (run && !registered) for (const e of db.runs.events(run.id)) early.add(e.data);
       if (run && meanwhile && [...early].some((d) => d.startsWith("harness-limit: "))) {
         const once = meanwhile;
         meanwhile = undefined;
