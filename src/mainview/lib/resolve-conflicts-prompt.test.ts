@@ -138,6 +138,7 @@ test("an existing task on the head branch fast-forwards before merging", () => {
   expect(p).toContain("never stash, reset or discard it");
   // Uncommitted edits keep the checkout untouched: the merge goes elsewhere.
   expect(p).toContain("git status --porcelain");
+  expect(p).toContain("git branch --show-current");
   expect(p).toContain("git log 'origin/feature/resize..HEAD'");
   expect(p).toContain("do the merge in a separate worktree instead");
   expect(p).toContain("rather than clearing it away");

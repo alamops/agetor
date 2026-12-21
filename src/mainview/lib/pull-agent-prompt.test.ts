@@ -261,6 +261,7 @@ describe("buildPullAgentPrompt for an existing task", () => {
     // Uncommitted edits or commits the PR doesn't have never ride along on a push.
     expect(p).toContain("git log 'origin/feature/resize..HEAD'");
     expect(p).toContain("git status --porcelain");
+    expect(p).toContain("git branch --show-current");
     expect(p).toContain("make your changes in a separate worktree instead");
     expect(p).toContain("stop and say so rather than clearing it away");
   });
