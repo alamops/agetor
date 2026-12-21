@@ -664,7 +664,10 @@ describe("endVerified alone (M13) and the Windows kill (S32)", () => {
   });
 
   test("Windows: more processes than one command line holds are split, each still checked, the root first (N25)", async () => {
-    const many = [W(100, 1), ...Array.from({ length: 250 }, (_, i) => W(1000 + i, 100))];
+    // The walk never ends the test runner itself (`process.pid`), and on Windows it can fall inside 1000-1249.
+    const kids: number[] = [];
+    for (let pid = 1000; kids.length < 250; pid++) if (pid !== process.pid) kids.push(pid);
+    const many = [W(100, 1), ...kids.map((pid) => W(pid, 100))];
     const w = fakeWindows(many);
     await onWindows(() => endVerified(AGENT, windowsOpts(windowsProcessTable(w.run))));
     expect(w.kills.length).toBeGreaterThan(1);

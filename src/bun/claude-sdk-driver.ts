@@ -84,7 +84,7 @@ import {
 } from "./claude-cards.ts";
 import { listAllForTask as listQueuedInputs, markDelivered, moveToTray, requeue, revokeDelivery, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
-import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, type ClaudeSignInStatus } from "../shared/types.ts";
+import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, isReconnectingStatusText, type ClaudeSignInStatus } from "../shared/types.ts";
 
 // -- hooks the orchestrator lends ------------------------------------------------------------------------------------
 
@@ -283,6 +283,29 @@ interface HostCardInfo {
 }
 
 const sessions = new Map<string, SdkSession>(); // taskId -> the session of the task's current host
+/** Serializes async attach calls per task so two `SdkSession`s never connect to the same host. */
+const taskSessionLocks = new Map<string, Promise<unknown>>();
+
+function withTaskSessionLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = taskSessionLocks.get(taskId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  taskSessionLocks.set(taskId, next);
+  const cleanup = (): void => {
+    if (taskSessionLocks.get(taskId) === next) taskSessionLocks.delete(taskId);
+  };
+  next.then(cleanup, cleanup);
+  return next;
+}
+
+/** A connection must stay up this long before emitting "reconnected". */
+const RECONNECT_STABLE_NOTICE_MS = 2_000;
+/**
+ * A "reconnecting" notice issued but not seen sent within this long is taken as lost (its append failed), so it no
+ * longer holds back the next one.
+ */
+const RECONNECT_NOTICE_LOST_MS = 10_000;
+const RECONNECTING_STATUS_TEXT = "reconnecting to the agent host";
+const RECONNECTED_STATUS_TEXT = "reconnected to the agent host";
 
 /**
  * Boot (N5): every run of a task is added to its session before the first replay starts, or a record could be
@@ -516,6 +539,20 @@ export class SdkSession {
   private sweepRetryMs = SWEEP_RETRY_MS;
   /** Disposed by `stopSdkTask`: a stopped run whose messages could not be put away yet is still settled by this session. */
   private settleAfterDispose = false;
+  /** Runs with an active "reconnecting" notice waiting for a "reconnected" recovery line. */
+  private reconnectingRuns = new Set<string>();
+  /**
+   * The run panel's reconnect banner follows the run's latest event (`runIsReconnecting`), so the driver mirrors it
+   * from the events in the order they are sent (`noteRunEvent`): a run is in `reconnectBannerUp` while its last sent
+   * event is a reconnecting notice. `reconnectNoticesUnsent` counts the notices issued but not sent yet, with the time
+   * of the last one. A disconnect issues a notice only when neither holds, so connection flaps add one line, and an
+   * event that takes the banner down during an outage puts it back (one notice, after that event).
+   */
+  private reconnectBannerUp = new Set<string>();
+  private reconnectNoticesUnsent = new Map<string, { count: number; lastAt: number }>();
+  /** The host connection is down (a disconnect, or a host not reached yet) and not yet back. */
+  private hostDown = false;
+  private reconnectedTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(init: SessionInit) {
     this.taskId = init.taskId;
@@ -669,6 +706,68 @@ export class SdkSession {
     return this.chain;
   }
 
+  /**
+   * Record that a "reconnecting" status line was issued for `runId` by the caller (the host is not reached yet), so
+   * recovery clears the banner. Call it before the line is issued.
+   */
+  markReconnecting(runId: string): void {
+    this.hostDown = true;
+    this.reconnectingRuns.add(runId);
+    this.noteNoticeIssued(runId);
+  }
+
+  private noteNoticeIssued(runId: string): void {
+    const unsent = this.reconnectNoticesUnsent.get(runId);
+    this.reconnectNoticesUnsent.set(runId, { count: (unsent?.count ?? 0) + 1, lastAt: Date.now() });
+  }
+
+  /** Whether the run's banner is up, or about to be: a new notice would only repeat it. */
+  private reconnectNoticeShowing(runId: string): boolean {
+    if (this.reconnectBannerUp.has(runId)) return true;
+    const unsent = this.reconnectNoticesUnsent.get(runId);
+    return !!unsent && unsent.count > 0 && Date.now() - unsent.lastAt < RECONNECT_NOTICE_LOST_MS;
+  }
+
+  /** Issue a "reconnecting" notice for `run`, unless its banner is already up or about to be. */
+  private issueReconnectNotice(run: RunEntry): void {
+    if (run.settled || this.reconnectNoticeShowing(run.runId)) return;
+    this.reconnectingRuns.add(run.runId);
+    this.noteNoticeIssued(run.runId);
+    run.onChunk("status", RECONNECTING_STATUS_TEXT);
+  }
+
+  /**
+   * An event of `runId` was never sent (its append failed): a reconnecting notice among them no longer counts as
+   * pending, so the next disconnect issues a new one. Nothing is issued here, so a database that keeps refusing the
+   * line cannot make a loop of notices.
+   */
+  noteRunEventUnsent(runId: string, stream: string, data: string): void {
+    if (stream !== "status" || !isReconnectingStatusText(data)) return;
+    const unsent = this.reconnectNoticesUnsent.get(runId);
+    if (unsent && unsent.count > 1) unsent.count -= 1;
+    else this.reconnectNoticesUnsent.delete(runId);
+  }
+
+  /**
+   * An event of `runId` was sent to the run panel, whoever wrote it (called in the run's send order, from the core's
+   * `emit`). Keeps `reconnectBannerUp` equal to what the panel shows, and when an event takes the banner down while
+   * the host is still unreachable, issues a notice after it so the outage stays visible.
+   */
+  noteRunEvent(runId: string, stream: string, data: string): void {
+    if (stream === "status" && isReconnectingStatusText(data)) {
+      this.reconnectBannerUp.add(runId);
+      const unsent = this.reconnectNoticesUnsent.get(runId);
+      if (unsent && unsent.count > 1) unsent.count -= 1;
+      else this.reconnectNoticesUnsent.delete(runId);
+      return;
+    }
+    this.reconnectBannerUp.delete(runId);
+    if (stream === "status" && data === RECONNECTED_STATUS_TEXT) return;
+    if (!this.hostDown || this.disposed || this.ended) return;
+    const run = this.runs.find((r) => r.runId === runId);
+    if (run) this.issueReconnectNotice(run);
+  }
+
   /** Connect and start handling records (from record 1). */
   begin(): void {
     if (this.begun) return;
@@ -679,6 +778,21 @@ export class SdkSession {
     this.begun = true;
     this.unsubscribers.push(
       this.client.on("connected", (e) => {
+        this.hostDown = false;
+        if (this.reconnectedTimer) clearTimeout(this.reconnectedTimer);
+        if (this.reconnectingRuns.size > 0 && !this.disposed && !this.ended) {
+          this.reconnectedTimer = setTimeout(() => {
+            this.reconnectedTimer = null;
+            if (this.disposed || this.ended || !this.client.connected) return;
+            for (const run of this.runs) {
+              if (!run.settled && this.reconnectingRuns.has(run.runId)) {
+                run.onChunk("status", RECONNECTED_STATUS_TEXT);
+              }
+            }
+            this.reconnectingRuns.clear();
+          }, RECONNECT_STABLE_NOTICE_MS);
+          this.reconnectedTimer.unref?.();
+        }
         this.replayUntil = e.lastSeq;
         this.chain = this.chain.then(() => {
           if (e.lastSeq === 0) this.finishReplay();
@@ -691,8 +805,14 @@ export class SdkSession {
         });
       }),
       this.client.on("disconnected", () => {
+        if (this.reconnectedTimer) {
+          clearTimeout(this.reconnectedTimer);
+          this.reconnectedTimer = null;
+        }
+        this.hostDown = true;
         if (this.disposed || this.ended) return;
-        for (const run of this.runs) if (!run.settled) run.onChunk("status", "reconnecting to the agent host");
+        // A flap while the banner is still up (or its notice not sent yet) adds no line.
+        for (const run of this.runs) this.issueReconnectNotice(run);
       }),
       this.client.on("record", (r) => {
         this.chain = this.chain.then(() => this.take(r)).catch((e: unknown) => {
@@ -957,9 +1077,10 @@ export class SdkSession {
       reject = rej;
     });
     done.catch(() => {});
+    const onChunk = a.onChunk;
     const entry: RunEntry = {
       runId: a.runId,
-      onChunk: a.onChunk,
+      onChunk,
       msgIds: new Set([...(a.msgId ? [a.msgId] : []), ...(a.msgIds ?? [])]),
       firstMsg: a.continuation === true ? null : a.msgId ?? a.msgIds?.[0] ?? null,
       ownTurn: new Set(),
@@ -992,7 +1113,7 @@ export class SdkSession {
         })
         .catch((e: unknown) => console.warn(`[claude-sdk-driver] making a card failed:`, e));
     }
-    const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null };
+    const slot: TurnSlot = { onChunk, resolve: null, reject: null };
     this.guardSlot(entry, slot);
     entry.slot = slot;
     openTurnSlot(this.tailer, slot);
@@ -1706,6 +1827,9 @@ export class SdkSession {
     if (at >= 0) this.tailer.turnQueue.splice(at, 1);
     run.slot = null;
     this.runs.splice(this.runs.indexOf(run), 1);
+    this.reconnectingRuns.delete(run.runId);
+    this.reconnectBannerUp.delete(run.runId);
+    this.reconnectNoticesUnsent.delete(run.runId);
     this.settledRunIds.add(run.runId);
     run.resolve(code);
     await this.maybeCleanup();
@@ -1779,6 +1903,9 @@ export class SdkSession {
     run.slot = null;
     const i = this.runs.indexOf(run);
     if (i >= 0) this.runs.splice(i, 1);
+    this.reconnectingRuns.delete(run.runId);
+    this.reconnectBannerUp.delete(run.runId);
+    this.reconnectNoticesUnsent.delete(run.runId);
   }
 
   // -- the end of the agent ---------------------------------------------------------------------------------------------
@@ -1909,6 +2036,13 @@ export class SdkSession {
     this.idleSince = null;
     this.tasksNow = [];
     this.wakeupCount = 0;
+    if (this.reconnectedTimer) {
+      clearTimeout(this.reconnectedTimer);
+      this.reconnectedTimer = null;
+    }
+    this.reconnectingRuns.clear();
+    this.reconnectBannerUp.clear();
+    this.reconnectNoticesUnsent.clear();
     this.resolveExited();
     for (const cb of [...this.goneListeners]) {
       try {
@@ -2013,6 +2147,13 @@ export class SdkSession {
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
     this.client.close();
+    if (this.reconnectedTimer) {
+      clearTimeout(this.reconnectedTimer);
+      this.reconnectedTimer = null;
+    }
+    this.reconnectingRuns.clear();
+    this.reconnectBannerUp.clear();
+    this.reconnectNoticesUnsent.clear();
     if (this.fileWait) clearTimeout(this.fileWait);
     if (this.sweepRetry) clearTimeout(this.sweepRetry);
     this.sweepRetry = null;
@@ -2331,7 +2472,10 @@ async function spawnClaudeSdkLaunched(a: SdkSpawnArgs): Promise<SdkAgent> {
   sessions.set(a.taskId, session);
   const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.messageId, ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}) });
   flushPendingSettings(a.taskId, session);
-  if (launched.outcome === "unknown") a.onChunk("status", "the agent host is still starting — reconnecting");
+  if (launched.outcome === "unknown") {
+    session.markReconnecting(a.runId);
+    a.onChunk("status", "the agent host is still starting — reconnecting");
+  }
   return agent;
 }
 
@@ -2356,6 +2500,19 @@ export function sdkSendGate(taskId: string): "ok" | "stopping" | "reconnecting" 
 export function sdkSessionOpen(taskId: string): boolean {
   const s = sessions.get(taskId);
   return !!s && !s.ended && !s.disposed;
+}
+
+/**
+ * Every run event the core sends to the panel, whoever wrote it (a folded message's `user` line, a card answer, ...),
+ * so the driver's mirror of the reconnect banner follows what the panel shows (`SdkSession.noteRunEvent`).
+ */
+export function noteSdkRunEvent(taskId: string, runId: string, stream: string, data: string): void {
+  sessions.get(taskId)?.noteRunEvent(runId, stream, data);
+}
+
+/** A run event the core was asked to save and send never reached the panel (its append failed, or was a duplicate). */
+export function noteSdkRunEventUnsent(taskId: string, runId: string, stream: string, data: string): void {
+  sessions.get(taskId)?.noteRunEventUnsent(runId, stream, data);
 }
 
 /** The task's open run, if a live host serves one: where a message folds. */
@@ -2711,44 +2868,65 @@ export type SdkAttachResult =
  * The run is the caller's to register in `active` before `begin()` (so a settle finds it).
  */
 export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
-  const liveness = await hostLiveness(dataDir, a.hostId);
-  if (liveness.kind === "dead") {
-    const started = hostStarted(a.hostId);
-    if (started === "unreadable") return { kind: "unreadable", liveness };
-    if (!started) return { kind: "never-started", liveness };
-  }
-  let session = sessions.get(a.taskId);
-  if (!session || session.hostId !== a.hostId) {
-    session?.disposeWithoutStopping();
-    await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
-    session = new SdkSession({
-      taskId: a.taskId,
-      hostId: a.hostId,
-      harnessId: await harnessOfRun(a.runId, a.taskId),
-      cwd: a.cwd,
-      sessionId: a.sessionId,
-      readConfigDir: a.readConfigDir,
-      replay: true,
-      parkAt: 0,
-      seen: await seenFor(a.taskId),
+  return await withTaskSessionLock(a.taskId, async () => {
+    const liveness = await hostLiveness(dataDir, a.hostId);
+    if (liveness.kind === "dead") {
+      const started = hostStarted(a.hostId);
+      if (started === "unreadable") return { kind: "unreadable", liveness };
+      if (!started) return { kind: "never-started", liveness };
+    }
+    let session = sessions.get(a.taskId);
+    if (launching.has(a.taskId) || (session && session.hostId !== a.hostId && !session.ended && !session.disposed && session.currentRun())) {
+      return { kind: "unreadable", liveness };
+    }
+    if (!session || session.hostId !== a.hostId || session.disposed) {
+      await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
+      const candidate = new SdkSession({
+        taskId: a.taskId,
+        hostId: a.hostId,
+        harnessId: await harnessOfRun(a.runId, a.taskId),
+        cwd: a.cwd,
+        sessionId: a.sessionId,
+        readConfigDir: a.readConfigDir,
+        replay: true,
+        parkAt: 0,
+        seen: await seenFor(a.taskId),
+      });
+      await candidate.loadOwnMessageIds();
+      // Re-check after awaits so a concurrent spawn or attach never leaves two sessions fighting over one host
+      // or displaces a newer session serving a live run.
+      const existing = sessions.get(a.taskId);
+      if (launching.has(a.taskId) || (existing && existing.hostId !== a.hostId && !existing.ended && !existing.disposed && existing.currentRun())) {
+        candidate.disposeWithoutStopping();
+        return { kind: "unreadable", liveness };
+      }
+      if (existing && existing.hostId === a.hostId && !existing.disposed && !existing.ended) {
+        candidate.disposeWithoutStopping();
+        session = existing;
+      } else {
+        existing?.disposeWithoutStopping();
+        sessions.set(a.taskId, candidate);
+        session = candidate;
+      }
+    }
+    const { agent } = session.addRun({
+      runId: a.runId,
+      onChunk: a.onChunk,
+      msgId: null,
+      msgIds: a.msgIds,
+      bootReplay: true,
+      onOrphan: a.onOrphan,
+      ...(a.continuation ? { continuation: true } : {}),
+      ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}),
+      ...(a.openedAt !== undefined ? { openedAt: a.openedAt } : {}),
     });
-    await session.loadOwnMessageIds();
-    sessions.set(a.taskId, session);
-  }
-  const { agent } = session.addRun({
-    runId: a.runId,
-    onChunk: a.onChunk,
-    msgId: null,
-    msgIds: a.msgIds,
-    bootReplay: true,
-    onOrphan: a.onOrphan,
-    ...(a.continuation ? { continuation: true } : {}),
-    ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}),
-    ...(a.openedAt !== undefined ? { openedAt: a.openedAt } : {}),
+    if (liveness.kind === "dead") deadHostReplays.add(session);
+    if (liveness.kind === "unknown") {
+      session.markReconnecting(a.runId);
+      a.onChunk("status", "reconnecting to the agent host");
+    }
+    return { kind: "attached", agent, liveness };
   });
-  if (liveness.kind === "dead") deadHostReplays.add(session);
-  if (liveness.kind === "unknown") a.onChunk("status", "reconnecting to the agent host");
-  return { kind: "attached", agent, liveness };
 }
 
 export interface SdkIdleAttachArgs {
@@ -2765,34 +2943,51 @@ export interface SdkIdleAttachArgs {
  * has noted the task in `registeredRunTasks` so the tailer can open a continuation, and calls `begin()` on the result.
  */
 export async function attachIdleSdkHost(a: SdkIdleAttachArgs): Promise<{ begin: () => void; liveness: HostLiveness }> {
-  const liveness = await hostLiveness(dataDir, a.hostId);
-  let session = sessions.get(a.taskId);
-  // A host of the task that is not the one this core serves a running run on (a stale one the second boot pass found) never
-  // replaces that session: disposing it would strand the run on a connection nobody reads (S3).
-  if (session && session.hostId !== a.hostId && !session.ended && !session.disposed && session.currentRun()) {
-    return { begin: () => undefined, liveness };
-  }
-  if (!session || session.hostId !== a.hostId) {
-    session?.disposeWithoutStopping();
-    await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
-    const state = readHostState(dataDir, a.hostId);
-    session = new SdkSession({
-      taskId: a.taskId,
-      hostId: a.hostId,
-      harnessId: await harnessOfRun(state.kind === "ok" ? state.state.runId : null, a.taskId),
-      cwd: a.cwd,
-      sessionId: a.sessionId,
-      readConfigDir: a.readConfigDir,
-      replay: true,
-      parkAt: 0,
-      seen: await seenFor(a.taskId),
-    });
-    await session.loadOwnMessageIds();
-    sessions.set(a.taskId, session);
-  }
-  const s = session;
-  if (liveness.kind === "dead") deadHostReplays.add(s);
-  return { begin: () => s.begin(), liveness };
+  return await withTaskSessionLock(a.taskId, async () => {
+    const liveness = await hostLiveness(dataDir, a.hostId);
+    let session = sessions.get(a.taskId);
+    // A host of the task that is not the one this core serves a running run on (a stale one the second boot pass found) never
+    // replaces that session: disposing it would strand the run on a connection nobody reads (S3).
+    if (session && session.hostId !== a.hostId && !session.ended && !session.disposed && session.currentRun()) {
+      return { begin: () => undefined, liveness };
+    }
+    if (launching.has(a.taskId)) {
+      return { begin: () => undefined, liveness };
+    }
+    if (!session || session.hostId !== a.hostId || session.disposed) {
+      await rememberClaudeCwd(a.cwd); // the replay opens the transcript under the real path's folder
+      const state = readHostState(dataDir, a.hostId);
+      const candidate = new SdkSession({
+        taskId: a.taskId,
+        hostId: a.hostId,
+        harnessId: await harnessOfRun(state.kind === "ok" ? state.state.runId : null, a.taskId),
+        cwd: a.cwd,
+        sessionId: a.sessionId,
+        readConfigDir: a.readConfigDir,
+        replay: true,
+        parkAt: 0,
+        seen: await seenFor(a.taskId),
+      });
+      await candidate.loadOwnMessageIds();
+      // Re-check after awaits so a concurrent spawn or attach never leaves two sessions fighting over one host.
+      const existing = sessions.get(a.taskId);
+      if (launching.has(a.taskId) || (existing && existing.hostId !== a.hostId && !existing.ended && !existing.disposed && existing.currentRun())) {
+        candidate.disposeWithoutStopping();
+        return { begin: () => undefined, liveness };
+      }
+      if (existing && existing.hostId === a.hostId && !existing.disposed && !existing.ended) {
+        candidate.disposeWithoutStopping();
+        session = existing;
+      } else {
+        existing?.disposeWithoutStopping();
+        sessions.set(a.taskId, candidate);
+        session = candidate;
+      }
+    }
+    const s = session;
+    if (liveness.kind === "dead") deadHostReplays.add(s);
+    return { begin: () => s.begin(), liveness };
+  });
 }
 
 /** The replays of a dead host's log that boot waits for before the routes open (S5). */
