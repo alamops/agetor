@@ -37,7 +37,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("which tasks run without asking", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the pinned values", () => {
-    const yes = [["claude-code", "auto"], ["claude-code", "bypass"], ["claude-code", "acceptEdits"], ["codex", "auto"], ["cursor", "auto"], ["gemini", "auto"], ["fx", "yolo"], ["fx", "auto"], ["antigravity", "auto"], ["antigravity", "ask"], ["antigravity", "yolo"], ["opencode", "auto"], ["copilot", "auto"]];
+    const yes = [["claude-code", "auto"], ["claude-code", "bypass"], ["claude-code", "acceptEdits"], ["codex", "auto"], ["cursor", "auto"], ["gemini", "auto"], ["fx", "yolo"], ["fx", "auto"], ["antigravity", "auto"], ["antigravity", "ask"], ["antigravity", "yolo"], ["opencode", "auto"], ["copilot", "auto"], ["rovo", "ask"]];
     const no = [["claude-code", "plan"], ["claude-code", "ask"], ["codex", "ask"], ["cursor", "plan"], ["cursor", "ask"], ["gemini", "ask"], ["fx", "ask"], ["antigravity", "plan"], ["antigravity", "askAll"], ["opencode", "ask"], ["opencode", "plan"], ["copilot", "plan"], ["copilot", "ask"]];
     for (const [agent, mode] of yes) expect(runsWithoutAsking({ agent: agent!, mode }), `${agent}/${mode}`).toBe(true);
     for (const [agent, mode] of no) expect(runsWithoutAsking({ agent: agent!, mode }), `${agent}/${mode}`).toBe(false);
@@ -47,6 +47,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("which tasks run without asking", () => {
     expect(effectiveMode({ agent: "fx", mode: null })).toBe("yolo");
     expect(effectiveMode({ agent: "claude-code", mode: undefined })).toBe("auto");
     expect(runsWithoutAsking({ agent: "fx", mode: null })).toBe(true);
+    expect(runsWithoutAsking({ agent: "rovo", mode: null })).toBe(true);
     expect(runsWithoutAsking({ agent: "codex", mode: null })).toBe(true);
   });
 

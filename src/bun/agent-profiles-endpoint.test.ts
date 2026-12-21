@@ -250,6 +250,69 @@ test("POST /agent-profiles with duplicate skills normalizing under the cap → 2
   expect(created.skills).toEqual(["dup-a", "dup-b", "dup-c"]);
 });
 
+test("creating a Rovo profile rejects incompatible picks and accepts Ask or the default mode", async () => {
+  for (const invalid of [{ model: "other" }, { mode: "plan" }, { effort: "high" }, { fast: true }, { maxMode: true }]) {
+    const res = await call("/agent-profiles", {
+      method: "POST",
+      body: JSON.stringify({ name: "Research Bot", harness: "rovo", model: "auto", ...invalid }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining("Rovo CLI") });
+  }
+  for (const mode of ["ask", null]) {
+    const profile = await createProfile({ name: `Rovo ${mode}`, harness: "rovo", model: "auto", mode, effort: null });
+    expect(profile.mode).toBe(mode);
+  }
+});
+
+test("moving a profile to a Rovo alias replaces incompatible picks and preserves instructions", async () => {
+  const alias = await call("/harnesses", {
+    method: "POST",
+    body: JSON.stringify({ id: "team-rovo", kind: "rovo", label: "Team Rovo" }),
+  });
+  expect(alias.status).toBe(200);
+  const profile = await createProfile({ mode: "plan", speed: "fast", maxMode: true });
+  const res = await call(`/agent-profiles/${profile.id}`, {
+    method: "PATCH", body: JSON.stringify({ harness: "team-rovo" }),
+  });
+  expect(res.status).toBe(200);
+  const defaults = { model: "auto", mode: "ask", effort: null, speed: "off", maxMode: false };
+  expect(await res.json()).toMatchObject({
+    harness: "team-rovo", ...defaults,
+    instructions: profile.instructions, skills: profile.skills,
+  });
+  const task = await createTask({ agentProfileId: profile.id });
+  expect(task).toMatchObject({ agent: "team-rovo", ...defaults });
+});
+
+test("a profile edit with an explicit incompatible Rovo pick leaves the source intact", async () => {
+  const profile = await createProfile();
+  for (const invalid of [{ model: "other" }, { mode: "plan" }, { effort: "high" }, { speed: "fast" }, { maxMode: true }]) {
+    const res = await call(`/agent-profiles/${profile.id}`, {
+      method: "PATCH", body: JSON.stringify({ harness: "rovo", ...invalid }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining("Rovo CLI") });
+  }
+  expect(await (await call(`/agent-profiles/${profile.id}`)).json()).toMatchObject({
+    harness: profile.harness, model: profile.model, mode: profile.mode,
+  });
+});
+
+test("moving between Rovo aliases preserves the default mode and rejects an incompatible later edit", async () => {
+  const profile = await createProfile({ harness: "rovo", model: "auto", mode: null, effort: null });
+  const alias = await call("/harnesses", {
+    method: "POST",
+    body: JSON.stringify({ id: "rovo-work", kind: "rovo", label: "Work" }),
+  });
+  expect(alias.status).toBe(200);
+  const edit = (body: Record<string, unknown>) => call(`/agent-profiles/${profile.id}`, {
+    method: "PATCH", body: JSON.stringify(body),
+  });
+  expect(await (await edit({ harness: "rovo-work" })).json()).toMatchObject({ harness: "rovo-work", mode: null });
+  expect((await edit({ mode: "yolo" })).status).toBe(400);
+});
+
 test("PATCH /agent-profiles/:id with a non-string skills entry → 400", async () => {
   const profile = await createProfile();
   const res = await call(`/agent-profiles/${profile.id}`, {

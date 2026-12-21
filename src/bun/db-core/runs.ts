@@ -19,6 +19,7 @@ export type RunRow = {
   // first NDJSON line that carries a `sessionID` and replayed via `-s`.
   opencode_session_id: string | null;
   copilot_session_id: string | null;
+  rovo_session_id: string | null;
   origin: string | null;
   // Migration 100: the host process that serves the run, and whether the run
   // waits for a folder-trust answer. Absent on a row read from a database that
@@ -47,6 +48,7 @@ export const SESSION_ID_COLUMNS = [
   "fx_session_id",
   "opencode_session_id",
   "copilot_session_id",
+  "rovo_session_id",
 ] as const;
 
 export type SessionIdColumn = (typeof SESSION_ID_COLUMNS)[number];
@@ -189,6 +191,7 @@ export const toRun = (r: RunRow): Run & RunHostFields => ({
   antigravitySessionId: r.antigravity_session_id,
   opencodeSessionId: r.opencode_session_id,
   copilotSessionId: r.copilot_session_id,
+  rovoSessionId: r.rovo_session_id,
   origin: (r.origin as Run["origin"]) ?? null,
   hostId: r.host_id ?? null,
   awaitingTrust: (r.awaiting_trust ?? 0) === 1,
@@ -248,9 +251,9 @@ export function makeRuns(conn: Database) {
       const hostId = r.hostId ?? null;
       const awaitingTrust = r.awaitingTrust === true;
       conn.run(
-        `INSERT INTO runs (id, task_id, agent, status, started_at, ended_at, exit_code, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, origin, host_id, awaiting_trust)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [r.id, r.taskId, r.agent, r.status, r.startedAt, r.endedAt, r.exitCode, r.tmuxSession, r.claudeSessionId, r.codexSessionId, r.cursorSessionId, r.geminiSessionId, r.fxSessionId ?? null, r.antigravitySessionId ?? null, r.opencodeSessionId ?? null, r.copilotSessionId ?? null, r.origin ?? null, hostId, awaitingTrust ? 1 : 0],
+        `INSERT INTO runs (id, task_id, agent, status, started_at, ended_at, exit_code, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, rovo_session_id, origin, host_id, awaiting_trust)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [r.id, r.taskId, r.agent, r.status, r.startedAt, r.endedAt, r.exitCode, r.tmuxSession, r.claudeSessionId, r.codexSessionId, r.cursorSessionId, r.geminiSessionId, r.fxSessionId ?? null, r.antigravitySessionId ?? null, r.opencodeSessionId ?? null, r.copilotSessionId ?? null, r.rovoSessionId ?? null, r.origin ?? null, hostId, awaitingTrust ? 1 : 0],
       );
       return { ...r, origin: r.origin ?? null, hostId, awaitingTrust };
     },
@@ -318,8 +321,8 @@ export function makeRuns(conn: Database) {
       const current = toRun(row);
       const next: Run = { ...current, ...patch, id };
       conn.run(
-        `UPDATE runs SET status=?, ended_at=?, exit_code=?, claude_session_id=?, codex_session_id=?, cursor_session_id=?, gemini_session_id=?, fx_session_id=?, antigravity_session_id=?, opencode_session_id=?, copilot_session_id=? WHERE id=?`,
-        [next.status, next.endedAt, next.exitCode, next.claudeSessionId, next.codexSessionId, next.cursorSessionId, next.geminiSessionId, next.fxSessionId, next.antigravitySessionId ?? null, next.opencodeSessionId ?? null, next.copilotSessionId ?? null, id],
+        `UPDATE runs SET status=?, ended_at=?, exit_code=?, claude_session_id=?, codex_session_id=?, cursor_session_id=?, gemini_session_id=?, fx_session_id=?, antigravity_session_id=?, opencode_session_id=?, copilot_session_id=?, rovo_session_id=? WHERE id=?`,
+        [next.status, next.endedAt, next.exitCode, next.claudeSessionId, next.codexSessionId, next.cursorSessionId, next.geminiSessionId, next.fxSessionId, next.antigravitySessionId ?? null, next.opencodeSessionId ?? null, next.copilotSessionId ?? null, next.rovoSessionId ?? null, id],
       );
       return next;
     },

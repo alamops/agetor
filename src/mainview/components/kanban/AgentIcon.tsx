@@ -1,5 +1,6 @@
 import { Antigravity, ClaudeCode, Codex, Cursor, GeminiCLI, GithubCopilot, OpenCode, Vercel } from "@lobehub/icons";
 import type { ComponentType } from "react";
+import { BotMessageSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentKind } from "../../../shared/types.ts";
 
@@ -24,6 +25,8 @@ const ICONS: Record<AgentKind, ComponentType<IconProps>> = {
   // export IS the Mono component (it has no `.Mono` property), same as
   // Cursor and Vercel above.
   "copilot": GithubCopilot,
+  // The bundled brand set has no Rovo glyph.
+  "rovo": BotMessageSquare,
 };
 
 /**

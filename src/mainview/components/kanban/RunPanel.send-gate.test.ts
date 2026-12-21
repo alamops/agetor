@@ -11,7 +11,7 @@ describe("cardBlocksSend", () => {
   });
 
   test("every other kind is blocked while a card is open, and none is blocked without one", () => {
-    const others: AgentKind[] = ["codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"];
+    const others: AgentKind[] = ["codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode", "rovo"];
     for (const kind of others) {
       expect(cardBlocksSend(kind, 1)).toBe(true);
       expect(cardBlocksSend(kind, 0)).toBe(false);

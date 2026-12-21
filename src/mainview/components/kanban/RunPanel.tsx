@@ -10867,7 +10867,7 @@ function FxPermissionCard({
       ref={submitScope.ref}
       className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40"
       data-testid="permission-card"
-      data-harness={opencode ? "opencode" : antigravity ? "antigravity" : "fx"}
+      data-harness={req.harness ?? "fx"}
     >
       <div className="mb-2 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-primary">
@@ -10878,7 +10878,9 @@ function FxPermissionCard({
               : "OpenCode is requesting permission"
             : antigravity
               ? "Antigravity asks to do this"
-              : "Fx is requesting permission"}
+              : req.harness === "rovo"
+                ? "Rovo is requesting permission"
+                : "Fx is requesting permission"}
         </span>
         {/* The agetor mode (`auto`/`ask`) that caused this to surface as a
          *  card — `yolo` auto-allows and never reaches here, so an auto-mode

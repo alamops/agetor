@@ -50,7 +50,7 @@ import type { Subprocess } from "bun";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { HostClient, HostClientClosedError, HostGoneError, forEachLogFromAsync } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
-import type { AcpAutoReply, HostCommand, HostRecord, ProcId } from "./host/protocol.ts";
+import type { AcpAutoReply, HostCommand, HostLaunch, HostRecord, ProcId } from "./host/protocol.ts";
 import type { HostLivenessReason } from "./host/registry.ts";
 
 /** §3.1 rule 5: replay that makes no progress this long goes log-only. */
@@ -1072,7 +1072,7 @@ export interface AcpHostLaunchOptions {
   /** The first prompt: its `queued_inputs` id and text. */
   first: { msg: string; text: string };
   /** The launch policy for `session/request_permission` (P7) and the strings to redact from every inbound line. */
-  acp: { autoReply: AcpAutoReply; redact: string[] };
+  acp: NonNullable<HostLaunch["acp"]>;
   /** Test and special-build seams of `launchHost`. */
   hostOptions?: Pick<LaunchHostOptions, "hostCommand" | "hostCommandOptions" | "hostEnv" | "buildId" | "platform" | "launchWaitMs" | "pollMs" | "table" | "spawn">;
 }

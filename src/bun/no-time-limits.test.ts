@@ -99,6 +99,10 @@ function timersIn(file: string): Timer[] {
   return out;
 }
 
+test("Rovo waits for ACP setup and turn replies without arming a deadline", () => {
+  expect(timersIn("rovo-acp.ts")).toEqual([]);
+});
+
 describe("no clock of an hour or more on the host path", () => {
   test("no timer there is armed for an hour or longer, and no numeric constant of an hour or more is declared", () => {
     const longTimers: string[] = [];

@@ -249,6 +249,7 @@ export interface AgentModelMap {
   "fx": DiscoveredModel[];
   "opencode": DiscoveredModel[];
   "copilot": DiscoveredModel[];
+  "rovo": DiscoveredModel[];
 }
 
 /** Per-harness model id list from `GET /agent-models/harnesses` — one entry
@@ -375,7 +376,7 @@ export interface PendingFxPermission {
    *  surface as a card — `yolo` auto-allows and never reaches here. */
   mode: "auto" | "ask" | "plan" | (string & {});
   /** Which harness raised the card. Absent means fx. */
-  harness?: "fx" | "opencode" | "antigravity";
+  harness?: "fx" | "opencode" | "antigravity" | "rovo";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }

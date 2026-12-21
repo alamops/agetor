@@ -249,7 +249,7 @@ export interface FxPermissionRequest {
   mode: FxPermissionMode;
   /** Which harness raised the card. Absent means fx (every card that
    *  predates OpenCode). */
-  harness?: "fx" | "opencode" | "antigravity";
+  harness?: "fx" | "opencode" | "antigravity" | "rovo";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }
@@ -912,8 +912,8 @@ export function registerFxPermission(args: {
   options: FxPermissionOption[];
   /** The agetor mode the task runs in (Antigravity passes its own ids, e.g. `askAll`). */
   mode: FxPermissionMode;
-  /** Antigravity cards pass `"antigravity"`; absent means fx. */
-  harness?: "antigravity";
+  /** Absent means fx. */
+  harness?: "antigravity" | "rovo";
 }): { id: string; req: FxPermissionRequest; answer: Promise<FxPermissionAnswer> } {
   if (args.cardId !== undefined) {
     const open = fxPermissions.get(args.cardId);

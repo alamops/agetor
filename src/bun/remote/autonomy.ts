@@ -23,6 +23,8 @@ export const AUTONOMY: Readonly<Record<string, Readonly<Record<string, boolean>>
   antigravity: { auto: true, ask: true, askAll: false, plan: false, yolo: true },
   opencode: { auto: true, ask: false, plan: false },
   copilot: { auto: true, plan: false, ask: false },
+  // Rovo can run tools allowed by its own policy without sending an ACP request.
+  rovo: { ask: true },
 };
 
 export interface AutonomyTask {

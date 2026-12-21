@@ -14,6 +14,9 @@ import { ANTIGRAVITY_SIGN_IN_HINT, antigravitySignInClass } from "../shared/anti
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 
 const VERSION_PROBE_TIMEOUT_MS = 2000;
+// The standalone Rovo launcher takes ~3 s just to print its version on
+// macOS. Keep the longer deadline local to that passive probe.
+const ROVO_VERSION_PROBE_TIMEOUT_MS = 8_000;
 
 /**
  * Per-kind install command for a platform. Surfaced on an unavailable
@@ -36,6 +39,7 @@ export function installHintsFor(platform: NodeJS.Platform): Record<AgentKind, st
     // *formula* (aws/tap) is AWS Copilot, a different program that also
     // installs a binary called `copilot`.
     "copilot": "brew install --cask copilot-cli",
+    "rovo": "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta",
   };
   if (platform === "linux") {
     hints.opencode = "curl -fsSL https://opencode.ai/install | bash";
@@ -116,6 +120,7 @@ export function upgradeHintFor(kind: AgentKind, binPath: string | null): string 
   if (kind === "antigravity") return "agy update";
   if (kind === "opencode") return "opencode upgrade";
   if (kind === "copilot") return "copilot update";
+  if (kind === "rovo") return "rovo upgrade";
   // `fx upgrade` ships in every fx agetor's notice targets (0.0.14 has it).
   if (kind === "fx") return "fx upgrade";
   return INSTALL_HINTS[kind];
@@ -155,7 +160,7 @@ const startNoteFor = (key: string): StartNote => (startable) => {
 /** The exit codes of a launcher whose program or interpreter cannot be run (`/usr/bin/env node` with no node). */
 const NOT_RUNNABLE_EXITS: ReadonlySet<number> = new Set([126, 127]);
 
-async function probeVersion(bin: string, env: Record<string, string>, note?: StartNote): Promise<string | null> {
+async function probeVersion(bin: string, env: Record<string, string>, note?: StartNote, timeoutMs = VERSION_PROBE_TIMEOUT_MS): Promise<string | null> {
   // coreSpawn (here and in the other probes): the harness binary, or anything
   // earlier on PATH, is agent-plantable, so it must not inherit Agetor's macOS
   // identity (P2/P3).
@@ -173,7 +178,7 @@ async function probeVersion(bin: string, env: Record<string, string>, note?: Sta
     if (code !== 0) return null;
     const out = await new Response(proc.stdout).text();
     return out.trim().split("\n")[0]?.trim() || null;
-  });
+  }, timeoutMs);
 }
 
 /** Run `work` against `proc`, resolving `null` if it throws or the
@@ -182,13 +187,14 @@ async function probeVersion(bin: string, env: Record<string, string>, note?: Sta
 async function withProbeDeadline<T>(
   proc: { kill: () => void },
   work: () => Promise<T | null>,
+  timeoutMs = VERSION_PROBE_TIMEOUT_MS,
 ): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
       try { proc.kill(); } catch { /* already gone */ }
       resolve(null);
-    }, VERSION_PROBE_TIMEOUT_MS);
+    }, timeoutMs);
   });
   const run = work().catch(() => null);
   try {
@@ -708,10 +714,14 @@ async function getCachedVersion(
   const statKey = binStatKey(binPath);
   const envKey = probeEnvKey(env);
   const hit = versionCache.get(key);
+  const matches = hit?.statKey === statKey && hit.envKey === envKey;
+  // OpenCode uses its last known version to choose compatible flags even after
+  // an upgrade. A Rovo banner proves identity only for the same binary and env.
+  const stale = opts?.fallbackToStale && (harness.kind !== "rovo" || matches) ? hit?.value ?? null : null;
   // `fresh` skips the read (a run-minting gate must judge the CLI installed
   // now, and a version-manager shim can switch versions without its own
   // mtime/size changing) but still refreshes the entry for the polls.
-  if (!opts?.fresh && hit && hit.expiresAt > Date.now() && hit.statKey === statKey && hit.envKey === envKey) {
+  if (!opts?.fresh && matches && hit.expiresAt > Date.now()) {
     return hit.value;
   }
   const flightKey = `${key}:${statKey}:${envKey}`;
@@ -721,10 +731,13 @@ async function getCachedVersion(
   const existing = opts?.fresh ? undefined : versionInFlight.get(flightKey);
   if (existing) {
     const res = await existing;
-    return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
+    return res ?? stale;
   }
   const p = (async () => {
-    const value = await probeVersion(binPath, env, startNoteFor(startKey(harness, binPath, env)));
+    const value = await probeVersion(
+      binPath, env, startNoteFor(startKey(harness, binPath, env)),
+      harness.kind === "rovo" ? ROVO_VERSION_PROBE_TIMEOUT_MS : VERSION_PROBE_TIMEOUT_MS,
+    );
     if (value !== null) {
       versionCache.set(key, {
         value,
@@ -744,9 +757,7 @@ async function getCachedVersion(
     // must not surface as unhandled when nobody joins.
     shared.catch(() => {});
   }
-  const value = await p;
-  if (value !== null) return value;
-  return opts?.fallbackToStale ? (hit?.value ?? null) : null;
+  return (await p) ?? stale;
 }
 
 /**
@@ -793,6 +804,7 @@ async function getCachedHelp(
 function probeEnvFor(harness: Harness): Record<string, string> {
   const env = harnessEnv(harness);
   if (harness.kind === "opencode") env.OPENCODE_DISABLE_AUTOUPDATE ??= "1";
+  if (harness.kind === "rovo") env.ROVO_UPGRADE_MODE = "off";
   return env;
 }
 
@@ -1043,7 +1055,7 @@ async function claudeAccountFields(
  * never hit by `startTask` itself since that call always passes
  * `freshAuth: true`.
  *
- * `opts.freshVersion` (implied by `freshAuth`) bypasses the memoized
+ * `opts.freshVersion` (implied by `freshAuth` except for Rovo) bypasses the memoized
  * `--version` for this call. The per-model CLI floor (`minCliVersionError`)
  * passes it at every run-minting seam, so a Start or follow-up right after a
  * CLI upgrade is judged against the version installed now, as it was before
@@ -1102,7 +1114,11 @@ export async function checkHarness(
         };
   // Started now, awaited below: the OpenCode credential probe overlaps it.
   const versionProbe = getCachedVersion(harness, path, env, {
-    fresh: opts?.freshAuth === true || opts?.freshVersion === true || cannotStart.has(startKey(harness, path, env)),
+    // Rovo only checks identity, not auth or a model version floor. Parallel
+    // starts can share the slow probe and reuse a matching banner on timeout.
+    fresh: opts?.freshVersion === true || (opts?.freshAuth === true && harness.kind !== "rovo") ||
+      cannotStart.has(startKey(harness, path, env)),
+    fallbackToStale: harness.kind === "rovo" && !opts?.freshVersion,
   });
   const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe, opts) : null;
   const version = await versionProbe;
@@ -1207,6 +1223,22 @@ export async function checkHarness(
 
   const gone = unstartable(version);
   if (gone) return gone;
+
+  if (harness.kind === "rovo") {
+    // A background poll must never start ACP or initiate a browser login.
+    // Require the standalone CLI's version banner before auto-enabling it.
+    if (!version?.startsWith("Rovo CLI:")) {
+      return {
+        harnessId: harness.id, kind: harness.kind, bin, path, version,
+        available: false,
+        reason: "Could not identify Atlassian Rovo CLI from `rovo --version`",
+        installHint: INSTALL_HINTS.rovo,
+        loggedIn: null, authHelp: null, fxProfilePermissionMode: null,
+        ...accountFields,
+      };
+    }
+    authHelp = "Run `rovo login` in a terminal if you need to sign in.";
+  }
 
   return {
     harnessId: harness.id,

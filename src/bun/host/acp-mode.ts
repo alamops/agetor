@@ -12,6 +12,7 @@
 //  - With no core connected, 60 seconds after every `session/prompt` has a recorded reply (and there
 //    was at least one) the agent is closed; with no prompt ever sent, 60 seconds after the start or
 //    the last disconnect, also closed, and no failure is recorded: §3.3 row 6 starts the run again.
+//    With keepSetupAlive, a pending initialization or session request is also active work.
 
 import { PERMISSION_REQUEST_METHOD, isAcpAutoReply, selectAutoReply } from "./acp-auto-reply.ts";
 import type { HostModeContext, HostModeFactory, HostModeHandle } from "./mode.ts";
@@ -82,7 +83,7 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
   const redactOut = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
   const redactErr = makeStreamRedactor(ctx.launch.acp?.redact ?? []);
 
-  const pendingPrompts = new Set<string>();
+  const pendingWork = new Set<string>();
   let stopped = false; // a session/cancel was sent and no session/prompt since
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let agent: PipeAgent | null = null;
@@ -103,10 +104,10 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
   const reevaluate = (): void => {
     clearCloseTimer();
     if (!agent || agent.hasExited() || closing || ctx.connected()) return;
-    if (pendingPrompts.size > 0) return; // a turn is running: never closed
+    if (pendingWork.size > 0) return;
     closeTimer = setTimeout(() => {
       closeTimer = null;
-      if (!ctx.connected() && pendingPrompts.size === 0) closeAgent();
+      if (!ctx.connected() && pendingWork.size === 0) closeAgent();
     }, ctx.config.acpNoCoreCloseMs);
   };
   ctx.onConnectionChange(() => reevaluate());
@@ -128,7 +129,7 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
     appendOutput(ctx.log, "out", redactOut(line));
     if (!rpc || !agent) return;
     if (rpc.id !== undefined && rpc.method === undefined && (rpc.result !== undefined || rpc.error !== undefined)) {
-      if (pendingPrompts.delete(rpcKey(rpc.id))) reevaluate();
+      if (pendingWork.delete(rpcKey(rpc.id))) reevaluate();
       return;
     }
     if (rpc.id !== undefined && rpc.method === PERMISSION_REQUEST_METHOD) {
@@ -168,12 +169,11 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
     running.writeLine(line);
     const msg = typeof cmd.msg === "string" ? cmd.msg : undefined;
     if (rpc.method !== undefined) {
-      if (rpc.method === "session/prompt") {
-        stopped = false;
-        if (rpc.id !== undefined) pendingPrompts.add(rpcKey(rpc.id));
-      } else if (rpc.method === "session/cancel") {
-        stopped = true;
-      }
+      const setup = ctx.launch.acp?.keepSetupAlive &&
+        (rpc.method === "initialize" || rpc.method === "session/new" || rpc.method === "session/load");
+      if (rpc.id !== undefined && (rpc.method === "session/prompt" || setup)) pendingWork.add(rpcKey(rpc.id));
+      if (rpc.method === "session/prompt") stopped = false;
+      else if (rpc.method === "session/cancel") stopped = true;
       sentRecord(rpc, { msg });
     } else if (rpc.id !== undefined) {
       sentRecord(rpc, { outcome: describeAnswer(rpc), msg });
@@ -188,8 +188,7 @@ export const acpMode: HostModeFactory = async (ctx: HostModeContext) => {
       if (cmd.type === "stdin-line") return stdinLine(cmd);
       ctx.log.append({ k: "err", line: `[host] acp mode ignores the command ${cmd.type}` });
     },
-    // A prompt whose reply hasn't come is a turn running.
-    isBusy: () => pendingPrompts.size > 0 && !running.hasExited(),
+    isBusy: () => pendingWork.size > 0 && !running.hasExited(),
     stop: () => {
       closing = true;
       clearCloseTimer();

@@ -26,6 +26,8 @@ import { markDelivered, requeue } from "./queued-inputs.ts";
 export interface AcpDriverAgent {
   kill(): void;
   readonly done: Promise<number>;
+  /** A binding to include in the final run update even if the early session write failed. */
+  readonly sessionIdForSettlement?: string | null;
   /** Let go of the host without ending it (the driver drops what is half done and settles nothing). */
   dispose(): void;
   steer?: (line: string, msg?: string) => boolean | Promise<boolean>;
@@ -53,6 +55,7 @@ export function acpHandleOf(a: SupervisedAcp): AcpHandle {
     agent: {
       kill: () => a.kill(),
       done: a.done,
+      get sessionIdForSettlement() { return a.sessionIdForSettlement; },
       dispose: () => a.detach(),
       steer: a.steerAcked ? (line, msg) => a.steerAcked!(line, msg) : a.steer ? (line, msg) => a.steer!(line, msg) : undefined,
     },
@@ -61,6 +64,7 @@ export function acpHandleOf(a: SupervisedAcp): AcpHandle {
 
 /** The handle the orchestrator registers for an ACP run. */
 export interface SupervisedAcp extends SupervisedOneshot {
+  readonly sessionIdForSettlement?: string | null;
   /** fx: fold a follow-up into the turn. `msg` is the saved message's id; without it the steer is declined (the caller queues). */
   steer?: (line: string, msg?: string) => boolean;
   /** Antigravity: the same, answered once the agent took the text. */
@@ -401,6 +405,7 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
   const agent: SupervisedAcp = {
     oneshotHost: true,
     kind: o.kind,
+    get sessionIdForSettlement() { return current.agent.sessionIdForSettlement; },
     get hostId(): string {
       return current.hostId;
     },
