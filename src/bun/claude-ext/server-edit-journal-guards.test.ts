@@ -12,6 +12,12 @@ import type { ProcessTable } from "../host/process-tree.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { RecoverDeps } from "./server-edit-journal.ts";
 
+/**
+ * The pid of a fake `claude` command. Never this process's own, nor next to it: `endVerified` refuses to end this process, and a
+ * table that shows this process alive would show it as the command (a CI run once gave this test process pid 4242).
+ */
+const CHILD_PID = Math.abs(process.pid - 4242) <= 5 ? 4342 : 4242;
+
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ext-journal-guards-")));
 const DATA_DIR = path.join(ROOT, "data");
@@ -260,7 +266,7 @@ describe("(f) a copy whose repository was never known, in the list of other fold
 
   test("only one that holds an entry: the trace of a Remove's command is shown in its own folder alone", async () => {
     const trace = await openServerCommand({ dataDir, table: table("lookup-failed") }, { harnessId: "a", scope: "local", cwd: "/work/one", repo: null, name: "acme" });
-    await trace.noteCommand({ pid: 4242, start: null, cmd: null });
+    await trace.noteCommand({ pid: CHILD_PID, start: null, cmd: null });
     await trace.done();
     // Its command may still run: the trace stays.
     expect(files()).toEqual(base(trace.file));
