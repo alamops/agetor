@@ -420,6 +420,11 @@ export function buildIssueTaskPrompt(
   const number = item.number;
   const provider = parseIssueUrl(item.htmlUrl)?.provider ?? "github";
   const inlineMaxBytes = opts?.inlineMaxBytes ?? ISSUE_PROMPT_INLINE_MAX_BYTES;
+  // Where the rest of a cut thread is: the snapshot file when one rides the
+  // task, else the issue itself (a message carries no file).
+  const restIn = snapshotAttached
+    ? "see the snapshot file"
+    : refetchCommand ? `run \`${refetchCommand}\` or open ${item.htmlUrl}` : `open ${item.htmlUrl}`;
 
   const paragraphs: string[] = [];
   paragraphs.push(`Work on ${repo} issue #${number} — "${item.title}" (${item.htmlUrl}).`);
@@ -459,7 +464,7 @@ export function buildIssueTaskPrompt(
   const hasBody = item.body.trim().length > 0;
   let bodyForPrompt: string;
   if (hasBody && encoder.encode(item.body).length > halfBudget) {
-    bodyForPrompt = `${truncateToUtf8ByteBudget(item.body, halfBudget)}\n\n_(description truncated — see the snapshot file)_`;
+    bodyForPrompt = `${truncateToUtf8ByteBudget(item.body, halfBudget)}\n\n_(description truncated — ${restIn})_`;
   } else {
     bodyForPrompt = hasBody ? item.body : "_(no description)_";
   }
@@ -509,7 +514,7 @@ export function buildIssueTaskPrompt(
     let threadSection = threadLines.join("\n\n");
     const remaining = comments.length - inlinedComments;
     if (remaining > 0) {
-      threadSection += `\n\n_(… ${remaining} more comments — see the snapshot file)_`;
+      threadSection += `\n\n_(… ${remaining} more comments — ${restIn})_`;
     }
     if (partial) {
       threadSection += `\n\n_(thread is partial — some comments could not be fetched)_`;

@@ -76,7 +76,11 @@ function inProject(task: Pick<Task, "workdir" | "repositories">, projectPath: st
 }
 
 /** Where a message to `picked` goes now: its own run, or a pipeline's step agent. */
-async function resolveTarget(picked: Task, harnesses: Harness[]): Promise<ResolvedTarget> {
+async function resolveTarget(listed: Task, harnesses: Harness[]): Promise<ResolvedTarget> {
+  // The list is a snapshot: a task archived since must stay archived (a
+  // follow-up would bring it back), so read it again.
+  const picked = await api.getTask(listed.id);
+  if (picked.archivedAt != null) throw new Error("This task was archived. Pick another one.");
   let task: Task = picked;
   let pipeline: PipelineMessageTarget | null = null;
   if (isPipelineTask(picked)) {
@@ -184,10 +188,22 @@ export function useExistingTaskTarget(
     confirm: (o: { title: string; description: string; confirmLabel: string }) => Promise<boolean>,
   ): Promise<string | null> => {
     if (!picked) throw new Error("Pick a task first");
-    const fresh = await resolveTarget(picked, harnesses);
+    let fresh = await resolveTarget(picked, harnesses);
     setResolved(fresh);
     if (fresh.blockedReason) throw new Error(fresh.blockedReason);
-    if (fresh.pipeline && !(await confirm({ ...pipelineSendConfirm(fresh), confirmLabel: "Send" }))) return null;
+    // A pipeline can move to another step while the confirm is open: the
+    // confirm must name the step that gets the message, so ask again when it
+    // changed (twice at most, then say so).
+    for (let asked = 0; fresh.pipeline; asked++) {
+      if (asked === 2) throw new Error("The pipeline keeps moving to another step. Try again in a moment.");
+      if (!(await confirm({ ...pipelineSendConfirm(fresh), confirmLabel: "Send" }))) return null;
+      const again = await resolveTarget(picked, harnesses);
+      setResolved(again);
+      if (again.blockedReason) throw new Error(again.blockedReason);
+      const same = again.runId === fresh.runId;
+      fresh = again;
+      if (same) break;
+    }
     const res = await api.sendRunInput(fresh.runId, text);
     if (!res.delivered) throw new Error(res.reason);
     return fresh.task.id;

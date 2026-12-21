@@ -249,7 +249,8 @@ describe("buildPullAgentPrompt for an existing task", () => {
     const fork = { ...base, crossRepo: true, headRepo: "someone/w" };
     const p = buildPullAgentPrompt({ purpose: "review", pull: fork, post: false, existingTask: { onHeadBranch: false, repoPath: "/src/w" } });
     expect(p).toContain("run `git fetch origin 'main'`, then fetch the PR's head with `git fetch origin pull/42/head`");
-    expect(p).toContain("git diff origin/main...FETCH_HEAD");
+    expect(p).toContain("git rev-parse FETCH_HEAD");
+    expect(p).toContain("git diff origin/main...<head commit>");
   });
 
   test("a task already on the head branch fast-forwards it", () => {

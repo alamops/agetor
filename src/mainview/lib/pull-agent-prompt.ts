@@ -172,7 +172,7 @@ function existingTaskParagraph(pull: PullAgentPull, purpose: PullAgentPurpose, e
   if (existing.onHeadBranch && !pull.crossRepo && !purposeChangesCode(purpose)) {
     // The checkout may hold commits that were never pushed: read what the
     // PR holds, without moving the branch.
-    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`, but it may hold commits the ${abbrev} doesn't. Run \`git fetch origin\` and read the ${abbrev} as it is on the remote, without changing the checkout: its changes are \`git diff origin/${pull.baseRef}...origin/${pull.headRef}\`, and \`git log origin/${pull.baseRef}..origin/${pull.headRef}\` lists its commits.${shaNote}`;
+    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`, but it may hold commits the ${abbrev} doesn't. Run \`git fetch origin\` and read the ${abbrev} as it is on the remote, without changing the checkout: its changes are \`git diff origin/${pull.baseRef}...origin/${pull.headRef}\`, \`git log origin/${pull.baseRef}..origin/${pull.headRef}\` lists its commits, and \`git show origin/${pull.headRef}:<path>\` reads a file as the ${abbrev} has it.${shaNote} ${TESTS_IN_WORKTREE(`origin/${pull.headRef}`)}`;
   }
   if (existing.onHeadBranch && !pull.crossRepo) {
     return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`. Run \`git fetch origin\` first and, if \`origin/${pull.headRef}\` is ahead, bring the branch up to date with \`git merge --ff-only origin/${pull.headRef}\` (if the two have diverged, stop and say so).${shaNote} The ${abbrev}'s changes are \`git diff origin/${pull.baseRef}...HEAD\`, and \`git log origin/${pull.baseRef}..HEAD\` lists its commits.`;
@@ -182,13 +182,19 @@ function existingTaskParagraph(pull: PullAgentPull, purpose: PullAgentPurpose, e
   const getHead = fetch
     ? `run \`git fetch origin ${shellQuote(pull.baseRef)}\`, then fetch the ${abbrev}'s head with \`${fetch}\``
     : `run \`git fetch origin ${shellQuote(pull.baseRef)}\`, then fetch the branch \`${pull.headRef}\` from the fork`;
-  const head = pull.crossRepo ? "FETCH_HEAD" : `origin/${pull.headRef}`;
-  const lead = `This ${abbrev} is new to this conversation: your working directory may be on other work, and may not be a checkout of ${pull.repo} at all (its local clone is \`${existing.repoPath}\`). Don't check anything out over that work, and never stash, reset or discard it. In the ${pull.repo} clone, ${getHead}.${shaNote}`;
+  // `FETCH_HEAD` moves with the next fetch: a fork's head is pinned to its commit.
+  const head = pull.crossRepo ? "<head commit>" : `origin/${pull.headRef}`;
+  const pin = pull.crossRepo ? " Note the commit it fetched (`git rev-parse FETCH_HEAD`) and use that commit wherever `<head commit>` appears below." : "";
+  const lead = `This ${abbrev} is new to this conversation: your working directory may be on other work, and may not be a checkout of ${pull.repo} at all (its local clone is \`${existing.repoPath}\`). Don't check anything out over that work, and never stash, reset or discard it. In the ${pull.repo} clone, ${getHead}.${pin}${shaNote}`;
   if (purposeChangesCode(purpose)) {
     return `${lead} Make your changes in a separate worktree, so nothing in progress is touched: \`git worktree add --detach <new directory> ${head}\`, and run every command below inside it. When you are done, say where it is and leave it for the user to remove.`;
   }
-  return `${lead} Read the ${abbrev} from there without checking it out: its changes are \`git diff origin/${pull.baseRef}...${head}\`, \`git log origin/${pull.baseRef}..${head}\` lists its commits, and \`git show ${head}:<path>\` reads a file as the ${abbrev} has it.`;
+  return `${lead} Read the ${abbrev} from there without checking it out: its changes are \`git diff origin/${pull.baseRef}...${head}\`, \`git log origin/${pull.baseRef}..${head}\` lists its commits, and \`git show ${head}:<path>\` reads a file as the ${abbrev} has it. ${TESTS_IN_WORKTREE(head)}`;
 }
+
+/** Keeps a review's test results tied to the revision it reviews. */
+const TESTS_IN_WORKTREE = (head: string) =>
+  `If you run tests or a typecheck, run them in a temporary worktree of that revision (\`git worktree add --detach <new directory> ${head}\`), never in the working directory, and remove it when you are done.`;
 
 /** How the agent gets the PR's head into its worktree. */
 function checkoutParagraph(pull: PullAgentPull, purpose: PullAgentPurpose, existing?: ExistingTaskCheckout | null): string {
