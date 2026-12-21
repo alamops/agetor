@@ -11,6 +11,12 @@ import type { ProcessTable } from "../host/process-tree.ts";
 import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 import type { RecoverDeps } from "./server-edit-journal.ts";
 
+/**
+ * The pid of a fake `claude` command. Never this process's own, nor next to it: `endVerified` refuses to end this process, and a
+ * table that shows this process alive would show it as the command (a CI run once gave this test process pid 4242).
+ */
+const CHILD_PID = Math.abs(process.pid - 4242) <= 5 ? 4342 : 4242;
+
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"]);
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-ext-journal-")));
 const DATA_DIR = path.join(ROOT, "data");
@@ -640,7 +646,7 @@ describe("which files may be ours", () => {
  * between any two of these, and the command can outlive it.
  */
 describe("a command of an edit, as far as its file knows it", () => {
-  const PID = 4242;
+  const PID = CHILD_PID;
   const CHILD = { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove acme --scope user" };
   /** A table where the writer (this process) is gone and the command runs until it is signalled. */
   function running(child: { start: string; cmd: string }): { table: ProcessTable; signals: string[] } {
@@ -986,7 +992,7 @@ const goneAfter = (pid: number, first: () => void): ProcessTable => {
 };
 
 describe("what an earlier change left", () => {
-  const PID = 4242;
+  const PID = CHILD_PID;
 
   test("an account that was removed leaves a repository's own server to the next start, which puts it back with another account", async () => {
     (await open({ harnessId: "gone", scope: "project", cwd: "/work/repo" })).left();
@@ -1345,9 +1351,9 @@ describe("M2: a put back and the removal of its account", () => {
       dropHarnessServerEdits(dataDir, "a", { others: [], table: nobody(), lockAccount: async (_id, work) => ((queued = work), undefined as never) });
       removed = files();
       await a.beforeSpawn?.();
-      await a.onSpawn?.({ pid: 4242, start: null, cmd: null });
+      await a.onSpawn?.({ pid: CHILD_PID, start: null, cmd: null });
       during = files();
-      a.onExit?.(4242);
+      a.onExit?.(CHILD_PID);
       return { ok: false, exitCode: 1, message: "no" };
     } } }));
     // Neither dropped under the put back nor made again by its notes: one file all along, which the second look takes.
@@ -1364,7 +1370,7 @@ describe("M3: a Remove of a copy whose repository could not be told", () => {
   const WT2 = { harnessId: "a", scope: "local", cwd: "/wt2", repo: "/main", name: "foo" } as const;
   const left = async (): Promise<string> => {
     const e = await openServerEdit({ dataDir, table: self() }, { harnessId: "a", scope: "local", cwd: "/wt1", repo: null, name: "foo", old: OLD });
-    await e.noteCommand({ pid: 4242, ...LIVE });
+    await e.noteCommand({ pid: CHILD_PID, ...LIVE });
     e.left();
     return e.file;
   };
@@ -1374,8 +1380,8 @@ describe("M3: a Remove of a copy whose repository could not be told", () => {
     const signals: string[] = [];
     const running: ProcessTable = {
       ...nobody(),
-      read: async (pid) => (pid === 4242 && alive ? { pid, ppid: 1, ...LIVE } : null),
-      list: async () => (alive ? [{ pid: 4242, ppid: 1, ...LIVE }] : []),
+      read: async (pid) => (pid === CHILD_PID && alive ? { pid, ppid: 1, ...LIVE } : null),
+      list: async () => (alive ? [{ pid: CHILD_PID, ppid: 1, ...LIVE }] : []),
       signal: (pid, signal) => {
         signals.push(`${pid} ${signal}`);
         alive = false;
@@ -1384,9 +1390,9 @@ describe("M3: a Remove of a copy whose repository could not be told", () => {
     const waits = { dataDir, table: running, commandWaitMs: 30, pollMs: 5 };
     // This worktree's own server has nothing to do with it.
     expect((await serverEditsRunning(waits, WT2)).commands).toEqual([]);
-    expect((await serverEditsRunning(waits, WT2, new Set(), { repoUnknown: true })).commands).toMatchObject([{ pid: 4242 }]);
+    expect((await serverEditsRunning(waits, WT2, new Set(), { repoUnknown: true })).commands).toMatchObject([{ pid: CHILD_PID }]);
     const settled = await settleServerEdits(waits, WT2, { repoUnknown: true });
-    expect([signals, settled.size]).toEqual([["4242 SIGTERM"], 1]);
+    expect([signals, settled.size]).toEqual([[`${CHILD_PID} SIGTERM`], 1]);
     expect((await serverEditsRunning(waits, WT2, settled, { repoUnknown: true })).commands).toEqual([]);
     expect(dropServerEdits(dataDir, WT2, { repoUnknown: true })).toBe(1);
     expect(files()).toEqual([]);
@@ -1394,10 +1400,10 @@ describe("M3: a Remove of a copy whose repository could not be told", () => {
 
   test("the trace of another worktree's command is not taken either while it runs, and a file that cannot be read refuses the drop", async () => {
     const t = await openServerCommand({ dataDir, table: { ...nobody(), read: async () => "lookup-failed" } }, { harnessId: "a", scope: "local", cwd: "/wt1", repo: null, name: "foo" });
-    await t.noteCommand({ pid: 4242, ...LIVE });
+    await t.noteCommand({ pid: CHILD_PID, ...LIVE });
     await t.done();
     const unsure = { dataDir, table: table("lookup-failed"), commandWaitMs: 10, pollMs: 5 };
-    expect((await serverEditsRunning(unsure, WT2, await settleServerEdits(unsure, WT2, { repoUnknown: true }), { repoUnknown: true })).commands).toMatchObject([{ pid: 4242 }]);
+    expect((await serverEditsRunning(unsure, WT2, await settleServerEdits(unsure, WT2, { repoUnknown: true }), { repoUnknown: true })).commands).toMatchObject([{ pid: CHILD_PID }]);
     chmodSync(leftByAnotherCore(recordIn(t.file), 2), 0o000);
     expect(() => dropServerEdits(dataDir, WT2, { repoUnknown: true })).toThrow(UnreadServerEdits);
     expect(files()).toHaveLength(2);
@@ -1407,37 +1413,37 @@ describe("M3: a Remove of a copy whose repository could not be told", () => {
 describe("M4: an edit that is done while a command of its own may still run", () => {
   const LIVE = { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp add-json acme - --scope user" };
   const NEXT = { url: "https://next.example.invalid/mcp" };
-  const alone = () => table(new Map([[process.pid, ME], [4242, LIVE]]));
+  const alone = () => table(new Map([[process.pid, ME], [CHILD_PID, LIVE]]));
 
   test("its file stays with what is stored now, and goes once a later change finds the command gone", async () => {
     const edit = await openServerEdit({ dataDir, table: alone() }, { ...ACME, old: OLD });
     await edit.noteSpawning();
-    await edit.noteCommand({ pid: 4242, ...LIVE });
+    await edit.noteCommand({ pid: CHILD_PID, ...LIVE });
     // Stopped after its time, and what it was to do is seen done: nobody saw it end.
     await edit.done(NEXT);
     expect(files()).toHaveLength(1);
-    expect(recordIn(edit.file)).toMatchObject({ ended: true, old: NEXT, commands: [{ pid: 4242 }], spawning: null });
+    expect(recordIn(edit.file)).toMatchObject({ ended: true, old: NEXT, commands: [{ pid: CHILD_PID }], spawning: null });
     expect(leftoverServerEdits(dataDir, byId("a"), [])).toMatchObject([{ kind: "taken-over", name: "acme" }]);
-    expect((await serverEditsRunning({ dataDir, table: alone() }, ACME)).commands).toMatchObject([{ pid: 4242 }]);
+    expect((await serverEditsRunning({ dataDir, table: alone() }, ACME)).commands).toMatchObject([{ pid: CHILD_PID }]);
     expect((await serverEditsRunning({ dataDir, table: self() }, ACME)).commands).toEqual([]);
   });
 
   test("beside one taken over from an earlier edit, both stay", async () => {
-    const both = table(new Map([[process.pid, ME], [4242, LIVE], [4243, { ...LIVE, cmd: "/bin/claude mcp remove acme" }]]));
+    const both = table(new Map([[process.pid, ME], [CHILD_PID, LIVE], [CHILD_PID + 1, { ...LIVE, cmd: "/bin/claude mcp remove acme" }]]));
     const first = await openServerEdit({ dataDir, table: both }, { ...ACME, old: OLD });
-    await first.noteCommand({ pid: 4243, start: LIVE.start, cmd: "/bin/claude mcp remove acme" });
+    await first.noteCommand({ pid: CHILD_PID + 1, start: LIVE.start, cmd: "/bin/claude mcp remove acme" });
     first.left();
     const second = await openServerEdit({ dataDir, table: both }, { ...ACME, old: OLD });
-    await second.noteCommand({ pid: 4242, ...LIVE });
+    await second.noteCommand({ pid: CHILD_PID, ...LIVE });
     await second.done(NEXT);
-    expect((recordIn(second.file).commands as { pid: number }[]).map((c) => c.pid).sort()).toEqual([4242, 4243]);
+    expect((recordIn(second.file).commands as { pid: number }[]).map((c) => c.pid).sort()).toEqual([CHILD_PID, CHILD_PID + 1]);
   });
 
   test("one that was seen to end, or is gone, keeps no file", async () => {
     for (const how of ["seen", "gone"] as const) {
       const edit = await openServerEdit({ dataDir, table: how === "seen" ? alone() : self() }, { ...ACME, old: OLD });
-      await edit.noteCommand({ pid: 4242, ...LIVE });
-      if (how === "seen") edit.noteExit(4242);
+      await edit.noteCommand({ pid: CHILD_PID, ...LIVE });
+      if (how === "seen") edit.noteExit(CHILD_PID);
       await edit.done(NEXT);
       expect([how, files()]).toEqual([how, []]);
     }
@@ -1463,14 +1469,14 @@ test("S8: the folder a file names is compared as it is written, and never looked
 test("S10: a removed account's command is waited for once, though the removal looks twice", async () => {
   const CHILD = { start: "2026-12-17T00:00:05Z", cmd: "/bin/claude mcp remove acme --scope user" };
   const edit = await open();
-  await edit.noteCommand({ pid: 4242, ...CHILD });
+  await edit.noteCommand({ pid: CHILD_PID, ...CHILD });
   edit.left();
   let alive = true;
   const signals: string[] = [];
   const once: ProcessTable = {
     ...nobody(),
-    read: async (pid) => (pid === 4242 && alive ? { pid, ppid: 1, ...CHILD } : null),
-    list: async () => (alive ? [{ pid: 4242, ppid: 1, ...CHILD }] : []),
+    read: async (pid) => (pid === CHILD_PID && alive ? { pid, ppid: 1, ...CHILD } : null),
+    list: async () => (alive ? [{ pid: CHILD_PID, ppid: 1, ...CHILD }] : []),
     // Ends a moment after it was asked to.
     signal: (pid, signal) => {
       signals.push(`${pid} ${signal}`);
@@ -1481,7 +1487,7 @@ test("S10: a removed account's command is waited for once, though the removal lo
   await Bun.sleep(0);
   expect(__journalMarksForTest().waitedFor).toBe(1);
   for (let i = 0; (files().length > 0 || __journalMarksForTest().waitedFor > 0) && i < 500; i += 1) await Bun.sleep(10);
-  expect([files(), signals, __journalMarksForTest().waitedFor]).toEqual([[], ["4242 SIGTERM"], 0]);
+  expect([files(), signals, __journalMarksForTest().waitedFor]).toEqual([[], [`${CHILD_PID} SIGTERM`], 0]);
 });
 
 describe("S20: a file that could not tell its repository, and one that could", () => {
@@ -1518,7 +1524,7 @@ test("N3: an edit starts only when the notes of its commands fit into its file t
   const sized = (bytes: number) => ({ command: "x", args: ["y".repeat(bytes)] });
   expect(await open({ old: sized(FILE_MAX_BYTES - 2_000) }).then(() => null, (e: unknown) => e)).toBeInstanceOf(ServerEditTooBig);
   const edit = await open({ old: sized(FILE_MAX_BYTES - 60_000) });
-  for (const pid of [4241, 4242, 4243]) await edit.noteCommand({ pid, start: "2026-12-17T00:00:05Z", cmd: `/bin/claude ${"z".repeat(30_000)}` });
+  for (const pid of [CHILD_PID - 1, CHILD_PID, CHILD_PID + 1]) await edit.noteCommand({ pid, start: "2026-12-17T00:00:05Z", cmd: `/bin/claude ${"z".repeat(30_000)}` });
   edit.left();
   expect(statSync(edit.file).size).toBeLessThanOrEqual(FILE_MAX_BYTES);
   expect(leftoverServerEdits(dataDir, byId("a"), []).map((l) => l.name)).toEqual(["acme"]);
